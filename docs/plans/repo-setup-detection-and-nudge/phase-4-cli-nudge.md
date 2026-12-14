@@ -4,7 +4,7 @@ Source: [plan.md](plan.md) sections 4.5 and 5; index: [phased-plan.md](phased-pl
 
 ## 1. Outcome
 
-A Claude Code session started in a repository that has not run setup shows one row above the prompt: the repository's name and what is missing, with **s Start agent setup**, **l Not now** and **n Never for this repo**. Start files the same separate setup task the dashboard files. Every choice answers with a short toast. The daemon decides whether the row appears; the mod only draws it.
+A Claude Code session started in a repository that has not run setup shows one row above the prompt: the repository's name and what is missing, with **s Start agent setup**, **l Not now** and **n Never for this repository**. Start files the same separate setup task the dashboard files. Every choice answers with a short toast. The daemon decides whether the row appears; the mod only draws it.
 
 ## 2. Entry criteria and dependencies
 
@@ -44,7 +44,7 @@ Not here: any daemon, route or shared contract change (phases 1 and 2), the bann
 1. **Model.** `src/modv2/hooks/repo-setup-row.ts` holds pure functions.
    - `repoSetupRowModel(answer, state)` returns the row or null.
    - The row is null when there is no `repoSetup` block, or when this process has already drawn the row, the start dialog is open, a prompt has been sent, or a choice was made.
-   - Labels come from `repoSetupCopy`; the line is the block's `line`, fitted to the engine's `bodyColumns`.
+   - Labels are `repoSetupCopy`'s `start`, `later` and `never` for the block's `repoName` and `reasons`, unchanged after the hotkey letter; the line is the block's `line`, fitted to `bodyColumns`.
 2. **Draw.** A `Box` with the line and three `Button`s with hotkeys `s`, `l` and `n`, in theme roles only (warning for the line, plain for buttons), readable with `NO_COLOR`.
 3. **Compose.** In the `AbovePrompt` handler in `register.ts`, append the row under the banner and launcher. When only the row exists, return it alone. When none exists, call `next(e)`.
 4. **Choices.**
@@ -62,7 +62,7 @@ Mod only. An older daemon never sends `repoSetup`, so the row never draws. Nothi
 
 - `test/modv2-repo-setup-row.test.ts`, pure:
   - no block gives no row;
-  - a block gives the row, with labels from `repoSetupCopy`;
+  - a block gives the row, each label equal to `repoSetupCopy`'s after its hotkey letter;
   - the row is null after drawn-once, while the start dialog is open, after the first prompt, and after a choice;
   - a narrow `bodyColumns` fits the line.
 - `src/modv2/engine-tests/repo-setup.test.ts`, with the phase 1 fakes:
@@ -88,4 +88,4 @@ The last phase. Default-on and retirement of the `repo-setup` flag are later pul
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2 (D5 needs the early start). The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3); phases 1 and 2 add only daemon and shared code and test fakes.
-- 2026-12-13, Plan Validation repair rounds 4, 7, 9 and 13, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13 and 16, each recorded in `phased-plan.md` section 2: they changed step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.

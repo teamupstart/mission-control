@@ -21,8 +21,8 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
 
 - **Task creation.** Every creator ends in `TaskManager.create` (`src/server/tasks.ts`); the dashboard path is `createTaskFromDispatch` (`src/server/routes.ts`) and home dispatch uses the module-private `fileTask` (`src/server/home-dispatch/drafts.ts`, `overrideDisabled: true`, `stampTaskOrigin`). Extract one helper both use rather than a third copy.
 - **Skill gate.** The required-skill pattern is `planDispatchBlock` (`src/server/plans/skills.ts`) with `skillInvocationForAgent` (`src/server/skills/invoke.ts`), which also renders a skill's invocation for each harness. Catalog skills live in `skills/<id>/SKILL.md` (assumption A1: id `setup`).
-- **Running `gh`.** `src/server/pr.ts` runs `gh pr list --head <branch>` in the repository root. The previous-run lookup follows its runner and timeout style, but lists every open pull request once and matches four signals.
-- **Branch names and tracked pull requests.** `slugify` (`src/server/dispatcher.ts`) cuts a title to 32 characters, so the git-fallback branch of a task titled `Set up agent context in {repoName}` always starts `harness/set-up-agent-context-in-`; a native lease names its own branch. `primaryRepoPrForTask` (`src/server/db.ts`) reads a pull request closed unmerged as `open` and returns one URL, preferring a merged one, so the candidates come from phase 1's `unmergedPrUrlsForTask` and GitHub confirms them.
+- **Running `gh`.** The lookup follows `src/server/pr.ts`'s runner and timeout style, but lists every open pull request once (plan 4.3 step 4).
+- **Branch names and tracked pull requests.** `slugify` (`src/server/dispatcher.ts`) gives the setup branch prefix, and `primaryRepoPrForTask` (`src/server/db.ts`) is why the candidates come from phase 1's `unmergedPrUrlsForTask` (plan 4.2 and 4.3 step 4).
 - **Pull Request stage.** In `src/server/workflows/manager.ts`, the `pull_request` session action reads `readUnchangedRepository(root, headOid)` (`src/server/workflows/unchanged-repository.ts`). That proof counts a clean head contained in the default branch as unchanged. This is the seam for R8's check.
 - **Workflow default.** `taskDefaultWorkflowId` (`src/shared/task.ts`) resolves a kind's default workflow; a session action marks a pull request stage with `completion.kind` `pull_request` (`src/shared/workflow.ts`); the built-in No-Mistakes Review is `NO_MISTAKES_REVIEW_WORKFLOW_ID` (`src/shared/builtin-workflow.ts`).
 - **Empty diff.** Foreman's empty-diff rule (`src/server/foreman/worker.ts`) is why every setup pull request changes a file the skill writes (plan 4.3 step 4).
@@ -71,11 +71,11 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
   - A repository with no commit answers 409 `no-commits` and files nothing; a `trunk`-only repository with commits never does: Start files when its `HEAD` lacks a setup file and answers 409 `set-up` when it holds all three.
   - Precedence: a repository whose checked ref holds all three files while a setup task is still open answers 409 `set-up`, not `existing`, on both routes.
   - An unrelated open pull request does not match.
+  - An open setup task whose recorded pull request was closed unmerged answers 200 `existing` with that task; once cancelled, the rules below apply.
   - A cancelled setup task whose recorded pull request is in the fake open list answers 409 with that URL; one whose recorded pull request is absent from the list (closed unmerged) files a new task.
   - A list of 1000 open pull requests answers 503.
   - A failing or timed-out `gh` for a GitHub remote answers 503 and files nothing.
   - A repository with no GitHub remote skips the lookup.
-  - A set-up repository answers 409.
   - A disabled skill answers 503 with the gate's fix and files nothing.
   - A home-session Start stamps `origin_surface = home-session`.
   - With the launch hold on, Start files the task, leaves it in the backlog and answers 200 `filed` with a receipt naming the hold.
@@ -112,4 +112,4 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
 - 2026-12-12, phasing: the plan's completion after-check (a durable blocker) is replaced by the Pull Request stage check. Session blockers are cleared when a task ends, and the unchanged proof would otherwise accept a push to the default branch (plan 4.3 updated).
 - 2026-12-12, phasing: `repoSetupTaskIntent` takes the rendered invocation instead of the agent, because shared code cannot import the server's skill rendering.
 - 2026-12-12, phasing: receipts come from phase 1's `repoSetupReceipt`; this phase adds no wording beyond the task title.
-- 2026-12-13, Plan Validation repair rounds 1 to 15, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 8 (lookup, filer and its lock, stage checks, launch recheck, status events, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 1 to 16, each recorded in `phased-plan.md` section 2: they changed sections 1 and 4, steps 1 to 8 (lookup, filer and its lock, stage checks, launch recheck, status events, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.

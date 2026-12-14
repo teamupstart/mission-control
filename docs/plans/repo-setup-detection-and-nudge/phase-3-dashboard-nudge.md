@@ -42,7 +42,7 @@ Not here: any server or shared contract change (phases 1 and 2 own them), the re
 2. **Note.** `RepoSetupNote({ repoRoots })`:
    - Follows every attached repository with the 250 ms debounce and aborted stale reads.
    - Renders one row per repository whose `prompt.show` is true, in a `dispatch-wait-note` styled block: the copy line, then the three buttons with Start as the primary.
-   - "Not now" has the tooltip "Hide for 7 days".
+   - Every label comes from `repoSetupCopy({ repoName, reasons })` with the view's `repoName` and `check.reasons`; Not now's tooltip is its `laterHint`.
    - It rereads a repository's view on each `repo_setup_changed` for it: phase 1 emits it for choices, and phase 2 for every status change of a setup task, by its `repo_setup_tasks` row and never by label. Each read carries a generation; an event bumps it, and a read that returns with an older generation is dropped. So a launch refusal that arrives before or after the read that first names the task still leaves every other open form showing what the refreshed view says: the note returns when the failed task was the only reason it was hidden, and stays hidden (`task-open`) while another setup task is open.
    - Every visit shows it again until a choice is made (D2), so it keeps no per-window "already shown" state.
 3. **Choices.**
@@ -79,7 +79,7 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - with two forms open on one repository, after the first form's setup task fails to launch, the first keeps its refusal receipt and no controls, and the second shows the note again without a reload, also when its read is held back (a delayed `GET /api/repos/setup` through `page.route`) until after the failure event, and when the task's `agent-setup` label was removed before it failed; then, with the cause cleared, the second form's Start files and launches task B, and the spec retries the failed task through `POST /api/tasks/:id/requeue` and `/dispatch`: its recheck finds B open, and a third open form keeps the note hidden while the first two keep their receipts;
   - this spec verifies the shared receipt rendering and dismissal rule; phase 2's route tests own each individual refusal response, `not-applicable` and `no-commits` included, which render through the linkless path checked above;
   - a set-up fixture, a plain directory and flag off show nothing.
-- `test/repo-setup-note.test.ts`, with `renderToStaticMarkup`: the row's markup for one, two and three reasons, and the receipt.
+- `test/repo-setup-note.test.ts`, with `renderToStaticMarkup`: the row's markup for one, two and three reasons, each label and the tooltip equal to `repoSetupCopy`'s, and the receipt.
 - Commands: `npm run build`, then `npx playwright test e2e/specs/repo-setup-nudge.spec.ts`; `node --test --import ./test/setup-state.mjs --import tsx test/repo-setup-note.test.ts`; `npm run typecheck`, `npm run lint` and `npm run konsistent`. CI runs the full suites.
 - Screenshots of the note and the Settings list in light and dark, made in a gitignored folder and attached to the pull request, never committed.
 
@@ -95,4 +95,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 - 2026-12-12, phasing: this phase starts on phase 1 and merges after phase 2, so D5's date holds while phase 2 is in review. The 503 "unavailable" receipt covers the interval.
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13 and 15, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.
+- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13, 15 and 16, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), and the spec cases in section 7. The steps above are the current text.

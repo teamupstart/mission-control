@@ -8,7 +8,7 @@
 | Base | `main` at `97de065a5` (v2 mod PR 9 of 9, [#2154](https://github.com/teamupstart/mission-control/pull/2154)), database schema 131 (`CURRENT_DATABASE_SCHEMA_VERSION` in `src/server/db.ts`). No setup check, setup task, nudge or `.agents/repo-facts.json` reader exists. |
 | Reused, not redesigned | Task creation, the `ship` kind and its Pull Request action, the home-session rules and `/dispatch` routes, the registration answer's additive blocks, the git helpers, the `repository-files` gatherer and its facts definition, the dispatch form's note pattern, and the required-skill gate (section 2). |
 | Not done here | No code. Phase 1 (the skill), FR-06 steps 3 to 5, the headless API wrappers and any CODEOWNERS edit are out of scope (section 9). |
-| Revision | 20. Answers repair round 15 of the Plan Validation workflow. What each revision changed is recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
+| Revision | 21. Answers repair round 16 of the Plan Validation workflow. What each revision changed is recorded in `phased-plan.md` sections 1 and 2 and in each phase file's audit record. |
 
 ## 1. The answer in brief
 
@@ -36,20 +36,18 @@ Read on `main` at `97de065a5`, not assumed.
 | Per-repository state | Lists inside `app_config` blobs (allowlists, `ui.trustStaged`). The nearest precedent for "hidden until" is the `attention_snoozes` table (daemon clock, one row per item). | `src/server/db.ts`, `src/server/attention-snoozes.ts` |
 | Task kinds | `TASK_KINDS` is append-only. `ship` defaults to No-Mistakes Review, ending in the verified Pull Request action; its contract and repository ship skill are in 4.3. | `src/shared/types.ts`, `src/shared/task.ts`, `src/server/task-contract.ts`, `src/server/instructions/repo-task-skill.ts`, `src/server/dispatcher.ts` |
 | Draft and push | Draft is the machine-wide `alwaysDraftPr` (default off). No kind has a guard against a push to a default branch; safety is by construction and the ship contract (4.3). | `src/shared/protocol.ts`, `skills/pull-request/SKILL.md`, `src/server/dispatcher.ts` |
-| Open pull request lookup | The pull request poller asks `gh pr list --head <branch>`, keyed on one branch, so it cannot find a previous run's pull request on another branch. | `src/server/pr.ts` |
-| Empty diff | Foreman decides an empty diff without a model call (`outcome: "empty"`), and a workflow has an unchanged-repository proof. | `src/server/foreman/worker.ts`, `src/server/workflows/unchanged-repository.ts` |
-| Required skill gate | Dispatch refuses with "Enable Skills and the {id} skill" when a required catalog skill is off (`planDispatchBlock`, `skillInvocationForAgent`). | `src/server/plans/skills.ts`, `src/server/skills/invoke.ts` |
+| Pieces 4.3 reuses | The pull request poller's `gh pr list --head <branch>` is keyed on one branch, so it cannot find a previous run's pull request elsewhere. Foreman decides an empty diff without a model call, and a workflow has an unchanged-repository proof. Dispatch refuses a required catalog skill that is off ("Enable Skills and the {id} skill"). | `src/server/pr.ts`, `src/server/foreman/worker.ts`, `src/server/workflows/unchanged-repository.ts`, `src/server/plans/skills.ts`, `src/server/skills/invoke.ts` |
 | Task creation | Every creator ends in `TaskManager.create`. The dashboard posts `/api/tasks`; home dispatch files through `fileTask` in `drafts.ts` (no title or labels, `stampTaskOrigin("home-session")`). | `src/server/tasks.ts`, `src/server/routes.ts`, `src/server/home-dispatch/drafts.ts` |
 | Dispatch form notes | `StandingInstructionsNote` follows every attached repository, debounces 250 ms, aborts stale reads and renders a `dispatch-wait-note`. The machine-level environment notes sit above it with "Fix in Setup". | `src/web/components/DispatchModal.tsx`, `src/web/components/StandingInstructionsNote.tsx` |
 | Existing "setup" surfaces | Settings > Setup (machine checks, a "Repositories" family), the first-run "Machine setup needs attention" banner with "Open Setup", the dispatch form's environment checks with "Fix in Setup", the UpstartClaw core check that names "the setup skill", and `mctl setup` / `mctl doctor` (headless mode). None checks a repository's own agent context. | `src/web/components/SetupPanel.tsx`, `SetupBanner.tsx`, `src/shared/environment-checks.ts`, `src/server/environment/upstartclaw.ts`, `src/cli/setup-steps/` |
 | Stalled-workflow nudge | An inbox message typed into a stuck session from the Stuck and Stalled cards, and the workflow engine's `unchanged_evidence_nudge`. Both are about one session's progress. | `src/shared/inbox.ts`, `src/web/components/StuckCard.tsx`, `src/server/workflows/manager.ts` |
 | Registration (CLI) | `POST /dispatch/sessions` derives the repository from `cwd` itself, stores it, auto-trusts it on the registration that created the row, and answers with additive optional blocks (`trust`, `global`, `banner`). The v2 mod renders the `trust` block as toasts (`trust-notice.ts`) and ignores `banner`. | `src/server/home-dispatch/sessions.ts`, `src/shared/home-dispatch.ts`, `src/modv2/hooks/` |
 | CLI carriers | Banner card, start menu (1.5 s on a fresh start), toasts, pane items and the band above the prompt, which already draws a button (`1 Open`); 4.5 weighs each. Every v2 mod commit is Ife's. | `src/modv2/hooks/banner.ts`, `launcher.ts`, `register.ts`, `src/shared/launcher-menu.ts`, `docs/plans/modv2-launcher/plan.md` |
-| Mod call rule | The mod calls only `/api/health` and `/dispatch/*` (7.10). A `/dispatch` route needs an entry in `HOME_DISPATCH_ROUTES`, a delegating registration in `routes.ts`, and the repository from `requireHomeSession`, never the body. | `src/mod/allowed-calls.json`, `src/server/home-dispatch/routes.ts`, `sessions.ts` |
+| Mod call rule | The mod calls only `/api/health` and `/dispatch/*` (7.10). A `/dispatch` route takes its repository from `requireHomeSession`, never the body; phase 1 section 4 lists the registration steps. | `src/mod/allowed-calls.json`, `src/server/home-dispatch/routes.ts`, `sessions.ts` |
 
 Two consequences shape the design:
 
-- **The spec's mechanism, kept and adapted to D1.** FR-03 section 8 puts the check "in the Mission Control repository-files gatherer that already reads the facts file". As shipped, that gatherer reads only configured paths, is off by default, and runs only inside shaping, so the check becomes a second gatherer entry point with fixed paths that the D1 triggers call directly (4.1). Section 8 of the spec is marked PROPOSED; Deepak should see this adaptation.
+- **The spec's mechanism, kept and adapted to D1.** FR-03 section 8 puts the check "in the Mission Control repository-files gatherer that already reads the facts file". As shipped, that gatherer reads only configured paths, is off by default and runs only inside shaping, so the check is a second entry point with fixed paths that the D1 triggers call (4.1). Section 8 is marked PROPOSED; Deepak should see this.
 - **The live spec lags two decisions.** FR-03 v4 still marks Q9 and Q10 PROPOSED. The brief records that Jordan decided both on 2026-12-11 ("with the defaults"). This plan treats them as decided; the spec text is Deepak's to update.
 
 ## 3. Requirements
@@ -96,7 +94,7 @@ It is part of the gatherer, not a copy of it. It validates the facts file with t
 
 `REPO_SETUP_REASONS`, append-only: `no-agents-md`, `no-repo-facts`, `repo-facts-invalid`, `no-memory-index`, `facts-stale`. `facts-stale` is declared now so the contract never changes shape, and is produced only once a stamp exists (D6).
 
-**Cost and caching.** Each read runs `rev-parse` on the ref (milliseconds). A miss adds one `ls-tree` and, when present, one `cat-file`. Results are cached in memory by `(root, baseOid)` (`baseOid` `unborn` for a repository with no commit, so its first commit misses the cache), at most 256 entries, so a repeated read for an unchanged default branch costs one `rev-parse`. The next fetch moves `baseOid` and the cache misses by itself. Every git call has a 15-second deadline and honors the caller's signal.
+**Cost and caching.** Each read runs `rev-parse` on the ref (milliseconds). A miss adds one `ls-tree` and, when present, one `cat-file`. Results are cached in memory by `(root, baseOid)` (`baseOid` `unborn` for a repository with no commit, so its first commit misses the cache), at most 256 entries. The next fetch moves `baseOid` and the cache misses by itself. Every git call has a 15-second deadline and honors the caller's signal.
 
 **Scope.** Only the repository root is checked. Per-package scopes in a monorepo wait for Q5.
 
@@ -145,7 +143,7 @@ interface RepoSetupView {
 }
 ```
 
-`show` is true only when the check says `needed`, no quiet period is running, "never" is not set, and `openPreviousSetupRun` finds no `openTask` (when it finds one, `prompt.setupTask` is that task). The first matching reason, in that order, fills `hiddenBecause`. A `ship` task stays open until its pull request merges, so the usual open setup pull request already hides the nudge through its open task. A finished setup task's recorded pull request does not hide it: `primaryRepoPrForTask` derives `prState` from the binding, so a pull request closed unmerged still reads `open` there. Only GitHub can say whether it is still open. Rendering the view reads local state only (the check, the row and `openPreviousSetupRun`), never the network. The full lookup with its GitHub step, `findPreviousSetupRun` (4.3), runs when a setup task is filed and again before every launch of one, backlog launches and retries included.
+`show` is true only when the check says `needed`, no quiet period is running, "never" is not set, and `openPreviousSetupRun` finds no `openTask` (when it finds one, `prompt.setupTask` is that task). The first matching reason, in that order, fills `hiddenBecause`. A `ship` task stays open until its pull request merges, so the usual open setup pull request already hides the nudge through its open task. Closing that pull request unmerged does not end the task (the poller in `src/server/pr.ts` only records the closed state): it stays open, keeps hiding the nudge, and Start answers `existing` with it until the operator cancels it. A finished (done, cancelled or failed) setup task's recorded pull request does not hide it: `primaryRepoPrForTask` derives `prState` from the binding, so a pull request closed unmerged still reads `open` there. Only GitHub can say whether it is still open. Rendering the view reads local state only (the check, the row and `openPreviousSetupRun`), never the network. The full lookup with its GitHub step, `findPreviousSetupRun` (4.3), runs when a setup task is filed and again before every launch of one, backlog launches and retries included.
 
 Routes (phase 3a, gated by the new flag):
 
@@ -225,7 +223,7 @@ Every Start answer, 200, 409 or 503, carries `receipt` from `repoSetupReceipt`, 
 
 ### 4.5 The CLI nudge (phase 4)
 
-- **Carrier: a row in the band above the prompt,** drawn by the v2 mod as a third child of the `AbovePrompt` render, under the band, with three buttons: **s Start agent setup**, **l Not now**, **n Never for this repo**. Letters, because the start menu holds digits and the banner holds `i`.
+- **Carrier: a row in the band above the prompt,** drawn by the v2 mod as a third child of the `AbovePrompt` render, under the band, with three buttons: **s Start agent setup**, **l Not now**, **n Never for this repository** (the 4.7 labels). Letters, because the start menu holds digits and the banner holds `i`.
 - **Why this carrier:**
   - The banner card is pinned at three rows, can be hidden, and v2 ignores the daemon's `banner` lines.
   - The start menu stores nothing when left, has no place for "not now" or "never", and modv2-launcher decision 8 keeps it to new work and Just chat.
@@ -259,7 +257,7 @@ flowchart LR
 
 ### 4.7 Words
 
-The nudge shares no words with the existing setup surfaces. It never says "Setup" alone, "Open Setup", "Fix in Setup", "setup check", "Machine setup", "setup reminder", "Re-check", "Repositories" or "mctl setup", and it never names "the setup skill" bare, which the UpstartClaw check already does. It always names the repository. All copy comes from one shared function, `repoSetupCopy(view)` in `src/shared/repo-setup.ts`, used by the dashboard and the mod.
+The nudge shares no words with the existing setup surfaces. It never says "Setup" alone, "Open Setup", "Fix in Setup", "setup check", "Machine setup", "setup reminder", "Re-check", "Repositories" or "mctl setup", and it never names "the setup skill" bare, which the UpstartClaw check already does. It always names the repository. All copy comes from one shared function in `src/shared/repo-setup.ts`, `repoSetupCopy({ repoName, reasons })`: the dashboard passes the view's `repoName` and `check.reasons`, the mod the registration block's `repoName` and `reasons`. It returns `line`, `start` ("Start agent setup"), `later` ("Not now"), `laterHint` ("Hide for 7 days", Not now's dashboard tooltip) and `never` ("Never for this repository"), which both surfaces show unchanged; the CLI adds its hotkey letters.
 
 ### 4.8 The preview flag, and what is not gated
 
@@ -290,7 +288,7 @@ export const REPO_SETUP_QUIET_MS = 7 * 24 * 60 * 60 * 1000;
 export const REPO_SETUP_PR_MARKER = "mission-control-agent-setup";
 export const REPO_SETUP_TASK_LABEL = "agent-setup";
 export function repoSetupCopy(input: { repoName: string; reasons: RepoSetupReason[] }):
-  { line: string; start: string; later: string; never: string };   // line fits 72 columns
+  { line: string; start: string; later: string; laterHint: string; never: string };   // line fits 72 columns
 ```
 
 **Registration answer**, one optional block on `HomeSessionRegistrationAnswer`:
@@ -341,7 +339,7 @@ Goal: one deterministic answer per repository, the per-repository choices, and t
 
 Work: the section 6 table row above, step by step in [phase-1-setup-check-and-contract.md](phase-1-setup-check-and-contract.md) section 5.
 
-Exit: every test in [phase-1-setup-check-and-contract.md](phase-1-setup-check-and-contract.md) section 7 passes. Together they prove the guarantees of 4.1 and 4.2: each reason, a valid and an invalid facts file, and a complete repository; only committed default-branch files count; non-checkouts and an unanswered git never nudge, while a checkout with no commit always does and one with commits but no default-branch ref is judged at its `HEAD` commit, quiet when complete; the choice rule for repeats, different choices and Ask again, with every choice's `recorded` receipt; an open setup task hides the nudge and a cancelled one with a recorded pull request does not; one durable setup-task identity and its candidates; linked worktrees share one answer; the registration block only under the 4.5 conditions; the gatherer's and standards reader's tests unchanged; and the flag off giving 404 and no block.
+Exit: every test in [phase-1-setup-check-and-contract.md](phase-1-setup-check-and-contract.md) section 7 passes. Together they prove the guarantees of 4.1 and 4.2: each reason, a valid and an invalid facts file, and a complete repository; only committed default-branch files count; non-checkouts and an unanswered git never nudge; the check answers `needed` for a checkout with no commit and judges one with commits but no default-branch ref at its `HEAD` commit, and either then shows under the same `show` rule as any repository (Not now, Never or an open setup task still hide it); the choice rule for repeats, different choices and Ask again, with every choice's `recorded` receipt; an open setup task hides the nudge and a cancelled one with a recorded pull request does not; one durable setup-task identity and its candidates; linked worktrees share one answer; the registration block only under the 4.5 conditions; the gatherer's and standards reader's tests unchanged; and the flag off giving 404 and no block.
 
 
 ### 6.2 Phase 2: setup task
@@ -417,7 +415,7 @@ Settled by this plan, with the reason in the section named:
 - The check reads the committed default branch, not a working copy (4.1).
 - The setup task is kind `ship` (4.3).
 - A previous run's open pull request is found by a change to any setup file, which every setup pull request has, and also by Mission Control's own record confirmed against GitHub's open list, the marker or the setup branch prefix; the daemon reruns the lookup at every launch (4.3).
-- A git checkout with no commit is nudged, and only it gets `no-commits` from Start until its first commit; one with commits but no default-branch ref is checked at its `HEAD` commit like any other ref (4.1, 4.3).
+- The check answers `needed` for a git checkout with no commit, which then shows under the usual `show` rule, and only it gets `no-commits` from Start until its first commit; one with commits but no default-branch ref is checked at its `HEAD` commit like any other ref (4.1, 4.3).
 - Dismissal and "never" live in a daemon table, not in a setting (4.2).
 - The dashboard nudge renders in the new-task form (4.4); the CLI nudge is a row above the prompt (4.5).
 - Phase 3 splits into 3a and 3b so the contract lands first (6).
@@ -440,7 +438,7 @@ Adopted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`. The alte
 |---|---|
 | Two machines file setup tasks for one repository at once | The GitHub check runs at filing, again at launch, and again as the task's first step; the after-work Pull Request action updates an open pull request for the same branch. A rare duplicate is one draft pull request, closed by hand. |
 | A previous run's pull request lacks the marker, and came from another machine on a branch the native lease named | Still found by its setup-file change, which every setup run's pull request has (A3, 4.3 step 4), at filing and at launch. |
-| A previous setup run's pull request was closed without merging | The record still reads it `open` (`prState` comes from the binding), but it neither hides the nudge nor refuses Start; Start refuses only while GitHub lists it open (4.2, 4.3). |
+| A previous setup run's pull request was closed without merging | Closing it does not end its setup task, which hides the nudge and is Start's `existing` answer until cancelled. Once the task is done, cancelled or failed, its record (still `open`) neither hides the nudge nor refuses Start; GitHub's open list decides (4.2, 4.3). |
 | An open pull request edits `AGENTS.md`, `CLAUDE.md` or `.agents/` without being a setup run (a hand edit) | Setup refuses with that pull request's link. That is the intended stop: setup would rewrite the same files, so the two would conflict. Start works again once it merges or closes. |
 | `gh` is not signed in | Filing refuses with the reason rather than risking a duplicate. |
 | The default branch's cache is behind (no recent fetch) | The nudge may show for a repository set up upstream; Start's preflight reads the same ref, and the skill's idempotence plus the empty-diff rule mean no pull request opens. |
@@ -452,4 +450,4 @@ Adopted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`. The alte
 
 ## 12. Verification
 
-Each phase adds focused `test/` coverage using `tempDir` and the preload: the check against temporary repositories, the migration on fresh and upgraded databases, the routes through `parseBody`, the route table and schema table, and the filer with a fake `gh` and fake agents. Phase 3b adds one Playwright spec (6.3), and phase 4 adds engine tests. No phase spends model tokens. Each pull request runs typecheck, lint, konsistent, build and smoke, and relies on CI for the full unit and E2E suites.
+Each phase file's section 7 lists its focused tests and commands (`tempDir` and the preload; one Playwright spec in 3b; engine tests in 4). No phase spends model tokens. Each pull request runs typecheck, lint, konsistent, build and smoke, and relies on CI for the full unit and E2E suites.

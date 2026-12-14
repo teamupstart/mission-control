@@ -232,7 +232,8 @@ the action and gives you two seconds once **Stop voice submission** is visible. 
 button goes out of view during the countdown, Dispatch stops the send and keeps the draft open.
 Say “stop”, “cancel”, “wait”, “hold on” or “don't send”, or choose **Stop voice submission**.
 Stop also works while Dispatch is preparing
-the submission, until the daemon begins the task write. A “cancel” spoken during a pending
+the submission, until the daemon begins the task write. If Dispatch cannot confirm Stop,
+it shows a warning while waiting for the task response. A “cancel” spoken during a pending
 send keeps the draft open even if recognition finishes after the send was stopped or refused.
 A fresh idle “cancel” closes the form and preserves the draft. A valid spoken correction
 restarts a running countdown. During preparation, it keeps the corrected draft open for

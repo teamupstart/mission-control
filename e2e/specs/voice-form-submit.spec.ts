@@ -1013,6 +1013,55 @@ test.describe("native dispatch preparation", () => {
   ].join("\n"), { mode: 0o755 });
   test.use({ daemonEnv: { MISSION_GIT_BIN: git } });
 
+  for (const status of [503, 409]) {
+    test(`a Stop response of ${status} leaves native preparation visible until the task outcome`, async ({ dashboard: page, daemon }) => {
+      await page.setViewportSize({ width: 1280, height: 960 });
+      const hold = join(daemon.repo, ".git", "hold-dispatch-check");
+      const entered = join(daemon.repo, ".git", "dispatch-check-entered");
+      const release = join(daemon.repo, ".git", "release-dispatch-check");
+      const ready = offered(page);
+      const listener = await beListener(daemon);
+      try {
+        await ready;
+        const posts = observeDispatch(page);
+        const { dialog, task, submission, stop } = await openDispatch(page, () => sayAccepted(daemon, "Dispatch submission fixture Check login"));
+        await page.route("**/api/voice/forms", route => route.request().postDataJSON().kind === "stop"
+          ? route.fulfill({ status, json: { error: "Fixture did not confirm Stop" } })
+          : route.continue());
+        await page.route("**/api/tasks", route => {
+          if (route.request().method() === "POST") writeFileSync(hold, "");
+          return route.continue();
+        });
+        const outcome = page.waitForResponse(response =>
+          response.url().endsWith("/api/tasks") && response.request().method() === "POST");
+        await sayAccepted(daemon, "Add to backlog");
+        await expect.poll(() => existsSync(entered)).toBe(true);
+        await expect(submission).toContainText("Preparing Add to backlog");
+
+        await stop.click();
+        await expect(submission).toContainText("Stop could not be confirmed. This submission may still go through.");
+        await expect(submission).toContainText("Preparing Add to backlog");
+        await expect(stop).toBeEnabled();
+        await expect(task).toHaveValue("Check login");
+        expect(await (await page.request.get(daemon.baseURL + "/api/tasks")).json()).toEqual([]);
+        if (process.env.MC_E2E_EVIDENCE && status === 503) {
+          await page.mouse.move(0, 0);
+          await dialog.screenshot({ path: join(artifactsDir("voice-form-stop-failure"), "stop-unconfirmed.png") });
+        }
+
+        writeFileSync(release, "");
+        expect((await outcome).ok()).toBe(true);
+        await expect(dialog).toBeHidden();
+        expect(posts).toHaveLength(1);
+        const stored: { intent: string }[] = await (await page.request.get(daemon.baseURL + "/api/tasks")).json();
+        expect(stored.map(row => row.intent)).toEqual(["Check login"]);
+      } finally {
+        writeFileSync(release, "");
+        listener.stop();
+      }
+    });
+  }
+
   test("an unresolved Stop during inferred native preparation prevents the task write", async ({ dashboard: page, daemon }) => {
     await page.setViewportSize({ width: 1280, height: 960 });
     const ready = offered(page);

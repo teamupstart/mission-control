@@ -1086,3 +1086,34 @@ test("an opened band shows a section longer than the inbox card's display budget
   expect(await ui.find({ type: "Text", text: /cut here/ })).toBeUndefined();
   await ui.unmount();
 });
+
+test("/mission-control-added opens and closes the band from the keyboard, with no click", async ($, on) => {
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock, seen } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  expect(seen.commands).toContain("mission-control-added");
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  await drawnTwice($, clock, props, BAND_LINE);
+  const ui = await $.ui.mount(props);
+  // Collapsed, the line names the command, so a person on the classic renderer knows how to open it.
+  expect(await ui.find({ type: "Text", text: /\/mission-control-added to read/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();
+  const run = () => $.command.run({ command: "mission-control-added", args: "" });
+  expect(JSON.stringify(await run())).toMatch(/Showing what Mission Control added/);
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: "! Task skill (skipped): too large to send" })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeDefined();
+  expect(JSON.stringify(await run())).toMatch(/Hid what Mission Control added/);
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("/mission-control-added with nothing read says so and changes nothing", async ($, on) => {
+  workerRead.current = { status: 409, body: { error: "gone", code: "session_not_live" } };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  await runFlow($, clock);
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }))).toMatch(/has anything from Mission Control to show/);
+});

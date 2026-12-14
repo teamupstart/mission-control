@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeDispatchLaunchContextSection } from "../src/shared/home-dispatch.ts";
-import { HIDE_BAND, SHOW_BAND, collapsedLine, drawBand, hasSomethingToShow, orderedSections, problemLine, type BandElements } from "../src/modv2/hooks/launch-band-draw.ts";
+import { ADDED_COMMAND, HIDE_BAND, SHOW_BAND, collapsedLine, drawBand, hasSomethingToShow, orderedSections, problemLine, type BandElements } from "../src/modv2/hooks/launch-band-draw.ts";
 import { LAUNCH_SECTION_CHAR_BUDGET, summaryTokens } from "../src/modv2/hooks/inbox-launch.ts";
 
 const section = (over: Partial<HomeDispatchLaunchContextSection>): HomeDispatchLaunchContextSection => ({
@@ -61,11 +61,17 @@ test("collapsed, the band shows the line and no section text; open, every text w
   assert.ok(open.indexOf("! Shaping") < open.indexOf("Standing instructions\n"), "problems list first");
 });
 
-test("a skipped section's text is never drawn, and a surface without buttons stays collapsed", () => {
+test("a skipped section's text is never drawn", () => {
   const withText = section({ id: "s", label: "Skipped one", state: "skipped", text: "never delivered" });
   assert.ok(!flat(drawBand(els, [sent, withText], true, () => undefined)).includes("never delivered"));
+});
+
+test("the collapsed line names the keyboard command, the open one does not, and a surface without buttons opens by state", () => {
+  assert.ok(flat(drawBand(els, [sent], false, () => undefined)).includes("/" + ADDED_COMMAND.name + " to read"));
+  assert.ok(!flat(drawBand(els, [sent], true, () => undefined)).includes(ADDED_COMMAND.name));
   const plain: BandElements = { Box: els.Box, Text: els.Text };
-  assert.ok(!flat(drawBand(plain, [sent], true, () => undefined)).includes("Always run the tests."));
+  assert.ok(!flat(drawBand(plain, [sent], false, () => undefined)).includes("Always run the tests."));
+  assert.ok(flat(drawBand(plain, [sent], true, () => undefined)).includes("Always run the tests."));
 });
 
 test("the toggle's press runs the callback", () => {

@@ -15,6 +15,18 @@ import { LAUNCH_HEADING, summaryTokens } from "./inbox-launch.ts";
  * daemon, a resumed transcript) draws as Claude Code draws it, and so does a row whose read failed.
  */
 
+/**
+ * The keyboard way to open and close the band. A button press needs the mouse, which Claude Code's
+ * classic renderer does not take (only fullscreen does), so the collapsed line names this command.
+ */
+export const ADDED_COMMAND = {
+  name: "mission-control-added",
+  description: "Show or hide what Mission Control added to the latest task it started",
+  argumentHint: "",
+  isTerminalOnly: true,
+} as const;
+export const ADDED_HINT = `  /${ADDED_COMMAND.name} to read`;
+
 export const SHOW_BAND = "Show what was added";
 export const HIDE_BAND = "Hide what was added";
 
@@ -52,15 +64,17 @@ function lineChildren(els: BandElements, sections: readonly HomeDispatchLaunchCo
     els.Text({ dimColor: true, children: open ? "▾ " : "▸ " }),
     els.Text({ dimColor: true, bold: true, children: LAUNCH_HEADING }),
     ...tokens.map((part) => els.Text({ ...(part.role === "waiting" ? { color: BRAND.amber } : { dimColor: true }), children: part.text })),
+    ...(open ? [] : [els.Text({ dimColor: true, children: ADDED_HINT })]),
   ];
 }
 
 /** The band: its line, and under it, when open, the problems and then each section's text word for word and in full: nothing is cut, so the whole launch text can be read. */
 export function drawBand(els: BandElements, sections: readonly HomeDispatchLaunchContextSection[], open: boolean, onToggle: () => void): unknown {
-  const shown = open && els.Button !== undefined;
+  // Opening needs no button: the keyboard command opens it too, so a surface without buttons can show it.
+  const shown = open;
   const line = els.Button !== undefined
     ? els.Button({ key: "launch-band-toggle", label: shown ? HIDE_BAND : SHOW_BAND, onPress: onToggle, children: lineChildren(els, sections, shown) })
-    : els.Box({ key: "launch-band-line", flexDirection: "row", children: lineChildren(els, sections, false) });
+    : els.Box({ key: "launch-band-line", flexDirection: "row", children: lineChildren(els, sections, shown) });
   const lines: RenderChildren[] = [line];
   if (shown) {
     const ordered = orderedSections(sections);

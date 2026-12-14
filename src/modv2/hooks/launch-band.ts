@@ -4,6 +4,8 @@ import type { HomeDispatchLaunchContextSection } from "@shared/home-dispatch.ts"
 import { KEEP } from "./launcher-card.ts";
 import { drawBand, hasSomethingToShow, type BandElements } from "./launch-band-draw.ts";
 
+export { ADDED_COMMAND } from "./launch-band-draw.ts";
+
 export type { BandElements } from "./launch-band-draw.ts";
 
 /**
@@ -95,5 +97,29 @@ export async function withLaunchBand($: EngineInterface, ui: BandElements, row: 
     return ui.Box({ key: "mission-control-launch", flexDirection: "column", children: [row, band] }) as RenderElement;
   } catch {
     return row;
+  }
+}
+
+export const NOTHING_ADDED = "No task started in this session has anything from Mission Control to show yet.";
+export const BAND_OPENED = "Showing what Mission Control added to the latest task, under its row.";
+export const BAND_CLOSED = "Hid what Mission Control added to the latest task.";
+
+/**
+ * `/mission-control-added`: opens or closes the band of the latest started task whose read has landed
+ * and has something to show. The keyboard path for a terminal that takes no mouse clicks.
+ */
+export async function toggleLatestBand($: EngineInterface): Promise<{ text: string }> {
+  try {
+    const stored = await read($, bandAtom);
+    const latest = Object.keys(stored.workers).reverse().find((toolUseId) => {
+      const sections = stored.contexts[stored.workers[toolUseId]!];
+      return sections !== undefined && sections !== null && hasSomethingToShow(sections);
+    });
+    if (latest === undefined) return { text: NOTHING_ADDED };
+    const wasOpen = stored.open.includes(latest);
+    await update($, bandAtom, (s) => withToggledBand(s, latest));
+    return { text: wasOpen ? BAND_CLOSED : BAND_OPENED };
+  } catch {
+    return { text: NOTHING_ADDED };
   }
 }

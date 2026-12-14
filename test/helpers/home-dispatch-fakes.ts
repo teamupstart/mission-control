@@ -16,7 +16,8 @@
 // merges second rebases onto the first; the merge is mechanical.
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
+import { CATALOG_SCHEMAS } from "../../src/shared/home-dispatch-catalog.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
@@ -270,6 +271,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/sessions": json(CANNED_REGISTRATION),
   "GET /dispatch/sessions": json({ sessions: [] }),
   "GET /dispatch/sessions/stream": () => ({ raw: `data: ${JSON.stringify({ type: "snapshot", sessions: [] })}\n\n`, contentType: "text/event-stream" }),
+  "GET /dispatch/catalog/:name": json({ kinds: [{ slug: "ship", name: "ship", default: true }] }),
   "GET /dispatch/inbox": json(CANNED_INBOX),
   "POST /dispatch/answers": json(CANNED_RECEIPT),
   "GET /dispatch/config": json(CANNED_CONFIG),
@@ -308,6 +310,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/sessions": HomeSessionRegistrationAnswerSchema,
   "GET /dispatch/sessions": SessionListSchema,
   "GET /dispatch/sessions/stream": null,
+  "GET /dispatch/catalog/:name": z.union(Object.values(CATALOG_SCHEMAS) as unknown as [ZodType, ZodType]),
   "GET /dispatch/inbox": HomeDispatchInboxSchema,
   "POST /dispatch/answers": HomeDispatchReceiptSchema,
   "GET /dispatch/config": HomeDispatchConfigSchema,

@@ -763,6 +763,9 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "GET", path: "/dispatch/sessions", owner: "P10" },
   // `mctl ls --watch`: the same rows as server-sent events (`SessionStreamEventSchema`).
   { method: "GET", path: "/dispatch/sessions/stream", owner: "P10" },
+  // `mctl get`: the named values each option accepts, read from the registry that owns them
+  // (`src/shared/home-dispatch-catalog.ts`).
+  { method: "GET", path: "/dispatch/catalog/:name", owner: "P10" },
   { method: "GET", path: "/dispatch/inbox", owner: "P4" },
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },

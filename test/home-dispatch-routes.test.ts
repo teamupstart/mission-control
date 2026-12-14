@@ -47,7 +47,7 @@ const EXTRAS_PATHS = [
 ];
 const EXTRAS_ROUTES = new Set(EXTRAS_PATHS);
 const concrete = (path: string) =>
-  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1");
+  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1").replace(":name", "kinds");
 const call = (route: { method: string; path: string }, headers: Record<string, string>) =>
   app.request(concrete(route.path), { method: route.method, headers });
 
@@ -75,6 +75,7 @@ const FILLED = new Set([
   ...EXTRAS_PATHS,
   "/dispatch/sessions",
   "/dispatch/sessions/stream",
+  "/dispatch/catalog/:name",
   "/dispatch/inbox",
   "/dispatch/answers",
   "/dispatch/config",
@@ -186,4 +187,21 @@ test("the inbox reports the keyboard shortcuts as on with headless-mode alone, a
   } finally {
     setFlag(false);
   }
+});
+
+// `mctl get`: the catalogs are built by the daemon from the registries that own the items.
+test("GET /dispatch/catalog/:name answers each catalog in its shared schema, and 404s an unknown one", async () => {
+  const { CATALOG_NAMES, CATALOG_SCHEMAS } = await import("../src/shared/home-dispatch-catalog.ts");
+  setFlag(true);
+  for (const name of CATALOG_NAMES) {
+    const res = await app.request("/dispatch/catalog/" + name, { headers: authed });
+    assert.equal(res.status, 200, name);
+    assert.ok(CATALOG_SCHEMAS[name].safeParse(await res.json()).success, name);
+  }
+  const kinds = (await (await app.request("/dispatch/catalog/kinds", { headers: authed })).json()) as {
+    kinds: Array<{ slug: string; default: boolean }>;
+  };
+  assert.deepEqual(kinds.kinds.filter((k) => k.default).map((k) => k.slug), ["ship"]);
+  assert.equal((await app.request("/dispatch/catalog/nope", { headers: authed })).status, 404);
+  assert.equal((await app.request("/dispatch/catalog/kinds", { headers: loopback })).status, 401);
 });

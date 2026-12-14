@@ -1,6 +1,7 @@
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { HomeDispatchGlobalSchema, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
+import { nearest } from "../present/suggest.ts";
 import type { CommandSpec } from "./types.ts";
 
 // Owner: P10. One global read of the daemon's inbox: what is in flight across Mission Control.
@@ -29,7 +30,9 @@ export const command: CommandSpec = {
   run: async (args, io) => {
     const unknown = args.find((a) => !FLAGS.has(a));
     if (unknown !== undefined || (args.includes("--json") && args.includes("--line"))) {
-      io.stderr(`mctl status: ${unknown !== undefined ? `unexpected argument ${unknown}` : "--json and --line cannot be combined"}\nusage: ${command.usage}\n`);
+      const close = unknown?.startsWith("--") ? nearest(unknown.slice(2), [...FLAGS], (f) => [f.slice(2)]) : null;
+      const what = unknown !== undefined ? `unexpected argument ${unknown}${close ? `. Did you mean ${close}?` : ""}` : "--json and --line cannot be combined";
+      io.stderr(`mctl status: ${what}\nusage: ${command.usage}\n`);
       return 2;
     }
     const reading = await readGlobal(io);

@@ -355,6 +355,80 @@ export function renderEvidenceCaptureRepairPacket(input: {
   };
 }
 
+import type { PullRequestDraftFinding } from "./context.ts";
+
+export interface PullRequestDraftPreflightPacketInput {
+  workflowName: string;
+  workflowVersion: number;
+  runId: string;
+  repository: string;
+  repoSlot: string;
+  writingDigest: string;
+  round: number;
+  segment: number;
+  attempt: number;
+  limit: number;
+  summary: string;
+  findings: readonly PullRequestDraftFinding[];
+  workflowEvidence: boolean;
+}
+
+/** Render a repairable pull request draft preflight packet for the owning session. */
+export function renderPullRequestDraftPreflightPacket(
+  input: PullRequestDraftPreflightPacketInput,
+): RenderedWorkflowFeedback {
+  let truncated = false;
+  const bounded = (value: string): string => {
+    const result = clipPacketField(value);
+    truncated ||= result.truncated;
+    return result.value;
+  };
+  const lines = [
+    "# Pull request draft preflight needs changes",
+    "",
+    `Workflow: ${bounded(input.workflowName)} v${input.workflowVersion}`,
+    `Run: ${input.runId}`,
+    `Repository: ${bounded(input.repository)} (${bounded(input.repoSlot)})`,
+    `Round: ${input.round}, segment: ${input.segment} (automatic preflight repair ${input.attempt} of ${input.limit})`,
+    "",
+    "No reviewer Personas have run on this submission yet, and no Persona repair round was spent.",
+    "",
+    "## Summary",
+    bounded(input.summary),
+  ];
+  if (input.findings.length > 0) {
+    lines.push("", "## Actionable findings");
+    input.findings.forEach((finding, index) => {
+      lines.push(`${index + 1}. ${bounded(finding.title)}`);
+      lines.push(`   Detail: ${bounded(finding.detail)}`);
+      lines.push(`   Required action: ${bounded(finding.requiredAction)}`);
+      if (finding.evidenceRef) {
+        lines.push(`   Reference: ${bounded(finding.evidenceRef)}`);
+      }
+      if (finding.operatorDecisionId) {
+        lines.push(`   Cited operator decision: ${bounded(finding.operatorDecisionId)}`);
+      }
+    });
+  }
+  lines.push(
+    "",
+    "## How to repair",
+    `- Revise the staged pull request text using \`stage_pull_request_draft\` with version 1, repoSlot \`${bounded(input.repoSlot)}\`, and the pinned writing digest \`${bounded(input.writingDigest)}\` (re-read via \`get_pull_request_writing\` if needed).`,
+    "- Register any missing supporting proof or updated coverage via `submit_workflow_evidence` using the issued repository scope. Eligible screenshots, command outputs, and coverage already registered for this round carry forward automatically.",
+    "- If any finding is unsupported by this task's actual operator decisions, transcript, or evidence, contest it by passing `contestations: [{ finding, rationale, evidenceRefs }]` to `stage_pull_request_draft` (keeping or revising the candidate).",
+    "- Do not publish the pull request yet. Once you finish and stop, Mission Control will automatically recapture a fresh immutable segment in this same round and rerun preflight without operator intervention.",
+  );
+  return {
+    ...finalizePacket(
+      lines.join("\n"),
+      truncated,
+      "Revise the staged PR draft, register any supporting evidence, or contest unsupported findings via stage_pull_request_draft, then stop. Mission Control owns automatic recapture and preflight rerun.",
+      input.workflowEvidence,
+    ),
+    failedPersonaCount: 0,
+  };
+}
+
 export function renderEvidenceReadinessPacket(
   input: EvidenceReadinessPacketInput,
 ): RenderedWorkflowFeedback {

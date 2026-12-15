@@ -849,9 +849,18 @@ checkout's Git HEAD and content tree. If either
 changes before a fresh review, stage a corrected candidate or reaffirm the same candidate under
 its original writing pin. The candidate and its checkout proof are saved together. Preflight
 validates the writing pin and assesses the exact title,
-body, and planned comment against the pinned instructions and task and repository requirements
-before Persona review. This content check runs even when all evidence claims map directly.
-Preflight reports draft changes needed for another review. If assessment is unavailable, an
+body, and planned comment against the pinned instructions, task-scoped operator decisions,
+session transcript, and repository requirements before Persona review. This content check runs
+even when all evidence claims map directly. When Preflight returns `needs_changes`, the run
+parks in `waiting_for_session` (`pull_request_draft_preflight`) rather than `capture_error`,
+delivers the actionable findings directly to the owning session, preserves and reuses eligible
+registered screenshots and evidence across same-round segments without spending a Persona repair
+round, and automatically recaptures and reruns Preflight once the session revises the staged
+draft, registers supporting evidence, or submits structured `contestations` for unsupported
+findings. Automatic Preflight repairs are bounded to 3 attempts; if unresolved after the retry
+limit, the run escalates to `blocked` (`pull_request_draft_preflight_exhausted`) with the latest
+findings and any author contestations. Genuine capture failures such as missing staged drafts,
+pin mismatches, or an unavailable assessment model remain distinct in `capture_error`, and an
 unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
 checkout needs no publication even if the author staged a candidate. An action with Pull Request
 completion asks the session to acknowledge the no-change result. Custom actions with a different

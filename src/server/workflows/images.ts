@@ -1101,10 +1101,11 @@ export async function inheritSubmissionEvidence(
   store: WorkflowStore,
   submission: WorkflowSubmission,
   now = Date.now(),
+  options: { verifySources?: boolean } = {},
 ): Promise<number> {
   let resolved = store.evidenceInheritanceSource(submission);
   const visited = new Set<string>([submission.id]);
-  let verifySources = false;
+  let verifySources = options.verifySources === true;
   let total = 0;
   // A failed image capture never reached inheritance. Walk through that incomplete packet
   // to the last completed capture, giving the child's and nearest parent's evidence priority.

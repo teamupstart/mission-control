@@ -9,12 +9,9 @@
  *
  * The daemon settling those is the real fix (`review-session-orphan.test.ts`). This pins the
  * half that makes it unreproducible: the figure and what opens under it read ONE fold, and that
- * fold's review input is narrowed to reviews whose session is still here - which also covers
- * the seconds after a restart, before the first discovery sweep has said which agents are out
- * there. The segment now counts more than reviews (it is the attention inbox's total), which
- * makes the same-source property MORE load-bearing, not less: four kinds of obligation are
- * summed into one figure, and a fold nobody hands the narrowed list would put an unanswerable
- * row in the list AND in the count.
+ * fold joins pending reviews to the stream's live sessions. That drops orphans during startup
+ * and keeps questions from sessions that are outside the fleet, including Copilot. The fold's
+ * behavior is exercised in `attention-inbox.test.ts`.
  *
  * Driven from source for the reason `topbar-popover-dismiss.test.ts` gives: App sits behind
  * an SSE stream that hangs headless automation, and there is no jsdom here.
@@ -30,29 +27,10 @@ const topbar = readFileSync(
   "utf8",
 );
 
-test("the inbox's review input is pending reviews narrowed to sessions that still exist", () => {
-  const start = app.indexOf("const answerableReviews");
-  assert.notEqual(start, -1, "the narrowed list is gone - the chip is counting orphans again");
-  const body = app.slice(start, app.indexOf("}, [", start));
-
-  // Narrowed against the session list, not against `visible`: a typed filter must not make
-  // a blocked agent's question vanish from the count.
-  assert.match(body, /sessions\.map\(\(s\) => s\.id\)/);
-  assert.match(body, /pendingReviews\.filter/);
-  assert.match(body, /live\.has\(r\.sessionId\)/);
-});
-
-test("the fold is handed that one list, and the count and the click are both the fold", () => {
-  // The narrowed list reaches the topbar through `foldAttention`, so the seam to pin is that
-  // call's input: hand it `pendingReviews` and every unanswerable question is back, in the figure
-  // and in the list under it at the same time. The input is its own memo, `attentionInput`, so
-  // the `need you` tooltip can fold the same input again with every category on.
-  const input = app.slice(app.indexOf("const attentionInput = useMemo"));
-  assert.match(
-    input.slice(0, input.indexOf("    [\n")),
-    /reviews: answerableReviews/,
-    "the fold must be handed the narrowed list, not `pendingReviews`",
-  );
+test("the fold joins questions to the live stream, and the count and the click both use the fold", () => {
+  const memo = app.slice(app.indexOf("const attentionInput = useMemo"));
+  const input = memo.slice(0, memo.indexOf("    [\n"));
+  assert.match(input, /reviewSessions: streamSessions/);
   assert.match(app, /: foldAttention\(attentionInput\)/, "the inbox fold must be the fold of that one input");
 
   // The segment now lives inside `FleetPulse` and takes ONE `inbox` prop, so the four readings
@@ -93,7 +71,7 @@ test("the fold is handed that one list, and the count and the click are both the
   }
   assert.doesNotMatch(
     chip,
-    /pendingReviews|answerableReviews|attention\.total/,
+    /pendingReviews|attention\.total/,
     "the segment reads its prop only",
   );
 

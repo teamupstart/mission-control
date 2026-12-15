@@ -2372,8 +2372,8 @@ export class Registry extends EventEmitter {
   }
 
   /** Announce that the bounded Worktrees route should be re-observed. */
-  emitWorktreesChanged(): void {
-    this.emitEvent({ type: "worktrees_changed" });
+  emitWorktreesChanged(source?: "automatic_cleanup"): void {
+    this.emitEvent(source ? { type: "worktrees_changed", source } : { type: "worktrees_changed" });
   }
 
   /** Announce saved indexed directories, so every open window drops a list that no longer applies. */
@@ -10677,9 +10677,11 @@ export class Registry extends EventEmitter {
   recordEpisode(id: string, e: RecordEpisode, now = Date.now()): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
+    const owningTaskId = this.taskForSession(s.id, s.cwd)?.id ?? null;
     dbRecordEpisode({
       noteKey: noteKeyFor(s),
       sessionId: s.id,
+      taskId: owningTaskId,
       marker: e.marker,
       situation: e.situation,
       surface: e.surface,

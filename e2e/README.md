@@ -593,6 +593,34 @@ env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
   | tee e2e/.artifacts/native-worktree-dispatch/focused-playwright-transcript.txt
 ```
 
+### Automatic worktree cleanup
+
+`e2e/.artifacts/automatic-worktree-cleanup/` carries four frames of Settings > Worktrees >
+Automatic cleanup against the isolated daemon:
+
+- `00-retention-question.png`: choosing Dry run while it is unanswered asks whether Dry run and
+  Off also pause task worktree retention, and saves nothing until it is answered;
+- `01-dry-run.png`: a Dry run that would reclaim a clean orphaned checkout, a check residue, a
+  finished check's worktree Git still registers, a dead registration and an empty pool folder. It skips an orphan holding a file no commit has,
+  marked **needs you**, and a folder changed in the last ten minutes;
+- `02-on.png`: the same sweep in On, with four items in the holding area, the registered check
+  worktree moved there with Git, and the orphan with uncommitted work untouched;
+- `03-restored.png`: after **Restore** put the orphaned checkout back whole.
+
+The spec builds real leftovers in real Git repositories and needs no agent. Each automatic
+removal re-reads process occupancy before, during and after its move, so a sweep takes tens of
+seconds. Regenerate with:
+
+```sh
+mkdir -p e2e/.artifacts/automatic-worktree-cleanup
+set -o pipefail
+env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
+  --config e2e/playwright.config.ts \
+  e2e/specs/automatic-worktree-cleanup.spec.ts \
+  --workers=1 --reporter=list \
+  | tee e2e/.artifacts/automatic-worktree-cleanup/focused-playwright-transcript.txt
+```
+
 ### Task worktree retention
 
 `e2e/.artifacts/task-worktree-retention/` carries the two frames of the 30-day rule: a checkout

@@ -453,6 +453,20 @@ export const executeWorktreeAction = (token: string, acknowledgements: WorktreeR
     acknowledgements,
   });
 
+/** Automatic worktree cleanup: run one sweep now (joining one already running). */
+export const runAutomaticCleanup = () =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>("/api/worktrees/automatic-cleanup/run", "POST", {});
+
+/** Held entries from `offset`, newest first; null when the request failed. */
+export const fetchHeldCheckouts = (offset: number, limit: number) =>
+  fetchJsonWithSignal<import("@shared/worktree-automatic-cleanup.ts").HeldPage>(
+    `/api/worktrees/automatic-cleanup/held?offset=${offset}&limit=${limit}`);
+
+/** Put one leftover the sweep holds back where it was taken from. */
+export const restoreHeldCheckout = (id: string) =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
+    "/api/worktrees/automatic-cleanup/held/" + encodeURIComponent(id) + "/restore", "POST", {});
+
 export const dismissWorktreeOperation = (id: string) =>
   worktreeRequest<Record<string, never>>(`/api/worktrees/operations/${encodeURIComponent(id)}/dismiss`, "POST", {});
 

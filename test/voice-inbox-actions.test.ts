@@ -67,6 +67,7 @@ test("a named checkbox selection takes precedence over an eligible Inbox reply b
   const router = registry.voiceRouter!;
   const steve = registry.getSession("sdk:Steve")!;
   const report = await reports.post(steve, { title: "Build report", body: "Ready." });
+  t.after(() => reports.markRead(report.id, "mark-read"));
   const checkbox = reviews.create(steve.id, "input", "Which checks?", "Which checks?", [{ id: "checks", question: "Which checks?",
     multiSelect: true, allowOther: true, options: [{ id: "build", label: "Build" }, { id: "lint", label: "Lint" }] }]);
   const windowId = "checkbox-and-reply";

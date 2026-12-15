@@ -3449,6 +3449,12 @@ const StoredPullRequestDraftSchema = z.union([
 type StoredPullRequestDraft = z.infer<typeof StoredPullRequestDraftSchema>;
 export type PullRequestCandidateCheckout = z.infer<typeof PullRequestCandidateCheckoutSchema>;
 
+function inspectorAudit(row: Record<string, unknown>) {
+  const audit = RepositoryQueryAuditMetadataSchema.parse(JSON.parse(String(row.audit_json)));
+  if (audit.handles.length !== row.handles) throw new Error("Missing Inspector evidence handle");
+  return audit;
+}
+
 export class WorkflowStore {
   private compactionCursor?: FinishedRunCursor;
   private deletionCursor?: FinishedRunCursor;
@@ -10024,11 +10030,26 @@ export class WorkflowStore {
   inspectorAudits(id: string) {
     const rows = this.db.prepare(`SELECT q.audit_json, (SELECT count(*) FROM workflow_repository_handles h
       WHERE h.operation_id=q.operation_id) AS handles FROM workflow_repository_queries q WHERE workload_id=? ORDER BY id`).all(id);
-    return rows.map(row => {
-      const audit = RepositoryQueryAuditMetadataSchema.parse(JSON.parse(String(row.audit_json)));
-      if (audit.handles.length !== row.handles) throw new Error("Missing Inspector evidence handle");
-      return audit;
-    });
+    return rows.map(inspectorAudit);
+  }
+
+  /** Recheck the journal in receipt order, holding only one bounded unit at a time. */
+  *inspectorAuditsByUnit(attempt: string) {
+    const rows = this.db.prepare(`SELECT u.ordinal, q.audit_json,
+        (SELECT count(*) FROM workflow_repository_handles h WHERE h.operation_id=q.operation_id) AS handles
+      FROM workflow_inspector_units u JOIN workflow_repository_queries q ON q.workload_id=u.call_id
+      WHERE u.attempt_id=? ORDER BY u.ordinal, q.id`).iterate(attempt);
+    let ordinal = 0;
+    let audits: ReturnType<typeof inspectorAudit>[] = [];
+    for (const row of rows) {
+      if (row.ordinal !== ordinal) {
+        if (audits.length) yield { ordinal, audits };
+        ordinal = Number(row.ordinal);
+        audits = [];
+      }
+      audits.push(inspectorAudit(row));
+    }
+    if (audits.length) yield { ordinal, audits };
   }
 
   verifyRepositoryCitations(id: string, refs: EvidenceRef[]) {

@@ -732,7 +732,9 @@ for (const calls of [128, 129]) {
     const f = fixture(t);
     const files: Record<string, string> = {};
     for (let i = 0; i < 4; i++) {
-      const declarations = i === 3 ? calls - 98 : 30;
+      // Each unit probes both briefs and both root guidance files. Each
+      // retired file also needs one absence check and a module search.
+      const declarations = i === 3 ? calls - 4 - 4 * 2 - 3 * 30 : 30;
       files[`retired${i}.ts`] = Array.from({ length: declarations }, (_, j) => `export interface Old${i}_${j} {}\n`).join("");
     }
     const { entries, units, assignmentFor } = await smallSerialPlan(t, f, baseCommit(f, files));
@@ -744,9 +746,9 @@ for (const calls of [128, 129]) {
       assert.equal(rendered.gap, null);
       assert.equal(u.sizing.tokenBound, Buffer.byteLength(rendered.prompt));
       assert.equal(u.sizing.transportBytes, Buffer.byteLength(JSON.stringify({ prompt: rendered.prompt })));
-      return items.reduce((n, item) => n + item.searches.length + 1, 0);
+      return items.reduce((n, item) => n + item.searches.length + 1, 4);
     });
-    assert.deepEqual(counts, calls === 128 ? [128] : [96, 33]);
+    assert.deepEqual(counts, calls === 128 ? [128] : [100, 33]);
   });
 }
 

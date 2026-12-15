@@ -156,7 +156,8 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
       const result = await local.serial({ goal: local.goal, previous, comparison, publicationTree: provenance.publicationTree,
         threshold, timeoutMs });
       if (result.kind === "incomplete")
-        return block(`Local Inspector review incomplete (${result.reason}). Gap ${result.gapIds.join(", ")}.`);
+        return block(`Local Inspector review incomplete (${result.reason}). Gap ${result.gapIds.join(", ")}.` +
+          (result.repair ? " " + result.repair : ""));
       reviewReturned = true;
       review = result;
     } else {

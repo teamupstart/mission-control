@@ -10,7 +10,7 @@ import type { ReviewScheduler } from "../llm/review-scheduler.ts";
 import { ProviderFailure } from "../llm/provider-failure.ts";
 import { run } from "../util/exec.ts";
 import { FULL_SHA } from "./commit-id.ts";
-import { ReviewCredentialMemory } from "./persona-workload/credentials.ts";
+import { credentialRefusalRepair, ReviewCredentialMemory } from "./persona-workload/credentials.ts";
 import type { RepositoryReview } from "./repository-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -192,7 +192,8 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     const gap = error instanceof ReviewGap ? error : error instanceof InventoryGap ? new ReviewGap(error.reason, error.entryId)
       : new ReviewGap(signal.aborted ? "interrupted" : "unverified");
     const id = ledger?.incomplete(gap) ?? digest([attemptId, gap.code, gap.item]);
-    return { kind: "incomplete" as const, reason: gap.code, gapIds: [id] };
+    const repair = gap.code === "authentication" && typeof gap.detail === "string" ? gap.detail : undefined;
+    return { kind: "incomplete" as const, reason: gap.code, gapIds: [id], repair };
   } finally {
     plan?.close();
     await lease?.release();
@@ -205,6 +206,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
   const { store, runId, submissionId, attemptId, round } = runtime;
   const { goal, previous: open } = input;
   const credentials = new ReviewCredentialMemory();
+  const edits = new Map<string, Set<number>>();
   const dispositions = new Map<string, Edge[]>();
   let findingCount = 0, findingBytes = 0;
 
@@ -220,13 +222,16 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
       const audits = store.inspectorAudits(call);
       const { reply, edges, resolutions } = verifyInspectorUnit({ unit, call, attempt: attemptId, snapshot, raw, items, audits, changed, prior: open });
       for (const edge of edges) {
-        // Split assignments for the same source must agree on shared consumer coordinates.
-        const key = digest([edge.source, edge.path]);
-        const prior = dispositions.get(key) ?? [];
-        if (prior.some(other => other.disposition !== edge.disposition && overlaps(other.range, edge.range)))
-          throw new ReviewGap("conflict", unit);
-        prior.push(edge);
-        dispositions.set(key, prior);
+        const blocks = edits.get(edge.assignmentId);
+        if (!blocks) throw new ReviewGap("assignment", unit);
+        for (const block of blocks) {
+          const key = digest([edge.source, block, edge.path]);
+          const prior = dispositions.get(key) ?? [];
+          if (prior.some(other => other.disposition !== edge.disposition && overlaps(other.range, edge.range)))
+            throw new ReviewGap("conflict", unit);
+          prior.push(edge);
+          dispositions.set(key, prior);
+        }
       }
       for (const finding of reply.findings) {
         findingBytes += Buffer.byteLength(JSON.stringify(finding));
@@ -279,7 +284,10 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
             }, signal, credentials);
           } catch (error) {
             const auth = error instanceof ProviderFailure && error.kind === "authentication";
-            const gap = error instanceof ReviewGap ? error : new ReviewGap("workload", unit);
+            // Only daemon-authored instructions may reach the Command. The provider
+            // diagnostic can contain arbitrary text, including the rejected credential.
+            const gap = auth ? new ReviewGap("authentication", unit, credentialRefusalRepair(execution.provider, credentials))
+              : error instanceof ReviewGap ? error : new ReviewGap("workload", unit);
             const code = auth ? "provider_authentication_required" : "inspector_review_unavailable";
             if (!ledger.failed(id, gap, code, auth && credentials.takeRetry())) throw gap;
           }
@@ -293,11 +301,26 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     function* entries() { for (const page of plan.pages()) yield* page; }
     const rows = entries();
     let current: Entry | undefined;
+    let changedBytes = { old: 0, new: 0 };
     for await (const unit of plan.units()) {
       const items = unit.ids.map(id => {
-        if (current?.id !== id) current = rows.next().value ?? undefined;
+        if (current?.id !== id) {
+          current = rows.next().value ?? undefined;
+          changedBytes = { old: 0, new: 0 };
+        }
         if (current?.id !== id) throw new ReviewGap("manifest", id);
-        return contentItem(unit, current);
+        const item = contentItem(unit, current);
+        // Verified ranges partition each side in order. Subtract earlier edits
+        // to count only unchanged bytes before this block. Both replacement
+        // sides and every split piece share that offset. Context advances it.
+        const blocks = new Set<number>();
+        for (const [side, start, end] of item.ranges) {
+          blocks.add(start - changedBytes[side]);
+          changedBytes[side] += end - start;
+        }
+        if (!blocks.size) blocks.add(0); // Mode-only or empty file.
+        edits.set(item.id, blocks);
+        return item;
       });
       yield await perform(plan.unitCount === 1 ? "single" : "content", unit.prompt, items);
     }

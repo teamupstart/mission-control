@@ -26,14 +26,14 @@ export function verifyInspectorUnit(input: {
   raw: string; audits: Audit[]; changed: ReadonlySet<string>; prior: readonly LocalInspectorFinding[];
 }) {
   const { unit, items, changed } = input;
-  const reply = InspectorUnitSchema.parse(JSON.parse(safeText(input.raw)));
+  // Scan decoded fields too. JSON escapes can hide a credential in the raw input.
+  const reply = InspectorUnitSchema.parse(JSON.parse(safeText(input.raw),
+    (_key, value: unknown) => typeof value === "string" ? safeText(value) : value));
   if (reply.unitId !== unit || reply.items.length !== items.length ||
       new Set(reply.items.map(item => item.id)).size !== items.length) throw new ReviewGap("assignment", unit);
   if (reply.saturated || [reply.findings, reply.resolved, reply.interactions].some(list => list.length >= INSPECTOR_UNIT_SATURATION))
     throw new ReviewGap("saturation", unit);
   for (const finding of reply.findings) {
-    safeText(finding.title);
-    safeText(finding.body);
     if (!changed.has(finding.path)) throw new ReviewGap("finding_path", unit);
   }
   const assigned = new Map(items.map(item => [item.id, item]));

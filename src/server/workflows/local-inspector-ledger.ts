@@ -171,6 +171,14 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
       return store.transact(db => {
         const row = operation();
         if (row.generation !== generation || row.active_call !== call || row.state !== "running") return false;
+        // The supervisor records a terminal workload only after teardown.
+        // A missing row means dispatch was refused before the executor started.
+        const workload = db.prepare("SELECT state FROM workflow_repository_workloads WHERE id=? AND attempt_id=?")
+          .get(call, attempt);
+        if (workload && workload.state !== "failed" && workload.state !== "completed") {
+          recordGap(db, gap);
+          return false;
+        }
         store.finishLlmCall(call, "failed", 0, errorCode);
         if (retry && !row.retries && !db.prepare(`SELECT 1 FROM workflow_repository_events
             WHERE workload_id=? AND kind='persona_returned'`).get(call)) {
@@ -195,12 +203,23 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
           FROM workflow_inspector_units u LEFT JOIN workflow_repository_workloads w ON w.id=u.call_id AND w.attempt_id=u.attempt_id
           LEFT JOIN workflow_llm_calls l ON l.id=w.id AND l.node_attempt_id=u.attempt_id AND l.purpose='inspector_review'
           WHERE u.attempt_id=? ORDER BY u.ordinal`).iterate(attempt);
-        for (const item of rows) {
-          if (++seen !== item.ordinal || sha256(String(item.receipt_json)) !== item.digest ||
-              (item.role !== "page" && (item.workload !== "completed" || item.paid !== "succeeded" || item.snapshot !== snapshot ||
-                !item.returned || !item.terminal || digest(store.inspectorAudits(String(item.call_id))) !== JSON.parse(String(item.receipt_json)).audits)))
-            throw new ReviewGap("receipt", String(item.unit_id));
-          verified = digest([verified, item.unit_id, item.role, item.input_digest, item.call_id, item.digest]);
+        const journal = store.inspectorAuditsByUnit(attempt);
+        try {
+          for (const item of rows) {
+            if (++seen !== item.ordinal || sha256(String(item.receipt_json)) !== item.digest)
+              throw new ReviewGap("receipt", String(item.unit_id));
+            if (item.role !== "page") {
+              const batch = journal.next().value;
+              if (item.workload !== "completed" || item.paid !== "succeeded" || item.snapshot !== snapshot ||
+                  !item.returned || !item.terminal || !batch || batch.ordinal !== seen ||
+                  digest(batch.audits) !== JSON.parse(String(item.receipt_json)).audits)
+                throw new ReviewGap("receipt", String(item.unit_id));
+            }
+            verified = digest([verified, item.unit_id, item.role, item.input_digest, item.call_id, item.digest]);
+          }
+          if (!journal.next().done) throw new ReviewGap("receipt");
+        } finally {
+          journal.return();
         }
         if (!db.prepare(`SELECT 1 FROM workflow_inspector_units WHERE attempt_id=? AND unit_id=? AND ordinal=?
           AND role IN ('single','integration')`).get(attempt, aggregate.root, ordinal)) throw new ReviewGap("aggregate");

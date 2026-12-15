@@ -398,7 +398,7 @@ test("restore defers an unreadable persisted SDK checkout grant", async (t) => {
     { resume_deferrals: 1, extra_dirs_json: "{" });
 });
 
-test("a system resident launches and resumes with no built-in tools; other tasks keep the default set", async t => {
+test("a system resident launches and resumes with only tool search among its built-ins; other tasks keep the default set", async t => {
   const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
   seedResidentRun("copilot-builtins-task");
   const first = fakeHandle();
@@ -414,12 +414,20 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   const session = await original.start({ ...START, mcp: descriptor, taskId: "copilot-builtins-task" });
   first.push({ kind: "bound", agentSessionId: "copilot-thread", transcriptPath: null, modelId: null, pid: null });
   await drain();
-  assert.deepEqual(fake.calls[0]?.builtinTools, []);
+  // Tool search is its only built-in, so its connectors' definitions load on demand.
+  assert.deepEqual(fake.calls[0]?.builtinTools, ["ToolSearch"]);
   // Its Mission MCP server is held to Copilot's calls, so it fails closed without its credential.
   assert.equal(fake.calls[0]?.mcp?.env[MISSION_MCP_ALLOWED_CALLS_ENV], COPILOT_MISSION_MCP_TOOLS.join(","));
   // Its own Mission tools are pre-approved, so none waits on a permission answer when automatic
   // dispatch permissions are off (START carries no permission mode).
   assert.deepEqual(fake.calls[0]?.preapprovedMissionTools, copilotRequirementTools());
+  // No connector is pre-approved, so one that tool search loads still takes the normal permission
+  // path. The first-use grant asks and records through its own always-loaded Mission tools.
+  const preapproved: readonly string[] = copilotRequirementTools();
+  assert.ok(preapproved.every((tool) => !tool.startsWith("mcp__") && tool !== "ToolSearch"), preapproved.join(","));
+  for (const tool of ["request_input", "copilot_record_learning", "copilot_get_learner"]) {
+    assert.ok(preapproved.includes(tool), tool);
+  }
   // Its connectors are refused on a wake turn, read at call time; Mission Control's own tools are the gate's.
   const refuse = fake.calls[0]?.refuseToolCall;
   assert.ok(refuse);
@@ -429,8 +437,11 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   assert.match(refuse("mcp__github__create_issue") ?? "", /may not call mcp__github__create_issue on a wake turn/);
   assert.equal(refuse("mcp__mission-control__list_tasks"), null);
   assert.match(refuse("mcp__mission-control__external__write") ?? "", /wake turn/);
+  // Tool search is refused on a wake too: a wake reaches only its own, always-loaded Mission tools.
+  assert.match(refuse("ToolSearch") ?? "", /may not call ToolSearch on a wake turn/);
   humanResidentTurn(runId);
   assert.equal(refuse("mcp__github__create_issue"), null);
+  assert.equal(refuse("ToolSearch"), null);
   await original.stopAll();
   // A restore re-derives the list from the run, so a resumed Copilot is no less limited.
   const verified: string[][] = [];
@@ -442,7 +453,7 @@ test("a system resident launches and resumes with no built-in tools; other tasks
   await restored.restore();
   const resumed = fake.calls.find((call) => call.resume === "copilot-thread");
   assert.ok(resumed, `expected ${session.id} to resume`);
-  assert.deepEqual(resumed.builtinTools, []);
+  assert.deepEqual(resumed.builtinTools, ["ToolSearch"]);
   assert.equal(resumed.mcp?.env[MISSION_MCP_ALLOWED_CALLS_ENV], COPILOT_MISSION_MCP_TOOLS.join(","));
   assert.deepEqual(resumed.preapprovedMissionTools, copilotRequirementTools());
   assert.equal(typeof resumed.refuseToolCall, "function");

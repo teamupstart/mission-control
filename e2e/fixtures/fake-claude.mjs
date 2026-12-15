@@ -1836,12 +1836,52 @@ function turnUsage() {
 }
 
 /**
+ * Whether the account's claude.ai connectors load, as the real CLI decides: not under
+ * `--strict-mcp-config`, and not when the inline `--settings` turn them off. `--settings` may also
+ * name a file; only inline JSON can carry the switch here.
+ */
+function claudeAiConnectorsLoad() {
+  const settings = argvValue("--settings") ?? "{}";
+  const flags = settings.trimStart().startsWith("{") ? JSON.parse(settings) : {};
+  return !process.argv.includes("--strict-mcp-config") && flags.disableClaudeAiConnectors !== true
+    && flags.env?.ENABLE_CLAUDEAI_MCP_SERVERS !== "false";
+}
+
+/** The context limit the real CLI reports for the models the fixtures name. */
+const CONTEXT_LIMIT_TOKENS = 1_000_000;
+
+/**
+ * The request the real CLI would send, in estimated tokens, when the account has a large set of
+ * claude.ai connector tools (`MC_E2E_NATIVE_CONNECTOR_TOOLS`, unset for every other spec).
+ * Measured on Claude Code 2.1.346 (docs/copilot.md#connectors): with tool search on, connector
+ * tools travel as names; a `--tools` list without ToolSearch turns tool search off, and then every
+ * definition, about 900 tokens each, is sent on every request.
+ */
+function connectorRequestTokens() {
+  const count = Number(process.env.MC_E2E_NATIVE_CONNECTOR_TOOLS ?? 0);
+  if (!count || !claudeAiConnectorsLoad()) return 0;
+  const tools = argvValue("--tools");
+  const toolSearch = tools === undefined || tools.split(",").map((tool) => tool.trim()).includes("ToolSearch");
+  return 7_000 + count * (toolSearch ? 12 : 900);
+}
+
+/**
  * Answer a turn and close it.
  *
  * One `result` however many prompts the turn took in, because that is the vendor's shape:
  * `result` means the CLI stopped, not that one message was retired.
  */
 function answer(prompts, record = {}) {
+  // Over the context limit the real CLI sends nothing to the model: it ends the turn with a
+  // synthetic assistant message naming the request's size, as Copilot's console showed.
+  const tokens = connectorRequestTokens();
+  if (tokens > CONTEXT_LIMIT_TOKENS) {
+    const text = `Prompt is too long \u00b7 the request is ~${tokens} tokens (limit ${CONTEXT_LIMIT_TOKENS}) but this conversation is only ~7000 tokens \u2014 the rest is system prompt, tool definitions, and attachment content.`;
+    appendTurn("assistant", [{ type: "text", text }], record);
+    emit({ type: "assistant", session_id: SESSION_ID, message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text }] } });
+    emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", result: text, session_id: SESSION_ID, ...turnUsage() });
+    return;
+  }
   for (const prompt of prompts) {
     const text = replyTo(prompt);
     appendTurn("assistant", [{ type: "text", text }], record);
@@ -2543,13 +2583,9 @@ rl.on("line", (line) => {
         if (!URL.canParse(server.url)) return { status: "failed", error: "the MCP server URL is not a valid URL" };
         return { status: new URL(server.url).hostname.startsWith("needs-login.") ? "needs-auth" : "connected" };
       };
-      // `--settings` may also name a file; only inline JSON can carry the switch here.
-      const settings = argvValue("--settings") ?? "{}";
-      const flags = settings.trimStart().startsWith("{") ? JSON.parse(settings) : {};
-      const connectors = process.argv.includes("--strict-mcp-config") || flags.disableClaudeAiConnectors === true
-        || flags.env?.ENABLE_CLAUDEAI_MCP_SERVERS === "false"
-        ? []
-        : [{ name: "claude.ai Slack", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" }];
+      const connectors = claudeAiConnectorsLoad()
+        ? [{ name: "claude.ai Slack", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" }]
+        : [];
       const nativeFixture = duplicatePluginState();
       ok(frame.request_id, {
         mcpServers: [...Object.entries(configured).map(([name, server]) => ({ name, ...status(server) })),

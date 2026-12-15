@@ -5,8 +5,24 @@ import { canonicalJson } from "./shaping.ts";
 import { sha256Hex } from "./file-comment-anchor.ts";
 import type { Dispatch } from "./protocol.ts";
 
+export interface LookupResult<Choice extends { key: string } = { key: string }> {
+  choices: Choice[];
+  status: "match" | "choose" | "narrow" | "missing" | "unsure";
+  model?: string;
+}
+
+export interface VoiceLookup {
+  choose: RegExp;
+  close: RegExp;
+  resolve(text: string, revision: number): LookupResult | {
+    snapshot: VoiceFormSnapshot;
+    complete(patch: VoiceFormPatch, model: string): LookupResult | undefined;
+  };
+}
+
 interface Target {
   id: string;
+  navigation?: "lookup" | "page";
   keywords: readonly string[];
   fields: Record<string, { type: "enum" | "text" | "multi"; label: string; required: boolean }>;
   acceptsFields?(fields: VoiceFormSnapshot["fields"]): boolean;
@@ -63,6 +79,13 @@ export const inboxForm = {
   acceptsClaimBinding: binding => InboxClaim.safeParse(binding).success,
 } as const satisfies Target;
 
+export const settingsForm = {
+  id: "settings", keywords: ["settings"], navigation: "lookup", fields: {}, actions: [],
+} as const satisfies Target;
+export const achievementsForm = {
+  id: "achievements", keywords: ["achievements"], navigation: "page", fields: {}, actions: [],
+} as const satisfies Target;
+
 export type DeliberateSelection = { key: string; source: "pointer" | "keyboard" | "speech" };
 export function resolveFormTarget<T extends { key: string }>(choices: readonly T[], deliberate?: DeliberateSelection) {
   return choices.find(choice => choice.key === deliberate?.key) ?? (choices.length === 1 ? choices[0] : undefined);
@@ -84,6 +107,7 @@ export function formRegistry(targets: readonly Target[]) {
   const forms = new Map<string, Target>();
   for (const target of targets) {
     if (forms.has(target.id)) throw new Error("Duplicate voice form");
+    if (target.navigation && target.actions.length) throw new Error("Navigation cannot submit");
     if (target.defaultActionId !== undefined && !target.actions.includes(target.defaultActionId)) {
       throw new Error("Voice form default action is not registered");
     }
@@ -99,12 +123,15 @@ export function formRegistry(targets: readonly Target[]) {
     return actions.find(action => action.id === id);
   }
   return {
+    sendAlias: (text: string) => sendAliases.has(commandWords(text)),
+    navigation: (id: string) => forms.get(id)?.navigation,
     defaultAction,
     command(formId: string, text: string, actions: readonly VoiceFormAction[]) {
       const words = commandWords(text);
       if (formId === inboxForm.id && words === commandWords(STANDING_LABEL)) return { kind: "standing" } as const;
       if (stopCommands.has(words)) return { kind: "stop", close: words === "cancel" } as const;
       const target = forms.get(formId);
+      if (target?.navigation) return;
       if (target?.defaultActionId !== undefined && sendAliases.has(words)) {
         return { kind: "send", action: defaultAction(formId, actions) } as const;
       }
@@ -116,7 +143,10 @@ export function formRegistry(targets: readonly Target[]) {
     match(text: string) {
       const lead = /^\s*([\p{L}\p{N}]+)(?:[\s.,!?;:…]+|$)/u.exec(text);
       const target = lead && keywords.get(normalize(lead[1]!));
-      return lead && target ? { target, suffix: text.slice(lead[0].length).trim() } : undefined;
+      if (!lead || !target) return;
+      const suffix = text.slice(lead[0].length).trim();
+      if (target.navigation === "page" && suffix) return;
+      return { target, suffix };
     },
     accepts(snapshot: VoiceFormSnapshot, actions: VoiceFormAction[]) {
       const target = forms.get(snapshot.formId);
@@ -132,13 +162,13 @@ export function formRegistry(targets: readonly Target[]) {
     },
     acceptsBinding(formId: string, binding: FormClaimBinding | undefined) {
       const target = forms.get(formId);
-      return !!target && (binding === undefined || binding.target === target.id) &&
+      return !!target && !target.navigation && (binding === undefined || binding.target === target.id) &&
         (target.acceptsClaimBinding?.(binding) ?? binding === undefined);
     },
   };
 }
 
-export const voiceForms = formRegistry([dispatchForm, inboxForm]);
+export const voiceForms = formRegistry([dispatchForm, inboxForm, settingsForm, achievementsForm]);
 
 export function dispatchOperation(primary: boolean, waitingForDependencies: boolean): DispatchOperation {
   return primary ? (waitingForDependencies ? "schedule" : "dispatch") : "backlog";
@@ -224,6 +254,7 @@ export interface FormCountdownStarted {
 
 export type FormInstruction = { instance: string; formId: string; finalOnly: boolean } & (
   | { kind: "open"; inboxGeneration?: string }
+  | { kind: "destinations"; result: LookupResult }
   | { kind: "read" | "manual" | "idle" | "close" }
   | { kind: "choose"; index: number }
   | { kind: "standing" }

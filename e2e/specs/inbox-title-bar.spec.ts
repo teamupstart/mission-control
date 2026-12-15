@@ -683,9 +683,12 @@ test("questions and plan forms from a session and a resident each open in Inbox 
   await paneOf(inbox).getByRole("radio", { name: /ruleset B/ }).check();
   await paneOf(inbox).getByRole("radio", { name: /gate A/ }).check();
   await paneOf(inbox).getByRole("button", { name: /^Submit/ }).click();
-  await expect(lintPlan).toHaveCount(0);
+  // Submitting the last plan closes the inbox. Reopen it to compare both counts.
+  await expect(inbox).toBeHidden();
   await expect.poll(() => markTotal(page)).toBe(before);
+  await inboxMark(page).click();
   await expect(toAnswerCount(inbox)).toHaveText(String(before));
+  await expect(lintPlan).toHaveCount(0);
   await expect.poll(() => asksOf(daemon, task.id)).toBe(0);
 });
 

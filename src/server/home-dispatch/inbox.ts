@@ -30,7 +30,7 @@ import { pendingFor, reviewBelongsTo, taskOwningSession, type InboxPending } fro
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
 import { fixesFor } from "./fix-offer.ts";
 import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
-import { canMessageTask, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
+import { taskCanMessage, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 import { shapingFor, type InboxShaping } from "./shaping.ts";
 import { subagentCountsFor } from "./subagent-state.ts";
@@ -550,10 +550,7 @@ export function buildInbox(
       ...(costUsd !== undefined ? { costUsd } : {}),
       ...(subagents ? { subagents } : {}),
       // A home session is offered the message box only where the send route would accept it (7.23).
-      canMessage: session
-        ? canMessage(session)
-          && (caller.surface !== "home-session" || canMessageTask(caller, origin, { residentVisible: resident !== undefined }) === null)
-        : false,
+      canMessage: caller.surface === "home-session" ? taskCanMessage(caller, origin, session) : session ? canMessage(session) : false,
       agent: task.agent,
       runtime: session?.runtime ?? null,
       ...(model ? { model } : {}),

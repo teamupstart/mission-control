@@ -728,17 +728,16 @@ test("flag off: answering an item from another repository is the disabled 404 an
   assert.equal(inbox.status, 404);
 });
 
-test("chat_first is refused where the follow-up message could not be sent, and settles nothing", async () => {
+test("chat_first is accepted for any task in the global inbox, and refused to the command line", async () => {
   const h = await homeIn("chatfirst-a");
   const other = await homeIn("chatfirst-b");
   const worker = addTask("t-chatfirst", h.repo, "home-session");
   const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
-  const refused = await answer(other, { action: "chat_first", taskId: "t-chatfirst", reviewId: review.id });
-  assert.equal(refused.status, 403);
-  assert.match(await errorOf(refused), /chat first would leave the worker waiting/);
-  assert.equal(row(review.id).status, "pending");
-  // A plain answer from the same session is still accepted: only the chat promise needs the send rule.
-  assert.equal((await answer(other, { action: "answer", taskId: "t-chatfirst", reviewId: review.id, option: "Keep" })).status, 200);
+  // Another repository's session may chat first: the inbox is global (7.7).
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst", reviewId: review.id })).status, 200);
+  const dash = addTask("t-chatfirst-dash", h.repo, null);
+  const dashReview = reviews.create(dash, "input", "Q", "Keep?", [QUESTION]);
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-dash", reviewId: dashReview.id })).status, 200, "a dashboard task");
   // A task the caller started keeps chat_first, wherever it is registered now.
   const mine = addTask("t-chatfirst-own", h.repo, "home-session");
   openDb().prepare(`UPDATE tasks SET origin_session_id = ? WHERE id = ?`).run(other.sessionId, "t-chatfirst-own");
@@ -781,7 +780,7 @@ test("canMessage is true only where the send route would accept a message", asyn
   const read = async (who: { sessionId: string }) => (await (await app.request(`/dispatch/inbox?session=${who.sessionId}`, { headers })).json()) as
     { items: Array<{ taskId: string; canMessage: boolean }> };
   assert.equal((await read(h)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, true);
-  assert.equal((await read(other)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, false, "another repository's task offers no message box");
+  assert.equal((await read(other)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, true, "the inbox is global: another repository's task offers the message box too");
 });
 
 // ---- a multi-decision form, answered one decision at a time in the pane ----------------

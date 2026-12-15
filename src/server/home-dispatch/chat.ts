@@ -5,7 +5,6 @@ import {
   HomeDispatchTranscriptQuerySchema,
   type HomeDispatchTranscript,
 } from "@shared/home-dispatch.ts";
-import { canMessage } from "@shared/pane.ts";
 import type { Session, Task, TranscriptMessage } from "@shared/types.ts";
 import { parseBody } from "../http-body.ts";
 import { bindLaunchTurnMessage, resolveLaunchMarker } from "../launch-presentation.ts";
@@ -13,7 +12,7 @@ import { attributeTranscript } from "../transcript-attribution.ts";
 import { isCliRequest, resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
 import { subagentLinesFor } from "./subagent-state.ts";
 import { visibleResidents } from "./inbox.ts";
-import { canMessageTask, canReadTask } from "./sessions.ts";
+import { canFollowTask, canMessageTask, canReadTask, taskCanMessage } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // Owner: P9. Chat and follow (spec 7.23). Each route
@@ -36,14 +35,30 @@ type TaskGate =
   | { ok: true; task: Task; session: Session }
   | { ok: false; status: 403 | 404 | 409; error: string };
 
-/** The task, and its live session, when this caller may reach it. `message` also applies the send rule. */
-export function reach(deps: HomeDispatchDeps, resolved: ResolvedCaller, taskId: string, message: boolean): TaskGate {
+/**
+ * The task, and its live session, when this caller may reach it. `message` also applies the send
+ * rule. A home session follows and messages any task in the global inbox (`canFollowTask`); the
+ * worker-id launch-context route passes `narrow` to keep its documented rule, that a home session
+ * reads only workers it dispatched, its repository owns or that a resident run it can see started.
+ */
+export function reach(
+  deps: HomeDispatchDeps,
+  resolved: ResolvedCaller,
+  taskId: string,
+  message: boolean,
+  options: { narrow?: boolean } = {},
+): TaskGate {
   const task = deps.registry.getTask(taskId);
   if (!task) return { ok: false, status: 404, error: `no such task ${taskId}` };
   const { caller } = resolved;
-  const residentVisible = caller.surface === "home-session" && visibleResidents(deps, caller).has(task.id);
   const origin = taskOriginOf(task.id);
-  const denied = message ? canMessageTask(caller, origin, { residentVisible }) : canReadTask(caller, origin, { residentVisible });
+  let denied;
+  if (options.narrow) {
+    const residentVisible = caller.surface === "home-session" && visibleResidents(deps, caller).has(task.id);
+    denied = canReadTask(caller, origin, { residentVisible });
+  } else {
+    denied = message ? canMessageTask(caller, origin) : canFollowTask(caller, origin);
+  }
   if (denied) return { ok: false, status: 403, error: denied.reason };
   const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
   if (!session) return { ok: false, status: 409, error: `no live session for ${taskId}` };
@@ -89,7 +104,7 @@ export const transcriptHandler: AppHandler = (deps, app) => async (c) => {
     sessionId: session.id,
     messages: attributed(deps, session.id, read.messages ?? []),
     next,
-    canMessage: outcome.resolved.caller.surface === "home-session" && canMessage(session),
+    canMessage: outcome.resolved.caller.surface === "home-session" && taskCanMessage(outcome.resolved.caller, taskOriginOf(task.id), session),
     state: task.status,
     elapsedMs: Math.max(0, (task.completedAt ?? now) - (task.dispatchedAt ?? task.createdAt)),
     costUsd: session.cost?.costUsd ?? null,
@@ -121,7 +136,7 @@ export const sendHandler: AppHandler = (deps, app) => async (c) => {
   const gate = reach(deps, outcome.resolved, taskId, true);
   if (!gate.ok) return c.json({ error: gate.error }, gate.status);
   if (parsed.data.text.length > HOME_DISPATCH_SEND_MAX_CHARS) return c.json({ error: "message too long" }, 400);
-  if (!canMessage(gate.session)) return c.json({ error: `${taskId} cannot take a message now` }, 409);
+  if (!taskCanMessage(outcome.resolved.caller, taskOriginOf(gate.task.id), gate.session)) return c.json({ error: `${taskId} cannot take a message now` }, 409);
   const reply = await inProcess(app, c, `/api/sessions/${encodeURIComponent(gate.session.id)}/send`, {
     method: "POST",
     body: { text: parsed.data.text, submit: true, origin: "human" },

@@ -30,7 +30,7 @@ import {
   type ReviewShape,
 } from "./approval.ts";
 import { resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
-import { UNATTRIBUTED_ITEM_PREFIX, visibleResidents } from "./inbox.ts";
+import { UNATTRIBUTED_ITEM_PREFIX } from "./inbox.ts";
 import { canAnswerTask, canMessageTask, canReadTask } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -304,8 +304,7 @@ function answer(
   } else if (body.action === "chat_first") {
     // `chat_first` ends the worker's wait with a promise that the person's next messages reach it, so
     // it is refused unless the send route would let this session send them (7.23).
-    const residentVisible = visibleResidents(deps, caller).has(task.id);
-    const denied = canMessageTask(caller, taskOriginOf(task.id), { residentVisible });
+    const denied = canMessageTask(caller, taskOriginOf(task.id));
     if (denied) return refuse(403, `${denied.reason}; chat first would leave the worker waiting for messages this session cannot send`);
   }
 

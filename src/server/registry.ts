@@ -143,6 +143,7 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
+import { isReviewDismissed as isReviewDismissedByMap } from "@shared/inbox/index.ts";
 import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalDetails, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
 import { sendIntentNotice } from "./intent/notice.ts";
 import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
@@ -1011,6 +1012,8 @@ export interface InboxFiguresSources {
   readDismissals: InboxFiguresInputs["readDismissals"];
   readSnoozes: InboxFiguresInputs["readSnoozes"];
   now: () => number;
+  /** Initial retry delay (ms) after a failed review-dismissal cache read; defaults to 250ms with exponential backoff. */
+  reviewDismissalsRetryMs?: number;
 }
 
 
@@ -1724,6 +1727,11 @@ export class Registry extends EventEmitter {
    */
   private lineRecomputeHandle: ReturnType<typeof setImmediate> | null = null;
 
+  /** Cached `review:*` rows from `attention_dismissals`, mapping item id to dismissed occurrence. */
+  private reviewDismissals = new Map<string, string>();
+  /** Unreffed backoff retry scheduled when reading `attention_dismissals` fails transiently. */
+  private reviewDismissalsRetry: ReturnType<typeof setTimeout> | null = null;
+  private reviewDismissalsRetryFailures = 0;
   /** The Inbox figures' inputs held outside the registry (`configureInboxFigures`). */
   private inboxFiguresSources: InboxFiguresSources = {
     readDismissals: listAttentionDismissals,
@@ -1743,6 +1751,7 @@ export class Registry extends EventEmitter {
     this.setMaxListeners(REGISTRY_SUBSCRIBER_LIMIT);
     this.latestRateLimits = loadClaudeRateLimits();
     for (const r of loadPendingReviews()) this.reviews.set(r.id, r);
+    this.reloadReviewDismissals();
     for (const n of loadSessionNotes()) this.notes.set(n.noteKey, n);
     for (const g of loadSessionGoals()) this.goals.set(g.noteKey, g);
     for (const i of loadForemanInvites()) this.invites.set(i.noteKey, i);
@@ -1881,6 +1890,10 @@ export class Registry extends EventEmitter {
    */
   configureInboxFigures(sources: Partial<InboxFiguresSources>): void {
     this.inboxFiguresSources = { ...this.inboxFiguresSources, ...sources };
+    if ("readDismissals" in sources) {
+      this.reloadReviewDismissals();
+      this.refreshAllPendingCounts();
+    }
     this.invalidateReportCounts();
   }
 
@@ -2369,7 +2382,45 @@ export class Registry extends EventEmitter {
 
   /** Announce that the attention-inbox dismissals changed, so every dashboard re-reads them. */
   emitAttentionDismissalsChanged(): void {
+    this.reloadReviewDismissals();
+    this.refreshAllPendingCounts();
     this.emitEvent({ type: "attention_dismissals_changed" });
+  }
+
+  private reloadReviewDismissals(): boolean {
+    try {
+      const next = new Map<string, string>();
+      for (const entry of this.inboxFiguresSources.readDismissals()) {
+        if (entry.itemId.startsWith("review:")) next.set(entry.itemId, entry.occurrence);
+      }
+      this.reviewDismissals = next;
+      if (this.reviewDismissalsRetry) {
+        clearTimeout(this.reviewDismissalsRetry);
+        this.reviewDismissalsRetry = null;
+      }
+      this.reviewDismissalsRetryFailures = 0;
+      return true;
+    } catch {
+      // Retain the last known dismissals and retry with backoff so a transient read error
+      // after a saved dismissal reconciles session counts automatically once reads recover.
+      this.scheduleReviewDismissalsRetry();
+      return false;
+    }
+  }
+
+  private scheduleReviewDismissalsRetry(): void {
+    if (this.reviewDismissalsRetry) return;
+    const baseMs = Math.max(1, this.inboxFiguresSources.reviewDismissalsRetryMs ?? 250);
+    const delayMs = Math.min(5_000, baseMs * 2 ** Math.min(this.reviewDismissalsRetryFailures, 5));
+    this.reviewDismissalsRetryFailures += 1;
+    const timer = setTimeout(() => {
+      this.reviewDismissalsRetry = null;
+      if (!this.reloadReviewDismissals()) return;
+      this.refreshAllPendingCounts();
+      this.invalidateReportCounts();
+    }, delayMs);
+    timer.unref();
+    this.reviewDismissalsRetry = timer;
   }
 
   /**
@@ -8839,8 +8890,19 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && this.reviewStillApplies(r)) n++;
+      if (
+        r.sessionId === sessionId
+        && r.status === "pending"
+        && !agentKeepsWorking(r)
+        && this.reviewStillApplies(r)
+        && !this.isReviewDismissed(r)
+      ) n++;
     return n;
+  }
+
+  /** Whether this review is currently dismissed in `attention_dismissals` at its active occurrence. */
+  private isReviewDismissed(review: ReviewItem): boolean {
+    return isReviewDismissedByMap(review, this.reviewDismissals);
   }
 
   /**
@@ -8869,14 +8931,21 @@ export class Registry extends EventEmitter {
    * because it is still a real question (`countOpenQuestions` counts it the same way).
    */
   actionablePendingReviews(sessionId?: string): ReviewItem[] {
-    return this.pendingReviews(sessionId).filter((review) => this.reviewStillApplies(review));
+    return this.pendingReviews(sessionId).filter(
+      (review) => this.reviewStillApplies(review) && !this.isReviewDismissed(review),
+    );
   }
 
-  /** Pending questions filed by an agent that kept working (`agentKeepsWorking`). Snoozed ones excluded. */
+  /** Pending questions filed by an agent that kept working (`agentKeepsWorking`). Snoozed and dismissed ones excluded. */
   private countOpenQuestions(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && agentKeepsWorking(r)) n++;
+      if (
+        r.sessionId === sessionId
+        && r.status === "pending"
+        && agentKeepsWorking(r)
+        && !this.isReviewDismissed(r)
+      ) n++;
     return n;
   }
 
@@ -9060,10 +9129,12 @@ export class Registry extends EventEmitter {
 
   /** A filed plan still gates completion, but its agent can receive an addressed message. */
   hasPendingReviewCall(sessionId: string): boolean {
-    if (!this.sessions.get(sessionId)?.pendingReviews) return false;
+    if (!this.sessions.has(sessionId)) return false;
     // A daemon-filed card (a Goal amendment or an intent card) waits in no call: its session keeps working.
+    // Reads `pendingReviews` directly rather than `Session.pendingReviews` so an Inbox-dismissed
+    // call-mode review is still recognized as holding an active tool call.
     return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment
-      && !isIntentProposalReview(review));
+      && !isIntentProposalReview(review) && this.reviewStillApplies(review));
   }
 
   /**
@@ -9098,6 +9169,10 @@ export class Registry extends EventEmitter {
     const out: ReviewItem[] = [];
     for (const r of this.reviews.values()) if (r.sessionId === sessionId) out.push(r);
     return out;
+  }
+
+  private refreshAllPendingCounts(): void {
+    for (const id of this.sessions.keys()) this.refreshPendingCount(id);
   }
 
   private refreshPendingCount(sessionId: string): void {

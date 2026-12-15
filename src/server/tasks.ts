@@ -5821,7 +5821,10 @@ export class TaskManager {
     // the operator can see being applied on screen.
     // A message-mode question counts too: its agent is waiting on the answer
     // just as surely, and reassigning underneath it would lose the work it reconciles.
-    if (questionsAwaitingOperator(s) > 0) {
+    if (
+      questionsAwaitingOperator(s) > 0
+      || this.registry.pendingReviews(s.id).some((r) => this.registry.reviewStillApplies(r))
+    ) {
       return {
         ok: false,
         error: "that agent has a review waiting on you - clear it first",
@@ -6036,7 +6039,8 @@ export class TaskManager {
       !fresh ||
       !fresh.instrumented ||
       fresh.state !== "idle" ||
-      questionsAwaitingOperator(fresh) > 0
+      questionsAwaitingOperator(fresh) > 0 ||
+      this.registry.pendingReviews(fresh.id).some((r) => this.registry.reviewStillApplies(r))
     ) {
       return { ok: false, error: "that agent stopped being idle - try again", scope: "session" };
     }
@@ -6237,7 +6241,7 @@ export class TaskManager {
           : shaping.section && paneToken(receiving) !== shapedPane ? "moved to another pane"
           : receiving.state !== "idle" ? `became ${receiving.state.replace("_", " ")}`
           : leftIdle ? "took a turn"
-          : receiving.pendingReviews > 0 ? "got a review waiting on you"
+          : receiving.pendingReviews > 0 || this.registry.pendingReviews(receiving.id).some((r) => this.registry.reviewStillApplies(r)) ? "got a review waiting on you"
           : null;
         return changed && `that agent ${changed} while the task's context was being shaped, so it was not typed - hand it over again`;
       };

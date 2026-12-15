@@ -835,7 +835,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-auto-mute",
     label: "Auto-mute on calls",
-    description: "Stop listening while another app, such as a call, is using the microphone.",
+    description: "Pause Always-on listening while another app, such as a call, is using the microphone.",
     category: "voice",
     anchor: "voice/auto-mute",
     keywords: ["call", "meeting", "microphone", "mute", "zoom"],

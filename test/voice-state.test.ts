@@ -1228,7 +1228,7 @@ for (const version of ["4.2", "4.3"]) {
   });
 }
 
-// Auto-mute on calls applies to Always-on only: Settings disables the row in Push-to-talk and says so.
+// Settings saves call auto-mute in either mode, and only Always-on uses it.
 // A direct hold during a call must capture exactly as a daemon-directed hold does.
 for (const autoMuteDuringCalls of [true, false]) {
   test(`a call keeps the direct grant and captures the hold in dedicated Push-to-talk with auto-mute ${autoMuteDuringCalls ? "on" : "off"} saved`, t => {

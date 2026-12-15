@@ -57,7 +57,7 @@ test("Listening mode is searchable and Push-to-talk preserves settings across re
   await expect(calls).not.toBeChecked();
   await mode.selectOption("push-to-talk");
   await expect(delay).toBeDisabled();
-  await expect(calls).toBeDisabled();
+  await expect(calls).toBeEnabled();
   await openVoiceTab(page, "Names & routing");
   await expect(page.getByRole("radio", { name: "Ask aloud" })).toBeDisabled();
   await openVoiceTab(page, "Listening");

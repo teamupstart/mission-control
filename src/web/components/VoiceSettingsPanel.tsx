@@ -9,6 +9,7 @@ import { HeldReplies } from "./HeldReplies.tsx";
 import { clearHeardLog, useVoiceSettingsActions } from "../lib/voice-settings-actions.ts";
 import { HEARD_LOG_RETENTION_DAYS } from "@shared/voice-heard-log.ts";
 import {
+  VOICE_CANCEL_WINDOW_CHOICES,
   VOICE_CANCEL_WINDOW_SECONDS,
   VOICE_CAPTURE_SECONDS,
   VOICE_END_OF_SPEECH_MS,
@@ -101,7 +102,7 @@ function HeardLogSetting({ state }: { state: VoiceConfigState }): React.JSX.Elem
 }
 
 /** The lengths the cancel window offers. A stored length outside the list is offered as well. */
-const CANCEL_WINDOW_CHOICES = [2, 3, 4, 5, 6, 8, 10, 15, 20, 30] as const;
+const CANCEL_WINDOW_CHOICES = VOICE_CANCEL_WINDOW_CHOICES;
 
 const UNSURE_CHOICES: readonly { id: VoiceWhenUnsure; label: string; description: string }[] = [
   { id: "ask", label: "Ask", description: "Ask aloud which agent you meant, and answer by name." },
@@ -634,6 +635,8 @@ export function VoiceSettingsPanel({
   const detection = voice?.capabilities["call-detection"];
   const pollFailed = detection?.reason?.startsWith(VOICE_CALL_POLL_RETRY) ||
     detection?.reason?.startsWith("CoreAudio input query failed"); // Older desktop shells.
+  const detectionUnavailable = detection?.available === false && !pollFailed;
+  const autoMute = config?.autoMuteDuringCalls ?? true;
   const seconds = config?.cancelWindow.seconds ?? 4;
   const lengths = CANCEL_WINDOW_CHOICES.includes(seconds as (typeof CANCEL_WINDOW_CHOICES)[number])
     ? CANCEL_WINDOW_CHOICES
@@ -715,13 +718,16 @@ export function VoiceSettingsPanel({
       <div className="kb-row" data-anchor="voice/auto-mute">
         <div className="kb-row-text">
           <span className="kb-row-label">Auto-mute on calls</span>
-          <span className="kb-row-desc">{dedicated ? "Applies to Always-on listening." : voice?.capabilities["call-detection"]?.reason}</span>
+          <span className="kb-row-desc">
+            Applies to Always-on listening. Push-to-talk still works during calls.
+            {detection?.reason ? ` ${detection.reason}` : detectionUnavailable && " Call detection is unavailable."}
+          </span>
         </div>
         <div className="kb-row-controls">
-          <ConsoleSwitch label="Auto-mute on calls" tone="ok" checked={config?.autoMuteDuringCalls ?? true}
-            disabled={!config || dedicated || (detection?.available === false && !pollFailed)}
+          <ConsoleSwitch label="Auto-mute on calls" tone="ok" checked={autoMute}
+            disabled={!config || (detectionUnavailable && !autoMute)}
             onChange={autoMuteDuringCalls => void update({ autoMuteDuringCalls })}
-            tooltip="Stop listening while another app is using the microphone" />
+            tooltip="Pause Always-on listening while another app is using the microphone" />
         </div>
       </div>
     </div>

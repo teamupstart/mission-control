@@ -94,8 +94,16 @@ const CaptureSecondsSchema = z.literal(VOICE_CAPTURE_SECONDS);
 export const VOICE_END_OF_SPEECH_MS = [500, 800, 1000, 1500, 2000, 3000, 5000] as const;
 const EndOfSpeechMsSchema = z.literal(VOICE_END_OF_SPEECH_MS);
 
-/** The bounds on the cancel window's length, in whole seconds. */
-export const VOICE_CANCEL_WINDOW_SECONDS = { min: 1, max: 30 } as const;
+/** The bounds on the cancel window's length, in seconds (half-second steps). */
+export const VOICE_CANCEL_WINDOW_SECONDS = { min: 0.5, max: 30, step: 0.5 } as const;
+
+/** The preset cancel window lengths Settings > Voice offers, in seconds. */
+export const VOICE_CANCEL_WINDOW_CHOICES = [0.5, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30] as const;
+
+const CancelWindowSecondsSchema = z.number()
+  .min(VOICE_CANCEL_WINDOW_SECONDS.min)
+  .max(VOICE_CANCEL_WINDOW_SECONDS.max)
+  .multipleOf(VOICE_CANCEL_WINDOW_SECONDS.step);
 
 /** The input devices every machine offers before a listener lists its own. */
 export const VOICE_INPUT_DEVICE_BUILT_IN = "built-in" as const;
@@ -115,7 +123,7 @@ const ChordSchema = z.string().trim().min(1).max(VOICE_LIMITS.chordChars);
 
 const CancelWindowSchema = z.object({
   enabled: z.boolean().default(true),
-  seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max).default(4),
+  seconds: CancelWindowSecondsSchema.default(4),
 }).prefault({});
 
 /** Which operator messages may receive a spoken answer. */
@@ -318,7 +326,7 @@ export const VoiceConfigPatchSchema = z.object({
   separatorWord: SeparatorWordSchema,
   cancelWindow: z.object({
     enabled: z.boolean(),
-    seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max),
+    seconds: CancelWindowSecondsSchema,
   }).partial().strict(),
   speech: z.object({
     voice: SpeechVoiceSchema.nullable(), playback: z.boolean(), speedIncrease: SpeechSpeedIncreaseSchema,
@@ -447,7 +455,7 @@ export function voiceCaptures(mode: VoiceMode): boolean {
 /**
  * Whether the shortcut may open the listener's microphone over the private pipe. Only dedicated
  * Push-to-talk publishes a policy, and a hold there captures during a call, as a daemon-directed
- * hold does: call auto-mute applies to Always-on alone (Settings disables its row in Push-to-talk).
+ * hold does: call auto-mute applies to Always-on, even when the preference was set in Push-to-talk.
  */
 export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">): boolean {
   return !!state.localHoldPolicy && (state.mode === "waiting-for-key" || state.mode === "push-to-talk");

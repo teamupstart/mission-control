@@ -1525,7 +1525,9 @@ async function interruptReportRepair(t: TestContext, id: string) {
   mkdirSync(join(repo, "docs/reports/result"), { recursive: true });
   writeFileSync(join(repo, path), "<!doctype html><title>Original</title>");
   const repair = h.manager.resubmit(runId, { requestId: "repair", resubmitUnchanged: true });
-  await waitFor(() => calls === 3, "repair did not reach reconciliation");
+  // A real git capture, then two reconciliation calls that fail as transport and are retried,
+  // before the third: 2 to 6 s on a quiet machine, so the default 5 s budget flaked under load.
+  await waitFor(() => calls === 3, "repair did not reach reconciliation", 30_000);
   const checkpoint = h.store.latestSubmission(runId)!;
   const frozen = WorkflowContextSnapshotSchema.parse(checkpoint.context).evidence;
   const report = frozen.artifacts!.find(item => item.displayName === path);

@@ -135,13 +135,14 @@ const MARK_FIGURES = {
  * hidden at zero.
  */
 async function markFigure(page: Page, figure: keyof typeof MARK_FIGURES): Promise<number> {
-  if ((await inboxMark(page).count()) > 0) {
-    const name = await inboxMark(page).getAttribute("aria-label");
-    return Number(MARK_FIGURES[figure].exec(name ?? "")?.[1] ?? 0);
-  }
-  const seg = page.locator(".pulse-seg", { hasText: figure });
-  if ((await seg.count()) === 0) return 0;
-  return Number(await seg.locator(".pulse-n").innerText());
+  // The snapshot can replace the default Inbox mark with the saved legacy segments
+  // during reload. Read whichever is present without waiting for a vanished button.
+  const segment = page.locator(".pulse-seg", { hasText: figure }).locator(".pulse-n");
+  const { label, count } = await inboxMark(page).or(segment).evaluateAll(([node]) => ({
+    label: node?.getAttribute("aria-label"),
+    count: node?.textContent,
+  }));
+  return label == null ? Number(count ?? 0) : Number(MARK_FIGURES[figure].exec(label)?.[1] ?? 0);
 }
 
 /** What opens the Inbox: the mark under the preview, an inbox segment with the flag off. */

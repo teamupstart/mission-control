@@ -12,6 +12,9 @@ import {
   REPOSITORY_OPERATION_IDS,
   type RepositoryOperation,
   RepositoryOperationSchemas,
+  InspectorUnitDescriptorSchema,
+  repositoryReadSchema,
+  repositoryAuditPolicy,
   RepositoryViewDescriptorSchema,
   RepositoryBudgetsSchema,
 } from "../shared/repository-access.ts";
@@ -27,6 +30,7 @@ const LaunchSchema = z.strictObject({
   auditPath: z.string(),
   deadline: z.number().int().positive(),
   verifyWorktreeAbsenceByDefault: z.literal(true).optional(),
+  inspectorUnit: InspectorUnitDescriptorSchema.optional(),
 });
 const launch = LaunchSchema.parse(
   JSON.parse(await readFile(process.env.REPOSITORY_MCP_DESCRIPTOR!, "utf8")),
@@ -39,6 +43,7 @@ const timer = setTimeout(() => {
 }, remaining);
 let auditHealthy = true,
   auditCount = 0;
+const journal = repositoryAuditPolicy(launch.budgets.attemptCalls, Boolean(launch.inspectorUnit));
 const auditHash = createHash("sha256");
 const reader = createRepositoryReader({
   ...launch,
@@ -63,7 +68,8 @@ const server = new Server(
   { capabilities: { tools: {} } },
 );
 const descriptions: Record<RepositoryOperation, string> = {
-  read: "Read lines or base64-encoded bytes from a worktree or index path, starting at a zero-based offset.",
+  read: "Read lines or base64-encoded bytes from a worktree or index path, starting at a zero-based offset." +
+    (launch.inspectorUnit?.oldRanges ? " Use layer base and unit byte for a window within an assigned old range." : ""),
   search: "Find literal text in worktree files matching a glob and return matching lines with optional surrounding context.",
   glob: "List worktree paths matching a glob, including each entry's kind and binary flag.",
   git_status: "List captured status classifications such as staged, unstaged, or untracked for paths matching a glob.",
@@ -76,7 +82,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: REPOSITORY_OPERATION_IDS.map((operation) => ({
     name: operation,
     description: descriptions[operation],
-    inputSchema: z.toJSONSchema(RepositoryOperationSchemas[operation], {
+    inputSchema: z.toJSONSchema(operation === "read" ? repositoryReadSchema(launch.inspectorUnit) : RepositoryOperationSchemas[operation], {
       io: "input",
     }) as Tool["inputSchema"],
     annotations: {
@@ -100,7 +106,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     request.params.arguments ?? {},
     extra.signal,
   );
-  if (auditCount >= launch.budgets.attemptCalls || !auditHealthy)
+  if (auditCount >= journal.limit || !auditHealthy)
     setImmediate(shutdown);
   return { content: [{ type: "text", text: JSON.stringify(result) }] };
 });

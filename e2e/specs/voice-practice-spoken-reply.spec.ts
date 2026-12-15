@@ -5,10 +5,10 @@ import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
-import { expect, test as base } from "../fixtures/test.ts";
+import { expect, installPracticeModel, test as base } from "../fixtures/voice-model.ts";
 import { setupCards } from "../fixtures/voice-cards.ts";
-import { beSpeaker, startModelServer, type ModelServer } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { beSpeaker } from "../fixtures/voice.ts";
+import { downloadSpeakerVoices, openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // Voice practice's "Hear the answer" step (docs/voice.md, "Voice practice"), heard end to end: the
 // operator says "Echo, what time is it on the moon? Answer aloud." through the fixture listener,
@@ -18,12 +18,7 @@ import { openVoiceTab } from "../fixtures/voice-settings.ts";
 // on screen but never be spoken, while residents' answers were. With Speak replies aloud off, the
 // answer is still written and nothing is played.
 
-const test = base.extend<{ models: ModelServer }>({
-  // eslint-disable-next-line no-empty-pattern -- Playwright requires a destructured fixture argument.
-  models: async ({}, provide) => {
-    const models = await startModelServer();
-    try { await provide(models); } finally { await models.close(); }
-  },
+const test = base.extend({
   daemonEnv: async ({ models }, provide) => {
     await provide({ ...fixtureSupervisorEnv, ...models.env,
       MISSION_VOICE_SPEECH_MODEL_MANIFEST: models.env.MISSION_VOICE_MODEL_MANIFEST!,
@@ -90,12 +85,13 @@ const REQUEST_LINE = /\[mission-control:(request|spoken-reply) /u;
 const playback = async (daemon: DaemonHandle) =>
   (await (await fetch(`${daemon.baseURL}/api/voice/config`)).json() as { config: { speech: { playback: boolean } } }).config.speech.playback;
 
-test("Echo's answer on Hear the answer is written only with Speak replies aloud off, and spoken in its voice with it on", async ({ dashboard: page, daemon }) => {
+test("Echo's answer on Hear the answer is written only with Speak replies aloud off, and spoken in its voice with it on", async ({ dashboard: page, daemon, models }) => {
   await setupCards(page, daemon, 1);
+  await installPracticeModel(daemon, models);
   await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true });
   // Replies in the inbox is on by default and would add "More is in your inbox." to the spoken answer.
   await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice-inbox-replies", enabled: false });
-  const speaker = await beSpeaker(daemon);
+  const speaker = await beSpeaker(daemon, { backend: "fluidaudio" });
   /**
    * Say a line through the fixture listener once it holds capture. On a slow runner capture can
    * still be settling after a settings change, and the daemon refuses a line it cannot take
@@ -112,11 +108,11 @@ test("Echo's answer on Hear the answer is written only with Speak replies aloud 
   };
   try {
     await test.step("Direct answers is on, the Mission Control voices are downloaded, and Speak replies aloud is turned off", async () => {
-      await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+      await openSpokenRepliesSection(page, "Answers", daemon.baseURL);
       const replies = page.getByRole("region", { name: "Spoken replies" });
       await expect(replies.getByRole("checkbox", { name: "Direct answers" })).toBeChecked();
-      await replies.getByRole("button", { name: /^Download/ }).click();
-      await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+      await downloadSpeakerVoices(page);
+      await openSpokenRepliesSection(page, "Playback");
       const aloud = page.getByRole("checkbox", { name: "Speak replies aloud" });
       await expect(aloud).toBeChecked();
       await aloud.uncheck();

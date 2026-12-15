@@ -102,13 +102,21 @@ again after you leave that tour midway.
 
 Choose **Browse tours** in Settings or the command palette to reopen the picker at any time.
 See [Guided tours](docs/ui.md#guided-tours) for where to find it in Settings.
-Spotlight tours start at their first stop. Practice voice resumes where you left off.
+Spotlight tours start at their first stop. [Practice voice](docs/voice.md#voice-practice) resumes
+where you left off. If Voice needs setup, **Get ready for voice** links to the missing requirements
+and shows optional preferences. Use **Return to voice practice** in Settings to resume your step.
 
 ## Your name
 
 After an upgrade, Mission Control asks once what sessions should call you. Close the prompt
 to keep **Commander**, or save a name. Change [Your name](docs/voice.md#your-name) later in
-**Settings > Setup** or **Voice > Spoken replies**.
+**Settings > Setup** or **Voice > Spoken replies > Names & captions**.
+
+## Push-to-talk conversations
+
+With the [conversation preview](docs/voice.md#push-to-talk-conversations-preview) enabled,
+hold the shortcut and say “Sidekick, let’s talk” or “talk to Sidekick”. Release to connect,
+then speak without repeating the name. Say “end conversation” to hang up.
 
 ## Speaker overlay
 

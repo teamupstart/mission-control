@@ -12,7 +12,7 @@ import { expect, test as base } from "../fixtures/test.ts";
 import { DETAILED_PROBE_ANSWER, EXTENDED_PROBE_ANSWER } from "../fixtures/spoken-reply-probe.mjs";
 import { pausePlaybackClock, runningAgent } from "../fixtures/voice-cards.ts";
 import { beSpeaker, enableVoice, startModelServer, type ModelServer } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { downloadSpeakerVoices, openSpokenRepliesSection } from "../fixtures/voice-settings.ts";
 
 // Spoken answer length (`voice-answer-length`), Phase 3 of
 // `docs/plans/spoken-replies-inbox-and-answer-length/`: the Brief, Detailed or Extended setting,
@@ -87,10 +87,9 @@ const storedLength = async (daemon: DaemonHandle) => (await storedReplies(daemon
 
 /** The voices downloaded and a running Claude session called Finch, with the voice it speaks in. */
 async function prepare(page: Page, daemon: DaemonHandle) {
-  await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+  await openSpokenRepliesSection(page, "Playback", daemon.baseURL);
   const settings = settingsRegion(page);
-  await settings.getByRole("button", { name: /^Download/ }).click();
-  await expect(settings).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+  await downloadSpeakerVoices(page);
   const session = await runningAgent(page, daemon, "Finch");
   const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(session.id));
   return { settings, session, identity };
@@ -114,7 +113,7 @@ const replyState = (daemon: DaemonHandle, requestId: string) => withDaemonDb(dae
 
 test("the length setting follows in two windows, says why it is disabled while Direct answers is off, and is absent with the preview off", async ({ dashboard: page, daemon }) => {
   await enable(daemon);
-  await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+  await openSpokenRepliesSection(page, "Answers", daemon.baseURL);
   const length = lengthControl(page);
   await expect(length).toHaveValue("brief");
   await expect(length.locator("option")).toHaveText(["Brief", "Detailed", "Extended"]);
@@ -122,7 +121,7 @@ test("the length setting follows in two windows, says why it is disabled while D
   await expect(settingsRegion(page)).toContainText("Say “in detail” for a Detailed answer to one message.");
 
   const peer = await page.context().newPage();
-  await openVoiceTab(peer, "Spoken replies", daemon.baseURL);
+  await openSpokenRepliesSection(peer, "Answers", daemon.baseURL);
   await length.selectOption("detailed");
   await expect(lengthControl(peer)).toHaveValue("detailed");
   await expect.poll(() => storedLength(daemon)).toBe("detailed");
@@ -157,6 +156,7 @@ test("Detailed and Extended answers play sentence by sentence as one job, Brief 
   try {
     const { session, identity } = await prepare(page, daemon);
     const voice = identity.voiceId;
+    await openSpokenRepliesSection(page, "Answers");
 
     // Detailed: the probe's three-sentence spoken answer, one part per sentence, in Finch's voice.
     await lengthControl(page).selectOption("detailed");
@@ -201,6 +201,7 @@ test("a Detailed answer stopped mid-answer files its Reply, and Play speaks the 
   const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true });
   try {
     const { session, identity } = await prepare(page, daemon);
+    await openSpokenRepliesSection(page, "Answers");
     await lengthControl(page).selectOption("detailed");
     await expect.poll(() => storedLength(daemon)).toBe("detailed");
     const sentences = sentencesOf(DETAILED_PROBE_ANSWER);
@@ -251,6 +252,7 @@ async function interruptRecording(page: Page, daemon: DaemonHandle, dashboardAhe
   const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true });
   try {
     const { session, settings } = await prepare(page, daemon);
+    await openSpokenRepliesSection(page, "Names & captions");
     await settings.getByRole("checkbox", { name: "Live captions" }).check();
     await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
     await page.goto(daemon.baseURL + "/#/fleet");
@@ -328,6 +330,7 @@ for (const [timing, title] of [
     try {
       const { session, settings } = await prepare(page, daemon);
       if (timing !== "opt-in") {
+        await openSpokenRepliesSection(page, "Names & captions");
         await settings.getByRole("checkbox", { name: "Live captions" }).check();
         await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
       }
@@ -493,6 +496,7 @@ test("speaker overlay preserves standalone punctuation without requiring a spoke
   const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true });
   try {
     const { session, settings } = await prepare(page, daemon);
+    await openSpokenRepliesSection(page, "Names & captions");
     await settings.getByRole("checkbox", { name: "Live captions" }).check();
     await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
     await page.goto(daemon.baseURL + "/#/fleet");
@@ -518,6 +522,7 @@ test("speaker overlay reveals an unspaced Japanese sentence progressively withou
   const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true });
   try {
     const { session, settings } = await prepare(page, daemon);
+    await openSpokenRepliesSection(page, "Names & captions");
     await settings.getByRole("checkbox", { name: "Live captions" }).check();
     await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
     await page.goto(daemon.baseURL + "/#/fleet");
@@ -567,8 +572,10 @@ test("speaker overlay follows the spoken sentences of a direct answer without sh
   const speaker = await beSpeaker(daemon, { audioParts: true, holdPlayback: true });
   try {
     const { session, settings } = await prepare(page, daemon);
+    await openSpokenRepliesSection(page, "Answers");
     await lengthControl(page).selectOption("detailed");
     await expect.poll(() => storedLength(daemon)).toBe("detailed");
+    await openSpokenRepliesSection(page, "Names & captions");
     await settings.getByRole("checkbox", { name: "Live captions" }).check();
     await expect.poll(async () => (await storedReplies(daemon)).liveCaptions).toBe(true);
     // Read the same elapsed sample as the dashboard. A later HTTP snapshot

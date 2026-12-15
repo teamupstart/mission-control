@@ -3,7 +3,7 @@ import type { Session } from "../../src/shared/types.ts";
 import type { OpenCardsReport } from "../../src/shared/voice-answers.ts";
 import { expect } from "../fixtures/test.ts";
 import { beSpeaker } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openSpokenRepliesSection } from "../fixtures/voice-settings.ts";
 import { api, capture as save, fileCuedTypedRequests, confirmed, enable, heard, openInbox, prepare, repliesGroup, replyState, send, setFlag, test } from "../fixtures/voice-replies.ts";
 
 // Voice replies in the inbox (`voice-inbox-replies`), Phase 2 of
@@ -22,13 +22,14 @@ test("a work reply named by the inbox cue files one Reply that Mark read clears 
   try {
     const { settings, session, identity } = await prepare(page, daemon);
 
-    // The settings group, in a second window that follows each change without a reload.
-    const group = settings.getByRole("group", { name: "Replies in the inbox" });
+    // The Inbox replies section, in a second window that follows each change without a reload.
+    await openSpokenRepliesSection(page, "Inbox replies");
+    const group = settings.getByRole("tabpanel", { name: "Inbox replies" });
     await expect(group).toContainText("deletes both 7 days after filing, read or not");
     await expect(group).toContainText("recovery points keep deleted text until they rotate");
     const peer = await page.context().newPage();
-    await openVoiceTab(peer, "Spoken replies", daemon.baseURL);
-    const peerGroup = peer.getByRole("group", { name: "Replies in the inbox" });
+    await openSpokenRepliesSection(peer, "Inbox replies", daemon.baseURL);
+    const peerGroup = peer.getByRole("tabpanel", { name: "Inbox replies" });
     await group.getByLabel("When to file").selectOption("always");
     await expect(peerGroup.getByLabel("When to file")).toHaveValue("always");
     await group.getByLabel("Which requests").selectOption("all");
@@ -96,7 +97,8 @@ test("on a fresh profile only spoken requests file Replies: a typed request whos
   try {
     const { settings, session, identity } = await prepare(page, daemon);
     // Nothing stored for the scope: the control shows the default, spoken requests only.
-    const group = settings.getByRole("group", { name: "Replies in the inbox" });
+    await openSpokenRepliesSection(page, "Inbox replies");
+    const group = settings.getByRole("tabpanel", { name: "Inbox replies" });
     const scope = group.getByLabel("Which requests");
     await expect(scope).toHaveValue("voice");
     await expect(scope.locator("option:checked")).toHaveText("Spoken requests");
@@ -212,10 +214,10 @@ test("muting an agent's Replies hides them until Unmute, the flag hides the sect
     await expect(repliesGroup(inbox)).toHaveCount(0);
     expect(replyState(daemon, first)).toBe("filed");
     await page.keyboard.press("Escape");
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Inbox replies", daemon.baseURL);
     const muted = settings.getByRole("list", { name: "Muted replies" });
     await expect(muted).toContainText("Finch");
-    await capture(settings.getByRole("group", { name: "Replies in the inbox" }), "muted-replies");
+    await capture(settings.getByRole("tabpanel", { name: "Inbox replies" }), "muted-replies");
     await muted.getByRole("button", { name: "Unmute Finch's replies" }).click();
     await expect(muted).toHaveCount(0);
 

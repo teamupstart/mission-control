@@ -416,6 +416,18 @@ export const HomeDispatchInboxItemSchema = z.object({
       state: z.enum(["passed", "running", "failed", "pending"]),
     })),
     blockedReason: z.string().nullable(),
+    /**
+     * The run's repair rounds, counted as the dashboard counts them. Present only while headless mode
+     * is on. The pane draws these and does no round arithmetic of its own. `actionable` is true when
+     * the budget is spent and the card has a fix the operator can run.
+     */
+    rounds: z.object({
+      used: Count,
+      allowed: Count,
+      left: Count,
+      spent: z.boolean(),
+      actionable: z.boolean(),
+    }).optional(),
     reviewers: z.array(HomeDispatchReviewerSchema),
     /**
      * The run's id and the fixes it offers, present only while headless mode is on and the run is
@@ -423,6 +435,32 @@ export const HomeDispatchInboxItemSchema = z.object({
      */
     runId: Text.optional(),
     fixes: z.array(HomeDispatchFixSchema).optional(),
+  }).optional(),
+  /**
+   * The workflow bound to the task now, while it has no run of its own yet (headless mode only). It
+   * is what the card describes in place of `run`, and it is not something the operator owes.
+   */
+  workflow: z.object({
+    workflowId: Text,
+    slug: z.string(),
+    version: Count,
+    state: z.literal("waiting"),
+  }).optional(),
+  /**
+   * What became of the workflow this task had before its current one: one level, only while the
+   * current workflow waits or runs and the task is unfinished (headless mode only). `outcome` is
+   * `replaced` only for a run a rebind cancelled; a run that ended before that was recorded keeps its
+   * plain status. `checks` are the run's final check results.
+   */
+  history: z.object({
+    slug: z.string(),
+    version: Count,
+    outcome: z.enum(["completed", "failed", "cancelled", "replaced"]),
+    round: Count.nullable(),
+    checks: z.array(z.object({
+      name: z.string(),
+      state: z.enum(["passed", "running", "failed", "pending"]),
+    })),
   }).optional(),
   pending: z.object({
     reviewId: Text,
@@ -970,6 +1008,9 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },
   { method: "POST", path: "/dispatch/dispatch-options", owner: "P5" },
+  { method: "POST", path: "/dispatch/launcher/repos", owner: "P5" },
+  { method: "POST", path: "/dispatch/launcher/choices", owner: "P5" },
+  { method: "POST", path: "/dispatch/launcher/trust", owner: "P5" },
   { method: "POST", path: "/dispatch/drafts", owner: "P5" },
   { method: "POST", path: "/dispatch/drafts/:id", owner: "P5" },
   { method: "POST", path: "/dispatch/drafts/:id/confirm", owner: "P5" },
@@ -1001,3 +1042,101 @@ export const HOME_DISPATCH_ROUTES = [
   // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
 ] as const;
+
+/* ---------------------------------------------------------------- step launcher facts */
+
+/**
+ * What the step launcher draws from, and checks trust with. The Repo step lists nearby
+ * repositories, the After work and Model/Effort steps list the kind's choices, and the trust
+ * route grants a repository or Live delivery. All three are read against the policy as it
+ * stands and never create a task: `POST /dispatch/run` still decides what a run accepts.
+ */
+
+export const HomeDispatchLauncherReposRequestSchema = z.object({ sessionId: Text, cwd: Text });
+export type HomeDispatchLauncherReposRequest = z.infer<typeof HomeDispatchLauncherReposRequestSchema>;
+
+/** One checkout the Repo step may offer. `refusal` is why the trusted-folders guard would never trust it. */
+export const HomeDispatchLauncherRepoSchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  /** Covered by the Workflows allowlist now. */
+  trusted: z.boolean(),
+  /** The guard's sentence when the folder can never be trusted, else null. A refused folder is never trusted. */
+  refusal: z.string().nullable(),
+});
+export type HomeDispatchLauncherRepo = z.infer<typeof HomeDispatchLauncherRepoSchema>;
+
+export const HomeDispatchLauncherReposResponseSchema = z.object({
+  /** The repository holding the working directory, listed first and preselected; null outside one. */
+  current: HomeDispatchLauncherRepoSchema.nullable(),
+  /** Sibling checkouts of the current repository's parent folder, or the repositories directly inside the folder. */
+  nearby: z.array(HomeDispatchLauncherRepoSchema),
+  /** True when more checkouts exist than the cap lists. */
+  truncated: z.boolean(),
+});
+export type HomeDispatchLauncherReposResponse = z.infer<typeof HomeDispatchLauncherReposResponseSchema>;
+
+export const HomeDispatchLauncherChoicesRequestSchema = z.object({ sessionId: Text, kind: z.enum(TASK_KINDS) });
+export type HomeDispatchLauncherChoicesRequest = z.infer<typeof HomeDispatchLauncherChoicesRequestSchema>;
+
+export const HomeDispatchLauncherModelSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  /** The Effort levels `POST /dispatch/run` accepts with this model, in picker order. Empty: none. */
+  efforts: z.array(z.string()),
+  /** The level a run uses when none is named, or null when the harness decides. */
+  defaultEffort: z.string().nullable(),
+});
+
+export const HomeDispatchLauncherAgentSchema = z.object({
+  value: z.enum(AGENT_TYPES),
+  label: z.string(),
+  /** The catalog id this agent launches on when no model is named, or null when the harness decides. */
+  defaultModel: z.string().nullable(),
+  /** Levels for the harness's own default model, when `defaultModel` is not one of `models`. */
+  defaultEfforts: z.array(z.string()),
+  defaultEffort: z.string().nullable(),
+  models: z.array(HomeDispatchLauncherModelSchema),
+});
+
+export const HomeDispatchLauncherAfterWorkSchema = z.object({
+  /** The workflow id to send as `workflowId`; null is None. */
+  value: z.string().nullable(),
+  label: z.string(),
+  default: z.boolean(),
+  /** The workflow delivers Live, so the run needs Live delivery on and the repository trusted. */
+  needsLive: z.boolean(),
+});
+
+export const HomeDispatchLauncherChoicesResponseSchema = z.object({
+  kind: z.enum(TASK_KINDS),
+  kindLabel: z.string(),
+  /** False for a kind with no diff: it takes no After work and a run naming one is refused. */
+  afterWorkApplies: z.boolean(),
+  /** The choices with the default first. Empty when After work does not apply. */
+  afterWork: z.array(HomeDispatchLauncherAfterWorkSchema),
+  /** Agents that can run now, the kind's own first. */
+  agents: z.array(HomeDispatchLauncherAgentSchema),
+  /** Live delivery is on for the machine now. */
+  liveEnabled: z.boolean(),
+});
+export type HomeDispatchLauncherChoicesResponse = z.infer<typeof HomeDispatchLauncherChoicesResponseSchema>;
+
+/**
+ * One trust change. `grant-repo` adds the repository to the allowlist and never touches Live
+ * delivery; `enable-live` turns Live delivery on and changes nothing else. They are separate
+ * requests so a repository grant can never switch on a machine-wide setting.
+ */
+export const HomeDispatchLauncherTrustRequestSchema = z.discriminatedUnion("op", [
+  z.object({ ...HomeDispatchCallerSchema.shape, op: z.literal("grant-repo"), repo: Text }),
+  z.object({ ...HomeDispatchCallerSchema.shape, op: z.literal("enable-live") }),
+]);
+export type HomeDispatchLauncherTrustRequest = z.infer<typeof HomeDispatchLauncherTrustRequestSchema>;
+
+export const HomeDispatchLauncherTrustResponseSchema = z.object({
+  liveEnabled: z.boolean(),
+  repoTrusted: z.boolean().nullable(),
+  repoChanged: z.boolean(),
+  liveChanged: z.boolean(),
+});
+export type HomeDispatchLauncherTrustResponse = z.infer<typeof HomeDispatchLauncherTrustResponseSchema>;

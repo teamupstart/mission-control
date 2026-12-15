@@ -982,23 +982,39 @@ endpoints with `startDecisionServer()`.
 
 ## Push-to-talk conversations (preview)
 
-Turn on **Voice addressing**, **Spoken inbox announcements** and **Push-to-talk
-conversations** in Feature flags. In Voice settings, choose **Push-to-talk**, register
+Turn on [Push-to-talk conversations](feature-flags.md#push-to-talk-conversations)
+in **Settings > Feature flags**. Make sure **Voice addressing** and **Spoken inbox
+announcements** are on. In Voice settings, choose **Push-to-talk**, register
 a shortcut, turn on **Speak replies aloud** and download the Mission Control voices.
 Connect the desktop listener and allow microphone access. The session needs its own
 available, unmuted speaker. The session toolbar shows why a call cannot start.
 
-Hold the shortcut, say “talk to Finch” and release. Or open a running session from
-Console or Board and select **Conversation** beside its speaker. The button also works
-without a call sign. Listen for the introduction. The status line names the recipient
-in each window. Say “talk to Luna” to switch, or select the other session's button.
-An ambiguous or unavailable call sign leaves the current conversation in place.
-If the words after “talk to” match no call sign, the current session gets the whole
-message, such as “Talk to the team.” Closing a window or staying silent does not hang up.
+Hold the shortcut, say “talk to Finch” or “Finch, let’s talk” and release.
+Use the whole phrase on its own. Voice skips leading fillers in “Um, hmm, Finch, let’s talk”.
+“Finch, let’s talk about the build” is an ordinary message.
 
-Each release sends one message immediately, with no cancellation countdown. “Steve,
-check the build” goes to Finch, including Steve's name, until you switch. A focused
-draft stays intact. Busy sessions queue the message. Answer questions and approvals
+You can also open a running session from Console or Board and select **Conversation**
+beside its speaker. The button works even without a call sign. Listen for the introduction.
+The status line names the recipient in each window. Say “talk to Luna” or “Luna, let’s talk”
+to switch, or select the other session's button.
+
+If either command matches an ambiguous or unavailable call sign, Voice leaves the
+current conversation in place and sends nothing.
+
+For “Hmm Finch, let’s talk”, Voice tries **Finch** first. Only when Finch has no
+match does Voice try the exact call sign **Hmm Finch**.
+Say “talk to Hmm Finch” to choose the full name when both exist.
+
+Voice first checks whether the words after “talk to” match a call sign. If they don't,
+it still checks the name-first form. “Talk to Finch, let’s talk” can therefore reach
+an agent named **Talk to Finch**. If neither form matches, the current session gets the
+whole message, such as “Talk to the team.” Closing a window or staying silent does not hang up.
+
+While you're connected, Voice sends ordinary speech as one message as soon as you
+release the shortcut, with no cancellation countdown. Voice handles start, switch and
+end commands without sending them as messages. “Steve, check the build” goes to Finch,
+including Steve's name, until you switch. A focused draft stays intact.
+Busy sessions queue the message. Answer questions and approvals
 in the attention inbox. Other sessions stay silent. Press the shortcut during playback
 to stop the line and begin the next hold once the listener confirms silence. Work continues.
 
@@ -1226,7 +1242,59 @@ be widened from real data.
 
 Voice practice is a hands-on tour of everything voice does with an agent, on a page of its own at
 `#/voice/practice`. Start it from **Explore Mission Control**, from the tour shortcuts in Settings, or
-with **Start Practice voice** in the palette. The page asks for one thing at a time:
+with **Start Practice voice** in the palette. All four paths check the same live Voice state before
+starting the practice agents.
+
+### Get ready for voice
+
+If something is missing, **Get ready for voice** shows what to do next. **Open Voice setup**
+takes you directly to **Settings > Setup > Voice**, even when Voice is off. Choose **Turn on
+Voice addressing** there to enable it in all windows with your saved listening mode. The same
+pane then shows **Download** for a missing speech model and the **Microphone access** check.
+You can also return to practice without changing anything. Live desktop capture uses FluidAudio on Apple silicon
+with macOS 14 or later. [Sherpa](#the-speech-model) accepts recordings only.
+
+The page waits for the dashboard snapshot, model verification, a listener with the model
+loaded and microphone permission, and a confirmed shortcut if you use Push-to-talk. The
+listener reports its own microphone permission in `VoiceState.listenerMicrophone`. When the
+daemon blocks capture because the desktop app reports a denial, the card shows the System
+Settings remedy alongside any separate listener requirement. Otherwise the desktop report
+is a fallback when the listener has no permission report. A desktop grant alone cannot
+authorize capture.
+If macOS has yet to ask for permission, choose **Ask macOS** in Voice setup. A device
+restriction requires an administrator. For a denial, allow access in **System Settings**.
+While the listener is waiting for microphone access, the status line shows **Not listening**
+and opens Setup. The composer hides its spoken-name hint until the listener has access
+and Voice is listening again.
+A download, a slow check and a listener still loading
+the model each have their own status. The page follows live updates and starts practice when
+ready. Opening the card makes no changes, requests no permissions and launches no agents.
+
+You can skip **Optional preferences** to keep your saved choices. Select **Listening mode**
+or **Speak replies aloud** to open and highlight that control in **Settings > Voice**, even
+when Voice is off. If the saved choices can’t be read, choose **Try again** or continue
+with required setup. You can return without making changes. To edit a choice while Voice is
+off, select **Turn on Voice addressing** there. The same control opens for editing.
+A muted microphone or a call pause keeps typing available in a configured tour. If the
+listener disconnects or loses microphone access during practice, the instructions switch
+to typing. During a Push-to-talk hold, the status line can show another reason the hold
+is blocked. Practice keeps the typing box open while permission is pending. When access
+returns, the speaking prompts resume on the current step with the same practice agents
+and saved progress. On **Make it yours**, you can choose **Finish** without speaking.
+
+**Return to voice practice** stays in the Settings sidebar across categories and a reload in
+the same tab, even after the tour picker closes. It returns you to the exact step you were
+viewing, including a step you revisited with **Back**. The tab keeps this destination in
+`sessionStorage` separately from saved progress. Leaving for the fleet clears the return
+button. **Voice settings** is available from every step.
+Returning after **Finish** keeps the tour finished. If the agents couldn’t be closed,
+the warning and **Close them again** remain available after a Settings visit or reload
+in the same tab. If you reload before cleanup finishes, the page reports that it could
+not confirm closure. A retry targets only that run and its agents.
+
+### Practice steps
+
+The page asks for one thing at a time.
 
 1. **Say the name first.** "Echo, hello". The step first shows how voice listens, Always-on or
    Push-to-talk, with Settings > Voice's own Listening mode control and, in Push-to-talk, its
@@ -1254,7 +1322,7 @@ with **Start Practice voice** in the palette. The page asks for one thing at a t
 
 ### The practice agents
 
-Opening the page launches two real chat tasks. Both carry the `tour-demo` and `voice-practice`
+Starting a ready practice run launches two real chat tasks. Both carry the `tour-demo` and `voice-practice`
 labels, a fixed title for their role, and an intent that starts with
 `[Mission Control voice practice]`. All three marks must agree (`voicePracticeRole` in
 `src/shared/voice-practice.ts`). They run on the Claude Agent SDK runtime, but the binary the SDK
@@ -1324,11 +1392,11 @@ reply step also waits for Echo's answer in its transcript, and the question step
 thanks you for the answer, however it was given (`isPracticeAnsweredText`). See what voice heard
 and Make it yours are confirmed with a button. **Next** and **Back** are on every step but the
 last and the first: Next leaves a step that has not passed as skipped, and Back changes no
-progress. After three misses on a step, or while voice cannot hear (off, not listening or muted),
+progress. After three misses on a step, or while voice cannot hear (not listening or muted),
 Next is the primary button. Progress is kept in this
 browser's `localStorage` under `mission-control.voice-practice.progress`, and **Reset progress**
-clears it. Coming back to the page launches the agents again and resumes at the first step neither
-passed nor skipped.
+clears it. Reopening a ready tour after exiting launches the agents again and resumes at the first
+step neither passed nor skipped.
 
 **Type instead**, and the typing box that is always shown while voice cannot hear, sends a line
 to `POST /api/voice/practice/utterance { text }`. The line goes through the same router as speech,
@@ -1349,6 +1417,10 @@ name reaches that real agent, so the preview promises no tokens only for the pra
 the fleet.
 
 ### Starting and stopping
+
+`GET /api/tours/voice-practice/preferences` returns only the saved listening mode and playback
+switch for the setup card. It works while Voice is off, when the full Voice configuration is
+unavailable. Reading it never starts practice.
 
 `POST /api/tours/voice-practice/start { repoRoot, runId }` closes whatever an earlier run left
 open, picks the call signs and creates both tasks. The page sends the repository of the first task
@@ -1380,13 +1452,15 @@ it, because a new agent beside it would share its call sign.
 
 Voice practice is gated only by the `voice` flag, not by a preview flag of its own; see the
 [recorded exception](feature-flags.md#voice-practice-ships-behind-the-voice-flag-alone). While voice
-is off the page, its picker row, palette row and Settings shortcut are gone,
-`#/voice/practice` lands on the fleet, and the start route answers 404. Voice practice is listed in
+is off the picker row, palette row and Settings shortcut are gone, the direct link shows
+setup guidance, and the start route answers 404. Voice practice is listed in
 `ANNOUNCED_TOURS`, so a profile saved before it shipped sees the startup picker once with
 **Practice voice** featured. While voice is off the announcement stays owed, and it is made the
-first time the picker opens with voice on. Opening the page opens the
+first time the picker opens with voice on. Starting the agents opens the
 [achievements tour window](achievements.md#the-tour-window), and Finish counts toward Tour guide.
 
+`test/voice-practice-entry.test.ts` covers readiness and `e2e/specs/voice-model-setup.spec.ts`
+covers deep links, model download, permission, platform limits and return to practice.
 `test/voice-practice.test.ts` covers the identity, call signs, the scripted replies and every
 step's check; `test/voice-practice-http.test.ts` the typed route and the roster;
 `test/voice-practice-start.test.ts` the start and stop routes, including Echo and Nova taken
@@ -1402,8 +1476,9 @@ tasks the notice lists and its markup.
 ## Turning voice on
 
 **Voice addressing** is on by default. An explicit off under **Settings > Feature flags >
-Advanced** stays off. The Setup panel re-reads the machine when the flag changes in any window,
-so the **Settings > Setup > Voice** family appears or leaves as soon as the flag is switched.
+Advanced** stays off until you enable it again. Setup normally hides the Voice family while
+it is off. [Voice practice](#get-ready-for-voice) can still open that pane to offer activation.
+Setup re-reads the machine when the flag changes in any window.
 
 The family has two rows, both optional, so neither raises the Setup banner:
 
@@ -1587,8 +1662,8 @@ search result opens the tab that holds its control before highlighting it.
 | Tab | Groups and rows |
 | --- | --- |
 | **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
-| **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed). **Custom words**, while [its flag](#custom-words-preview) is on |
-| **Spoken replies** | **Spoken replies**: [Your name](#your-name), Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
+| **Names & routing** | Four section tabs, described in [Names & routing sections](#names--routing-sections): **Routing**, **Addressable names**, **Custom words** (while [its flag](#custom-words-preview) is on) and **Decision model** |
+| **Spoken replies** | Five section tabs, described in [Spoken replies sections](#spoken-replies-sections): **Playback**, **Answers**, **Announcements**, **Inbox replies** and **Names & captions** |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
 
@@ -1602,7 +1677,7 @@ Always-on listening.”
 uses the microphone. Change it from either listening mode under **Listening > Microphone**.
 Changes save immediately and carry across dashboard reloads and daemon restarts. Push-to-talk
 still captures when you hold the shortcut during a call. The [spoken replies hold](#holding-spoken-replies-during-a-call-preview)
-has its own switch under **Spoken replies**.
+has its own switch under **Spoken replies > Playback**.
 
 When the desktop reports that call detection is unsupported, the row explains why. You can
 turn a saved on preference off. Turning it on again requires a desktop that supports detection.
@@ -1632,29 +1707,70 @@ range). Turning Cancel window **Off** keeps the saved duration so re-enabling it
 | Auto-mute on calls | Listening | `autoMuteDuringCalls` | on |
 | Separator word | Listening | `separatorWord` | `bagel` |
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
-| When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
-| Custom words (preview) | Names & routing | `customWords [{ word, heardAs, boost }]` | none |
-| Speak replies aloud | Spoken replies | `speech.playback` | on |
-| Speech speed | Spoken replies | `speech.speedIncrease` | See [Speech speed](#speech-speed) |
-| Work started (preview) | Spoken replies | `spokenReplies.workStarted` | off |
-| Completion acknowledgment (preview) | Spoken replies | `spokenReplies.completionAcknowledgment` | off |
-| Direct answers (preview) | Spoken replies | `spokenReplies.directAnswers` | on |
-| When to answer aloud (preview) | Spoken replies | `spokenReplies.scope` | Addressed spoken messages |
-| Addressed messages (preview) | Spoken replies | `spokenReplies.intent` | Questions only |
-| Announce inbox questions (preview) | Spoken replies | `spokenReplies.inboxQuestions` | on |
-| Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
-| Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
-| Speaker overlay (preview) | Spoken replies | `spokenReplies.speakerOverlay` | on |
-| Live captions (preview) | Spoken replies | `spokenReplies.liveCaptions` | off |
-| Always say the agent's call sign (preview) | Spoken replies | `spokenReplies.sayCallSign` | off |
-| Hold spoken replies during calls (preview) | Spoken replies | `spokenReplies.holdDuringCalls` | on |
-| Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
+| When unsure (Ask or Show) | Names & routing > Routing | `whenUnsure` | `show` |
+| Bring Mission Control forward | Names & routing > Routing | `focusBringsForward` | off |
+| Custom words (preview) | Names & routing > Custom words | `customWords [{ word, heardAs, boost }]` | none |
+| Speak replies aloud | Spoken replies > Playback | `speech.playback` | on |
+| Speech speed | Spoken replies > Playback | `speech.speedIncrease` | See [Speech speed](#speech-speed) |
+| Work started (preview) | Spoken replies > Announcements | `spokenReplies.workStarted` | off |
+| Completion acknowledgment (preview) | Spoken replies > Announcements | `spokenReplies.completionAcknowledgment` | off |
+| Direct answers (preview) | Spoken replies > Answers | `spokenReplies.directAnswers` | on |
+| When to answer aloud (preview) | Spoken replies > Answers | `spokenReplies.scope` | Addressed spoken messages |
+| Addressed messages (preview) | Spoken replies > Answers | `spokenReplies.intent` | Questions only |
+| Announce inbox questions (preview) | Spoken replies > Announcements | `spokenReplies.inboxQuestions` | on |
+| Announce reports (preview) | Spoken replies > Announcements | `spokenReplies.reports` | on |
+| Private inbox announcements (preview) | Spoken replies > Announcements | `spokenReplies.privateAnnouncements` | off |
+| Speaker overlay (preview) | Spoken replies > Names & captions | `spokenReplies.speakerOverlay` | on |
+| Live captions (preview) | Spoken replies > Names & captions | `spokenReplies.liveCaptions` | off |
+| Always say the agent's call sign (preview) | Spoken replies > Names & captions | `spokenReplies.sayCallSign` | off |
+| Hold spoken replies during calls (preview) | Spoken replies > Playback | `spokenReplies.holdDuringCalls` | on |
+| Plan forms by voice | Spoken replies > Answers | `planFormsByVoice` | on |
 | Keep a log of what voice heard | Recently heard | `heardLog` | on |
+
+### Names & routing sections
+
+**Names & routing** shows one section at a time, using pill tabs under the Voice tabs (matching
+[Spoken replies](#spoken-replies-sections)). The tab opens on **Routing** and keeps the section you
+chose while you visit other Voice tabs. Left, Right, Home and End keys move between sections.
+Badges on the pills summarize addressable names and warnings, saved custom words, and the active
+decision model. A settings search result, a deep link, or **Fix a word** from Recently heard opens
+the section that holds its control before highlighting or focusing it.
+
+| Section | Groups and rows | Needs the flag |
+| --- | --- | --- |
+| **Routing** | **Unclear requests**: When unsure (Ask or Show) and a summary link to **Decision model**. **Voice focus commands**: Bring Mission Control forward | - |
+| **Addressable names** | **Who you can address**: summary counts, the [roster](#who-can-be-addressed) table, and any agents holding a reserved practice name | - |
+| **Custom words** | [Custom words](#custom-words-preview) list, Add word editor, Import or export, and Try a word | **Voice custom words** |
+| **Decision model** | Active provider status banner and opt-in, **Provider selection** ([decision model](#faster-routing)), and **Provider API keys** (OpenAI Decisions, Jev) | - |
+
+### Spoken replies sections
+
+**Spoken replies** shows one section at a time. Its sections are pill tabs under the Voice tabs,
+and a line under them says what the open section covers. The tab opens on **Playback** and keeps
+the section you chose while you visit other Voice tabs. Left and Right arrow keys move between
+sections and wrap at the ends. Until the Mission Control voices are downloaded, Announcements says
+they are silent and links to **Download them in Playback**. A settings search result or a deep
+link to a control opens the section that holds it before highlighting it. The result for the
+whole tab keeps the section that is open. A section whose flag is off is not offered, and a
+row whose flag is off is not drawn. If the open section's flag turns off, Playback opens. The
+flags are under Settings > Feature flags > Advanced.
+
+| Section | Rows | Needs the flag |
+| --- | --- | --- |
+| **Playback** | Speak replies aloud, the [voice picker](#mission-control-voices) with Play sample and the voice download, [Speech speed](#speech-speed), Hold spoken replies during calls | Hold spoken replies during calls needs **Spoken inbox announcements** |
+| **Answers** | Direct answers, When to answer aloud, Addressed messages, [Spoken answer length](#spoken-answer-length-preview). **Answering by voice**: Plan forms by voice | Every row but Plan forms by voice needs **Spoken inbox announcements**; Spoken answer length also needs **Spoken answer length** |
+| **Announcements** | **Your task**: Work started, Completion acknowledgment. **New inbox items**: Announce inbox questions, Announce reports, Private inbox announcements, and Stop announcement while one plays | **Spoken inbox announcements** |
+| **Inbox replies** | When to file, Which requests, Keep replies for (days), Muted replies | **Spoken inbox announcements** and **Voice replies in the inbox** |
+| **Names & captions** | [Your name](#your-name), Always say the agent's call sign, Say who you focused, Speaker overlay, Live captions | Always say the agent's call sign needs **Spoken inbox announcements**; the overlay rows also need **Speaker overlay** |
+
+With **Spoken inbox announcements** off, Spoken replies offers Playback, Answers and Names &
+captions: Speak replies aloud, the voice picker, Speech speed, Plan forms by voice, Your name and
+Say who you focused.
 
 ### Custom words (preview)
 
 **Voice custom words** (`voice-custom-words`) is on by default, under Settings > Feature flags >
-Advanced. While it is on, a **Custom words** group appears on the **Names & routing** tab, below **Who you can address**. It
+Advanced. While it is on, **Custom words** appears as a section pill on the **Names & routing** tab. It
 lists words voice mishears and what speech-to-text writes instead, such as **MySQL** heard as
 “my sequel”. Voice writes the word wherever it hears one of its forms: in dictation into a focused
 field, in routed messages, and in the live preview.
@@ -1690,7 +1806,7 @@ field, in routed messages, and in the live preview.
   number and nothing is imported. Blank lines and lines starting with `#` are skipped.
 - **Try a word** runs the same replacement on what you type and shows what voice writes.
 - In **Recently heard**, each row has **Fix a word**. Select the misheard words in the row, then
-  press it: the Names & routing tab opens a new word with those words as its form, ready for the
+  press it: **Names & routing > Custom words** opens a new word with those words as its form, ready for the
   right spelling.
 
 The daemon applies the list before anything reads a transcript, in `src/server/voice/custom-words.ts`:
@@ -1789,8 +1905,8 @@ Bilder) at Strong and requires the transcript to stay unchanged
 
 ### Faster routing
 
-On the **Names & routing** tab, the **When a sentence is unclear** group chooses the decision model (`decisionProvider`) and holds a key for
-each provider, since a key belongs to a provider.
+On the **Names & routing** tab, the **Decision model** section chooses the decision model (`decisionProvider`) under **Provider selection** and holds a key for
+each provider under **Provider API keys**, since a key belongs to a provider.
 
 - The status reads **Model routing is off** until [explicit opt-in](#the-model-step).
   After opt-in, it names the active key provider or describes which rosters can use the routing job.
@@ -1968,7 +2084,7 @@ from Supertone and carry the BigScience OpenRAIL-M licence, including the
 use restrictions in Attachment A. [Original model and licence](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE)
 and [pinned sherpa-onnx conversion](https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/tree/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4).
 
-In **Settings > Voice > Spoken replies**, Automatic uses F4 once downloaded on a
+In **Settings > Voice > Spoken replies > Playback**, Automatic uses F4 once downloaded on a
 listener that can play it. Until then it uses the best installed English voice
 the Mac listener offers, preferring Premium, then Enhanced, then standard.
 Without a playable voice, Mission Control shows the question on screen.
@@ -1993,7 +2109,7 @@ the picker is waiting for the reply to its play request.
 ### Speech speed
 
 With the **Voice addressing** preview enabled, **Speech speed** in **Settings > Voice >
-Spoken replies** sets how fast Mission Control voices speak. It accepts whole percentages
+Spoken replies > Playback** sets how fast Mission Control voices speak. It accepts whole percentages
 from **0% (Normal)** to **100% faster (2×)**.
 The default is **25% faster (1.25×)** for any profile that has yet to save a speed,
 including profiles created before the slider was available.
@@ -2007,7 +2123,7 @@ save finish.
 ### Direct spoken answers (preview)
 
 With Voice addressing and the **Spoken inbox announcements** preview enabled, open
-**Settings > Voice > Spoken replies**. **Direct answers** lets a session or resident
+**Settings > Voice > Spoken replies > Answers**. **Direct answers** lets a session or resident
 answer in its assigned voice. Under **Addressed spoken messages**, “Finch, did CI
 pass?” can receive a brief spoken answer. **Questions only** uses the responder's
 classification of your request. Choose **Any message that invites a reply** to
@@ -2121,7 +2237,7 @@ request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
 ### Speaker overlay (preview)
 
 **Speaker overlay** (`voice-speaker-overlay`) is on by default, and needs **Voice addressing** and
-**Spoken inbox announcements**. All three switches are under Settings > Feature flags > Advanced. In **Settings > Voice > Spoken replies**,
+**Spoken inbox announcements**. All three switches are under Settings > Feature flags > Advanced. In **Settings > Voice > Spoken replies > Names & captions**,
 **Speaker overlay** shows the current session or resident in a small pill below the top right
 of the title bar. On Fleet, the pill sits below the Line so its counts stay visible.
 After a disconnect, the pill stays hidden until the dashboard receives a fresh snapshot.
@@ -2246,7 +2362,7 @@ keeps those lines instead while [**Hold spoken replies during calls**](#holding-
 push-to-talk key is held a new line waits instead of starting, including one whose audio was
 being prepared when the key went down, and plays when the key is released if it is still fresh
 and eligible; releasing the key never stops a line. **Stop
-announcement** in Spoken replies stops the current line.
+announcement** in Spoken replies > Announcements stops the current line.
 
 **Order and recovery.** Announcements share the one speech queue with spoken questions and
 samples. The line already playing finishes; then a routing question or sample goes ahead of
@@ -2330,7 +2446,7 @@ in the conversation." A takeaway that is not fully spoken keeps its words, and t
 adds "More is in your inbox." after the budget check, the way it adds the call sign before the
 line. With the preview off every line is unchanged.
 
-**Settings.** **Settings > Voice > Spoken replies > Replies in the inbox** holds three settings.
+**Settings.** **Settings > Voice > Spoken replies > Inbox replies** holds three settings, above the **Muted replies** list.
 `mission_settings` can find and read them, and only the dashboard changes them, because they
 decide what operator reply text is stored and for how long.
 
@@ -2420,8 +2536,8 @@ every reply still waiting for its line's outcome files before the inbox is serve
 
 ### Saying the call sign (preview)
 
-**Always say the agent's call sign** (`spokenReplies.sayCallSign`, off by default) sits above
-**Direct answers** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+**Always say the agent's call sign** (`spokenReplies.sayCallSign`, off by default) sits under
+**Your name** in **Settings > Voice > Spoken replies > Names & captions** while the **Spoken inbox announcements**
 preview is on. Turned on, every line a session or resident speaks starts with its call sign, so you always
 know who is talking. It covers every producer: direct answers and their fallback, Work started,
 Completion acknowledgment, and inbox question, decision form and report announcements.
@@ -2462,8 +2578,8 @@ next line and never stops a line that is already prepared or playing.
 ### Spoken answer length (preview)
 
 With the **Spoken answer length** flag (`voice-answer-length`, on by default), Voice
-addressing and **Spoken inbox announcements** on, **Settings > Voice > Spoken replies** shows
-**Spoken answer length** under **Direct answers**:
+addressing and **Spoken inbox announcements** on, **Settings > Voice > Spoken replies > Answers** shows
+**Spoken answer length** under **Addressed messages**:
 
 | Length | What is spoken | Budget |
 | --- | --- | --- |
@@ -2537,8 +2653,8 @@ spoken answer and its level are stored with the Reply (`voice_replies.spoken_ans
 
 ### Holding spoken replies during a call (preview)
 
-**Hold spoken replies during calls** (`spokenReplies.holdDuringCalls`, on at first) sits under
-**During a call** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+**Hold spoken replies during calls** (`spokenReplies.holdDuringCalls`, on at first) sits at the end of
+**Settings > Voice > Spoken replies > Playback** while the **Spoken inbox announcements**
 preview is on. With it on, nothing speaks while a call is detected: no session, resident or
 Mission Control voice. Every line a session or resident would have said is kept in a list to play
 after the call. With it off, a call behaves as it did before the list existed: session and
@@ -2555,9 +2671,14 @@ Completion acknowledgment, inbox question and decision form announcements, and r
 announcements. A line already playing when the call starts stops through the listener's stop
 handshake and is held whole; lines waiting behind it are held too. A line its producer would no
 longer speak (stale, speaker muted, switched off, over the spoken-line budget) is not held, and nothing is
-held while **Speak replies aloud** is off. Microphone mute does not prevent holding replies during a call. Each line
-keeps the speaker's call sign (or display name), the time, a kind, its words and an estimated play
-length:
+held while **Speak replies aloud** is off. Microphone mute does not prevent holding replies during a call.
+
+Detailed and Extended answers keep their original words and length setting, even after a restart.
+Play reads them sentence by sentence. If **Spoken answer length** is now off or the listener
+cannot play parts, the answer stays unread and the panel explains why.
+
+Each line keeps the speaker's call sign (or display name), the time, its words, an estimated play
+length and one of the following kinds.
 
 | Kind | Held for |
 | --- | --- |
@@ -2572,7 +2693,13 @@ and **Play sample** answers "A call is in progress. Play a sample after it ends.
 **The tray and the panel.** While the call holds lines the menu bar title reads "4 held", and
 after the call "4 to play". The tray menu adds **Held Replies: 4 held** (or **to play**), which
 opens the tray popover with the held list above Recently heard. The same list shows at the top
-of **Settings > Voice > Recently heard**. During the call the panel says **Voice playback held**,
+of **Settings > Voice > Recently heard** in both the desktop and browser dashboards. From any
+other Voice tab, choose **Held replies** beside the listening status. It appears during a hold,
+even before the first reply, and stays while the list has entries. You can also search for
+“held replies” and choose **Recently heard**. A browser alone cannot detect calls. The desktop
+app reports microphone activity to the daemon that serves both dashboards.
+
+During the call the panel says **Voice playback held**,
 "Held since 12:41 - 4 replies, about 0:28 to play", and "Auto-listening is also off" when listening
 is auto-muted; the play buttons are disabled. A call with nothing held shows the banner during the
 call and nothing after it.
@@ -2593,11 +2720,10 @@ is not ready, and the panel says why.
 **Bound and restart.** The list keeps the newest 50 lines. Past that, a line already played or
 read is removed first, then the oldest unread line, and the panel says how many were dropped. The
 list, its read marks and that count are kept in the daemon's database (`voice_call_holds`,
-`voice_call_hold_state`), so they survive a restart and a long call. These are the only spoken
-words Mission Control stores; they are deleted by Clear all, by the bound and when the next call
-starts once read, and they are never logged. Turning Voice or the preview off deletes the whole list,
-since no panel or route can then show or clear it; so does a daemon that starts with either off. A
-session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
+`voice_call_hold_state`), so they survive a restart and a long call. The held words are deleted
+by Clear all, by the bound and when the next call starts once read. They are never logged.
+Turning Voice or the preview off deletes the whole list because no panel or route can then show
+or clear it. The daemon also clears the list if it starts with either off. A session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
 because it is what stores the words.
 
 `GET /api/voice/held` returns `{ summary, lines }`, oldest first. `POST /api/voice/held/play`
@@ -2882,13 +3008,16 @@ absolute bound:
   the daemon first saw it stopped, even when the call sign was added later. That moment is held in memory only, so a restart starts the
   clock again and the name can stay listed for longer than a day.
 
-**Settings > Voice** draws the roster as a table, last on the **Names & routing** tab: the agent (a
-resident's profile name in its board colour, a session's task title), its kind, what to say, its
-state, and its check, "Distinct" or each warning. The table lists every resident and only the
+**Settings > Voice** draws the roster under **Names & routing > Addressable names**. Above the
+table, a summary strip counts residents, running sessions, any name warnings, and spoken-name
+coverage (whether every running session has a spoken name, or how many do not). The table shows the
+agent (a resident's profile name in its board colour, a session's task title), its kind, what to
+say, its state, and its check, "Distinct" or each warning. It lists every resident and only the
 sessions running now; a hibernated or stopped session stays on the roster voice routes by but is
-left out of the table. Past 20 rows the table scrolls under a header that stays in view. Under it, a line counts the live sessions no spoken name reaches and says they are
-answered through their open card with "reply". The table is read-only: names are set on the
-profile and in Dispatch.
+left out of the table. Past 20 rows the table scrolls under a header that stays in view. Under the
+table, a note explains how to answer an unnamed session through its open card by starting with
+"reply", and says that names are read-only here and set on a resident's profile or in Dispatch
+under Advanced.
 
 The roster reaches windows in the reconnect snapshot's `voice` field, on every `voice_state` frame,
 and on its own `voice_roster` frame when it alone changes. See
@@ -3721,7 +3850,7 @@ A sample requested through the audition route can play while muted.
 `speech.audio: true` and its installed English system voices. The trials below never
 showed the spoken question itself being recognized after the capture pause, but stray
 words appeared after some playbacks and in silent controls alike. Turn off **Speak
-replies aloud** in Settings > Voice > Spoken replies if a room's speakers and microphone
+replies aloud** in Settings > Voice > Spoken replies > Playback if a room's speakers and microphone
 pick up the voice. Ask aloud then falls back to the on-screen candidate rows.
 
 The macOS playback implementation consumes neural WAV bytes in memory and speaks system
@@ -4093,7 +4222,7 @@ available on each decision. These commands match locally without a model.
 ### Fill a plan form by voice
 
 To see plan hints and answer by voice, enable Voice and check **Plan forms by voice**
-under **Settings > Voice > Spoken replies**. This setting is on by default.
+under **Settings > Voice > Spoken replies > Answers**. This setting is on by default.
 Turning it off hides the plan’s voice hints, ordinal badges and option letters. You keep your
 manual selections and can still answer plans by hand, send addressed messages and use
 other [spoken Inbox actions](#act-on-an-inbox-card-by-voice).
@@ -4254,7 +4383,7 @@ key and no call; a focus at a push-to-talk release speaks after the release. It 
 while it plays, as every spoken line does.
 
 **Settings.** **Bring Mission Control forward** (`voice.focusBringsForward`, off) in **Names &
-routing**, and **Say who you focused** (`voice.focusSpoken`, on) in **Spoken replies**.
+routing**, and **Say who you focused** (`voice.focusSpoken`, on) in **Spoken replies > Names & captions**.
 
 **The macOS listener.** Its first-word roster correction never replaces the verb, alone or as part of
 a longer name, so “focus Steve” is never rewritten into an address. The same holds for “switch” or

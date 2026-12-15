@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { enableVoice } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openNamesAndRoutingSection, openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // Settings > Voice, organised as the operator-selected "Tabs by job" design: the mode line stays
 // above five tabs (Listening, Names & routing, Spoken replies, On screen, Recently heard), each
@@ -59,19 +59,41 @@ test("each Voice tab holds one job's controls, below a status line every tab sha
 
   await openVoiceTab(page, "Names & routing");
   const routing = panel(page, "Names & routing");
-  await expect(routing.locator('[data-anchor="voice/roster"]')).toContainText("Who you can address");
-  await expect(routing.getByRole("group", { name: "When a sentence is unclear" })).toBeVisible();
+  const routingSections = routing.getByRole("tablist", { name: "Names & routing sections" });
+  const sectionTabs = routingSections.getByRole("tab");
+  await expect(sectionTabs).toHaveCount(4);
+  for (const [index, name] of (["Routing", "Addressable names", "Custom words", "Decision model"] as const).entries()) {
+    await expect(sectionTabs.nth(index)).toHaveAccessibleName(name);
+  }
+  await expect(routingSections.getByRole("tab", { name: "Routing", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(routing.getByRole("group", { name: "Unclear requests" })).toBeVisible();
   await expect(routing.getByRole("radiogroup", { name: "When routing is unsure" })).toBeVisible();
-  await expect(routing.getByRole("combobox", { name: "Decision model provider" })).toBeVisible();
-  await expect(routing.getByRole("textbox", { name: "OpenAI Decisions key" })).toBeVisible();
-  await expect(routing.getByRole("textbox", { name: "Jev key" })).toBeVisible();
+  await expect(routing.getByRole("group", { name: "Voice focus commands" })).toBeVisible();
+  await expect(routing.getByRole("checkbox", { name: "Bring Mission Control forward" })).toBeVisible();
+  await expect(routing.getByRole("combobox", { name: "Decision model provider" })).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "Listening mode" })).toHaveCount(0);
   await expect(mode).toBeVisible();
   await capture(page, "names-and-routing");
 
+  await routing.getByRole("button", { name: "Configure model & keys" }).click();
+  await expect(routingSections.getByRole("tab", { name: "Decision model", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(routing.getByRole("combobox", { name: "Decision model provider" })).toBeVisible();
+  await expect(routing.getByRole("textbox", { name: "OpenAI Decisions key" })).toBeVisible();
+  await expect(routing.getByRole("textbox", { name: "Jev key" })).toBeVisible();
+  await capture(page, "names-and-routing-decision-model");
+
+  await openNamesAndRoutingSection(page, "Addressable names");
+  await expect(routing.locator('[data-anchor="voice/roster"]')).toContainText("Who you can address");
+  await capture(page, "names-and-routing-roster");
+
+  await openNamesAndRoutingSection(page, "Custom words");
+  await expect(routing.getByRole("group", { name: "Custom words" })).toBeVisible();
+  await capture(page, "names-and-routing-custom-words");
+
   await openVoiceTab(page, "Spoken replies");
   const replies = panel(page, "Spoken replies");
   await expect(replies.getByRole("region", { name: "Spoken replies" }).getByRole("combobox", { name: "Voice" })).toBeVisible();
+  await openSpokenRepliesSection(page, "Answers");
   const planForms = replies.getByRole("checkbox", { name: "Plan forms by voice" });
   await expect(planForms).toBeChecked();
   await planForms.uncheck();
@@ -90,7 +112,7 @@ test("each Voice tab holds one job's controls, below a status line every tab sha
   await capture(page, "recently-heard");
 
   // A change made on one tab is still there after visiting the others.
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await expect(page.getByRole("checkbox", { name: "Plan forms by voice" })).not.toBeChecked();
 });
 
@@ -164,6 +186,7 @@ test("a settings search result opens the Voice tab that holds its control and fl
 
   await search("Plan forms by voice", /^Plan forms by voice, setting/);
   await expect(tab(page, "Spoken replies")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tablist", { name: "Spoken replies sections" }).getByRole("tab", { name: "Answers" })).toHaveAttribute("aria-selected", "true");
   const planForms = page.locator('[data-anchor="voice/plan-forms"]');
   await expect(planForms).toBeVisible();
   await expect(planForms).toHaveClass(/settings-flash/);
@@ -188,12 +211,91 @@ test("a settings search result opens the Voice tab that holds its control and fl
 
   await search("When voice routing is unsure", /^When voice routing is unsure, setting/);
   await expect(tab(page, "Names & routing")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tablist", { name: "Names & routing sections" }).getByRole("tab", { name: "Routing", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator('[data-anchor="voice/when-unsure"]')).toHaveClass(/settings-flash/);
+
+  await search("Who you can address", /^Who you can address, setting/);
+  await expect(tab(page, "Names & routing")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tablist", { name: "Names & routing sections" }).getByRole("tab", { name: "Addressable names", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-anchor="voice/roster"]')).toHaveClass(/settings-flash/);
 
   // The status line is above the tabs, so its result keeps the tab that is open.
   await search("Voice mode", /^Voice mode, setting/);
   await expect(page.locator('[data-anchor="voice/mode"]')).toHaveClass(/settings-flash/);
   await expect(tab(page, "Names & routing")).toHaveAttribute("aria-selected", "true");
+});
+
+test("Names & routing section pills support keyboard navigation, remember the open section, and fit narrow panes", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await page.setViewportSize({ width: 1280, height: 1100 });
+  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+
+  const sectionTabs = page.getByRole("tablist", { name: "Names & routing sections" });
+  const routingTab = sectionTabs.getByRole("tab", { name: "Routing", exact: true });
+  const rosterTab = sectionTabs.getByRole("tab", { name: "Addressable names", exact: true });
+  const wordsTab = sectionTabs.getByRole("tab", { name: "Custom words", exact: true });
+  const modelTab = sectionTabs.getByRole("tab", { name: "Decision model", exact: true });
+
+  await routingTab.focus();
+  await routingTab.press("ArrowRight");
+  await expect(rosterTab).toBeFocused();
+  await expect(rosterTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-anchor="voice/roster"]')).toBeVisible();
+
+  await rosterTab.press("End");
+  await expect(modelTab).toBeFocused();
+  await expect(modelTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("combobox", { name: "Decision model provider" })).toBeVisible();
+
+  await modelTab.press("ArrowLeft");
+  await expect(wordsTab).toBeFocused();
+  await expect(wordsTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("group", { name: "Custom words" })).toBeVisible();
+
+  // Switching away to another Voice tab and returning remembers the selected section.
+  await openVoiceTab(page, "Listening");
+  await openVoiceTab(page, "Names & routing");
+  await expect(wordsTab).toHaveAttribute("aria-selected", "true");
+
+  await wordsTab.focus();
+  await wordsTab.press("Home");
+  await expect(routingTab).toBeFocused();
+  await expect(routingTab).toHaveAttribute("aria-selected", "true");
+
+  // Arrow keys wrap at both ends of the section pill strip.
+  await routingTab.press("ArrowLeft");
+  await expect(modelTab).toBeFocused();
+  await expect(modelTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("combobox", { name: "Decision model provider" })).toBeVisible();
+
+  await modelTab.press("ArrowRight");
+  await expect(routingTab).toBeFocused();
+  await expect(routingTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("radiogroup", { name: "When routing is unsure" })).toBeVisible();
+
+  // Unsaved drafts in Custom words and Decision model survive switching between sections.
+  await openNamesAndRoutingSection(page, "Custom words");
+  await page.getByRole("button", { name: "Add word" }).click();
+  await page.getByRole("textbox", { name: "Word", exact: true }).fill("PostgreSQL");
+  await page.getByRole("textbox", { name: "Heard as", exact: true }).fill("post gress");
+  await page.getByRole("textbox", { name: "Try a word", exact: true }).fill("post gress check");
+  await openNamesAndRoutingSection(page, "Decision model");
+  await page.getByLabel("OpenAI Decisions key", { exact: true }).fill("sk-draft-unsaved-1234");
+  await openNamesAndRoutingSection(page, "Addressable names");
+  await openNamesAndRoutingSection(page, "Custom words");
+  await expect(page.getByRole("textbox", { name: "Word", exact: true })).toHaveValue("PostgreSQL");
+  await expect(page.getByRole("textbox", { name: "Heard as", exact: true })).toHaveValue("post gress");
+  await expect(page.getByRole("textbox", { name: "Try a word", exact: true })).toHaveValue("post gress check");
+  await openNamesAndRoutingSection(page, "Decision model");
+  await expect(page.getByLabel("OpenAI Decisions key", { exact: true })).toHaveValue("sk-draft-unsaved-1234");
+
+  // Responsive check: narrow viewport fits without horizontal overflow across every section.
+  await page.setViewportSize({ width: 760, height: 1000 });
+  for (const name of ["Routing", "Addressable names", "Custom words", "Decision model"] as const) {
+    await openNamesAndRoutingSection(page, name);
+    const overflow = await page.locator(".voice-names-routing").evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow, `${name} should not overflow horizontally at 760px`).toBeLessThanOrEqual(1);
+  }
 });
 
 test("Push-to-talk explains which controls apply to Always-on", async ({ dashboard: page, daemon }) => {

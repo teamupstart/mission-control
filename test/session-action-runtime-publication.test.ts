@@ -556,7 +556,7 @@ test("missing publication cooldown survives more candidates than the successful-
   } finally { await h.stop(); }
 });
 
-test("overlapping sweep and Inspector observations share a pending publication-tree lookup", async (t) => {
+test("Inspector signals during a sweep leave one publication lookup and one continuation", async (t) => {
   const { adoptInspectorPr } = await import("../src/server/db.ts");
   const candidate = "b".repeat(40);
   const root = "/repo/pending-publication";
@@ -591,9 +591,9 @@ test("overlapping sweep and Inspector observations share a pending publication-t
     const sweep = h.manager.sweepSessionActions(SETTLED());
     await waitFor(() => treeReads === 1, "the periodic sweep did not start its lookup");
     h.registry.inspectionUpdated(key, candidate, "MERGED");
-    await waitFor(() => identityReads >= 2, "the background observation did not reach publication proof");
     for (let i = 0; i < 5; i++) await new Promise<void>(resolve => setImmediate(resolve));
-    assert.equal(treeReads, 1, "the second observation must await the first lookup");
+    assert.equal(identityReads, 1, "the Inspector signal must leave the active sweep in charge");
+    assert.equal(treeReads, 1);
     const attempt = waitingAttempt(h, runId)!;
     options.beforeReadContext = async () => {
       // Also observe after reservation, while the sweep still holds the capture lock.
@@ -603,7 +603,7 @@ test("overlapping sweep and Inspector observations share a pending publication-t
     release();
     await sweep;
     await h.settle();
-    await waitFor(() => h.store.getRun(runId)?.status === "completed", "shared proof did not complete the action");
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "publication proof did not complete the action");
     assert.equal(h.store.getAttempt(attempt.id)?.state, "completed");
     const submissions = h.store.listSubmissions(runId);
     assert.equal(submissions.length, 2);
@@ -615,7 +615,7 @@ test("overlapping sweep and Inspector observations share a pending publication-t
   } finally { release(); await h.stop(); }
 });
 
-test("a shared capture rejection releases the reserved child for retry on the same manager", async (t) => {
+test("a capture rejection during an Inspector signal releases the reserved child for retry", async (t) => {
   const { adoptInspectorPr } = await import("../src/server/db.ts");
   const options: HarnessOptions = { pullRequest: true, realLedger: true, resumptionSettleMs: 0 };
   const h = await harness("shared-capture-retry", options);
@@ -639,9 +639,8 @@ test("a shared capture rejection releases the reserved child for retry on the sa
       observedHeadSha: head, adoptedAt: now, observedAt: now });
     h.runActionTurn();
 
-    // Both observers need the reserved capture's result. Lose access to the run while
-    // reading evidence, so even the capture error handler cannot read its durable status.
-    // This rejects the shared promise instead of returning a classified capture result.
+    // Lose access to the run while reading evidence, including in the capture error handler.
+    // The overlapping Inspector signal should leave one failed capture to retry.
     const reservations = t.mock.method(h.store, "reserveSessionActionContinuation");
     options.beforeReadContext = async () => {
       h.registry.inspectionUpdated(key, head, "OPEN");
@@ -652,11 +651,11 @@ test("a shared capture rejection releases the reserved child for retry on the sa
     };
     await h.manager.sweepSessionActions(SETTLED());
     await h.settle();
-    assert.equal(reservations.mock.callCount(), 1, "the observers must share one capture");
+    assert.equal(reservations.mock.callCount(), 1);
     const observerErrors = errors.mock.calls.filter(c => c.arguments.join(" ").includes(
       `event=session_action_observe_failed call=${attempt.id} error=NotReadableError`,
     ));
-    assert.equal(observerErrors.length, 2, "both observers must report the rejected capture");
+    assert.equal(observerErrors.length, 1, "the sole observer must report the rejected capture");
 
     t.mock.restoreAll();
     delete options.beforeReadContext;

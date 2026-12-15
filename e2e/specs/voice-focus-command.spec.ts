@@ -11,7 +11,7 @@ import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.t
 import { FOCUS_AUDIO_SAID_AS, focusPlaylist, operatorFocusClips, type FocusSet, type FocusWindow } from "../fixtures/voice-focus-fixtures.ts";
 import { nativeListener } from "../fixtures/voice-native-listener.ts";
 import { beListener, beSpeaker, enableVoice, sayAccepted, startSpeech } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import {
   FOCUS_CORPUS_CASES, FOCUS_CORPUS_ROSTER, FOCUS_DEVELOPMENT_CASES, FOCUS_HOLDOUT_CASES, expectedFocusOutcome, scoreFocusCorpus, wrongAgent,
@@ -392,7 +392,7 @@ test("both focus settings appear in Settings > Voice and are found by settings s
   await expect(page.locator('[data-anchor="voice/focus-bring-forward"]')).toContainText("Off: the conversation is prepared and a notice says to switch.");
   await expect(page.locator('[data-anchor="voice/focus-bring-forward"]')).toContainText("When you say “focus”, “switch to” or “swap to” and a name");
   await captureCard(page.locator('[data-anchor="voice/focus-bring-forward"]'), "focus-bring-forward-setting");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Names & captions");
   const spoken = page.getByRole("checkbox", { name: "Say who you focused" });
   await expect(spoken).toBeChecked();
   await spoken.uncheck();

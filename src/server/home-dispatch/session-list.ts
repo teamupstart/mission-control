@@ -15,7 +15,6 @@ import {
   type SessionRowState,
   type SessionStreamEvent,
 } from "@shared/home-dispatch-sessions.ts";
-import { sessionModelLabel } from "@shared/model.ts";
 import { sessionEndEligibility } from "@shared/session-end-actions.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -25,6 +24,7 @@ import { isCliRequest, resolveCaller } from "./caller.ts";
 import { endedOnShutdown } from "../http-shutdown.ts";
 import { resolveRepoRoot } from "../repos.ts";
 import { unref } from "../util/timers.ts";
+import { catalogModelLabel, modelChoicesSnapshot, type ModelChoice } from "./catalog.ts";
 import { repoNameOf, sameRepo } from "./inbox.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -45,10 +45,14 @@ export function sessionRowState(session: Pick<Session, "state" | "managedEpisode
 export interface SessionRowInputs {
   /** The profile name of the resident run behind a task id, when there is one. */
   residentName: (taskId: string) => string | null;
+  /** The effort stored on the session's task, if it has one. */
+  taskEffort?: Task["effort"];
   /** Ids of sessions holding an open attention-inbox item. */
   needsYou: ReadonlySet<string>;
   /** Whether the `managed-session-completion` flag is on, which the end commands' eligibility reads. */
   managedCompletion?: boolean;
+  /** The catalog choices for the session's provider. */
+  modelChoices?: readonly ModelChoice[];
 }
 
 function kindOf(session: Session, residentName: string | null): SessionRowKind {
@@ -72,12 +76,14 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
   const residentName = task ? inputs.residentName(task.id) : null;
   const kind = kindOf(session, residentName);
   const callSign = sessionCallSign({ task: task ?? null });
-  const model = sessionModelLabel(session);
+  const reportedLabel = session.meta?.model;
+  const modelId = session.meta?.modelId ?? (reportedLabel == null ? session.configuredModel : null);
+  const model = catalogModelLabel(modelId, inputs.modelChoices ?? [], reportedLabel ?? undefined);
   // A resident without a repository runs in a workspace directory, which is not a repository.
   const repoRoot = (task && !taskHasRepository(task) ? null : session.repoRoot ?? session.gitRoot) ?? null;
   const repoName = repoNameOf(repoRoot);
   const taskLabel = kind === "resident" ? residentName ?? task?.title ?? null : kind === "task" ? task?.title ?? null : null;
-  const effort = session.meta?.thinkingLevel ?? session.meta?.nativeEffort ?? null;
+  const effort = session.meta?.thinkingLevel ?? session.meta?.nativeEffort ?? inputs.taskEffort;
   const costUsd = session.cost?.costUsd ?? null;
   const contextPct = session.meta?.contextPct ?? null;
   const lastActivityAt = session.lastActivity ?? session.lastSeen;
@@ -109,19 +115,22 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
 }
 
 /**
- * A task that has no session yet as a row, so a command that names a task (a dependency) finds a
- * saved or waiting task the same way it finds a running one. The task's id is the row's session id.
+ * A task with no session as a row. Dependencies can name saved or waiting tasks, and end commands
+ * can report settled tasks after their sessions leave the list. The task's id is the row's session id.
  */
 export function taskRow(task: Task): SessionRow {
   const callSign = task.callSign;
   const repoName = repoNameOf(task.repoRoot);
+  const { status } = task;
+  const terminal = isTerminalTask(status);
   return {
     sessionId: task.id,
     taskId: task.id,
     kind: "task",
     name: callSign ?? task.title,
     ...(callSign ? { callSign } : {}),
-    state: task.status === "backlog" ? "backlog" : isTerminalTask(task.status) ? "ended" : "starting",
+    state: status === "backlog" ? "backlog" : terminal ? "ended" : "starting",
+    ...(terminal ? { taskSettlement: { status, endedAt: task.completedAt ?? task.updatedAt } } : {}),
     agent: task.agent,
     provider: AGENT_IDENTITY[task.agent].label,
     task: task.title,
@@ -230,7 +239,8 @@ async function resolveQuery(c: Parameters<Handler>[0], deps: HomeDispatchDeps): 
 }
 
 /** Every session the registry holds as a row, unfiltered and unordered. */
-function allRows(registry: HomeDispatchDeps["registry"]): SessionRow[] {
+function allRows(deps: HomeDispatchDeps): SessionRow[] {
+  const { registry } = deps;
   const runs = new Map(registry.listResidentRuns().map((run) => [run.taskId, run]));
   const residentName = (taskId: string): string | null => {
     const run = runs.get(taskId);
@@ -239,7 +249,11 @@ function allRows(registry: HomeDispatchDeps["registry"]): SessionRow[] {
   };
   const needsYou = registry.sessionsNeedingYou();
   const managedCompletion = featureEnabled("managed-session-completion");
-  return registry.sessionList().map((session) => sessionRow(session, { residentName, needsYou, managedCompletion }));
+  const choices = modelChoicesSnapshot(deps);
+  return registry.sessionList().map((session) => {
+    const taskEffort = session.task ? registry.getTask(session.task.id)?.effort ?? null : null;
+    return sessionRow(session, { residentName, taskEffort, needsYou, managedCompletion, modelChoices: choices[session.agent] });
+  });
 }
 
 /** Tasks that have no session yet, as rows, for a command that names a task. */
@@ -253,7 +267,7 @@ export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps):
   const resolved = await resolveQuery(c, deps);
   if (!resolved.ok) return resolved.res;
   const { filters, repoFilters, hereRoot } = resolved.query;
-  const rows = allRows(deps.registry);
+  const rows = allRows(deps);
   if (filters.tasks) rows.push(...sessionlessTaskRows(deps.registry, rows));
   const body: SessionList = { sessions: orderRows(filterRows(rows, filters, repoFilters, hereRoot)) };
   return c.json(body);
@@ -265,9 +279,10 @@ export const SESSION_STREAM_COALESCE_MS = 100;
 /**
  * The registry events that can change a row. `needsYou` follows the attention inbox, which also
  * changes when an ask is dismissed; that event is listed here because report-counts invalidation
- * reports it only while the `inbox-title-bar` flag is on.
+ * reports it only while the `inbox-title-bar` flag is on. Feature flags can change which model
+ * choices the snapshot exposes.
  */
-const ROW_EVENTS: ReadonlySet<string> = new Set(["session_upsert", "session_remove", "attention_dismissals_changed"]);
+const ROW_EVENTS: ReadonlySet<string> = new Set(["session_upsert", "session_remove", "attention_dismissals_changed", "feature_flags"]);
 
 /**
  * What one connection sends next, given what it has sent. Pure, so a test drives it without a
@@ -325,11 +340,15 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
     let dirty = false;
     let wake: (() => void) | undefined;
     const mark = (): void => { dirty = true; wake?.(); };
-    const unsubscribe = registry.subscribe((event) => { if (ROW_EVENTS.has(event.type)) mark(); });
-    const unsubscribeCounts = registry.onReportCountsInvalidated(mark);
-    stream.onAbort(() => { unsubscribe(); unsubscribeCounts(); wake?.(); });
+    const subscriptions = [
+      registry.subscribe((event) => { if (ROW_EVENTS.has(event.type)) mark(); }),
+      registry.onReportCountsInvalidated(mark),
+      deps.modelCatalogs?.onModelChoicesChanged(mark),
+    ];
+    const unsubscribe = (): void => { for (const stop of subscriptions) stop?.(); };
+    stream.onAbort(() => { unsubscribe(); wake?.(); });
     try {
-      const first = orderRows(filterRows(allRows(registry), query.filters, query.repoFilters, query.hereRoot));
+      const first = orderRows(filterRows(allRows(deps), query.filters, query.repoFilters, query.hereRoot));
       for (const row of first) sent.set(row.sessionId, JSON.stringify(row));
       await stream.writeSSE({ data: JSON.stringify({ type: "snapshot", sessions: first } satisfies SessionStreamEvent) });
       let nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
@@ -338,7 +357,7 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
           // Let a burst of events settle so one set of frames covers it.
           await new Promise<void>((resolve) => unref(setTimeout(resolve, SESSION_STREAM_COALESCE_MS)));
           dirty = false;
-          for (const event of diffSessionStream(allRows(registry), query, sent)) {
+          for (const event of diffSessionStream(allRows(deps), query, sent)) {
             await stream.writeSSE({ data: JSON.stringify(event) });
             nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
           }
@@ -358,7 +377,6 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
       }
     } finally {
       unsubscribe();
-      unsubscribeCounts();
     }
   }));
 };

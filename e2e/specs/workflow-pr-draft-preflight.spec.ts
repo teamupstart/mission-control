@@ -102,7 +102,10 @@ async function dispatchSession(
   return session!.id;
 }
 
-async function sendAndWaitIdle(daemon: DaemonHandle, sessionId: string, text: string): Promise<void> {
+async function stageDraftAndWaitIdle(daemon: DaemonHandle, sessionId: string, tag: string): Promise<void> {
+  // A draft revision keeps the same objective. Otherwise the fake classifier can open
+  // an intent review during the retry loop, which correctly pauses automatic resumption.
+  const text = `E2E_STEER_KEEP E2E_STAGE_PR_DRAFT:${tag}`;
   const before = (await api<Array<{ id: string; lastActivity: number }>>(daemon, "/api/sessions"))
     .find((s) => s.id === sessionId)?.lastActivity ?? 0;
   await api(daemon, `/api/sessions/${encodeURIComponent(sessionId)}/send`, { text, submit: true });
@@ -185,7 +188,7 @@ test("PR draft preflight needs_changes delivers findings, recovers automatically
     sessionId,
     deliveryMode: "live",
   });
-  await sendAndWaitIdle(daemon, sessionId, "E2E_STAGE_PR_DRAFT:E2E_PREFLIGHT_NEEDS_CHANGES");
+  await stageDraftAndWaitIdle(daemon, sessionId, "E2E_PREFLIGHT_NEEDS_CHANGES");
 
   const submitted = await api<{ run: { id: string } }>(
     daemon,
@@ -222,7 +225,7 @@ test("PR draft preflight needs_changes delivers findings, recovers automatically
   await shoot(dashboard, "01-preflight-waiting");
 
   // Agent revises ONLY the staged PR draft (no git changes, no dashboard button clicked).
-  await sendAndWaitIdle(daemon, sessionId, "E2E_STAGE_PR_DRAFT:E2E_PREFLIGHT_FIXED");
+  await stageDraftAndWaitIdle(daemon, sessionId, "E2E_PREFLIGHT_FIXED");
 
   // Automatic resumption recaptures segment 1 in round 1, reruns preflight -> pass -> Persona -> PR action.
   await expect
@@ -249,7 +252,7 @@ test("PR draft preflight needs_changes delivers findings, recovers automatically
     sessionId: session2Id,
     deliveryMode: "live",
   });
-  await sendAndWaitIdle(daemon, session2Id, "E2E_STAGE_PR_DRAFT:E2E_PREFLIGHT_NEEDS_CHANGES-0");
+  await stageDraftAndWaitIdle(daemon, session2Id, "E2E_PREFLIGHT_NEEDS_CHANGES-0");
   const submitted2 = await api<{ run: { id: string } }>(
     daemon,
     `/api/workflow-bindings/${binding2.id}/submit`,
@@ -267,7 +270,7 @@ test("PR draft preflight needs_changes delivers findings, recovers automatically
         ).length;
       }, { message: `preflight delivery ${retry} should complete`, timeout: 60_000 })
       .toBe(retry);
-    await sendAndWaitIdle(daemon, session2Id, `E2E_STAGE_PR_DRAFT:E2E_PREFLIGHT_NEEDS_CHANGES-${retry}`);
+    await stageDraftAndWaitIdle(daemon, session2Id, `E2E_PREFLIGHT_NEEDS_CHANGES-${retry}`);
   }
 
   // On the 4th rejection, the run must escalate to blocked / pull_request_draft_preflight_exhausted.

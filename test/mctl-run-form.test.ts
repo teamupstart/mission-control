@@ -38,6 +38,7 @@ const FACTS: RunFacts = {
   defaultModel: () => "claude-opus-5-5",
   defaultEffort: () => "high",
   agentUnavailable: () => null,
+  workflowNeedsLive: () => false,
   persona: (id) => PERSONAS.find((persona) => persona.id === id) ?? null,
   taskName: (id) => TASKS.find((row) => row.taskId === id)?.name ?? null,
   callSignsInUse: () => ["Granite"],
@@ -639,7 +640,7 @@ test("a dry run with a dependency does not predict a start, and calls it a depen
   const state = daemon();
   const { io, stdout } = harness(state);
   assert.equal(await run.run(["x task", "--dry-run", "--depends-on", "task-backlog"], io), 0);
-  assert.match(stdout(), /Preview: would create "x task"/);
+  assert.match(stdout(), /Preview: would create "X Task"/);
   assert.doesNotMatch(stdout(), /would start/);
   assert.match(stdout(), /depends on {2}Migrate the billing tables/);
 });

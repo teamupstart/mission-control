@@ -503,7 +503,12 @@ let checkpointer: WalCheckpointer | undefined;
 // 150: bind evidence replacements to staging ids and preserve proof identity and scope
 //      on reservations even after the owning session changes its tray.
 // 151: keep the original work identity of queued Push-to-talk conversation messages.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 151;
+// 152: `workflow_runs.ended_reason`, nullable: why a run was ended by something other than its own
+//      result. Only `replaced` is written (a rebind cancelled it). Runs that ended before this
+//      column existed stay NULL, and no reason is ever inferred for them.
+// 153: remember the spoken answer level for held replies. Existing lines use the brief budget.
+// 154: attempt-scoped, internal serial Local Inspector operations and receipts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 154;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1877,7 +1882,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       intent_json           TEXT,
       run_criteria_json     TEXT,
       intent_provenance_json TEXT,
-      resumption_failure_json TEXT
+      resumption_failure_json TEXT,
+      ended_reason          TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
@@ -1968,6 +1974,23 @@ function createSchemaObjects(d: DatabaseSync): void {
       round INTEGER NOT NULL,
       sent_at INTEGER NOT NULL,
       PRIMARY KEY (run_id, phase, round)
+    );
+
+    -- Only daemon checkpoints. No prompts, checkout bodies or child Command outcomes.
+    CREATE TABLE IF NOT EXISTS workflow_inspector_operations (
+      attempt_id TEXT PRIMARY KEY REFERENCES workflow_node_attempts(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL, identity TEXT NOT NULL, manifest_root TEXT NOT NULL,
+      snapshot_digest TEXT NOT NULL, generation INTEGER NOT NULL, deadline INTEGER NOT NULL,
+      work_limit INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 0, retries INTEGER NOT NULL DEFAULT 0,
+      state TEXT NOT NULL, active_call TEXT, active_unit TEXT,
+      accepted INTEGER NOT NULL DEFAULT 0, stored_bytes INTEGER NOT NULL DEFAULT 0,
+      gap_json TEXT, aggregate_json TEXT
+    );
+    CREATE TABLE IF NOT EXISTS workflow_inspector_units (
+      attempt_id TEXT NOT NULL REFERENCES workflow_inspector_operations(attempt_id) ON DELETE CASCADE,
+      unit_id TEXT NOT NULL, role TEXT NOT NULL, ordinal INTEGER NOT NULL, generation INTEGER NOT NULL,
+      input_digest TEXT NOT NULL, call_id TEXT UNIQUE, receipt_json TEXT NOT NULL, digest TEXT NOT NULL,
+      PRIMARY KEY(attempt_id, unit_id), UNIQUE(attempt_id, ordinal)
     );
 
     CREATE TABLE IF NOT EXISTS workflow_repository_workloads (
@@ -5151,6 +5174,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_runs", "evidence_pruned_at", "INTEGER");
   addColumn(d, "workflow_runs", "publication_handoff_generation", "INTEGER");
   addColumn(d, "workflow_runs", "publication_ci_generation", "INTEGER");
+  addColumn(d, "workflow_runs", "ended_reason", "TEXT");
   addColumn(d, "workflow_delivery_turns", "discarded_at", "INTEGER");
   d.exec("CREATE INDEX IF NOT EXISTS idx_workflow_discarded_turns ON workflow_delivery_turns(discarded_at) WHERE discarded_at IS NOT NULL");
   addColumn(d, "workflow_deliveries", "payload_pruned_at", "INTEGER");
@@ -6848,6 +6872,7 @@ function migrate(d: DatabaseSync): void {
       voice_id      TEXT NOT NULL,
       kind          TEXT NOT NULL CHECK (kind IN (${sqlIn(HELD_LINE_KINDS)})),
       text          TEXT NOT NULL,
+      spoken_level  TEXT,
       estimated_ms  INTEGER NOT NULL,
       read_at       INTEGER
     );
@@ -6857,6 +6882,7 @@ function migrate(d: DatabaseSync): void {
       dropped  INTEGER NOT NULL
     );
   `);
+    addColumn(d, "voice_call_holds", "spoken_level", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch { /* A failed ROLLBACK must not bury the real error. */ }

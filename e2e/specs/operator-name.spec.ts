@@ -6,7 +6,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { enableVoice } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openSpokenRepliesSection } from "../fixtures/voice-settings.ts";
 
 const prompt = (page: Page) => page.getByRole("dialog", { name: "What should sessions call you?" });
 const nameField = (page: Page) => page.getByRole("textbox", { name: "Your name", exact: true });
@@ -271,7 +271,7 @@ test("Setup and Spoken replies share a name across two windows and recover from 
   await page.getByRole("navigation", { name: "Setup families" }).getByRole("button", { name: /^Voice\b/ }).click();
   await expect(nameField(page)).toHaveValue("Commander");
   const peer = await context.newPage();
-  await openVoiceTab(peer, "Spoken replies", daemon.baseURL);
+  await openSpokenRepliesSection(peer, "Names & captions", daemon.baseURL);
   await expect(nameField(peer)).toHaveValue("Commander");
   await nameField(page).fill("María José");
   await page.locator("form").filter({ has: nameField(page) }).getByRole("button", { name: "Save" }).click();
@@ -300,7 +300,7 @@ test("Setup and Spoken replies share a name across two windows and recover from 
   await expect(save).toBeDisabled();
   await capture(peer, "spoken-replies");
   await peer.reload();
-  await openVoiceTab(peer, "Spoken replies");
+  await openSpokenRepliesSection(peer, "Names & captions");
   await expect(nameField(peer)).toHaveValue("Ari");
   expect(await config(daemon)).toMatchObject({ operatorName: "Ari", namePromptSeen: true });
 

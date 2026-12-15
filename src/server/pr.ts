@@ -112,7 +112,7 @@ async function forEachConcurrent<T>(
  * (`owner/name`). `--repo` is never left out: `gh`'s own choice outside a terminal is a remote
  * named `upstream` - on a fork, the parent, which an org enforcing SAML SSO refuses.
  */
-export function prListArgs(branch: string, repo: string, search?: string): string[] {
+export function prListArgs(branch: string, repo: string, search?: string, state: "all" | "open" = "all"): string[] {
   return [
     "pr",
     "list",
@@ -121,14 +121,41 @@ export function prListArgs(branch: string, repo: string, search?: string): strin
     "--head",
     branch,
     "--state",
-    "all",
+    state,
     ...(search === undefined ? [] : ["--search", search]),
     "--json",
-    "url,number,state,statusCheckRollup,createdAt,mergedAt,mergeCommit,headRefOid",
+    state === "open" ? "url,state" : "url,number,state,statusCheckRollup,createdAt,mergedAt,mergeCommit,headRefOid",
     "--limit",
-    // An episode search filters at GitHub, so it can afford a wider page than a branch read.
-    search === undefined ? "20" : "100",
+    // Two open results are enough to establish ambiguity. Episode searches can afford a wider page.
+    state === "open" ? "2" : search === undefined ? "20" : "100",
   ];
+}
+
+/** Find the sole open candidate on the reviewed base before verifying publication. */
+export async function queryUniqueOpenPrUrl(cwd: string, branch: string, repository: string, baseBranch?: string): Promise<string | null> {
+  const listOpen = async (base?: string): Promise<unknown> => {
+    const args = prListArgs(branch, repository, undefined, "open");
+    if (base) args.push("--base", base);
+    const result = await run(ghBin(), args, { cwd, timeoutMs: 8000 });
+    return result.code === 0 ? JSON.parse(result.stdout) as unknown : null;
+  };
+  try {
+    let rows = await listOpen(baseBranch);
+    // When the base is the default, first try the cheap branch lookup. Multiple matches
+    // require GitHub's current default and a server-side base filter before the result limit.
+    if (!baseBranch && Array.isArray(rows) && rows.length > 1) {
+      const result = await run(ghBin(), ["repo", "view", repository, "--json", "defaultBranchRef"], { cwd, timeoutMs: 8000 });
+      if (result.code !== 0) return null;
+      const defaultBranch = (JSON.parse(result.stdout) as { defaultBranchRef?: { name?: unknown } } | null)?.defaultBranchRef?.name;
+      if (typeof defaultBranch !== "string" || !defaultBranch) return null;
+      rows = await listOpen(defaultBranch);
+    }
+    if (!Array.isArray(rows) || rows.length !== 1) return null;
+    const candidate = rows[0] as { url?: unknown } | null;
+    return typeof candidate?.url === "string" && prStateOf(candidate) === "open" ? candidate.url : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

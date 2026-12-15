@@ -57,6 +57,7 @@ for (const announcement of [
     await expect(row).toContainText("“talk to Sidekick”");
     await expect(row).toContainText("“Sidekick, let’s talk”");
     await expect(row).toContainText("Conversation on a session");
+    await expect(row).toContainText("On release, ordinary speech goes straight to the connected session, even with a text field focused.");
   }
   if (process.env.MC_E2E_EVIDENCE) {
     const dir = artifactsDir(announcement.folder);

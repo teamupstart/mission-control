@@ -1072,6 +1072,7 @@ export class WorkflowManager {
   private resumptionUnpublished = new Set<string>();
   private sessionActionSweepRunning = false;
   private readonly sessionActionObservations = new Map<string, { pendingRecheckAt: number | null }>();
+  private readonly nextPullRequestLookupAt = new Map<string, number>();
   private readonly pendingActionContinuations = new Map<string, Promise<void>>();
   /** Immutable trees are reusable; unknown objects retry after a short cooldown. */
   private readonly publicationTrees = new Map<string, string>();
@@ -8407,6 +8408,9 @@ export class WorkflowManager {
     if (this.sessionActionSweepRunning) return;
     this.sessionActionSweepRunning = true;
     try {
+      for (const [attemptId, nextLookupAt] of this.nextPullRequestLookupAt) {
+        if (nextLookupAt <= now) this.nextPullRequestLookupAt.delete(attemptId);
+      }
       for (const attempt of this.store.listWaitingActionAttempts()) {
         await this.scheduleSessionActionObservation(attempt.id, now);
       }
@@ -8631,20 +8635,25 @@ export class WorkflowManager {
     });
     let decision = decide();
     if (snapshot.completion.kind === "pull_request" && decision.kind === "waiting" && repository?.branch) {
-      // The poll can wake discovery, but its preferred PR is only a hint. Both observation
-      // and manual recovery require a sole branch candidate on the intended base.
+      // A poll hint can wake the first lookup. A settled wait can retry against the
+      // publication repository each interval, even when the poller has no candidate.
       const observed = this.observedGateCandidate(current.binding, current.session);
+      const settledWait = state.wait === "awaiting_pull_request" || state.wait === "awaiting_proof";
+      const automaticLookupDue = (settledWait || (observed && !observed.resolved))
+        && now >= (this.nextPullRequestLookupAt.get(attempt.id) ?? 0);
       const stillWaiting = () => {
         const live = currentObservation();
         return live !== null && !questionPending(live.session);
       };
-      if ((recheckPullRequest || (observed && !observed.resolved)) && stillWaiting()
-        && await this.pullRequestWriting.adoptBranchPullRequest(current.session, current.binding, delivery.id, stillWaiting)) {
-        adoptedPullRequests = await this.adoptedPullRequestsForAction(
-          anchor.deliveredAt, repository, acceptedContentTreeOid !== null, now,
-        );
-        decision = decide();
-        this.registry.refreshInspections();
+      if ((recheckPullRequest || automaticLookupDue) && stillWaiting()) {
+        this.nextPullRequestLookupAt.set(attempt.id, now + WORKFLOW_RESUMPTION_INTERVAL_MS);
+        if (await this.pullRequestWriting.adoptBranchPullRequest(current.session, current.binding, delivery.id, stillWaiting)) {
+          adoptedPullRequests = await this.adoptedPullRequestsForAction(
+            anchor.deliveredAt, repository, acceptedContentTreeOid !== null, now,
+          );
+          decision = decide();
+          this.registry.refreshInspections();
+        }
       }
       if (!stillWaiting()) return;
     }

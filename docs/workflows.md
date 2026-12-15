@@ -905,10 +905,10 @@ and blocking release any sibling repository's held feedback. See the
 [Pull Request adapter contract](agent-guides/change-contracts.md#the-pull_request-adapter)
 for the proof and continuation rules.
 
-Mission Control can also discover an open pull request through its branch poller, including one
-opened through GitHub's API or web UI. The poller's result triggers a fresh branch lookup in the
-bound checkout's GitHub origin. When multiple open PRs share that branch, the workflow continues
-only if exactly one targets the intended base. Before adopting a discovered PR or a PR the session
+While a Pull Request action is waiting, Mission Control periodically looks for an open PR on the
+branch in the bound checkout's GitHub origin, including PRs opened through GitHub's API or web UI.
+The general poller can also prompt a lookup. When multiple open PRs share that branch, the workflow
+continues only if exactly one targets the intended base. Before adopting a discovered PR or a PR the session
 supplies by URL during the publication handoff, the daemon verifies the repository, source branch,
 intended base, and reviewed content. If the published commit differs from the bound checkout's HEAD,
 GitHub's tree for the exact PR head must match the reviewed tree.
@@ -924,9 +924,10 @@ differences between the pushed and checked-out commits can appear as a **PR open
 notice. A packaging commit can have a different ID and still contain the reviewed tree.
 
 When the workflow has a reviewed PR draft, the action also reads back the published title, body,
-and any required comment from GitHub. A temporary read-back failure keeps the adopted attempt
-waiting. A verified mismatch blocks it. If the head changes before read-back, the action can
-continue on the new head once GitHub confirms the reviewed tree and draft. When the run finishes,
+and any required comment from GitHub. A temporary read-back failure or a newer observation that
+contradicts the response keeps the adopted attempt waiting. A current mismatch blocks it. If the
+head changes before read-back, the action can continue on the new head once GitHub confirms the
+reviewed tree and draft. When the run finishes,
 **Run this review again** captures the published state for a fresh full workflow run.
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older

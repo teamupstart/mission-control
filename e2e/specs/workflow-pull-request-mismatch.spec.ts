@@ -190,7 +190,7 @@ for (const scenario of [
   "existing_pr_inspector", "external_pr", "external_pr_other_checkout", "external_pr_manual",
 ]) test(
   scenario === "external_pr_manual" ? "Recheck pull request in Runs completes the original attempt in round 1 without a poller candidate"
-  : scenario === "external_pr_other_checkout" ? "binds a PR when GitHub reports a head created in another checkout with the reviewed tree"
+  : scenario === "external_pr_other_checkout" ? "automatically binds a PR from another checkout on the reviewed tree without a poller candidate"
   : scenario === "external_pr" ? "rechecks and binds an externally opened pull request on its reviewed tree"
   : scenario === "existing_pr_inspector" ? "Inspector finds a previously adopted pull request after the session loses its PR metadata"
   : scenario === "no_change_inspector" ? "an unchanged repository completes an Inspector-policy run without a PR"
@@ -315,6 +315,10 @@ for (const scenario of [
     git("config", "core.sshCommand", `sh -c 'exec git upload-pack "$0"' '${origin.replaceAll("'", "'\\''")}'`);
     git("config", "ssh.variant", "simple");
     git("remote", "set-url", "origin", `ssh://git@github.com/${repository}.git`);
+    if (otherCheckout) {
+      git("remote", "add", "upstream", "https://github.com/mc-e2e-fixture/pinned-repo.git");
+      git("config", "remote.upstream.gh-resolved", "base");
+    }
     const reviewedHead = git("rev-parse", "HEAD");
     const reviewedTree = git("rev-parse", "HEAD^{tree}");
     const publisher = otherCheckout ? tempDir("e2e-pr-publisher-") : session.cwd;
@@ -334,15 +338,6 @@ for (const scenario of [
         && argvValue(argv, "--head") === pr.headRefName && argvValue(argv, "--state") === state);
     const sessionPrUrl = async () =>
       (await api<Array<typeof session>>(daemon, "/api/sessions")).find(item => item.id === sessionId)?.prUrl ?? null;
-    const recordedPolls = manualRecheck ? branchLookups("all").length : 0;
-    writeGhPullRequests(daemon.home, [{ ...pr, ...(manualRecheck ? { openListOnly: true } : { reviewError: true }) }]);
-    if (manualRecheck) {
-      await expect.poll(() => branchLookups("all").length, { timeout: 45_000 }).toBeGreaterThan(recordedPolls);
-      expect(await sessionPrUrl()).toBeNull();
-      expect(branchLookups("open")).toHaveLength(0);
-    } else {
-      await expect.poll(sessionPrUrl, { timeout: 45_000 }).toBe(pr.url);
-    }
     await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
     const card = dashboard.locator("article.wf-run-action");
     const recheck = dashboard.getByRole("button", { name: "Recheck pull request" });
@@ -354,21 +349,35 @@ for (const scenario of [
     expect(waiting.summary.round).toBe(1);
     expect(waiting.run.status).toBe("waiting_for_action");
     expect(await api(daemon, "/api/inspector/prs")).toEqual([]);
+    const expectRecheckRequest = async () => {
+      await expect.poll(async () => (await detail()).events.filter(event => event.kind === "pull_request_recheck_requested"))
+        .toMatchObject([{ payload: { attemptId: attempt!.id } }]);
+    };
+    let lookupsBeforeClick = 0;
     if (manualRecheck) {
       await expect(recheck).toBeInViewport();
       await shoot(dashboard, "31-manual-recheck-waiting", true);
-    } else if (!otherCheckout) {
-      await shoot(dashboard, "28-recheck-external-pr");
-    }
-    await recheck.click();
-    await expect.poll(async () => (await detail()).events.filter(event => event.kind === "pull_request_recheck_requested"))
-      .toMatchObject([{ payload: { attemptId: attempt!.id } }]);
-
-    if (manualRecheck) {
-      await expect.poll(() => branchLookups("open").map(({ argv }) => argvValue(argv, "--json")), {
-        message: "manual recheck requests only the candidate URL and state",
-      }).toEqual(["url,state"]);
+      // Publish after a completed negative lookup. Recheck can discover the PR before the
+      // next automatic lookup is due, with the daemon still sweeping at its usual cadence.
+      const recordedLookups = branchLookups("open").length;
+      await expect.poll(() => branchLookups("open").length, { timeout: 45_000 }).toBeGreaterThan(recordedLookups);
+      const attemptUpdatedAt = async () => (await detail()).attempts.find(item => item.id === attempt!.id)?.updatedAt ?? 0;
+      const updatedAt = await attemptUpdatedAt();
+      await expect.poll(attemptUpdatedAt).toBeGreaterThan(updatedAt);
+      lookupsBeforeClick = branchLookups("open").length;
+      writeGhPullRequests(daemon.home, [{ ...pr, openListOnly: true }]);
+      await recheck.click();
+      await expectRecheckRequest();
+    } else if (otherCheckout) {
+      writeGhPullRequests(daemon.home, [{ ...pr, openListOnly: true }]);
+      await expect.poll(() => branchLookups("all").some(({ argv }) =>
+        argvValue(argv, "--repo") === "mc-e2e-fixture/pinned-repo"), { timeout: 45_000 }).toBe(true);
     } else {
+      writeGhPullRequests(daemon.home, [{ ...pr, reviewError: true }]);
+      await expect.poll(sessionPrUrl, { timeout: 45_000 }).toBe(pr.url);
+      await shoot(dashboard, "28-recheck-external-pr");
+      await recheck.click();
+      await expectRecheckRequest();
       expect((await detail()).run.status).toBe("waiting_for_action");
       expect(await api(daemon, "/api/inspector/prs")).toEqual([]);
       // GitHub recovers. The existing observer picks up the PR without another click or a hook.
@@ -392,10 +401,15 @@ for (const scenario of [
       },
     }]);
     expect(final.deliveries.filter(delivery => delivery.kind === "session_action")).toHaveLength(1);
+    if (manualRecheck || otherCheckout) expect(await sessionPrUrl()).toBeNull();
     if (manualRecheck) {
-      expect(branchLookups("open")).toHaveLength(1);
+      expect(branchLookups("open").slice(lookupsBeforeClick).map(({ argv }) => argvValue(argv, "--json"))).toEqual(["url,state"]);
       await shoot(dashboard, "32-manual-recheck-completed", true);
     } else {
+      if (otherCheckout) {
+        expect(branchLookups("open").some(({ argv }) => argvValue(argv, "--repo") === repository)).toBe(true);
+        expect(final.events.some(event => event.kind === "pull_request_recheck_requested")).toBe(false);
+      }
       await shoot(dashboard, otherCheckout ? "30-external-pr-other-checkout-completed" : "29-external-pr-completed");
     }
     return;

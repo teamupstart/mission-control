@@ -850,6 +850,7 @@ for (const [index, [scenario, name]] of ([
   ["sweep-during-recheck", "one manual branch recheck completes when a sweep runs during GitHub verification"],
   ["recheck-during-sweep", "a manual branch recheck queued during a sweep still completes the original attempt"],
   ["pinned-remote", "branch recheck uses origin for discovery and base filtering despite a gh default pin"],
+  ["pinned-remote-automatic", "automatic branch discovery retries on origin without a poller candidate"],
 ] as const).entries()) {
   test(name, async t => {
     const remoteHead = scenario.startsWith("remote-head-");
@@ -857,7 +858,8 @@ for (const [index, [scenario, name]] of ([
     const lookupFailures = scenario === "lookup-failures";
     const pollerAmbiguous = scenario === "poller-ambiguous";
     const pollerWrongBase = scenario === "poller-wrong-base";
-    const pinnedRemote = scenario === "pinned-remote";
+    const discoverAutomatically = scenario === "pinned-remote-automatic";
+    const pinnedRemote = scenario === "pinned-remote" || discoverAutomatically;
     const filtersByDefaultBase = pollerWrongBase || pinnedRemote;
     const closesInFlight = scenario === "closed-during-verification" || scenario === "reclosed-during-verification";
     const oldHeadHint = scenario === "old-head-hint";
@@ -915,6 +917,9 @@ for (const [index, [scenario, name]] of ([
     await h.manager.sweepSessionActions(SETTLED());
     assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
     assert.deepEqual(github.calls(), []);
+    const firstLookupAt = SETTLED();
+    const checkedBeforePublication = discoverAutomatically || heldSweep !== null;
+    if (checkedBeforePublication) await h.manager.sweepSessionActions(firstLookupAt);
 
     const publisher = remoteHead ? tempDir("publish-from-another-checkout-") : checkout;
     if (remoteHead) git("clone", "--quiet", "--no-local", checkout, publisher);
@@ -1054,11 +1059,18 @@ for (const [index, [scenario, name]] of ([
     try {
       if (heldSweep) {
         heldSweep.armed = true;
-        sweep = h.manager.sweepSessionActions(SETTLED());
+        sweep = h.manager.sweepSessionActions(firstLookupAt + 1_000);
         await waitFor(() => heldSweep.started, "the sweep did not start reading publication proof");
       }
       const readsBeforeRecheck = checkoutReads;
-      recheck("manual-pr-recheck");
+      if (discoverAutomatically) {
+        await h.manager.sweepSessionActions(firstLookupAt + 1_000);
+        assertStillWaiting();
+        assert.equal(github.calls().filter(call => call.startsWith("pr list")).length, 1);
+        await h.manager.sweepSessionActions(firstLookupAt + 15_000);
+      } else {
+        recheck("manual-pr-recheck");
+      }
       if (heldSweep) {
         assert.equal(checkoutReads, readsBeforeRecheck, "the recheck should wait for the active sweep");
       }
@@ -1104,7 +1116,8 @@ for (const [index, [scenario, name]] of ([
     }
     await h.settle();
     const lookups = github.calls().filter(call => call.startsWith("pr list"));
-    assert.equal(lookups.length, pollerAmbiguous ? 4 : filtersByDefaultBase ? 2 : lookupFailures ? 3 : 1);
+    const expectedLookups = pollerAmbiguous ? 4 : lookupFailures ? 3 : filtersByDefaultBase ? 2 : 1;
+    assert.equal(lookups.length, expectedLookups + (checkedBeforePublication ? 1 : 0));
     for (const lookup of lookups) {
       assert.match(lookup, /^pr list --repo owner\/repo --head feature --state open --json url,state --limit 2(?: --base main)?$/);
     }
@@ -1112,6 +1125,9 @@ for (const [index, [scenario, name]] of ([
     if (pinnedRemote) {
       assert.deepEqual(github.calls().filter(call => call.startsWith("repo view")),
         ["repo view owner/repo --json defaultBranchRef"]);
+    }
+    if (discoverAutomatically) {
+      assert.equal(h.store.listEvents(runId).some(event => event.kind === "pull_request_recheck_requested"), false);
     }
     const verificationCalls = github.calls().filter(call => call.startsWith("api graphql"));
     if (rejectedLookup) {
@@ -1926,17 +1942,18 @@ test("GitHub read-back verifies the exact title, body, head and planned comment"
   assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }), { kind: "verified", headOid: head });
   await t.test("a title-only mismatch blocks read-back even when body, head and comment match", async () => {
     write({ ...current, title: "fix(api): a title that was never reviewed" });
-    assert.deepEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
+    assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
       { kind: "failed", detail: "The published title or body differs from the reviewed pull request draft." });
   });
   write({ ...current, body: "## Changed after review" });
-  assert.deepEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
+  assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
     { kind: "failed", detail: "The published title or body differs from the reviewed pull request draft." });
   write({ ...current, headRefOid: "b".repeat(40) });
   assert.deepEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
-    { kind: "failed", detail: "GitHub could not confirm the reviewed repository, source branch, and head of the pull request." });
+    { kind: "failed", detail: "GitHub could not confirm the reviewed repository, source branch, and head of the pull request.",
+      observation: { headOid: "b".repeat(40), state: "OPEN" } });
   write({ ...current, comments: { ...current.comments, nodes: [] } });
-  assert.deepEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
+  assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
     { kind: "failed", detail: "GitHub does not contain the reviewed pull request comment." });
 
   await t.test("body placement requires a GitHub attachment link with alt text and preserves the reviewed prose", async () => {
@@ -1946,7 +1963,7 @@ test("GitHub read-back verifies the exact title, body, head and planned comment"
     assert.partialDeepStrictEqual(await readPullRequestPublication(bodyDraft, url, source, { kind: "default" }), { kind: "verified", headOid: head });
     for (const body of [candidate.body, bodyWithAttachment + "\n\nExtra unreviewed prose."]) {
       write({ ...current, body });
-      assert.deepEqual(await readPullRequestPublication(bodyDraft, url, source, { kind: "default" }),
+      assert.partialDeepStrictEqual(await readPullRequestPublication(bodyDraft, url, source, { kind: "default" }),
         { kind: "failed", detail: "The published title or body differs from the reviewed pull request draft." });
     }
   });
@@ -1962,7 +1979,7 @@ test("GitHub read-back verifies the exact title, body, head and planned comment"
   await t.test("a matching required comment on the fourth page is beyond the read-back limit", async () => {
     write(nextPage("page-4"), "page-3");
     write({ comments: current.comments }, "page-4");
-    assert.deepEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
+    assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
       { kind: "failed", detail: "GitHub could not confirm the reviewed pull request comment within the read-back limit." });
     assert.deepEqual(requestedCursors().slice(2), ["page-2", "page-3"]);
   });
@@ -1988,11 +2005,15 @@ for (const [index, [scenario, name]] of ([
   ["newer-inspection", "Pull Request read-back waits if Inspector sees a different head during read-back"],
   ["adopted-head-moved", "Pull Request read-back waits when GitHub returns the adopted head after a newer poll saw it move"],
   ["adopted-head-closed", "Pull Request read-back waits when GitHub returns the adopted head after Inspector saw a closure"],
+  ["stale-closure", "Pull Request read-back retries a stale CLOSED response after a newer poll sees a reopened PR"],
+  ["stale-head-mismatch", "Pull Request read-back retries a stale head mismatch after a newer poll sees the reviewed head"],
 ] as const).entries()) {
   test(name, async t => {
     const pollSawMove = scenario === "adopted-head-moved";
     const inspectorSawClosure = scenario === "adopted-head-closed";
-    const readAdoptedHead = pollSawMove || inspectorSawClosure;
+    const staleClosure = scenario === "stale-closure";
+    const staleHeadMismatch = scenario === "stale-head-mismatch";
+    const readAdoptedHead = pollSawMove || inspectorSawClosure || staleClosure;
     const checkout = tempDir("pr-moved-during-readback-");
     const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
     const author = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"];
@@ -2003,7 +2024,7 @@ for (const [index, [scenario, name]] of ([
     git("remote", "add", "origin", "https://github.com/owner/repo.git");
     const adoptedHead = git("rev-parse", "HEAD");
     const reviewedTree = git("rev-parse", "HEAD^{tree}");
-    const movedTree = scenario === "changed-tree" || pollSawMove
+    const movedTree = scenario === "changed-tree" || pollSawMove || staleHeadMismatch
       ? execFileSync("git", ["-C", checkout, "mktree"], { input: "", encoding: "utf8" }).trim() : reviewedTree;
     const movedHead = git(...author, "commit-tree", movedTree, "-m", "Amend the published commit");
     assert.notEqual(movedHead, adoptedHead);
@@ -2042,16 +2063,17 @@ for (const [index, [scenario, name]] of ([
     // modeling a newer observation of the same PR during that read.
     const readHead = readAdoptedHead ? adoptedHead : movedHead;
     const readTree = readAdoptedHead ? reviewedTree : movedTree;
-    github.writePublication({ ...pr, headRefOid: readHead,
+    const publicationResponse = { ...pr, state: staleClosure ? "CLOSED" : "OPEN", headRefOid: readHead,
       commits: { nodes: [{ commit: { oid: readHead, tree: { oid: readTree } } }] },
       comments: { nodes: [{ id: "proof", url: `${url}#issuecomment-1`, updatedAt: "2026-12-01T00:00:00Z",
         author: { __typename: "User", login: "operator" },
         body: scenario === "changed-comment" ? "Changed verification notes." : candidate.comment,
       }], pageInfo: { hasNextPage: false, endCursor: null } },
-    });
+    };
+    github.writePublication(publicationResponse);
     assert.equal(getInspectorPr(key), null);
     const reads = () => github.calls().filter(call => call.startsWith("api graphql")).length;
-    const newerObservation = readAdoptedHead || scenario === "newer-poll" || scenario === "newer-inspection";
+    const newerObservation = readAdoptedHead || staleHeadMismatch || scenario === "newer-poll" || scenario === "newer-inspection";
     const release = newerObservation ? github.holdPublicationResponse() : null;
     try {
       assert.equal(h.manager.retry(runId, { requestId: "recheck-before-head-moves", nodeAttemptId: attemptId }, SETTLED()).ok, true);
@@ -2095,6 +2117,20 @@ for (const [index, [scenario, name]] of ([
       assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
       assert.equal(h.store.getAttempt(attemptId)?.state, "waiting");
       assert.deepEqual(h.store.listSubmissions(runId), [original]);
+      if (staleClosure || staleHeadMismatch) {
+        github.writePublication({ ...publicationResponse, ...pr, commits: { nodes: [{ commit: {
+          oid: adoptedHead, tree: { oid: reviewedTree },
+        } }] } });
+        await h.manager.sweepSessionActions(SETTLED());
+        assert.equal(reads(), 3);
+        assert.equal(h.store.getRun(runId)?.status, "completed");
+        assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), {
+          state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid: adoptedHead, acceptedContentTreeOid: reviewedTree } },
+        });
+        assert.equal(h.store.latestSubmission(runId)?.parentSubmissionId, original.id);
+        assert.equal(h.store.runSummary(runId)?.round, original.round);
+        assert.equal(h.injected.length, 1);
+      }
     } else {
       assert.equal(h.store.getRun(runId)?.status, "blocked");
       assert.match(h.store.getAttempt(attemptId)?.error ?? "", scenario === "changed-tree"

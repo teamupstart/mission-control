@@ -380,15 +380,19 @@ export class WorkflowPullRequestWriting {
     if (!isDeepStrictEqual(publication, this.publicationCheckout(binding, reviewedBase, pinnedScope))) {
       return { kind: "failed", detail: "The pull request checkout or intended base changed during verification. Verify the publication again." };
     }
-    if (result.kind !== "verified") return result;
-    // A newer observation can supersede the head read before draft and comment verification finished.
+    if (result.kind === "unavailable") return result;
+    const observation = result.kind === "verified" ? result : result.observation;
+    if (!observation) return result;
+    // A newer PR state or head can supersede either conclusion about the earlier read.
+    const contradicts = (state: string | null, headOid: string | null) =>
+      (state !== null && state !== observation.state) || (headOid !== null && headOid !== observation.headOid);
     const target = parsePrUrl(url);
     const poll = this.polledPublicationTarget(binding.sessionId, publication.scope, branch);
     const adopted = target && getInspectorPrForTarget(repository, target.number);
     if ((poll && poll.key === target?.key.toLowerCase() && poll.observedAt >= readStartedAt
-        && (poll.state !== "open" || (poll.headSha && poll.headSha !== result.headOid)))
+        && contradicts(poll.state.toUpperCase(), poll.headSha))
       || (adopted?.observedAt != null && adopted.observedAt >= readStartedAt
-        && (adopted.state === "closed" || (adopted.observedHeadSha && adopted.observedHeadSha !== result.headOid)))) {
+        && contradicts(adopted.observedState ?? (adopted.state === "closed" ? "CLOSED" : null), adopted.observedHeadSha))) {
       return { kind: "unavailable", detail: "The pull request changed during verification." };
     }
     return result;

@@ -1,0 +1,99 @@
+import { expect, type Page } from "@playwright/test";
+import type { DaemonHandle } from "./daemon.ts";
+
+/**
+ * A workflow run that has spent every repair round it was allowed and sits `blocked`, with its
+ * session and task, driven through the dashboard and the daemon's own routes as an operator would.
+ * No model is called: the reviewer is the suite's scripted persona (`E2E_FAIL_VERDICT`) and the
+ * agent is the fake one.
+ *
+ * Shared by specs that need a run to grant rounds to. `workflow-round-limit-grant.spec.ts` keeps
+ * its own copy of this flow, so it reads as one story from top to bottom.
+ */
+
+export async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
+  const response = await fetch(`${daemon.baseURL}${path}`, {
+    method: method ?? (body === undefined ? "GET" : "POST"),
+    headers: { "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
+  return (await response.json()) as T;
+}
+
+/** Dispatches a held session through the dashboard, with no workflow of its own. */
+async function dispatch(page: Page, daemon: DaemonHandle): Promise<void> {
+  await page.getByRole("button", { name: "Dispatch" }).click();
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
+  await page.keyboard.press("Escape");
+  await dialog.getByPlaceholder("What should this agent do?").fill("hold a session for the workflow fixes spec");
+  await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  await expect(dialog).toBeHidden();
+}
+
+const statusOf = async (daemon: DaemonHandle, runId: string): Promise<string> =>
+  (await api<{ run: { status: string } }>(daemon, `/api/workflow-runs/${runId}`)).run.status;
+
+export interface RoundLimitedRun {
+  runId: string;
+  sessionId: string;
+}
+
+/** Seeds a run blocked at its repair limit (`maxRepairRounds` 1, both rounds spent). */
+export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Promise<RoundLimitedRun> {
+  await dispatch(page, daemon);
+  let sessionId = "";
+  await expect
+    .poll(async () => {
+      const sessions = await api<Array<{ id: string; state: string }>>(daemon, "/api/sessions");
+      const live = sessions.find((session) => session.state !== "exited");
+      sessionId = live?.id ?? "";
+      return live?.state ?? "";
+    }, { message: "the dispatched session should settle to idle" })
+    .toBe("idle");
+
+  const reviewer = await api<{ id: string }>(daemon, "/api/personas", { name: "Never satisfied", guidanceMarkdown: "# Never satisfied\n\nE2E_FAIL_VERDICT" });
+  const workflow = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", {
+    name: "E2E workflow fixes",
+    draft: {
+      nodes: [
+        { id: "session-node", kind: "session", position: { x: 0, y: 0 } },
+        { id: "reviewer", kind: "persona", personaId: reviewer.id, position: { x: 220, y: 0 } },
+        { id: "end-node", kind: "end", outcome: "Approved", position: { x: 440, y: 0 } },
+      ],
+      edges: [
+        { id: "e-submit", source: "session-node", sourcePort: "submitted", target: "reviewer", targetPort: "activate" },
+        { id: "e-pass", source: "reviewer", sourcePort: "pass", target: "end-node", targetPort: "terminal" },
+        { id: "e-fail", source: "reviewer", sourcePort: "fail", target: "session-node", targetPort: "return_for_changes" },
+      ],
+    },
+  });
+  const published = await api<{ version: { id: string } }>(daemon, `/api/workflows/${workflow.workflow.id}/publish`, { expectedDraftRevision: 1 });
+  const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
+    workflowVersionId: published.version.id,
+    sessionId,
+    deliveryMode: "preview",
+    maxRepairRounds: 1,
+  });
+  const submitted = await api<{ run: { id: string } }>(daemon, `/api/workflow-bindings/${binding.id}/submit`, { requestId: "e2e-fixes-submit" });
+  const runId = submitted.run.id;
+  const parked = async (why: string): Promise<void> => {
+    await expect.poll(async () => statusOf(daemon, runId), { message: why, timeout: 40_000 }).toBe("waiting_for_session");
+  };
+
+  await parked("round 1 should park on the scripted fail verdict");
+  await api(daemon, `/api/workflow-runs/${runId}/resubmit`, { requestId: "e2e-fixes-2", resubmitUnchanged: true });
+  await parked("round 2 should park on the scripted fail verdict");
+  // The refusal that blocks the run: round 3 is past the budget.
+  const refused = await fetch(`${daemon.baseURL}/api/workflow-runs/${runId}/resubmit`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "e2e-fixes-3", resubmitUnchanged: true }),
+  });
+  expect(refused.status).toBe(409);
+  await expect.poll(async () => statusOf(daemon, runId), { message: "the refusal should block the run" }).toBe("blocked");
+  return { runId, sessionId };
+}

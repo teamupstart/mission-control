@@ -1,7 +1,7 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 
 import { expect, test, waitForSeededFlags } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -14,13 +14,15 @@ import { tempDir } from "../../test/temp-root.mjs";
 const EVIDENCE = artifactsDir("trust-folders");
 
 /**
- * Settings > Trust's trusted folders (`trusted-folders` preview, phase 3 of
+ * Settings > Trust's trusted folders (`trusted-folders` preview, phases 3 and 5 of
  * docs/plans/trusted-folders/).
  *
  * Add repositories groups the workspace's repositories under each indexed directory with a
  * switch that trusts the whole directory, and a typed folder path trusts and indexes it. The
  * matrix draws each trusted folder as one collapsible row, collapsed by default, with the
  * repositories it covers nested under it, and stopping trust asks first, naming who loses it.
+ * A repository that lands in a trusted folder after its directories were walked is tagged
+ * **new** until the operator marks arrivals seen.
  * Every claim about a grant is also read back from the daemon's own allowlists, because a pill
  * that changes without the write is a lie.
  *
@@ -89,6 +91,26 @@ async function indexDirectory(daemon: DaemonHandle, path: string): Promise<void>
     directories: [...view.directories.map((row) => ({ path: row.path })), { path }],
     revision: view.revision,
   }, "PUT");
+}
+
+/** Take a directory out of the config-backed repository index. */
+async function unindexDirectory(daemon: DaemonHandle, path: string): Promise<void> {
+  const view = await daemonApi<{ revision: string; directories: { path: string }[] }>(daemon, "/api/repo-index");
+  await daemonApi(daemon, "/api/repo-index", {
+    directories: view.directories.filter((row) => row.path !== path).map((row) => ({ path: row.path })),
+    revision: view.revision,
+  }, "PUT");
+}
+
+/** A walk that started after this call, as Trust's focus re-read asks for. */
+async function rescan(daemon: DaemonHandle): Promise<void> {
+  await daemonApi(daemon, "/api/repos?rescan=1");
+}
+
+/** The time the daemon serves for an arrival not yet marked seen, or null. */
+async function unseenArrival(daemon: DaemonHandle, folder: string, repo: string): Promise<number | null> {
+  const view = await daemonApi<{ folders: { path: string; coveredRepos: { path: string; firstSeenAt: number | null }[] }[] }>(daemon, "/api/trust/folders");
+  return view.folders.find((f) => f.path === folder)?.coveredRepos.find((c) => c.path === repo)?.firstSeenAt ?? null;
 }
 
 test.describe("with the trusted-folders preview on", () => {
@@ -209,6 +231,335 @@ test.describe("with the trusted-folders preview on", () => {
       await expect(table.getByRole("button", { name: `Revoke: Foreman sends live for ${repo}` })).toBeVisible();
     }
     await shoot(dashboard, "07-kept-as-own-grants");
+  });
+});
+
+test.describe("a repository that arrives in a trusted folder", () => {
+  test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" } });
+
+  test.beforeEach(async ({ daemon }) => {
+    await setFlag(daemon, true);
+  });
+
+  test("is tagged new on the folder row, its nested row and its group until Mark seen, which a reload keeps", async ({ dashboard, daemon }) => {
+    const { folder, repos: [api] } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { addPane, list, table } = panes(dashboard);
+    const group = list.getByRole("list", { name: `Repositories in ${folder}` });
+    // The walk this page opened with saw `api`: what is already there when a folder is first
+    // walked is never an arrival.
+    await expect(group.getByRole("checkbox", { name: `Select ${api}` })).toBeVisible();
+    await addPane.getByRole("switch", { name: `Trust every repository in ${folder}` }).click();
+    const folderRow = table.getByRole("button", { name: `${folder}, 1 repository` });
+    await expect(folderRow).toBeVisible();
+    await expect(table.getByText("+1 new")).toHaveCount(0);
+    await expect(table.getByRole("button", { name: "Mark seen" })).toHaveCount(0);
+
+    // Cloned in a terminal while Trust is open; the operator comes back to the window.
+    const cloned = seedRepo(folder, "arrived");
+    await returnToWindow(dashboard);
+    await expect(table.getByRole("button", { name: `${folder}, 2 repositories` })).toBeVisible();
+    await expect(table.getByText("+1 new", { exact: true })).toBeVisible();
+    // Collapsed, the chip already says it; opened, the arrival's own row carries the tag.
+    await table.getByRole("button", { name: `${folder}, 2 repositories` }).click();
+    const arrivedRow = table.locator(".trust-repo.is-nested", { hasText: "arrived" });
+    await expect(arrivedRow.getByText("new", { exact: true })).toBeVisible();
+    await expect(table.locator(".trust-repo.is-nested", { hasText: "api" }).getByText("new", { exact: true })).toHaveCount(0);
+    // In Add repositories the arrival leads its folder's group, tagged.
+    await expect(group.getByRole("listitem").first()).toContainText("arrived");
+    await expect(group.getByRole("listitem").first().getByText("new", { exact: true })).toBeVisible();
+    await expect(group.getByText("new", { exact: true })).toHaveCount(1);
+    // The daemon says when it first saw the arrival, and nothing about the repository already there.
+    const view = await daemonApi<{ folders: { path: string; coveredRepos: { path: string; firstSeenAt: number | null }[] }[] }>(daemon, "/api/trust/folders");
+    const covered = view.folders.find((f) => f.path === folder)!.coveredRepos;
+    expect(covered.find((c) => c.path === api)!.firstSeenAt).toBeNull();
+    expect(covered.find((c) => c.path === cloned)!.firstSeenAt).toEqual(expect.any(Number));
+    await shoot(dashboard, "08-arrival-tagged");
+
+    // Mark seen clears every tag, and the daemon now holds that arrival as seen.
+    await table.getByRole("button", { name: "Mark seen" }).click();
+    await expect(table.getByText("+1 new")).toHaveCount(0);
+    await expect(table.getByRole("button", { name: "Mark seen" })).toHaveCount(0);
+    await expect(arrivedRow.getByText("new", { exact: true })).toHaveCount(0);
+    await expect(group.getByText("new", { exact: true })).toHaveCount(0);
+    expect(await unseenArrival(daemon, folder, cloned)).toBeNull();
+    await shoot(dashboard, "09-arrival-marked-seen");
+
+    // Reloaded, nothing is new again: the acknowledgement is stored, not held by the page.
+    await dashboard.reload();
+    await expect(table.getByRole("button", { name: `${folder}, 2 repositories` })).toBeVisible();
+    await expect(table.getByText("+1 new")).toHaveCount(0);
+    await expect(group.getByRole("listitem").filter({ hasText: "arrived" })).toBeVisible();
+    await expect(group.getByText("new", { exact: true })).toHaveCount(0);
+  });
+});
+
+test.describe("a Mark seen the daemon does not save", () => {
+  test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" } });
+
+  test("keeps the arrival tagged and says so, and a retry that saves clears it for good", async ({ dashboard, daemon }) => {
+    await setFlag(daemon, true);
+    const { folder } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    await daemonApi(daemon, "/api/trust/folders", { path: folder });
+    await daemonApi(daemon, "/api/repos?rescan=1");
+    const cloned = seedRepo(folder, "arrived");
+    await daemonApi(daemon, "/api/repos?rescan=1");
+    const firstSeenAt = await unseenArrival(daemon, folder, cloned);
+    expect(firstSeenAt).toEqual(expect.any(Number));
+
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { table } = panes(dashboard);
+    const chip = table.getByText("+1 new", { exact: true });
+    const markSeen = table.getByRole("button", { name: "Mark seen" });
+    await expect(chip).toBeVisible();
+
+    // The daemon refuses the acknowledgement, as it would with its disk full.
+    const refuse = async (route: Route) => {
+      await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "database or disk is full" }) });
+    };
+    await dashboard.route("**/api/trust/folders/arrivals/seen", refuse);
+    await markSeen.click();
+    const alert = dashboard.getByRole("alert").filter({ hasText: "Couldn't mark the new repositories seen" });
+    await expect(alert).toBeVisible();
+    await expect(chip).toBeVisible();
+    await expect(markSeen).toBeVisible();
+    await expect(alert).toContainText("database or disk is full");
+    expect(await unseenArrival(daemon, folder, cloned)).toBe(firstSeenAt);
+    await shoot(dashboard, "10-mark-seen-refused");
+
+    // Still unacknowledged after a reload: nothing was stored.
+    await dashboard.unroute("**/api/trust/folders/arrivals/seen", refuse);
+    await dashboard.reload();
+    await expect(chip).toBeVisible();
+
+    // A retry that saves clears the tag, the message and, after a reload, still nothing is new.
+    await markSeen.click();
+    await expect(chip).toHaveCount(0);
+    expect(await unseenArrival(daemon, folder, cloned)).toBeNull();
+    await expect(dashboard.getByText("Couldn't mark the new repositories seen")).toHaveCount(0);
+    await dashboard.reload();
+    await expect(table.getByRole("button", { name: `${folder}, 2 repositories` })).toBeVisible();
+    await expect(chip).toHaveCount(0);
+  });
+});
+
+test.describe("an arrival out of the index while another is marked seen", () => {
+  test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" } });
+
+  test("is still new when its directory is indexed again, because it was never shown to be marked seen", async ({ dashboard, daemon }) => {
+    await setFlag(daemon, true);
+    const { folder: first } = repositoryFolder(["api"]);
+    const { folder: second } = repositoryFolder(["web"]);
+    for (const folder of [first, second]) {
+      await indexDirectory(daemon, folder);
+      await daemonApi(daemon, "/api/trust/folders", { path: folder });
+    }
+    await rescan(daemon);
+
+    // An arrival in the first folder that nobody marks seen; then that folder leaves the index.
+    const hidden = seedRepo(first, "hidden-arrival");
+    await rescan(daemon);
+    const hiddenAt = await unseenArrival(daemon, first, hidden);
+    expect(hiddenAt).toEqual(expect.any(Number));
+    await unindexDirectory(daemon, first);
+    await rescan(daemon);
+
+    // A later arrival in the second folder is the only one Trust shows, and it is marked seen.
+    const later = seedRepo(second, "later-arrival");
+    await rescan(daemon);
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { table } = panes(dashboard);
+    const folderCellOf = (folder: string, count: number) =>
+      table.locator(".trust-repo.trust-folder-c", { has: dashboard.getByRole("button", { name: `${folder}, ${count} ${count === 1 ? "repository" : "repositories"}` }) });
+    await expect(folderCellOf(second, 2).getByText("+1 new", { exact: true })).toBeVisible();
+    await expect(table.getByText(/^\+\d+ new$/)).toHaveCount(1);
+    await table.getByRole("button", { name: "Mark seen" }).click();
+    await expect(table.getByText(/^\+\d+ new$/)).toHaveCount(0);
+    expect(await unseenArrival(daemon, second, later)).toBeNull();
+
+    // The first folder is indexed again: its arrival was never shown, so it is still new.
+    await indexDirectory(daemon, first);
+    await rescan(daemon);
+    expect(await unseenArrival(daemon, first, hidden)).toBe(hiddenAt);
+    await dashboard.reload();
+    await expect(folderCellOf(first, 2).getByText("+1 new", { exact: true })).toBeVisible();
+    await expect(folderCellOf(second, 2).getByText(/new$/)).toHaveCount(0);
+    await table.getByRole("button", { name: `${first}, 2 repositories` }).click();
+    await expect(table.locator(".trust-repo.is-nested", { hasText: "hidden-arrival" }).getByText("new", { exact: true })).toBeVisible();
+    await expect(table.locator(".trust-repo.is-nested", { hasText: "later-arrival" })).toHaveCount(0);
+    await shoot(dashboard, "11-hidden-arrival-still-new");
+  });
+});
+
+test.describe("Mark seen under the matrix filter", () => {
+  test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" } });
+
+  test("marks only the arrivals the filter keeps; one it hides stays new", async ({ dashboard, daemon }) => {
+    await setFlag(daemon, true);
+    const { folder } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    await daemonApi(daemon, "/api/trust/folders", { path: folder });
+    await rescan(daemon);
+    const kept = seedRepo(folder, "alpha-arrival");
+    const hidden = seedRepo(folder, "zulu-arrival");
+    await rescan(daemon);
+
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { table } = panes(dashboard);
+    await expect(table.getByText("+2 new", { exact: true })).toBeVisible();
+
+    // Filtered to one arrival: the folder opens on it, and its chip counts only it.
+    const filter = dashboard.getByRole("searchbox", { name: "Filter trusted repositories" });
+    await filter.fill("alpha-arrival");
+    await expect(table.getByText("+1 new", { exact: true })).toBeVisible();
+    await expect(table.locator(".trust-repo.is-nested", { hasText: "zulu-arrival" })).toHaveCount(0);
+    await table.getByRole("button", { name: "Mark seen" }).click();
+    await expect(table.getByText(/^\+\d+ new$/)).toHaveCount(0);
+    expect(await unseenArrival(daemon, folder, kept)).toBeNull();
+    expect(await unseenArrival(daemon, folder, hidden)).toEqual(expect.any(Number));
+
+    // The filter cleared: the arrival it hid is still new.
+    await filter.fill("");
+    await expect(table.getByText("+1 new", { exact: true })).toBeVisible();
+    await table.getByRole("button", { name: `${folder}, 3 repositories` }).click();
+    await expect(table.locator(".trust-repo.is-nested", { hasText: "zulu-arrival" }).getByText("new", { exact: true })).toBeVisible();
+    await expect(table.locator(".trust-repo.is-nested", { hasText: "alpha-arrival" }).getByText("new", { exact: true })).toHaveCount(0);
+  });
+});
+
+test.describe("a repository cloned into a folder before it is trusted", () => {
+  test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" } });
+
+  test("is not tagged new when the folder is trusted, while one cloned after is", async ({ dashboard, daemon }) => {
+    await setFlag(daemon, true);
+    const { folder } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    await rescan(daemon);
+    const before = seedRepo(folder, "cloned-before-trust");
+    await rescan(daemon);
+
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { addPane, table } = panes(dashboard);
+    await addPane.getByRole("switch", { name: `Trust every repository in ${folder}` }).click();
+    await expect(table.getByRole("button", { name: `${folder}, 2 repositories` })).toBeVisible();
+    await expect(table.getByText(/^\+\d+ new$/)).toHaveCount(0);
+    expect(await unseenArrival(daemon, folder, before)).toBeNull();
+
+    const after = seedRepo(folder, "cloned-after-trust");
+    await returnToWindow(dashboard);
+    await expect(table.getByRole("button", { name: `${folder}, 3 repositories` })).toBeVisible();
+    await expect(table.getByText("+1 new", { exact: true })).toBeVisible();
+    expect(await unseenArrival(daemon, folder, after)).toEqual(expect.any(Number));
+  });
+});
+
+test.describe("Mark seen with more arrivals than one request takes", () => {
+  test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" } });
+
+  test("sends them in batches of 10,000 in order, stops at a refused batch leaving the rest tagged, and a retry finishes", async ({ dashboard, daemon }) => {
+    test.setTimeout(120_000);
+    await setFlag(daemon, true);
+    const { folder } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    await daemonApi(daemon, "/api/trust/folders", { path: folder });
+    await rescan(daemon);
+
+    // 20,001 unseen arrivals in the real trusted folder's view, which the daemon would only hold
+    // after that many clones. This route plays the daemon's part for them: it serves each one
+    // until a Mark seen request marks it, and refuses the second request, as a full disk would.
+    const SYNTHETIC = 20_001;
+    const synthetic = Array.from({ length: SYNTHETIC }, (_, i) => ({ path: `${folder}/synthetic/r${String(i).padStart(5, "0")}`, firstSeenAt: 1_797_000_000_000 + i }));
+    const marked = new Set<string>();
+    const requests: { size: number; paths: string[] }[] = [];
+    const withSynthetic = async (): Promise<Record<string, unknown>> => {
+      const view = await daemonApi<{ folders: { path: string; coveredRepos: { path: string; firstSeenAt: number | null }[] }[] }>(daemon, "/api/trust/folders");
+      for (const f of view.folders) {
+        // A marked arrival is still covered, served with no time, as the daemon serves it.
+        if (f.path === folder) f.coveredRepos = [...f.coveredRepos, ...synthetic.map((a) => ({ path: a.path, firstSeenAt: marked.has(a.path) ? null : a.firstSeenAt }))];
+      }
+      return view;
+    };
+    await dashboard.route("**/api/trust/folders", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      await route.fulfill({ json: await withSynthetic() });
+    });
+    await dashboard.route("**/api/trust/folders/arrivals/seen", async (route) => {
+      const { arrivals } = route.request().postDataJSON() as { arrivals: { path: string; firstSeenAt: number }[] };
+      requests.push({ size: arrivals.length, paths: arrivals.map((a) => a.path) });
+      if (requests.length === 2) {
+        await route.fulfill({ status: 500, json: { error: "The record of which repositories were seen could not be saved: database or disk is full" } });
+        return;
+      }
+      for (const a of arrivals) marked.add(a.path);
+      await route.fulfill({ json: { ...(await withSynthetic()), indexWarning: null, repositoryScanError: null } });
+    });
+
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { table } = panes(dashboard);
+    await expect(table.getByText(`+${SYNTHETIC} new`, { exact: true })).toBeVisible();
+    await table.getByRole("button", { name: "Mark seen" }).click();
+
+    // The first batch is marked; the second is refused; no third is sent.
+    const alert = dashboard.getByRole("alert").filter({ hasText: "Couldn't mark the new repositories seen" });
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("database or disk is full");
+    await expect(table.getByText(`+${SYNTHETIC - 10_000} new`, { exact: true })).toBeVisible();
+    await expect(table.getByRole("button", { name: `${folder}, ${SYNTHETIC + 1} repositories` })).toBeVisible();
+    await dashboard.waitForTimeout(500);
+    expect(requests.map((r) => r.size)).toEqual([10_000, 10_000]);
+    // In order: the first request is the first 10,000 shown, the second the next 10,000.
+    const order = synthetic.map((a) => a.path);
+    expect(requests[0]!.paths).toEqual(order.slice(0, 10_000));
+    expect(requests[1]!.paths).toEqual(order.slice(10_000, 20_000));
+    await shoot(dashboard, "12-mark-seen-batch-refused");
+
+    // Retried, only what is still new is sent, in batches again, and every tag clears.
+    await table.getByRole("button", { name: "Mark seen" }).click();
+    await expect(table.getByText(/^\+\d+ new$/)).toHaveCount(0);
+    await expect(alert).toHaveCount(0);
+    expect(requests.slice(2).map((r) => r.size)).toEqual([10_000, 1]);
+    expect(requests.slice(2).flatMap((r) => r.paths)).toEqual(order.slice(10_000));
+    expect(marked.size).toBe(SYNTHETIC);
+  });
+});
+
+test.describe("a clone made while its trusted folder is out of the index", () => {
+  test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" } });
+
+  test("is tagged new once the folder is indexed again", async ({ dashboard, daemon }) => {
+    await setFlag(daemon, true);
+    const { folder } = repositoryFolder(["api"]);
+    await indexDirectory(daemon, folder);
+    await daemonApi(daemon, "/api/trust/folders", { path: folder });
+    await rescan(daemon);
+    // The trusted folder leaves the index and a walk runs; only then is a repository cloned in.
+    await unindexDirectory(daemon, folder);
+    await rescan(daemon);
+    const cloned = seedRepo(folder, "cloned-while-unindexed");
+    await rescan(daemon);
+    // Back in the index: the folder was walked before, and this repository was not there then.
+    await indexDirectory(daemon, folder);
+    await rescan(daemon);
+    expect(await unseenArrival(daemon, folder, cloned)).toEqual(expect.any(Number));
+
+    await dashboard.setViewportSize({ width: 1440, height: 900 });
+    await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    const { table } = panes(dashboard);
+    const folderRow = table.getByRole("button", { name: `${folder}, 2 repositories` });
+    await expect(folderRow).toBeVisible();
+    await expect(table.getByText("+1 new", { exact: true })).toBeVisible();
+    await folderRow.click();
+    await expect(table.locator(".trust-repo.is-nested", { hasText: "cloned-while-unindexed" }).getByText("new", { exact: true })).toBeVisible();
+    // `api` was there when the folder was first walked: not an arrival.
+    await expect(table.locator(".trust-repo.is-nested", { hasText: "api" }).getByText("new", { exact: true })).toHaveCount(0);
   });
 });
 
@@ -726,11 +1077,12 @@ test.describe("the trusted folder rows", () => {
     await dashboard.reload();
     await waitForSeededFlags(dashboard);
     const { table } = panes(dashboard);
+    // Rows are merged by spelling only once the folder view is known: before it answers, `repo` and
+    // `repo/` are drawn as two rows with their grant controls held. Count once it has.
+    await expect(table.getByRole("button", { name: new RegExp(`^${folder}, `) })).toBeVisible();
     const grantForeman = table.getByRole("button", { name: new RegExp(`^Grant: Foreman sends live for ${daemon.repo}/?$`) });
-    // Settled, not merely drawn: while the folders are still being read the grant controls are
-    // paused and the two spellings can show as separate rows, so wait for the one merged row
-    // to take a grant before pressing it.
-    await expect.poll(async () => await grantForeman.count() === 1 && await grantForeman.isEnabled()).toBe(true);
+    await expect(grantForeman).toHaveCount(1);
+    await expect(grantForeman).toBeEnabled();
 
     await grantForeman.click();
     await expect.poll(async () => (await allowlist(daemon.baseURL, "foreman")).map((p) => p.replace(/\/$/, ""))).toEqual([folder, daemon.repo]);
@@ -1300,5 +1652,45 @@ test.describe("with the trusted-folders preview off", () => {
     await dashboard.goto(`${daemon.baseURL}/#/settings/workflows`);
     await expect(dashboard.getByText("Trust repositories Claude Code starts in", { exact: true })).toBeVisible();
     await expect(dashboard.getByText(/Adds one repository at a time/)).toHaveCount(0);
+  });
+
+  test.describe("with an arrival already recorded", () => {
+    test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" } });
+
+    test("draws no new tag, chip or Mark seen while the preview is off, and all of them once it is on", async ({ dashboard, daemon }) => {
+      // Record a real arrival while the preview is on: trust the folder, walk it, clone into it
+      // and walk again, exactly as Trust's focus re-read would.
+      await setFlag(daemon, true);
+      const { folder, repos: [api] } = repositoryFolder(["api"]);
+      await indexDirectory(daemon, folder);
+      await daemonApi(daemon, "/api/trust/folders", { path: folder });
+      await daemonApi(daemon, "/api/repos?rescan=1");
+      const cloned = seedRepo(folder, "arrived");
+      await daemonApi(daemon, "/api/repos?rescan=1");
+      const view = await daemonApi<{ folders: { path: string; coveredRepos: { path: string; firstSeenAt: number | null }[] }[] }>(daemon, "/api/trust/folders");
+      expect(view.folders.find((f) => f.path === folder)!.coveredRepos.find((c) => c.path === cloned)!.firstSeenAt)
+        .toEqual(expect.any(Number));
+
+      // Off: the folder entry is an ordinary row, the arrival an ordinary pick, and nothing says new.
+      await setFlag(daemon, false);
+      await dashboard.setViewportSize({ width: 1440, height: 900 });
+      await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+      const { list, table } = panes(dashboard);
+      await expect(table.getByRole("button", { name: `Remove every grant for ${folder}` })).toBeVisible();
+      await expect(list.getByRole("checkbox", { name: `Select ${cloned}` })).toBeVisible();
+      await expect(list.getByRole("checkbox", { name: `Select ${api}` })).toBeVisible();
+      await expect(dashboard.getByText(/^\+\d+ new$/)).toHaveCount(0);
+      await expect(dashboard.getByRole("button", { name: "Mark seen" })).toHaveCount(0);
+      await expect(dashboard.getByText("new", { exact: true })).toHaveCount(0);
+
+      // On again: the same recorded arrival is tagged.
+      await setFlag(daemon, true);
+      await dashboard.reload();
+      await expect(table.getByRole("button", { name: `${folder}, 2 repositories` })).toBeVisible();
+      await expect(table.getByText("+1 new", { exact: true })).toBeVisible();
+      await expect(table.getByRole("button", { name: "Mark seen" })).toBeVisible();
+      const group = list.getByRole("list", { name: `Repositories in ${folder}` });
+      await expect(group.getByRole("listitem").first().getByText("new", { exact: true })).toBeVisible();
+    });
   });
 });

@@ -4290,6 +4290,7 @@ body {
 .is-desktop .copilot-highlight,
 .is-desktop .speaker-overlay,
 .is-desktop .voice-transcript,
+.is-desktop .settings-voice[data-settled],
 .is-desktop .vi-floating {
   -webkit-app-region: no-drag;
 }
@@ -28446,6 +28447,31 @@ button.sc-row:focus-visible {
   color: var(--idle);
   border: 1px solid color-mix(in oklab, var(--idle) 35%, transparent);
   border-radius: 4px;
+}
+/* In a pick row the row's own gap already spaces the tag from the name. */
+.trust-pick .trust-new-tag {
+  margin-left: 0;
+}
+/* A folder row's "+N new" chip and its Mark seen link: a line of their own under the folder's
+   name, lined up with it past the caret and glyph (10 + 7 + 13 + 7px), so a long path is never
+   squeezed away and the chip sits in the same place whatever the path's length. */
+.trust-repo.trust-folder-c {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.trust-folder-arrivals {
+  display: flex;
+  flex: 0 0 100%;
+  align-items: center;
+  gap: 10px;
+  padding-left: 37px;
+}
+.trust-folder-arrivals .trust-new-tag {
+  margin-left: 0;
+  white-space: nowrap;
+}
+.trust-mark-seen {
+  font-size: 11px;
 }
 /* Below this the two panes cannot both hold their content side by side, so they stack - the
    add pane first, which keeps it at the top of the page rather than under the table. */

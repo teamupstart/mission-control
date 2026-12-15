@@ -26,7 +26,7 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
   const valid = (alreadyDelivered = false) => {
     const config = getVoiceConfig();
     return featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)
-      && config.speech.playback && !config.muted && currentLine(config.spokenReplies) !== null
+      && config.speech.playback && currentLine(config.spokenReplies) !== null
       && (!row.resident_run_id || registry.listResidentRuns().some(run => run.id === row.resident_run_id))
       && registry.operatorReplyIdentity(sessionId) === row.caller_identity
       && (event !== "start" || workStartCurrent(requestId, alreadyDelivered))
@@ -141,7 +141,7 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
         }),
       });
   }
-  // Not queued (not eligible, playback off, muted, a call, a missing voice, a stale line) or
+  // Not queued (not eligible, playback off, speaker muted, a call, a missing voice, a stale line) or
   // refused at admission: nothing will be heard, so the reply files now.
   if (!admitted) filing?.file();
   // Withdrawing the active start promotes the next job immediately. Queue the interactive final first.

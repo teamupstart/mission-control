@@ -7,6 +7,7 @@ import { answersHandler } from "./answers.ts";
 import { sendHandler, transcriptHandler, transcriptStreamHandler } from "./chat.ts";
 import { configHandler } from "./config.ts";
 import { confirmDraftHandler, createDraftHandler, updateDraftHandler } from "./drafts.ts";
+import { workflowFixHandler } from "./fixes.ts";
 import { inboxHandler } from "./inbox.ts";
 import { openAckStatusHandler } from "./open-acks.ts";
 import { openTargetsHandler } from "./open-targets.ts";
@@ -58,6 +59,7 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/open-acks/:nonce", openAckStatusHandler(deps));
   app.get("/dispatch/inbox", inboxHandler(deps));
   app.post("/dispatch/answers", answersHandler(deps));
+  app.post("/dispatch/workflow-fixes", workflowFixHandler(deps, app));
   app.get("/dispatch/config", configHandler(deps));
   app.post("/dispatch/dispatch-options", dispatchOptionsHandler(deps));
   app.post("/dispatch/drafts", createDraftHandler(deps));

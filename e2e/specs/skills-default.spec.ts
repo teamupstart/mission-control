@@ -51,6 +51,17 @@ test("a fresh installation shows every shipped skill on and keeps operator opt-o
   expect(view.skills.map((skill) => skill.id)).toContain("setup");
   const setup = skillRow("setup");
   await expect(setup).toBeChecked();
+  // The row reads the skill's description: setup covers every confirmed code package, not one.
+  const setupRow = dashboard.getByRole("group").filter({ has: setup });
+  await expect(setupRow.getByText(
+    "finds its code packages and leaves out imported, vendored and generated code",
+    { exact: false },
+  )).toBeVisible();
+  await expect(setupRow.getByText(
+    "creates or refines AGENTS.md at the root and for each code package the user confirms",
+    { exact: false },
+  )).toBeVisible();
+  await expect(setupRow).not.toContainText("for one chosen package");
   if (process.env.MC_E2E_EVIDENCE) {
     await setup.scrollIntoViewIfNeeded();
     await dashboard.screenshot({ path: `${EVIDENCE}setup-row.png` });

@@ -95,6 +95,10 @@ const plain = join(home, "plain");
 mkdirSync(plain);
 
 let dispatched: Array<{ id: string; options: unknown }> = [];
+/** The session id the faked start leaves on the task, as a real launch does. */
+let dispatchSessionId: string | null = "worker-sess-1";
+/** When the faked launch binds the worker session: on return, a little after it (as a real launch does), or never. */
+let dispatchBind: "now" | "later" | "never" = "now";
 let dispatchResult: { ok: true } | { ok: false; error: string } = { ok: true };
 /** When set, a start waits for it, so a test can retry while the start is still running. */
 let dispatchGate: Promise<void> | null = null;
@@ -111,12 +115,19 @@ beforeEach(() => {
   mock.method(Date, "now", Date.now);
   dispatched = [];
   dispatchResult = { ok: true };
+  dispatchSessionId = "worker-sess-1";
+  dispatchBind = "now";
+  drafts.setWorkerBindWaitMs(4_000);
   dispatchGate = null;
   // Starting a task would launch a real agent; record the call instead.
   mock.method(tasks, "dispatch", async (id: string, opts: unknown) => {
     dispatched.push({ id, options: opts });
     if (dispatchGate) await dispatchGate;
-    return dispatchResult.ok ? { ok: true as const, task: registry.getTask(id)! } : { ok: false as const, error: dispatchResult.error };
+    return dispatchResult.ok ? { ok: true as const, task: (() => {
+      const row = registry.getTask(id)!;
+      if (dispatchBind === "later" && dispatchSessionId) setTimeout(() => registry.upsertTask({ ...registry.getTask(id)!, sessionId: dispatchSessionId }), 250);
+      return dispatchBind === "now" ? { ...row, sessionId: dispatchSessionId } : row;
+    })() } : { ok: false as const, error: dispatchResult.error };
   });
 });
 
@@ -298,6 +309,44 @@ test("cancel creates nothing and deletes the draft", async () => {
   assert.deepEqual(shared.HomeDispatchConfirmResultSchema.parse(await res.json()), { choice: "cancel", taskId: null, started: false });
   assert.equal(registry.listTasks().length, before);
   assert.equal((await confirm(draft.draftId, "cancel")).status, 404, "the draft is gone");
+});
+
+test("confirm names the worker session only when the task started", async () => {
+  await register("s1", repo);
+  const started = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm((await createDraft({ kind: "scout", words: "look into it" })).body.draftId, "start")).json());
+  assert.equal(started.started, true);
+  assert.equal(started.workerSessionId, "worker-sess-1");
+
+  const shelved = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm((await createDraft({ kind: "scout", words: "later" })).body.draftId, "backlog")).json());
+  assert.equal(shelved.started, false);
+  assert.equal(shelved.workerSessionId, undefined, "a backlog task has no worker");
+
+  dispatchSessionId = null;
+  const unknown = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm((await createDraft({ kind: "scout", words: "no id" })).body.draftId, "start")).json());
+  assert.equal(unknown.started, true);
+  assert.equal("workerSessionId" in unknown, false, "no id known, so none is sent");
+
+  dispatchResult = { ok: false, error: "launch held" };
+  const refused = await confirm((await createDraft({ kind: "scout", words: "held" })).body.draftId, "start");
+  assert.equal(refused.status, 409);
+  assert.equal("workerSessionId" in ((await refused.json()) as object), false);
+});
+
+test("a start whose launch binds the worker session after dispatch returns still names it", async () => {
+  await register("s1", repo);
+  dispatchBind = "later";
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm((await createDraft({ kind: "scout", words: "slow launch" })).body.draftId, "start")).json());
+  assert.equal(result.started, true);
+  assert.equal(result.workerSessionId, "worker-sess-1", "the confirm waits for the bind instead of answering from the row it read at once");
+});
+
+test("a start whose launch never binds a session in time answers without one and is still started", async () => {
+  await register("s1", repo);
+  dispatchBind = "never";
+  drafts.setWorkerBindWaitMs(300);
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm((await createDraft({ kind: "scout", words: "no session" })).body.draftId, "start")).json());
+  assert.equal(result.started, true);
+  assert.equal("workerSessionId" in result, false);
 });
 
 test("backlog files a shelved task with its origin stamped and starts nothing", async () => {

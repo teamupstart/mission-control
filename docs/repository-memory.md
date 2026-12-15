@@ -105,6 +105,8 @@ repo with no memories yet.
 
 The procedure is the [**retro** skill](skills-and-settings.md#skills-every-session-mixed-reload-behavior)
 (`skills/retro/SKILL.md`), which is opt-in and **must be switched on** before a retro can run.
+In headless mode, `mctl setup` switches on Skills and the retro skill through the same setting the dashboard toggle writes, and `mctl doctor`'s `retro-skill` check fails with `mctl setup` as the fix while it is off
+(see [the retro skill in headless setup](headless-mode.md)). A session started while the skill was off needs a new session to load it.
 It tells the session to read itself back from
 `GET /api/sessions/:id/transcript` rather than from recollection, to look for the corrections
 a human had to type and the wrong paths a single fact would have prevented, to propose at most

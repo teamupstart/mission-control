@@ -39,6 +39,21 @@ import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 // task gets the runtime a dashboard task of its kind gets and Focus works on it (plan 4.2).
 
 /** A draft expires this long after its last change (7.6). */
+/**
+ * How long a started confirm waits for the launch to bind the worker's session. `TaskManager.dispatch`
+ * returns before the launch has made the session, so the id is read back from the task row, polled
+ * until it appears. The wait stays well inside the mod's 10 second request deadline, because a
+ * confirm that outlasts it reads as a failure for a task that has already started. A launch that
+ * has not bound one by then answers without it: the task still
+ * started, and the home session simply draws no band for it.
+ */
+export let WORKER_BIND_WAIT_MS = 4_000;
+const WORKER_BIND_POLL_MS = 100;
+/** For tests: a short wait, so the unbound case does not take the production wait. */
+export function setWorkerBindWaitMs(ms: number): void {
+  WORKER_BIND_WAIT_MS = ms;
+}
+
 export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface Draft {
@@ -409,8 +424,8 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
 
   /** Removes this draft only, never a newer one the session has created since. */
   const spend = () => { if (drafts.get(body.sessionId) === draft) drafts.delete(body.sessionId); };
-  const result = (taskId: string | null, started: boolean): HomeDispatchConfirmResult =>
-    ({ choice: body.choice, taskId, started });
+  const result = (taskId: string | null, started: boolean, workerSessionId?: string): HomeDispatchConfirmResult =>
+    ({ choice: body.choice, taskId, started, ...(started && workerSessionId ? { workerSessionId } : {}) });
   /** Remembers, from the moment the task exists, what this confirm will answer: pending until the start settles. */
   const rememberFiled = (answer: Promise<FiledAnswer>) => {
     filedConfirms.set(draft.id, { sessionId: body.sessionId, choice: body.choice, answer, at: Date.now() });
@@ -450,9 +465,21 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
   // answer is remembered before the launch begins, so a retry while it runs shares its one result.
   const launched: Promise<FiledAnswer> = deps.tasks.dispatch(filed.task.id, { overrideDisabled: true })
     .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))
-    .then((started): FiledAnswer => started.ok
-      ? { status: 200, body: result(filed.task.id, true) }
+    .then(async (started): Promise<FiledAnswer> => started.ok
+      ? { status: 200, body: result(filed.task.id, true, await workerSessionOf(deps, filed.task.id, started.task.sessionId)) }
       : { status: 409, body: { error: started.error, taskId: filed.task.id, started: false } });
   rememberFiled(launched);
   return answerFiled(await launched);
 };
+
+/** The worker session the launch bound to the task: already on the row, or polled for up to `WORKER_BIND_WAIT_MS`. */
+async function workerSessionOf(deps: HomeDispatchDeps, taskId: string, known: string | null | undefined): Promise<string | undefined> {
+  if (known) return known;
+  const deadline = Date.now() + WORKER_BIND_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, WORKER_BIND_POLL_MS));
+    const bound = deps.registry.getTask(taskId)?.sessionId;
+    if (bound) return bound;
+  }
+  return undefined;
+}

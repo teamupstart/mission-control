@@ -72,7 +72,7 @@ and `parameters` using the dashboard's existing request body schema:
 
 | Actions | Target | Additional parameters |
 | --- | --- | --- |
-| `grant-rounds` | `runId` | `rounds` |
+| `grant-rounds` | `runId` | `rounds`; with `headless-mode` on only the operator's pick runs it, see [Recovery from a session](#recovery-from-a-session) |
 | `cancel`, `prepare-pr` | `runId` | None |
 | `recheck-inspector` | `runId` | Optional `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
 | `retry` | `runId` | Optional `nodeAttemptId` |
@@ -3111,7 +3111,44 @@ session with **Control other sessions**) is given `recoveryChoices`; a read-only
 without them.
 
 The session never invents a move: it can only run the request a choice carries. What each move
-does server-side, permissions and the set of moves are unchanged.
+does server-side and the set of moves are unchanged.
+
+**Repair round grants are the operator's (`headless-mode`).** With `headless-mode` on, the daemon
+refuses `grant-rounds` from `trigger_workflow_action` unless the operator chose that grant, whether
+the session owns the run or controls it through **Control other sessions**. The refusal (403,
+`grant_operator_only`) changes no budget and tells the agent to ask with `recoveryChoices.ask` or
+leave the run blocked for the operator's inbox. The grant runs only when an answered recovery
+question, answered by the operator and not by another session, picked the grant's label, the
+card is the daemon's own wording of the offer the run makes now (`recoveryChoices.ask` as
+`request_input` builds it, word for word, so an agent cannot word a card that shows the operator
+a different run or count), and the request is exactly the one the choice carries, count included. An
+answer to an earlier stop, or a different `rounds`, is refused; a retry of a grant the run already
+recorded still replays. This needs the recovery preview above, since without it no question names
+an offer. The dashboard, the inbox pane and confirmed chat grant as before, and every other action
+a session may run is unchanged. With `headless-mode` off, a session's grant behaves as it always
+did.
+
+### Recovery from a headless client
+
+With `headless-mode` on, a run that is **blocked** also lists its fixes in the headless inbox, and
+a registered home session can run one through the daemon's `POST /dispatch/workflow-fixes`, so a
+run can be unblocked without the desktop app. The pane control for it ships separately. This needs no
+preview of its own and does not depend on the session recovery preview above. The offer is the
+same one: `recoveryChoicesFor` (`src/shared/workflow-recovery-moves.ts`) builds it for the
+dashboard's Runs page, for `get_workflow_run` and for the inbox, so the labels, explanations,
+order, main fix and confirmation text are identical on every surface. Running, completed,
+cancelled, failed and replaced runs list no fixes, and the daemon does not read their detail to
+find out.
+
+A fix a headless client can run is a typed recovery move, run through the dashboard's own route in
+process, so it has exactly the dashboard's effect and the dashboard's idempotency. A move that
+needs the dashboard (a fresh capture with an image evidence packet, or skipping a judge) is listed
+with the plain reason and cannot be run here. See
+[the headless inbox](headless-mode.md#running-a-workflow-fix) for the request and its refusals.
+
+A fix run from a headless client leaves a `headless_fix_run` event in the run's history with the
+fix, the calling session, the surface (`headless`) and, for a grant, the rounds it added, beside
+the dashboard's own event for the move (`repair_rounds_granted` for a grant).
 
 ### One run, one lifecycle state
 

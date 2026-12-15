@@ -45,7 +45,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/sessions/:id/end`).
   // `GET /dispatch/residents/profiles` and `POST /dispatch/residents/profiles/:id/launch` for `mctl resident ls` and `start`.
   // `GET /dispatch/workers/:workerSessionId/launch-context` for a headless dispatcher reading a worker's launch context.
-  assert.equal(dispatch.length, 35);
+  // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
+  assert.equal(dispatch.length, 36);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the private capture and form routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -224,10 +225,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` off.
   // The Dispatch trust card adds GET and POST /api/trust/repositories, which answer 404 with
   // `trusted-folders` off.
+  // The Trust pane's grant changes add POST /api/trust/grants, which answers 404 with
+  // `trusted-folders` off.
+  // Trust's Mark seen adds POST /api/trust/folders/arrivals/seen, which answers 404 with
+  // `trusted-folders` off.
   // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
   // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 609);
+  assert.equal(others.length, 610);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -236,7 +241,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "4e800609ae04bcf017acf40951556b57aa8726ada343dffb5e74caaf5205ef34");
+    "a9ef095a787d1497af01da863c6a78eeff38f037d90a1645fb5e37931c72d972");
 });
 
 function sourceFiles(dir: string): string[] {

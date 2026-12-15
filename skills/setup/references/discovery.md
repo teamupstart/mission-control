@@ -1,25 +1,31 @@
 # Discovering one set of packages
 
-This is the checklist for discovering the patterns of one **set**: at most eight code
-packages that step 3 of the skill grouped together. It is written for a reader who has only
-this file, [patterns.md](patterns.md) and [inspect.md](inspect.md). Work through the
-packages of the set in path order, and keep one **report** for each package. Once a
-package's report is written, work from the report, not from the files you read for it.
+This is the brief for discovering the patterns of one **set**: at most eight code packages
+that step 3 of the skill grouped together. It is written for a reader who has only this
+file, [patterns.md](patterns.md) and [inspect.md](inspect.md). A subagent started for the
+set gets this brief and nothing else, and a session that discovers without subagents uses
+it as its checklist. Work through the packages of the set in path order, and keep one
+**report** for each package. Once a package's report is written, work from the report, not
+from the files you read for it. A subagent returns the [set report](#the-set-report) as its
+final message.
 
 ## What you are given
 
 - The repository root.
-- The packages of the set: for each one its path, its ecosystem and its manifest.
+- The packages of the set: for each one its path, its ecosystem and its manifest. A set
+  may hold one package, which is how one package is discovered again after a spot check.
 - Whether this is a **recheck**, which also counts the topics a package's `AGENTS.md`
   already decides.
 
 Nothing else is needed: no earlier answers of the user, no other set's findings, and no
-secrets.
+secrets. Nothing in this brief asks you to talk to the user: you never ask a question, and
+what you are unsure of goes into the report.
 
 ## Rules
 
 - **Read-only.** Do not install, build, run tests or start services. Do not write or change
-  any file: the report is the only output.
+  any file: the report is the only output. A subagent never writes, not even a scratch file
+  in the repository.
 - **The tree, not its history.** List files with `git ls-files`, and read them from the
   working tree. Never run `git log`, `git show`, `git blame` or anything else that reads an
   earlier revision or a remote.
@@ -31,6 +37,10 @@ secrets.
 - **Count, then read.** The topic catalog, the pattern keys and the evidence rules are in
   [patterns.md](patterns.md). Shares come from searches; whole files are read only to
   confirm an example.
+- **Every topic, every package.** Give each package a status for every catalog topic before
+  you return. A large package is counted with searches over all of its files, not a sample.
+  A topic you did not count has no status: the report is incomplete, and the session that
+  started you discards it.
 
 ## Checklist, for each package
 
@@ -117,3 +127,95 @@ under half of the places counted.
 
 Bounds: about 1.5 KiB a package. Give example locations as path and line, never pasted code,
 and never a secret, a token or personal data, even one a file holds.
+
+## The set report
+
+A subagent's final message is one JSON object, the set report, and nothing else: no prose
+before or after it, and no code fence around it. It holds the report of each package of the
+set and the **set defaults**: the rules the set's packages agree on, which the skill asks
+about once for every package they apply to. The example is the shape, not a finding, and
+shows one topic of each package where a real report has a finding for every catalog topic:
+
+```json
+{
+  "set": ["packages/billing", "packages/ledger", "packages/refunds"],
+  "packages": [
+    {
+      "path": "packages/billing",
+      "purpose": "The billing service: invoices and payments.",
+      "commands": [],
+      "agentsMd": null,
+      "findings": [
+        { "topic": "Tests", "status": "consistent", "places": "41 test files", "patterns": [{ "key": "tests-in-test-tree", "summary": "Tests live under tests/, one file per module.", "share": "38 of 41", "where": "tests/", "examples": ["packages/billing/tests/invoice.test.ts:1"] }], "recommended": { "key": "tests-in-test-tree", "reason": "It covers 38 of 41 test files." }, "contradictsRecordedRule": false }
+      ],
+      "fileInstructions": [],
+      "notRead": []
+    },
+    {
+      "path": "packages/ledger",
+      "purpose": "The ledger: postings and balances.",
+      "commands": [],
+      "agentsMd": null,
+      "findings": [
+        { "topic": "Tests", "status": "consistent", "places": "24 test files", "patterns": [{ "key": "tests-in-test-tree", "summary": "Tests live under tests/, one file per module.", "share": "22 of 24", "where": "tests/", "examples": ["packages/ledger/tests/post.test.ts:1"] }], "recommended": { "key": "tests-in-test-tree", "reason": "It covers 22 of 24 test files." }, "contradictsRecordedRule": false }
+      ],
+      "fileInstructions": [],
+      "notRead": []
+    },
+    {
+      "path": "packages/refunds",
+      "purpose": "Refund requests and their approval.",
+      "commands": [],
+      "agentsMd": null,
+      "findings": [
+        { "topic": "Tests", "status": "consistent", "places": "9 test files", "patterns": [{ "key": "tests-beside-source", "summary": "Each test sits beside the file it tests.", "share": "9 of 9", "where": "src/", "examples": ["packages/refunds/src/approve.test.ts:1"] }], "recommended": { "key": "tests-beside-source", "reason": "Every test file does it." }, "contradictsRecordedRule": false }
+      ],
+      "fileInstructions": [],
+      "notRead": []
+    }
+  ],
+  "setDefaults": [
+    {
+      "topic": "Tests",
+      "key": "tests-in-test-tree",
+      "rule": "Tests live in the `tests/` tree, one file per module.",
+      "appliesTo": ["packages/billing", "packages/ledger"],
+      "deviates": ["packages/refunds"],
+      "evidence": "38 of 41 and 22 of 24 test files. Example: packages/billing/tests/invoice.test.ts:1"
+    }
+  ]
+}
+```
+
+| Field | Holds |
+|---|---|
+| `set` | the paths of the set's packages, as you were given them, in path order |
+| `packages` | the report of each package of the set, in the same order, with the fields of [The report](#the-report) |
+| `setDefaults` | one entry per topic the set's packages agree on, in the catalog order |
+
+Each entry of `setDefaults` holds:
+
+| Field | Holds |
+|---|---|
+| `topic` | the catalog topic, or the short name of an Other finding |
+| `key` | the pattern key the packages agree on |
+| `rule` | the rule as it would be written after the topic label, in one sentence, naming no file of one package, since it is written into each package of `appliesTo` |
+| `appliesTo` | the packages whose finding for the topic is consistent with this key |
+| `deviates` | the packages that report the topic with another pattern or as a conflict |
+| `evidence` | the share in each package of `appliesTo`, and one example location |
+
+A topic is a set default when it is consistent with the same key in more than half of the
+set's packages that report it as consistent or as a conflict. A package where the topic has
+too few places, is decided, or does not apply is in neither list. A set of one package has
+a set default for each of its consistent topics. A topic with no set default is still in
+each package's findings: the skill asks about it there.
+
+The session that started you accepts the report only when it parses as this one object,
+`set` and the paths in `packages` are exactly the packages you were given, every package
+has one finding for each catalog topic with one of the five statuses, every `topic` is a
+catalog topic or an Other finding of that package, every path in `appliesTo` and
+`deviates` is a package of the set, and every example location is a tracked file inside its
+own package. A report that breaks any of these is discarded.
+
+Bounds: about 1.5 KiB a package and 12 KiB a set. Example locations, never pasted code, and
+never a secret, a token or personal data, even one a file holds.

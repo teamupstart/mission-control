@@ -43,4 +43,12 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     title: "Answer Inbox questions by voice",
     body: "Say “Inbox” outside a text field, choose a question or plan if prompted, then speak your answers. Say “send it” to submit or “stop” to cancel the two-second countdown.",
   },
+  {
+    id: "setup-skill-every-package",
+    introducedIn: "2.6.0",
+    illustration: "setup",
+    title: "Set up every package for agents",
+    body: "In a session that can start subagents, /setup now covers every code package of a repository in one run. You choose the patterns agents follow in each package, and the session records them in that package's AGENTS.md.",
+    action: { label: "Open Skills settings", target: "settings/skills" },
+  },
 ];

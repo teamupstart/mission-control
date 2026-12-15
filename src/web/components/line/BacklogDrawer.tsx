@@ -525,7 +525,9 @@ export function BacklogDrawer({
           }
         : undefined,
       onRecoverSourceClose:
-        closeSourceOnDelete && row.task.source ? () => setRecoverTaskId(id) : undefined,
+        (closeSourceOnDelete || Boolean(row.task.sourceClose)) && row.task.source
+          ? () => setRecoverTaskId(id)
+          : undefined,
       highlight: filtering.filter.query,
     };
   };

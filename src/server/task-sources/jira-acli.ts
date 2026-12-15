@@ -397,6 +397,23 @@ async function resolveAcli(
 
 // ---- interactive close-on-delete through acli ----
 
+function ambiguousAcliDestinationProblem(
+  transitions: readonly { id: string; name: string; to: string }[],
+  destination: string,
+  key: string,
+): string | null {
+  const lower = destination.trim().toLowerCase();
+  if (!lower) return null;
+  const matching = transitions.filter((t) => (t.to || t.name).trim().toLowerCase() === lower);
+  if (matching.length <= 1) return null;
+  const names = matching.map((t) => `${t.name} (id ${t.id})`).join(", ");
+  return (
+    `${key} has multiple transitions to "${destination}" (${names}), and acli transitions only by ` +
+    "status name rather than transition id. Switch this Jira source to Local REST API credentials " +
+    "to pick an exact transition, or choose a transition with a unique target status"
+  );
+}
+
 export async function acliInspectDeleteClose(
   cfg: JiraConfig,
   ref: TaskSourceRef,
@@ -419,11 +436,17 @@ export async function acliInspectDeleteClose(
   const hasTransitions = Array.isArray(record(read.body)?.transitions);
   const transitions = hasTransitions ? deleteCloseTransitionsFrom(read.body) : null;
   const configuredTargetStatus = cfg.resolveTransition.trim() || null;
-  const matchedConfigured =
+  const rawMatchedConfigured =
     transitions && configuredTargetStatus
       ? transitions.find((t) => t.name.toLowerCase() === configuredTargetStatus.toLowerCase()) ??
         transitions.find((t) => t.to.toLowerCase() === configuredTargetStatus.toLowerCase()) ??
         null
+      : null;
+  const matchedConfigured =
+    rawMatchedConfigured &&
+    transitions &&
+    !ambiguousAcliDestinationProblem(transitions, rawMatchedConfigured.to || rawMatchedConfigured.name, key)
+      ? rawMatchedConfigured
       : null;
   const statusCategory = statusCategoryKeyFrom(read.body);
   const alreadyClosed =
@@ -484,6 +507,8 @@ export async function acliPreflightDeleteClose(
     });
     if ("problem" in matched) return { ok: false, error: writeDiagnostic(matched.problem) };
     const dest = matched.transition.to || matched.transition.name;
+    const ambiguous = ambiguousAcliDestinationProblem(transitions, dest, key);
+    if (ambiguous) return { ok: false, error: writeDiagnostic(ambiguous) };
     if (read.status.toLowerCase() === dest.toLowerCase()) {
       return {
         ok: true,
@@ -573,6 +598,10 @@ export async function acliCloseDeleteItem(
       return { ...writeResult(writebackRefusal(matched.problem)), alreadyClosed: false };
     }
     destination = matched.transition.to || matched.transition.name;
+    const ambiguous = ambiguousAcliDestinationProblem(transitions, destination, key);
+    if (ambiguous) {
+      return { ...writeResult(writebackRefusal(ambiguous)), alreadyClosed: false };
+    }
     if (read.status.toLowerCase() === destination.toLowerCase()) {
       return { error: null, outcomeUnknown: false, detail: `already "${read.status}"`, alreadyClosed: true };
     }

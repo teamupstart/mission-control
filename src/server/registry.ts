@@ -236,6 +236,7 @@ import {
   clearQueue as clearQueueDb,
   deleteQueueItem,
   deleteTask as dbDeleteTask,
+  reconcileInterruptedTaskSourceDeleteCloses,
   getQueueItem,
   getQueueRow,
   getSessionGoal,
@@ -1774,6 +1775,9 @@ export class Registry extends EventEmitter {
     for (const r of loadLaunchWorkUnits()) this.launchWorkUnits.set(r.noteKey, r);
     for (const b of loadSessionBlockers()) this.blockers.set(b.noteKey, b);
     for (const a of loadSessionAwaitings()) this.awaitings.set(a.noteKey, a);
+    // Reconcile any source-close checkpoints interrupted by a previous daemon stop BEFORE loading
+    // backlog tasks, so interrupted tasks stay held out of autopilot and expose recovery state.
+    reconcileInterruptedTaskSourceDeleteCloses();
     for (const t of loadActiveTasks()) this.tasks.set(t.id, t);
     for (const t of loadRecentTerminalTasks(RECENT_TERMINAL_TASKS)) this.tasks.set(t.id, t);
     // Always load terminal tasks that still hold resources so they get reconciled, even if newer
@@ -9765,10 +9769,10 @@ export class Registry extends EventEmitter {
     if (removed) this.cleanupDependencyProvenance();
   }
 
-  removeTask(id: string): void {
+  removeTask(id: string, opts?: { beforeCommit?: () => void }): void {
     const t = this.tasks.get(id);
     const commission = this.pipelineCommissionForTask(id);
-    const stored = dbDeleteTask(id);
+    const stored = dbDeleteTask(id, opts);
     if (commission) this.removePipelineCommission(commission.id);
     this.dropTaskDependencyProvenance(id, Date.now());
     // Published for a stored task too, not only a cached one: a task already evicted from

@@ -344,12 +344,18 @@ test("Jira acli uses live project transitions without assuming Done, requires ex
   await useBoardLayout(dashboard, daemon);
 
   // 1. Live transitions dropdown (project has "Won't Do (to Cancelled)", no "Done").
+  //    Opening the confirmation while unchecked must NOT contact Jira yet (deferred live probe).
+  const viewsBeforeOpen = acliCalls(daemon, "view").length;
   const editor1 = await openEditor(dashboard, "Jira live transitions item");
   await editor1.getByRole("button", { name: "Delete" }).click();
   const confirm1 = dashboard.getByRole("dialog", { name: "Delete backlog task" });
   await expect(confirm1).toBeVisible();
+  const checkbox1 = confirm1.getByRole("checkbox", { name: /Also resolve Jira issue MC-301/ });
+  await expect(checkbox1).toBeVisible();
+  await expect(checkbox1).not.toBeChecked();
+  expect(acliCalls(daemon, "view").length).toBe(viewsBeforeOpen);
 
-  await confirm1.getByRole("checkbox", { name: /Also resolve Jira issue MC-301/ }).check();
+  await checkbox1.check();
   await expect(confirm1).toContainText("In Review");
   const transitionSelect = confirm1.getByLabel("Jira transition");
   await expect(transitionSelect).toBeVisible();

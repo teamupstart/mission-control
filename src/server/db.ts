@@ -510,7 +510,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 150: bind evidence replacements to staging ids and preserve proof identity and scope
 //      on reservations even after the owning session changes its tray.
 // 151: keep the original work identity of queued Push-to-talk conversation messages.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 151;
+// 152: `task_source_delete_closes`, a new empty table recording checkpointed interactive source
+//      closures during backlog task deletion.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 152;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -11939,7 +11941,10 @@ export function invalidateTaskWorkEpisodeBindings(sessionId: string): string[] {
 }
 
 /** Delete a task and everything keyed on it. True when a task row was there to delete. */
-export function deleteTask(id: string): boolean {
+export function deleteTask(
+  id: string,
+  opts?: { beforeCommit?: (d: DatabaseSync) => void },
+): boolean {
   const d = openDb();
   const ownsTransaction = !d.isTransaction;
   if (ownsTransaction) d.exec("BEGIN IMMEDIATE");
@@ -11974,6 +11979,7 @@ export function deleteTask(id: string): boolean {
     // And so does its stop-asking grant (schema 131).
     d.prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
+    opts?.beforeCommit?.(d);
     if (ownsTransaction) d.exec("COMMIT");
     taskTitleCache.delete(id);
     return deleted;
@@ -14192,7 +14198,7 @@ function toDeleteCloseRow(r: DeleteCloseDbRow): TaskSourceDeleteCloseRow | null 
 }
 
 export function deleteCloseSummaryOf(row: TaskSourceDeleteCloseRow): TaskSourceCloseSummary | null {
-  if (row.status !== "failed" && row.status !== "unknown") return null;
+  if (row.status === "completed") return null;
   return {
     status: row.status,
     destinationLabel: row.destinationLabel,
@@ -14206,13 +14212,45 @@ export function deleteCloseSummaryOf(row: TaskSourceDeleteCloseRow): TaskSourceC
   };
 }
 
+/**
+ * Reconcile any `in_progress` source-close checkpoints left behind by a crashed or restarted
+ * daemon before tasks are hydrated for scheduling.
+ *
+ * Rows interrupted during a provider write (pre-write checkpoint marked `close_state` or
+ * `comment_state` as `unknown`) become `unknown` so the operator inspects upstream first.
+ * Rows interrupted between steps (no step in `unknown`) become `failed` so retry resumes cleanly.
+ */
+export function reconcileInterruptedTaskSourceDeleteCloses(now = Date.now()): number {
+  const d = openDb();
+  const res = d
+    .prepare(
+      `UPDATE task_source_delete_closes
+         SET status = CASE
+               WHEN close_state = 'unknown' OR comment_state = 'unknown' THEN 'unknown'
+               ELSE 'failed'
+             END,
+             last_error = COALESCE(
+               last_error,
+               CASE
+                 WHEN close_state = 'unknown' OR comment_state = 'unknown'
+                   THEN 'The previous source-close attempt was interrupted while contacting the provider - check upstream before retrying.'
+                 ELSE 'The previous source-close attempt was interrupted before finishing. Retry to complete the remaining step.'
+               END
+             ),
+             updated_at = ?
+       WHERE status = 'in_progress'`,
+    )
+    .run(now);
+  return Number(res.changes);
+}
+
 function taskSourceCloseSummaries(taskIds: readonly string[]): Map<string, TaskSourceCloseSummary> {
   const out = new Map<string, TaskSourceCloseSummary>();
   if (taskIds.length === 0) return out;
   const rows = openDb()
     .prepare(
       `SELECT * FROM task_source_delete_closes
-        WHERE status IN ('failed', 'unknown')
+        WHERE status IN ('in_progress', 'failed', 'unknown')
           AND task_id IN (SELECT value FROM json_each(?))`,
     )
     .all(JSON.stringify(taskIds)) as unknown as DeleteCloseDbRow[];

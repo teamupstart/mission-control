@@ -63,6 +63,7 @@ export interface DeleteCloseDeps {
     inst: TaskSourceInstance,
     ref: TaskSourceRef,
     ctx: WritebackContext,
+    opts?: { localOnly?: boolean },
   ) => Promise<ProviderDeleteCloseInspection>;
   preflight?: (
     inst: TaskSourceInstance,
@@ -103,8 +104,44 @@ export type DeleteWithSourceCloseOutcome =
 /** Per-process concurrency guard: one interactive source close in flight per task id. */
 const inFlight = new Set<string>();
 
+/** True while an interactive close-on-delete request is actively running for `taskId`. */
+export function isTaskSourceCloseInFlight(taskId: string): boolean {
+  return inFlight.has(taskId);
+}
+
+/** True when `taskId` has a non-completed source-close recovery ledger row (so turning the preview flag off never strands it). */
+export function hasPendingTaskSourceCloseRecovery(taskId: string): boolean {
+  const row = getTaskSourceDeleteClose(taskId);
+  return row !== null && row.status !== "completed";
+}
+
 function recoveryOf(row: TaskSourceDeleteCloseRow | null): TaskSourceCloseRecovery | null {
-  if (!row || (row.status !== "failed" && row.status !== "unknown")) return null;
+  if (!row || row.status === "completed") return null;
+  if (row.status === "in_progress") {
+    if (inFlight.has(row.taskId)) return null;
+    const unknown = row.closeState === "unknown" || row.commentState === "unknown";
+    return {
+      operationKey: row.operationKey,
+      status: unknown ? "unknown" : "failed",
+      destinationLabel: row.destinationLabel,
+      externalId: row.externalId,
+      externalUrl: row.externalUrl,
+      providerKind: row.providerKind,
+      closeTarget: row.closeTarget,
+      jiraTransitionId: row.jiraTransitionId,
+      reasonText: row.reasonText,
+      commentState: row.commentState,
+      closeState: row.closeState,
+      lastError:
+        row.lastError ??
+        (unknown
+          ? "The previous source-close attempt was interrupted while contacting the provider - check upstream before retrying."
+          : "The previous source-close attempt was interrupted before finishing. Retry to complete the remaining step."),
+      lastDetail: row.lastDetail,
+      attempts: row.attempts,
+      updatedAt: row.updatedAt,
+    };
+  }
   return {
     operationKey: row.operationKey,
     status: row.status,
@@ -146,6 +183,7 @@ function defaultDestinationLabel(inst: TaskSourceInstance, ref: TaskSourceRef): 
 export async function inspectTaskSourceClose(
   task: Task,
   deps: DeleteCloseDeps = {},
+  opts?: { localOnly?: boolean },
 ): Promise<TaskSourceCloseInspection> {
   const ref = task.source!;
   const sources = deps.sources ?? (() => getTaskSourcesConfig().sources);
@@ -181,7 +219,7 @@ export async function inspectTaskSourceClose(
     repoRoot: inst.repoRoot,
     signal: new AbortController().signal,
   };
-  const provider = await inspect(inst, ref, ctx);
+  const provider = await inspect(inst, ref, ctx, opts);
   return {
     ...provider,
     taskId: task.id,
@@ -199,12 +237,20 @@ export async function inspectTaskSourceClose(
 
 /**
  * Dismiss an incomplete delete-close recovery record and keep the backlog task intact.
- * Clears `Task.sourceClose` so the card returns to normal backlog posture.
+ * Clears `Task.sourceClose` so the card returns to normal backlog posture. Refuses dismissal
+ * with a conflict while an interactive close or retry for the same task is in flight.
  */
 export function dismissTaskSourceCloseRecovery(
   taskId: string,
   registry: Registry,
-): { ok: true; dismissed: boolean } {
+): { ok: true; dismissed: boolean } | { ok: false; conflict: true; error: string } {
+  if (inFlight.has(taskId)) {
+    return {
+      ok: false,
+      conflict: true,
+      error: "a source close for this task is currently in progress - wait for it to finish",
+    };
+  }
   const dismissed = deleteTaskSourceDeleteClose(taskId);
   syncTaskRecovery(registry, taskId, null);
   return { ok: true, dismissed };
@@ -304,6 +350,27 @@ export async function deleteTaskWithSourceClose(
 
   try {
     const prior = existing && existing.status !== "completed" ? existing : null;
+
+    // Only accept explicit skip overrides when the corresponding prior step actually ended
+    // in an unknown outcome. Rejecting skip actions on fresh or non-unknown rows prevents
+    // skipping an upstream close or comment without an uncertain attempt to reconcile.
+    if (input.recoveryAction === "skip-close" && prior?.closeState !== "unknown") {
+      return {
+        ok: false,
+        kind: "conflict",
+        error: "skip-close is only allowed when a previous upstream close attempt had an unknown outcome.",
+        recovery: recoveryOf(prior),
+      };
+    }
+    if (input.recoveryAction === "skip-comment" && prior?.commentState !== "unknown") {
+      return {
+        ok: false,
+        kind: "conflict",
+        error: "skip-comment is only allowed when a previous closing comment attempt had an unknown outcome.",
+        recovery: recoveryOf(prior),
+      };
+    }
+
     const rawReason = input.reason !== undefined ? input.reason.trim() : (prior?.reasonText ?? "").trim();
 
     let commentState: TaskSourceCloseStepState;
@@ -342,6 +409,11 @@ export async function deleteTaskWithSourceClose(
         input.githubCloseReason ??
         (prior?.closeTarget === "completed" ? "completed" : "not-planned");
       closeTarget = ghReason;
+    } else if (input.confirmAlreadyClosed && !input.jiraTransitionId?.trim() && !input.jiraTargetStatus?.trim()) {
+      // Explicit already-closed confirmation clears any stale prior transition id/target so
+      // preflight confirms the current done status instead of trying an obsolete transition.
+      closeTarget = "";
+      jiraTransitionId = null;
     } else {
       closeTarget = input.jiraTargetStatus?.trim() || prior?.closeTarget || "";
       jiraTransitionId =
@@ -386,6 +458,39 @@ export async function deleteTaskWithSourceClose(
       return saved;
     };
 
+    const restoreBeforeFirstWrite = (): void => {
+      if (prior) {
+        upsertTaskSourceDeleteClose(
+          {
+            taskId: prior.taskId,
+            sourceId: prior.sourceId,
+            externalId: prior.externalId,
+            externalUrl: prior.externalUrl,
+            providerKind: prior.providerKind,
+            destinationLabel: prior.destinationLabel,
+            operationKey: prior.operationKey,
+            reasonText: prior.reasonText,
+            closeTarget: prior.closeTarget,
+            jiraTransitionId: prior.jiraTransitionId,
+            commentState: prior.commentState,
+            closeState: prior.closeState,
+            status: prior.status,
+            lastError: prior.lastError,
+            lastDetail: prior.lastDetail,
+            attempts: prior.attempts,
+          },
+          prior.updatedAt,
+        );
+        syncTaskRecovery(registry, taskId, prior);
+      } else {
+        deleteTaskSourceDeleteClose(taskId);
+        syncTaskRecovery(registry, taskId, null);
+      }
+    };
+
+    // Hold the task out of autopilot immediately before awaiting any provider call.
+    persist("in_progress", null, lastDetail);
+
     const ctx: WritebackContext = {
       sourceId: inst.id,
       repoRoot: inst.repoRoot,
@@ -405,6 +510,11 @@ export async function deleteTaskWithSourceClose(
 
     const runCommentStep = async (): Promise<DeleteWithSourceCloseOutcome | null> => {
       if (commentState !== "pending" || !reasonText) return null;
+      // Durable pre-write checkpoint: if the daemon stops while the comment request is in
+      // flight, restart reconciliation restores `commentState: "unknown"` so a retry never
+      // silently posts a duplicate comment.
+      commentState = "unknown";
+      persist("in_progress", null, lastDetail);
       let commentRes: WritebackResult;
       try {
         commentRes = await comment(inst, { ref, reason: reasonText }, ctx);
@@ -438,6 +548,11 @@ export async function deleteTaskWithSourceClose(
 
     const runCloseStep = async (): Promise<DeleteWithSourceCloseOutcome | null> => {
       if (closeState !== "pending") return null;
+      // Durable pre-write checkpoint: if the daemon stops while the close/transition request
+      // is in flight, restart reconciliation restores `closeState: "unknown"` rather than
+      // blindly re-running a mutation that may have landed.
+      closeState = "unknown";
+      persist("in_progress", null, lastDetail);
       let closeRes: DeleteCloseActionResult;
       try {
         closeRes = await close(inst, actionInput(), ctx);
@@ -496,11 +611,12 @@ export async function deleteTaskWithSourceClose(
         }
         if (!pre.ok) {
           if (pre.unsupported) {
+            restoreBeforeFirstWrite();
             return {
               ok: false,
               kind: "unsupported",
               error: pre.error,
-              recovery: recoveryOf(existing),
+              recovery: recoveryOf(prior),
             };
           }
           closeState = "failed";
@@ -530,8 +646,16 @@ export async function deleteTaskWithSourceClose(
     //    item even if its seen ledger had been cleared while the task stayed in the backlog.
     remember(ref.sourceId, ref.externalId, ref.url);
 
-    // 6. Delete the local task only after upstream steps succeed.
-    const removed = await tasks.remove(taskId);
+    // 6. Delete the local task and commit the scrubbed idempotency replay receipt in the same
+    //    SQLite transaction, so a crash can never leave the task deleted without its receipt.
+    let receiptCommitted = false;
+    const removed = await tasks.remove(taskId, {
+      allowInFlightSourceClose: true,
+      beforeCommit: () => {
+        persist("completed", null, lastDetail, true);
+        receiptCommitted = true;
+      },
+    });
     if (!removed.ok) {
       const row = persist(
         "failed",
@@ -540,8 +664,10 @@ export async function deleteTaskWithSourceClose(
       return { ok: false, kind: "conflict", error: row.lastError!, recovery: recoveryOf(row) };
     }
 
-    // 7. Store bounded idempotency receipt with free-text reason scrubbed for privacy.
-    persist("completed", null, lastDetail, true);
+    // Fallback only when a unit test supplies a mock TaskManager whose `remove` ignores `beforeCommit`.
+    if (!receiptCommitted) {
+      persist("completed", null, lastDetail, true);
+    }
     pruneCompletedTaskSourceDeleteCloses(200);
     log(
       `${inst.label || inst.id}: closed ${ref.externalId} (${lastDetail ?? "closed"}) and deleted local backlog task`,

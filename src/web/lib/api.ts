@@ -3020,9 +3020,13 @@ export const api = {
     }),
   deleteTask: (id: string) => del(`/api/tasks/${encodeURIComponent(id)}`),
   /** Inspect provider-native close options and prior recovery state for a source-linked backlog task. */
-  inspectTaskSourceClose: async (id: string): Promise<InspectTaskSourceCloseResult> => {
+  inspectTaskSourceClose: async (
+    id: string,
+    opts?: { localOnly?: boolean },
+  ): Promise<InspectTaskSourceCloseResult> => {
     try {
-      const r = await fetch(`/api/tasks/${encodeURIComponent(id)}/source-close`);
+      const qs = opts?.localOnly ? "?localOnly=1" : "";
+      const r = await fetch(`/api/tasks/${encodeURIComponent(id)}/source-close${qs}`);
       const text = await r.text();
       const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
       if (!r.ok) {

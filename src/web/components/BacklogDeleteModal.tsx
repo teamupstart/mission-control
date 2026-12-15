@@ -124,8 +124,10 @@ export function BacklogDeleteModalView({
     return jira.transitions.find((t) => t.id === jiraTransitionId) ?? null;
   }, [jira?.transitions, jiraTransitionId]);
 
+  const jiraDeferred = Boolean(jira?.deferred);
   const jiraTargetReady = useMemo(() => {
     if (!jira) return true;
+    if (jira.deferred) return false;
     if (jira.alreadyClosed && !jiraTransitionId && !jiraTargetStatus.trim()) return true;
     if (jira.transitions !== null) {
       return selectedJiraTransition !== null;
@@ -134,7 +136,7 @@ export function BacklogDeleteModalView({
   }, [jira, jiraTransitionId, jiraTargetStatus, selectedJiraTransition]);
 
   const jiraWillAlreadyBeClosed = Boolean(
-    jira?.alreadyClosed && !selectedJiraTransition && !jiraTargetStatus.trim(),
+    jira && !jira.deferred && jira.alreadyClosed && !selectedJiraTransition && !jiraTargetStatus.trim(),
   );
 
   const recoveryCloseAlreadyDone =
@@ -142,8 +144,13 @@ export function BacklogDeleteModalView({
   const recoveryCommentAlreadyDone = recovery?.commentState === "done";
   const canConfirmClose =
     !busy &&
+    !loadingInspection &&
     Boolean(inspection?.supported) &&
     (!isJira || recoveryCloseAlreadyDone || jiraTargetReady);
+  const canConfirmSkipClose =
+    !busy &&
+    !loadingInspection &&
+    Boolean(inspection?.supported);
   const canEditJiraTargetInRecovery =
     inRecovery && isJira && !recoveryCloseAlreadyDone && Boolean(inspection?.supported);
   const canEditReasonInRecovery =
@@ -332,52 +339,73 @@ export function BacklogDeleteModalView({
 
             {canEditJiraTargetInRecovery && jira && (
               <div className="backlog-delete-controls">
-                {jira.currentStatus && (
-                  <p className="field-hint">
-                    Current Jira status: <strong>{jira.currentStatus}</strong>
+                {jiraDeferred || loadingInspection ? (
+                  <p className="field-hint" role="status">
+                    Checking live Jira status and transitions…
                   </p>
-                )}
-                {jira.transitions !== null ? (
-                  jira.transitions.length > 0 ? (
-                    <label className="field" htmlFor={jiraTransitionSelectId}>
-                      <span className="field-label">Jira transition</span>
-                      <Tooltip label="Choose which Jira workflow transition to run on retry">
-                        <select
-                          id={jiraTransitionSelectId}
-                          className="field-input"
-                          value={jiraTransitionId}
-                          onChange={(e) => onJiraTransitionIdChange(e.target.value)}
-                          disabled={busy !== null}
-                        >
-                          <option value="">Select a transition…</option>
-                          {jira.transitions.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.to && t.to.toLowerCase() !== t.name.toLowerCase()
-                                ? `${t.name} (to ${t.to})`
-                                : t.name}
-                            </option>
-                          ))}
-                        </select>
-                      </Tooltip>
-                    </label>
-                  ) : (
-                    <p className="field-hint">
-                      {jira.issueKey} offers no available transitions from &ldquo;{jira.currentStatus}&rdquo;.
-                    </p>
-                  )
                 ) : (
-                  <label className="field" htmlFor={jiraStatusInputId}>
-                    <span className="field-label">Target Jira status</span>
-                    <input
-                      id={jiraStatusInputId}
-                      className="field-input"
-                      type="text"
-                      placeholder="e.g. Done, Won't Do, Closed"
-                      value={jiraTargetStatus}
-                      onChange={(e) => onJiraTargetStatusChange(e.target.value)}
-                      disabled={busy !== null}
-                    />
-                  </label>
+                  <>
+                    {jira.currentStatus && (
+                      <p className="field-hint">
+                        Current Jira status: <strong>{jira.currentStatus}</strong>
+                      </p>
+                    )}
+                    {jira.alreadyClosed && (
+                      <p className="backlog-delete-callout is-info" role="status">
+                        {jira.issueKey} is already in &ldquo;{jira.currentStatus}&rdquo;. Confirming
+                        preserves its current Jira status
+                        {canEditReasonInRecovery && trimmedReason
+                          ? " and posts your reason as a comment."
+                          : "."}
+                      </p>
+                    )}
+                    {jira.transitions !== null ? (
+                      jira.transitions.length > 0 ? (
+                        <label className="field" htmlFor={jiraTransitionSelectId}>
+                          <span className="field-label">Jira transition</span>
+                          <Tooltip label="Choose which Jira workflow transition to run on retry">
+                            <select
+                              id={jiraTransitionSelectId}
+                              className="field-input"
+                              value={jiraTransitionId}
+                              onChange={(e) => onJiraTransitionIdChange(e.target.value)}
+                              disabled={busy !== null}
+                            >
+                              <option value="">
+                                {jira.alreadyClosed
+                                  ? `Keep current status (${jira.currentStatus ?? "already closed"})`
+                                  : "Select a transition…"}
+                              </option>
+                              {jira.transitions.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.to && t.to.toLowerCase() !== t.name.toLowerCase()
+                                    ? `${t.name} (to ${t.to})`
+                                    : t.name}
+                                </option>
+                              ))}
+                            </select>
+                          </Tooltip>
+                        </label>
+                      ) : !jira.alreadyClosed ? (
+                        <p className="field-hint">
+                          {jira.issueKey} offers no available transitions from &ldquo;{jira.currentStatus}&rdquo;.
+                        </p>
+                      ) : null
+                    ) : (
+                      <label className="field" htmlFor={jiraStatusInputId}>
+                        <span className="field-label">Target Jira status</span>
+                        <input
+                          id={jiraStatusInputId}
+                          className="field-input"
+                          type="text"
+                          placeholder="e.g. Done, Won't Do, Closed"
+                          value={jiraTargetStatus}
+                          onChange={(e) => onJiraTargetStatusChange(e.target.value)}
+                          disabled={busy !== null}
+                        />
+                      </label>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -487,6 +515,11 @@ export function BacklogDeleteModalView({
                     )}
 
                     {jira && (
+                      jiraDeferred || loadingInspection ? (
+                        <p className="field-hint" role="status">
+                          Checking live Jira status and transitions…
+                        </p>
+                      ) : (
                       <>
                         {jira.currentStatus && (
                           <p className="field-hint">
@@ -553,6 +586,7 @@ export function BacklogDeleteModalView({
                           </label>
                         )}
                       </>
+                      )
                     )}
 
                     <label className="field" htmlFor={reasonId}>
@@ -640,7 +674,7 @@ export function BacklogDeleteModalView({
                     type="button"
                     className="btn btn-ghost"
                     onClick={() => onSubmitClose("skip-close")}
-                    disabled={!canConfirmClose}
+                    disabled={!canConfirmSkipClose}
                   >
                     Post reason &amp; delete
                   </button>
@@ -736,47 +770,90 @@ export function BacklogDeleteModal({
     };
   }, []);
 
-  const loadInspection = useCallback(async (): Promise<void> => {
-    setLoadingInspection(true);
-    setInspectionError(null);
-    const res = await api.inspectTaskSourceClose(task.id);
-    if (!mountedRef.current) return;
-    setLoadingInspection(false);
-    if (!res.ok || !res.inspection) {
-      setInspectionError(res.error ?? "Could not inspect this task's source.");
-      return;
-    }
-    const info = res.inspection;
-    setInspection(info);
-    if (info.recovery) {
-      setRecovery(info.recovery);
-      operationKeyRef.current = info.recovery.operationKey;
-      setCloseUpstream(true);
-      if (info.recovery.reasonText) setReason(info.recovery.reasonText);
-      if (info.recovery.providerKind === "github-issues") {
-        setGithubCloseReason(info.recovery.closeTarget === "completed" ? "completed" : "not-planned");
+  const loadInspection = useCallback(
+    async (opts?: { localOnly?: boolean }): Promise<void> => {
+      setLoadingInspection(true);
+      setInspectionError(null);
+      const res = await api.inspectTaskSourceClose(task.id, opts);
+      if (!mountedRef.current) return;
+      setLoadingInspection(false);
+      if (!res.ok || !res.inspection) {
+        setInspectionError(res.error ?? "Could not inspect this task's source.");
+        return;
       }
-      if (info.recovery.providerKind === "jira") {
-        if (info.recovery.jiraTransitionId) setJiraTransitionId(info.recovery.jiraTransitionId);
-        if (info.recovery.closeTarget) setJiraTargetStatus(info.recovery.closeTarget);
+      const info = res.inspection;
+      setInspection(info);
+      if (info.recovery) {
+        setRecovery(info.recovery);
+        operationKeyRef.current = info.recovery.operationKey;
+        setCloseUpstream(true);
+        if (info.recovery.reasonText) setReason(info.recovery.reasonText);
+        if (info.recovery.providerKind === "github-issues") {
+          setGithubCloseReason(info.recovery.closeTarget === "completed" ? "completed" : "not-planned");
+        }
+        if (info.recovery.providerKind === "jira") {
+          if (info.jira && !info.jira.deferred) {
+            if (info.jira.alreadyClosed) {
+              // If an uncertain Jira transition actually succeeded upstream, clear stale
+              // target fields so the already-closed confirmation path is immediately ready.
+              const stillAvailable = Boolean(
+                info.recovery.jiraTransitionId &&
+                  info.jira.transitions?.some((t) => t.id === info.recovery!.jiraTransitionId),
+              );
+              setJiraTransitionId(stillAvailable ? (info.recovery.jiraTransitionId ?? "") : "");
+              setJiraTargetStatus(stillAvailable ? info.recovery.closeTarget : "");
+            } else if (info.jira.transitions !== null) {
+              const stillAvailable = Boolean(
+                info.recovery.jiraTransitionId &&
+                  info.jira.transitions.some((t) => t.id === info.recovery!.jiraTransitionId),
+              );
+              setJiraTransitionId(stillAvailable ? (info.recovery.jiraTransitionId ?? "") : "");
+              setJiraTargetStatus("");
+            } else {
+              setJiraTransitionId("");
+              setJiraTargetStatus(info.recovery.closeTarget || "");
+            }
+          } else {
+            if (info.recovery.jiraTransitionId) setJiraTransitionId(info.recovery.jiraTransitionId);
+            if (info.recovery.closeTarget) setJiraTargetStatus(info.recovery.closeTarget);
+          }
+        }
+        // If a local-only initial inspection uncovered pending recovery for a Jira task,
+        // fetch live status & transitions immediately so recovery controls are populated.
+        if (opts?.localOnly && info.jira?.deferred) {
+          void loadInspection({ localOnly: false });
+        }
+      } else if (info.jira && !info.jira.deferred) {
+        // Never pre-select the checkbox; only seed provider-native controls when the source
+        // itself names a valid transition or status.
+        if (info.jira.defaultTransitionId) {
+          setJiraTransitionId(info.jira.defaultTransitionId);
+        } else {
+          setJiraTransitionId("");
+        }
+        setJiraTargetStatus(info.jira.transitions === null ? (info.jira.configuredTargetStatus ?? "") : "");
+      } else if (info.github) {
+        setGithubCloseReason(info.github.defaultCloseReason);
       }
-    } else if (info.jira) {
-      // Never pre-select the checkbox; only seed provider-native controls when the source
-      // itself names a valid transition or status.
-      if (info.jira.defaultTransitionId) {
-        setJiraTransitionId(info.jira.defaultTransitionId);
-      } else {
-        setJiraTransitionId("");
-      }
-      setJiraTargetStatus(info.jira.transitions === null ? (info.jira.configuredTargetStatus ?? "") : "");
-    } else if (info.github) {
-      setGithubCloseReason(info.github.defaultCloseReason);
-    }
-  }, [task.id]);
+    },
+    [task.id],
+  );
 
+  // Defer live provider contact until the operator opts into upstream closure (or when opening
+  // directly into recovery for an existing attempt), so local-only delete never touches the tracker.
+  // Read `task.sourceClose` through a ref keyed on `task.id` so live SSE updates during an
+  // in-flight close do not re-trigger inspection mid-submit.
+  const hasRecoveryOnMountRef = useRef(Boolean(task.sourceClose));
   useEffect(() => {
-    void loadInspection();
+    void loadInspection({ localOnly: !hasRecoveryOnMountRef.current });
   }, [loadInspection]);
+
+  function handleCloseUpstreamChange(checked: boolean): void {
+    setCloseUpstream(checked);
+    if (checked && inspection?.jira?.deferred && !loadingInspection) {
+      void loadInspection({ localOnly: false });
+    }
+  }
 
   async function deleteLocalOnly(): Promise<void> {
     if (busy) return;
@@ -800,9 +877,12 @@ export function BacklogDeleteModal({
     setActionError(null);
     const jira = inspection?.jira;
     const selectedTransition = jira?.transitions?.find((t) => t.id === jiraTransitionId) ?? null;
+    const commentAlreadyDone = recovery?.commentState === "done";
     const body: DeleteTaskWithSourceClose = {
       operationKey: operationKeyRef.current,
-      ...(reason.trim() ? { reason: reason.trim() } : {}),
+      // Always send the trimmed reason when editable (including "") so clearing the field
+      // during recovery explicitly cancels the stored reason instead of re-posting it.
+      ...(commentAlreadyDone ? {} : { reason: reason.trim() }),
       ...(inspection?.github ? { githubCloseReason } : {}),
       ...(jira
         ? {
@@ -861,12 +941,12 @@ export function BacklogDeleteModal({
       reason={reason}
       busy={busy}
       actionError={actionError}
-      onCloseUpstreamChange={setCloseUpstream}
+      onCloseUpstreamChange={handleCloseUpstreamChange}
       onGithubCloseReasonChange={setGithubCloseReason}
       onJiraTransitionIdChange={setJiraTransitionId}
       onJiraTargetStatusChange={setJiraTargetStatus}
       onReasonChange={setReason}
-      onRecheck={() => void loadInspection()}
+      onRecheck={() => void loadInspection({ localOnly: false })}
       onDeleteLocalOnly={() => void deleteLocalOnly()}
       onSubmitClose={(action) => void submitClose(action)}
       onDismissRecovery={() => void dismissRecovery()}

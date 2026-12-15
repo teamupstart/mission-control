@@ -1738,12 +1738,13 @@ export function matchDeleteCloseTransition(
   issue: { key: string; status: string },
 ): { transition: TaskSourceCloseTransition } | { problem: string } {
   const id = wantedId?.trim() ?? "";
+  const want = wantedStatus?.trim() ?? "";
   if (id) {
+    // Explicit transition id never falls back to a name match: if that exact transition id
+    // disappeared from the live workflow, reject rather than moving to a different transition.
     const byId = transitions.find((t) => t.id === id);
     if (byId) return { transition: byId };
-  }
-  const want = wantedStatus?.trim() ?? "";
-  if (want) {
+  } else if (want) {
     const lower = want.toLowerCase();
     const hit =
       transitions.find((t) => t.name.toLowerCase() === lower) ??
@@ -1768,7 +1769,7 @@ export function matchDeleteCloseTransition(
       problem: `Choose a Jira transition for ${issue.key}${from} - available from here: ${offered.join(", ")}`,
     };
   }
-  const requested = want || `transition ${id}`;
+  const requested = id ? (want ? `${want} (transition ${id})` : `transition ${id}`) : want;
   return {
     problem:
       `${issue.key} cannot move to "${requested}"${from} - available from here: ${offered.join(", ")}. ` +
@@ -2296,7 +2297,53 @@ function jiraRefTarget(
       reasonCode: "config_invalid",
     };
   }
-  return { key, host: siteHost(cfg.site) };
+  const configuredHost = siteHost(cfg.site);
+  if (!ref.url) {
+    return {
+      problem:
+        `The linked Jira item ${key} has no recorded site URL, so Mission Control cannot verify it belongs to ${configuredHost}. Refusing to inspect or modify it.`,
+      reasonCode: "config_invalid",
+    };
+  }
+  let linkedHost: string;
+  try {
+    linkedHost = new URL(ref.url).host;
+  } catch {
+    return {
+      problem:
+        `The linked Jira item ${key} has an invalid URL, so Mission Control cannot verify it belongs to ${configuredHost}. Refusing to inspect or modify it.`,
+      reasonCode: "config_invalid",
+    };
+  }
+  if (linkedHost.toLowerCase() !== configuredHost.toLowerCase()) {
+    return {
+      problem:
+        `${key} belongs to Jira site ${linkedHost}, which does not match this source's configured site (${configuredHost}). Refusing to inspect or modify an issue on another site.`,
+      reasonCode: "config_invalid",
+    };
+  }
+  return { key, host: configuredHost };
+}
+
+/**
+ * Interactive delete-close REST write failure classifier.
+ * Treats ambiguous gateway/timeout HTTP responses (408, 502, 503, 504) as unknown outcomes
+ * alongside dropped connections, because a proxy timeout after Jira persists a comment or
+ * transition cannot prove non-delivery and must not trigger an automatic duplicate retry.
+ */
+function deleteCloseRestFailure(res: RestAnswer, cfg: JiraConfig, label: string): WritebackResult {
+  const base = restWritebackFailure(res, cfg, label);
+  if (
+    !base.outcomeUnknown &&
+    (res.status === 408 || res.status === 502 || res.status === 503 || res.status === 504)
+  ) {
+    return {
+      error: `${base.error ?? `${label} (HTTP ${res.status})`}${UNKNOWN_OUTCOME}`,
+      outcomeUnknown: true,
+      detail: null,
+    };
+  }
+  return base;
 }
 
 function sanitizeResult<T extends WritebackResult>(result: T): T {
@@ -2311,6 +2358,7 @@ async function inspectDeleteClose(
   cfg: JiraConfig,
   ref: TaskSourceRef,
   ctx: WritebackContext,
+  opts?: { localOnly?: boolean },
 ): Promise<ProviderDeleteCloseInspection> {
   const target = jiraRefTarget(cfg, ref);
   const fallbackDest = `Jira issue ${ref.externalId}`;
@@ -2323,6 +2371,38 @@ async function inspectDeleteClose(
     };
   }
   const destinationLabel = `Jira issue ${target.key} (${target.host})`;
+  if (opts?.localOnly) {
+    if (cfg.queryVia !== "acli") {
+      const rungs = await writeRungs(cfg);
+      if (!rungs.rest) {
+        return {
+          supported: false,
+          reasonCode: "credentials_unavailable",
+          unsupportedReason: sanitizeProviderDiagnostic(
+            rungs.restProblem ? `${RESOLVE_NEEDS_READ} (${rungs.restProblem})` : RESOLVE_NEEDS_READ,
+          ),
+          destinationLabel,
+        };
+      }
+    }
+    return {
+      supported: true,
+      reasonCode: "ok",
+      unsupportedReason: null,
+      destinationLabel,
+      jira: {
+        site: target.host,
+        issueKey: target.key,
+        queryVia: cfg.queryVia === "acli" ? "acli" : "local",
+        currentStatus: null,
+        alreadyClosed: false,
+        transitions: null,
+        configuredTargetStatus: cfg.resolveTransition.trim() || null,
+        defaultTransitionId: null,
+        deferred: true,
+      },
+    };
+  }
   if (cfg.queryVia === "acli") {
     return acliInspectDeleteClose(cfg, ref, ctx);
   }
@@ -2506,7 +2586,7 @@ async function commentDeleteClose(
     method: "POST",
     body: { body: deleteCloseCommentAdf(input.reason) },
   });
-  if (!res.ok) return sanitizeResult(restWritebackFailure(res, cfg, "the comment could not be posted"));
+  if (!res.ok) return sanitizeResult(deleteCloseRestFailure(res, cfg, "the comment could not be posted"));
   return writebackDone("commented");
 }
 
@@ -2551,7 +2631,7 @@ async function closeDeleteItem(
   if (!post.ok) {
     return {
       ...sanitizeResult(
-        restWritebackFailure(post, cfg, `${target.key} could not be moved to "${pre.resolvedTargetName}"`),
+        deleteCloseRestFailure(post, cfg, `${target.key} could not be moved to "${pre.resolvedTargetName}"`),
       ),
       alreadyClosed: false,
     };

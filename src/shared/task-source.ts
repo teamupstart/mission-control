@@ -337,7 +337,7 @@ export interface TaskSourceCloseTransition {
  * the operator's free-text reason.
  */
 export interface TaskSourceCloseSummary {
-  status: "failed" | "unknown";
+  status: "in_progress" | "failed" | "unknown";
   destinationLabel: string;
   externalId: string;
   externalUrl: string | null;
@@ -387,6 +387,8 @@ export interface ProviderDeleteCloseInspection {
     transitions: TaskSourceCloseTransition[] | null;
     configuredTargetStatus: string | null;
     defaultTransitionId: string | null;
+    /** True when inspected locally without contacting Jira yet (until the operator opts in). */
+    deferred?: boolean;
   };
 }
 
@@ -650,6 +652,7 @@ export interface TaskSourceImpl<C> extends TaskSourceKindInfo<C> {
     config: C,
     ref: TaskSourceRef,
     ctx: WritebackContext,
+    opts?: { localOnly?: boolean },
   ): Promise<ProviderDeleteCloseInspection>;
   /** Read-only validation before commenting on comment-first providers (Jira). */
   preflightDeleteClose?(

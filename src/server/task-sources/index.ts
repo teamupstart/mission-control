@@ -72,7 +72,12 @@ interface ErasedTaskSource {
     | null;
   /** Interactive close-on-delete slots; present when this kind supports closing on backlog delete. */
   inspectDeleteClose:
-    | ((config: unknown, ref: TaskSourceRef, ctx: WritebackContext) => Promise<ProviderDeleteCloseInspection>)
+    | ((
+        config: unknown,
+        ref: TaskSourceRef,
+        ctx: WritebackContext,
+        opts?: { localOnly?: boolean },
+      ) => Promise<ProviderDeleteCloseInspection>)
     | null;
   preflightDeleteClose:
     | ((config: unknown, input: DeleteCloseActionInput, ctx: WritebackContext) => Promise<DeleteClosePreflightResult>)
@@ -164,7 +169,7 @@ function erase<C>(impl: TaskSourceImpl<C>): ErasedTaskSource {
         }
       : null,
     inspectDeleteClose: impl.inspectDeleteClose
-      ? async (config, ref, ctx) => {
+      ? async (config, ref, ctx, opts) => {
           const parsed = impl.configSchema.safeParse(config ?? {});
           if (!parsed.success) {
             return {
@@ -174,7 +179,7 @@ function erase<C>(impl: TaskSourceImpl<C>): ErasedTaskSource {
               destinationLabel: ref.externalId,
             };
           }
-          return impl.inspectDeleteClose!(parsed.data, ref, ctx);
+          return impl.inspectDeleteClose!(parsed.data, ref, ctx, opts);
         }
       : null,
     preflightDeleteClose: impl.preflightDeleteClose
@@ -439,6 +444,7 @@ export async function inspectDeleteCloseWith(
   inst: TaskSourceInstance,
   ref: TaskSourceRef,
   ctx: WritebackContext,
+  opts?: { localOnly?: boolean },
 ): Promise<ProviderDeleteCloseInspection> {
   const entry = TASK_SOURCES[inst.kind];
   if (!entry?.canResolve || !entry.inspectDeleteClose || !entry.closeDeleteItem) {
@@ -450,7 +456,7 @@ export async function inspectDeleteCloseWith(
     };
   }
   try {
-    return await entry.inspectDeleteClose(inst.config, ref, ctx);
+    return await entry.inspectDeleteClose(inst.config, ref, ctx, opts);
   } catch (err) {
     return {
       supported: false,

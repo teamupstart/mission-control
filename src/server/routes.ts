@@ -625,6 +625,7 @@ import { pushTask } from "./task-sources/push.ts";
 import {
   deleteTaskWithSourceClose,
   dismissTaskSourceCloseRecovery,
+  hasPendingTaskSourceCloseRecovery,
   inspectTaskSourceClose,
 } from "./task-sources/delete-close.ts";
 import { noteTaskSourceConfigChange, preflightOnce, sweepOnce, taskSourceStatuses } from "./task-sources/sweeper.ts";
@@ -12384,13 +12385,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   /**
    * Inspect provider-native close options and prior recoverable state before deleting a
-   * source-linked backlog task. Read-only, operator-only, behind the preview flag.
+   * source-linked backlog task. Read-only, operator-only, behind the preview flag (while
+   * keeping existing pending recovery rows accessible even if the preview is later disabled).
    */
-  app.get("/api/tasks/:id/source-close", requireFeature(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID), async (c) => {
+  app.get("/api/tasks/:id/source-close", async (c) => {
+    const id = c.req.param("id");
+    if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
+      return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+    }
     if (sessionControlCallerRefusal(c) !== null) {
       return c.json({ error: "Only the operator can inspect external task-source closure." }, 403);
     }
-    const task = tasks.get(c.req.param("id"));
+    const task = tasks.get(id);
     if (!task) return c.json({ error: "no such task" }, 404);
     if (task.status !== "backlog") {
       return c.json({ error: `task is ${task.status}, not in the backlog` }, 409);
@@ -12398,7 +12404,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!task.source) {
       return c.json({ error: "this task is not linked to a task source" }, 409);
     }
-    return c.json(await inspectTaskSourceClose(task));
+    const localOnly = c.req.query("localOnly") === "1";
+    return c.json(await inspectTaskSourceClose(task, undefined, { localOnly }));
   });
 
   /**
@@ -12407,21 +12414,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * or unknown network outcome with durable recovery status.
    *
    *   403 non-operator caller
-   *   404 preview flag off, or no such task
+   *   404 preview flag off (without pending recovery), or no such task
    *   409 task not in backlog, unlinked, unsupported/missing source, or close already running
    *   502 upstream refused (retry-safe; local task preserved with recovery state)
    *   504 upstream outcome unknown (local task preserved; check upstream before retrying)
    */
   app.post(
     "/api/tasks/:id/delete-with-source-close",
-    requireFeature(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID),
     async (c) => {
+      const id = c.req.param("id");
+      if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
+        return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+      }
       if (sessionControlCallerRefusal(c) !== null) {
         return c.json({ error: "Only the operator can close external task-source items." }, 403);
       }
       const parsed = await parseBody(c, DeleteTaskWithSourceCloseSchema);
       if (!parsed.ok) return parsed.res;
-      const r = await deleteTaskWithSourceClose(c.req.param("id"), parsed.data, tasks, registry);
+      const r = await deleteTaskWithSourceClose(id, parsed.data, tasks, registry);
       if (r.ok) return c.json(r);
       switch (r.kind) {
         case "not_found":
@@ -12440,14 +12450,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   /** Clear an incomplete delete-close recovery status and keep the backlog task intact. */
   app.delete(
     "/api/tasks/:id/source-close",
-    requireFeature(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID),
     async (c) => {
+      const id = c.req.param("id");
+      if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
+        return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+      }
       if (sessionControlCallerRefusal(c) !== null) {
         return c.json({ error: "Only the operator can dismiss source-close recovery." }, 403);
       }
-      const id = c.req.param("id");
       if (!tasks.get(id)) return c.json({ error: "no such task" }, 404);
-      return c.json(dismissTaskSourceCloseRecovery(id, registry));
+      const r = dismissTaskSourceCloseRecovery(id, registry);
+      if (!r.ok) return c.json({ ok: false, error: r.error }, 409);
+      return c.json(r);
     },
   );
 

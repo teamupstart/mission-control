@@ -37,6 +37,7 @@ import {
   canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers, type SourceBlocker, type SourceContent,
 } from "@shared/task-source-sync.ts";
 import { saveSourceSync } from "./task-sources/sync-store.ts";
+import { isTaskSourceCloseInFlight } from "./task-sources/delete-close.ts";
 import { blockerDependencies } from "./task-sources/relations.ts";
 import { inTransaction } from "./db.ts";
 import { TaskKillReceipts } from "./task-kill-receipts.ts";
@@ -5477,6 +5478,14 @@ export class TaskManager {
           failed: [],
         };
       }
+      if (isTaskSourceCloseInFlight(id)) {
+        return {
+          ok: false,
+          error: `"${t.title}" has an upstream source close in progress - wait for it to finish`,
+          removed: [],
+          failed: [],
+        };
+      }
     }
     const removed: string[] = [];
     const failed: Array<{ taskId: string; error: string }> = [];
@@ -8561,18 +8570,31 @@ export class TaskManager {
     return { ok: true };
   }
 
-  async remove(id: string): Promise<Ok> {
+  async remove(
+    id: string,
+    opts?: { allowInFlightSourceClose?: boolean; beforeCommit?: () => void },
+  ): Promise<Ok> {
+    if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
     return this.withCleanupReservation<Ok>(
       id,
       { ok: false, error: "this task's resources are being cleaned up - try again in a moment" },
-      () => this.removeReserved(id, t),
+      () => this.removeReserved(id, t, opts),
     );
   }
 
   /** `remove`'s body, once the cleanup reservation is held. */
-  private async removeReserved(id: string, t: Task): Promise<Ok> {
+  private async removeReserved(
+    id: string,
+    t: Task,
+    opts?: { allowInFlightSourceClose?: boolean; beforeCommit?: () => void },
+  ): Promise<Ok> {
+    if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     if (isActiveTask(t.status)) {
       return { ok: false, error: "cancel the task before removing it" };
     }
@@ -8612,7 +8634,14 @@ export class TaskManager {
         };
       }
     }
-    this.registry.removeTask(id);
+    try {
+      this.registry.removeTask(id, opts?.beforeCommit ? { beforeCommit: opts.beforeCommit } : undefined);
+    } catch (error) {
+      return {
+        ok: false,
+        error: `could not delete the task: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
     return { ok: true };
   }
 

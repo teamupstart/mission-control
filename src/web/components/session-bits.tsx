@@ -2553,7 +2553,7 @@ export function BacklogTaskNotice({
           </Tooltip>
         </>
       )}
-      {notice.kind === "source-close" && onRecoverSourceClose && (
+      {notice.kind === "source-close" && notice.status !== "in_progress" && onRecoverSourceClose && (
         <>
           {" "}
           <Tooltip label="Retry closing the upstream item or finish deleting the local task">

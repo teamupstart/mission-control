@@ -552,7 +552,9 @@ export function BacklogColumn({
                 notice={backlogTaskNotice(t, backlogTrust)}
                 onManageTrust={onManageTrust}
                 onRecoverSourceClose={
-                  closeSourceOnDelete && t.source ? () => setRecoverTaskId(t.id) : undefined
+                  (closeSourceOnDelete || Boolean(t.sourceClose)) && t.source
+                    ? () => setRecoverTaskId(t.id)
+                    : undefined
                 }
                 highlight={filtering.filter.query}
               />

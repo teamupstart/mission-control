@@ -640,11 +640,13 @@ export function ReportPanel({
                   }
                 : undefined}
               onDeleteTask={() => {
-                if (closeSourceOnDelete && task.source) setDeletingTaskId(task.id);
+                if ((closeSourceOnDelete || Boolean(task.sourceClose)) && task.source) setDeletingTaskId(task.id);
                 else void api.deleteTask(task.id);
               }}
               onRecoverSourceClose={
-                closeSourceOnDelete && task.source ? () => setDeletingTaskId(task.id) : undefined
+                (closeSourceOnDelete || Boolean(task.sourceClose)) && task.source
+                  ? () => setDeletingTaskId(task.id)
+                  : undefined
               }
             />
           ))}

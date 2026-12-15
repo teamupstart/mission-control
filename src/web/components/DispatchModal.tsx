@@ -2935,7 +2935,7 @@ function DispatchModal({
    */
   async function remove(): Promise<void> {
     if (!editing || busy) return;
-    if (closeSourceOnDelete && editing.status === "backlog" && taskLink !== null) {
+    if ((closeSourceOnDelete || editing.sourceClose) && editing.status === "backlog" && taskLink !== null) {
       setDeleteConfirmOpen(true);
       return;
     }
@@ -3662,32 +3662,38 @@ function DispatchModal({
             outcomeUnknown={push?.outcomeUnknown ?? false}
           />
         )}
-        {closeSourceOnDelete && editing && editing.status === "backlog" && editing.sourceClose && (
+        {editing && editing.status === "backlog" && editing.sourceClose && (
           <div
-            className={`backlog-delete-callout ${editing.sourceClose.status === "unknown" ? "is-warn" : "is-error"}`}
+            className={`backlog-delete-callout ${editing.sourceClose.status === "failed" ? "is-error" : "is-warn"}`}
             role="status"
           >
             <div className="backlog-delete-callout-body">
               <strong>
-                {editing.sourceClose.status === "unknown"
-                  ? "Source close outcome unknown"
-                  : "Source close did not finish"}
+                {editing.sourceClose.status === "in_progress"
+                  ? "Closing upstream source item…"
+                  : editing.sourceClose.status === "unknown"
+                    ? "Source close outcome unknown"
+                    : "Source close did not finish"}
               </strong>
               <span>
-                {editing.sourceClose.lastError ??
-                  editing.sourceClose.lastDetail ??
-                  `Could not finish closing ${editing.sourceClose.externalId}.`}
+                {editing.sourceClose.status === "in_progress"
+                  ? `Waiting for ${editing.sourceClose.externalId} to settle before deleting this task.`
+                  : (editing.sourceClose.lastError ??
+                    editing.sourceClose.lastDetail ??
+                    `Could not finish closing ${editing.sourceClose.externalId}.`)}
               </span>
             </div>
-            <Tooltip label="Open recovery options to retry, finish deleting locally, or keep the task">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => setDeleteConfirmOpen(true)}
-              >
-                Finish or retry…
-              </button>
-            </Tooltip>
+            {editing.sourceClose.status !== "in_progress" && (
+              <Tooltip label="Open recovery options to retry, finish deleting locally, or keep the task">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setDeleteConfirmOpen(true)}
+                >
+                  Finish or retry…
+                </button>
+              </Tooltip>
+            )}
           </div>
         )}
         {/* The brief leads: repo and task are the dispatch, everything below them is a

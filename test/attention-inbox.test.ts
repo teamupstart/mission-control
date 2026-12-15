@@ -1091,7 +1091,7 @@ test("with voice on, an inbox row whose call sign reads the same as its title st
   assert.doesNotMatch(draw({ voice: false }), /cs-mark/);
 });
 
-// ---- Did not start (`inbox-launch-failures` preview) ----
+// ---- Did not start (`inbox-launch-failures` flag) ----
 
 function failedLaunch(id: string, at: number, over: Partial<Task> = {}): Task {
   return mkTask({

@@ -68,7 +68,7 @@ export function InboxSplitView({
    * again from `initialKey` once it can be, unless the operator picked a row or tab by then. */
   held?: boolean;
   /**
-   * Take focus on open (the `inbox-title-bar` preview): the selected row when the list is laid
+   * Take focus on open (the `inbox-title-bar` flag): the selected row when the list is laid
    * out, the pane when the stacking rule has hidden the list behind it, and the list itself when
    * nothing is selected.
    */

@@ -191,7 +191,7 @@ test("a property chip opens its control, and the override it takes survives a sa
   await expect(chip(dashboard, "provider")).toContainText("Codex");
   await expect(readout(dashboard, "source")).toHaveText(/this Persona/);
 
-  await dashboard.getByRole("button", { name: "Save" }).click();
+  await dashboard.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dashboard.locator("article.persona-editor p.workflow-eyebrow"))
     .toHaveText("Revision 2");
 

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,13 +66,15 @@ test("a trusted desktop click records the exact workflow decision once", async (
     });
     const entries = async () => (await api(daemon, runPath)).events.filter((event: { kind: string }) =>
       event.kind === "operator_decision_recorded");
+    // On by default: start from an operator's explicit off, then switch it on.
+    await api(daemon, "/api/feature-flags", { kind: "flag", id: WORKFLOW_DECISION_RECORDING_FLAG, enabled: false }, "PUT");
     await page.goto(`${daemon.baseURL}/#/runs/${run.id}`);
     await page.getByRole("tab", { name: /^Intent/ }).click();
     const decisionBox = page.getByRole("textbox", { name: "Decision for this run" });
     await expect(decisionBox).toHaveCount(0);
     const previewOff = await direct({ requestId: crypto.randomUUID(), decision });
     expect(previewOff.status).toBe(403);
-    expect(await previewOff.json()).toMatchObject({ error: "Workflow decision recording preview is off" });
+    expect(await previewOff.json()).toMatchObject({ error: "Workflow decision recording is turned off in Settings > Feature flags" });
     expect(await entries()).toHaveLength(0);
 
     await api(daemon, "/api/feature-flags", { kind: "flag", id: WORKFLOW_DECISION_RECORDING_FLAG, enabled: true }, "PUT");
@@ -171,11 +174,14 @@ test("a trusted desktop click records the exact workflow decision once", async (
 
     // An external handoff is supplied by a daemon orchestrator. Seed its durable pin on this
     // existing preview so the real Runs page reads the recovery action after Persona feedback.
-    const detail = await api(daemon, runPath);
+    // A real pin is the ensemble's full snapshot commit, and resubmission compares it exactly with
+    // the checkout's full HEAD; the captured evidence keeps `rev-parse --short HEAD`, so seeding
+    // that abbreviation made every resubmit refuse with workflow_artifact_mismatch.
+    const expectedHeadSha = execFileSync("git", ["-C", session.cwd!, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     withDaemonDb(daemon, db => {
       db.prepare("UPDATE workflow_runs SET trigger_source = 'ensemble', current_phase = 'persona_feedback' WHERE id = ?").run(run.id);
       db.prepare("INSERT INTO workflow_events (run_id, ts, event_kind, payload_json) VALUES (?, ?, 'external_expectation_pinned', ?)")
-        .run(run.id, Date.now(), JSON.stringify({ expectedHeadSha: detail.submissions[0].context.evidence.headSha, requireCleanWorktree: true }));
+        .run(run.id, Date.now(), JSON.stringify({ expectedHeadSha, requireCleanWorktree: true }));
     });
     await page.goto(`${daemon.baseURL}/#/runs/${run.id}`);
     await expect(page.getByRole("button", { name: "Preview fresh evidence" })).toBeVisible();

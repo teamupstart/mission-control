@@ -2869,7 +2869,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
     const parsed = await parseBody(c, CreatePersonaSchema);
     if (!parsed.ok) return parsed.res;
-    if (parsed.data.repositoryAccess === "read" && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access preview is off" }, 403);
+    if (parsed.data.repositoryAccess === "read" && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access is turned off in Settings > Feature flags" }, 403);
     const result = manager.create(parsed.data);
     if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona, 201) : personaFailure(c, result);
@@ -2933,7 +2933,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
     const parsed = await parseBody(c, UpdatePersonaRepositoryAccessSchema);
     if (!parsed.ok) return parsed.res;
-    if (!featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access preview is off" }, 403);
+    if (!featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access is turned off in Settings > Feature flags" }, 403);
     const result = manager.setRepositoryAccess(c.req.param("id"), parsed.data);
     if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona) : personaFailure(c, result);
@@ -3827,7 +3827,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "Only the operator can record a workflow decision" }, 403);
     }
     if (!featureEnabled(WORKFLOW_DECISION_RECORDING_FLAG)) {
-      return c.json({ error: "Workflow decision recording preview is off" }, 403);
+      return c.json({ error: "Workflow decision recording is turned off in Settings > Feature flags" }, 403);
     }
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -11103,7 +11103,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----
 
-  // Behind the `inbox-title-bar` preview. The daemon computes `until` from its own clock, and the
+  // Behind the `inbox-title-bar` flag. The daemon computes `until` from its own clock, and the
   // review snooze sweep deletes a snooze once it is due. Every write announces
   // `attention_dismissals_changed`, which every window already refetches on.
   app.get("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) =>

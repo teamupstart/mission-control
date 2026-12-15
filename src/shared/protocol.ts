@@ -4837,7 +4837,7 @@ export const UI_CONFIG_DEFAULTS = {
   },
   /**
    * Which kinds of row the Inbox lists and counts (Settings > Inbox, behind the
-   * `inbox-title-bar` preview). Every category defaults on: turning one off is the operator's
+   * `inbox-title-bar` flag). Every category defaults on: turning one off is the operator's
    * choice, never the shipped state.
    */
   inbox: {

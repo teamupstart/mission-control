@@ -699,11 +699,11 @@ snapshot restored onto another installation would name agents that never ran the
 [When reports get chatty](attention-and-alerts.md#when-reports-get-chatty).
 
 **Inbox** (`#/settings/inbox`) sits after Reports and exists only while the `inbox-title-bar`
-preview is on. Under **Inbox categories** it has one checkbox per kind of inbox row, every one on
+flag is on, which it is by default. Under **Inbox categories** it has one checkbox per kind of inbox row, every one on
 by default, and each is searchable from the palette. A category that is off leaves the inbox list,
 its tabs and its counts without resolving anything. Its Reports checkbox starts from the alert
 popover's old **Agent reports are listed in the inbox** switch. The categories are part of the
-`ui` backup domain. See [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview).
+`ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
 (today's dark look), the light **Daylight** and **Paper** skins, and the dark **Blueprint**

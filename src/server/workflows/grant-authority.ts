@@ -10,8 +10,8 @@ import { recoveryChoicesFor } from "@shared/workflow-recovery-moves.ts";
  */
 export const GRANT_OPERATOR_ONLY_ERROR =
   "Only the operator can grant repair rounds. To ask, call get_workflow_run and put its"
-  + " recoveryChoices.ask to the operator with request_input (the workflow-session-recovery preview"
-  + " must be on), then run the grant they pick. Otherwise leave the run blocked: the operator sees it"
+  + " recoveryChoices.ask to the operator with request_input (the workflow-session-recovery flag"
+  + " must be on, as it is by default), then run the grant they pick. Otherwise leave the run blocked: the operator sees it"
   + " in the inbox and can grant rounds there. No rounds were granted.";
 
 /**

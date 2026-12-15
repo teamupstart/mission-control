@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import type { Locator, Page, Route } from "@playwright/test";
 
-import { expect, test } from "../fixtures/test.ts";
+import { expect, test, waitForSeededFlags } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { daemonApi } from "../fixtures/copilot.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -1075,6 +1075,7 @@ test.describe("the trusted folder rows", () => {
     await dashboard.setViewportSize({ width: 1440, height: 900 });
     await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
     await dashboard.reload();
+    await waitForSeededFlags(dashboard);
     const { table } = panes(dashboard);
     // Rows are merged by spelling only once the folder view is known: before it answers, `repo` and
     // `repo/` are drawn as two rows with their grant controls held. Count once it has.

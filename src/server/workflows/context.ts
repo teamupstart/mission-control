@@ -3,6 +3,7 @@ import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { captureCodeRabbitConfig, CODERABBIT_YAML } from "./coderabbit-config.ts";
 import { operatorAnswersDigest } from "./operator-answers.ts";
+import { isRecoveryNoteText } from "@shared/workflow-recovery-moves.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
@@ -507,15 +508,18 @@ interface WorkflowTranscriptTurnIdentity {
  * can quote a packet verbatim after it was delivered, and context capture must keep that later
  * decision. Native ids are preferred; a timestamp plus payload fingerprint is used only when
  * both sides contain one unambiguous match, for transcript parsers whose synthesized ids differ
- * between reads.
+ * between reads. The one exception is a workflow recovery note (`isRecoveryNoteText`), which keeps
+ * the live label because it never has a delivery receipt.
  */
 export function attributeWorkflowContextTranscript(
   sessionId: string,
   messages: TranscriptMessage[],
   deliveredWorkflowTurns: readonly WorkflowTranscriptTurnIdentity[],
 ): TranscriptMessage[] {
+  // A recovery note keeps the live label: it is queued through the outbox rather than sent as a
+  // workflow delivery, so no receipt below can name its turn, and its words are the daemon's.
   const liveAttributed = attributeTranscript(sessionId, messages).map((message) => {
-    if (message.origin !== "workflow") return message;
+    if (message.origin !== "workflow" || isRecoveryNoteText(message.text)) return message;
     return { ...message, origin: undefined };
   });
   const exactIds = new Set(deliveredWorkflowTurns.map((turn) => turn.id));

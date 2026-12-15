@@ -14,7 +14,7 @@ const RADIUS = (SIZE - STROKE) / 2;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
 /**
- * The title bar's Inbox mark (the `inbox-title-bar` preview, design E: Orbit ring).
+ * The title bar's Inbox mark (the `inbox-title-bar` flag, design E: Orbit ring).
  *
  * A round button at the bar's right edge: an inbox-tray glyph inside a ring whose amber arc is
  * the blocking asks and whose blue arc is the questions an agent is still working past, from 12

@@ -155,11 +155,43 @@ test("a matching fingerprint skips the claim, keeps the layer and deletes the re
   assert.equal(existsSync(join(first.path, "dist")), false);
   assert.equal(readFileSync(join(first.path, "deps/pkg/index.js"), "utf8"), "installed");
 
-  const unrelated = advance(fixture, { "notes.txt": "unrelated commit\n" });
+  const unrelated = advance(fixture, { "notes.txt": "unrelated addition\n", "README.md": "unrelated edit\n" });
   const second = leased(await acquire(m, fixture.clone, unrelated, "task", "task-2")).lease;
   assert.equal(runs(second.path), 1, "same fingerprint and a recorded layer skip the claim");
   assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
   assert.equal((await m.release(second)).outcome, "released");
+});
+
+test("return rebuilds an unchanged claim when a prepared link's tracked executable moves", async () => {
+  const fixture = repository("lease-owned-linked-executable-");
+  mkdirSync(join(fixture.origin, "tools"));
+  writeFileSync(join(fixture.origin, "tools/old-tool"), "#!/bin/sh\nprintf installed\n", { mode: 0o755 });
+  const base = advance(fixture, {});
+  const install = node(
+    `const fs=require("fs");fs.mkdirSync("node_modules/.bin",{recursive:true});` +
+    `const tool=fs.existsSync("tools/new-tool")?"new-tool":"old-tool";` +
+    `fs.symlinkSync("../../tools/"+tool,"node_modules/.bin/tool");`,
+  );
+  const m = manager({ claim: claimOf({ steps: [{ argv: install }], fingerprintPaths: ["lock.txt"] }) });
+  const first = leased(await acquire(m, fixture.clone, base, "check", "before-rename")).lease;
+  const link = join(first.path, "node_modules/.bin/tool");
+  assert.equal(readlinkSync(link), "../../tools/old-tool");
+  assert.deepEqual(onlySlot(m).preparedLayer, ["node_modules"]);
+  assert.ok(onlySlot(m).depsFingerprint);
+
+  renameSync(join(fixture.origin, "tools/old-tool"), join(fixture.origin, "tools/new-tool"));
+  const target = advance(fixture, {});
+  assert.deepEqual(await m.release(first), { outcome: "released" });
+  assert.equal(onlySlot(m).preparedLayer, null);
+  assert.equal(onlySlot(m).depsFingerprint, null);
+
+  const second = leased(await acquire(m, fixture.clone, target, "check", "after-rename")).lease;
+  assert.equal(second.slotId, first.slotId);
+  assert.equal(readlinkSync(link), "../../tools/new-tool");
+  const invoked = await run(link, [], { cwd: second.path });
+  assert.equal(invoked.code, 0, invoked.stderr);
+  assert.equal(invoked.stdout, "installed");
+  assert.deepEqual(await m.release(second), { outcome: "released" });
 });
 
 for (const change of ["ignore rules at return", "tracked content at acquisition"] as const) {

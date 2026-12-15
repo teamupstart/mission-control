@@ -1955,6 +1955,7 @@ The layer repairs itself without a person:
 | --- | --- |
 | A commit changes the lockfile or another fingerprint path | The next lease based on that commit computes a different fingerprint, so its claim reinstalls. |
 | A reset can replace a path in the layer or change the ignore rules that protect it | The pool clears the layer record and claim fingerprint before the reset. Cleanup keeps configured preservation paths, and the next lease runs setup and the claim again. |
+| A reset removes, renames or changes the mode of a tracked path, redirects a tracked symlink, or changes a submodule reference | The pool also clears the layer and claim fingerprint. A link in the layer can point anywhere in the checkout, so a tracked change like renaming an executable can break the link. The pool uses Git's change metadata for this decision. |
 | A recorded layer path is missing | The layer is cleared around configured preservation paths before the claim runs, then its output becomes the new layer. |
 | The claim fails | The layer is cleared around configured preservation paths and the current lease's env copies, and its record is dropped. The lease carries the claim warning, and the next lease installs again. An install failure does not quarantine the slot. |
 | The record is unknown, as in a slot from an older installation | Cleanup keeps configured preservation paths. Setup and the claim run again and a fresh layer is recorded. |

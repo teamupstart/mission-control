@@ -70,13 +70,29 @@ export async function resetMayChangeLayer(path: string, commit: string, layer: r
   if (ordinary.some(entry => !kept.has(entry) && intersects(entry))) return true;
   if (resuming) return false;
 
-  // Root and nested ignore rules can change which contents Git clean removes. Read only names
-  // from Git's tracked diff, including changes made by the lease itself.
-  const diffs = await Promise.all([["HEAD", commit], [commit]].map(revisions =>
-    isolatedGit(["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", ...revisions, "--"], path)));
-  return diffs.some(result => !answered(result) || result.stderr || result.stdout.includes("\uFFFD") ||
-    (result.stdout && !result.stdout.endsWith("\0")) || result.stdout.split("\0").filter(Boolean).some(entry =>
-      intersects(entry) || (fold(basename(entry)) === ".GITIGNORE" && (dirname(entry) === "." || intersects(dirname(entry))))));
+  // Read Git's metadata in the direction of checkout, from both HEAD and the current working
+  // tree to the target. Represent a rename as a deletion and addition.
+  const diffs = await Promise.all([["HEAD", commit], ["-R", commit]].map(revisions =>
+    isolatedGit(["diff", "--raw", "--no-renames", "--no-ext-diff", "-z", ...revisions, "--"], path)));
+  for (const result of diffs) {
+    if (!answered(result) || result.stderr || result.stdout.includes("\uFFFD") ||
+        (result.stdout && !result.stdout.endsWith("\0"))) return true;
+    const fields = result.stdout.split("\0");
+    for (let index = 0; index < fields.length - 1; index += 2) {
+      const metadata = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ [AMDT]$/.exec(fields[index]!);
+      const entry = fields[index + 1];
+      if (!metadata || !entry) return true;
+      if (intersects(entry)) return true;
+      const parent = dirname(entry);
+      if (fold(basename(entry)) === ".GITIGNORE" && (parent === "." || intersects(parent))) return true;
+      // A prepared symlink can reach any tracked path. Reinstall if checkout can remove or
+      // change the mode of that path, redirect a symlink, or change a submodule checkout.
+      const [, previousMode, targetMode] = metadata;
+      if (previousMode !== "000000" &&
+          (previousMode !== targetMode || previousMode === "120000" || previousMode === "160000")) return true;
+    }
+  }
+  return false;
 }
 
 /**

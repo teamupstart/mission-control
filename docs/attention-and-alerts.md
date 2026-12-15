@@ -141,12 +141,16 @@ a column by `blockedDrawingOf`, the same rule the Board uses to draw the Blocked
 With the [Voice form fill preview](voice.md#filling-an-inbox-answer), say “Inbox” outside
 an editor and give your answer.
 
-With voice enabled, the foot of an open report or Stuck row lists the phrases for its
-available controls. Plan forms show ordinal badges and option letters. Voice selections
-stay in the draft until Submit, and an unanswered decision is marked when a spoken submit
-is refused. See [answering questions](voice.md#answer-a-question-by-voice),
-[filling plan forms](voice.md#fill-a-plan-form-by-voice), and
-[spoken inbox actions](voice.md#act-on-an-inbox-card-by-voice).
+Look below the actions on a question or plan card for voice hints. See
+[Answer a question by voice](voice.md#answer-a-question-by-voice) for spoken prefixes and
+checkbox examples. If plan hints are missing, see
+[Fill a plan form by voice](voice.md#fill-a-plan-form-by-voice) for the **Plan forms by voice** setting.
+
+On plan forms, voice selections stay in the draft until
+Submit, and an unanswered decision is marked when a spoken submit is refused.
+
+With Voice enabled, the footer of an open report or Stuck row lists the
+[spoken actions](voice.md#act-on-an-inbox-card-by-voice) available for its controls.
 
 ### Agent reports
 

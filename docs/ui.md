@@ -2370,6 +2370,21 @@ instead.
 
 With Voice addressing enabled, the bottom status line shows the live mode. Settings > Voice lets you record a system-wide mute hotkey and enable Auto-mute on calls. If macOS refuses a shortcut, the warning names the previous shortcut that still works. If no shortcut was registered, the warning reads “No hotkey is in force.” Hold the shortcut during call auto-mute to talk. Under **Spoken replies**, the Voice picker names the voice that will speak or explains how to enable playback. Play sample auditions that voice. Selecting a Mission Control voice or pressing Download fetches the shared voice model. The panel also offers four additional indicator styles, previews of all four active modes, and the Recently heard diagnostics. Each indicator controls the same daemon mute state across windows. See [Voice](voice.md).
 
+### Inbox voice hint placement
+
+The operator compared three mockups on the same single-choice question, checkbox
+question and three-decision plan. The operator selected **B · Quiet footer** and
+then requested its implementation on both question and plan cards.
+
+| Design reviewed | Reading order | Tradeoff |
+| --- | --- | --- |
+| A · Above the choices | Prompt → spoken examples → choices → actions | Commands are easy to spot, but longer examples push the choices down. |
+| B · Quiet footer (selected) | Prompt → choices → actions → spoken examples | Choices come first and examples stay visible without an extra click. Long plans may require scrolling to the footer. |
+| C · Expandable examples | Prompt → expandable command → choices → actions | The first command stays visible. Expanding it reveals alternative commands and what they select. |
+
+See the Voice guide for [question examples](voice.md#answer-a-question-by-voice)
+and [the setting for plan hints](voice.md#fill-a-plan-form-by-voice).
+
 ### Voice confirmation cards
 
 With the Voice preview enabled, routed speech appears in the selected confirmation placement. Browsers use the corner toast. Click a candidate

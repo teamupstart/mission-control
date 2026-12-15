@@ -50,8 +50,7 @@ test("answer, correct, cancel and submit through a question card or its countdow
   const card = page.locator(".review").filter({ has: page.getByRole("heading", { name: title }) });
   const a = card.getByRole("radio", { name: /SQLite/ });
   const b = card.getByRole("radio", { name: /Postgres/ });
-  await expect(card.locator(".vh-foot")).toContainText("Steve, option B");
-  await expect(card.locator(".vh-foot")).toContainText("Steve, my answer is …");
+  await expect(card.locator(".vh-foot q")).toHaveText(["Steve, pick A", "Steve, select A"]);
   const row = page.locator(".inbox-item").filter({ has: card });
   await expectStyle(card.locator(".vh-foot"), hintStyle);
   const sqliteBadge = card.locator("label").filter({ hasText: "SQLite" }).locator(".av-key");
@@ -73,6 +72,7 @@ test("answer, correct, cancel and submit through a question card or its countdow
   await expect(b).toBeChecked();
   const footer = card.getByRole("status").filter({ hasText: "Submit now" });
   await expect(footer).toContainText("B · Postgres");
+  await expect(card.locator(".vh-foot")).toHaveCount(0);
   await expect(footer.getByRole("button", { name: "Cancel" })).toHaveAccessibleDescription("Cancel this pending voice answer");
   await expect(footer.getByRole("button", { name: "Submit now" })).toHaveAccessibleDescription("Submit this voice answer before the countdown ends");
   await expect(footer).toContainText(/submits in [1-4]s/);
@@ -262,7 +262,7 @@ test("after voice restarts on the same dashboard, choosing a question opens and 
   await expectContentClearsBorder(modal);
   await report;
   const choiceOnly = modal.locator(".review").filter({ hasText: titles[0] });
-  await expect(choiceOnly.locator(".vh-foot")).toHaveText("Say Steve, option B to select an option.");
+  await expect(choiceOnly.locator(".vh-foot")).toHaveText("Say Steve, pick A or Steve, select A.");
   await captureCard(choiceOnly, "answer-choice-only-hint");
   const selected = modal.locator(".review").filter({ hasText: titles[1] });
   await expect(selected).toBeFocused();

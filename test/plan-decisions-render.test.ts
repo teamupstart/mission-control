@@ -131,29 +131,104 @@ test("zero decisions leave Submit disabled rather than vacuously complete", () =
   assert.match(render([]), /<button[^>]*disabled[^>]*>Submit<\/button>/);
 });
 
-test("the voice hint's checkbox example names only options the first decision has", async () => {
+test("plan examples match only visible badges, including checkboxes after the first decision", async () => {
   const { PlanVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
-  const hint = (labels: string[], multiSelect: boolean, unnamed: boolean) => renderToStaticMarkup(createElement(PlanVoiceHint, {
-    address: "Steve", answered: 0, missing: 0, refused: false, unnamed,
-    decisions: [{ id: "d", question: "Which?", multiSelect, options: labels.map(label => ({ id: label, label })) }],
+  const hint = (rows: PlanDecision[], unnamed = true, missing = 0, refused = false) => renderToStaticMarkup(createElement(PlanVoiceHint, {
+    address: "Steve", answered: missing, missing, refused, unnamed, decisions: rows,
   }));
-  assert.match(hint(["x", "y"], true, true), /first one A B</);
-  assert.doesNotMatch(hint(["x", "y"], true, true), /A C/);
-  assert.match(hint(["x", "y", "z"], true, true), /first one A C</);
-  assert.match(hint(["x", "y"], false, false), /Steve, first one B</);
-  assert.match(hint(["x"], true, true), /first one A</);
+  const radio = decisions[0]!;
+  const checkbox = decisions[1]!;
+  const three = { ...checkbox, options: [...checkbox.options, { id: "gitlab", label: "GitLab" }] };
+  const mixed = hint([radio, three, radio]);
+  assert.match(mixed, /<q>first A, second C, third B<\/q>/);
+  assert.match(mixed, /For Google and GitLab, say <q>second A C<\/q>/);
+  assert.doesNotMatch(mixed, /Steve|own words/);
+  const four = hint([radio, three, { ...radio, id: "third" }, { ...radio, id: "fourth" }]);
+  assert.equal(four.match(/<q>([^<]+)<\/q>/)?.[1], "first A, second C, third B");
+  assert.match(hint(decisions, false), /Steve, first A, second B</);
+  assert.match(hint(decisions, false), /Steve, second A B</);
+  const emptyRefusal = hint(decisions, true, 0, true);
+  assert.match(emptyRefusal, /Answer the missing decision\./);
+  assert.match(emptyRefusal, /<q>first A<\/q>/);
+  assert.doesNotMatch(emptyRefusal, /first A, second B|Draft only\./);
+  assert.doesNotMatch(emptyRefusal, /<q>submit<\/q>/);
+  const twoRemaining = hint([...decisions, { ...radio, id: "third" }], true, 1);
+  assert.match(twoRemaining, /Draft only\./);
+  assert.doesNotMatch(twoRemaining, /<q>submit<\/q>/);
+  const draft = hint(decisions, true, 1);
+  assert.match(draft, /Draft only\./);
+  assert.doesNotMatch(draft, /Answer the missing decision\./);
+  assert.match(draft, /<q>second A B<\/q>/);
+  assert.match(draft, /Then say <q>submit<\/q>\./);
+  const refused = hint(decisions, true, 1, true);
+  assert.match(refused, /Answer the missing decision\./);
+  assert.doesNotMatch(refused, /Draft only\./);
+  assert.match(refused, /<q>second A B<\/q>/);
+  assert.match(refused, /Then say <q>submit<\/q>\./);
+  assert.doesNotMatch(hint([radio, { ...checkbox, options: checkbox.options.slice(0, 1) }]), /second [BC]|A [BC]/);
+  assert.equal(hint([]), "");
+  assert.equal(hint([radio, { ...checkbox, options: [] }]), "");
 });
 
-test("the unnamed question hint offers dictation only when the decision allows Other", async () => {
-  const { QuestionVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
-  const hint = (allowOther: boolean | undefined) => renderToStaticMarkup(createElement(QuestionVoiceHint, {
-    name: "Steve", unnamed: true,
-    decision: { id: "q", question: "Which?", ...(allowOther !== undefined && { allowOther }), options: [{ id: "a", label: "A" }, { id: "b", label: "B" }] },
+test("when only the second decision is answered, the footer prompts first A then submit", async () => {
+  const { PlanVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
+  const footer = renderToStaticMarkup(createElement(PlanVoiceHint, {
+    address: "Steve", unnamed: true, decisions, answered: 1, missing: 0, refused: false,
   }));
-  for (const allowOther of [undefined, false]) {
-    assert.match(hint(allowOther), /to select an option\./, String(allowOther));
-    assert.doesNotMatch(hint(allowOther), /own words/, String(allowOther));
-  }
-  assert.match(hint(true), /or your answer in your own words\./);
-  assert.doesNotMatch(hint(true), /Steve/);
+  assert.match(footer, /Say <q>first A<\/q>\. Then say <q>submit<\/q>\./);
+});
+
+test("unnamed free-text questions teach dictation and warn that a call sign starts a message", async () => {
+  const { QuestionVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
+  const footer = renderToStaticMarkup(createElement(QuestionVoiceHint, { name: "Steve", mode: "unnamed" }));
+  assert.match(footer, /Say your answer in your own words\. A call sign starts a message\./);
+  assert.doesNotMatch(footer, /Steve|<q>/);
+});
+
+test("a free-text question without a spoken name quotes the reply command in named mode", async () => {
+  const { QuestionVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
+  const footer = renderToStaticMarkup(createElement(QuestionVoiceHint, { mode: "named" }));
+  assert.match(footer, /No spoken name\. With this card open, say <q>reply, …<\/q> to answer in your own words\./);
+  assert.doesNotMatch(footer, /A call sign starts a message\./);
+});
+
+test("practice mode always omits the name and teaches option B only when available", async () => {
+  const { QuestionVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
+  const hint = (decision?: PlanDecision) =>
+    renderToStaticMarkup(createElement(QuestionVoiceHint, { name: "Echo", mode: "practice", decision }));
+  const radio = decisions[0]!;
+  const practice = hint(radio);
+  assert.match(practice, /Say <q>option B<\/q>\./);
+  assert.doesNotMatch(practice, /Echo|pick A|select A|call sign/);
+  const single = hint({ ...radio, options: radio.options.slice(0, 1) });
+  assert.match(single, /Say <q>pick A<\/q> or <q>select A<\/q>/);
+  assert.doesNotMatch(single, /Echo|option B/);
+  assert.match(hint(), /Say your answer in your own words\./);
+  assert.doesNotMatch(hint(), /Echo|<q>/);
+});
+
+test("question examples use only fixed phrases, even with Other, and require a list for multiple picks", async () => {
+  const { QuestionVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
+  const hint = (decision: PlanDecision, mode: "named" | "unnamed", name?: string) =>
+    renderToStaticMarkup(createElement(QuestionVoiceHint, { name, mode, decision }));
+  const checkbox = decisions[1]!;
+  const radio = { ...checkbox, multiSelect: false };
+  assert.match(hint(radio, "unnamed", "Steve"), /Say <q>pick A<\/q> or <q>select A<\/q>/);
+  assert.doesNotMatch(hint(radio, "unnamed", "Steve"), /Steve|own words|A B/);
+  assert.match(hint(checkbox, "unnamed"), /<q>A B<\/q> to choose Google and GitHub/);
+  assert.match(hint(checkbox, "named", "Steve"), /<q>Steve, my answer is A B<\/q>/);
+  assert.match(hint(checkbox, "named"), /<q>reply, A B<\/q>/);
+  const one = { ...checkbox, options: checkbox.options.slice(0, 1) };
+  assert.doesNotMatch(hint(one, "unnamed"), /A [BC]/);
+  assert.match(hint(one, "unnamed"), /pick A/);
+  assert.equal(hint({ ...checkbox, options: [] }, "unnamed"), "");
+  const withThird = (label: string) => hint({ ...checkbox, options: [...checkbox.options, { id: "enterprise", label }] }, "unnamed");
+  const atLimit = "GitHub Enterprise Cloud teams";
+  const overLimit = "GitHub Enterprise Cloud groups";
+  assert.equal(("Google and " + atLimit).length, 40);
+  assert.equal(("Google and " + overLimit).length, 41);
+  assert.match(withThird(atLimit), /<q>A C<\/q> to choose Google and GitHub Enterprise Cloud teams\./);
+  assert.match(withThird(overLimit), /<q>A C<\/q> to choose options A and C\./);
+  const long = { ...checkbox, options: [...checkbox.options, { id: "long", label: "x".repeat(100) }] };
+  assert.match(hint(long, "unnamed"), /<q>A C<\/q> to choose options A and C/);
 });

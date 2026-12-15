@@ -79,6 +79,24 @@ test("single badges take precedence over conflicting labels and ordinary words s
   assert.deepEqual(fixed("first one D")?.unsure, ["choice.db"]);
 });
 
+test("the Inbox footer examples resolve as fixed commands without the decision model", () => {
+  const db = plan.decisions![0]!;
+  const tools = plan.decisions![1]!;
+  const fixed = (review: ReviewItem, words: string) => {
+    const { snapshot } = new FormVersions().read("inbox", inboxFields(review, "", {}), []);
+    return fixedInboxPatch(review, snapshot, words);
+  };
+  for (const words of ["pick A", "select A"]) {
+    assert.deepEqual(fixed({ ...plan, kind: "input", decisions: [db] }, words), { set: { "choice.db": "a" }, unsure: [] });
+  }
+  assert.deepEqual(fixed({ ...plan, kind: "input", decisions: [tools] }, "A C"),
+    { set: { "choice.tools": ["test", "docs"] }, unsure: [] });
+  const three = { ...plan, decisions: [db, tools, { ...db, id: "third" }] };
+  assert.deepEqual(fixed(three, "first A, second C, third B"),
+    { set: { "choice.db": "a", "choice.tools": ["docs"], "choice.third": "b" }, unsure: [] });
+  assert.deepEqual(fixed(three, "second A C"), { set: { "choice.tools": ["test", "docs"] }, unsure: [] });
+});
+
 test("a manual correction wins over a delayed patch, independent notes apply and chat and other context survive", () => {
   const versions = new FormVersions();
   const before = form(versions);

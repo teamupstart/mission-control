@@ -373,6 +373,10 @@ test("regression: a bare \"option B\" that Echo thanks you for passes the questi
     await expect(heading(page, "Answer a question")).toBeVisible();
     await practiceReady(page, daemon);
     await askForQuestion(page, daemon);
+    const hint = page.getByRole("dialog", { name: "Attention inbox" }).locator(".vh-foot");
+    await expect(hint).toHaveText("Say option B.");
+    await hint.scrollIntoViewIfNeeded();
+    await evidence(page, "step-8-card-fill-on");
     await sayAccepted(daemon, "option B");
     // The cause, as the router records it: a delivered voice answer with no agent matched.
     await expect.poll(async () => {
@@ -400,8 +404,9 @@ test("with Voice card fill without a name off, the default, a bare \"option B\" 
     // Echo's own message and the inbox's voice hint name the same words, without a call sign.
     await expect(page.getByLabel("Echo's reply")).toContainText('say "option B"', { timeout: 30_000 });
     const hint = page.getByRole("dialog", { name: "Attention inbox" }).locator(".vh-foot");
-    await expect(hint).toContainText("or your answer in your own words.");
+    await expect(hint).toHaveText("Say option B.");
     await expect(hint).not.toContainText("Echo");
+    await hint.scrollIntoViewIfNeeded();
     await evidence(page, "step-8-card-fill-off");
     await sayAccepted(daemon, "option B");
     await expect(heading(page, "Make it yours")).toBeVisible({ timeout: 30_000 });

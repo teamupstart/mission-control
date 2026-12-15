@@ -61,7 +61,7 @@ import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { SpokenReplies } from "./SpokenReplies.tsx";
 import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
-import { VOICE_SETTINGS_TABS, voiceTabForAnchor, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
+import { spokenRepliesSectionForAnchor, VOICE_SETTINGS_TABS, voiceTabForAnchor, type SpokenRepliesSectionId, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { VoiceCustomWords, type CustomWordDraft } from "./VoiceCustomWords.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -651,14 +651,20 @@ export function VoiceSettingsPanel({
     !(pendingFlag?.kind === "flag" && pendingFlag.id === VOICE_FLAG);
   const keys = useVoiceDecisionKey(optedIn, state);
 
-  const [selection, setSelection] = useState<{ tab: VoiceSettingsTabId; seen: number | null }>({ tab: "listening", seen: null });
+  // The open Spoken replies section lives here beside the open tab, because only the open tab's
+  // panel is mounted: kept in SpokenReplies it would reset on every visit, and a jump this panel
+  // already consumed would look new to the remounted section strip and reopen its old section.
+  const [selection, setSelection] = useState<{ tab: VoiceSettingsTabId; section: SpokenRepliesSectionId; seen: number | null }>(
+    { tab: "listening", section: "playback", seen: null });
   const jumpTab = jumpAnchor ? voiceTabForAnchor(jumpAnchor) : null;
+  const jumpSection = jumpAnchor ? spokenRepliesSectionForAnchor(jumpAnchor) : null;
   const unseen = jumpRequestId !== null && jumpRequestId !== selection.seen;
   const tab = unseen && jumpTab ? jumpTab : selection.tab;
+  const repliesSection = unseen && jumpSection ? jumpSection : selection.section;
   useEffect(() => {
     if (jumpRequestId === null || jumpRequestId === selection.seen) return;
-    setSelection((current) => ({ tab: jumpTab ?? current.tab, seen: jumpRequestId }));
-  }, [jumpRequestId, jumpTab, selection.seen]);
+    setSelection((current) => ({ tab: jumpTab ?? current.tab, section: jumpSection ?? current.section, seen: jumpRequestId }));
+  }, [jumpRequestId, jumpTab, jumpSection, selection.seen]);
   const customWords = useFeatureFlag(VOICE_CUSTOM_WORDS_FLAG);
   // Fix a word in Recently heard opens a new custom word, prefilled, on Names & routing.
   // The group clears the draft once it has opened it, so returning to the tab does not open it
@@ -846,34 +852,8 @@ export function VoiceSettingsPanel({
     {customWords && <VoiceCustomWords state={state} roster={voice?.roster ?? []} draft={wordDraft} onDraftOpened={draftOpened} />}
   </>;
 
-  const replies = <>
-    <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} />
-    <div className="settings-group" role="group" aria-labelledby="voice-answering-heading">
-      <p className="settings-group-label" id="voice-answering-heading">Answering by voice</p>
-      <div className="kb-row" data-anchor="voice/plan-forms">
-        <div className="kb-row-text">
-          <span className="kb-row-label">Plan forms by voice</span>
-          <span className="kb-row-desc">
-            Let speech fill a plan-decision form. A form still waits for you to say submit or
-            to click it. Voice keeps working everywhere else when this is off.
-          </span>
-        </div>
-        <div className="kb-row-controls">
-          <Tooltip label="Let speech fill a plan-decision form, which still waits for submit">
-            <label className="skill-switch">
-              <input
-                type="checkbox"
-                checked={config?.planFormsByVoice ?? true}
-                disabled={!config}
-                onChange={(e) => void update({ planFormsByVoice: e.target.checked })}
-                aria-label="Plan forms by voice"
-              />
-            </label>
-          </Tooltip>
-        </div>
-      </div>
-    </div>
-  </>;
+  const replies = <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} section={repliesSection}
+    onSectionChange={(section) => setSelection((current) => ({ ...current, section }))} />;
 
   const screen = <>
     <div className="settings-group" role="group" aria-labelledby="voice-transcript-heading" data-anchor="voice/transcript">

@@ -225,8 +225,10 @@ test("whole controls use the onset roster and episode, duplicate key-up and reti
   for (let i = 2; i <= 15; i++) onset(i);
   assert.deepEqual(command(1), rejected);
   onset(16);
+  assert.deepEqual(command(1, roster, "before"), { action: "start", sessionId: "a" });
   assert.deepEqual(command(1), rejected);
   onset(17);
+  assert.deepEqual(command(1, roster, "before"), rejected);
   assert.deepEqual(command(1, reassigned, "before"), rejected, "an evicted onset cannot address a replacement");
   assert.deepEqual(command(1), rejected);
   for (let i = 2; i <= 17; i++) assert.deepEqual(command(i), rejected, `onset ${i}`);

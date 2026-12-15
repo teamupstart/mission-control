@@ -93,21 +93,18 @@ const inFlight = new Map<string, Promise<Answer>>();
 
 /**
  * One call at a time per request id. A repeat that arrives while the first is still applying (after
- * the dashboard route ran, before the headless record is written) waits for it and gets its answer
- * as a replay, instead of reading the half-finished state as another surface's work.
+ * the dashboard route ran, before the headless record is written) waits for the first to finish and
+ * then runs its own checks, so it replays from the record only if it is the same caller scope, task
+ * and fix. The first's answer is never shared with it.
  */
 async function runOnce(key: string, run: () => Promise<Answer>): Promise<Answer> {
-  const running = inFlight.get(key);
-  if (running) {
-    const first = await running;
-    return "result" in first ? { result: { ...first.result, idempotent: true } } : first;
-  }
+  for (let running = inFlight.get(key); running; running = inFlight.get(key)) await running.catch(() => undefined);
   const started = run();
   inFlight.set(key, started);
   try {
     return await started;
   } finally {
-    inFlight.delete(key);
+    if (inFlight.get(key) === started) inFlight.delete(key);
   }
 }
 

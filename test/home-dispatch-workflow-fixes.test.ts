@@ -549,3 +549,20 @@ test("a repeat sent while the first is still applying gets the first result, not
   assert.equal(budget(runId), 4);
   assert.equal(headlessEvents(runId).length, 1);
 });
+
+test("a repeat that waits on the first is still checked as its own caller", async () => {
+  const mine = await homeIn("wait-mine");
+  const other = await homeIn("wait-other");
+  const { taskId, runId } = stoppedRun("wait", mine.repo);
+  const grant = (await fixesOfItem(mine, taskId)).find((f) => f.id === "grant-rounds")!;
+  const base = { taskId, runId, fixId: "grant-rounds", requestId: grant.requestId, rounds: 3 };
+  const [first, stranger, wrongFix] = await Promise.all([
+    runFix(mine, base), runFix(other, base), runFix(mine, { ...base, fixId: "retry" }),
+  ]);
+  assert.equal(first.status, 200);
+  assert.equal(stranger.status, 403);
+  assert.equal((await refusal(stranger)).code, "outside_repository");
+  assert.equal(wrongFix.status, 409);
+  assert.equal((await refusal(wrongFix)).code, "not_offered");
+  assert.equal(budget(runId), 4);
+});

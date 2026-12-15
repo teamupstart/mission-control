@@ -3114,8 +3114,10 @@ refuses `grant-rounds` from `trigger_workflow_action` unless the operator chose 
 the session owns the run or controls it through **Control other sessions**. The refusal (403,
 `grant_operator_only`) changes no budget and tells the agent to ask with `recoveryChoices.ask` or
 leave the run blocked for the operator's inbox. The grant runs only when an answered recovery
-question, answered by the operator and not by another session, picked the grant's label for the
-offer the run makes now, and the request is exactly the one the choice carries, count included. An
+question, answered by the operator and not by another session, picked the grant's label, the
+card is the daemon's own wording of the offer the run makes now (`recoveryChoices.ask` as
+`request_input` builds it, word for word, so an agent cannot word a card that shows the operator
+a different run or count), and the request is exactly the one the choice carries, count included. An
 answer to an earlier stop, or a different `rounds`, is refused; a retry of a grant the run already
 recorded still replays. This needs the recovery preview above, since without it no question names
 an offer. The dashboard, the inbox pane and confirmed chat grant as before, and every other action

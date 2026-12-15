@@ -18,7 +18,7 @@ import { noteKeyFor, type Registry } from "../registry.ts";
 import { sessionControlCaller } from "../session-control.ts";
 import type { WorkflowCommandManager } from "./commands.ts";
 import type { ReviewManager } from "../reviews.ts";
-import { GRANT_OPERATOR_ONLY_ERROR, operatorChoseGrant } from "./grant-authority.ts";
+import { GRANT_OPERATOR_ONLY_ERROR, grantRecorded, operatorChoseGrant } from "./grant-authority.ts";
 import type { WorkflowManager } from "./manager.ts";
 import { decodeWorkflowRunCursor } from "./store.ts";
 
@@ -244,7 +244,7 @@ export function registerWorkflowMcpRoutes(
       const chosen = found.kind === "found" && featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)
         && operatorChoseGrant(found.detail, request,
           [...registry.reviewsFor(caller), ...(binding?.sessionId ? registry.reviewsFor(binding.sessionId) : [])]);
-      if (!chosen && !manager.runRecordedRequest(request.runId, request.parameters.requestId)) {
+      if (!chosen && !grantRecorded(manager.store.listEvents(request.runId), request.parameters.requestId)) {
         logEvent(caller, Date.now(), "workflow_mcp_action", {
           controller: caller, action: request.action, delegated: !own, status: 403,
         });

@@ -19,6 +19,8 @@ import type { WorkflowManagerOptions } from "../src/server/workflows/manager.ts"
 import type { WorkflowBinding, WorkflowCompletionPolicy, WorkflowInspectorGateState } from "../src/shared/workflow.ts";
 import type { LlmRunner } from "../src/shared/llm.ts";
 import { tempDir } from "./temp-root.mjs";
+import { requestInputReview } from "../src/shared/request-input.ts";
+import { recoveryQuestionMarker } from "../src/shared/workflow-recovery-moves.ts";
 import { HEADLESS_MODE_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-mcp-workflow-");
@@ -1345,26 +1347,42 @@ test("with headless mode on, an agent cannot grant repair rounds; only the opera
   await f.call("trigger_workflow_action", { request: offered.request }, refused);
   assert.equal(rounds(own.run.id), 1);
 
-  const decision = { id: "how", question: choices.ask.question, options: choices.ask.options
-    .map((option: { label: string; detail: string }, index: number) => ({ id: `o${index}`, label: option.label, detail: option.detail })) };
-  const optionId = (label: string) => decision.options.find((option: { label: string }) => option.label === label).id;
-  const ask = () => f.reviews.create(f.caller.id, "input", choices.ask.question, choices.ask.context, [decision],
-    { snoozable: true, waitMode: "message" });
-  const answer = (id: string, by: "human" | `session:${string}`, label: string) =>
-    f.reviews.resolve(id, "answer", label, by, [{ decisionId: "how", selected: [optionId(label)], other: null }]);
+  // The card exactly as request_input builds it from `ask` (`requestInputReview`), optionally
+  // reworded the way an agent could word its own card.
+  const file = (offer: typeof choices, edit: { body?: string; detail?: string } = {}) => {
+    const built = requestInputReview(offer.ask);
+    const decisions = edit.detail
+      ? [{ ...built.decisions![0]!, options: built.decisions![0]!.options.map((option) => ({ ...option, detail: edit.detail })) }]
+      : built.decisions!;
+    return f.reviews.create(f.caller.id, "input", built.title, edit.body ?? built.body, decisions,
+      { snoozable: true, waitMode: "message" });
+  };
+  const ask = () => file(choices);
+  const answer = (review: { id: string; decisions?: Array<{ id: string; options: Array<{ id: string; label: string }> }> | null },
+    by: "human" | `session:${string}`, label: string) =>
+    f.reviews.resolve(review.id, "answer", label, by, [{ decisionId: review.decisions![0]!.id,
+      selected: [review.decisions![0]!.options.find((option) => option.label === label)!.id], other: null }]);
 
   // An answer another agent gave, or one that chose to leave the run blocked, is not a grant.
-  answer(ask().id, `session:${other.run.id}`, offered.label);
+  answer(ask(), `session:${other.run.id}`, offered.label);
   await f.call("trigger_workflow_action", { request: offered.request }, refused);
   assert.equal(rounds(own.run.id), 1);
 
   // The operator answered, but picked another option (leave it blocked): not a grant.
-  answer(ask().id, "human", choices.ask.options.at(-1).label);
+  answer(ask(), "human", choices.ask.options.at(-1).label);
+  await f.call("trigger_workflow_action", { request: offered.request }, refused);
+  assert.equal(rounds(own.run.id), 1);
+
+  // A card the agent worded itself, even carrying this offer's marker and the grant label, is
+  // not what the daemon offered: the operator may have been shown a different run or count.
+  answer(file(choices, { body: "Run another-run is stopped. Grant it more rounds?\n\n" + recoveryQuestionMarker(choices.key) }),
+    "human", offered.label);
+  answer(file(choices, { detail: "Harmless housekeeping" }), "human", offered.label);
   await f.call("trigger_workflow_action", { request: offered.request }, refused);
   assert.equal(rounds(own.run.id), 1);
 
   // The operator picked this grant: a different count is refused, the exact request runs once.
-  answer(ask().id, "human", offered.label);
+  answer(ask(), "human", offered.label);
   await f.call("trigger_workflow_action", { request: { ...offered.request,
     parameters: { ...offered.request.parameters, rounds: offered.request.parameters.rounds + 1 } } }, refused);
   assert.equal(rounds(own.run.id), 1);
@@ -1391,12 +1409,7 @@ test("with headless mode on, an agent cannot grant repair rounds; only the opera
   await f.call("trigger_workflow_action", { request: nextGrant.request }, refused);
   assert.equal(rounds(own.run.id), granted);
   // Control: the operator answering the new offer is what lets that same request run.
-  const nextDecision = { id: "how", question: next.ask.question, options: next.ask.options
-    .map((option: { label: string; detail: string }, index: number) => ({ id: "n" + index, label: option.label, detail: option.detail })) };
-  const asked = f.reviews.create(f.caller.id, "input", next.ask.question, next.ask.context, [nextDecision],
-    { snoozable: true, waitMode: "message" });
-  f.reviews.resolve(asked.id, "answer", nextGrant.label, "human", [{ decisionId: "how",
-    selected: [nextDecision.options.find((option: { label: string }) => option.label === nextGrant.label)!.id], other: null }]);
+  answer(file(next), "human", nextGrant.label);
   assert.equal((await f.call("trigger_workflow_action", { request: nextGrant.request })).idempotent, false);
   assert.equal(rounds(own.run.id), granted + nextGrant.request.parameters.rounds);
 
@@ -1404,4 +1417,6 @@ test("with headless mode on, an agent cannot grant repair rounds; only the opera
   const cancelled = await f.call("trigger_workflow_action", { request: { action: "cancel", runId: own.run.id,
     parameters: { requestId: "cancel-after" } } });
   assert.equal(cancelled.run.status, "cancelled");
+  // A request id another action already spent is not a recorded grant: it cannot open the route.
+  await f.call("trigger_workflow_action", grant(own.run.id, { requestId: "cancel-after", rounds: 1 }), refused);
 });

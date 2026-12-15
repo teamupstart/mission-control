@@ -1161,6 +1161,33 @@ test("a blocker reported while the repository is read holds the run, on the unch
   await h.manager.stop();
 });
 
+test("a plan form snoozed while the repository is read holds the run, on the unchanged branch too", async () => {
+  const h = await personaFeedbackRun("probe-snoozed-plan", "v-probe-snoozed-plan", "auto");
+  reportIdle(h, "probe-snoozed-plan", h.agentSessionId, h.paneId);
+  const reviews = new ReviewManager(h.registry);
+  let planId: string | null = null;
+  // Unheld when the sweep checks eligibility; the plan is filed and snoozed while git runs. A
+  // snoozed plan is not amber, so only the hold asked again after the probe can catch it.
+  h.duringProbe.fn = () => {
+    const plan = reviews.create("probe-snoozed-plan", "plan-decisions", "Repair plan", "# Repair plan", [
+      { id: "q", question: "Which fix?", options: [{ id: "a", label: "Retry" }, { id: "b", label: "Rewrite" }] },
+    ], { waitMode: "message" });
+    reviews.snooze(plan.id, 60 * 60_000, { mode: "hold" });
+    planId = plan.id;
+  };
+  try {
+    await h.manager.sweepResumptions(SETTLED());
+    h.duringProbe.fn = null;
+    assert.ok(planId, "the plan was snoozed during the probe");
+    assert.equal(h.registry.getSession("probe-snoozed-plan")?.pendingReviews, 0, "a snoozed plan is not amber");
+    assert.equal(h.store.listSubmissions(h.runId).length, 1, "the run resumed around a plan snoozed mid-probe");
+    assert.equal(withheldReasons(h, h.runId).at(-1), "session_needs_you");
+    assert.ok(!withheldReasons(h, h.runId).includes("repository_unchanged"), "the unchanged branch ran around an unapproved plan");
+  } finally {
+    await h.manager.stop();
+  }
+});
+
 test("an undelivered packet is not resumed past", async () => {
   // Preview delivery never types, so the packet sits `prepared` forever. Resuming there would
   // spend the whole repair budget submitting evidence the agent was never asked to change.

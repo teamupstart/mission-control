@@ -12034,6 +12034,12 @@ export class WorkflowManager {
       this.recordResumptionWithheld(run, latest, "session_blocked", now);
       return;
     }
+    // The hold `resumableRun` asked about before the probe, asked again: a question filed, or a
+    // plan form the operator snoozed, while git ran must not let the run advance around it.
+    if (current && (awaitsOperator(current, this.registry.sessionList()) || this.registry.completionHeldByQuestion(current))) {
+      this.recordResumptionWithheld(run, latest, "session_needs_you", now);
+      return;
+    }
     if (current && isAwaiting(current, now)) {
       this.recordResumptionWithheld(run, latest, "session_awaiting", now);
       return;

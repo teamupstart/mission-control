@@ -29,7 +29,10 @@ async function capture(target: Locator | Page, name: string, page: Page): Promis
   mkdirSync(EVIDENCE, { recursive: true });
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.mouse.move(0, 0);
-  await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 3000 }).catch(() => undefined);
+  // Best effort: a tooltip still showing must not fail the spec, but is said so the capture can be read.
+  await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 3000 }).catch((error: unknown) => {
+    console.log(`capture ${name}: a tooltip was still visible (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`);
+  });
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
   console.log(`CAPTURED e2e/.artifacts/plan-form-remind-later/${name}.png`);
 }

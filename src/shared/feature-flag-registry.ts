@@ -533,10 +533,10 @@ export const FEATURE_FLAGS = [
   {
     id: VOICE_CONVERSATION_FLAG,
     label: "Push-to-talk conversations",
-    description: "Say “talk to” and a call sign or use Conversation on a session. Released holds go straight to that session, even in a text field. Requires Push-to-talk, Voice addressing, Spoken inbox announcements and playback. Answer questions in the inbox.",
+    description: "Say “talk to Sidekick” or “Sidekick, let’s talk” using the agent’s call sign, or use Conversation on a session. On release, ordinary speech goes straight to the connected session, even with a text field focused. Requires Push-to-talk, Voice addressing, Spoken inbox announcements and playback. Answer questions in the inbox.",
     stage: "preview",
     sessionSetting: "Controls whether the operator can route microphone input directly to one running session.",
-    keywords: ["voice", "conversation", "push-to-talk", "spoken", "talk to", "microphone"],
+    keywords: ["voice", "conversation", "push-to-talk", "spoken", "talk to", "let's talk", "microphone"],
   },
   {
     id: VOICE_INBOX_REPLIES_FLAG,

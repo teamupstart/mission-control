@@ -74,7 +74,13 @@ flag stops active filling in every window and leaves the draft available for man
 
 ## Push-to-talk conversations
 
-The `voice-conversation` preview starts off. It needs Voice addressing, Spoken inbox
+The `voice-conversation` preview starts off. Turn it on in **Settings > Feature flags**
+with **Push-to-talk conversations** or **Enable all feature flags**. Turning on **Alpha
+updates** also switches on **Enable all**. An individual Off choice takes precedence.
+Both “talk to Sidekick” and “Sidekick, let’s talk” use this preview. The 2.6.0 What's new
+card is eligible only while the preview is on. Dismissing it keeps it hidden.
+
+The preview needs Voice addressing, Spoken inbox
 announcements, playback, an available speaker and a connected Push-to-talk listener.
 While connected, holds bypass dictation and the send countdown. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,

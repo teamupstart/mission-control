@@ -982,23 +982,39 @@ endpoints with `startDecisionServer()`.
 
 ## Push-to-talk conversations (preview)
 
-Turn on **Voice addressing**, **Spoken inbox announcements** and **Push-to-talk
-conversations** in Feature flags. In Voice settings, choose **Push-to-talk**, register
+Turn on [Push-to-talk conversations](feature-flags.md#push-to-talk-conversations)
+in **Settings > Feature flags**. Make sure **Voice addressing** and **Spoken inbox
+announcements** are on. In Voice settings, choose **Push-to-talk**, register
 a shortcut, turn on **Speak replies aloud** and download the Mission Control voices.
 Connect the desktop listener and allow microphone access. The session needs its own
 available, unmuted speaker. The session toolbar shows why a call cannot start.
 
-Hold the shortcut, say “talk to Finch” and release. Or open a running session from
-Console or Board and select **Conversation** beside its speaker. The button also works
-without a call sign. Listen for the introduction. The status line names the recipient
-in each window. Say “talk to Luna” to switch, or select the other session's button.
-An ambiguous or unavailable call sign leaves the current conversation in place.
-If the words after “talk to” match no call sign, the current session gets the whole
-message, such as “Talk to the team.” Closing a window or staying silent does not hang up.
+Hold the shortcut, say “talk to Finch” or “Finch, let’s talk” and release.
+Use the whole phrase on its own. Voice skips leading fillers in “Um, hmm, Finch, let’s talk”.
+“Finch, let’s talk about the build” is an ordinary message.
 
-Each release sends one message immediately, with no cancellation countdown. “Steve,
-check the build” goes to Finch, including Steve's name, until you switch. A focused
-draft stays intact. Busy sessions queue the message. Answer questions and approvals
+You can also open a running session from Console or Board and select **Conversation**
+beside its speaker. The button works even without a call sign. Listen for the introduction.
+The status line names the recipient in each window. Say “talk to Luna” or “Luna, let’s talk”
+to switch, or select the other session's button.
+
+If either command matches an ambiguous or unavailable call sign, Voice leaves the
+current conversation in place and sends nothing.
+
+For “Hmm Finch, let’s talk”, Voice tries **Finch** first. Only when Finch has no
+match does Voice try the exact call sign **Hmm Finch**.
+Say “talk to Hmm Finch” to choose the full name when both exist.
+
+Voice first checks whether the words after “talk to” match a call sign. If they don't,
+it still checks the name-first form. “Talk to Finch, let’s talk” can therefore reach
+an agent named **Talk to Finch**. If neither form matches, the current session gets the
+whole message, such as “Talk to the team.” Closing a window or staying silent does not hang up.
+
+While you're connected, Voice sends ordinary speech as one message as soon as you
+release the shortcut, with no cancellation countdown. Voice handles start, switch and
+end commands without sending them as messages. “Steve, check the build” goes to Finch,
+including Steve's name, until you switch. A focused draft stays intact.
+Busy sessions queue the message. Answer questions and approvals
 in the attention inbox. Other sessions stay silent. Press the shortcut during playback
 to stop the line and begin the next hold once the listener confirms silence. Work continues.
 
@@ -2638,9 +2654,14 @@ Completion acknowledgment, inbox question and decision form announcements, and r
 announcements. A line already playing when the call starts stops through the listener's stop
 handshake and is held whole; lines waiting behind it are held too. A line its producer would no
 longer speak (stale, speaker muted, switched off, over the spoken-line budget) is not held, and nothing is
-held while **Speak replies aloud** is off. Microphone mute does not prevent holding replies during a call. Each line
-keeps the speaker's call sign (or display name), the time, a kind, its words and an estimated play
-length:
+held while **Speak replies aloud** is off. Microphone mute does not prevent holding replies during a call.
+
+Detailed and Extended answers keep their original words and length setting, even after a restart.
+Play reads them sentence by sentence. If **Spoken answer length** is now off or the listener
+cannot play parts, the answer stays unread and the panel explains why.
+
+Each line keeps the speaker's call sign (or display name), the time, its words, an estimated play
+length and one of the following kinds.
 
 | Kind | Held for |
 | --- | --- |
@@ -2655,7 +2676,13 @@ and **Play sample** answers "A call is in progress. Play a sample after it ends.
 **The tray and the panel.** While the call holds lines the menu bar title reads "4 held", and
 after the call "4 to play". The tray menu adds **Held Replies: 4 held** (or **to play**), which
 opens the tray popover with the held list above Recently heard. The same list shows at the top
-of **Settings > Voice > Recently heard**. During the call the panel says **Voice playback held**,
+of **Settings > Voice > Recently heard** in both the desktop and browser dashboards. From any
+other Voice tab, choose **Held replies** beside the listening status. It appears during a hold,
+even before the first reply, and stays while the list has entries. You can also search for
+“held replies” and choose **Recently heard**. A browser alone cannot detect calls. The desktop
+app reports microphone activity to the daemon that serves both dashboards.
+
+During the call the panel says **Voice playback held**,
 "Held since 12:41 - 4 replies, about 0:28 to play", and "Auto-listening is also off" when listening
 is auto-muted; the play buttons are disabled. A call with nothing held shows the banner during the
 call and nothing after it.
@@ -2676,11 +2703,10 @@ is not ready, and the panel says why.
 **Bound and restart.** The list keeps the newest 50 lines. Past that, a line already played or
 read is removed first, then the oldest unread line, and the panel says how many were dropped. The
 list, its read marks and that count are kept in the daemon's database (`voice_call_holds`,
-`voice_call_hold_state`), so they survive a restart and a long call. These are the only spoken
-words Mission Control stores; they are deleted by Clear all, by the bound and when the next call
-starts once read, and they are never logged. Turning Voice or the preview off deletes the whole list,
-since no panel or route can then show or clear it; so does a daemon that starts with either off. A
-session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
+`voice_call_hold_state`), so they survive a restart and a long call. The held words are deleted
+by Clear all, by the bound and when the next call starts once read. They are never logged.
+Turning Voice or the preview off deletes the whole list because no panel or route can then show
+or clear it. The daemon also clears the list if it starts with either off. A session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
 because it is what stores the words.
 
 `GET /api/voice/held` returns `{ summary, lines }`, oldest first. `POST /api/voice/held/play`

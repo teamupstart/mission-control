@@ -99,7 +99,7 @@ registry.reviewList = () => [{
   status: "pending", response: null, createdAt: 1000, resolvedAt: null,
 } as unknown as ReturnType<typeof registry.reviewList>[number]];
 
-async function listed(query: string): Promise<{ name: string; state: string; needsYou: boolean; task?: string | undefined }[]> {
+async function listed(query: string) {
   const res = await app.request("/dispatch/sessions" + query, { headers: authed });
   assert.equal(res.status, 200, query);
   return SessionListSchema.parse(await res.json()).sessions;
@@ -183,6 +183,26 @@ test("the real route hides ended and recoverable sessions until all=1, and label
   assert.equal(states["recoverable-session"], "recoverable");
   assert.deepEqual(await namesOf("?all=1&state=ended"), ["ended-session"]);
   assert.deepEqual(await namesOf("?state=ended"), [], "ended needs all, whatever the state filter says");
+});
+
+test("the real route exposes settlement only for sessionless terminal task rows", async (t) => {
+  setFlag(true);
+  t.mock.method(registry, "listTasks", () => [
+    mkTask({ id: "settled-task", status: "failed", completedAt: 300, updatedAt: 400 }),
+    mkTask({ id: "legacy-task", status: "cancelled", completedAt: null, updatedAt: 500 }),
+    mkTask({ id: "saved-task", status: "backlog" }),
+  ]);
+  const rows = await listed("?all=1&tasks=1");
+  const settled = rows.find((row) => row.taskId === "settled-task");
+  assert.equal(settled?.state, "ended");
+  assert.deepEqual(settled?.taskSettlement, { status: "failed", endedAt: 300 });
+  assert.deepEqual(rows.find((row) => row.taskId === "legacy-task")?.taskSettlement, { status: "cancelled", endedAt: 500 });
+  const saved = rows.find((row) => row.taskId === "saved-task");
+  assert.equal(saved?.state, "backlog");
+  assert.equal(saved?.taskSettlement, undefined);
+  const lingering = rows.find((row) => row.sessionId === "s-ended");
+  assert.equal(lingering?.state, "ended");
+  assert.equal(lingering?.taskSettlement, undefined);
 });
 
 test("the stream route is gated, needs the token, validates its query, and opens with a snapshot then sends upserts and removals", async () => {

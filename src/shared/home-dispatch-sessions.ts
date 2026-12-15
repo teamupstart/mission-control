@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TERMINAL_TASK_STATUSES } from "./task-status.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES } from "./types.ts";
 
 /**
@@ -70,6 +71,11 @@ export const SessionRowSchema = z.object({
   /** Why one is not offered, in words that end the sentence "<name> ...". */
   completeRefusal: z.string().optional(),
   killRefusal: z.string().optional(),
+  /** The outcome and settlement time of an ended task whose session is absent. */
+  taskSettlement: z.object({
+    status: z.enum(TERMINAL_TASK_STATUSES),
+    endedAt: z.number().int().nonnegative(),
+  }).optional(),
 });
 export type SessionRow = z.infer<typeof SessionRowSchema>;
 

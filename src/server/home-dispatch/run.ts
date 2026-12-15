@@ -60,6 +60,8 @@ export interface RunFacts {
   defaultEffort: (agent: AgentType, kind: TaskKind, model: string | null) => string | null;
   /** Why an agent cannot be used on this machine, or null. */
   agentUnavailable: (agent: AgentType) => string | null;
+  /** Whether this workflow's current version delivers Live, so a run of it needs Live delivery and a trusted repository. */
+  workflowNeedsLive: (id: string) => boolean;
   /** The live Library Persona with this id, by name, or null. */
   persona: (id: string) => { name: string } | null;
   /** The name a person knows a task by (call sign, else title), or null when there is no such task. */
@@ -75,6 +77,18 @@ export interface PlannedRun {
 }
 
 const invalid = (error: string): { ok: false; refusal: RunRefusal } => ({ ok: false, refusal: { error, code: "invalid" } });
+
+/**
+ * Why a task of this kind cannot be started from here, or null. The one check `planRun` and the
+ * step launcher's choices share, so a kind is refused with one sentence on both routes and neither
+ * depends on the other's request validation.
+ */
+export function kindRefusal(kind: TaskKind, conductorEnabled: boolean): string | null {
+  if (kind === "resident") return RESIDENT_TASK_REFUSAL;
+  if (HOME_DISPATCH_KINDS.some((offered) => offered === kind)) return null;
+  // Pipeline is the one kind that is both known and not started from here: say why, as the dashboard does.
+  return !conductorEnabled ? CONDUCTOR_UNAVAILABLE_DETAIL : `${TASK_KIND_INFO[kind].label} tasks are started from Dispatch in Mission Control`;
+}
 
 /** The settings a request names beyond the form's core ones, or the refusal the dashboard would give for them. */
 function planExtras(request: RunRequest, facts: RunFacts): { ok: true; plan: Partial<RunPlan> } | { ok: false; refusal: RunRefusal } {
@@ -120,11 +134,8 @@ function planExtras(request: RunRequest, facts: RunFacts): { ok: true; plan: Par
  */
 export function planRun(request: RunRequest, facts: RunFacts): ({ ok: true } & PlannedRun) | { ok: false; refusal: RunRefusal } {
   const kind: TaskKind = request.kind ?? DEFAULT_TASK_KIND;
-  if (kind === "resident") return invalid(RESIDENT_TASK_REFUSAL);
-  if (!HOME_DISPATCH_KINDS.some((offered) => offered === kind)) {
-    // Pipeline is the one kind that is both known and not started from here: say why, as the dashboard does.
-    return invalid(!facts.conductorEnabled ? CONDUCTOR_UNAVAILABLE_DETAIL : `${TASK_KIND_INFO[kind].label} tasks are started from Dispatch in Mission Control`);
-  }
+  const ineligible = kindRefusal(kind, facts.conductorEnabled);
+  if (ineligible) return invalid(ineligible);
 
   const agent = request.agent ?? facts.defaultAgent(kind);
   const agentLabel = AGENT_IDENTITY[agent].label;
@@ -198,6 +209,7 @@ export async function liveRunFacts(deps: HomeDispatchDeps): Promise<RunFacts> {
     defaultModel: (agent, kind) => resolveDispatchModel(agent, null, null, kind),
     defaultEffort: (agent, kind, model) => resolveDispatchEffort(agent, null, kind, model),
     agentUnavailable: (agent) => harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID)),
+    workflowNeedsLive: (id) => deps.workflows?.requiresLiveDelivery(id) ?? false,
     persona: (id) => deps.personas?.list().find((persona) => persona.id === id) ?? null,
     taskName: (id) => {
       const task = deps.registry.getTask(id);

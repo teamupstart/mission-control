@@ -152,6 +152,15 @@ export interface AnnouncementJob {
 /** How an admitted announcement ended. See `AnnouncementJob.settled`. */
 export type AnnouncementOutcome = "finished" | "stopped" | "failed" | "timed-out" | "dropped";
 
+/** Playback and call holds must validate the same words, before any call sign or inbox cue.
+ * Render first because the producer selects the budget while choosing its spoken version. */
+export function renderAnnouncement(announcement: AnnouncementJob, parts: boolean) {
+  const rendered = announcement.render();
+  const level = parts ? announcement.budget?.() ?? null : null;
+  const text = level ? boundedSpokenAnswer(rendered, level) : boundedSpokenLine(rendered);
+  return text === null ? null : { text, level };
+}
+
 /**
  * The line an announcement speaks: the producer's rendered line within its budget (the shared one,
  * or its longer `budget` when the listener plays parts), then the call sign before it and its tail
@@ -159,14 +168,11 @@ export type AnnouncementOutcome = "finished" | "stopped" | "failed" | "timed-out
  * the tail are added, so neither counts against the speaker's own words.
  */
 function spokenLine(announcement: AnnouncementJob, callSign: string | null, parts = false): string | null {
-  // Rendered first: the producer decides which version, and so which budget, as it renders.
-  const rendered = announcement.render();
-  if (announcement.conversation) return conversationLine(rendered);
-  const level = parts ? announcement.budget?.() ?? null : null;
-  const line = level ? boundedSpokenAnswer(rendered, level) : boundedSpokenLine(rendered);
+  if (announcement.conversation) return conversationLine(announcement.render());
+  const line = renderAnnouncement(announcement, parts);
   if (line === null) return null;
   const tail = announcement.tail?.()?.trim();
-  return withCallSign(line, callSign) + (tail ? " " + tail : "");
+  return withCallSign(line.text, callSign) + (tail ? " " + tail : "");
 }
 
 interface HandoffClock {

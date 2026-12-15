@@ -112,6 +112,12 @@ After an upgrade, Mission Control asks once what sessions should call you. Close
 to keep **Commander**, or save a name. Change [Your name](docs/voice.md#your-name) later in
 **Settings > Setup** or **Voice > Spoken replies > Names & captions**.
 
+## Push-to-talk conversations
+
+With the [conversation preview](docs/voice.md#push-to-talk-conversations-preview) enabled,
+hold the shortcut and say “Sidekick, let’s talk” or “talk to Sidekick”. Release to connect,
+then speak without repeating the name. Say “end conversation” to hang up.
+
 ## Speaker overlay
 
 The [Speaker overlay](docs/voice.md#speaker-overlay-preview), on by default, shows the speaking session's

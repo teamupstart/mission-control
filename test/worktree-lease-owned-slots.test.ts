@@ -1097,6 +1097,24 @@ test("return keeps a saved ignored path when the return target stops ignoring it
   assert.equal(existsSync(output), false);
 });
 
+test("return accepts tracked additions beside files in a saved directory", async () => {
+  const fixture = repository("lease-owned-preserve-checkout-sibling-");
+  const m = manager({ preservePaths: [".tools/cache"] });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  const relative = ".tools/cache";
+  for (const root of [lease.path, fixture.origin]) mkdirSync(join(root, relative), { recursive: true });
+  writeFileSync(join(lease.path, relative, "data"), "keep cache\n");
+  writeFileSync(join(fixture.origin, relative, "README"), "a tracked sibling\n");
+  gitIn(fixture.origin, "add", "-f", `${relative}/README`);
+  const target = advance(fixture, {});
+
+  assert.deepEqual(await m.release(lease), { outcome: "released" });
+  assert.equal(onlySlot(m).state, "available");
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), target);
+  assert.equal(readFileSync(join(lease.path, relative, "data"), "utf8"), "keep cache\n");
+  assert.equal(readFileSync(join(lease.path, relative, "README"), "utf8"), "a tracked sibling\n");
+});
+
 test("return refuses a target that would overwrite a saved path during checkout", async () => {
   const fixture = repository("lease-owned-preserve-checkout-conflict-");
   const m = manager({ preservePaths: [".tools/cache"] });
@@ -1255,7 +1273,8 @@ test("Rebuild layer removes an idle slot's layer, and its next lease reinstalls 
   assert.equal((await m.release(first)).outcome, "released");
   const idle = onlySlot(m);
   await m.rebuildLayer(idle.id, idle.version);
-  db.prepare("UPDATE worktree_slots SET prepared_layer = NULL").run();
+  assert.equal(onlySlot(m).preparedLayer, null);
+  assert.equal(onlySlot(m).depsFingerprint, null);
   assert.equal(existsSync(join(first.path, "deps")), false);
   assert.equal(existsSync(join(first.path, ".claim-cache")), false);
 
@@ -1399,6 +1418,14 @@ test("a resumed return asks the caller's after-reset guard before deleting lease
   if (refused.outcome === "refused") assert.match(refused.reason, /write exclusion lapsed/);
   assert.equal(readFileSync(join(lease.path, "dist/late.js"), "utf8"), "written after the reset", "nothing is deleted");
   assert.equal(onlySlot(m).state, "returning", "the slot stays unavailable");
+});
+
+test("a rejection in resumed cleanup is reported as an unknown outcome", async () => {
+  const { m, lease, resumed } = await heldReturn("lease-owned-resume-rejection-");
+  const result = await m.release(resumed, { beforeLeaseCleanup: async () => { throw new Error("owner lookup failed"); } });
+  assert.deepEqual(result, { outcome: "outcomeUnknown", reason: "Error: owner lookup failed" });
+  assert.equal(readFileSync(join(lease.path, "dist/late.js"), "utf8"), "written after the reset");
+  assert.equal(onlySlot(m).state, "returning");
 });
 
 test("Rebuild layer refuses a slot path replaced by a link to another directory, and removes nothing there", async (t) => {

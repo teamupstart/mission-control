@@ -122,8 +122,8 @@ export function rebuildOutlook(slot: Pick<WorktreeSlotRow,
   if (slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) return "operator";
   if (slot.activeLeaseId !== null && slot.activeOwnerKind === "manual") return "operator";
   const lastOwnerKind = slot.activeLeaseId !== null ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
+  if (dirty && (lastOwnerKind === "task" || rebuildPreservesLocalWork(slot))) return "operator";
   if (lastOwnerKind === "task" && !taskOwnerGone) return "task";
-  if (dirty && rebuildPreservesLocalWork(slot)) return "operator";
   return "rebuild";
 }
 
@@ -310,12 +310,14 @@ const LeaseCleanupSchema = z.object({
 });
 type LeaseCleanup = z.infer<typeof LeaseCleanupSchema>;
 
-/** Only the original env record can resume a lease clean. Older selective returns store a path array. */
-export function pendingReturnCleanup(slot: WorktreeSlotRow): LeaseCleanup | "invalid" | null {
+/** Older selective returns can settle only without replaying their path array. */
+export function pendingReturnCleanup(slot: WorktreeSlotRow): LeaseCleanup | "legacy" | "invalid" | null {
   const raw = slot.returnCleanupIgnored;
   if (raw === null) return null;
   try {
-    const parsed = LeaseCleanupSchema.parse(JSON.parse(raw));
+    const record: unknown = JSON.parse(raw);
+    if (Array.isArray(record) && record.every(path => typeof path === "string" && path.length > 0)) return "legacy";
+    const parsed = LeaseCleanupSchema.parse(record);
     return JSON.stringify(parsed.envCopies) === JSON.stringify(slot.leaseEnvCopies) ? parsed : "invalid";
   } catch {
     return "invalid";

@@ -353,11 +353,16 @@ See [workflow retention safeguards](workflows.md#retention-history-exports-and-w
 
 ### Five previews on by default
 
-In December 2026 the operator moved five previews to `default-on`. Each keeps its flag and its
-switch under **Settings > Feature flags > Advanced**. An installation with no stored choice gets the
-feature on upgrade, with no restart; one that stored an off, including by turning a flag on and
-then off again, keeps it off until it is switched on there or Enable all's **Turn them on too**
-clears it. What an installation that never chose sees on upgrade:
+In December 2026 the operator moved five previews to `default-on`. The four flags below still
+have switches under **Settings > Feature flags > Advanced**. An installation with no stored
+choice gets those features on upgrade. A saved Off choice stays off until you switch it on or
+choose **Turn them on too** under Enable all.
+
+The other preview, [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state), is
+now always on for native slots. On a slot with no prepared-layer record, the next lease clears
+ignored output outside saved **Preserved dependency paths**, then runs setup and the dependency
+claim to record a fresh layer. [Recorded env copies](worktrees-and-checks.md#env-files) leave
+with the lease even when a saved path matches them.
 
 - **Managed session completion** (`managed-session-completion`) was opt-in, so Enable all and
   Alpha updates never turned it on. Running sessions enroll as the daemon next observes them, and
@@ -366,22 +371,6 @@ clears it. What an installation that never chose sees on upgrade:
   empty slot folders in Settings > Worktrees. Manual removal requires Preview and Execute. The
   list excludes folders in use by a process. [Automatic worktree cleanup](#automatic-worktree-cleanup)
   is a separate preview.
-- **Lease-owned slot state** (`lease-owned-slot-state`) replaces the sweep on native slots. An
-  installation that already ran it, through Enable all or Alpha updates, sees no change. On one that
-  did not, maintenance checks quarantined slots every `MISSION_WORKTREE_SWEEP_MS` (five minutes
-  by default). The first eligible pass rebuilds a slot with no active lease or domain owner,
-  discarding its dirty and unmerged files. For an observation quarantine, maintenance allows
-  30 minutes for recovery from the recorded start time. Older records without a timestamp skip
-  that delay. A manual lease, a volume mounted at or below the slot, or an unreadable mount
-  table blocks a rebuild. An occupied slot waits until the process leaves.
-  A task's slot waits for its completion archive unless the task was deleted. If the pool
-  cannot verify ownership of env copies, the slot waits for an operator. An idle slot with no
-  prepared-layer record yet, which is every existing slot on such an installation, deletes each
-  ignored entry outside its saved **Preserved dependency paths** at its next lease, including an
-  earlier dependency install, so setup and the dependency claim run again from nothing; turn the
-  flag off under Advanced before that lease to keep them. Saved Preserved dependency paths
-  survive an upgrade and a return, even when the path first appears during the lease. [Recorded env copies](worktrees-and-checks.md#env-files) leave with the
-  lease even when a saved rule matches them. See [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state).
 - **Resident names on cards** (`resident-card-names`) shows the two Display checkboxes. Both start
   unchecked; a style saved earlier shows again.
 - **Resident model fallback** (`resident-model-fallback`) applies every saved fallback, including

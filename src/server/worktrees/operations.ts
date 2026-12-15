@@ -60,6 +60,7 @@ import {
 import {
   countsTowardCapacity,
   depsCutOff,
+  pendingReturnCleanup,
   quarantineAutoRecoverable,
   rebuildOutlook,
   REBUILD_HISTORY_MS,
@@ -277,6 +278,10 @@ function orphanReturnable(pool: NativePoolStatus, slot: NativeSlotStatus): boole
   return provenOrphan(pool, slot) && slot.slot.state === "quarantined" &&
     slot.slot.activeLeaseId !== null && slot.slot.activeOwnerKind !== null && slot.slot.activeOwnerKey !== null &&
     slot.slot.activeOwnerKind !== "warm" && slot.ownerReferenced === true;
+}
+
+function legacyReturnAwaitingVerification(slot: WorktreeSlotRow): boolean {
+  return slot.state === "returning" && pendingReturnCleanup(slot) === "legacy";
 }
 
 /** Only a positive domain lookup can detach an orphan from task/check cleanup. */
@@ -628,6 +633,9 @@ export class WorktreeOperationsService {
           // ends. Nothing an operator could do to it here would be safer than that.
           if (entry.slot.state === "leased") {
             if (entry.slot.activeOwnerKind !== "warm") actions.push("return", "destroy");
+          }
+          else if (exact && legacyReturnAwaitingVerification(entry.slot) && owner && owner.kind !== "warm") {
+            actions.push("return");
           }
           else if ((entry.slot.state === "available" || entry.slot.state === "quarantined") && (exact || orphaned)) {
             if (orphanReturnable(pool, entry)) actions.push("return");
@@ -1081,6 +1089,7 @@ export class WorktreeOperationsService {
     const { pool, slot } = target;
     const staleLease = action === "destroy" && staleQuarantineLease(slot);
     const owner = staleLease ? null : ownerView(slot, this.deps.tasks);
+    const legacyReturn = action === "return" && legacyReturnAwaitingVerification(slot.slot);
     if (staleLease) consequences.push(`Clears the stale lease for slot ${slot.slot.ordinal}, which no domain owner references, before removing the slot.`);
     affected.push({
       provider: "mission",
@@ -1100,6 +1109,7 @@ export class WorktreeOperationsService {
         occupancy: slot.occupancy,
         orphaned: slot.orphaned,
         ownerReferenced: slot.ownerReferenced,
+        legacyReturn,
       }),
       diskBytes: null,
     });
@@ -1125,6 +1135,12 @@ export class WorktreeOperationsService {
         consequences.push(orphaned === "unregistered"
           ? `Slot ${slot.slot.ordinal} cannot be reset because Git no longer recognizes it; its lease is released and it stays quarantined with its files until it is destroyed.`
           : `Slot ${slot.slot.ordinal} has nothing left on disk; its lease is released and its record stays quarantined until it is destroyed.`);
+      }
+    } else if (legacyReturn) {
+      consequences.push("Finishes the interrupted return without resetting or deleting files once the checkout needs no cleanup.");
+      if (slot.dirty !== false) blockers.push("The checkout must be verified clean. Save local work outside the slot first.");
+      if (slot.observedHead !== slot.slot.requestedHeadSha || !slot.slot.requestedHeadSha) {
+        blockers.push("The checkout must be at the recorded return commit.");
       }
     } else {
       if (slot.dirty === true) risks.push(risk("dirty", "Dirty or untracked work will be discarded", true));
@@ -1158,7 +1174,7 @@ export class WorktreeOperationsService {
       blockers.push(`Slot ${slot.slot.ordinal} already has a cleanup queued; wait for it to finish or leave it out of this action.`);
     }
     if (slot.slot.state === "quarantined") risks.push(risk("quarantined", "A target slot is quarantined", false));
-    if (action === "return" && slot.slot.state !== "leased" && !orphanReturnable(pool, slot)) {
+    if (action === "return" && slot.slot.state !== "leased" && !legacyReturn && !orphanReturnable(pool, slot)) {
       blockers.push(`Slot ${slot.slot.ordinal} is ${slot.slot.state}, not leased.`);
     }
     if (action === "destroy" && !["leased", "available", "quarantined"].includes(slot.slot.state)) {
@@ -1178,7 +1194,7 @@ export class WorktreeOperationsService {
         consequences.push("Uses check process-group recovery and the recorded provider before releasing the lease.");
       } else if (owner.kind === "warm") {
         blockers.push(`Worktree maintenance holds slot ${slot.slot.ordinal} and returns it when it ends.`);
-      } else {
+      } else if (!legacyReturn) {
         consequences.push("Returns the exact durable manual lease before any slot removal.");
       }
     } else if (slot.ownerReferenced !== false) {
@@ -1480,8 +1496,9 @@ export class WorktreeOperationsService {
       consequences.push(request.target.kind === "slot"
         ? "Removes this exact manager-owned Git worktree and its slot row after final revalidation."
         : "Removes only the fixed manager-owned slot set shown here after final revalidation.");
-    } else if ([...targets.values()].some((target) => !this.orphanedTarget(target))) {
-      consequences.push("Resets the slot to the fetched remote default and retains it as warm capacity.");
+    } else if ([...targets.values()].some((target) =>
+      !this.orphanedTarget(target) && !legacyReturnAwaitingVerification(target.slot.slot))) {
+      consequences.push("Resets native slots that need a fresh return to the fetched remote default and retains them as warm capacity.");
     }
     return this.finish(request, observed.inventory.revision, affected, risks, blockers, consequences);
   }

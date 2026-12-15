@@ -543,8 +543,9 @@ in this order:
   A quarantined slot also shows its quarantine reason, how long ago it entered quarantine (hover
   for the exact time, or "Quarantine time not recorded" for one quarantined before the time was
   kept), and either **Reconcile returns it once re-proven** for an observation quarantine that
-  holds no lease or **Needs operator action** for any other, including an observation
-  quarantine that still holds one. The time is the moment of the transition, so a slot
+  holds no lease or the outcome described under [background rebuilds](#self-healing-slots).
+  Slots with protected work or another removal blocker show **Needs operator action**. The time
+  is the moment of the transition, so a slot
   observed many times since still shows when it was quarantined. An
   [orphaned slot](#orphaned-slots) is marked **not a Git worktree** and never offers **Recover**.
   It offers **Destroy**, and also **Return** while it holds a lease its owner still
@@ -608,6 +609,13 @@ The operations have deliberately narrow meanings:
   process-group recovery. Manual Return uses the exact durable lease. A successful native Return
   resets to the freshly fetched remote default - the branch the remote advertises now, proved the
   same way dispatch proves it - leaves the slot detached and clean, and keeps the warm slot.
+- **Return after an interrupted pre-upgrade sweep.** A slot can still say **returning** after an
+  upgrade. Save any local or ignored output you want to keep outside the slot, and remove it from
+  the checkout before retrying. Keep the checkout detached at the recorded return commit. In
+  Settings > Worktrees, preview and execute **Return** for that slot. Once Mission Control verifies
+  the exact lease and that there is no cleanup left to perform, it settles the lease in place.
+  The obsolete cleanup list is never replayed. The next lease prepares a fresh layer around the
+  saved preservation paths.
 - **Prune** removes only the clean, merged, process-free, unreferenced available slots enumerated in
   its preview. Right-size is the same safety rule restricted to capacity above the configured
   maximum.
@@ -628,8 +636,9 @@ The operations have deliberately narrow meanings:
   use the same recovery. Recovery clears the old quarantine diagnostic and its time without
   resetting or deleting files, preserves release history, and leaves active, dirty, moved,
   attached, unmerged, missing, or unverifiable slots protected. A **state** or **transition**
-  quarantine, and an uncategorized legacy one, is never automatically recovered: use Recover
-  when unleased, or Return it through its owner. After **Reconcile**, use **Preview safe prune** to review recovered slots;
+  quarantine, and an uncategorized legacy one, may qualify for a [background rebuild](#self-healing-slots).
+  For a held slot, operators can preview **Recover** when unleased or **Return** through its owner.
+  After **Reconcile**, use **Preview safe prune** to review recovered slots;
   removal still checks safety again at execution. A new blocker appears in the pool's
   reconciliation diagnostic while the slot retains its original quarantine reason, category and
   time until recovery succeeds.
@@ -2035,12 +2044,12 @@ background. This applies to old uncategorized quarantines as well as current one
   on a rebuild or a replacement: they take another available slot or create one.
 - **Capacity.** A quarantined slot uses none of its pool's capacity, so a launch can create a new
   slot beside it. Right-sizing counts slots the same way.
-- **Task slots and the one hold.** A quarantined slot whose last lease was a task is rebuilt only
+- **Task slots and archive holds.** A quarantined slot whose last lease was a task is rebuilt only
   through the terminal-task cleanup, after its task's completion archive is captured. Cleanup runs for a done, failed or cancelled task alike. If the archive cannot be
   captured, the slot is **held**: its card says why, it uses no capacity, and the cleanup retries
-  on the retention cadence. This protects work not saved anywhere else.
-  A slot whose task was deleted has no archive left to capture, so the same cleanup rebuilds it
-  like any lease-free slot, and its card no longer shows the archive hold. A slot held for
+  on the retention cadence. A task's completion archive does not account for arbitrary edits in
+  the checkout. Rebuild also holds slots with tracked changes or ordinary untracked work, even if
+  the task was deleted. Save that work outside the slot before disposing of it. A slot held for
   [unverified env files](#env-files) waits for an operator.
 - **A check hand-back that quarantines.** When the pool can rebuild a returned check's slot,
   the check lets the lease go and the pool rebuilds the slot in the background. A slot held for
@@ -2054,7 +2063,7 @@ background. This applies to old uncategorized quarantines as well as current one
   never an action to take. Quarantined cards read **Rebuilt automatically in the background**
   instead of **Needs operator action**, or **Rebuilt once its task ends and its archive is saved**
   for a task's slot. A slot a manual lease still holds keeps **Needs operator action**: its
-  operator returns the lease first. So does a slot with another volume mounted inside it, or any
+  operator returns the lease first. So does a slot held for local work, a slot with another volume mounted inside it, or any
   slot while the mount table cannot be read, because the rebuild refuses it.
 
 **Destroy**, **Recover** and **Return** stay available. A slot whose active lease a domain owner

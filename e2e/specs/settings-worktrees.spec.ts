@@ -387,6 +387,50 @@ test("refreshing a preview drops acknowledgements that the new token does not re
   await expect(returned).toBeVisible();
 });
 
+test("Return settles an interrupted legacy lease without replaying its cleanup list", async ({ dashboard, daemon }) => {
+  const acquired = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
+    data: { repositoryPath: daemon.repo, label: "interrupted legacy return" },
+  });
+  expect(acquired.status()).toBe(201);
+  const lease = await acquired.json() as { path: string; leaseId: string };
+  const local = join(lease.path, "unfinished.txt");
+  writeFileSync(local, "save me\n");
+  withDaemonDb(daemon, (db) => {
+    const changed = db.prepare(`UPDATE worktree_slots SET state = 'returning', version = version + 1,
+      requested_head_sha = current_head_sha, return_cleanup_ignored = ? WHERE active_lease_id = ?`)
+      .run(JSON.stringify(["README.md", "unfinished.txt"]), lease.leaseId);
+    expect(Number(changed.changes)).toBe(1);
+  });
+
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const repo = dashboard.locator(".wt-pool", { hasText: "demo-repo" });
+  const disclosure = repo.getByRole("button", { name: /demo-repo/ });
+  if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
+  const slot = repo.locator(".wt-slot", { hasText: lease.path });
+  const returnButton = slot.getByRole("button", { name: "Return", exact: true });
+  await returnButton.click();
+  const preview = dashboard.getByRole("dialog", { name: "return worktree preview" });
+  await expectContentClearsBorder(preview);
+  await expect(preview.getByText(/Save local work outside the slot first/)).toBeVisible();
+  await expect(preview.getByRole("button", { name: "Execute" })).toBeDisabled();
+  expect(readFileSync(local, "utf8")).toBe("save me\n");
+  await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  const saved = join(daemon.repo, "saved-from-legacy-slot");
+  copyFileSync(local, saved);
+  unlinkSync(local);
+  const tracked = join(lease.path, "README.md");
+  const original = readFileSync(tracked, "utf8");
+  await returnButton.click();
+  await expect(preview.getByText(/without resetting or deleting files/)).toBeVisible();
+  await expect(preview.getByText(/Resets .* to the fetched remote default/)).toHaveCount(0);
+  await shoot(dashboard, "legacy-return-no-reset-preview");
+  await preview.getByRole("button", { name: "Execute" }).click();
+  await expect(slot.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
+  expect(readFileSync(tracked, "utf8")).toBe(original);
+  expect(readFileSync(saved, "utf8")).toBe("save me\n");
+});
+
 test("Destroy reclaims an exactly owned lease that a transient observation quarantined", async ({
   dashboard,
   daemon,

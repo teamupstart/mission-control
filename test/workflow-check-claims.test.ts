@@ -1084,22 +1084,29 @@ test("#2088: a check that installs dependencies passes and returns its slot on e
 test("a check refuses to start when its claim edits a tracked file inside a kept root", async () => {
   const { origin, clone } = repository("mission-check-tracked-dependency-");
   const tracked = "node_modules/tracked.js";
+  const kept = "node_modules/local.js";
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
   writeFileSync(join(origin, "package.json"), "{}");
   mkdirSync(join(origin, "node_modules"));
   writeFileSync(join(origin, tracked), "committed\n");
-  gitIn(origin, "add", "-f", "package.json", tracked);
+  gitIn(origin, "add", "-f", ".gitignore", "package.json", tracked);
   gitIn(origin, "commit", "-qm", "track a file in the dependency root");
   gitIn(clone, "fetch", "-q", "origin");
   const target = gitIn(clone, "rev-parse", "origin/main");
   const claim = steps(({ cwd }) => {
+    assert.equal(readFileSync(join(cwd, kept), "utf8"), "kept\n");
     writeFileSync(join(cwd, tracked), "edited by the claim\n");
     return ok;
   });
-  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep);
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["node_modules"] }),
+  });
   const prior = await manager.acquire({ repositoryPath: clone, baseSha: target, owner: { kind: "task", key: "prior" } });
   assert.equal(prior.outcome, "acquired");
   const { path, slotId } = prior.lease;
+  writeFileSync(join(path, kept), "kept\n");
   assert.deepEqual(await manager.release(prior.lease), { outcome: "released" });
+  assert.equal(readFileSync(join(path, kept), "utf8"), "kept\n");
   assert.equal(claim.ran.length, 0);
 
   const marker = join(clone, "check-command-ran");
@@ -1108,7 +1115,7 @@ test("a check refuses to start when its claim edits a tracked file inside a kept
     slot: "lint", repoRoot: clone, headSha: target, workingSubpath: "",
     command: [process.execPath, "-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
   });
-  assert.deepEqual(claim.ran.map(step => step.cwd), [path]);
+  assert.deepEqual(claim.ran.map(step => step.cwd), [path], JSON.stringify(checked));
   assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
   assert.equal(checked.started, false);
   assert.match(checked.reason, /materialized slot failed .*cleanliness/);

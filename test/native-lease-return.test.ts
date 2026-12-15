@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { collectNativeLocalWork } from "../src/server/worktrees/native-lease-return.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -56,6 +56,24 @@ test("a deleted tracked file needs no archive because the commit still holds it"
   // Staged for removal is the same: nothing in the working tree to lose.
   git("rm", "--quiet", "tracked");
   assert.deepEqual(await collectNativeLocalWork(path), { kind: "files", files: [] });
+});
+
+test("archive planning refuses a symlink that would replace an omitted workspace path", async (t) => {
+  const { path, git } = slot(t);
+  const base = git("rev-parse", "HEAD");
+  symlinkSync("tracked", join(path, "workspace"));
+  git("add", "workspace");
+  git("commit", "-m", "link workspace");
+  const target = git("rev-parse", "HEAD");
+  git("checkout", "--detach", base);
+  const saved = join(path, "workspace", "module.txt");
+  mkdirSync(join(path, "workspace"));
+  writeFileSync(saved, "local workspace\n");
+
+  assert.deepEqual(await collectNativeLocalWork(path, async () => ({ sha: target, preservePaths: ["workspace"] })),
+    { kind: "held", reason: "the pool could not verify the slot's retention plan" });
+  assert.equal(git("rev-parse", "HEAD"), base);
+  assert.equal(readFileSync(saved, "utf8"), "local workspace\n");
 });
 
 test("content that cannot be archived faithfully holds the slot instead of being approximated", async (t) => {

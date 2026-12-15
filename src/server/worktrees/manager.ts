@@ -699,7 +699,7 @@ export class WorktreeManager {
       ...(leaseReset.savedPaths.length && { preservePaths: leaseReset.savedPaths }),
       ...(copies === null ? { envCopies: null } : copies?.length ? { envCopies: copies } : {}),
     };
-    return { leaseReset, progress: progress === "invalid" ? null : progress, retention };
+    return { leaseReset, progress: typeof progress === "string" ? null : progress, retention, legacy: progress === "legacy" };
   }
 
   private matchesRetentionPlan(plan: NativeReturnTarget, sha: string | null, current: Omit<NativeReturnTarget, "sha"> | null): boolean {
@@ -1807,7 +1807,8 @@ export class WorktreeManager {
       if (retainedUnder && pathsCoveredByPreservation(retainedUnder.omittedPaths, keep).size !== retainedUnder.omittedPaths.length) {
         return { outcome: "refused", reason: "Return cleanup could not verify a path omitted from the archive" };
       }
-      const layer = [...(this.store.slot(returning.id)?.preparedLayer ?? []), ...keep];
+      const layer = pendingReturnCleanup(verified) === "legacy"
+        ? keep : [...(this.store.slot(returning.id)?.preparedLayer ?? []), ...keep];
       if (mode === "observe") {
         const pending = await pendingLeaseOutput(returning.path, layer);
         if (!pending.ok) return failed(pending);
@@ -2349,7 +2350,7 @@ export class WorktreeManager {
     const { beforeReset, requireClean, accountingOnly } = request;
     const target = slot.requestedHeadSha;
     if (!target || !SHA.test(target)) return { outcome: "refused", reason: "interrupted return has no exact target HEAD" };
-    const { leaseReset, progress, retention } = this.returnPolicy(pool.gitCommonDirectory, slot);
+    const { leaseReset, progress, retention, legacy } = this.returnPolicy(pool.gitCommonDirectory, slot);
     if (!retention) return { outcome: "refused", reason: "interrupted return has an invalid cleanup record or changed env copy record" };
     if (accountingOnly && progress) {
       return { outcome: "refused", reason: "The interrupted reset still has cleanup to run, and exclusive access lapsed since it stopped. The slot stays unavailable and its files are kept." };
@@ -2397,8 +2398,12 @@ export class WorktreeManager {
         if (!reset.ok) return { outcome: reset.cleanupRefused ? "refused" : "outcomeUnknown", reason: reset.reason };
       }
       const beforeDelete = async () => await authorizeCleanup?.() ?? await verify() ?? await request.beforeLeaseCleanup?.() ?? null;
-      return this.finishReturning(slot, pool, target, reference, beforeDelete, accountingOnly ? "observe" : "delete",
-        { ...request, retainedUnder }, occupancy);
+      // Legacy returns can keep the checkout only after no reset or cleanup remains. Recheck
+      // owner authorization even though the old plan's paths are never read from disk or deleted.
+      const beforeLegacyRelease = async () => await beforeDelete() ??
+        (this.store.clearPreparedLayer(slot.id, slot.version) ? null : "the interrupted legacy return changed before it could be settled");
+      return await this.finishReturning(slot, pool, target, reference, beforeDelete, accountingOnly || legacy ? "observe" : "delete",
+        { ...request, retainedUnder }, legacy ? beforeLegacyRelease : occupancy);
     } catch (error) {
       return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
     }
@@ -2909,6 +2914,10 @@ export class WorktreeManager {
           continue;
         }
         if (slot.state === "returning") {
+          if (pendingReturnCleanup(slot) === "legacy") {
+            errors.push(`slot ${slot.ordinal}: interrupted legacy return needs a retry through the exact lease owner`);
+            continue;
+          }
           // A managed end obligation's return publishes availability with its release receipt,
           // under its own guards and mode check. Leave that slot to its coordinator.
           if (slot.activeLeaseId && this.deps.managedReturnPending(this.db, slot.activeLeaseId)) {
@@ -3228,10 +3237,10 @@ export class WorktreeManager {
 
   async removeTerminalTaskSlot(input: TerminalTaskRemoval): Promise<WorktreeRemoveResult> {
     const before = this.store.slot(input.slotId);
-    // An unattended rebuild refuses a mounted volume.
+    // A completion archive accounts for task artifacts, not arbitrary local edits.
     const remove = () => this.removeSlotWithPolicy({
       slotId: input.slotId, expectedVersion: input.expectedVersion,
-      allowStaleLease: true, allowDirty: true, allowUnmerged: true, refuseMounts: true,
+      allowStaleLease: true, allowDirty: false, allowUnmerged: true, refuseMounts: true,
     }, input);
     const removed = before ? await this.owingReplacement(before.poolId, remove) : await remove();
     // A task's slot is logged and replaced once its archive is captured.
@@ -3546,7 +3555,8 @@ export class WorktreeManager {
     // mounted inside it would lose. A slot that holds one waits for an operator's Destroy: the
     // removal refuses it under the slot lock, at its last check before the prune intent.
     const remove = () => this.removeSlotWithPolicy({
-      slotId, expectedVersion: slot.version, allowDirty: !rebuildPreservesLocalWork(slot), allowUnmerged: true,
+      slotId, expectedVersion: slot.version,
+      allowDirty: !(options.taskOwnerGone || rebuildPreservesLocalWork(slot)), allowUnmerged: true,
       allowUnverifiable: true, allowStaleLease: true, skipMergeProof: true, refuseMounts: true,
     });
     if (neverProvisioned(slot)) {

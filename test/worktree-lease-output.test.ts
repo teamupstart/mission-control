@@ -41,6 +41,24 @@ test("lists ignored entries as Git collapses them, nested ignored directories in
   assert.deepEqual((await listIgnoredTopLevel(root)).sort(), [".yarn", "node_modules", "pkg/node_modules"]);
 });
 
+test("claim output beside a split layer survives after its preservation rule is removed", async () => {
+  const root = slot("lease-output-split-layer-");
+  const previous = ["node_modules/old", "node_modules/saved"];
+  for (const entry of previous) write(root, `${entry}/index.js`);
+  const before = await listIgnoredTopLevel(root);
+  assert.deepEqual(before, ["node_modules"]);
+  const installed = write(root, "node_modules/new/index.js", "installed");
+  const after = await listIgnoredTopLevel(root);
+  assert.deepEqual(after, before);
+
+  const layer = await nextPreparedLayer(root, { previous, before, after, preservePaths: [] });
+  assert.deepEqual(layer, ["node_modules/new", ...previous]);
+  const leftover = write(root, "node_modules/lease-output");
+  assert.deepEqual(await deleteLeaseOutput(root, layer), { ok: true, deleted: 1 });
+  assert.equal(readFileSync(installed, "utf8"), "installed");
+  assert.equal(existsSync(leftover), false);
+});
+
 test("deletes .yarn, dist and a nested node_modules whole, and keeps layer paths with their contents", async () => {
   const root = slot("lease-output-delete-");
   write(root, ".yarn/cache/c.zip");

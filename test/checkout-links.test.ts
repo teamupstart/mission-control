@@ -231,6 +231,10 @@ test("with an opener but no listing yet, a link is a pending check and no bare p
   assert.ok(probe instanceof Promise, "the claim waits for the listing");
   assert.ok(onLinkClick(`./${MOCKUP}`) instanceof Promise, "so does an open");
   assert.ok(onLinkClick(`#checkout:${MOCKUP}`, true) instanceof Promise, "a #checkout: link waits too");
+  // A root source location reads like a scheme, but checkoutLinkTarget resolves it, so it waits.
+  for (const location of ["README.md:12", "README.md:12:3"]) {
+    assert.ok(onLinkClick(location, true) instanceof Promise, `${location} waits for the listing`);
+  }
   for (const never of ["https://example.com/notes", "mailto:a@example.com", "#the-mock-ups", "?q=1", "//cdn.example.com/x.js", ""]) {
     assert.equal(onLinkClick(never, true), false, `${never || "an empty href"} is declined without waiting`);
   }

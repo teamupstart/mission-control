@@ -452,7 +452,7 @@ export const OBSERVATION_REBUILD_AFTER_MS = 30 * 60_000;
  * Why a slot is to be rebuilt under Lease-owned slot state, or null when it is not maintenance's
  * to rebuild. The rebuildable-slot rule, in the parts the row can state:
  *
- * - only a quarantined slot, whatever its category, including a legacy uncategorized one;
+ * - a quarantined slot, including a legacy uncategorized one, unless env ownership needs review;
  * - never one whose last lease, active or released, was a task: the task's completion archive
  *   is captured first, and `TaskManager.destroyTerminalQuarantines` alone removes those;
  * - an observation quarantine only once it has had `OBSERVATION_REBUILD_AFTER_MS` to recover.
@@ -3984,15 +3984,11 @@ export class WorktreeManager {
     while (this.replacements.size) await Promise.all(this.replacements.values());
   }
 
-  /**
-   * Whether a check's native lease ended in quarantine with its hand-back, under Lease-owned
-   * slot state. Its check may then let the lease go: the slot is the pool's to rebuild, and a
-   * failed hand-back never holds a run or a person.
-   */
-  quarantinedLease(lease: Pick<NativeWorktreeLease, "slotId" | "leaseId">): boolean {
-    if (!leaseOwnedSlotState()) return false;
+  /** What resolves this lease's quarantine under Lease-owned slot state, if it still holds the slot. */
+  quarantinedLeaseOutlook(lease: Pick<NativeWorktreeLease, "slotId" | "leaseId">): ReturnType<typeof rebuildOutlook> | null {
+    if (!leaseOwnedSlotState()) return null;
     const slot = this.store.slot(lease.slotId);
-    return slot?.state === "quarantined" && slot.activeLeaseId === lease.leaseId;
+    return slot?.state === "quarantined" && slot.activeLeaseId === lease.leaseId ? rebuildOutlook(slot) : null;
   }
 }
 

@@ -347,10 +347,10 @@ async function realDirectoryNames(absolute: string): Promise<string[]> {
 }
 
 /**
- * The paths on disk that saved Preserved dependency paths name and that Git ignores: each one
- * is an ignored entry, or lies inside one, such as `.next/cache` inside an ignored `.next`.
- * Patterns are matched one segment at a time, reading only the directories a pattern names,
- * and never through a symbolic link.
+ * The ignored paths covered by saved Preserved dependency paths. A match inside a collapsed
+ * ignored entry keeps just the matched path. A match on a directory with tracked contents
+ * keeps the ignored entries beneath it. Patterns are matched one segment at a time, reading
+ * only the directories a pattern names, and never through a symbolic link.
  */
 export async function matchPreservedPaths(path: string, globs: readonly string[], ignored: readonly string[]): Promise<string[]> {
   const found = new Set<string>();
@@ -367,13 +367,18 @@ export async function matchPreservedPaths(path: string, globs: readonly string[]
           if (!matchesSegment(name, segment)) continue;
           const relative = directory ? `${directory}/${name}` : name;
           const info = await fsLstat(join(path, relative)).catch(missing);
-          if (!info || (!last && (info.isSymbolicLink() || !info.isDirectory()))) continue;
-          next.push(relative);
+          if (!info) continue;
+          if (!last) {
+            if (info.isDirectory()) next.push(relative);
+          } else if (ignored.some((entry) => within(relative, entry))) {
+            found.add(relative);
+          } else if (info.isDirectory()) {
+            for (const entry of ignored) if (within(entry, relative)) found.add(entry);
+          }
         }
       }
       current = next;
     }
-    for (const relative of current) if (ignored.some((entry) => within(relative, entry))) found.add(relative);
   }
   return [...found];
 }

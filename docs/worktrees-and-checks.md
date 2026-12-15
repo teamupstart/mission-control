@@ -1737,7 +1737,8 @@ The new layer is the previous layer that still exists, plus what appeared betwee
 listings, plus the paths matching **Preserved dependency paths**. Cleanup at acquisition and
 return checks the saved paths before deleting ignored output. A matching ignored path survives
 even if it is missing from the layer record, including during an upgrade or when it first appears
-during a lease. Mission Control removes [recorded env copies](#env-files) when the lease returns,
+during a lease. A rule naming a directory also keeps ignored entries inside it when the directory
+contains tracked files. Mission Control removes [recorded env copies](#env-files) when the lease returns,
 even if a preservation rule matches the file or its parent directory.
 
 The layer repairs itself without a person:
@@ -1823,11 +1824,12 @@ the sweep enforces.
   A slot whose task was deleted has no archive left to capture, so the same cleanup rebuilds it
   like any lease-free slot, and its card no longer shows the archive hold. A slot held for
   [unverified env files](#env-files) waits for an operator.
-- **A check hand-back that quarantines.** When returning a check's slot quarantines it, the check
-  lets its lease go and the slot is rebuilt like any other. The run is never held for it. A
-  proved run keeps its verdict, and its row carries the background-cleanup note described under
-  [Proved check results](#proved-check-results). A run that was not proved has its result
-  withheld, as when any hand-back fails, and the check is retried on another slot.
+- **A check hand-back that quarantines.** When the pool can rebuild a returned check's slot,
+  the check lets the lease go and the pool rebuilds the slot in the background. A slot held for
+  [unverified env files](#env-files) reports the recovery it needs and keeps its lease live so
+  reclamation can retry the return after an operator resolves the hold. A
+  [proved run](#proved-check-results) keeps its verdict in either case. A run that could not be
+  proved has its result withheld and can retry on another slot once the lease is resolved.
 - **Record and notice.** Every rebuild is logged with the finding behind it, and the pool keeps a
   day of them. Three or more in one pool within a day show a notice on the pool in Settings >
   Worktrees, such as "3 slots rebuilt automatically in the last day". It is a notice to read,

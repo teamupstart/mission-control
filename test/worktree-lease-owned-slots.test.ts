@@ -305,6 +305,38 @@ test("an upgraded active slot keeps a configured path when it returns with an un
   assert.equal(onlySlot(m).preparedLayer, null, "a later acquisition still needs to establish the layer");
 });
 
+test("an upgraded slot preserves ignored descendants of a configured tracked directory", async (t) => {
+  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+  const fixture = repository("lease-owned-upgraded-parent-");
+  for (const directory of ["apps/web", "apps/web-other"]) {
+    mkdirSync(join(fixture.origin, directory), { recursive: true });
+  }
+  const sha = advance(fixture, {
+    ".gitignore": "/apps/web/cache/\n/apps/web-other/cache/\n",
+    "apps/web/index.js": "// app\n",
+    "apps/web-other/index.js": "// other app\n",
+  });
+  const m = manager({ preservePaths: ["apps/web"] });
+  const old = leased(await acquire(m, fixture.clone, sha, "manual", "old-manual")).lease;
+  for (const directory of ["apps/web/cache", "apps/web-other/cache"]) {
+    mkdirSync(join(old.path, directory));
+    writeFileSync(join(old.path, directory, "data"), "cache\n");
+  }
+  assert.equal(onlySlot(m).preparedLayer, null);
+
+  setLeaseOwned(true);
+  assert.equal((await m.release(old)).outcome, "released");
+  const kept = join(old.path, "apps/web/cache/data");
+  assert.equal(readFileSync(kept, "utf8"), "cache\n");
+  assert.equal(existsSync(join(old.path, "apps/web-other/cache")), false);
+
+  const upgraded = leased(await acquire(m, fixture.clone, sha, "manual", "upgraded-manual")).lease;
+  assert.equal(upgraded.slotId, old.slotId);
+  assert.equal(readFileSync(kept, "utf8"), "cache\n");
+  assert.deepEqual(onlySlot(m).preparedLayer, ["apps/web/cache"]);
+  assert.equal((await m.release(upgraded)).outcome, "released");
+});
+
 test("return keeps a newly created ignored path covered by a preservation rule saved during the lease", async () => {
   const fixture = repository("lease-owned-preserve-during-lease-");
   let preservePaths: readonly string[] = [];

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, test, type TestContext } from "node:test";
 import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
@@ -11,6 +11,7 @@ import { reloadFeatureFlags } from "../src/server/feature-flags/index.ts";
 import { buildClaimEnvironment } from "../src/server/worktrees/claim.ts";
 import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
 import {
+  OBSERVATION_REBUILD_AFTER_MS,
   WorktreeManager,
   type WorktreeAcquireResult,
   type WorktreeManagerDeps,
@@ -916,6 +917,58 @@ test("first return of a pre-upgrade preview-off lease holds an unrecorded env fi
   assert.equal((await m.release({ ...lease, slotVersion: held.version }, { ownerAuthorized: true })).outcome, "released");
   assert.equal(readFileSync(saved, "utf8"), "FROM=legacy-lease\n");
   assert.equal(readFileSync(neighbor, "utf8"), "preserved dependency");
+});
+
+test("a failed env ownership scan holds a pre-upgrade lease and leaves its env file intact", async (t) => {
+  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+  const fixture = repositoryWithEnv("lease-owned-env-scan-failure-");
+  let now = Date.now();
+  const m = manager({}, { now: () => now, mountPoints: async () => [] });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "check", "legacy-check")).lease;
+  db.prepare("UPDATE worktree_slots SET lease_env_copies = NULL WHERE id = ?").run(lease.slotId);
+  const env = join(lease.path, ".env.local");
+  writeFileSync(env, "FROM=legacy-lease\n");
+
+  // Only the env ownership scan fails. Git returns no filenames and a nonzero status.
+  const bin = tempDir("lease-owned-env-scan-git-");
+  writeFileSync(join(bin, "git"), [
+    "#!/bin/sh",
+    "for arg do",
+    `  if [ "$arg" = ':(glob)**/.env' ]; then`,
+    '    : > "${0%/*}/scan-attempted"',
+    "    exit 128",
+    "  fi",
+    "done",
+    'PATH="${PATH#*:}" exec git "$@"',
+    "",
+  ].join("\n"), { mode: 0o755 });
+  setLeaseOwned(true);
+  const originalPath = process.env.PATH;
+  let returned;
+  try {
+    process.env.PATH = bin + delimiter + (originalPath ?? "");
+    returned = await m.release(lease, { ownerAuthorized: true });
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+  assert.equal(existsSync(join(bin, "scan-attempted")), true);
+  assert.equal(returned.outcome, "refused", JSON.stringify(returned));
+  assert.match(returned.reason, /untracked env files could not be verified/);
+
+  // A stale check lease is otherwise eligible for an unattended rebuild after the grace period.
+  now += OBSERVATION_REBUILD_AFTER_MS + 1;
+  await m.rebuildQuarantined();
+  await m.settleReplacements();
+  const held = onlySlot(m);
+  assert.equal(held.state, "quarantined");
+  assert.equal(held.quarantineCategory, "env-ownership");
+  assert.equal(held.activeLeaseId, lease.leaseId);
+  assert.equal(held.leaseEnvCopies, null);
+
+  const next = leased(await acquire(m, fixture.clone, fixture.sha, "check", "next-check")).lease;
+  assert.notEqual(next.slotId, lease.slotId);
+  assert.equal(readFileSync(env, "utf8"), "FROM=legacy-lease\n");
 });
 
 test("an upgraded lease returns with its env example in an ignored dependency tree", async (t) => {

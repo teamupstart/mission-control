@@ -23,12 +23,16 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
   const muteRevision = useContext(VoiceWindow)?.state.speakerMuteRevision;
   const [loaded, setSpeaker] = useState<(SpeakerSummary & { key: string }) | null>(null);
   const speaker = loaded?.key === key ? loaded : null;
-  const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [muteError, setMuteError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
   const revision = useRef(0);
   const latestWrite = useRef(0);
-  useEffect(() => () => { latestWrite.current = 0; }, [key]);
+  useEffect(() => {
+    setMuteError(null);
+    return () => { latestWrite.current = 0; };
+  }, [key]);
   useEffect(() => {
     const read = ++revision.current;
     if (!key) return;
@@ -40,32 +44,36 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
       setBusy(false);
       if (result.ok && result.sourceKey && result.voiceId) {
         setSpeaker({ key, sourceKey: result.sourceKey, voiceId: result.voiceId, muted: !!result.muted, unavailable: result.unavailable ?? null, directAnswerUnavailable: result.directAnswerUnavailable, directAnswersOff: result.directAnswersOff });
-        setError(null);
+        setReadError(null);
       } else {
         setSpeaker(null);
-        setError(result.error ?? "Could not read this speaker.");
+        setReadError(result.error ?? "Could not read this speaker.");
       }
     });
     return () => { live = false; };
   }, [key, generation, muteRevision]);
-  const reload = useCallback(() => setGeneration(n => n + 1), []);
+  const reload = useCallback(() => {
+    setMuteError(null);
+    setGeneration(n => n + 1);
+  }, []);
   const setMuted = useCallback(async (muted: boolean) => {
     if (!speaker || busy) return false;
     const write = ++revision.current;
     latestWrite.current = write;
+    setMuteError(null);
     setBusy(true);
     setSpeaker({ ...speaker, muted });
     const result = await api.setVoiceSpeakerMuted(speaker.sourceKey, muted);
     if (latestWrite.current !== write) return false;
+    if (!result.ok) setMuteError(result.error ?? "Could not change the mute.");
     // A mute broadcast can refresh this speaker before the PUT returns. The read
     // owns the displayed state, but the caller still needs the mutation's outcome.
     if (revision.current !== write) return result.ok;
     setBusy(false);
     setSpeaker({ ...speaker, muted: result.ok ? !!result.muted : speaker.muted });
-    setError(result.ok ? null : result.error ?? "Could not change the mute.");
     return result.ok;
   }, [busy, speaker]);
-  return { speaker, error, reload, setMuted, busy };
+  return { speaker, error: muteError ?? readError, reload, setMuted, busy };
 }
 
 /**

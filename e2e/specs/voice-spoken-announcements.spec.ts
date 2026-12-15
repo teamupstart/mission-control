@@ -158,6 +158,33 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await page.getByRole("menuitemradio", { name: "Announce" }).click();
     await expect(page.getByRole("menu").getByRole("alert")).toContainText("Speaker unavailable");
     await expect(page.getByRole("menuitemradio", { name: "Announce" })).toBeChecked();
+    // Another client refreshes the speaker while this window's mute is being rejected.
+    const summaryUrl = `${daemon.baseURL}/api/voice/speakers?session=${encodeURIComponent(steve.id)}`;
+    const releaseRefresh = Promise.withResolvers<void>();
+    await page.route(summaryUrl, async route => {
+      await releaseRefresh.promise;
+      await route.continue();
+    });
+    await page.route("**/api/voice/speakers/mute", async route => {
+      await Promise.all([
+        page.waitForRequest(summaryUrl),
+        api(daemon, "/api/voice/speakers/mute", { sourceKey: identity.sourceKey, muted: false }, "PUT"),
+      ]);
+      await route.fulfill({ status: 503, json: { error: "Mute failed" } });
+    }, { times: 1 });
+    const muteError = page.getByRole("menu").getByRole("alert");
+    const mute = page.getByRole("menuitemradio", { name: "Mute" });
+    try {
+      await mute.click();
+      await expect(muteError).toHaveText("Mute failed");
+      await expect(mute).toBeDisabled();
+    } finally {
+      releaseRefresh.resolve();
+    }
+    await expect(mute).toBeEnabled();
+    await page.unroute(summaryUrl);
+    await expect(mute).not.toBeChecked();
+    await expect(muteError).toHaveText("Mute failed");
     await capture(page.getByRole("menu", { name: "Spoken announcements" }), "mute-error");
     // Let the daemon's mute broadcast refresh the speaker before the PUT response arrives.
     const releaseMute = Promise.withResolvers<void>();
@@ -168,8 +195,8 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     }, { times: 1 });
     try {
       const [refreshed] = await Promise.all([
-        page.waitForResponse(`${daemon.baseURL}/api/voice/speakers?session=${encodeURIComponent(steve.id)}`),
-        page.getByRole("menuitemradio", { name: "Mute" }).click(),
+        page.waitForResponse(summaryUrl),
+        mute.click(),
       ]);
       expect((await refreshed.json()).muted).toBe(true);
       await expect(page.getByRole("menu", { name: "Spoken announcements" })).toBeVisible();

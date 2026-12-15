@@ -431,7 +431,7 @@ export function voiceCaptures(mode: VoiceMode): boolean {
 /**
  * Whether the shortcut may open the listener's microphone over the private pipe. Only dedicated
  * Push-to-talk publishes a policy, and a hold there captures during a call, as a daemon-directed
- * hold does: call auto-mute applies to Always-on alone (Settings disables its row in Push-to-talk).
+ * hold does: call auto-mute applies to Always-on, even when the preference was set in Push-to-talk.
  */
 export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">): boolean {
   return !!state.localHoldPolicy && (state.mode === "waiting-for-key" || state.mode === "push-to-talk");

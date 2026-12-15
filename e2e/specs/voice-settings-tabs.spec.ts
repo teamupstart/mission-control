@@ -196,7 +196,7 @@ test("a settings search result opens the Voice tab that holds its control and fl
   await expect(tab(page, "Names & routing")).toHaveAttribute("aria-selected", "true");
 });
 
-test("Push-to-talk disables the Listening controls only Always-on uses, and says why", async ({ dashboard: page, daemon }) => {
+test("Push-to-talk explains which controls apply to Always-on", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
   await page.goto(daemon.baseURL + "/#/settings/voice");
   const listening = panel(page, "Listening");
@@ -208,7 +208,7 @@ test("Push-to-talk disables the Listening controls only Always-on uses, and says
   await expect(ending.getByRole("combobox", { name: "Cancel window" })).toBeEnabled();
   await expect(ending.getByRole("textbox", { name: "Separator word" })).toBeDisabled();
   await expect(ending.locator('[data-anchor="voice/separator"]')).toContainText("Applies to Always-on listening. In Push-to-talk the word is ordinary speech.");
-  await expect(listening.getByRole("checkbox", { name: "Auto-mute on calls" })).toBeDisabled();
+  await expect(listening.getByRole("checkbox", { name: "Auto-mute on calls" })).toBeEnabled();
   await expect(listening.locator('[data-anchor="voice/auto-mute"]')).toContainText("Applies to Always-on listening.");
   await expect(listening.locator('[data-anchor="voice/hotkey"]')).toContainText("Push-to-talk hotkey");
   await capture(page, "listening-push-to-talk");

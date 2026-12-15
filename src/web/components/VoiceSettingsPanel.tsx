@@ -634,6 +634,8 @@ export function VoiceSettingsPanel({
   const detection = voice?.capabilities["call-detection"];
   const pollFailed = detection?.reason?.startsWith(VOICE_CALL_POLL_RETRY) ||
     detection?.reason?.startsWith("CoreAudio input query failed"); // Older desktop shells.
+  const detectionUnavailable = detection?.available === false && !pollFailed;
+  const autoMute = config?.autoMuteDuringCalls ?? true;
   const seconds = config?.cancelWindow.seconds ?? 4;
   const lengths = CANCEL_WINDOW_CHOICES.includes(seconds as (typeof CANCEL_WINDOW_CHOICES)[number])
     ? CANCEL_WINDOW_CHOICES
@@ -715,13 +717,16 @@ export function VoiceSettingsPanel({
       <div className="kb-row" data-anchor="voice/auto-mute">
         <div className="kb-row-text">
           <span className="kb-row-label">Auto-mute on calls</span>
-          <span className="kb-row-desc">{dedicated ? "Applies to Always-on listening." : voice?.capabilities["call-detection"]?.reason}</span>
+          <span className="kb-row-desc">
+            Applies to Always-on listening. Push-to-talk still works during calls.
+            {detection?.reason ? ` ${detection.reason}` : detectionUnavailable && " Call detection is unavailable."}
+          </span>
         </div>
         <div className="kb-row-controls">
-          <ConsoleSwitch label="Auto-mute on calls" tone="ok" checked={config?.autoMuteDuringCalls ?? true}
-            disabled={!config || dedicated || (detection?.available === false && !pollFailed)}
+          <ConsoleSwitch label="Auto-mute on calls" tone="ok" checked={autoMute}
+            disabled={!config || (detectionUnavailable && !autoMute)}
             onChange={autoMuteDuringCalls => void update({ autoMuteDuringCalls })}
-            tooltip="Stop listening while another app is using the microphone" />
+            tooltip="Pause Always-on listening while another app is using the microphone" />
         </div>
       </div>
     </div>

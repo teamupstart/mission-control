@@ -18,8 +18,10 @@ test("Push-to-talk indicators show hold and release guidance with or without the
     await page.getByRole("checkbox", { name: "Floating button" }).check();
     await page.getByRole("checkbox", { name: "Status line" }).uncheck();
     await openVoiceTab(page, "Listening");
+    const savedMode = page.waitForResponse(response =>
+      response.url() === daemon.baseURL + "/api/voice/config" && response.request().method() === "PUT");
     await page.getByRole("combobox", { name: "Listening mode" }).selectOption("push-to-talk");
-    await expect(page.getByRole("checkbox", { name: "Auto-mute on calls" })).toBeDisabled();
+    expect((await savedMode).ok()).toBe(true);
     const { state } = await (await page.request.get(daemon.baseURL + "/api/voice/mute")).json();
     // A real listener polls its directive right after its hello; without one no hold can capture.
     await listenerDirective(daemon);

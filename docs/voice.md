@@ -1542,11 +1542,21 @@ search result opens the tab that holds its control before highlighting it.
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
 
-In Push-to-talk, End-of-speech delay, Separator word, Auto-mute on calls and Ask aloud are
+In Push-to-talk, End-of-speech delay, Separator word and Ask aloud are
 disabled and keep their saved values, and each says why: End-of-speech delay reads “Applies to
 Always-on listening. Push-to-talk ends on key release.”, Separator word reads “Applies to Always-on
-listening. In Push-to-talk the word is ordinary speech.”, Auto-mute on calls reads “Applies to
-Always-on listening.”, and Ask aloud reads “Ask aloud requires Always-on listening.”
+listening. In Push-to-talk the word is ordinary speech.”, and Ask aloud reads “Ask aloud requires
+Always-on listening.”
+
+**Auto-mute on calls** is on by default and pauses Always-on listening when another app
+uses the microphone. Change it from either listening mode under **Listening > Microphone**.
+Changes save immediately and carry across dashboard reloads and daemon restarts. Push-to-talk
+still captures when you hold the shortcut during a call. The [spoken replies hold](#holding-spoken-replies-during-a-call-preview)
+has its own switch under **Spoken replies**.
+
+When the desktop reports that call detection is unsupported, the row explains why. You can
+turn a saved on preference off. Turning it on again requires a desktop that supports detection.
+A temporary polling error leaves the switch editable while the desktop retries.
 
 **Input device** chooses the microphone (`inputDevice`): **Built-in microphone**
 (`built-in`, the default), **macOS default input** (`system-default`), or one of the devices the

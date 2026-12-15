@@ -2040,6 +2040,7 @@ async function restIssueCall(
   try {
     const res = await fetch(`https://${siteHost(cfg.site)}${path}`, {
       method: init.method,
+      redirect: "manual",
       headers: {
         authorization: `Basic ${basic}`,
         accept: "application/json",
@@ -2468,7 +2469,7 @@ async function inspectDeleteClose(
       alreadyClosed,
       transitions,
       configuredTargetStatus,
-      defaultTransitionId: matchedConfigured?.id ?? null,
+      defaultTransitionId: alreadyClosed ? null : (matchedConfigured?.id ?? null),
     },
   };
 }

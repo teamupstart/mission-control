@@ -625,6 +625,7 @@ import { pushTask } from "./task-sources/push.ts";
 import {
   deleteTaskWithSourceClose,
   dismissTaskSourceCloseRecovery,
+  hasAnyTaskSourceCloseRecord,
   hasPendingTaskSourceCloseRecovery,
   inspectTaskSourceClose,
 } from "./task-sources/delete-close.ts";
@@ -12423,7 +12424,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     "/api/tasks/:id/delete-with-source-close",
     async (c) => {
       const id = c.req.param("id");
-      if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
+      const flagOn = featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
+      if (!flagOn && !hasAnyTaskSourceCloseRecord(id)) {
         return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
       }
       if (sessionControlCallerRefusal(c) !== null) {
@@ -12431,9 +12433,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       const parsed = await parseBody(c, DeleteTaskWithSourceCloseSchema);
       if (!parsed.ok) return parsed.res;
-      const r = await deleteTaskWithSourceClose(id, parsed.data, tasks, registry);
+      const r = await deleteTaskWithSourceClose(id, parsed.data, tasks, registry, undefined, {
+        requireExistingRecovery: !featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID),
+      });
       if (r.ok) return c.json(r);
       switch (r.kind) {
+        case "disabled":
+          return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
         case "not_found":
           return c.json({ ok: false, error: r.error, recovery: r.recovery }, 404);
         case "conflict":

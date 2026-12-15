@@ -2412,11 +2412,12 @@ export const DeleteTaskWithSourceCloseSchema = z.object({
   confirmAlreadyClosed: z.boolean().optional(),
   /**
    * Explicit recovery override after an unknown outcome:
-   * - `default`: run any step not yet confirmed done
-   * - `skip-comment`: operator verified the comment already landed upstream; skip re-commenting
+   * - `default`: run any step not yet confirmed done (refuses to re-run `unknown` steps)
+   * - `retry-unknown`: operator verified upstream that an unknown step did not land; retry it
+   * - `skip-comment`: operator verified the comment already landed upstream; record it delivered and skip re-commenting
    * - `skip-close`: operator verified the item is already closed upstream; skip re-closing
    */
-  recoveryAction: z.enum(["default", "skip-comment", "skip-close"]).default("default"),
+  recoveryAction: z.enum(["default", "retry-unknown", "skip-comment", "skip-close"]).default("default"),
 });
 export type DeleteTaskWithSourceClose = z.infer<typeof DeleteTaskWithSourceCloseSchema>;
 

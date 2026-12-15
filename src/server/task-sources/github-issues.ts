@@ -916,7 +916,7 @@ async function inspectDeleteClose(
   cfg: GithubIssuesConfig,
   ref: TaskSourceRef,
   ctx: WritebackContext,
-  _opts?: { localOnly?: boolean },
+  opts?: { localOnly?: boolean },
 ): Promise<ProviderDeleteCloseInspection> {
   const itemTarget = deleteCloseIssueTarget(cfg, ref);
   if (!itemTarget.ok) {
@@ -937,10 +937,58 @@ async function inspectDeleteClose(
     };
   }
   const repoLabel = itemTarget.repo || ready.target.repo;
+  const host = itemTarget.host ?? "github.com";
   const destinationLabel =
     itemTarget.host && itemTarget.host !== "github.com"
       ? `GitHub issue ${itemTarget.host}/${ref.externalId}`
       : `GitHub issue ${ref.externalId}`;
+  if (opts?.localOnly) {
+    return {
+      supported: true,
+      reasonCode: "ok",
+      unsupportedReason: null,
+      destinationLabel,
+      github: {
+        repo: repoLabel,
+        defaultCloseReason: "not-planned",
+        deferred: true,
+      },
+    };
+  }
+  // Verify `gh` CLI authentication for the target host before offering live upstream closure,
+  // so an unsigned-in host fails cleanly during opt-in while leaving local deletion available.
+  const authRes = await run(ghBin(), ["auth", "status", "--hostname", host], {
+    cwd: ctx.repoRoot,
+    timeoutMs: GH_TIMEOUT_MS,
+  });
+  const gone = repoRootGone(authRes);
+  if (gone) {
+    return {
+      supported: false,
+      reasonCode: "config_invalid",
+      unsupportedReason: gone,
+      destinationLabel,
+    };
+  }
+  if (authRes.outcomeUnknown) {
+    return {
+      supported: false,
+      reasonCode: "upstream_error",
+      unsupportedReason: `Could not confirm GitHub CLI authentication for ${host} - check \`gh auth status\` and try again.`,
+      destinationLabel,
+    };
+  }
+  if (authRes.code !== 0) {
+    const loginCmd = host === "github.com" ? "gh auth login" : `gh auth login --hostname ${host}`;
+    const rawDetail = (authRes.stderr || authRes.stdout).trim().split("\n")[0] ?? "";
+    const detail = rawDetail ? ` (${sanitizeProviderDiagnostic(rawDetail).slice(0, 300)})` : "";
+    return {
+      supported: false,
+      reasonCode: "credentials_unavailable",
+      unsupportedReason: `GitHub CLI is not authenticated for ${host} - run \`${loginCmd}\`${detail}. You can still delete the local backlog task.`,
+      destinationLabel,
+    };
+  }
   return {
     supported: true,
     reasonCode: "ok",

@@ -376,6 +376,8 @@ export interface ProviderDeleteCloseInspection {
   github?: {
     repo: string;
     defaultCloseReason: GithubDeleteCloseReason;
+    /** True when inspected locally without checking `gh` auth yet (until the operator opts in). */
+    deferred?: boolean;
   };
   jira?: {
     site: string;

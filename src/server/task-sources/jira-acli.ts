@@ -465,7 +465,7 @@ export async function acliInspectDeleteClose(
       alreadyClosed,
       transitions,
       configuredTargetStatus,
-      defaultTransitionId: matchedConfigured?.id ?? null,
+      defaultTransitionId: alreadyClosed ? null : (matchedConfigured?.id ?? null),
     },
   };
 }
@@ -523,6 +523,12 @@ export async function acliPreflightDeleteClose(
       alreadyClosed: false,
       resolvedTargetName: dest,
       resolvedTransitionId: matched.transition.id,
+    };
+  }
+  if (input.jiraTransitionId?.trim()) {
+    return {
+      ok: false,
+      error: `acli does not list transitions for ${key}, so explicit transition id ${input.jiraTransitionId.trim()} cannot be verified. Re-enter a target Jira status name and try again`,
     };
   }
   if (!wantedStatus) {
@@ -605,6 +611,15 @@ export async function acliCloseDeleteItem(
     if (read.status.toLowerCase() === destination.toLowerCase()) {
       return { error: null, outcomeUnknown: false, detail: `already "${read.status}"`, alreadyClosed: true };
     }
+  } else if (input.jiraTransitionId?.trim()) {
+    return {
+      ...writeResult(
+        writebackRefusal(
+          `acli does not list transitions for ${key}, so explicit transition id ${input.jiraTransitionId.trim()} cannot be verified. Re-enter a target Jira status name and try again`,
+        ),
+      ),
+      alreadyClosed: false,
+    };
   }
   if (!destination) {
     return {
@@ -644,8 +659,16 @@ export async function acliCloseDeleteItem(
     const message = record(response)?.message;
     const reason =
       res.stderr.trim() ||
-      (typeof message === "string" ? message : "the confirming read still shows another status");
-    return refused(confirmed.status, writeDiagnostic(reason).slice(0, 500));
+      (typeof message === "string"
+        ? message
+        : `the confirming read showed "${confirmed.status}" instead of "${destination}"`);
+    // The transition command exited 0 with no write error; a disagreeing read may reflect
+    // eventual consistency or someone reopening the issue, so classify as unknown rather than
+    // inviting an automatic retry that could undo a human change.
+    return {
+      ...writeResult(unknownWrite(key, cfg, `the move could not be confirmed - ${writeDiagnostic(reason).slice(0, 500)}`)),
+      alreadyClosed: false,
+    };
   }
   return { error: null, outcomeUnknown: false, detail: `moved to "${confirmed.status}"`, alreadyClosed: false };
 }

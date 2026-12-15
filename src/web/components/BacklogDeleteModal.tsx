@@ -125,6 +125,7 @@ export function BacklogDeleteModalView({
   }, [jira?.transitions, jiraTransitionId]);
 
   const jiraDeferred = Boolean(jira?.deferred);
+  const githubDeferred = Boolean(github?.deferred);
   const jiraTargetReady = useMemo(() => {
     if (!jira) return true;
     if (jira.deferred) return false;
@@ -145,11 +146,13 @@ export function BacklogDeleteModalView({
   const canConfirmClose =
     !busy &&
     !loadingInspection &&
+    !githubDeferred &&
     Boolean(inspection?.supported) &&
     (!isJira || recoveryCloseAlreadyDone || jiraTargetReady);
   const canConfirmSkipClose =
     !busy &&
     !loadingInspection &&
+    !githubDeferred &&
     Boolean(inspection?.supported);
   const canEditJiraTargetInRecovery =
     inRecovery && isJira && !recoveryCloseAlreadyDone && Boolean(inspection?.supported);
@@ -350,7 +353,7 @@ export function BacklogDeleteModalView({
                         Current Jira status: <strong>{jira.currentStatus}</strong>
                       </p>
                     )}
-                    {jira.alreadyClosed && (
+                    {jira.alreadyClosed && jiraWillAlreadyBeClosed && (
                       <p className="backlog-delete-callout is-info" role="status">
                         {jira.issueKey} is already in &ldquo;{jira.currentStatus}&rdquo;. Confirming
                         preserves its current Jira status
@@ -405,6 +408,16 @@ export function BacklogDeleteModalView({
                         />
                       </label>
                     )}
+                    <Tooltip label="Refresh live Jira status and available workflow transitions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={onRecheck}
+                        disabled={busy !== null || loadingInspection}
+                      >
+                        Re-check transitions
+                      </button>
+                    </Tooltip>
                   </>
                 )}
               </div>
@@ -495,23 +508,29 @@ export function BacklogDeleteModalView({
                 {closeUpstream && (
                   <div className="backlog-delete-controls">
                     {github && (
-                      <label className="field" htmlFor={ghReasonId}>
-                        <span className="field-label">GitHub close state</span>
-                        <Tooltip label="Choose whether GitHub marks the issue closed as not planned or completed">
-                          <select
-                            id={ghReasonId}
-                            className="field-input"
-                            value={githubCloseReason}
-                            onChange={(e) =>
-                              onGithubCloseReasonChange(e.target.value as GithubDeleteCloseReason)
-                            }
-                            disabled={busy !== null}
-                          >
-                            <option value="not-planned">Not planned</option>
-                            <option value="completed">Completed</option>
-                          </select>
-                        </Tooltip>
-                      </label>
+                      githubDeferred || loadingInspection ? (
+                        <p className="field-hint" role="status">
+                          Checking GitHub CLI authentication…
+                        </p>
+                      ) : (
+                        <label className="field" htmlFor={ghReasonId}>
+                          <span className="field-label">GitHub close state</span>
+                          <Tooltip label="Choose whether GitHub marks the issue closed as not planned or completed">
+                            <select
+                              id={ghReasonId}
+                              className="field-input"
+                              value={githubCloseReason}
+                              onChange={(e) =>
+                                onGithubCloseReasonChange(e.target.value as GithubDeleteCloseReason)
+                              }
+                              disabled={busy !== null}
+                            >
+                              <option value="not-planned">Not planned</option>
+                              <option value="completed">Completed</option>
+                            </select>
+                          </Tooltip>
+                        </label>
+                      )
                     )}
 
                     {jira && (
@@ -526,7 +545,7 @@ export function BacklogDeleteModalView({
                             Current Jira status: <strong>{jira.currentStatus}</strong>
                           </p>
                         )}
-                        {jira.alreadyClosed && (
+                        {jiraWillAlreadyBeClosed && (
                           <p className="backlog-delete-callout is-info" role="status">
                             {jira.issueKey} is already in &ldquo;{jira.currentStatus}&rdquo;. Confirming
                             preserves its current Jira status
@@ -569,19 +588,32 @@ export function BacklogDeleteModalView({
                           ) : null
                         ) : (
                           <label className="field" htmlFor={jiraStatusInputId}>
-                            <span className="field-label">Target Jira status</span>
+                            <span className="field-label">
+                              Target Jira status
+                              {jira.alreadyClosed && (
+                                <>
+                                  {" "}
+                                  <span className="field-hint">optional</span>
+                                </>
+                              )}
+                            </span>
                             <input
                               id={jiraStatusInputId}
                               className="field-input"
                               type="text"
-                              placeholder="e.g. Done, Won't Do, Closed"
+                              placeholder={
+                                jira.alreadyClosed
+                                  ? `Leave blank to keep ${jira.currentStatus ?? "current status"}`
+                                  : "e.g. Done, Won't Do, Closed"
+                              }
                               value={jiraTargetStatus}
                               onChange={(e) => onJiraTargetStatusChange(e.target.value)}
                               disabled={busy !== null}
                             />
                             <span className="field-hint">
-                              Jira workflows vary by project and acli does not list transitions for this
-                              issue. Enter the exact status name to move {jira.issueKey} to.
+                              {jira.alreadyClosed
+                                ? `Leave blank to preserve "${jira.currentStatus ?? "current status"}", or enter a status name to move ${jira.issueKey}.`
+                                : `Jira workflows vary by project and acli does not list transitions for this issue. Enter the exact status name to move ${jira.issueKey} to.`}
                             </span>
                           </label>
                         )}
@@ -666,9 +698,23 @@ export function BacklogDeleteModalView({
                 </Tooltip>
               )}
             {recovery.status === "unknown" &&
+              recovery.commentState === "unknown" &&
+              recoveryCloseAlreadyDone && (
+                <Tooltip label="Confirm the comment already landed upstream and delete the local task without re-posting">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => onSubmitClose("skip-comment")}
+                    disabled={!canConfirmSkipClose}
+                  >
+                    Finish without re-posting
+                  </button>
+                </Tooltip>
+              )}
+            {recovery.status === "unknown" &&
               recovery.closeState === "unknown" &&
               recovery.commentState === "pending" &&
-              Boolean(recovery.reasonText) && (
+              trimmedReason.length > 0 && (
                 <Tooltip label="Post your reason comment without repeating the close, then delete the local task">
                   <button
                     type="button"
@@ -684,7 +730,7 @@ export function BacklogDeleteModalView({
               <button
                 type="button"
                 className="btn btn-danger"
-                onClick={() => onSubmitClose("default")}
+                onClick={() => onSubmitClose(recovery.status === "unknown" ? "retry-unknown" : "default")}
                 disabled={!canConfirmClose}
               >
                 {retryButtonLabel()}
@@ -762,12 +808,18 @@ export function BacklogDeleteModal({
 
   const operationKeyRef = useRef<string>(freshOperationKey());
   const mountedRef = useRef(true);
+  const reasonDirtyRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  const handleReasonChange = useCallback((next: string): void => {
+    reasonDirtyRef.current = true;
+    setReason(next);
   }, []);
 
   const loadInspection = useCallback(
@@ -787,21 +839,18 @@ export function BacklogDeleteModal({
         setRecovery(info.recovery);
         operationKeyRef.current = info.recovery.operationKey;
         setCloseUpstream(true);
-        if (info.recovery.reasonText) setReason(info.recovery.reasonText);
+        if (!reasonDirtyRef.current && info.recovery.reasonText) setReason(info.recovery.reasonText);
         if (info.recovery.providerKind === "github-issues") {
           setGithubCloseReason(info.recovery.closeTarget === "completed" ? "completed" : "not-planned");
         }
         if (info.recovery.providerKind === "jira") {
           if (info.jira && !info.jira.deferred) {
             if (info.jira.alreadyClosed) {
-              // If an uncertain Jira transition actually succeeded upstream, clear stale
-              // target fields so the already-closed confirmation path is immediately ready.
-              const stillAvailable = Boolean(
-                info.recovery.jiraTransitionId &&
-                  info.jira.transitions?.some((t) => t.id === info.recovery!.jiraTransitionId),
-              );
-              setJiraTransitionId(stillAvailable ? (info.recovery.jiraTransitionId ?? "") : "");
-              setJiraTargetStatus(stillAvailable ? info.recovery.closeTarget : "");
+              // Never pre-select a transition or target status for an already-closed issue;
+              // keep both blank so confirming preserves its existing upstream closure unless
+              // the operator explicitly selects a new target.
+              setJiraTransitionId("");
+              setJiraTargetStatus("");
             } else if (info.jira.transitions !== null) {
               const stillAvailable = Boolean(
                 info.recovery.jiraTransitionId &&
@@ -818,20 +867,26 @@ export function BacklogDeleteModal({
             if (info.recovery.closeTarget) setJiraTargetStatus(info.recovery.closeTarget);
           }
         }
-        // If a local-only initial inspection uncovered pending recovery for a Jira task,
-        // fetch live status & transitions immediately so recovery controls are populated.
-        if (opts?.localOnly && info.jira?.deferred) {
+        // If a local-only initial inspection uncovered pending recovery, fetch live provider
+        // details immediately so recovery controls are populated.
+        if (opts?.localOnly && (info.jira?.deferred || info.github?.deferred)) {
           void loadInspection({ localOnly: false });
         }
       } else if (info.jira && !info.jira.deferred) {
-        // Never pre-select the checkbox; only seed provider-native controls when the source
-        // itself names a valid transition or status.
-        if (info.jira.defaultTransitionId) {
-          setJiraTransitionId(info.jira.defaultTransitionId);
-        } else {
+        // Never pre-select the checkbox. For already-closed issues, leave target fields
+        // unselected so confirming preserves the existing closure unless the operator
+        // explicitly picks a different transition or status.
+        if (info.jira.alreadyClosed) {
           setJiraTransitionId("");
+          setJiraTargetStatus("");
+        } else {
+          if (info.jira.defaultTransitionId) {
+            setJiraTransitionId(info.jira.defaultTransitionId);
+          } else {
+            setJiraTransitionId("");
+          }
+          setJiraTargetStatus(info.jira.transitions === null ? (info.jira.configuredTargetStatus ?? "") : "");
         }
-        setJiraTargetStatus(info.jira.transitions === null ? (info.jira.configuredTargetStatus ?? "") : "");
       } else if (info.github) {
         setGithubCloseReason(info.github.defaultCloseReason);
       }
@@ -850,7 +905,7 @@ export function BacklogDeleteModal({
 
   function handleCloseUpstreamChange(checked: boolean): void {
     setCloseUpstream(checked);
-    if (checked && inspection?.jira?.deferred && !loadingInspection) {
+    if (checked && (inspection?.jira?.deferred || inspection?.github?.deferred) && !loadingInspection) {
       void loadInspection({ localOnly: false });
     }
   }
@@ -945,7 +1000,7 @@ export function BacklogDeleteModal({
       onGithubCloseReasonChange={setGithubCloseReason}
       onJiraTransitionIdChange={setJiraTransitionId}
       onJiraTargetStatusChange={setJiraTargetStatus}
-      onReasonChange={setReason}
+      onReasonChange={handleReasonChange}
       onRecheck={() => void loadInspection({ localOnly: false })}
       onDeleteLocalOnly={() => void deleteLocalOnly()}
       onSubmitClose={(action) => void submitClose(action)}

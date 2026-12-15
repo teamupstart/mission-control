@@ -8634,6 +8634,11 @@ export class TaskManager {
         };
       }
     }
+    // Re-check after all async teardown awaits so a source close that entered inFlight
+    // cannot race with the final row deletion commit.
+    if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     try {
       this.registry.removeTask(id, opts?.beforeCommit ? { beforeCommit: opts.beforeCommit } : undefined);
     } catch (error) {

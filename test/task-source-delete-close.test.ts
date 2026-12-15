@@ -192,14 +192,17 @@ function setGhScript(script: Record<string, unknown>): void {
 }
 
 function readGhCalls(): Array<{ argv: string[]; cwd: string }> {
+  let raw: string;
   try {
-    return readFileSync(ghLogPath, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
-  } catch {
-    return [];
+    raw = readFileSync(ghLogPath, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
   }
+  return raw
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
 }
 
 function setAcliState(state: Record<string, unknown>): void {
@@ -207,14 +210,17 @@ function setAcliState(state: Record<string, unknown>): void {
 }
 
 function readAcliCalls(): Array<{ argv: string[]; cwd: string }> {
+  let raw: string;
   try {
-    return readFileSync(acliLogPath, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
-  } catch {
-    return [];
+    raw = readFileSync(acliLogPath, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
   }
+  return raw
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
 }
 
 function configureSources(sources: unknown[]): void {
@@ -698,7 +704,7 @@ test("GitHub already-closed issue (exit 0 and exit 1) preserves closure, records
   const skipBody = await skipHttp.json();
   assert.equal(skipBody.ok, true);
   assert.equal(skipBody.alreadyClosed, true);
-  assert.equal(skipBody.commentPosted, false);
+  assert.equal(skipBody.commentPosted, true, "skip-comment records the verified comment as delivered");
   assert.equal(readGhCalls().length, beforeSkip, "skip-comment makes zero extra provider calls");
   assert.equal(getTask(unkTask.id), undefined);
 });
@@ -978,7 +984,16 @@ test("Jira REST without reason posts zero comments, handles already-closed and u
   assert.equal(failSent.filter((s) => s.url.endsWith("/transitions")).length, 0);
 
   const { result: alreadyCommentOk, sent: okSent } = await withScriptedJiraRest(
-    [{ status: 201, body: { id: "c-98" } }],
+    [
+      {
+        status: 200,
+        body: {
+          fields: { status: { name: "Done", statusCategory: { key: "done" } } },
+          transitions: [],
+        },
+      },
+      { status: 201, body: { id: "c-98" } },
+    ],
     () =>
       deleteTaskWithSourceClose(
         tAlreadyReason.id,
@@ -995,8 +1010,9 @@ test("Jira REST without reason posts zero comments, handles already-closed and u
   assert.equal(alreadyCommentOk.ok, true);
   assert.equal(alreadyCommentOk.alreadyClosed, true);
   assert.equal(alreadyCommentOk.commentPosted, true);
-  assert.equal(okSent.length, 1, "retry posts only the comment with zero extra preflight/transition calls");
-  assert.equal(okSent[0]!.url.endsWith("/comment"), true);
+  assert.equal(okSent.filter((s) => s.method === "GET").length, 1, "retry re-verifies already-closed status read-only");
+  assert.equal(okSent.filter((s) => s.url.endsWith("/comment")).length, 1, "retry posts the comment once");
+  assert.equal(okSent.filter((s) => s.url.endsWith("/transitions")).length, 0, "retry sends zero transitions");
   assert.equal(getTask(tAlreadyReason.id), undefined);
 
   // Unknown comment outcome (thrown socket error) -> recovery skip-comment completes transition only.
@@ -1046,7 +1062,7 @@ test("Jira REST without reason posts zero comments, handles already-closed and u
       ),
   );
   assert.equal(skippedRes.ok, true);
-  assert.equal(skippedRes.commentPosted, false);
+  assert.equal(skippedRes.commentPosted, true, "skip-comment records the verified comment as delivered");
   assert.equal(skippedRes.deleted, true);
   assert.equal(skippedSent.filter((s) => s.url.endsWith("/comment")).length, 0);
   assert.equal(skippedSent.filter((s) => s.url.endsWith("/transitions")).length, 1);
@@ -1627,7 +1643,7 @@ test("BacklogDeleteModalView renders GitHub checked, Jira live transitions, unsu
     githubCloseReason: "not-planned",
     jiraTransitionId: "",
     jiraTargetStatus: "",
-    reason: "",
+    reason: "Operator note",
     busy: null,
     actionError: null,
     onCloseUpstreamChange: noop,
@@ -1647,6 +1663,64 @@ test("BacklogDeleteModalView renders GitHub checked, Jira live transitions, unsu
   assert.match(recoveryHtml, /Retry after checking/);
   assert.match(recoveryHtml, /Delete local task only/);
   assert.match(recoveryHtml, /Keep task/);
+
+  // 4b. Clearing reason hides "Post reason & delete"; confirmed close + unknown comment offers "Finish without re-posting"
+  const clearedReasonHtml = renderModal({
+    task: baseTask,
+    inspection: { ...ghInspection, recovery: unknownRecovery },
+    loadingInspection: false,
+    inspectionError: null,
+    recovery: unknownRecovery,
+    closeUpstream: true,
+    githubCloseReason: "not-planned",
+    jiraTransitionId: "",
+    jiraTargetStatus: "",
+    reason: "",
+    busy: null,
+    actionError: null,
+    onCloseUpstreamChange: noop,
+    onGithubCloseReasonChange: noop,
+    onJiraTransitionIdChange: noop,
+    onJiraTargetStatusChange: noop,
+    onReasonChange: noop,
+    onRecheck: noop,
+    onDeleteLocalOnly: noop,
+    onSubmitClose: noop,
+    onDismissRecovery: noop,
+    onClose: noop,
+  });
+  assert.doesNotMatch(clearedReasonHtml, /Post reason &amp; delete/);
+
+  const unknownCommentAfterClose: TaskSourceCloseRecovery = {
+    ...unknownRecovery,
+    closeState: "already-closed",
+    commentState: "unknown",
+  };
+  const finishNoRepostHtml = renderModal({
+    task: baseTask,
+    inspection: { ...ghInspection, recovery: unknownCommentAfterClose },
+    loadingInspection: false,
+    inspectionError: null,
+    recovery: unknownCommentAfterClose,
+    closeUpstream: true,
+    githubCloseReason: "not-planned",
+    jiraTransitionId: "",
+    jiraTargetStatus: "",
+    reason: "Operator note",
+    busy: null,
+    actionError: null,
+    onCloseUpstreamChange: noop,
+    onGithubCloseReasonChange: noop,
+    onJiraTransitionIdChange: noop,
+    onJiraTargetStatusChange: noop,
+    onReasonChange: noop,
+    onRecheck: noop,
+    onDeleteLocalOnly: noop,
+    onSubmitClose: noop,
+    onDismissRecovery: noop,
+    onClose: noop,
+  });
+  assert.match(finishNoRepostHtml, /Finish without re-posting/);
 });
 
 // ---- Review & durability regressions ----
@@ -1928,58 +2002,68 @@ test("in-flight hold blocks autopilot, delete, bulk-delete, and dismiss; crash r
 
   // 2. While close is in flight: autopilot holds the task, pre-write checkpoint is persisted,
   //    and DELETE, bulk-delete, and dismiss all refuse with HTTP 409.
-  let releaseClose!: () => void;
+  let releaseClose: () => void = () => {};
+  let signalCloseStarted!: () => void;
   const closeStarted = new Promise<void>((resolve) => {
-    void deleteTaskWithSourceClose(
-      task.id,
-      { operationKey: "op-inflight", reason: "Original reason" },
-      tasks,
-      registry,
-      {
-        close: async () => {
-          resolve();
-          await new Promise<void>((r) => {
-            releaseClose = r;
-          });
-          return { error: null, outcomeUnknown: false, detail: "closed as not planned", alreadyClosed: false };
-        },
-        comment: async () => ({ error: "HTTP 403 comment refused", outcomeUnknown: false, detail: null }),
-      },
-    );
+    signalCloseStarted = resolve;
   });
-  await closeStarted;
-
-  const heldLive = registry.getTask(task.id)!;
-  assert.equal(heldLive.sourceClose?.status, "in_progress");
-  assert.equal(
-    readyBacklog(registry.listTasks(), null).some((t) => t.id === task.id),
-    false,
-    "autopilot must not select a task while its source close is in progress",
+  const inFlightPromise = deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-inflight", reason: "Original reason" },
+    tasks,
+    registry,
+    {
+      close: async () => {
+        signalCloseStarted();
+        await new Promise<void>((r) => {
+          releaseClose = r;
+        });
+        return { error: null, outcomeUnknown: false, detail: "closed as not planned", alreadyClosed: false };
+      },
+      comment: async () => ({ error: "HTTP 403 comment refused", outcomeUnknown: false, detail: null }),
+    },
   );
-  const preCheckpoint = getTaskSourceDeleteClose(task.id)!;
-  assert.equal(preCheckpoint.status, "in_progress");
-  assert.equal(preCheckpoint.closeState, "unknown", "pre-write checkpoint marks in-flight step unknown");
+  const startState = await Promise.race([
+    closeStarted.then(() => "started" as const),
+    inFlightPromise.then((res) => ({ early: res })),
+  ]);
+  assert.equal(startState, "started", "close attempt must reach injected close callback");
 
   const loopback = { host: "127.0.0.1:7317" };
-  const delWhileRunning = await app.request(`/api/tasks/${task.id}`, { method: "DELETE", headers: loopback });
-  assert.equal(delWhileRunning.status, 409);
+  try {
+    const heldLive = registry.getTask(task.id)!;
+    assert.equal(heldLive.sourceClose?.status, "in_progress");
+    assert.equal(
+      readyBacklog(registry.listTasks(), null).some((t) => t.id === task.id),
+      false,
+      "autopilot must not select a task while its source close is in progress",
+    );
+    const preCheckpoint = getTaskSourceDeleteClose(task.id)!;
+    assert.equal(preCheckpoint.status, "in_progress");
+    assert.equal(preCheckpoint.closeState, "unknown", "pre-write checkpoint marks in-flight step unknown");
 
-  const bulkWhileRunning = await app.request("/api/tasks/bulk-delete", {
-    method: "POST",
-    headers: { ...loopback, "content-type": "application/json" },
-    body: JSON.stringify({ taskIds: [task.id] }),
-  });
-  assert.equal(bulkWhileRunning.status, 409);
+    const delWhileRunning = await app.request(`/api/tasks/${task.id}`, { method: "DELETE", headers: loopback });
+    assert.equal(delWhileRunning.status, 409);
 
-  const dismissWhileRunning = await app.request(`/api/tasks/${task.id}/source-close`, {
-    method: "DELETE",
-    headers: loopback,
-  });
-  assert.equal(dismissWhileRunning.status, 409);
+    const bulkWhileRunning = await app.request("/api/tasks/bulk-delete", {
+      method: "POST",
+      headers: { ...loopback, "content-type": "application/json" },
+      body: JSON.stringify({ taskIds: [task.id] }),
+    });
+    assert.equal(bulkWhileRunning.status, 409);
 
-  // Let the close finish and the comment fail so recovery is now settled as failed.
-  releaseClose();
-  await new Promise((r) => setTimeout(r, 30));
+    const dismissWhileRunning = await app.request(`/api/tasks/${task.id}/source-close`, {
+      method: "DELETE",
+      headers: loopback,
+    });
+    assert.equal(dismissWhileRunning.status, 409);
+  } finally {
+    releaseClose?.();
+  }
+
+  // Join the in-flight promise directly so the failed comment checkpoint is guaranteed settled.
+  const firstAttempt = await inFlightPromise;
+  assert.equal(firstAttempt.ok, false);
   assert.equal(registry.getTask(task.id)?.sourceClose?.status, "failed");
 
   // 3. Disabling the preview flag keeps existing recovery accessible (while blocking fresh tasks).
@@ -2081,4 +2165,262 @@ test("backlogTaskNotice prioritizes source-close recovery over launch error whil
   assert.equal(notice?.kind, "source-close");
   assert.match(notice?.message ?? "", /HTTP 403/);
   assert.match(notice?.message ?? "", /Previous dispatch timed out/);
+});
+
+test("already-closed Jira issues leave defaultTransitionId unselected even when resolveTransition matches a transition", async () => {
+  const { registry } = makeApp();
+  process.env.JIRA_EMAIL = "ops@acme.invalid";
+  process.env.JIRA_API_TOKEN = "jira-secret-token";
+  configureSources([
+    {
+      id: "src-jira-rest-done",
+      kind: "jira",
+      label: "REST Done Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "local", site: "acme.atlassian.net", jql: "project = MC", resolveTransition: "Done" },
+    },
+    {
+      id: "src-jira-acli-done",
+      kind: "jira",
+      label: "ACLI Done Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "acli", site: "acme.atlassian.net", jql: "project = MC", resolveTransition: "Done" },
+    },
+  ]);
+
+  // Issue is already closed in "Cancelled" (done category), while source configures resolveTransition="Done"
+  // and Jira still offers a transition to "Done". Inspection must NOT pre-select that transition.
+  const restTask = seedTask(registry, {
+    id: "task-already-cancelled-rest",
+    source: {
+      sourceId: "src-jira-rest-done",
+      externalId: "MC-601",
+      url: "https://acme.atlassian.net/browse/MC-601",
+    },
+  });
+  const { result: restInfo } = await withScriptedJiraRest(
+    [
+      {
+        status: 200,
+        body: {
+          fields: { status: { name: "Cancelled", statusCategory: { key: "done" } } },
+          transitions: [{ id: "51", name: "Done", to: { name: "Done", statusCategory: { key: "done" } } }],
+        },
+      },
+    ],
+    () => inspectTaskSourceClose(restTask),
+  );
+  assert.equal(restInfo.supported, true);
+  assert.equal(restInfo.jira?.alreadyClosed, true);
+  assert.equal(restInfo.jira?.defaultTransitionId, null);
+
+  const acliTask = seedTask(registry, {
+    id: "task-already-cancelled-acli",
+    source: {
+      sourceId: "src-jira-acli-done",
+      externalId: "MC-602",
+      url: "https://acme.atlassian.net/browse/MC-602",
+    },
+  });
+  setAcliState({
+    site: "acme.atlassian.net",
+    status: "Cancelled",
+    statusCategory: "done",
+    transitions: [{ id: "51", name: "Done", to: { name: "Done", statusCategory: { key: "done" } } }],
+  });
+  const acliInfo = await inspectTaskSourceClose(acliTask);
+  assert.equal(acliInfo.supported, true);
+  assert.equal(acliInfo.jira?.alreadyClosed, true);
+  assert.equal(acliInfo.jira?.defaultTransitionId, null);
+});
+
+test("unknown outcomes require explicit retry-unknown, completed replays survive flag-off, gh auth is checked on full inspect, and Jira reopen/acli-mismatch/302 are guarded", async () => {
+  const { registry, tasks, app } = makeApp();
+  const loopbackJson = { host: "127.0.0.1:7317", "content-type": "application/json" };
+  applyFeatureFlagIntent({ kind: "flag", id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, enabled: true });
+  configureSources([
+    {
+      id: "src-gh",
+      kind: "github-issues",
+      label: "Acme Issues",
+      repoRoot: repoDir,
+      config: { repo: "acme/demo" },
+    },
+    {
+      id: "src-jira",
+      kind: "jira",
+      label: "Acme Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "local", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+    {
+      id: "src-acli",
+      kind: "jira",
+      label: "ACLI Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "acli", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+  ]);
+
+  // 1. Default retry after an unknown comment returns the stored unknown outcome without re-posting;
+  //    explicit `retry-unknown` runs the retry and completes.
+  const tUnk = seedTask(registry, {
+    id: "task-default-vs-retry-unknown",
+    source: { sourceId: "src-gh", externalId: "acme/demo#801", url: "https://github.com/acme/demo/issues/801" },
+  });
+  let commentCalls = 0;
+  const unk1 = await deleteTaskWithSourceClose(
+    tUnk.id,
+    { operationKey: "op-unk-explicit", reason: "Check once" },
+    tasks,
+    registry,
+    {
+      close: async () => ({ error: null, outcomeUnknown: false, detail: "closed", alreadyClosed: false }),
+      comment: async () => {
+        commentCalls += 1;
+        return { error: "timed out", outcomeUnknown: true, detail: null };
+      },
+    },
+  );
+  assert.equal(unk1.ok, false);
+  assert.equal(unk1.kind, "unknown-outcome");
+  assert.equal(commentCalls, 1);
+
+  const accDefault = await deleteTaskWithSourceClose(
+    tUnk.id,
+    { operationKey: "op-unk-explicit", reason: "Check once", recoveryAction: "default" },
+    tasks,
+    registry,
+    {
+      comment: async () => {
+        commentCalls += 1;
+        return { error: null, outcomeUnknown: false, detail: "commented" };
+      },
+    },
+  );
+  assert.equal(accDefault.ok, false);
+  assert.equal(accDefault.kind, "unknown-outcome");
+  assert.equal(commentCalls, 1, "default retry must never re-run an unknown step");
+
+  const deliberate = await deleteTaskWithSourceClose(
+    tUnk.id,
+    { operationKey: "op-unk-explicit", reason: "Check once", recoveryAction: "retry-unknown" },
+    tasks,
+    registry,
+    {
+      comment: async () => {
+        commentCalls += 1;
+        return { error: null, outcomeUnknown: false, detail: "commented" };
+      },
+    },
+  );
+  assert.equal(deliberate.ok, true);
+  assert.equal(commentCalls, 2);
+
+  // 2. Completed receipt still replays idempotently after preview flag is turned off.
+  applyFeatureFlagIntent({ kind: "flag", id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, enabled: false });
+  const replayOff = await app.request(`/api/tasks/${tUnk.id}/delete-with-source-close`, {
+    method: "POST",
+    headers: loopbackJson,
+    body: JSON.stringify({ operationKey: "op-unk-explicit" }),
+  });
+  assert.equal(replayOff.status, 200);
+  assert.equal((await replayOff.json()).idempotentReplay, true);
+  applyFeatureFlagIntent({ kind: "flag", id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, enabled: true });
+
+  // 3. GitHub `localOnly: true` skips `gh auth status`, while full inspect fails cleanly when unauthenticated.
+  const tGhAuth = seedTask(registry, {
+    id: "task-gh-auth-check",
+    source: { sourceId: "src-gh", externalId: "acme/demo#802", url: "https://github.com/acme/demo/issues/802" },
+  });
+  setGhScript({ auth: "fail", error: "not logged into github.com" });
+  const beforeLocal = readGhCalls().length;
+  const ghLocal = await inspectTaskSourceClose(tGhAuth, undefined, { localOnly: true });
+  assert.equal(ghLocal.supported, true);
+  assert.equal(ghLocal.github?.deferred, true);
+  assert.equal(readGhCalls().length, beforeLocal, "localOnly GitHub inspect must not invoke gh");
+
+  const ghFull = await inspectTaskSourceClose(tGhAuth);
+  assert.equal(ghFull.supported, false);
+  assert.equal(ghFull.reasonCode, "credentials_unavailable");
+  assert.match(ghFull.unsupportedReason!, /gh auth login/);
+  setGhScript({});
+
+  // 4. Jira `skip-comment` records comment as `done` so a subsequent failed close never re-posts it,
+  //    and a reopened Jira issue invalidates a cached `already-closed` state before deleting.
+  const tJiraReopen = seedTask(registry, {
+    id: "task-jira-reopen",
+    source: { sourceId: "src-jira", externalId: "MC-803", url: "https://acme.atlassian.net/browse/MC-803" },
+  });
+  process.env.JIRA_EMAIL = "ops@acme.invalid";
+  process.env.JIRA_API_TOKEN = "jira-secret-token";
+  // First attempt: issue already Done, comment fails with 403.
+  const firstReopen = await withScriptedJiraRest(
+    [
+      {
+        status: 200,
+        body: { fields: { status: { name: "Done", statusCategory: { key: "done" } } }, transitions: [] },
+      },
+      { status: 403, body: "comment forbidden" },
+    ],
+    () =>
+      deleteTaskWithSourceClose(
+        tJiraReopen.id,
+        { operationKey: "op-reopen", confirmAlreadyClosed: true, reason: "Note" },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(firstReopen.result.ok, false);
+  assert.equal(firstReopen.result.recovery?.closeState, "already-closed");
+
+  // Retry: issue was reopened to In Progress upstream -> refused before posting comment or deleting.
+  const secondReopen = await withScriptedJiraRest(
+    [
+      {
+        status: 200,
+        body: {
+          fields: { status: { name: "In Progress", statusCategory: { key: "indeterminate" } } },
+          transitions: [{ id: "41", name: "Close", to: { name: "Done", statusCategory: { key: "done" } } }],
+        },
+      },
+    ],
+    () =>
+      deleteTaskWithSourceClose(
+        tJiraReopen.id,
+        { operationKey: "op-reopen", reason: "Note" },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(secondReopen.result.ok, false);
+  assert.equal(secondReopen.result.recovery?.closeState, "pending");
+  assert.equal(secondReopen.sent.filter((s) => s.method === "POST").length, 0);
+  assert.ok(getTask(tJiraReopen.id));
+
+  // 5. Jira acli rejects explicit transition ID when transitions are unlisted, and treats exit-0
+  //    transition with disagreeing confirming read as unknown rather than definite refusal.
+  const tAcliUnlisted = seedTask(registry, {
+    id: "task-acli-unlisted-id",
+    source: { sourceId: "src-acli", externalId: "MC-804", url: "https://acme.atlassian.net/browse/MC-804" },
+  });
+  setAcliState({ site: "acme.atlassian.net", status: "In Progress", transitions: null });
+  const badExplicitId = await deleteTaskWithSourceClose(
+    tAcliUnlisted.id,
+    { operationKey: "op-acli-id", jiraTransitionId: "41", jiraTargetStatus: "Done" },
+    tasks,
+    registry,
+  );
+  assert.equal(badExplicitId.ok, false);
+  assert.match(badExplicitId.error, /explicit transition id 41/i);
+
+  setAcliState({ site: "acme.atlassian.net", status: "In Progress", transitions: null, transition: "unchanged" });
+  const unchangedAcli = await deleteTaskWithSourceClose(
+    tAcliUnlisted.id,
+    { operationKey: "op-acli-unchanged", jiraTargetStatus: "Done" },
+    tasks,
+    registry,
+  );
+  assert.equal(unchangedAcli.ok, false);
+  assert.equal(unchangedAcli.kind, "unknown-outcome");
 });

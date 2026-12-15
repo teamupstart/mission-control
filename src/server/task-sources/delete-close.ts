@@ -96,7 +96,7 @@ export type DeleteWithSourceCloseOutcome =
     }
   | {
       ok: false;
-      kind: "not_found" | "conflict" | "unsupported" | "upstream" | "unknown-outcome";
+      kind: "disabled" | "not_found" | "conflict" | "unsupported" | "upstream" | "unknown-outcome";
       error: string;
       recovery: TaskSourceCloseRecovery | null;
     };
@@ -113,6 +113,11 @@ export function isTaskSourceCloseInFlight(taskId: string): boolean {
 export function hasPendingTaskSourceCloseRecovery(taskId: string): boolean {
   const row = getTaskSourceDeleteClose(taskId);
   return row !== null && row.status !== "completed";
+}
+
+/** True when `taskId` has any source-close ledger row (pending recovery OR completed replay receipt). */
+export function hasAnyTaskSourceCloseRecord(taskId: string): boolean {
+  return getTaskSourceDeleteClose(taskId) !== null;
 }
 
 function recoveryOf(row: TaskSourceDeleteCloseRow | null): TaskSourceCloseRecovery | null {
@@ -269,6 +274,7 @@ export async function deleteTaskWithSourceClose(
   tasks: TaskManager,
   registry: Registry,
   deps: DeleteCloseDeps = {},
+  opts?: { requireExistingRecovery?: boolean },
 ): Promise<DeleteWithSourceCloseOutcome> {
   const sources = deps.sources ?? (() => getTaskSourcesConfig().sources);
   const preflight = deps.preflight ?? preflightDeleteCloseWith;
@@ -279,6 +285,8 @@ export async function deleteTaskWithSourceClose(
   const log = deps.log ?? ((m: string) => console.log(`[task-source] ${m}`));
 
   // 0. Idempotent replay for an operation that already completed and deleted the local task.
+  //    Checked before `requireExistingRecovery` so retries of a lost completion reply still
+  //    replay cleanly even if the preview flag was turned off right afterward.
   const completed = getCompletedTaskSourceDeleteClose(taskId, input.operationKey);
   if (completed) {
     return {
@@ -294,6 +302,9 @@ export async function deleteTaskWithSourceClose(
   // 1. Live task checks BEFORE any external write.
   const task = tasks.get(taskId);
   if (!task) {
+    if (opts?.requireExistingRecovery) {
+      return { ok: false, kind: "disabled", error: "This feature is disabled.", recovery: null };
+    }
     return { ok: false, kind: "not_found", error: "no such task", recovery: null };
   }
   if (task.status !== "backlog") {
@@ -316,6 +327,9 @@ export async function deleteTaskWithSourceClose(
   // 2. Source & provider capability checks.
   const ref = task.source;
   const existing = getTaskSourceDeleteClose(taskId);
+  if (opts?.requireExistingRecovery && (!existing || existing.status === "completed")) {
+    return { ok: false, kind: "disabled", error: "This feature is disabled.", recovery: null };
+  }
   const inst = sources().find((s) => s.id === ref.sourceId);
   if (!inst) {
     return {
@@ -337,7 +351,8 @@ export async function deleteTaskWithSourceClose(
   }
   const order = deleteCloseOrderOf(inst)!;
 
-  // 3. Concurrency guard so double-clicks or parallel requests cannot race upstream writes.
+  // 3. Concurrency guard so double-clicks, parallel requests, or an ordinary task removal
+  //    holding the cleanup reservation cannot race upstream writes.
   if (inFlight.has(taskId)) {
     return {
       ok: false,
@@ -346,15 +361,31 @@ export async function deleteTaskWithSourceClose(
       recovery: recoveryOf(existing),
     };
   }
+  if (typeof tasks.taskCleanupIsReserved === "function" && tasks.taskCleanupIsReserved(taskId)) {
+    return {
+      ok: false,
+      kind: "conflict",
+      error: "this task is currently being removed or cleaned up - wait for it to finish",
+      recovery: recoveryOf(existing),
+    };
+  }
   inFlight.add(taskId);
 
   try {
-    const prior = existing && existing.status !== "completed" ? existing : null;
+    const freshExisting = getTaskSourceDeleteClose(taskId);
+    const prior = freshExisting && freshExisting.status !== "completed" ? freshExisting : null;
+    if (opts?.requireExistingRecovery && !prior) {
+      return { ok: false, kind: "disabled", error: "This feature is disabled.", recovery: null };
+    }
 
-    // Only accept explicit skip overrides when the corresponding prior step actually ended
-    // in an unknown outcome. Rejecting skip actions on fresh or non-unknown rows prevents
-    // skipping an upstream close or comment without an uncertain attempt to reconcile.
-    if (input.recoveryAction === "skip-close" && prior?.closeState !== "unknown") {
+    const recoveryAction = input.recoveryAction ?? "default";
+
+    // Only accept explicit skip/retry overrides when the corresponding prior step actually
+    // ended in an unknown outcome. Conversely, a plain `"default"` request must NEVER silently
+    // re-run an `"unknown"` step (e.g. a retried browser POST after a lost HTTP 504 reply):
+    // return the stored unknown outcome without touching the provider until the operator
+    // explicitly picks `retry-unknown`, `skip-close`, or `skip-comment`.
+    if (recoveryAction === "skip-close" && prior?.closeState !== "unknown") {
       return {
         ok: false,
         kind: "conflict",
@@ -362,12 +393,39 @@ export async function deleteTaskWithSourceClose(
         recovery: recoveryOf(prior),
       };
     }
-    if (input.recoveryAction === "skip-comment" && prior?.commentState !== "unknown") {
+    if (recoveryAction === "skip-comment" && prior?.commentState !== "unknown") {
       return {
         ok: false,
         kind: "conflict",
         error: "skip-comment is only allowed when a previous closing comment attempt had an unknown outcome.",
         recovery: recoveryOf(prior),
+      };
+    }
+    if (
+      recoveryAction === "retry-unknown" &&
+      prior?.closeState !== "unknown" &&
+      prior?.commentState !== "unknown"
+    ) {
+      return {
+        ok: false,
+        kind: "conflict",
+        error: "retry-unknown is only allowed when a previous upstream step had an unknown outcome.",
+        recovery: recoveryOf(prior),
+      };
+    }
+    if (
+      recoveryAction === "default" &&
+      prior &&
+      (prior.closeState === "unknown" || prior.commentState === "unknown")
+    ) {
+      const normalized = recoveryOf(prior);
+      return {
+        ok: false,
+        kind: "unknown-outcome",
+        error:
+          normalized?.lastError ??
+          "The previous upstream attempt had an unknown outcome - check upstream first, then choose an explicit recovery action.",
+        recovery: normalized,
       };
     }
 
@@ -376,8 +434,10 @@ export async function deleteTaskWithSourceClose(
     let commentState: TaskSourceCloseStepState;
     if (prior?.commentState === "done") {
       commentState = "done";
-    } else if (input.recoveryAction === "skip-comment") {
-      commentState = "skipped";
+    } else if (recoveryAction === "skip-comment") {
+      // Operator verified the comment already landed upstream: record it as `done` (retaining
+      // `reasonText` until completion) so a later transition failure cannot re-post it.
+      commentState = "done";
     } else if (rawReason.length > 0) {
       commentState = "pending";
     } else {
@@ -389,7 +449,7 @@ export async function deleteTaskWithSourceClose(
       closeState = "done";
     } else if (prior?.closeState === "already-closed") {
       closeState = "already-closed";
-    } else if (input.recoveryAction === "skip-close") {
+    } else if (recoveryAction === "skip-close") {
       closeState = "done";
     } else {
       closeState = "pending";
@@ -598,7 +658,38 @@ export async function deleteTaskWithSourceClose(
     } else {
       // Comment-first (Jira): validate target & already-closed state READ-ONLY before posting
       // any comment, so invalid transitions, 404s, read-403s, or already-closed issues never
-      // leave an orphan comment.
+      // leave an orphan comment. Also re-verify a prior `already-closed` observation when
+      // retrying unfinished work so an issue reopened upstream is never silently skipped.
+      if (closeState === "already-closed" && commentState === "pending") {
+        let recheck: DeleteClosePreflightResult;
+        try {
+          recheck = await preflight(
+            inst,
+            { ...actionInput(), jiraTransitionId: null, jiraTargetStatus: null, confirmAlreadyClosed: true },
+            ctx,
+          );
+        } catch (err) {
+          const why = err instanceof Error ? err.message : String(err);
+          const row = persist("failed", `could not re-verify ${ref.externalId} before retrying: ${why}`);
+          return { ok: false, kind: "upstream", error: row.lastError!, recovery: recoveryOf(row) };
+        }
+        if (!recheck.ok) {
+          closeState = "pending";
+          const row = persist(
+            "failed",
+            `${ref.externalId} is no longer closed upstream (${recheck.error}). Choose a Jira transition and try again.`,
+          );
+          return { ok: false, kind: "upstream", error: row.lastError!, recovery: recoveryOf(row) };
+        }
+        if (!recheck.alreadyClosed) {
+          closeState = "pending";
+          const row = persist(
+            "failed",
+            `${ref.externalId} was reopened upstream since the last attempt. Choose a Jira transition and try again.`,
+          );
+          return { ok: false, kind: "upstream", error: row.lastError!, recovery: recoveryOf(row) };
+        }
+      }
       if (closeState === "pending") {
         let pre: DeleteClosePreflightResult;
         try {
@@ -657,11 +748,20 @@ export async function deleteTaskWithSourceClose(
       },
     });
     if (!removed.ok) {
-      const row = persist(
-        "failed",
-        `Closed ${ref.externalId} upstream, but deleting the local task failed: ${removed.error ?? "could not delete the task"}`,
-      );
-      return { ok: false, kind: "conflict", error: row.lastError!, recovery: recoveryOf(row) };
+      // If the SQLite transaction ALREADY committed the deletion and `"completed"` receipt
+      // (and only a post-commit notification/sync hook threw), preserve the committed receipt
+      // rather than overwriting it with `"failed"` for an already-deleted task.
+      if (receiptCommitted && getCompletedTaskSourceDeleteClose(taskId, input.operationKey)) {
+        log(
+          `${inst.label || inst.id}: closed ${ref.externalId} and committed local deletion, with post-commit warning: ${removed.error ?? "unknown"}`,
+        );
+      } else {
+        const row = persist(
+          "failed",
+          `Closed ${ref.externalId} upstream, but deleting the local task failed: ${removed.error ?? "could not delete the task"}`,
+        );
+        return { ok: false, kind: "conflict", error: row.lastError!, recovery: recoveryOf(row) };
+      }
     }
 
     // Fallback only when a unit test supplies a mock TaskManager whose `remove` ignores `beforeCommit`.

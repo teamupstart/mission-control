@@ -37,7 +37,7 @@ function episodeState(registry: Registry, noteKey: string, episodeKey: string): 
   if (openIntentProposal(registry, noteKey)) return { state: "open", answeredAt: null };
   const card = loadForemanIntentProposal(noteKey, episodeKey);
   if (!card) return { state: "none", answeredAt: null };
-  // An open Foreman card that is not active (stale, or the preview was off when it was read) and a
+  // An open Foreman card that is not active (stale, or the flag was off when it was read) and a
   // review settled without an outcome both read as closed: the episode's question was asked.
   const state: IntentMismatchState = card.outcome === "kept" ? "kept" : "closed";
   const settledReview = card.reviewStatus !== null && !isOutstandingReview({ status: card.reviewStatus as ReviewItem["status"] });
@@ -68,7 +68,7 @@ export type IntentMismatchFiling =
  */
 export function fileIntentMismatch(registry: Registry, reviews: ReviewManager, sessionId: string, body: FileIntentMismatch,
   now = Date.now()): IntentMismatchFiling {
-  if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return { kind: "refused", status: 404, error: "The editable intent preview is off." };
+  if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return { kind: "refused", status: 404, error: "Editable intent is off." };
   const lookup = readIntentMismatch(registry, sessionId);
   if (lookup.kind === "refused") {
     return lookup.status === 409 ? { kind: "refused", status: 409, error: INTENT_MISMATCH_ERRORS.stale } : lookup;

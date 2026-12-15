@@ -1119,6 +1119,36 @@ test("an outstanding request_input question holds the next round, snoozed or not
   }
 });
 
+test("by default an open intent proposal holds a parked workflow until the operator keeps the intent", async t => {
+  const { seedGoal } = await import("./helpers/goal-seed.ts");
+  const { fileIntentProposal } = await import("../src/server/intent/proposals.ts");
+  const sessionId = "intent-hold";
+  const h = await personaFeedbackRun(sessionId, "v-intent-hold", "auto");
+  t.after(() => h.manager.stop());
+  h.head.sha = "head-2";
+  reportIdle(h, sessionId, h.agentSessionId, h.paneId);
+  seedGoal(h.registry, sessionId, {
+    objective: "Repair the parser", text: "Repair the parser", source: "model", relationship: "initial",
+    objectiveVersion: 1, promptRevision: 1, resolvedPromptRevision: 1, pendingPrompts: [],
+  });
+  const proposal = fileIntentProposal(h.registry, new ReviewManager(h.registry), {
+    sessionId, source: "session", proposed: "Repair the formatter too", instruction: "Shared grammar", objectiveVersion: 1,
+  });
+  assert.equal(proposal.kind, "filed");
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(h.runId).length, 1);
+  assert.equal(withheldReasons(h, h.runId).at(-1), "session_needs_you");
+
+  const kept = await h.app.request(`/api/reviews/${proposal.reviewId}/resolve`, {
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ action: "dismiss", by: "human" }),
+  });
+  assert.equal(kept.status, 200);
+  assert.equal(h.registry.getGoal(sessionId)?.objective, "Repair the parser");
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(h.runId).length, 2);
+});
+
 test("a filed plan form the operator snoozed holds the next round until it is answered", async () => {
   const h = await personaFeedbackRun("snoozed-plan-persona", "v-snoozed-plan-persona", "auto");
   h.head.sha = "head-2";

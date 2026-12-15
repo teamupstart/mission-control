@@ -303,7 +303,7 @@ test("the rows scroll inside the table, leaving the filter strip in view", async
   );
   const ledger = await openLedger(page, daemon);
 
-  const scroller = ledger.locator(".sc-scroll");
+  const scroller = ledger.locator(".sc-table-foreman .sc-scroll");
   await expect(scroller).toBeVisible();
 
   // The scroller is genuinely shorter than its contents, which is the whole claim. Without

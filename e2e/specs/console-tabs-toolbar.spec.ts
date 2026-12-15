@@ -288,7 +288,7 @@ for (const voice of [false, true]) {
     await expect(viewIcon).toBeVisible();
     await expect(tabs.getByRole("button", { name: "Conversation view" })).toBeVisible();
     // And no tab ever gives up its own word. The tabs are what this row IS.
-    for (const label of ["Conversation", "Work queue", "Workflows", "Diff", "Files"]) {
+    for (const label of ["Conversation", "Intent", "Work queue", "Workflows", "Scouts", "Diff", "Files"]) {
       await expectDrawn(
         tabs.getByRole("tab", { name: new RegExp(label) }),
         true,

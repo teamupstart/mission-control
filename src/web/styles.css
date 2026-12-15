@@ -32475,13 +32475,14 @@ span.line-run-prov {
 .detail-tabs[data-rung~="4"] .foreman-rail {
   padding: 4px 7px;
 }
-/* Rung 5: the tabs tighten their own padding, keeping every word. Last because the tabs are
-   what this row is: everything else has already gone to its glyph. It exists for the speaker
-   menu, which voice on by default puts on every session - about 50px the four rungs above
-   could not find on a 1160px window with Linux's wider fonts. Six tabs at 8px instead of 13px
-   give back 60px. The underline follows the padding so it still spans the word. */
+/* Rung 5: tighten the row and tab insets so all seven labels, including Intent, fit with
+   the speaker menu at 1160px even with Linux's wider fonts. Keep the underline inside
+   the selected tab. */
+.detail-tabs[data-rung~="5"] {
+  padding-inline: 12px;
+}
 .detail-tabs[data-rung~="5"] .detail-tab {
-  padding-inline: 8px;
+  padding-inline: 5px;
 }
 .detail-tabs[data-rung~="5"] .detail-tab.on::after {
   left: 4px;

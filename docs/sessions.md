@@ -2193,8 +2193,8 @@ objective, not a copy of the newest prompt or the step the agent happens to be w
 **Console detail draws it in the same place** - under the session's name, with the other
 facts that change rarely - rather than in a band above the transcript. There it takes one
 line and ellipses, and hovering gives you the whole sentence along with whatever the Goal's
-state has to add ("being refined", "automatic wrap-up is paused"). Both paused states end by
-naming their exit, **Accept objective as is** in the Foreman drawer. A harness that can never
+state has to add ("being refined", "automatic wrap-up is paused"). In either paused state the hover points to the
+[Intent tab](#the-intent-tab), or to the Foreman drawer if Editable intent is off. A harness that can never
 carry a Goal still says so there, in the same slot.
 
 The first substantive instruction establishes an immediate provisional objective with no
@@ -2292,7 +2292,9 @@ Resident wake turns carry the `resident` origin. The conversation displays the l
 without its delivery marker; the native transcript retains that marker for crash reconciliation.
 Human and compaction turns are not resident iterations. See [the resident loop](residents.md#the-persistent-loop).
 
-Each reconciliation records one of five relationships:
+By default, in a session judged by Foreman or a workflow, **replace** and **unclear** can
+open an [intent card](#intent-cards) before reconciliation finishes. The instruction stays
+pending until you decide. The following outcomes describe reconciliation without a card.
 
 - **initial** establishes the first objective;
 - **steer** changes the method, priority, sequence, or next step without shrinking the
@@ -2352,8 +2354,8 @@ transcript: it is judged unclear because its reply is not yet in view, waits for
 and is reconsidered once as soon as the reply can be shown. An approval whose reply was shown
 and still judged unclear is never asked again. The daemon log records the session and
 revision. An approval that is still ambiguous stays unclear and is not asked again, and a short
-reply the earlier verdict already saw whole keeps its verdict. **Accept objective as is**
-remains available in either case.
+reply the earlier verdict already saw whole keeps its verdict. You can confirm the current intent
+if no intent card is waiting.
 
 No command or special vocabulary is required. The model infers the relationship from the
 instruction and conversation. An amendment is accepted only when its proposed contract
@@ -2397,9 +2399,10 @@ ones. Prompted automatic wrap-up stays paused until every instruction has a reso
 unambiguous relationship. The same fail-closed rule covers migrated state whose missing prompt
 text cannot be recovered.
 
-**Accept objective as is** is the way out of that pause. While the Goal is reconciling or
-`unclear`, the Foreman drawer (opened from **Foreman intent** in the console header) offers it
-under the relationship, and the Goal line's hover names it. Pressing it records every pending
+While the Goal is reconciling or `unclear`, answer any [intent card](#intent-cards) first.
+Otherwise, choose **Accept intent as is** in the Intent tab. If you disabled Editable intent,
+open **Foreman intent** in the console header and choose **Accept objective as is** in the
+drawer. Either control records every pending
 instruction as steering, oldest first, with the rationale "Accepted by you: the current
 objective is the completion contract." An instruction whose text was lost before it could be
 stored is recorded as "(not captured)". An `unclear` verdict with nothing left pending records
@@ -2408,18 +2411,20 @@ reconcile before acceptance can confirm an eligible Goal. The relationship becom
 counts as resolved, and Foreman judges completion against the objective on its next tick,
 which can claim a bound Workflow. A run frozen afterwards carries those instructions as
 steering. It confirms the contract and never rewrites it: the objective, its version, the
-card sentence and the opening request are left exactly as they were. Growing or replacing
-the objective stays the reconciler's job, through the next **amend** or **replace**. A
-session with no objective yet has nothing to accept, so the drawer shows no button; its
+card sentence and the opening request are left exactly as they were. A
+session with no objective yet has nothing to accept, so there is no button; its
 next instruction becomes the objective. Pressing it again once the Goal has settled changes
-nothing. If the request fails, the drawer shows why under the button and the pause stays as it
+nothing. If the request fails, the control shows why and the pause stays as it
 was, so it can be pressed again. The route behind the control, and what it may and may not write, are specified in
 [Who may change a Goal's objective](agent-guides/change-contracts.md#who-may-change-a-goals-objective).
 
-#### The Intent tab (preview)
+#### The Intent tab
 
-With the **Editable intent** preview flag on (Settings > Feature flags), a session detail has an
-**Intent** tab, second after **Conversation**. Press Shift+I with a session selected, or click
+**Editable intent** is on by default for new and upgraded installations. An explicit off stays
+off. You can change it in **Settings > Feature flags > Advanced**. See
+[what changes on upgrade](feature-flags.md#editable-intent-on-upgrade) for pending proposals and runs.
+
+The **Intent** tab comes second after **Conversation**. Press Shift+I with a session selected, or click
 the Goal line under the title, to open it. The Foreman drawer's intent section becomes a short
 summary with an **Open the Intent tab** button. With the flag off, none of this appears and the
 drawer and Goal line work as described above.
@@ -2433,7 +2438,7 @@ notified, and that it keeps working to the previous text until it is told. Any
 instruction still waiting to be reconciled is recorded as steering, superseded by your edit. If
 the text you save drops the line `Automatic handoff: operator only`, the box warns that saving
 lifts the hold. While the intent is reconciling or `unclear`, **Accept intent as is** does what
-the drawer's accept button does. It is hidden while an [intent card](#intent-cards-preview) is
+the drawer's accept button does. It is hidden while an [intent card](#intent-cards) is
 open for the session, because the card is where that decision is made, and the daemon refuses
 the accept route with 409 until the card is answered.
 
@@ -2472,7 +2477,7 @@ without asking the classifier; any other first message is classified against the
 like a later instruction. The task's saved prompt is never rewritten. A carried-over row starts
 its conversation, so it cannot be reverted; edit the intent instead. Changes made without your
 click, carry-overs included, are also listed across every session under
-[Settings → Foreman](foreman.md#intent-changes-nobody-clicked-preview).
+[Settings → Foreman](foreman.md#intent-changes-nobody-clicked).
 
 **Workflow runs** lists each live workflow run of the conversation with the intent version it
 reviews. Your edit, your revert and an intent card you accept reach every such run: its next
@@ -2481,9 +2486,9 @@ does not, so the run is shown behind the current version, with **Apply to this r
 it, and **Open run** goes to the run. See
 [a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
 
-#### Intent cards (preview)
+#### Intent cards
 
-With the **Editable intent** preview on, a large change to a judged session's intent asks you
+With **Editable intent** on, a large change to a judged session's intent asks you
 first. A **judged session** is one something decides is done: Foreman is invited, or a workflow
 is bound to its conversation. Other sessions behave as before.
 
@@ -2541,10 +2546,11 @@ a manual workflow submission is refused, and Foreman's completion claim is refus
 [Foreman](foreman.md)). Foreman never answers the card. The Intent tab's pip shows 1 and a banner
 links to the card, so a waiting card is visible without opening the inbox.
 
-A session can propose a change itself with two Mission Control tools, launched pre-approved
-while the preview is on: `get_intent` returns the intent, its version, whether something judges
+With the flag on, Mission Control pre-approves two tools for task kinds that can be judged.
+The task launch excludes residents from this pre-approval. `get_intent` returns the intent,
+its version, whether something judges
 the session and whether a card is open, and `propose_intent_change({ proposedIntent, reason })`
-files a proposal. A session launched with the preview on is told to propose only when its work
+files a proposal. A session launched with the flag on is told to propose only when its work
 shows the intent cannot or should not be met as written, never to restate your steering. The
 first matching row applies:
 
@@ -2552,6 +2558,7 @@ first matching row applies:
 |---|---|
 | A card is already open for the conversation | Joins that card as an alternative wording |
 | Judged session, no stop-asking grant | A card, **The session proposes a new intent**, is filed. The tool returns a receipt and the answer arrives later |
+| Judged session, proposal drops the operator-only handoff hold | A card asks for approval even with stop-asking granted |
 | Judged session, stop-asking granted | Applied at once, logged as **Proposal approved automatically**, **no click** |
 | Nothing judges the session | Refused: the intent was left unchanged |
 
@@ -2562,7 +2569,7 @@ and not to propose that change again, and the tool refuses the same text for the
 this task**, honoured with either answer, and the Intent tab has the same switch. While it is on,
 a `replace` applies as before (tagged **no click**), an `unclear` message is kept as steering on
 its own with a rationale that starts `Kept automatically:`, and a session's proposal applies at
-once. It covers this task only, and turning the switch off revokes it. Each grant and revoke is a
+once unless it would lift the operator-only handoff hold. It covers this task only, and turning the switch off revokes it. Each grant and revoke is a
 History row. A session with no task shows neither the checkbox nor the switch.
 
 **Foreman's mismatch card.** Foreman can ask too, when it finds that the work and the intent do
@@ -2585,11 +2592,11 @@ accepted instruction), and none while another intent card is open. After you ans
 ask again for that episode: a later held verdict is handled as before, and a spent budget
 escalates as before, but only once the work has been verified again after your answer. Its
 verifier is also told that you confirmed this version and when, so no message from before then
-can reopen the question. See [Foreman](foreman.md#editable-intent-mismatch-preview).
+can reopen the question. See [Foreman](foreman.md#editable-intent-mismatch).
 
-With the preview off, no card is filed and the classifier behaves as before. A card already open
+With the flag off, no card is filed and the classifier behaves as before. A card already open
 stays listed for reference but holds nothing and cannot be accepted; dismissing it closes it with
-no change to the intent, and the classifier reads its waiting message as before. If the preview
+no change to the intent, and the classifier reads its waiting message as before. If the flag
 is turned on again, a card that is still current holds and can be answered again. `mctl` answers
 cards and turns the switch through [its own doors](headless-mode.md).
 
@@ -2605,7 +2612,7 @@ What it deliberately isn't:
   deliveries also carry authorship, so Foreman and workflow instructions do not replace your
   Goal.
 - `/clear` starts a new session, so it wipes the goal; `/compact` keeps the same session
-  and leaves it alone. With the Editable intent preview on, a cleared session that belongs to a
+  and leaves it alone. With Editable intent on, a cleared session that belongs to a
   task starts from the task's carried-over intent instead (see above).
 
 **Codex sessions carry a Goal too**, and both tiers reach them. Agent SDK sessions for Claude

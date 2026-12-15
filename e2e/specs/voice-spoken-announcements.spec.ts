@@ -1588,7 +1588,8 @@ test("speaker overlay does not poll after a playback wait timeout with newer set
     await expect.poll(() => waits).toBe(1);
     await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
     const progress = await readInitialProgress(page);
-    await expect(overlay.locator("p")).toHaveText("I");
+    // Only the browser clock is paused. The daemon may already have reached the second word.
+    await expect(overlay.locator("p")).toHaveText(/^I\b/);
     const response = page.waitForResponse(playbackWait);
     timeout.resolve(progress);
     await (await response).finished();

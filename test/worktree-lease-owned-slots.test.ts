@@ -8,7 +8,7 @@ import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-regis
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
 import { openDb } from "../src/server/db.ts";
 import { reloadFeatureFlags } from "../src/server/feature-flags/index.ts";
-import { run } from "../src/server/util/exec.ts";
+import { prepareRun, run } from "../src/server/util/exec.ts";
 import { buildClaimEnvironment } from "../src/server/worktrees/claim.ts";
 import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
 import { collectNativeLocalWork } from "../src/server/worktrees/native-lease-return.ts";
@@ -570,12 +570,14 @@ for (const timing of ["after checkout", "as Git clean starts"]) {
 
     afterCheckout = () => {
       assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), target);
-      assert.equal(gitIn(lease.path, "status", "--porcelain"), "?? .env.local");
+      // The checkout process has finished, but its locked index may still be pending publication.
+      assert.equal(gitIn(lease.path, "status", "--porcelain", "--", ".env.local"), "?? .env.local");
       db.prepare("UPDATE worktree_slots SET lease_env_copies = '[]' WHERE id = ?").run(lease.slotId);
     };
     const result = await m.release(lease, { retainedUnder: archive.retainedUnder });
     assert.equal(result.outcome, "refused", JSON.stringify(result));
     assert.match(result.reason, /env copy record changed after local work was archived/);
+    assert.equal(gitIn(lease.path, "status", "--porcelain"), "?? .env.local");
     assert.equal(existsSync(copy) && readFileSync(copy, "utf8"), "FROM=fixture\n");
     assert.equal(cleanStarted, timing === "as Git clean starts");
     const slot = onlySlot(m);
@@ -940,6 +942,116 @@ test("task retention refuses checkout when a saved dependency is staged during t
   });
   assert.equal(result.outcome, "refused");
   assert.match(result.reason, /omitted from the archive is now tracked or staged/);
+});
+
+async function savedCheckout(git: NativeWorktreeGit) {
+  const fixture = repository("lease-owned-retention-dispatch-");
+  const m = manager({ preservePaths: ["saved"] }, { git });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "finished-task:0")).lease;
+  const relative = "saved/tool";
+  const file = join(lease.path, relative);
+  mkdirSync(join(lease.path, "saved"));
+  writeFileSync(file, "only copy\n");
+  const target = advance(fixture, { "next.txt": "new default\n" });
+  const archive = await collectNativeLocalWork(lease.path, () => m.retentionReturnTarget(fixture.clone, lease));
+  assert.equal(archive.kind, "files");
+  assert.equal(archive.retainedUnder?.sha, target);
+  assert.deepEqual(archive.retainedUnder?.omittedPaths, [relative]);
+  const lock = gitIn(lease.path, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+  return { m, lease, relative, file, lock, target, base: fixture.sha, retainedUnder: archive.retainedUnder };
+}
+
+test("task retention refuses a saved omission staged at checkout dispatch", async () => {
+  let atDispatch: (() => void) | undefined;
+  const prepare: typeof prepareRun = async (command, args, options) => {
+    const start = await prepareRun(command, args, options);
+    if (args[2] === "checkout") atDispatch?.();
+    return start;
+  };
+  const git = new NativeWorktreeGit({
+    prepare,
+    run: async (command, args, options) => {
+      const start = await prepare(command, args, options);
+      assert.ok(start);
+      return start();
+    },
+  });
+  const { m, lease, relative, file, lock, base, retainedUnder } = await savedCheckout(git);
+  const indexEntry = () => gitIn(lease.path, "ls-files", "--stage", "--", relative);
+  let staged = "";
+  atDispatch = () => {
+    gitIn(lease.path, "add", "--", relative);
+    staged = indexEntry();
+  };
+  const result = await m.release(lease, { retainedUnder });
+  assert.match(staged, /^100644 [0-9a-f]+ 0\tsaved\/tool$/);
+  const slot = onlySlot(m);
+  assert.deepEqual({
+    outcome: result.outcome, head: gitIn(lease.path, "rev-parse", "HEAD"), index: indexEntry(),
+    bytes: existsSync(file) ? readFileSync(file, "utf8") : null, state: slot.state, lease: slot.activeLeaseId,
+  }, {
+    outcome: "refused", head: base, index: staged, bytes: "only copy\n", state: "leased", lease: lease.leaseId,
+  });
+  assert.equal(result.outcome, "refused");
+  assert.match(result.reason, /index changed/i);
+  assert.equal(existsSync(lock), false);
+});
+
+test("task retention leaves another writer's existing index lock intact", async () => {
+  const { m, lease, file, lock, base, retainedUnder } = await savedCheckout(new NativeWorktreeGit());
+  writeFileSync(lock, "another writer", { flag: "wx" });
+  const result = await m.release(lease, { retainedUnder });
+  assert.equal(result.outcome, "refused", JSON.stringify(result));
+  assert.match(result.reason, /could not reserve the Git index/i);
+  assert.equal(readFileSync(lock, "utf8"), "another writer");
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), base);
+  assert.equal(readFileSync(file, "utf8"), "only copy\n");
+  assert.equal(onlySlot(m).state, "leased");
+  assert.equal(onlySlot(m).activeLeaseId, lease.leaseId);
+});
+
+test("task retention drops its own index lock without publishing a failed checkout", async () => {
+  let original: Buffer | undefined;
+  const git = new NativeWorktreeGit(async (command, args, options) => {
+    if (args[2] === "checkout" && options?.env?.GIT_INDEX_FILE) {
+      assert.equal(options.env.GIT_INDEX_FILE, lock);
+      original = readFileSync(index);
+      writeFileSync(lock, "incomplete checkout index");
+      return { code: 1, stdout: "", stderr: "fixture checkout failure", outcomeUnknown: false, overflowed: false };
+    }
+    return run(command, args, options);
+  });
+  const { m, lease, file, lock, base, retainedUnder } = await savedCheckout(git);
+  const index = gitIn(lease.path, "rev-parse", "--path-format=absolute", "--git-path", "index");
+  const result = await m.release(lease, { retainedUnder });
+  assert.match(JSON.stringify(result), /fixture checkout failure/);
+  assert.equal(existsSync(lock), false);
+  assert.deepEqual(readFileSync(index), original);
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), base);
+  assert.equal(readFileSync(file, "utf8"), "only copy\n");
+});
+
+test("task retention excludes other index writers until the checkout index is published", async () => {
+  let checkLock: (() => void) | undefined;
+  const git = new NativeWorktreeGit(async (command, args, options) => {
+    if (args[2] === "checkout") checkLock?.();
+    const result = await run(command, args, options);
+    if (args[2] === "checkout") checkLock?.();
+    return result;
+  });
+  const { m, lease, relative, file, lock, target, retainedUnder } = await savedCheckout(git);
+  let blocked = 0;
+  checkLock = () => {
+    assert.throws(() => gitIn(lease.path, "add", "--", relative), /index\.lock/);
+    blocked++;
+  };
+  assert.deepEqual(await m.release(lease, { retainedUnder }), { outcome: "released" });
+  assert.equal(blocked, 2);
+  assert.equal(existsSync(lock), false);
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), target);
+  assert.equal(gitIn(lease.path, "diff", "--cached", "--name-only", target), "");
+  assert.equal(readFileSync(file, "utf8"), "only copy\n");
+  assert.equal(onlySlot(m).state, "available");
 });
 
 test("task retention holds archive planning when the target would overwrite a saved untracked file", async () => {

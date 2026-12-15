@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { constants, copyFile, lstat, mkdir, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createSweepBudget, DependencyInventoryError, outgoingIgnoredPaths, overlappingEntries, type sweepIgnored, untrackedDependencyInventory, verifyResetKeepsPaths } from "./ignored-sweep.ts";
 import { remoteDefaultRef } from "../actions.ts";
@@ -216,8 +216,8 @@ async function checkoutGitDirectory(path: string): Promise<string> {
 }
 
 /** Git replaces the index on write. Include timestamps and size for in-place changes too. */
-async function indexGeneration(path: string): Promise<string> {
-  const index = await lstat(join(await checkoutGitDirectory(path), "index"), { bigint: true });
+async function indexGeneration(indexPath: string): Promise<string> {
+  const index = await lstat(indexPath, { bigint: true });
   if (!index.isFile()) throw new Error("Cannot verify the worktree index");
   return [index.dev, index.ino, index.size, index.mtimeNs, index.ctimeNs].join(":");
 }
@@ -645,10 +645,15 @@ export class NativeWorktreeGit implements WorktreeGit {
           }
           const savedOmissions = leasePreservation?.omittedPaths ?? selective?.omittedPaths ?? [];
           const omitted = [...savedOmissions, ...(omittedCopies ?? [])].map(entry => entry.replace(/\/$/, ""));
+          const checkRetention = () => leasePreservation?.checkRetention() ?? selective?.policyBlocker?.();
+          let checkedIndex: { path: string; generation: string } | undefined;
           try {
             // Bound both the argument list and the output. Unrelated index entries
             // must not exhaust the buffer, and omitted names can contain Git globs.
-            const generation = omitted.length ? await indexGeneration(path) : null;
+            if (omitted.length) {
+              const index = join(await checkoutGitDirectory(path), "index");
+              checkedIndex = { path: index, generation: await indexGeneration(index) };
+            }
             for (let i = 0; i < omitted.length; i += 32) {
               const indexed = await this.execute("git", ["-C", path, "ls-files", "--cached", "-z", "--", ...omitted.slice(i, i + 32)], {
                 timeoutMs: 60_000, env: literalPathspecEnvironment(),
@@ -660,19 +665,17 @@ export class NativeWorktreeGit implements WorktreeGit {
                 return this.beforeCheckoutRefusal("A path omitted from the archive is now tracked or staged");
               }
             }
-            // A later probe cannot see a file staged after its own batch passed.
-            if (generation !== null && await indexGeneration(path) !== generation) {
-              return this.beforeCheckoutRefusal("Git index changed while checking paths omitted from the archive");
-            }
-            const blocker = leasePreservation?.checkRetention() ?? selective?.policyBlocker?.();
+            // For omissions, the last policy check runs under Git's index lock below.
+            const blocker = !checkedIndex && checkRetention();
             if (blocker) return this.beforeCheckoutRefusal(blocker);
           } catch (error) {
             return this.beforeCheckoutRefusal(`Checkout safety checks failed: ${String(error)}`);
           }
-          // Use the same worktree index as the probes even with inherited Git selectors.
-          const detach = await this.execute("git", ["-C", path, "checkout", "--force", "--detach", commit], {
-            timeoutMs: 60_000, ...(omitted.length && { env: isolatedGitEnvironment() }),
-          });
+          const args = ["-C", path, "checkout", "--force", "--detach", commit];
+          const detach = checkedIndex
+            ? await this.checkoutWithCheckedIndex(args, checkedIndex, checkRetention)
+            : await this.execute("git", args, { timeoutMs: 60_000 });
+          if ("ok" in detach) return detach;
           if (commandFailed(detach)) return {
             ok: false,
             reason: describeCommandFailure("git checkout --force --detach", detach),
@@ -729,6 +732,50 @@ export class NativeWorktreeGit implements WorktreeGit {
       // Classify the mutation conservatively: Git may have reset before a later clean or
       // verification failed, so callers must reconcile instead of double-acquiring.
       return { ok: false, reason: String(error), outcomeUnknown: true };
+    }
+  }
+
+  /**
+   * Reserve Git's own index lock before accepting the batch results. Checkout updates
+   * the locked copy via index.lock.lock, so no other Git writer can commit an index
+   * between our generation check and publication of the checkout's index.
+   */
+  private async checkoutWithCheckedIndex(args: string[], index: { path: string; generation: string },
+    checkRetention: () => string | null | undefined): Promise<RunResult | ResetResult> {
+    const lock = index.path + ".lock";
+    const options = { timeoutMs: 60_000, env: isolatedGitEnvironment({ GIT_INDEX_FILE: lock }) };
+    let start: () => Promise<RunResult>;
+    try {
+      if (this.prepare) {
+        const prepared = await this.prepare("git", args, options);
+        if (!prepared) return this.beforeCheckoutRefusal("Git checkout could not be prepared");
+        start = () => trackOwnWorktreeProcess(prepared);
+      } else {
+        start = () => this.execute("git", args, options);
+      }
+      await copyFile(index.path, lock, constants.COPYFILE_EXCL);
+    } catch (error) {
+      return this.beforeCheckoutRefusal(`Could not reserve the Git index for checkout: ${String(error)}`);
+    }
+    let published = false;
+    try {
+      try {
+        if (await indexGeneration(index.path) !== index.generation) {
+          return this.beforeCheckoutRefusal("Git index changed while checking paths omitted from the archive");
+        }
+        const blocker = checkRetention();
+        if (blocker) return this.beforeCheckoutRefusal(blocker);
+      } catch (error) {
+        return this.beforeCheckoutRefusal(`Checkout safety checks failed: ${String(error)}`);
+      }
+      const result = await start();
+      if (!commandFailed(result)) {
+        await rename(lock, index.path);
+        published = true;
+      }
+      return result;
+    } finally {
+      if (!published) await unlink(lock);
     }
   }
 

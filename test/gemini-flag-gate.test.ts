@@ -103,13 +103,19 @@ test("GET /api/setup/checks shows Antigravity rows only while Gemini is enabled 
     false,
     "gemini-cli row must be withheld while flag is off",
   );
-  for (const id of ["agy-cli", "agy-auth"]) {
+  for (const id of ["agy-cli", "agy-auth", "agy-mcp-trust"]) {
     assert.equal(
       offBody.rows.some((r) => r.rowId.source === "dependency" && r.rowId.id === id),
       false,
       `${id} row must be withheld while flag is off`,
     );
   }
+  const offService = await app.request("/api/setup/service", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ service: "agy-mcp-trust" }),
+  });
+  assert.equal(offService.status, 404, "agy-mcp-trust service repair must be refused while flag is off");
 
   const toggleOn = await app.request("/api/feature-flags", {
     method: "PUT",
@@ -124,9 +130,9 @@ test("GET /api/setup/checks shows Antigravity rows only while Gemini is enabled 
   const row = onBody.rows.find((r) => r.rowId.source === "dependency" && r.rowId.id === "gemini-cli");
   assert.equal(row, undefined, "the Gemini CLI row is retired");
   const agyLabels = onBody.rows
-    .filter((r) => r.rowId.source === "dependency" && (r.rowId.id === "agy-cli" || r.rowId.id === "agy-auth"))
+    .filter((r) => r.rowId.source === "dependency" && (r.rowId.id === "agy-cli" || r.rowId.id === "agy-auth" || r.rowId.id === "agy-mcp-trust"))
     .map((r) => r.label);
-  assert.deepEqual(agyLabels, ["Antigravity CLI", "Antigravity CLI sign-in"]);
+  assert.deepEqual(agyLabels, ["Antigravity CLI", "Antigravity CLI sign-in", "Gemini (Antigravity) Mission Control MCP trust"]);
 });
 
 test("TaskManager.create replays a saved reserved-id Gemini task when flag is off while refusing fresh creates", () => {

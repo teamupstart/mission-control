@@ -189,6 +189,53 @@ test("cmux home ownership blocks prompts after cwd changes", async () => {
   assert.deepEqual(writes, []);
 });
 
+test("a plan form snoozed mid-delivery stops a terminal Foreman write before the pane write", async () => {
+  // A snoozed plan form leaves the session idle and not needs-you, so the worker's checks and the
+  // route's can all pass before the operator snoozes it. The guard runs inside the pane lock
+  // immediately before the write, so a snooze that lands there still refuses the delivery.
+  const { foremanBlockedNow } = await import("../src/server/routes.ts");
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  for (const deliver of ["inject", "send"] as const) {
+    for (const snooze of [false, true]) {
+      const { registry, session, writes, pane, deps } = setup();
+      registry.upsertTask({ ...registry.getTask("cancelled-owner")!, status: "running", sessionId: session.id });
+      const reviews = new ReviewManager(registry);
+      let planId: string | null = null;
+      pane.mode = async () => {
+        if (snooze) {
+          const plan = reviews.create(session.id, "plan-decisions", "Release plan", "# Release plan", [
+            { id: "q", question: "Ship now?", options: [{ id: "a", label: "Yes" }, { id: "b", label: "Wait" }] },
+          ], { waitMode: "message" });
+          reviews.snooze(plan.id, 60 * 60_000, { mode: "hold" });
+          planId = plan.id;
+          assert.equal(registry.getSession(session.id)?.snoozedPlanForms, 1);
+        }
+        return null;
+      };
+      const guard = () => foremanBlockedNow(registry, session.id, "foreman")
+        ?? registry.promptResourceBlockerForSession(session.id);
+      try {
+        const result = deliver === "inject"
+          ? await injectPrompt(session, "Wrap up and open the PR", deps, guard)
+          : await sendText(session, "Wrap up and open the PR", true, deps, guard);
+        if (snooze) {
+          assert.equal(result.ok, false, `${deliver} wrote into a session whose plan was snoozed mid-delivery`);
+          assert.deepEqual(writes, []);
+          // A human write is never held by it.
+          assert.equal(foremanBlockedNow(registry, session.id, "human"), null);
+        } else {
+          // Control: the same Foreman delivery into the unheld session lands.
+          assert.equal(result.ok, true, `${deliver} into the unheld session did not land`);
+          assert.notDeepEqual(writes, []);
+        }
+      } finally {
+        // Every case here shares one session id and database, so take the plan back.
+        if (planId) reviews.withdrawQuestion(session.id, planId, "Test cleanup.");
+      }
+    }
+  }
+});
+
 test("a blocker reported mid-delivery stops a terminal Foreman write before the pane write", async () => {
   // The route's Foreman guard, driven through the real terminal transport: it runs inside the
   // pane lock immediately before the write, so a blocker that lands after the route's own

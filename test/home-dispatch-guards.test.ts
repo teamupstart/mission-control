@@ -174,6 +174,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
   // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
   // schema error (no new route).
+  // Gemini Antigravity MCP trust appends `agy-mcp-trust` to POST /api/setup/install's and
+  // POST /api/setup/service's schema errors (no new route; gated by `gemini-integration`).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
   // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
@@ -238,7 +240,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "d23a03ec336d2643938a1f33f7eb8802ea2da1e357620a4b90e00365956b5a95");
+    "964680d735495263c50c5e9466ac1a1b309b90034dee1a86ec715a18793915c0");
 });
 
 function sourceFiles(dir: string): string[] {

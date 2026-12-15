@@ -8,6 +8,7 @@ import {
   SHIP_RECOVERY_ATTEMPT_LIMIT,
   SHIP_RECOVERY_LATER_DELAYS_MS,
   shipRecoveryBrief,
+  shipRecoveryHumanOwnsSession,
 } from "../src/server/foreman/ship-shepherd.ts";
 import {
   buildShipRecoveryReviewPrompt,
@@ -286,6 +287,22 @@ test("all pre-PR owners and authority gates fail closed", () => {
   for (const [name, over] of cases) {
     assert.equal(decideShipShepherd(input(over)).kind, "skip", name);
   }
+});
+
+test("a plan form the operator snoozed withholds recovery at selection and at the fresh recheck, though the bucket reads idle", () => {
+  // The worker selects on its snapshot, then re-reads the session immediately before typing; the
+  // daemon's claim route reads the live session after its diff. All three ask this one question.
+  const unheld = session({ pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 0 });
+  const snoozed = session({ pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 1 });
+  assert.equal(shipRecoveryHumanOwnsSession(unheld), false);
+  assert.equal(shipRecoveryHumanOwnsSession(snoozed), true, "not needs-you, but its plan is unapproved");
+
+  // Control: the unheld idle session is recovered.
+  const selected = decideShipShepherd(input({ session: unheld, humanOwnsSession: shipRecoveryHumanOwnsSession(unheld) }));
+  assert.equal(selected.kind, "recover");
+  // The plan is snoozed between selection and delivery: the fresh read now refuses the same send.
+  const withheld = decideShipShepherd(input({ session: snoozed, humanOwnsSession: shipRecoveryHumanOwnsSession(snoozed) }));
+  assert.equal(withheld.kind, "skip");
 });
 
 test("a harness with no work queue capability cannot receive pre-PR recovery", () => {

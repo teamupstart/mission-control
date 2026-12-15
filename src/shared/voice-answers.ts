@@ -24,6 +24,7 @@ export function voiceFocusClockSkewMs(previous = 0): number {
 export const OpenCardsSchema = z.object({
   windowId: z.string().min(1).max(128),
   focused: z.boolean(),
+  inboxGeneration: z.uuid().optional(),
   formTargets: z.array(z.string().max(64)).max(16).optional(),
   dictationTarget: z.string().uuid().optional(),
   cards: z.array(z.discriminatedUnion("kind", [

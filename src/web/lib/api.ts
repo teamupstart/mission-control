@@ -2752,12 +2752,13 @@ export const api = {
     goalAmendmentClick?: string,
     /** An intent card's answer: the box's text, the stop-asking checkbox and a desktop click id. */
     intent?: { intentText?: string; stopAskingIntent?: boolean; intentClick?: string },
+    voiceClaim?: string,
   ) =>
-    post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
+    request<ActionResult & { code?: string }>("POST", `/api/reviews/${encodeURIComponent(id)}/resolve`,
       { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick, ...intent },
       // An intent card's answer is bounded like the Intent tab's writes, so a stalled request
       // gives its buttons back instead of leaving them disabled.
-      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : undefined),
+      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : voiceClaim ? { headers: { [VOICE_FORM_CLAIM_HEADER]: voiceClaim } } : undefined),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.

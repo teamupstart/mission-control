@@ -5,6 +5,7 @@ import {
   TRUSTED_FOLDERS_FLAG_ID,
   WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
+import { VOICE_FORM_FILL_FLAG } from "@shared/voice.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
@@ -39,6 +40,14 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     body: "Help & tours has moved from the Settings sidebar to a Guided tours tab in Settings > Setup, with a card and a Start button for each tour. Browse tours in the command palette still opens the picker.",
     illustration: "setup",
     action: { label: "Open Setup", target: "settings/setup" },
+  },
+  {
+    id: "voice-inbox-forms-preview",
+    introducedIn: "2.6.0",
+    featureFlag: VOICE_FORM_FILL_FLAG,
+    illustration: "voice",
+    title: "Answer Inbox questions by voice",
+    body: "Say “Inbox” outside a text field, choose a question or plan if prompted, then speak your answers. Say “send it” to submit or “stop” to cancel the two-second countdown.",
   },
   {
     id: "trusted-folders-new-arrivals-preview",

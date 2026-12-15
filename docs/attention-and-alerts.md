@@ -78,8 +78,9 @@ A plan form filed with [File plan decisions](sessions.md#filed-plan-decisions) i
 question its agent works past. Its session is amber, reading **to review**, and the form counts in
 **to answer** from the moment it is filed, even while the agent is still finishing its turn. Its
 card reads **Waiting on your decisions**, its row is listed with the stopped sessions, and the
-"needs review" alert fires once, at filing. It offers no **Remind me later**. A merged pull
-request closes it unanswered with the reason `merged`.
+"needs review" alert fires once, at filing. It offers **Remind me later** (see
+[Remind me later on a filed plan](sessions.md#remind-me-later-on-a-filed-plan)).
+A merged pull request closes it unanswered with the reason `merged`.
 
 A plan the agent [revised](sessions.md#revising-a-filed-plan) replaces its earlier card rather
 than joining it: the inbox holds one card, tagged **Revision 2** (then 3, and so on), and
@@ -136,6 +137,9 @@ pipeline row carries the sessions of its task, so the figures never rejoin the f
 a column by `blockedDrawingOf`, the same rule the Board uses to draw the Blocked lane and frame.
 
 ### Answering questions by voice
+
+With the [Voice form fill preview](voice.md#filling-an-inbox-answer), say “Inbox” outside
+an editor and give your answer.
 
 With voice enabled, the foot of an open report or Stuck row lists the phrases for its
 available controls. Plan forms show ordinal badges and option letters. Voice selections
@@ -406,6 +410,13 @@ what the agent was told to do meanwhile and **Answer now**, which brings it back
 questions are not owed yet, so they are not in the **to answer** count. The topbar shows them as
 a separate **snoozed** figure, which also opens the inbox, so they can be reached when nothing
 else is waiting.
+
+A filed plan form you [snoozed](sessions.md#remind-me-later-on-a-filed-plan) is listed there too, as a
+**Snoozed plan**, and counted in the same **snoozed** figure and on the Inbox mark. Its
+**Meanwhile** line always reads "do only read-only preparation and hold everything that depends on
+the plan". Its session leaves amber and **Needs you** while it is snoozed, but is still held: no
+automatic sender types into it, and it is not listed as Stuck for being idle. Its agent hears the
+snooze once, as a message saying the plan is not approved.
 
 ### Unified split inbox
 

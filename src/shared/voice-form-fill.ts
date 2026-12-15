@@ -1,10 +1,13 @@
 import { z } from "zod";
+import { MAX_PLAN_DECISIONS_WITH_APPROVAL } from "./protocol.ts";
 
 const FormId = z.string().regex(/^[a-z][a-z0-9_.-]{0,63}$/).refine(id => !Object.hasOwn(Object.prototype, id));
 const ChoiceId = z.string().min(1).max(256);
 const Label = z.string().trim().min(1).max(200);
 const Version = z.number().int().nonnegative();
 const MAX_FIELDS = 16;
+// Each decision can expose a choice, Other and a note. The conversation byte limit still applies.
+export const MAX_INBOX_FIELDS = 3 * MAX_PLAN_DECISIONS_WITH_APPROVAL;
 const MAX_CHOICES = 128;
 const Text = z.string().max(8_000);
 const unique = (ids: readonly string[]) => new Set(ids).size === ids.length;
@@ -25,8 +28,9 @@ export const VoiceFormFieldSchema = z.discriminatedUnion("type", [
 export const VoiceFormSnapshotSchema = z.strictObject({
   formId: FormId,
   version: Version,
-  fields: z.array(VoiceFormFieldSchema).max(MAX_FIELDS),
-}).refine(snapshot => unique(snapshot.fields.map(field => field.id)))
+  fields: z.array(VoiceFormFieldSchema).max(MAX_INBOX_FIELDS),
+}).refine(snapshot => snapshot.formId === "inbox" || snapshot.fields.length <= MAX_FIELDS)
+  .refine(snapshot => unique(snapshot.fields.map(field => field.id)))
   .refine(snapshot => snapshot.fields.every(field => {
     if (field.type === "text") return true;
     const offered = new Set(field.options.map(option => option.id));

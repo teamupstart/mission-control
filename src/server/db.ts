@@ -2053,6 +2053,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       id                    TEXT PRIMARY KEY,
       note_key              TEXT NOT NULL,
       client_item_id        TEXT NOT NULL,
+      replaces_staging_id   TEXT,
       source_kind           TEXT NOT NULL,
       evidence_kind         TEXT NOT NULL DEFAULT 'image',
       source_root           TEXT NOT NULL,
@@ -5284,6 +5285,8 @@ function migrate(d: DatabaseSync): void {
   // Evidence belongs to the resolved human-intent episode current at registration.
   // NULL preserves legacy rows and unresolved intent without inventing provenance.
   addColumn(d, "workflow_evidence_staging", "episode_key", "TEXT");
+  // Only explicit agent replacements may move failed proof to another path.
+  addColumn(d, "workflow_evidence_staging", "replaces_staging_id", "TEXT");
   // Evidence carried into a later submission instead of re-collected. Three columns rather
   // than one flag because a Persona judging staleness needs to know WHEN the bytes were
   // captured and against WHICH tree, not merely that they were not captured here. NULL on
@@ -7892,17 +7895,18 @@ export function updateReviewStatus(
   resolvedBy: ReviewActor | null = null,
   /** Why the daemon closed it unanswered, written in the same statement as the settle. */
   closedReason: ReviewClosedReason | null = null,
-  workflowDecisionVerified = false,
+  workflowDecisionVerified: boolean | "recovery" = false,
 ): void {
   openDb()
     .prepare(
       `UPDATE reviews
           SET status = ?, response = ?, resolved_at = ?, selections = ?, resolved_by = ?, closed_reason = ?,
-              workflow_decision_verified = ?
+              workflow_decision_verified = ?,
+              workflow_decision_eligible = CASE WHEN ? THEN 0 ELSE workflow_decision_eligible END
         WHERE id = ?`,
     )
     .run(status, response, resolvedAt, jsonArrayColumn(selections), resolvedBy, closedReason,
-      Number(workflowDecisionVerified), id);
+      Number(Boolean(workflowDecisionVerified)), Number(workflowDecisionVerified === "recovery"), id);
 }
 
 /**

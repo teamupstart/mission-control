@@ -15,6 +15,8 @@ import { RepositoryPathSchema } from "@shared/repository-policy.ts";
 import {
   allowed as pathAllowed,
   withCheckoutSample,
+  metadata,
+  assertSameMetadata,
   type CheckoutState,
   validPath,
   workingFile,
@@ -22,7 +24,7 @@ import {
 } from "./checkout.ts";
 import { openObjectReader } from "./git.ts";
 import { autoText, cleanCrlf } from "./line-endings.ts";
-import { RepositoryArtifactStorage } from "./storage.ts";
+import { RepositoryArtifactStorage, snapshotWrite } from "./storage.ts";
 import { chargePaths, expansionBudget, expansionExceeded, type PathBudget } from "./path-budget.ts";
 import {
   decodedPath,
@@ -44,7 +46,7 @@ export interface RepositoryCaptureInput {
 }
 
 function metadataBoundary(state: CheckoutState) {
-  return JSON.stringify({ ...state, index: [...state.index], skipWorktree: [...state.skipWorktree], assumeUnchanged: [...state.assumeUnchanged] });
+  return JSON.stringify(metadata(state));
 }
 function checkoutBoundary(state: CheckoutState, working: Layer) {
   return sha256(JSON.stringify([metadataBoundary(state), [...working]]));
@@ -129,7 +131,7 @@ export async function sampleCheckoutBoundary(checkout: string, signal: AbortSign
 async function checkMetadata(executable: string, checkout: string, signal: AbortSignal,
   limits: Partial<PathBudget> | undefined, state: CheckoutState) {
   await withCheckoutSample(executable, checkout, signal, limits, async after => {
-    if (metadataBoundary(state) !== metadataBoundary(after)) throw new RepositoryCaptureChanged();
+    assertSameMetadata(state, after);
   });
 }
 
@@ -157,7 +159,7 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     return pathPolicy.get(key)!;
   };
   const output = join(pending, "artifact");
-  await mkdir(output);
+  await snapshotWrite(() => mkdir(output));
   const reader = await openObjectReader(
     executable,
     join(pending, "wrapper"),
@@ -179,7 +181,7 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     const id = hash(bytes);
     if (expected && expected !== id) unavailable();
     if (!table.has(id)) {
-      await storage.write(pending, join(output, id), bytes, "required", signal);
+      await snapshotWrite(() => storage.write(pending, join(output, id), bytes, "required", signal));
       table.set(id, { id, type, mode: 0o400, size: body.length, sha256: sha256(bytes) });
       if (type === "blob" && (body.includes(0) || !isUtf8(body))) binary.add(id);
     }
@@ -434,13 +436,13 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     for (const id of denied) if (id !== state.emptyBlob && needed.has(id)) unavailable();
     if (retainedRevisions[0]) await checkHistoricalAliases(retainedRevisions[0]);
     const finalWork = await scanWorking(executable, state, signal, worktreeReadLimit, async (id, bytes, key) => {
-      if (worktree.get(key)?.id !== id) throw new RepositoryCaptureChanged();
+      if (worktree.get(key)?.id !== id) throw new RepositoryCaptureChanged("worktree file contents");
       if (needed.has(id) && !table.has(id)) await save("blob", bytes, id);
       const clean = normalized.get(key);
       if (clean && needed.has(clean.id) && !table.has(clean.id)) await save("blob", cleanCrlf(bytes), clean.id);
     });
     if (JSON.stringify([...finalWork]) !== JSON.stringify([...worktree]))
-      throw new RepositoryCaptureChanged();
+      throw new RepositoryCaptureChanged("worktree entries, modes or gitlinks");
     for (const id of needed) if (!table.has(id)) await save("blob", (await reader.get(id, "blob")).data, id);
     await checkMetadata(executable, input.checkout, signal, limits, state);
 
@@ -533,8 +535,10 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     // Recovery treats the final manifest as a sealed candidate. A short write
     // must remain ordinary staging payload that its owner can discard.
     const stagedManifest = join(output, "manifest.tmp");
-    await storage.write(pending, stagedManifest, json, "additional", signal);
-    await renameNoReplaceAsync(stagedManifest, join(output, "manifest.json"));
+    await snapshotWrite(async () => {
+      await storage.write(pending, stagedManifest, json, "additional", signal);
+      await renameNoReplaceAsync(stagedManifest, join(output, "manifest.json"));
+    });
     return { digest, boundary: checkoutBoundary(state, worktree) };
   } finally {
     reader.close();

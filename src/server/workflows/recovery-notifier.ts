@@ -1,3 +1,4 @@
+import { workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import type { ReviewItem } from "@shared/types.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
 import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -71,11 +72,12 @@ export class WorkflowRecoveryNotifier {
       // stop's note is already queued. Return before building the run detail, which reads every
       // submission's payload, because a blocked run is published on every sweep and state change.
       if (questions.length === 0 && (!this.deps.outbox()
+        || workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState ?? null })?.state === "pending"
         || this.deps.store.recoveryNoteRecorded(run.id, run.currentPhase, this.deps.store.currentRound(run.id)))) return;
       const result = this.deps.run(runId);
       if (result.kind !== "found") return;
       const choices = recoveryChoicesFor(result.detail);
-      this.withdrawStale(run.id, questions, choices?.key ?? null);
+      this.withdrawStale(run.id, questions, choices?.ask ? choices.key : null);
       if (choices && sessionId) this.noteOnce(sessionId, result.detail, choices);
     } catch (error) {
       workflowLog("warn", {

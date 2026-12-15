@@ -1078,7 +1078,7 @@ export class ReviewManager {
      * published or any waiter is woken, so a failure leaves the review pending to retry.
      */
     persistWith?: () => void,
-    workflowDecisionVerified = false,
+    workflowDecisionVerified: boolean | "recovery" = false,
     afterCommit?: () => void,
   ): ReviewItem | null {
     const cur = this.registry.getReview(id);
@@ -1228,14 +1228,15 @@ export class ReviewManager {
     resolvedBy: ReviewActor | null = null,
     selections: PlanDecisionAnswer[] | null = null,
     persistWith?: () => void,
-    workflowDecisionVerified = false,
+    workflowDecisionVerified: boolean | "recovery" = false,
     afterCommit?: () => void,
   ): ReviewItem {
     const resolvedAt = Date.now();
     const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy, null, workflowDecisionVerified);
     if (persistWith) inTransaction(() => { write(); persistWith(); });
     else write();
-    const updated = { ...cur, status, response, resolvedAt, resolvedBy, selections };
+    const updated = { ...cur, status, response, resolvedAt, resolvedBy, selections,
+      ...(workflowDecisionVerified === "recovery" ? { workflowDecisionEligible: false, workflowDecisionVerified: true } : {}) };
     if (!afterCommit) return this.publishSettled(updated);
     return this.registry.publishCommittedReview(cur.id, () => {
       afterCommit();

@@ -30,7 +30,7 @@ import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import { INTENT_SURFACES, isIntentActor, type IntentActor, type IntentSurface } from "@shared/intent.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { repositoryCaptureNeedsSpace, projectWorkflowRecovery } from "./recovery.ts";
+import { repositoryCaptureRetryAvailable, projectWorkflowRecovery } from "./recovery.ts";
 import { noteDiscardedWorkflowReceipt, WORKFLOW_TRANSCRIPT_ANCHOR_LIMIT } from "../delivery-ledgers.ts";
 import type { DeliveredWorkflowTranscriptAnchor } from "./context.ts";
 import { PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
@@ -166,7 +166,7 @@ import {
   workflowRoundLimitParkedPhase,
   workflowJudgeRepairBlock,
   workflowCaptureFailure,
-  isRepositoryCaptureSpaceCode,
+  isRetryableRepositoryCaptureCode,
   decodeWorkflowRunLifecycle,
   workflowRunLifecycleViolation,
   WORKFLOW_RUN_PHASES,
@@ -1892,6 +1892,7 @@ const WorkflowEvidenceStagingRowSchema = z.object({
   id: nonempty.max(200),
   note_key: nonempty,
   client_item_id: nonempty.max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars),
+  replaces_staging_id: nonempty.max(200).nullable().optional().default(null),
   source_kind: z.enum(["agent", "upload", "retained", "command"]),
   evidence_kind: z.enum(["image", "text"]).optional().default("image"),
   source_root: nonempty,
@@ -3021,6 +3022,7 @@ type WorkflowRootSubmissionInsert = WorkflowSubmissionInsertBase;
 export interface WorkflowStagedEvidenceWrite {
   id: string;
   clientItemId: string;
+  replacesClientItemId?: string;
   sourceKind: "agent" | "upload" | "retained" | "command";
   /** Omitted by historical/image-only callers and therefore defaults to `image`. */
   evidenceKind?: "image" | "text";
@@ -6397,7 +6399,7 @@ export class WorkflowStore {
         status: run.status,
         phase: run.currentPhase,
         recovery: projectWorkflowRecovery({
-          captureNeedsSpace: repositoryCaptureNeedsSpace(run),
+          captureRetryAvailable: repositoryCaptureRetryAvailable(run),
           status: run.status,
           phase: run.currentPhase,
           bindingId: run.bindingId,
@@ -6669,9 +6671,22 @@ export class WorkflowStore {
        */
       const restagedItemIds = new Set<string>();
       const restagedCoverageIds = new Set<string>();
+      const reserved = this.db.prepare("SELECT 1 FROM workflow_evidence_reservations WHERE staging_id = ? LIMIT 1");
       for (const item of validatedItems) {
         const row = existing.get(item.clientItemId);
+        // Bind to the issued row, so even a later reuse of a deleted client id
+        // cannot redirect a pending replacement to a different registration.
+        const target = item.replacesClientItemId === undefined ? undefined : existing.get(item.replacesClientItemId);
+        if (item.replacesClientItemId !== undefined && (!target || target === row
+          || target.source_kind !== "agent" || item.sourceKind !== "agent"
+          || target.evidence_kind !== (item.evidenceKind ?? "image")
+          || target.source_root !== item.sourceRoot || target.repository_scope !== item.repositoryScope
+          || !reserved.get(target.id))) {
+          throw new WorkflowImageEvidenceError("invalid_evidence_replacement",
+            "Use a new item id and set replacesClientItemId to the failed reserved file's id in the same repository scope and proof kind.");
+        }
         const same = row
+          && (!target || row.replaces_staging_id === target.id)
           && row.source_kind === item.sourceKind
           && row.evidence_kind === (item.evidenceKind ?? "image")
           && row.source_root === item.sourceRoot
@@ -6931,11 +6946,13 @@ export class WorkflowStore {
       }
       const write = this.db.prepare(
         `INSERT INTO workflow_evidence_staging (
-           id, note_key, client_item_id, source_kind, evidence_kind, source_root, source_locator,
+           id, note_key, client_item_id, replaces_staging_id, source_kind, evidence_kind, source_root, source_locator,
            inline_content, command_exit_code, episode_key, display_name, caption, repository_scope,
            mime_type, bytes, sha256, generation, state, reserved_group_key, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', NULL, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', NULL, ?, ?)
          ON CONFLICT(note_key, client_item_id) DO UPDATE SET
+           id = excluded.id,
+           replaces_staging_id = excluded.replaces_staging_id,
            source_kind = excluded.source_kind,
            evidence_kind = excluded.evidence_kind,
            source_root = excluded.source_root,
@@ -6956,10 +6973,14 @@ export class WorkflowStore {
       );
       for (const item of changedItems) {
         const prior = existing.get(item.clientItemId);
+        // A rewritten registration is a different item from any reserved version.
+        // Reusing its staging id would make the fresh capture shadow frozen bytes
+        // during inheritance and redirect replacement links to the new content.
         write.run(
-          prior?.id ?? item.id,
+          prior && reserved.get(prior.id) ? randomUUID() : prior?.id ?? item.id,
           noteKey,
           item.clientItemId,
+          item.replacesClientItemId === undefined ? null : existing.get(item.replacesClientItemId)!.id,
           item.sourceKind,
           item.evidenceKind ?? "image",
           item.sourceRoot,
@@ -9121,7 +9142,7 @@ export class WorkflowStore {
     return this.setRunState(run.id, "blocked", "round_limit", withInspectorGate({
       maxRepairRounds: run.maxRepairRounds,
       ...(parkedPhase ? { parkedPhase } : {}),
-      ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: { code: failure.code, error: failure.error } } : {}),
+      ...(failure && isRetryableRepositoryCaptureCode(failure.code) ? { captureFailure: { code: failure.code, error: failure.error } } : {}),
     }, inspectorGateState(run)), now);
   }
 
@@ -12629,25 +12650,57 @@ export class WorkflowStore {
 
   private captureRepairInputsChanged(parent: Pick<WorkflowSubmission, "id" | "stagedImageGeneration">, binding: WorkflowBinding): boolean {
     const failure = this.evidencePreparationFailure(parent.id);
-    // A generation bump alone says nothing about the failed proof. Require a replacement
-    // for its source, or explicit restaging of a parent item (which need not bump generation).
-    return Boolean(this.db.prepare(`SELECT 1 FROM workflow_evidence_staging s
-      WHERE s.note_key = ? AND s.state = 'staged'
-        AND (s.repository_scope = 'all' OR s.source_root = ?)
-        AND EXISTS (
-          SELECT 1 FROM workflow_evidence_reservations r
-          JOIN workflow_evidence_staging p ON p.id = r.staging_id
-          WHERE r.submission_id = ? AND (
-            s.id = p.id OR (
-              p.client_item_id = ? AND s.generation > ? AND s.source_kind = 'agent'
-              AND s.evidence_kind = p.evidence_kind AND s.source_root = p.source_root
-              AND s.source_locator = p.source_locator
-            )
+    if (typeof failure?.itemClientId !== "string") return false;
+    // A restaged id covers only itself. Set aside the failed item's candidate,
+    // then count the remaining fresh ids per source. These groups are disjoint
+    // even when several unfrozen registrations share one file.
+    // A tray row can disappear after restaging. Retained bytes are identified
+    // by the reservation alone. Only unfrozen items need their original
+    // registration to be verifiable. Never load proof bytes on the idle sweep.
+    const generation = parent.stagedImageGeneration ?? 0;
+    return Boolean(this.db.prepare(`WITH staged AS (
+        SELECT id, generation, source_kind, source_root, source_locator, evidence_kind, repository_scope, replaces_staging_id
+        FROM workflow_evidence_staging
+        WHERE note_key = ? AND state = 'staged' AND (repository_scope = 'all' OR source_root = ?)
+      ), parent AS (
+        SELECT r.staging_id AS id, p.id AS registration_id, p.client_item_id, p.source_kind,
+               p.source_root, p.source_locator, p.evidence_kind, p.repository_scope
+        FROM workflow_evidence_reservations r
+        LEFT JOIN workflow_evidence_staging p ON p.id = r.staging_id AND p.generation <= ?
+        WHERE r.submission_id = ?
+      ), fresh AS (
+        SELECT * FROM staged WHERE source_kind = 'agent' AND generation > ?
+          AND id NOT IN (SELECT id FROM parent)
+      ), frozen AS (
+        SELECT staging_id FROM workflow_submission_images WHERE submission_id = ? AND availability = 'retained'
+        UNION ALL
+        SELECT staging_id FROM workflow_submission_text_artifacts WHERE submission_id = ? AND availability = 'retained'
+      ), unfrozen AS (
+        SELECT * FROM parent WHERE NOT EXISTS (SELECT 1 FROM frozen WHERE staging_id = parent.id)
+      ), missing AS (
+        SELECT * FROM unfrozen WHERE id NOT IN (SELECT id FROM staged)
+      )
+      SELECT 1 FROM staged s JOIN unfrozen p ON p.client_item_id = ?
+        AND s.source_kind = 'agent' AND p.source_kind = 'agent'
+        AND s.evidence_kind = p.evidence_kind AND s.source_root = p.source_root AND s.repository_scope = p.repository_scope
+      WHERE NOT EXISTS (SELECT 1 FROM unfrozen WHERE registration_id IS NULL)
+        AND (s.id = p.id OR (s.id IN (SELECT id FROM fresh) AND (
+          s.replaces_staging_id = p.id OR (s.replaces_staging_id IS NULL AND s.source_locator = p.source_locator)
+        )))
+        AND NOT EXISTS (
+          SELECT 1 FROM missing other WHERE other.id <> p.id
+          GROUP BY other.source_kind, other.source_root, other.source_locator, other.evidence_kind, other.repository_scope
+          HAVING count(*) > (
+            SELECT count(*) FROM fresh replacement WHERE replacement.id <> s.id
+              AND replacement.replaces_staging_id IS NULL
+              AND replacement.source_kind = other.source_kind AND replacement.evidence_kind = other.evidence_kind
+              AND replacement.source_root = other.source_root AND replacement.source_locator = other.source_locator
+              AND replacement.repository_scope = other.repository_scope
           )
-        ) LIMIT 1`)
-      .get(binding.noteKey, canonicalWorktreePath(binding.sessionCwd || ""), parent.id,
-        typeof failure?.itemClientId === "string" ? failure.itemClientId : null,
-        parent.stagedImageGeneration ?? 0));
+        )
+      LIMIT 1`)
+      .get(binding.noteKey, canonicalWorktreePath(binding.sessionCwd || ""), generation, parent.id, generation,
+        parent.id, parent.id, failure.itemClientId));
   }
 
   private captureRepairDelivered(runId: string, submissionId: string): boolean {

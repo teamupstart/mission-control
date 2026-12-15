@@ -100,7 +100,7 @@ test("the final round can confirm a refused snapshot using its original request"
 });
 
 test("capture retry recognizes the action attempt on manual continuations and ordinary session repairs", () => {
-  const blocked = context({ phase: "capture_error", captureNeedsSpace: true });
+  const blocked = context({ phase: "capture_error", captureRetryAvailable: true });
   const latest = { ...blocked.latest!, triggerKey: "session_action:attempt:fingerprint" };
   const capture = (submission: typeof latest) => projectWorkflowRecovery({ ...blocked, latest: submission }).resubmit?.captureSubmissionId;
   assert.equal(capture(latest) ?? null, null);

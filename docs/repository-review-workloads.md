@@ -185,12 +185,19 @@ a backlink to its `.git` file. Other separate Git directories need a local
 `core.worktree` setting naming the submitted checkout. Capture holds the validated
 directories open while reading and opens the object store relative to the common
 directory handle. Replacing a directory invalidates capture even when all Git
-contents match. During a linked checkout read, capture watches the common Git
-directory itself for moves and attribute changes. A group or permission change
+contents match. Capture watches the Git administrative and common directories
+themselves for moves and attribute changes, including when they share one directory.
+A status poll can create and release `index.lock` without changing the submitted index.
+If Git replaces the index during a stat refresh, capture compares all parsed metadata once
+more and requires the replacement to stay stable. A real index edit, a restored swap
+or a second replacement rejects the sample. If a read fails, capture checks the held
+directories and Git administrative files for changes before releasing the handles.
+Stable inputs preserve the original read error. Capture still checks HEAD, checkout ownership
+and working bytes. A group or permission change
 invalidates the sample even if it is reversed before capture finishes. Packing
 shared refs can proceed during the read on supported local filesystems. On Linux
-network and unrecognized filesystems, capture retains the common directory's
-ctime check because inotify can miss changes from another client. Ref maintenance
+network and unrecognized filesystems, capture retains both Git directories'
+ctime checks because inotify can miss changes from another client. Ref maintenance
 on these mounts can invalidate a sample. Directory identities travel only in the
 local stability fingerprint.
 

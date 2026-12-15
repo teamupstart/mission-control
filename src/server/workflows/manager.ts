@@ -293,7 +293,7 @@ import {
   infrastructureRecoveryAvailable,
   inspectorRecoveryCanRecheck,
   supportsRepositoryCaptureRetry,
-  repositoryCaptureNeedsSpace,
+  repositoryCaptureRetryAvailable,
 } from "./recovery.ts";
 import { TOUR_DEMO_RUN_ID, seedWorkflowsTourDemoRun } from "./tour-demo-run.ts";
 import { getWorkflowPolicy, getWorkflowRetentionForSweep } from "./config.ts";
@@ -331,6 +331,7 @@ import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckI
 import { inspectorPosture } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
 import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
+import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { resolveStackDiffBase } from "../stacking/diff-base.ts";
@@ -2962,8 +2963,9 @@ export class WorkflowManager {
     run: WorkflowRun,
     submission: WorkflowSubmission,
     now: number,
+    explicitRetry = false,
   ): PreparedWorkflowRun | null {
-    const retrySpaceFailure = repositoryCaptureNeedsSpace(run) && binding.state === "active"
+    const retryReserved = repositoryCaptureRetryAvailable(run, explicitRetry) && binding.state === "active"
       && supportsRepositoryCaptureRetry(binding.id, submission)
       && this.store.latestSubmission(run.id)?.id === submission.id;
     const retryDraftPreflight = run.currentPhase === "capture_error" && binding.state === "active"
@@ -2974,7 +2976,7 @@ export class WorkflowManager {
     const resumed = this.store.resumeCapture(
       run.id,
       submission.id,
-      retrySpaceFailure || retryDraftPreflight ? [run.currentPhase] : MANUAL_CAPTURE_RESUMABLE_PHASES,
+      retryReserved || retryDraftPreflight ? [run.currentPhase] : MANUAL_CAPTURE_RESUMABLE_PHASES,
       now,
     );
     if (!resumed) return null;
@@ -3103,9 +3105,9 @@ export class WorkflowManager {
       // This operation addresses a reservation. Even a stale click must never
       // fall through to staging uploads or allocating a fresh repair round.
       existing = this.store.latestSubmission(run.id);
-      if (!existing || existing.id !== input.captureSubmissionId || binding.state !== "active"
+      if (input.evidence?.length || input.resubmitUnchanged || !existing || existing.id !== input.captureSubmissionId || binding.state !== "active"
         || !supportsRepositoryCaptureRetry(binding.id, existing) || existing.status === "cancelled"
-        || (existing.status === "failed" && !repositoryCaptureNeedsSpace(run))) {
+        || (existing.status === "failed" && !repositoryCaptureRetryAvailable(run))) {
         return { ok: false, reason: "conflict", message: "This submission is no longer eligible for repository capture retry" };
       }
     } else {
@@ -3120,7 +3122,7 @@ export class WorkflowManager {
       if (existing.runId !== run.id) {
         return { ok: false, reason: "conflict", message: "This request belongs to another workflow run" };
       }
-      const resumed = this.resumeReservedCapture(binding, run, existing, now);
+      const resumed = this.resumeReservedCapture(binding, run, existing, now, input.captureSubmissionId !== undefined);
       if (resumed) {
         return this.captureAndActivate(
           resumed.binding,
@@ -4370,7 +4372,7 @@ export class WorkflowManager {
       phase: run.currentPhase,
       round: latest.round,
       maxRepairRounds: run.maxRepairRounds,
-    }, repositoryCaptureNeedsSpace(run))) {
+    }, repositoryCaptureRetryAvailable(run))) {
       return {
         ok: false,
         reason: "run_not_waiting",
@@ -7839,7 +7841,7 @@ export class WorkflowManager {
     if (!failure) return;
     const rendered = renderEvidenceCaptureRepairPacket({
       runId: run.id, round: submission.round, attempt: recovery.attempts + 1, limit: recovery.limit,
-      error: String(failure.error), sources: this.store.listReservedWorkflowEvidence(submission.id),
+      error: String(failure.error), failedItem: String(failure.itemClientId), sources: this.store.listReservedWorkflowEvidence(submission.id),
     });
     const prepared = this.store.prepareDelivery({
       id: randomUUID(), runId: run.id, submissionId: submission.id, kind: "evidence_capture_repair",
@@ -9779,6 +9781,7 @@ export class WorkflowManager {
     let releaseClaim = false;
     let digest: string | undefined;
     let sealing = false;
+    let retryableChange = false;
     try {
       // A run leaving `waiting_for_session` releases the turn its repair packet was holding.
       // Scheduled before the capture lock rather than after the capture, because a sibling
@@ -9925,7 +9928,9 @@ export class WorkflowManager {
         return checkBoundary(this.registry, currentBinding, candidate.boundary);
       };
       const changes: string[] = [];
-      const rejected = (input: string) => {
+      let repositoryChanges = 0;
+      const rejected = (input: string, repositoryChange = false) => {
+        if (repositoryChange) repositoryChanges++;
         changes.push(input);
         workflowLog("warn", { event: "capture_candidate_rejected", run: run.id, submission: submission.id,
           attempt: changes.length, message: input });
@@ -9987,17 +9992,25 @@ export class WorkflowManager {
           sampleBoundary: async () => {
             const current = await service.sampleBoundary(checkout, signal);
             originalCheckout ??= current;
-            if (current !== originalCheckout) throw new CaptureInputChanged("sealed checkout boundary");
+            if (current !== originalCheckout) throw new RepositoryCaptureChanged("sealed checkout boundary");
             return current;
           },
           prepare: (value) => {
             if (value.repositoryCapture?.checkout !== checkout) throw new CaptureInputChanged("checkout path");
             return service.prepare(value.repositoryCapture, signal);
           },
-          stillCurrent: (item) => service.stillCurrent(item, signal),
+          stillCurrent: (item) => service.stillCurrent(item, signal, true),
           discard: (item) => service.discard(item),
         }, checks);
-        if (!prepared) throw new Error(staleReason());
+        if (!prepared) {
+          // Only two positively identified repository changes on a new local
+          // capture qualify. Mixed failures, checkpoints and old generic
+          // errors cannot establish that the same reservation is safe to retry.
+          retryableChange = repositoryChanges === 2 && !priorCapture.success && !actionAttempt
+            && !externallySourced(run) && supportsRepositoryCaptureRetry(binding.id, submission);
+          throw new Error(staleReason() + (retryableChange
+            ? " Wait for checkout writes to finish, then retry repository capture with the reserved evidence." : ""));
+        }
         candidate = prepared.candidate;
         sealing = false;
         return prepared.captured;
@@ -10867,7 +10880,7 @@ export class WorkflowManager {
         // alike, so `capture_error` keeps declaring only the two keys it always did.
         const failingItem = imageFailure ? error.item : null;
         const captureCode = sealing && error instanceof RepositoryCaptureSpaceError
-          ? error.code : "repository_capture_unavailable";
+          ? error.code : retryableChange ? "repository_capture_changed" : "repository_capture_unavailable";
         const detail = {
           error: message,
           ...(imageFailure ? { code: error.code } : error instanceof PullRequestDraftPreflightUnavailable
@@ -10877,11 +10890,17 @@ export class WorkflowManager {
             : {}),
         };
         if (imageFailure) {
-          const agentSource = failingItem && this.store.listReservedWorkflowEvidence(submission.id)
-            .some((item) => item.clientItemId === failingItem.clientItemId && item.sourceKind === "agent");
+          const reserved = this.store.listReservedWorkflowEvidence(submission.id);
+          const agentSource = failingItem && reserved.some(item =>
+            item.clientItemId === failingItem.clientItemId && item.sourceKind === "agent");
+          // Only the dashboard can supply operator images lost before the
+          // batch froze. Never ask the session to replace them or omit them.
+          const frozen = new Set(this.store.listInheritableSubmissionEvidence(submission.id).map(item => item.stagingId));
+          const needsOperator = reserved.some(item =>
+            (item.sourceKind === "upload" || item.sourceKind === "retained") && !frozen.has(item.id));
           this.store.failEvidencePreparation({
             submissionId: submission.id, kind: "capture", detail, now: Date.now(),
-            automatic: Boolean(agentSource) && this.automaticEvidencePreparation(binding, submission),
+            automatic: Boolean(agentSource) && !needsOperator && this.automaticEvidencePreparation(binding, submission),
           });
           this.scheduleEvidenceCaptureRepair(submission.id);
         } else {

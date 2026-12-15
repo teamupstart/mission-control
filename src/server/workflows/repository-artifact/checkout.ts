@@ -9,6 +9,7 @@ import { chargePaths, expansionBudget, expansionExceeded, type PathBudget } from
 import { decodedPath, MAX_CAPTURE_OBJECT_BYTES, oid, readExactFile, RepositoryCaptureChanged, unavailable } from "./format.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { lineEndingModes } from "./line-endings.ts";
+import { RepositoryCaptureSpaceError, RepositorySnapshotWriteError } from "./storage.ts";
 
 export type Entry = { mode: string; id: string };
 /** Hex keys sort in raw byte order, without Unicode decoding or case folding. */
@@ -61,7 +62,7 @@ async function verifyOwner(executable: string, directories: CheckoutDirectories,
     return;
   }
   const target = await gitPathFile(dotGit, marker, "gitdir: ", signal);
-  if (await realpath(resolve(root, target)) !== admin) throw new RepositoryCaptureChanged();
+  if (await realpath(resolve(root, target)) !== admin) throw new RepositoryCaptureChanged("Git checkout owner");
   if (admin === common) {
     // A separate Git directory (including an absorbed submodule) must itself
     // name this worktree. An ordinary repository selected by a gitfile cannot.
@@ -108,7 +109,7 @@ export async function supportsDirectoryIdentityWatch(path: string) {
   return process.platform !== "linux" || linuxLocalFilesystemTypes.has((await statfs(path)).type);
 }
 
-async function watchSharedDirectory(fd: number) {
+async function watchGitDirectory(fd: number) {
   if (!await supportsDirectoryIdentityWatch(`/proc/self/fd/${fd}`)) return undefined;
   const binding = require(nativeStateLockAddonPath()) as {
     watchDirectoryIdentity(fd: number): number;
@@ -118,44 +119,135 @@ async function watchSharedDirectory(fd: number) {
   return { changed: () => binding.directoryWatchChanged(watch), close: () => closeSync(watch) };
 }
 
-async function assertSameDirectory(path: string, before: BigIntStats, watch?: Awaited<ReturnType<typeof watchSharedDirectory>>) {
+async function assertSameDirectory(path: string, role: string, before: BigIntStats, watch?: Awaited<ReturnType<typeof watchGitDirectory>>) {
   const current = await lstat(path, { bigint: true }).catch(error => {
-    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw new RepositoryCaptureChanged();
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw new RepositoryCaptureChanged(role + " directory disappeared");
     throw error;
   });
-  if (!current.isDirectory() || (watch ? watch.changed() : current.ctimeNs !== before.ctimeNs) ||
+  if (!current.isDirectory() ||
       current.uid !== before.uid || current.gid !== before.gid || current.mode !== before.mode ||
       directoryIdentity(current) !== directoryIdentity(before))
-    throw new RepositoryCaptureChanged();
+    throw new RepositoryCaptureChanged(role + " directory identity or permissions");
+  if (watch ? watch.changed() : current.ctimeNs !== before.ctimeNs)
+    throw new RepositoryCaptureChanged(role + (watch ? " directory moved or attributes changed" : " directory change time"));
+}
+
+// Directory self events deliberately exclude child names. Keep a separate
+// continuity check for the inputs a lock could actually replace, including
+// an index moved away and restored between two semantic comparisons.
+async function adminInputs(admin: string) {
+  return Promise.all(["index", "HEAD", "gitdir", "commondir", "config", "config.worktree", "shallow"].map(async name => {
+    const stat = await lstat(join(admin, name), { bigint: true }).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    return { name, file: stat?.isFile(), inode: stat && [stat.dev, stat.ino].join(":"), ctime: stat?.ctimeNs };
+  }));
+}
+
+type AdminInputs = Awaited<ReturnType<typeof adminInputs>>;
+
+/** Only a completed read has metadata against which to verify one index refresh. */
+function checkAdminInputs(before: AdminInputs, after: AdminInputs, allowRefresh: boolean) {
+  let replaced = false;
+  for (const [i, entry] of before.entries()) {
+    const current = after[i]!;
+    if (entry.inode === current.inode && entry.ctime === current.ctime) continue;
+    if (allowRefresh && entry.name === "index" && entry.file && current.file && entry.inode !== current.inode) {
+      replaced = true;
+    } else throw new RepositoryCaptureChanged("Git admin " + entry.name);
+  }
+  return replaced;
 }
 
 export type CheckoutState = Awaited<ReturnType<typeof sample>>;
+export function metadata(state: CheckoutState) {
+  return { ...state, index: [...state.index], skipWorktree: [...state.skipWorktree], assumeUnchanged: [...state.assumeUnchanged] };
+}
+
+export function assertSameMetadata(state: CheckoutState, after: CheckoutState) {
+  const before = metadata(state);
+  const current = metadata(after);
+  for (const key of Object.keys(before) as (keyof typeof before)[]) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(current[key]))
+      throw new RepositoryCaptureChanged(`checkout metadata (${key})`);
+  }
+}
+
 export async function withCheckoutSample<T>(executable: string, cwd: string, signal: AbortSignal,
   limits: Partial<PathBudget> | undefined, read: (state: CheckoutState, commonFd: number) => Promise<T>) {
   const directories = await checkoutDirectories(executable, cwd, signal);
-  const held = new Map<string, { handle: FileHandle; stat: BigIntStats }>();
-  const { root, admin, common } = directories;
-  let watch: Awaited<ReturnType<typeof watchSharedDirectory>>;
-  try {
+  const held = new Map<string, { handle: FileHandle; stat: BigIntStats; watch?: Awaited<ReturnType<typeof watchGitDirectory>> }>();
+  const { root, admin } = directories;
+  let inputs: AdminInputs | undefined;
+  const checkDirectories = async () => {
+    for (const [path, { stat, watch }] of held) {
+      const role = path === root ? "worktree" : path === admin ? "Git admin" : "shared Git";
+      await assertSameDirectory(path, role, stat, watch);
+    }
+  };
+  const capture = async () => {
     for (const path of new Set(Object.values(directories))) {
       const handle = await openChecked(Buffer.from(path), true);
+      let watch: Awaited<ReturnType<typeof watchGitDirectory>>;
       try {
-        if (path === common && path !== admin && path !== root) watch = await watchSharedDirectory(handle.fd);
-        held.set(path, { handle, stat: await handle.stat({ bigint: true }) });
-      } catch (error) { await handle.close(); throw error; }
+        // Git status creates and removes index.lock even when it leaves the index
+        // byte-identical. Watch both Git directories for self events, as for ref
+        // packing. Keep the stricter ctime check on the worktree and remote mounts.
+        if (path !== root) watch = await watchGitDirectory(handle.fd);
+        held.set(path, { handle, watch, stat: await handle.stat({ bigint: true }) });
+      } catch (error) {
+        try { watch?.close(); } finally { await handle.close(); }
+        throw error;
+      }
     }
+    inputs = await adminInputs(admin);
+    await verifyOwner(executable, directories, signal);
+    const identities = [...held.values()].map(entry => directoryIdentity(entry.stat));
+    const readMetadata = () => sample(executable, directories, identities, signal, limits);
+    const state = await readMetadata();
+    const result = await read(state, held.get(directories.common)!.handle.fd);
+    // Git can also atomically rewrite the index while refreshing its stat
+    // cache. Accept one replacement only after comparing all parsed inputs
+    // under a stable replacement. A restored inode or a second change fails.
+    const after = await adminInputs(admin);
+    if (checkAdminInputs(inputs, after, true)) {
+      inputs = after;
+      assertSameMetadata(state, await readMetadata());
+      checkAdminInputs(inputs, await adminInputs(admin), false);
+    }
+    return result;
+  };
+  const classifyFailure = async (error: unknown): Promise<never> => {
+    const writeFailed = error instanceof RepositorySnapshotWriteError;
+    const cause = writeFailed ? error.cause : error;
     try {
-      await verifyOwner(executable, directories, signal);
-      const identities = [...held.values()].map(entry => directoryIdentity(entry.stat));
-      return await read(await sample(executable, directories, identities, signal, limits), held.get(directories.common)!.handle.fd);
-    } finally {
-      // Shared ref maintenance changes the common directory's ctime. Watch that
-      // inode for moves and attribute changes, including changes reversed during the read.
-      for (const [path, { stat }] of held) await assertSameDirectory(path, stat, path === common ? watch : undefined);
+      await checkDirectories();
+      // Directory watches deliberately ignore child entries. A failed Git read
+      // may be the only opportunity to detect a swap of the index or HEAD.
+      if (inputs && !(error instanceof RepositoryCaptureChanged)) {
+        checkAdminInputs(inputs, await adminInputs(admin), false);
+      }
+    } catch (change) {
+      // A checkout change can explain an interrupted read. It cannot explain
+      // away a failed write to the separate snapshot store.
+      if (change instanceof RepositoryCaptureChanged) {
+        const space = RepositoryCaptureSpaceError.from(cause, change);
+        if (space) throw space;
+        if (writeFailed) throw new RepositorySnapshotWriteError(cause, change);
+        throw change;
+      }
     }
+    throw error;
+  };
+  try {
+    const result = await capture().catch(classifyFailure);
+    await checkDirectories();
+    return result;
   } finally {
-    watch?.close();
-    await Promise.all([...held.values()].map(entry => entry.handle.close()));
+    await Promise.all([...held.values()].map(async entry => {
+      try { entry.watch?.close(); } finally { await entry.handle.close(); }
+    }));
   }
 }
 
@@ -285,7 +377,7 @@ async function openChecked(path: Buffer, directory = false) {
       process.platform === "linux" &&
       !(await readlink(`/proc/self/fd/${fd.fd}`, { encoding: "buffer" })).equals(path)
     )
-      throw new RepositoryCaptureChanged();
+      throw new RepositoryCaptureChanged("opened file path");
     return fd;
   } catch (error) {
     await fd.close();
@@ -297,18 +389,18 @@ async function readWorkingFile(path: Buffer, observed: Stats, signal: AbortSigna
   chargeRead?: (size: number) => void) {
   const fd = await openChecked(path).catch(error => {
     if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? ""))
-      throw new RepositoryCaptureChanged();
+      throw new RepositoryCaptureChanged("file disappeared or changed type");
     throw error;
   });
   try {
     const stat = await fd.stat();
     if (!stat.isFile() || observed.dev !== stat.dev || observed.ino !== stat.ino)
-      throw new RepositoryCaptureChanged();
+      throw new RepositoryCaptureChanged("file identity");
     if (stat.size > limit)
       throw Object.assign(new Error("Worktree file exceeds capture limit"), { code: "worktree_file_too_large" });
     chargeRead?.(stat.size);
     const data = await readExactFile(fd, stat.size, signal);
-    if (data === null) throw new RepositoryCaptureChanged();
+    if (data === null) throw new RepositoryCaptureChanged("file length during read");
     return { data, mode: stat.mode & 0o100 ? "100755" : "100644" };
   } finally {
     await fd.close();
@@ -405,7 +497,7 @@ export async function workingFile(
         // lstat saw a link. If it vanished or became a different kind of entry,
         // repeat the entire submission read on the new checkout boundary.
         if (["ENOENT", "ENOTDIR", "EINVAL"].includes((error as NodeJS.ErrnoException).code ?? "")) {
-          throw new RepositoryCaptureChanged();
+          throw new RepositoryCaptureChanged("symbolic link identity");
         }
         throw error;
       } finally {

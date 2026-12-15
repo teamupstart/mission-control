@@ -408,6 +408,7 @@ export async function stageAgentWorkflowEvidence(input: {
     writes.push({
       id: randomUUID(),
       clientItemId: image.clientItemId,
+      replacesClientItemId: image.replacesClientItemId,
       sourceKind: "agent",
       sourceRoot: selected.realRoot,
       sourceLocator: image.path,
@@ -448,6 +449,7 @@ export async function stageAgentWorkflowEvidence(input: {
     writes.push({
       id: randomUUID(),
       clientItemId: artifact.clientItemId,
+      replacesClientItemId: artifact.replacesClientItemId,
       sourceKind: "agent",
       evidenceKind: "text",
       sourceRoot: selected.realRoot,

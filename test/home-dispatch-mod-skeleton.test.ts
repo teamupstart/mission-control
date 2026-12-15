@@ -5,11 +5,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { preProcessFile } from "typescript";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type {
   MissionControlInbox,
   MissionControlModState,
   PluginState,
+  ShapedValue,
   MissionControlRegistration,
   MissionControlResident,
 } from "claude-code";
@@ -19,6 +21,7 @@ import { PANE_NOT_IMPLEMENTED, type PaneProps } from "../src/mod/pane/types.ts";
 import type { ModPaneTab, ModPanePlacement } from "../src/mod/host.ts";
 import type {
   HomeDispatchInbox,
+  HomeDispatchLaunchContextSection,
   HomeDispatchResident,
   HomeSessionRegistrationAnswer,
 } from "../src/shared/home-dispatch.ts";
@@ -98,6 +101,13 @@ test("the v1 plugin name has one owner: the shared module and the mod's own cons
   assert.equal(MOD_NAME, MOD_PLUGIN_NAMES.v1);
 });
 
+// Claude validates the declaration in isolation, including inline import() types.
+function assertStandaloneContract(path: string) {
+  const types = preProcessFile(readFileSync(path, "utf8"), true, true);
+  assert.deepEqual(types.ambientExternalModules, ["claude-code"]);
+  assert.deepEqual([...types.importedFiles, ...types.referencedFiles, ...types.typeReferenceDirectives, ...types.libReferenceDirectives], []);
+}
+
 test("the v2 mod builds on its own, under the size Claude Code will load, and is the only mod in the shipped marketplace", async () => {
   const { MODV2_BUNDLE_MAX_BYTES, buildModV2 } = await import("../scripts/build-modv2.ts");
   assert.ok(MODV2_BUNDLE_MAX_BYTES < 1024 * 1024, "the guard leaves room under the engine's cap");
@@ -111,7 +121,7 @@ test("the v2 mod builds on its own, under the size Claude Code will load, and is
     assert.equal(manifest.name, "mission-controller");
     assert.equal(manifest.version, pkg.version);
     assert.equal(manifest.modApi, MOD_API);
-    assert.ok(existsSync(join(pluginDir, manifest.types)));
+    assertStandaloneContract(join(pluginDir, manifest.types));
     assert.ok(statSync(join(pluginDir, "hooks", "register.js")).size <= MODV2_BUNDLE_MAX_BYTES);
     assert.equal((JSON.parse(readFileSync(join(pluginDir, "hooks", "mod-calls.json"), "utf8")) as { checked: boolean }).checked, true);
     assert.ok(existsSync(join(pluginDir, "hooks", "pulse-dot.js")));
@@ -126,6 +136,7 @@ test("the v2 mod builds on its own, under the size Claude Code will load, and is
     const market = JSON.parse(readFileSync(join(shipped, ".claude-plugin", "marketplace.json"), "utf8")) as { plugins: { name: string }[] };
     assert.deepEqual(market.plugins.map((p) => p.name), ["mission-controller"]);
     assert.equal(existsSync(join(shipped, "mission-controller")), true);
+    assertStandaloneContract(join(shipped, "mission-controller", "types", "index.d.ts"));
     assert.equal(existsSync(join(shipped, "mission-control")), false, "v1 is not built into the marketplace");
   } finally {
     rmSync(shipped, { recursive: true, force: true });
@@ -134,6 +145,10 @@ test("the v2 mod builds on its own, under the size Claude Code will load, and is
 
 test("the $.state contract matches the shared schemas in both directions", () => {
   // Type-level: `npm run typecheck` fails when either side drifts from the other.
+  type Context = ShapedValue<PluginState["mission-controller"]["launch-band"]>["contexts"][string];
+  const context = (sections: HomeDispatchLaunchContextSection[] | null): Context => sections;
+  const contextBack = (sections: Context): HomeDispatchLaunchContextSection[] | null => sections;
+  void [context, contextBack];
   const registration = (a: HomeSessionRegistrationAnswer): MissionControlRegistration => a;
   const registrationBack = (a: MissionControlRegistration): HomeSessionRegistrationAnswer => a;
   const inbox = (a: HomeDispatchInbox): MissionControlInbox => a;

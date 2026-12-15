@@ -711,9 +711,9 @@ function seedRun(id: string, status: string, phase: string, gateState: unknown):
   ).run(id, status, phase, `trigger-${id}`, gateState === null ? null : JSON.stringify(gateState));
 }
 
-test("repeated round-limit refusals preserve only a known low-space capture remedy", () => {
+test("repeated round-limit refusals preserve only known retryable capture remedies", () => {
   clearWorkflowTables(db);
-  for (const code of ["artifact_storage_space", "ENOSPC", "repository_capture_unavailable"]) {
+  for (const code of ["artifact_storage_space", "ENOSPC", "repository_capture_changed", "repository_capture_unavailable"]) {
     seedRun(code, "blocked", "capture_error", { code, error: "capture failed" });
     const first = store.blockForRoundLimit(store.getRun(code)!, 10);
     const second = store.blockForRoundLimit(first, 20);

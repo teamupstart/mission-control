@@ -2431,9 +2431,11 @@ test("publication sync failures before and after rename roll back the claim and 
   const { syncBuiltinESMExports } = await import("node:module");
   const open = fsp.open, openSync = fs.openSync, sync = fs.fsyncSync, rename = fs.renameSync, write = fs.writeFileSync;
   const dirs = new Map<number, string>(), events: string[] = [];
-  let fault: "file" | "parent" | null = "file";
+  let fault: "read" | "file" | "parent" | null = "read";
   const ioError = () => Object.assign(new Error("sync failure"), { code: "EIO" });
   t.mock.method(fsp, "open", async (...args: Parameters<typeof open>) => {
+    if (fault === "read" && String(args[0]) === join(src, "manifest.json"))
+      throw Object.assign(new Error("private read failure"), { code: "EIO" });
     const fd = await open(...args);
     const path = String(args[0]);
     if (dirname(path) === src || dirname(path) === dest) {
@@ -2474,9 +2476,12 @@ test("publication sync failures before and after rename roll back the claim and 
   } });
   syncBuiltinESMExports();
   try {
-    for (const failure of ["file", "parent"] as const) {
+    for (const failure of ["read", "file", "parent"] as const) {
       fault = failure;
-      await assert.rejects(f.service.promote(c, id), { code: "artifact_unavailable" });
+      await assert.rejects(f.service.promote(c, id), {
+        code: "artifact_unavailable",
+        message: failure === "read" ? "Repository artifact unavailable" : /Repository snapshot write failed/,
+      });
       assert.equal(existsSync(dest), failure === "parent");
       assert.equal(existsSync(join(pending, "promotion")), failure === "parent");
       assert.equal(f.db.prepare("SELECT 1 FROM workflow_repository_artifacts WHERE digest=?").get(c.digest), undefined);
@@ -2661,7 +2666,7 @@ test("ENOSPC publishing the completed manifest discards the pending allocation a
   assert.equal((await f.service.verify(active, signal)).digest, previous.digest);
 });
 
-test("ENOSPC during promotion leaves the previous valid snapshot as the only publication", async t => {
+for (const code of ["ENOSPC", "EIO"]) test(`${code} during promotion leaves the previous valid snapshot as the only publication`, async t => {
   const f = fixture(t);
   f.write("file", "previous snapshot");
   const previous = await f.service.promote(await f.prepare(), f.submission());
@@ -2673,7 +2678,7 @@ test("ENOSPC during promotion leaves the previous valid snapshot as the only pub
   const fs = (await import("node:fs")).default;
   const original = fs.writeFileSync;
   const intent = join(realpathSync(f.root), "pending", candidate.id, "promotion.tmp");
-  const fault = Object.assign(new Error("fixture promotion write failed"), { code: "ENOSPC" });
+  const fault = Object.assign(new Error("private promotion write failed at " + intent), { code });
   const write = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof original>) => {
     if (args[0] === intent) throw fault;
     return original(...args);
@@ -2681,7 +2686,10 @@ test("ENOSPC during promotion leaves the previous valid snapshot as the only pub
   syncBuiltinESMExports();
   try {
     await assert.rejects(f.service.promote(candidate, nextSubmission), {
-      code: "ENOSPC", cause: fault, message: /Free space on the Mission Control data volume/,
+      code: code === "ENOSPC" ? code : "artifact_unavailable",
+      cause: fault,
+      message: code === "ENOSPC" ? /Free space on the Mission Control data volume/
+        : "Repository snapshot write failed. Check that Mission Control can write to its data volume before capturing again.",
     });
   } finally {
     write.mock.restore();
@@ -2689,6 +2697,7 @@ test("ENOSPC during promotion leaves the previous valid snapshot as the only pub
   }
   await f.discardAndWait(candidate);
   assert.equal(f.service.activeSnapshot(nextSubmission), null);
+  assert.equal(f.service.activeSnapshot(previous.submissionId)?.digest, previous.digest);
   assert.deepEqual(readdirSync(join(f.root, "digests")), [previous.digest]);
   assert.equal((await f.service.verify(previous, signal)).digest, previous.digest);
   assert.equal(readFileSync(join(f.checkout, "file"), "utf8"), "new checkout contents");

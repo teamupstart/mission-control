@@ -674,9 +674,10 @@ whether the branch reached the PR before downstream stages read fresh evidence. 
 Pull Request action that still needs proof, `WorkflowManager` periodically retries discovery in the
 bound checkout's GitHub origin even when the branch poller has no candidate. A branch-poll hint or
 manual recheck can also prompt a lookup. The manager writes verified adoptions to the same ledger.
-A closure or conflicting head reported during verification keeps the original attempt waiting and
-preserves the reviewed submission. See the [Pull Request workflow guide](../workflows.md#pull-request-actions)
-for candidate selection, publication verification, and recheck eligibility.
+A newer observation that contradicts an in-flight verification response keeps the original attempt
+waiting and preserves the reviewed submission. A closure confirmed by current read-back blocks
+the attempt. For candidate selection, blocking rules, and recheck eligibility, see the
+[Pull Request workflow guide](../workflows.md#pull-request-actions).
 
 The review allowance recovery preview does a narrow, read-only GitHub ref check when an
 operator requests a grant. The transaction records the receipt and releases any backoff

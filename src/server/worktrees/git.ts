@@ -102,7 +102,8 @@ type ResetOptions = SelectiveReset | { invalidateLegacyClaim: () => void } |
 
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
-  inspect(path: string, preservePaths?: InspectionPreservation, returnedInstall?: ReturnedInstall): Promise<GitResult<WorktreeInspection>>;
+  inspect(path: string, preservePaths?: InspectionPreservation, returnedInstall?: ReturnedInstall,
+    returningEnvCopies?: readonly string[]): Promise<GitResult<WorktreeInspection>>;
   add(identity: WorktreeRepositoryIdentity, path: string, commit: string): Promise<GitResult<void>>;
   reset(path: string, commit: string, options?: ResetOptions): Promise<ResetResult>;
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
@@ -364,7 +365,8 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: { dirty: false, scratch } };
   }
 
-  async inspect(path: string, preservePaths?: InspectionPreservation, returnedInstall?: ReturnedInstall): Promise<GitResult<WorktreeInspection>> {
+  async inspect(path: string, preservePaths?: InspectionPreservation, returnedInstall?: ReturnedInstall,
+    returningEnvCopies?: readonly string[]): Promise<GitResult<WorktreeInspection>> {
     const identity = worktreeRepositoryIdentity(path);
     if (!identity) {
       return { ok: false, reason: `${path} is not a provable linked worktree`, outcomeUnknown: false };
@@ -376,7 +378,8 @@ export class NativeWorktreeGit implements WorktreeGit {
     const read = await this.observe(
       ["-C", path, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all"],
       15_000,
-      (status) => commandFailed(status) ? failure("git status", status) : this.inspectionOf(path, status.stdout, preservePaths, returnedInstall),
+      (status) => commandFailed(status) ? failure("git status", status)
+        : this.inspectionOf(path, status.stdout, preservePaths, returnedInstall, returningEnvCopies),
     );
     if (!read.ok) return read;
     return {
@@ -406,6 +409,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     stdout: string,
     preservePaths?: InspectionPreservation,
     returnedInstall?: ReturnedInstall,
+    returningEnvCopies?: readonly string[],
   ): Promise<GitResult<Omit<WorktreeInspection, "path" | "commonDirectory">>> {
     const unanswered = (what: string): GitResult<never> => ({
       ok: false,
@@ -417,13 +421,17 @@ export class NativeWorktreeGit implements WorktreeGit {
     let branch: string | null = null;
     let tracked = false;
     const untracked: string[] = [];
+    const copies = new Set(returningEnvCopies);
     const records = stdout.slice(0, -1).split("\0");
     for (let index = 0; index < records.length; index++) {
       const record = records[index]!;
       if (record.startsWith("# branch.oid ")) oid = record.slice("# branch.oid ".length);
       else if (record.startsWith("# branch.head ")) branch = record.slice("# branch.head ".length);
       else if (record.startsWith("# ")) continue;
-      else if (record.startsWith("? ")) untracked.push(record.slice(2));
+      else if (record.startsWith("? ")) {
+        const entry = record.slice(2);
+        if (!copies.has(entry)) untracked.push(entry);
+      }
       else {
         tracked = true;
         // A rename's original path is the record after it; it is not an entry of its own.

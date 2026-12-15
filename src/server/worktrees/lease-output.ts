@@ -407,9 +407,9 @@ export async function matchPreservedPaths(path: string, globs: readonly string[]
  * The layer a lease records once its setup and claim succeed:
  * `(previous layer that still exists) ∪ (after − before) ∪ (paths matching saved Preserved
  * dependency paths)`, where `before` and `after` are the slot's ignored entries listed just
- * before and just after setup and the claim ran. A nested path kept by the cleanup can make
- * Git collapse its parent in both listings. Inspect that parent's siblings around the kept
- * path to record new setup or claim output without promoting the parent to a layer root.
+ * before and just after setup and the claim ran. A preserved file or env copy can make Git
+ * collapse its parent in both listings. Inspect the siblings to record new setup or claim
+ * output without promoting the parent to a layer root.
  */
 export async function nextPreparedLayer(path: string, input: {
   previous: readonly string[];
@@ -423,12 +423,13 @@ export async function nextPreparedLayer(path: string, input: {
   const produced = input.after.filter((entry) => !before.has(entry));
   const previous = await existingLayerPaths(path, input.previous);
   const preserved = await matchPreservedPaths(path, input.preservePaths, input.after);
-  const keptBefore = input.keptBefore ?? [];
-  const copies = new Set(input.envCopies);
+  const copies = input.envCopies ?? [];
+  const keptBefore = [...(input.keptBefore ?? []), ...copies];
   const collapsed = input.after.filter((entry) => before.has(entry) &&
     keptBefore.some((kept) => kept !== entry && within(kept, entry)));
   const producedBesideKept = collapsed.length
-    ? await leaseOutputTargets(path, [...previous, ...preserved, ...keptBefore, ...copies], collapsed, fsLstat)
+    ? await leaseOutputTargets(path, [...previous, ...preserved, ...keptBefore], collapsed, fsLstat)
     : [];
-  return normalizeLayer([...previous, ...preserved, ...produced, ...producedBesideKept]).filter((entry) => !copies.has(entry));
+  const copyPaths = new Set(copies);
+  return normalizeLayer([...previous, ...preserved, ...produced, ...producedBesideKept]).filter((entry) => !copyPaths.has(entry));
 }

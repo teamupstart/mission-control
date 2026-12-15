@@ -2198,13 +2198,16 @@ a package ships in `node_modules`, stay with the layer as setup output.
   identifies a copy if the source has been removed. Cleanup leaves tracked files and neighboring
   dependencies in place and requires real directories along the path to each copy. A failure logs `env_provision_failed`
   and keeps the slot unavailable. An interrupted return without exclusive access checks for
-  remaining copies and keeps the slot unavailable while they remain.
+  remaining copies and keeps the slot unavailable while they remain. An authorized retry can
+  clean a recorded copy even if the return target no longer ignores it. Unrelated untracked files
+  still block the retry.
 - For leases granted before the copy record existed, return and interrupted-slot recovery check
   for untracked env files. An `.env.example` inside a directory Git ignores follows the normal
   preservation rules if the main checkout does not list that path as a copy candidate.
   A candidate at the same path leaves ownership unknown. If an unverified env file is present or
   Git cannot complete the check, the pool holds the slot for recovery. Inspect and save any files
-  you need outside the slot before retrying return.
+  you need outside the slot before retrying return. Unattended removal checks registered slots
+  with no copy record and holds unregistered directories with no record for operator review.
 
 With the flag off, new leases skip env provisioning, and any copies made for an existing lease
 still leave on return.

@@ -450,6 +450,35 @@ test("return refuses a target that would overwrite a saved path during checkout"
   assert.equal(readFileSync(saved, "utf8"), "keep cache\n");
 });
 
+test("return stops before checkout when the first preservation rule is saved during reset", async () => {
+  const fixture = repository("lease-owned-first-preservation-rule-");
+  const native = new NativeWorktreeGit();
+  const reset = native.reset.bind(native);
+  let preservePaths: readonly string[] = [];
+  native.reset = (...args) => {
+    preservePaths = [".tools/cache"];
+    return reset(...args);
+  };
+  const m = manager({}, {
+    git: native,
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, preservePaths }),
+  });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual")).lease;
+  const cache = join(lease.path, ".tools/cache/data");
+  mkdirSync(join(lease.path, ".tools/cache"), { recursive: true });
+  writeFileSync(cache, "operator cache\n");
+  const ignores = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
+  mkdirSync(join(fixture.origin, ".tools/cache"), { recursive: true });
+  advance(fixture, { ".gitignore": ignores, ".tools/cache/data": "tracked replacement\n" });
+
+  const returned = await m.release(lease);
+  assert.equal(returned.outcome, "refused", JSON.stringify(returned));
+  assert.match(returned.reason, /preservation policy changed/);
+  assert.equal(onlySlot(m).state, "leased");
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), fixture.sha);
+  assert.equal(readFileSync(cache, "utf8"), "operator cache\n");
+});
+
 test("return lets checkout track a recorded env copy without overwriting a preserved neighbor", async () => {
   const fixture = repositoryWithEnv("lease-owned-env-checkout-conflict-");
   const gitignore = join(fixture.clone, ".gitignore");
@@ -762,6 +791,35 @@ test("by default every lease starts with the main checkout's current env files, 
   assert.equal(existsSync(join(second.path, ".env.local")), false);
 });
 
+test("a claim records install output beside an env copy in a collapsed ignored directory", async () => {
+  const fixture = repositoryWithEnv("lease-owned-collapsed-env-output-");
+  const ignores = readFileSync(join(fixture.origin, ".gitignore"), "utf8");
+  const sha = advance(fixture, { ".gitignore": `${ignores}config/artifact\n` });
+  gitIn(fixture.clone, "reset", "-q", "--hard", sha);
+  mkdirSync(join(fixture.clone, "config"));
+  writeFileSync(join(fixture.clone, "config/.env.local"), "FROM=main\n");
+  // Main lists this env file individually. In the slot it is config's only entry before the claim.
+  writeFileSync(join(fixture.clone, "config/only-in-main"), "");
+  const m = manager({
+    claim: claimOf({
+      steps: [{ argv: node(`require("fs").appendFileSync("config/artifact","installed\\n")`) }],
+      fingerprintPaths: ["lock.txt"],
+    }),
+  });
+
+  const lease = leased(await acquire(m, fixture.clone, sha, "task", "install")).lease;
+  assert.deepEqual(onlySlot(m).leaseEnvCopies, ["config/.env.local"]);
+  assert.deepEqual(onlySlot(m).preparedLayer, ["config/artifact"]);
+  assert.equal((await m.release(lease)).outcome, "released");
+  assert.equal(existsSync(join(lease.path, "config/.env.local")), false);
+
+  const next = leased(await acquire(m, fixture.clone, sha, "task", "reuse")).lease;
+  assert.equal(next.slotId, lease.slotId);
+  assert.equal(readFileSync(join(next.path, "config/artifact"), "utf8"), "installed\n", "the claim reused its install");
+  assert.equal(existsSync(join(next.path, "config/.env.local")), true);
+  assert.equal((await m.release(next)).outcome, "released");
+});
+
 test("return removes env copies matched by preservation rules while keeping their neighboring files", async () => {
   const fixture = repositoryWithEnv("lease-owned-env-preserved-");
   // The main checkout lists deps/.env separately. The slot ignores deps as a directory.
@@ -796,6 +854,41 @@ test("return removes env copies matched by preservation rules while keeping thei
   assert.equal(existsSync(join(lease.path, "deps/.env")), false);
   assert.equal(readFileSync(join(lease.path, "deps/saved.txt"), "utf8"), "retained dependency");
   assert.equal(onlySlot(m).state, "available");
+});
+
+test("an authorized retry can remove an unignored env copy from an interrupted return", async () => {
+  const fixture = repositoryWithEnv("lease-owned-interrupted-unignored-env-");
+  writeFileSync(join(fixture.clone, ".env.local"), "FROM=main\n");
+  const m = manager();
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual")).lease;
+  const ignores = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".env.*\n", "");
+  const target = advance(fixture, { ".gitignore": ignores });
+  const interrupted = m.store.markReturning(lease.slotId, lease.slotVersion, target, Date.now());
+  assert.ok(interrupted);
+  gitIn(lease.path, "checkout", "--detach", target);
+  const copy = join(lease.path, ".env.local");
+  assert.equal(gitIn(lease.path, "status", "--porcelain"), "?? .env.local");
+
+  await m.reconcile();
+  assert.equal(onlySlot(m).state, "returning");
+  const returning = { ...lease, slotVersion: interrupted.version };
+  const observed = await m.release(returning, { accountingOnly: true });
+  assert.equal(observed.outcome, "refused", JSON.stringify(observed));
+  assert.equal(readFileSync(copy, "utf8"), "FROM=main\n");
+
+  const local = join(lease.path, ".env.unrelated");
+  writeFileSync(local, "unrelated local file");
+  const dirty = await m.release(returning, { ownerAuthorized: true });
+  assert.equal(dirty.outcome, "refused", JSON.stringify(dirty));
+  assert.equal(readFileSync(local, "utf8"), "unrelated local file");
+  assert.equal(existsSync(copy), true);
+  unlinkSync(local);
+
+  const resumed = await m.release(returning, { ownerAuthorized: true });
+  assert.equal(resumed.outcome, "released", JSON.stringify(resumed));
+  assert.equal(onlySlot(m).state, "available");
+  assert.equal(existsSync(copy), false);
+  assert.equal(gitIn(lease.path, "status", "--porcelain"), "");
 });
 
 test("exclusive return logs an env-copy unlink failure and withholds the slot", async (t) => {
@@ -1178,6 +1271,38 @@ test("unattended rebuild keeps unverified env files after startup clears an inte
   assert.equal(readFileSync(env, "utf8"), "FROM=interrupted\n");
 });
 
+test("unattended rebuild holds unknown env files after other failed reservations", async (t) => {
+  for (const registered of [true, false]) {
+    await t.test(registered ? "registered checkout" : "unregistered checkout", async () => {
+      const fixture = repositoryWithEnv("lease-owned-failed-reservation-env-");
+      const m = manager();
+      const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "seed")).lease;
+      assert.equal((await m.release(lease)).outcome, "released");
+      const idle = m.store.slot(lease.slotId)!;
+      const reservation = m.store.reserveAvailable({
+        slotId: idle.id, version: idle.version, requestedHeadSha: fixture.sha, leaseId: "failed",
+        ownerKind: "manual", ownerKey: "failed", now: Date.now(),
+      });
+      assert.ok(reservation);
+      const failed = m.store.quarantine(reservation.id, "transition", "operator-authored setup command failed",
+        null, Date.now(), reservation.version, "failed");
+      assert.ok(failed);
+      assert.equal(failed.leaseEnvCopies, null);
+      assert.equal(failed.activeLeaseId, null);
+      if (!registered) {
+        gitIn(fixture.clone, "worktree", "remove", "--force", lease.path);
+        mkdirSync(lease.path, { recursive: true });
+      }
+      const env = join(lease.path, ".env.local");
+      writeFileSync(env, "FROM=failed\n");
+
+      const rebuilt = await m.rebuildSlot(failed.id, "failed reservation", failed.version);
+      assert.equal(rebuilt.outcome, "refused", JSON.stringify(rebuilt));
+      assert.equal(m.store.slot(failed.id)?.quarantineCategory, "env-ownership");
+      assert.equal(readFileSync(env, "utf8"), "FROM=failed\n");
+    });
+  }
+});
 /** Installs `deps/a` with a shipped `deps/a/.env.example`, and `deps/newpkg` too while `lock.txt` says v2. */
 const INSTALL_SHIPPED_ENV = node(
   `const fs=require("fs");fs.mkdirSync("deps/a",{recursive:true});fs.writeFileSync("deps/a/index.js","a");` +

@@ -907,13 +907,12 @@ export class WorktreeManager {
   }
 
   private leaseResetOptions(commonDirectory: string, checkAccess: () => Promise<string | null>, envCopies?: readonly string[]) {
-    const savedPaths = this.deps.resolvePolicy(commonDirectory).preservePaths;
-    if (!savedPaths?.length) return undefined;
-    const preservation = { savedPaths };
+    const savedPaths = this.leasePreservation(commonDirectory)?.savedPaths ?? [];
     return {
-      ...preservation,
+      savedPaths,
       envCopies,
-      beforeCheckout: async () => JSON.stringify(this.leasePreservation(commonDirectory)) !== JSON.stringify(preservation)
+      beforeCheckout: async () => !leaseOwnedSlotState() ||
+          JSON.stringify(this.leasePreservation(commonDirectory)?.savedPaths ?? []) !== JSON.stringify(savedPaths)
         ? "Pool preservation policy changed before reset. Retry with the saved settings."
         : await checkAccess(),
     };
@@ -2600,9 +2599,13 @@ export class WorktreeManager {
         JSON.stringify(retainedUnder.preservePaths) !== JSON.stringify(archivePaths))) {
       return { outcome: "refused", reason: "pool return target or dependency policy changed after local work was archived" };
     }
+    const envCopies = slot.leaseEnvCopies;
+    // An interrupted checkout can make a recorded copy unignored before the return cleans
+    // it up. Allow only those exact untracked files through the pre-cleanup proof.
+    const returningEnvCopies = Array.isArray(envCopies) ? envCopies : undefined;
     const verify = async (allowPendingCleanup = false): Promise<string | null> => {
       const observed = await this.deps.git.inspect(slot.path,
-        policy?.preservePaths ?? offPreservePaths ?? this.leasePreservation(pool.gitCommonDirectory));
+        policy?.preservePaths ?? offPreservePaths ?? this.leasePreservation(pool.gitCommonDirectory), undefined, returningEnvCopies);
       if (!observed.ok) return observed.reason;
       const checkout = observed.value;
       if (!matchesReturnTarget(checkout, slot, pool, target) ||
@@ -2619,7 +2622,6 @@ export class WorktreeManager {
       }
       const blocker = await verify(resumeCleanup);
       if (blocker) return { outcome: "refused", reason: blocker };
-      const envCopies = slot.leaseEnvCopies;
       if (!leaseOwned && envCopies !== null) {
         const refusal = await withWorktreeCleanupLock(() => this.cleanLeaseEnvCopies(
           slot, envCopies, accountingOnly ? "observe" : "delete", async () => await authorizeSweep?.() ?? await verify(resumeCleanup),
@@ -2834,6 +2836,11 @@ export class WorktreeManager {
     const orphaned = await observeSlotOrphan(slot.path);
     if (!orphaned) return { outcome: "refused", reason: "slot has no safe Git worktree registration" };
     if (orphaned === "unregistered") {
+      if (refuseMounts && !Array.isArray(slot.leaseEnvCopies)) {
+        const reason = "Git no longer recognizes this slot, so its unrecorded env files need operator review before removal";
+        this.quarantine(slot, ENV_COPY_OWNERSHIP_QUARANTINE, reason);
+        return { outcome: "refused", reason };
+      }
       if (!allowUnverifiable) {
         return { outcome: "refused", reason: "Git no longer recognizes this slot, so its files cannot be verified before deletion" };
       }
@@ -3230,7 +3237,8 @@ export class WorktreeManager {
             continue;
           }
           if (inspection.value.dirty) {
-            if (slot.returnCleanupIgnored !== null && inspection.value.trackedDirty === false) {
+            if (inspection.value.trackedDirty === false && (slot.returnCleanupIgnored !== null ||
+                (Array.isArray(slot.leaseEnvCopies) && slot.leaseEnvCopies.length > 0))) {
               errors.push(`slot ${slot.ordinal}: interrupted cleanup needs a fresh release for the exact lease`);
             } else {
               reject("state", "interrupted return is dirty");
@@ -3630,8 +3638,7 @@ export class WorktreeManager {
       if (inspection.value.path !== slot.path || inspection.value.commonDirectory !== pool.gitCommonDirectory) {
         return { outcome: "refused", reason: "slot repository ownership is not proven" };
       }
-      if ((authority || input.refuseMounts) && leaseOwnedSlotState() &&
-          (slot.activeLeaseId !== null || slot.quarantineReason === INTERRUPTED_PROVISIONING || slot.leaseEnvCopies === "invalid")) {
+      if ((authority || input.refuseMounts) && leaseOwnedSlotState()) {
         const unrecorded = await this.unrecordedEnvRefusal(slot, pool);
         if (unrecorded) return unrecorded;
       }

@@ -92,6 +92,17 @@ export function drawBand(els: BandElements, sections: readonly HomeDispatchLaunc
 }
 
 
+/**
+ * The command's output is drawn as Markdown, which would turn a link into its label and hide the address the worker
+ * received. A fenced block shows the text exactly as sent; the fence is longer than any run of backticks inside it,
+ * so the text cannot close it early.
+ */
+export function literal(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}\n${text}\n${fence}`;
+}
+
 /** What the command prints: the same content as the open band (problems first, then each text in full), as plain lines. */
 export function detailsText(sections: readonly HomeDispatchLaunchContextSection[]): string {
   const ordered = orderedSections(sections);
@@ -99,7 +110,7 @@ export function detailsText(sections: readonly HomeDispatchLaunchContextSection[
   for (const section of ordered.filter(problem)) lines.push(problemLine(section));
   for (const section of ordered) {
     if (section.text === null || section.state === "skipped" || section.state === "absent") continue;
-    lines.push("", section.label, section.text);
+    lines.push("", section.label, literal(section.text));
   }
   return lines.join("\n");
 }

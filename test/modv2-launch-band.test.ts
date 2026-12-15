@@ -140,3 +140,12 @@ test("a task keeps the number it started under after older tasks are dropped, an
   assert.equal(state.numbers.t42, 42);
   assert.equal(state.numbers.t2, undefined);
 });
+
+test("the printed details show a section's Markdown as literal text in a fence it cannot close early", () => {
+  const link = "See [the guide](https://example.com/secret-path) and `code`.";
+  const out = detailsText([section({ text: link })]);
+  assert.ok(out.includes("```\n" + link + "\n```"), "the link is inside a fence, address and all");
+  const fenced = "A block:\n```\nnested\n```\nthen [x](y)";
+  const outer = detailsText([section({ text: fenced })]);
+  assert.ok(outer.includes("````\n" + fenced + "\n````"), "the fence is longer than any backtick run in the text");
+});

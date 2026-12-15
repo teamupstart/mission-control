@@ -266,3 +266,12 @@ test("A v19 shaped run reads a check, a reviewer and the action at their own ton
   assert.equal(progress?.stages[4]?.members[0]?.tone, "running");
   assert.equal(progress?.stages[4]?.members[0]?.tone, progress?.stages[4]?.tone);
 });
+
+test("A cancelled member reports stopped, not a waiting one that will still run", () => {
+  const detail = ladderDetail("reviewing");
+  detail.attempts = detail.attempts.map((attempt) => attempt.nodeId === LADDER_NODE.docs
+    ? { ...attempt, state: "cancelled" as const, verdict: null }
+    : attempt);
+  const members = workflowStageProgress(detail)?.stages[2]?.members;
+  assert.equal(members?.find((member) => member.name === "Documentation Steward")?.tone, "stopped");
+});

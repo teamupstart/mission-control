@@ -125,8 +125,11 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
 });
 export type HomeSessionRegistrationAnswer = z.infer<typeof HomeSessionRegistrationAnswerSchema>;
 
-/** The oldest mod API this daemon serves; the registration answer's `minModApi` (7.2). */
-export const HOME_DISPATCH_MIN_MOD_API = 1;
+/**
+ * The oldest mod API this daemon serves; the registration answer's `minModApi` (7.2). 2 because an
+ * open run's stages may now carry the `skipped` tone, which a mod built for 1 rejects or cannot draw.
+ */
+export const HOME_DISPATCH_MIN_MOD_API = 2;
 
 /* ------------------------------------------------- dispatch intent detector (7.20) */
 

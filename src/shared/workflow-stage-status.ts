@@ -1017,7 +1017,8 @@ export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageP
       members: stage.members.map((member) => ({
         name: memberName(walk, member),
         kind: MEMBER_KINDS[member.member.kind],
-        tone: progressTone(member.status),
+        // A cancelled attempt can no longer run, so it is `stopped`, not a `waiting` one that will.
+        tone: member.raw === "cancelled" ? "stopped" : progressTone(member.status),
       })),
     })),
     current: (active ?? next)?.index ?? null,

@@ -4,7 +4,8 @@
 // allowlist writers share while the preview is on. In process, against a private HOME and state.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { after, beforeEach, test, type TestContext } from "node:test";
 import { tempDir } from "./temp-root.mjs";
@@ -498,13 +499,23 @@ test("a grant change whose folder addition is refused still removes a repository
   }
 });
 
-test("a repository's own grant is not a trusted folder for arrivals, even for a clone nested below it", () => {
-  const nested = join(repoA, "vendor", "nested");
-  setForemanConfig({ repoAllowlist: [repoA] });
-  assert.equal(trustedFolderCoverage()(nested), false, "below a granted repository");
-  setForemanConfig({ repoAllowlist: [`${code}/`] });
-  assert.equal(trustedFolderCoverage()(nested), true, "below a trusted folder, however it is spelled");
-  assert.equal(trustedFolderCoverage()(code), false, "a folder's own entry does not cover itself");
+test("a repository's own grant is not a trusted folder for arrivals, even for a clone nested below it", (t) => {
+  const nested = join(repoA, "team", "nested");
+  // Told apart by the repositories walks know, never by reading the disk.
+  const sync = t.mock.method(fs, "statSync", () => { throw new Error("no disk access while building coverage"); });
+  const list = t.mock.method(fs, "readdirSync", () => { throw new Error("no disk access while building coverage"); });
+  syncBuiltinESMExports();
+  try {
+    setForemanConfig({ repoAllowlist: [repoA] });
+    assert.equal(trustedFolderCoverage(new Set([repoA]))(nested), false, "below a granted repository");
+    setForemanConfig({ repoAllowlist: [`${code}/`] });
+    assert.equal(trustedFolderCoverage(new Set([repoA]))(nested), true, "below a trusted folder, however it is spelled");
+    assert.equal(trustedFolderCoverage()(code), false, "a folder's own entry does not cover itself");
+  } finally {
+    sync.mock.restore();
+    list.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test("Mark seen matches the path exactly: a name ending in a space is kept", () => {
@@ -1289,6 +1300,94 @@ test("an entry that cannot be read just now still counts as the trusted folder i
     assert.equal(trustedFolderCoverage()(join(entry, "clone")), true);
   } finally {
     chmodSync(unreadable, 0o755);
+  }
+});
+
+test("trusting a folder is refused when the record cannot be read, even if the walk before it times out", async (t) => {
+  const held3 = join(home, "held3");
+  git("init", "-q", join(held3, "inner"));
+  mkdirSync(join(home, "held3-a"), { recursive: true });
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/held3" }] });
+  await listRepos({ rescan: true });
+  // No held scan of the edited index, so the stalled rescan answers nothing and records nothing.
+  setRepoIndexConfig({ directories: [{ path: "~/held3" }, { path: "~/held3-a" }] });
+  writeFileSync(join(ARRIVALS_DIR, "state.json"), "{ not a record");
+  const stalled = await stallableReaddir(t, held3);
+  try {
+    stalled.stall();
+    const res = await folders("POST", { path: held3 });
+    assert.equal(res.status, 503);
+    assert.match(((await res.json()) as { error: string }).error, /could not be read/);
+    assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+  } finally {
+    await stalled.restore();
+    clearArrivalState();
+  }
+});
+
+test("the walk before a trust change never touches a target's disk synchronously", async (t) => {
+  const sync = join(home, "sync-free");
+  const inner = join(sync, "inner");
+  git("init", "-q", join(inner, "r"));
+  mkdirSync(join(home, "sync-elsewhere"), { recursive: true });
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/sync-free/inner" }] });
+  await listRepos({ rescan: true });
+  setRepoIndexConfig({ directories: [{ path: "~/sync-elsewhere" }] });
+  await listRepos({ rescan: true });
+  // A synchronous call on a stalled mount blocks the daemon outright, before any deadline.
+  const touched: string[] = [];
+  const record = (name: "statSync" | "realpathSync" | "lstatSync" | "existsSync") => {
+    const real = fs[name] as (...a: unknown[]) => unknown;
+    t.mock.method(fs, name, (...args: unknown[]) => {
+      touched.push(String(args[0]));
+      return real(...args);
+    });
+  };
+  for (const name of ["statSync", "realpathSync", "lstatSync", "existsSync"] as const) record(name);
+  syncBuiltinESMExports();
+  try {
+    await walkBeforeTrustChange([{ folder: sync, adding: true }]);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  // The folder and the roots walked for it are probed under the walk's deadline. (What the walk
+  // itself then reads inside a repository it finds is the scanner's, as on every scan.)
+  assert.deepEqual(touched.filter((path) => path === sync || path === inner), []);
+});
+
+test("stopping trust with Keep each never keeps a grant for a repository the walk no longer finds", async () => {
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/code" }] });
+  assert.equal((await folders("POST", { path: code })).status, 200);
+  const stale = join(code, "stale");
+  git("init", "-q", stale);
+  // Cached with the repository in it, then the repository is deleted within the cache window.
+  assert.ok((await listRepos({ rescan: true })).includes(stale));
+  rmSync(stale, { recursive: true, force: true });
+  const res = await folders("DELETE", { path: code, keepRepositories: true });
+  assert.equal(res.status, 200);
+  assert.ok(getForemanConfig().repoAllowlist.includes(repoA), "a repository still there keeps its grant");
+  assert.ok(!getForemanConfig().repoAllowlist.includes(stale), "no grant for a path the walk found gone");
+});
+
+test("a grant change adding a folder that cannot be listed just now walks for it and is refused", async () => {
+  const u5 = join(home, "u5");
+  mkdirSync(join(u5, "sub"), { recursive: true });
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/u5" }] });
+  await listRepos({ rescan: true });
+  // Entry still allowed, listing refused: not a folder the route could tell apart from a repository.
+  chmodSync(u5, 0o111);
+  try {
+    const res = await grants({ changes: TRUSTED_FOLDER_GRANTS.map((grant) => ({ grant, add: [u5] })) });
+    assert.equal(res.status, 409);
+    assert.match(((await res.json()) as { error: string }).error, /could not be read just now/);
+    assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
+  } finally {
+    chmodSync(u5, 0o755);
   }
 });
 

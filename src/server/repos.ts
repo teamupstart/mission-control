@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { STATE_DIR, envVar } from "./config.ts";
 import { run, type RunResult } from "./util/exec.ts";
@@ -12,6 +12,7 @@ import {
   SKIPPED_DIRECTORY_NAMES,
   arrivalState,
   insideTrustedFolder,
+  readArrivalStateStrict,
   depthBelow,
   markTrustedWhenUnsearched,
   recordWalk,
@@ -377,42 +378,68 @@ const stuckFolderWalks = new Map<string, Promise<void>>();
  * that cannot run (a stalled mount, a timeout) does not hold any change up: refusing would leave a
  * stalled folder impossible to stop trusting.
  */
-export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Promise<string[]> {
+export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Promise<WalkResult> {
   const adding = changes.some((change) => change.adding);
   /** Every repository these walks found, so a caller can act on what is there as of this walk. */
   const seen = new Set<string>();
+  /** Whether every walk ran to an answer of its own, so `seen` is what is on disk now. */
+  let complete = true;
   /** A record that cannot be saved refuses a change that trusts a folder, and is only logged otherwise. */
   const unsaved = (error: unknown): void => {
     if (adding) throw new ArrivalRecordUnavailableError(error);
     warnOnce("first-seen-revoke", `could not record newly found repositories before trust was removed, so arrivals there since the last walk will not be tagged: ${reasonOf(error)}`, error);
   };
+  /**
+   * The record as decisions here read it: strictly, so one that exists but cannot be read refuses
+   * a change that trusts a folder even when no walk got far enough to fail on it.
+   */
+  const recordNow = (): ArrivalState => {
+    try {
+      return readArrivalStateStrict();
+    } catch (error) {
+      unsaved(error);
+      return arrivalState();
+    }
+  };
+  const floor = lastStamp;
   try {
-    for (const repo of (await listReposScan({ rescan: true })).repos) seen.add(repo);
+    const scan = await listReposScan({ rescan: true });
+    for (const repo of scan.repos) seen.add(repo);
+    // A held scan answered for one that did not finish: not what is on disk now.
+    if (scan.scannedAt <= floor) complete = false;
   } catch (error) {
     if (!isScanUnavailable(error)) throw error;
+    complete = false;
   }
   if (arrivalSaveFailure !== null) unsaved(arrivalSaveFailure);
 
   const key = scanKeyFor(workspaceRoots());
-  const indexed = walkedRoots(key);
+  // The roots the scan resolved when it started; never resolved again here, where a root on a mount
+  // that stops answering would stall the daemon. As spelled when no walk of them is held.
+  const indexed = cache?.key === key && cache.walked ? cache.walked : spelledRoots(key);
   const indexedStopped = cache?.key === key ? cache.stopped ?? [] : [];
+  // Placed after every walk, so nothing awaits between a mark and the write that follows.
+  const toMark: string[] = [];
   // One walk per folder and direction: a folder trusted in all three lists arrives as three
   // identical changes from the grants route.
   const unique = [...new Map(changes.map((change) => [`${change.adding}|${change.folder}`, change])).values()];
   for (const { folder: asked, adding: trusting } of unique) {
-    const folder = resolvedOrSpelled(asked);
-    const state = arrivalState();
+    const folder = await resolvedBounded(asked);
+    const state = recordNow();
     const targets = walkTargets(state, folder);
     if (targets.length === 0) continue;
     const stopped = [...indexedStopped];
     for (const target of targets) {
-      // The index searched it as far as walks have gone there before: the rescan above stands. And a
-      // root confirmed missing holds nothing to classify; walked, it would read as unreadable. One
-      // that cannot be checked - a directory above it denies entry - is walked, and stops there.
-      if (searchesInto(indexed, state, target) || confirmedMissing(target.root)) continue;
+      // The index searched it as far as walks have gone there before: the rescan above stands.
+      if (searchesInto(indexed, state, target)) continue;
       const startedAt = Date.now();
       const found = await walkFolderBounded(target);
-      if (!found) continue;
+      if (found === null) {
+        complete = false;
+        continue;
+      }
+      // Confirmed missing holds nothing to classify; walked, it would read as unreadable.
+      if (found === "missing") continue;
       for (const repo of found.repos) seen.add(repo);
       stopped.push(...found.stopped);
       try {
@@ -428,17 +455,11 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
       // one in a part this walk could not read, or below a folder above it that it could not.
       // Only while a trusted folder covers it: a removal that removes no trust marks nothing, or a
       // clone made after it would be classified as having landed trusted.
-      if (insideTrustedFolder(folder)) {
-        try {
-          markTrustedWhenUnsearched([folder]);
-        } catch (error) {
-          unsaved(error);
-        }
-      }
+      if (insideTrustedFolder(folder, state)) toMark.push(folder);
       continue;
     }
     // Read again: this change's walks are recorded by now.
-    const recorded = arrivalState();
+    const recorded = recordNow();
     const searched = stopped.filter((dir) => searchedBefore(recorded, dir));
     // Inside the folder, each unreadable directory; above it, one unreadable directory leaves the
     // whole folder unsearched.
@@ -446,7 +467,20 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
     const above = searched.filter((dir) => folder.startsWith(`${dir}/`));
     if (inside.length > 0 || above.length > 0) throw new TrustChangeBlockedError(asked, [...above, ...inside]);
   }
-  return [...seen].sort();
+  if (toMark.length > 0) {
+    try {
+      markTrustedWhenUnsearched(toMark);
+    } catch (error) {
+      unsaved(error);
+    }
+  }
+  return { repos: [...seen].sort(), complete };
+}
+
+/** What the walks ahead of a trust change found, and whether every one of them ran to an answer. */
+export interface WalkResult {
+  repos: string[];
+  complete: boolean;
 }
 
 /**
@@ -480,15 +514,37 @@ function searchesInto(roots: readonly WalkedRoot[], state: Readonly<ArrivalState
   });
 }
 
-/** Whether `path` is confirmed not to exist: missing, or below something that is not a directory. */
-function confirmedMissing(path: string): boolean {
+/** `path` resolved through symlinks, given up as spelled after `SCAN_TIMEOUT_MS` or on failure. */
+async function resolvedBounded(path: string): Promise<string> {
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
-    statSync(path);
-    return false;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR";
+    return await Promise.race([
+      realpath(path),
+      new Promise<string>((resolve) => {
+        deadline = setTimeout(() => resolve(path), SCAN_TIMEOUT_MS);
+        deadline.unref?.();
+      }),
+    ]);
+  } catch {
+    return path;
+  } finally {
+    clearTimeout(deadline);
   }
+}
+
+/** A scan key's roots as spelled, with its depth limit: `walkedRoots` without touching the disk. */
+function spelledRoots(key: string): WalkedRoot[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(key);
+  } catch {
+    return [];
+  }
+  const parsed = ScanKeySchema.safeParse(raw);
+  if (!parsed.success) return [];
+  const depth = Number(parsed.data.maxDepth);
+  if (Number.isNaN(depth)) return [];
+  return parsed.data.roots.map((root) => ({ root, maxDepth: Number.isFinite(depth) ? depth : null }));
 }
 
 /**
@@ -496,11 +552,20 @@ function confirmedMissing(path: string): boolean {
  * timed out, or when an earlier walk of it that timed out is still blocked - another would only
  * pile up beside it on the same stalled mount. Remembered until the blocked walk returns.
  */
-async function walkFolderBounded(target: WalkedRoot): Promise<{ repos: string[]; stopped: string[] } | null> {
+async function walkFolderBounded(target: WalkedRoot): Promise<{ repos: string[]; stopped: string[] } | "missing" | null> {
   const depth = target.maxDepth ?? Infinity;
   const walkKey = `${target.root}|${depth}`;
   if (stuckFolderWalks.has(walkKey)) return null;
-  const walk = scanReposDetailed([target.root], depth);
+  // Every touch of the disk under the deadline, the existence check included: only a root
+  // confirmed missing is skipped; one that cannot be checked - a directory above it denies entry -
+  // is walked, and stops there.
+  const walk = (async () => {
+    const missing = await stat(target.root).then(() => false, (error: unknown) => {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === "ENOENT" || code === "ENOTDIR";
+    });
+    return missing ? "missing" as const : await scanReposDetailed([target.root], depth);
+  })();
   let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -520,15 +585,6 @@ async function walkFolderBounded(target: WalkedRoot): Promise<{ repos: string[];
     return null;
   } finally {
     clearTimeout(deadline);
-  }
-}
-
-/** A path resolved through symlinks, as a walk resolves its roots, or as given when it cannot be. */
-function resolvedOrSpelled(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
   }
 }
 

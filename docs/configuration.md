@@ -626,8 +626,9 @@ re-pointing a symlink later never moves or widens that folder's trust.
 
 Stopping trust removes the folder's entry from all three lists. **Keep each as its own grant**
 first gives every covered repository its own entry, and is refused while the repository scan
-cannot answer. Covered means found by a scan during the request, up to the one taken just before
-the write, so a repository cloned while you confirm still keeps its own grant. A write that would take any list past 500 entries is refused before any list
+cannot answer. Covered means found by the scan taken just before the write, so a repository cloned while you
+confirm still keeps its own grant and one deleted since the last scan gets none; if that scan
+cannot finish, what an earlier scan in the request found counts too. A write that would take any list past 500 entries is refused before any list
 changes, and every write commits in one transaction, so a failure part-way changes nothing.
 If the repository scan cannot answer after a write has committed, the write still succeeds and
 its answer carries `repositoryScanError`: the covered repositories are then unknown, not none.

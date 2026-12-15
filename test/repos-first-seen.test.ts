@@ -308,6 +308,18 @@ test("a walk covers nothing inside a folder it skips, so a repository found ther
   assert.equal(searchedBefore({ arrivals: {}, known: [], reached: W }, "/w/.cache/x"), false, "nor inside a hidden one");
 });
 
+test("a trusted-when-unsearched mark is cleared only by a walk that started after it was placed", () => {
+  const stored = { arrivals: {}, known: [], reached: W, trustedWhenUnsearched: ["/w/area"], trustedWhenUnsearchedSince: { "/w/area": 100 } };
+  // Under way when trust was removed: it may have passed `/w/area` before a clone landed there.
+  const earlier = nextArrivalState(stored, [], W, 90) ?? stored;
+  assert.deepEqual(earlier.trustedWhenUnsearched, ["/w/area"]);
+  assert.deepEqual(earlier.trustedWhenUnsearchedSince, { "/w/area": 100 });
+  // Started after the mark, and searched all of it: cleared.
+  const later = nextArrivalState(stored, [], W, 110)!;
+  assert.equal(later.trustedWhenUnsearched, undefined);
+  assert.equal(later.trustedWhenUnsearchedSince, undefined);
+});
+
 test("a shallow walk keeps a directory unsearched until a walk reaches as deep as walks have gone below it", () => {
   const stored = { arrivals: {}, known: [], reached: [{ root: "/w", maxDepth: null }], unsearched: ["/w/locked"] };
   // Readable now, but walked one level deep: nothing below `/w/locked` was searched.

@@ -18,9 +18,9 @@ import { parseBody } from "../http-body.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { stripTrailingSlash } from "@shared/allowlist.ts";
 import { canonicalize, expandHome } from "../repo-index-config.ts";
-import { broadAllowlistEntryRefusal, isConfirmedRepository, isFolderDirectory } from "./folder-validation.ts";
-import { markArrivalsSeen, setArrivalTrustSource } from "../repo-first-seen.ts";
-import { isScanUnavailable, listRepos, resolveTaskRepoRoot, walkBeforeTrustChange } from "../repos.ts";
+import { broadAllowlistEntryRefusal } from "./folder-validation.ts";
+import { arrivalState, knownRepositoryDirs, markArrivalsSeen, setArrivalTrustSource } from "../repo-first-seen.ts";
+import { isScanUnavailable, listRepos, resolveTaskRepoRoot, walkBeforeTrustChange, type WalkResult } from "../repos.ts";
 import { ArrivalRecordUnavailableError, TrustChangeBlockedError, type TrustChange } from "./trust-change.ts";
 import {
   changeGrants,
@@ -93,10 +93,12 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     // the walk keeps its own grant rather than losing trust with the folder.
     const read = parsed.data.keepRepositories ? await indexedRepos(c, { fresh: true }) : [];
     if (read instanceof Response) return read;
-    const found: string[] = [];
+    const found: WalkResult = { repos: [], complete: false };
     const refused = await walkUnderCurrentTrust(c, [{ folder: stripTrailingSlash(expandHome(parsed.data.path.trim())), adding: false }], found);
     if (refused) return refused;
-    const repos = parsed.data.keepRepositories ? [...new Set([...read, ...found])].sort() : [];
+    // A walk that ran in full lists what is on disk now: keep exactly that, never a repository the
+    // earlier read held but the walk no longer finds. Otherwise keep what either one found.
+    const repos = !parsed.data.keepRepositories ? [] : found.complete ? found.repos : [...new Set([...read, ...found.repos])].sort();
     const before = getForemanConfig();
     return answer(c, untrustFolder(parsed.data.path, { keepRepositories: parsed.data.keepRepositories, repos }), before);
   });
@@ -161,16 +163,16 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     const parsed = await parseBody(c, TrustGrantChangesSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     // Only a change to a folder entry moves which folders are trusted; a repository's own entry
-    // never counts as a trusted folder for arrivals (`trustedFolderCoverage`). An addition the
-    // write refuses as too broad is never walked for: it is refused for that. A removal is walked
-    // for unless its entry is confirmed a repository: one that cannot be read just now is still
-    // the folder it was trusted as, and is marked.
+    // never counts as a trusted folder for arrivals (`trustedFolderCoverage`), told apart by the
+    // repositories walks know, as coverage does. An entry that cannot be read just now is still the
+    // folder it was trusted as, so it is walked for - an addition refused if a part searched before
+    // cannot be searched, a removal marked. An addition the write refuses as too broad is never
+    // walked for: it is refused for that.
+    const repositories = knownRepositoryDirs(arrivalState());
     const folderChanges: TrustChange[] = parsed.data.changes.flatMap(({ add, remove }) => [
       ...add.map((entry) => ({ folder: stripTrailingSlash(entry), adding: true })),
       ...remove.map((entry) => ({ folder: stripTrailingSlash(entry), adding: false })),
-    ]).filter(({ folder, adding }) => (adding
-      ? isFolderDirectory(folder) && !broadAllowlistEntryRefusal(folder)
-      : !isConfirmedRepository(folder)));
+    ]).filter(({ folder, adding }) => !repositories.has(folder) && !(adding && broadAllowlistEntryRefusal(folder)));
     const removals = folderChanges.filter(({ adding }) => !adding);
     if (folderChanges.length > 0) {
       const refused = await refusalBeforeTrustChange(folderChanges);
@@ -205,7 +207,7 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
    * (`walkBeforeTrustChange`). Answers the refusal when what was found could not be recorded, and
    * null to go ahead; a walk that cannot run does not hold up the write.
    */
-  async function walkUnderCurrentTrust(c: Context, changes: readonly TrustChange[], found?: string[]): Promise<Response | null> {
+  async function walkUnderCurrentTrust(c: Context, changes: readonly TrustChange[], found?: WalkResult): Promise<Response | null> {
     const refused = await refusalBeforeTrustChange(changes, found);
     return refused ? c.json({ error: refused.message }, refused.status) : null;
   }
@@ -216,11 +218,11 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
    */
   async function refusalBeforeTrustChange(
     changes: readonly TrustChange[],
-    found?: string[],
+    found?: WalkResult,
   ): Promise<{ status: 409 | 503; message: string; partial: string } | null> {
     try {
       const walked = await walkBeforeTrustChange(changes);
-      found?.push(...walked);
+      if (found) Object.assign(found, walked);
       return null;
     } catch (error) {
       if (error instanceof ArrivalRecordUnavailableError) return { status: 503, message: error.message, partial: error.partial };

@@ -33,7 +33,6 @@ import { repoFirstSeen, unseenArrivalAt } from "../repo-first-seen.ts";
 import { getWorkflowPolicy, patchWorkflowPolicy } from "../workflows/config.ts";
 import {
   broadAllowlistEntryRefusal,
-  isConfirmedRepository,
   isFolderDirectory,
   newBroadAllowlistEntryRefusal,
   validateTrustedFolder,
@@ -275,12 +274,13 @@ export function changeGrants(changes: readonly { grant: TrustedFolderGrant; add:
  * repository's own entry. Read once, for every repository one walk finds arriving
  * (`setArrivalTrustSource`).
  */
-export function trustedFolderCoverage(): (repo: string) => boolean {
-  // Folder entries only: a repository's own entry is never a trusted folder, so a clone nested
-  // below a granted repository is not an arrival into one. An entry that cannot be read just now
-  // is not confirmed a repository, and keeps counting as the folder it was trusted as.
+export function trustedFolderCoverage(repositories: ReadonlySet<string> = new Set()): (repo: string) => boolean {
+  // Folder entries only: a repository's own entry - one of the repositories walks know - is never
+  // a trusted folder, so a clone nested below a granted repository is not an arrival into one.
+  // Decided from the record, never the disk: an entry that cannot be read just now keeps counting
+  // as the folder it was trusted as, and a grant on a stalled mount never stalls a walk's fold.
   const entries = [...new Set(TRUSTED_FOLDER_GRANTS.flatMap((grant) => STORES[grant].read().map(stripTrailingSlash)))]
-    .filter((entry) => !isConfirmedRepository(entry));
+    .filter((entry) => !repositories.has(entry));
   return (repo) => {
     const own = stripTrailingSlash(repo);
     return cwdAllowlisted(own, entries.filter((entry) => entry !== own));

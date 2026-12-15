@@ -68,6 +68,7 @@ const ArrivalStateSchema = z.strictObject({
   reached: z.array(WalkedRootSchema),
   unsearched: z.array(z.string()).optional(),
   trustedWhenUnsearched: z.array(z.string()).optional(),
+  trustedWhenUnsearchedSince: z.record(z.string(), z.number()).optional(),
   lastAt: z.number().optional(),
 });
 
@@ -107,6 +108,14 @@ function storedArrivalState(): ArrivalState | null {
   const parsed = ArrivalStateSchema.safeParse(raw);
   if (!parsed.success) throw new ArrivalRecordUnreadableError(new Error("not a valid arrival record"));
   return compact(parsed.data);
+}
+
+/**
+ * The stored record to build a write or a decision on: empty when none exists yet; throws
+ * `ArrivalRecordUnreadableError` when one exists but cannot be read.
+ */
+export function readArrivalStateStrict(): ArrivalState {
+  return arrivalStateForWrite();
 }
 
 /** The stored record to build a write on: empty when none exists yet; throws when it cannot be read. */
@@ -172,6 +181,12 @@ export interface ArrivalState {
    */
   trustedWhenUnsearched?: string[];
   /**
+   * When each trusted-when-unsearched mark was placed. Only a walk that started after it can clear
+   * it: one already under way when trust was removed may have passed the directory before a clone
+   * landed there. Absent for a mark placed before this was recorded, which any walk can clear.
+   */
+  trustedWhenUnsearchedSince?: Record<string, number>;
+  /**
    * The latest time any arrival was recorded at. Every new arrival is stamped strictly after it,
    * so no two arrivals - least of all one at a path and its re-arrival there - ever share a time,
    * and a Mark seen for one can never match another (`withArrivalsSeen`). Absent until the first.
@@ -228,11 +243,15 @@ export function skippedByWalk(name: string): boolean {
 
 /** `state` without its optional lists when they are empty, so equal states compare equal. */
 function compact(state: ArrivalState): ArrivalState {
-  const { unsearched, trustedWhenUnsearched, ...rest } = state;
+  const { unsearched, trustedWhenUnsearched, trustedWhenUnsearchedSince, ...rest } = state;
+  const since = Object.fromEntries(Object.entries(trustedWhenUnsearchedSince ?? {})
+    .filter(([dir]) => trustedWhenUnsearched?.includes(dir))
+    .sort(([a], [b]) => a.localeCompare(b)));
   return {
     ...rest,
     ...(unsearched && unsearched.length > 0 ? { unsearched: [...unsearched].sort() } : {}),
     ...(trustedWhenUnsearched && trustedWhenUnsearched.length > 0 ? { trustedWhenUnsearched: [...trustedWhenUnsearched].sort() } : {}),
+    ...(Object.keys(since).length > 0 ? { trustedWhenUnsearchedSince: since } : {}),
   };
 }
 
@@ -403,10 +422,8 @@ export function nextArrivalState(
     // so the mark is cleared only where a search has actually happened.
     // A walk that stops short of how deep walks have gone below the marked directory - a depth
     // limit lowered since - has not searched all of it, so the mark stays whole.
-    trustedWhenUnsearched: [...new Set((stored.trustedWhenUnsearched ?? []).flatMap((dir) =>
-      searchedNow(dir) && depthBelow(walked, dir) >= depthBelow(stored.reached, dir)
-        ? [...stops].filter((stop) => stop.startsWith(`${dir}/`))
-        : [dir]))],
+    // And only a walk that started after the mark was placed clears any of it.
+    ...handedDownMarks(stored, (dir) => searchedNow(dir) && depthBelow(walked, dir) >= depthBelow(stored.reached, dir), stops, at),
     ...(lastAt === undefined ? {} : { lastAt }),
   });
   const was = compact({ ...stored, known: [...stored.known].sort(), reached: widen(stored.reached, []) });
@@ -420,16 +437,25 @@ export function nextArrivalState(
  * imported because those owners reach back to `repos.ts`, which calls this module. Until one is
  * registered every arrival counts, so a missed registration can only over-tag, never hide one.
  */
-let arrivalTrustSource: () => (repo: string) => boolean = () => () => true;
+let arrivalTrustSource: (repositories: ReadonlySet<string>) => (repo: string) => boolean = () => () => true;
 
-/** Register how a walk tells whether a trusted folder covers a repository. */
-export function setArrivalTrustSource(source: () => (repo: string) => boolean): void {
+/**
+ * Register how a walk tells whether a trusted folder covers a repository, given the repositories
+ * walks know: a grant entry that is one of them is that repository's own entry, not a folder. No
+ * disk is read, so a grant on a mount that stops answering cannot stall a walk's fold.
+ */
+export function setArrivalTrustSource(source: (repositories: ReadonlySet<string>) => (repo: string) => boolean): void {
   arrivalTrustSource = source;
 }
 
+/** The directories of the repositories `state` knows: what a grant entry is when it is not a folder. */
+export function knownRepositoryDirs(state: Readonly<ArrivalState>, also: readonly string[] = []): Set<string> {
+  return new Set([...state.known, ...also].map(repoDir));
+}
+
 /** Whether a trusted folder entry covers what is inside `dir` right now: the folder or one above it. */
-export function insideTrustedFolder(dir: string): boolean {
-  return arrivalTrustSource()(`${dir}/.`);
+export function insideTrustedFolder(dir: string, state: Readonly<ArrivalState> = arrivalState()): boolean {
+  return arrivalTrustSource(knownRepositoryDirs(state))(`${dir}/.`);
 }
 
 /** An earlier scan to start the baseline from when none is stored. */
@@ -459,7 +485,7 @@ export function recordWalk(
   // walk, and the record stays as it was.
   const record = storedArrivalState();
   const base = record ?? (seed ? seededState(seed) : { arrivals: {}, known: [], reached: [] });
-  const next = nextArrivalState(base, repos, walked, at, arrivalTrustSource(), blocked);
+  const next = nextArrivalState(base, repos, walked, at, arrivalTrustSource(knownRepositoryDirs(base, repos)), blocked);
   if (next) writeArrivalState(next);
   else if (!record) writeArrivalState(base);
 }
@@ -469,11 +495,42 @@ export function recordWalk(
  * cannot be searched: a repository found in one later may have landed while it was trusted.
  * Synchronous; a failed write throws, and the caller refuses the change.
  */
-export function markTrustedWhenUnsearched(dirs: readonly string[]): void {
+export function markTrustedWhenUnsearched(dirs: readonly string[], at: number = Date.now()): void {
   if (dirs.length === 0) return;
   const state = arrivalStateForWrite();
-  const next = compact({ ...state, trustedWhenUnsearched: [...new Set([...(state.trustedWhenUnsearched ?? []), ...dirs])] });
+  const since: Record<string, number> = { ...state.trustedWhenUnsearchedSince };
+  for (const dir of dirs) since[dir] = Math.max(since[dir] ?? -Infinity, at);
+  const next = compact({
+    ...state,
+    trustedWhenUnsearched: [...new Set([...(state.trustedWhenUnsearched ?? []), ...dirs])],
+    trustedWhenUnsearchedSince: since,
+  });
   if (JSON.stringify(next) !== JSON.stringify(state)) writeArrivalState(next);
+}
+
+/**
+ * The marks after a walk that started at `at`: a mark the walk searched all of (`searchedAll`),
+ * and that was placed before the walk started, hands itself down to the stops inside it, each
+ * keeping the time it was placed; every other mark stays as it is.
+ */
+function handedDownMarks(
+  stored: Readonly<ArrivalState>,
+  searchedAll: (dir: string) => boolean,
+  stops: ReadonlySet<string>,
+  at: number,
+): Pick<ArrivalState, "trustedWhenUnsearched" | "trustedWhenUnsearchedSince"> {
+  const since = stored.trustedWhenUnsearchedSince ?? {};
+  const marks = new Set<string>();
+  const nextSince: Record<string, number> = {};
+  for (const dir of stored.trustedWhenUnsearched ?? []) {
+    const placed = since[dir];
+    const cleared = searchedAll(dir) && (placed === undefined || at > placed);
+    for (const mark of cleared ? [...stops].filter((stop) => stop.startsWith(`${dir}/`)) : [dir]) {
+      marks.add(mark);
+      if (placed !== undefined) nextSince[mark] = Math.max(nextSince[mark] ?? -Infinity, placed);
+    }
+  }
+  return { trustedWhenUnsearched: [...marks], trustedWhenUnsearchedSince: nextSince };
 }
 
 /** An arrival as the pane showed it: the repository, and the time it was drawn with. */

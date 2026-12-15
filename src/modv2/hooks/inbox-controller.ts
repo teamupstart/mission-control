@@ -257,6 +257,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     const stamp = ++readsStarted;
     if (!registered) {
       const answer = await deps.register();
+      // A newer read committed while this one waited, so its answer, good or bad, is out of date.
+      if (stamp < readsCommitted) return;
       if (answer.kind !== "ok") return failed(answer);
       registered = true;
       dashboardUrl = answer.value.dashboardUrl;

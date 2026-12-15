@@ -236,7 +236,7 @@ test("the phrase counts only in a message that is otherwise a plain yes", () => 
 
 test("a question without a question mark and a decimal count are not approvals", () => {
   const { offer } = proposed({ task: "Auth refactor", rounds: 2 });
-  for (const asking of ["do you approve this fix", "do I approve this fix", "you approve this fix", "yes 2.2 rounds", "yes, 2.5 rounds", "yes, 1,2 rounds", "yes, 20 rounds"]) {
+  for (const asking of ["do you approve this fix", "do I approve this fix", "you approve this fix", "yes 2.2 rounds", "yes, 2.5 rounds", "yes, 1,2 rounds", "yes, 20 rounds", "yes, .2 rounds", "yes .2"]) {
     assert.notEqual(fixApprovalRefusal(pendingOf(offer, [asking])), null, asking);
   }
   for (const fine of ["yes, two rounds", "yes, 2 rounds.", "yes, 2.", "Thank you, go ahead", "yes, add 2 more rounds!"]) {

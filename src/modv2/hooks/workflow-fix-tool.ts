@@ -78,8 +78,8 @@ const NUMBER_WORDS: Readonly<Record<string, number>> = { one: 1, two: 2, three: 
  */
 function plainYes(message: string, proposed: number | undefined, needsYes: boolean): boolean {
   if (message.includes("?")) return false;
-  // A dot or comma between digits stays in its token, so "2.2" is one number and never a "2" and another "2".
-  const words = message.toLowerCase().replace(/[!;:"()]/g, " ").replace(/[.,](?!\d)|(?<!\d)[.,]/g, " ").split(/\s+/).filter(Boolean);
+  // A dot or comma followed by a digit stays in its token, so "2.2" and ".2" are one non-integer number and never a plain "2".
+  const words = message.toLowerCase().replace(/[!;:"()]/g, " ").replace(/[.,](?!\d)/g, " ").split(/\s+/).filter(Boolean);
   let yes = false;
   for (const [index, word] of words.entries()) {
     // "you" only in "thank you": anywhere else it addresses someone, as in a question ("do you approve this fix").

@@ -13,6 +13,7 @@ import { CHIP_BUSY, CHIP_TAKEN, PICKER_BLOCKED, PICKER_FAILED, PICKER_TITLE, cho
 import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, kindEdit, openPickerPane, pickerBlockedByDraft, slotEdit, step, takesPromptText, type ChipChoices, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
 import { EMPTY_CARD_STATE, cardModel, cardStateOf, drawCard, withCall, withProposal, withToggled, type CallRecord, type CardElements, type ProposalRecord } from "./launcher-card.ts";
 import { SLOT_LABEL, cycledValue, slotViews } from "./launcher-slots.ts";
+import { claimConfirmTarget, registerConfirmTarget } from "./confirm-target.ts";
 import { readBoundChords } from "./shortcuts.ts";
 import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, type ChipFacts, type Filed, type RefusalAudience } from "./launcher-routes.ts";
 import {
@@ -98,6 +99,10 @@ let prefilled: string | null = null;
 /** Claude's latest `start_dispatch` proposal, until it is confirmed or replaced. */
 let pending: PendingProposal | null = null;
 let proposals = 0;
+// A proposal made by another tool takes the confirmation target: the person's next yes is for that one only.
+registerConfirmTarget("task", () => {
+  pending = null;
+});
 let waitTimer: { cancel: () => void } | null = null;
 let pickerOpen = false;
 /**
@@ -631,6 +636,7 @@ async function proposeTask($: EngineInterface, current: LauncherWiring, input: R
   proposals += 1;
   // A new proposal replaces the last: only the latest code files, and only after a reply to it.
   pending = { code: `mc-${proposals}`, task, replied: false };
+  claimConfirmTarget("task");
   const text = confirmationText(task, offered, repoName, pending.code);
   const record: ProposalRecord = { kind: task.kind, title: task.title ?? null, intent: task.when, repo: proposalRepo(task, offered, repoName), afterWork: proposalAfterWork(task, offered) };
   return { text, call: { type: "proposed", code: pending.code }, proposal: { code: pending.code, record } };

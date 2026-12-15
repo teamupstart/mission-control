@@ -13,6 +13,7 @@ import type {
   TrustGrantChanges,
   TrustGrantChangesResult,
   TrustedFolderWriteResult,
+  TrustedFoldersOfferView,
   TrustedFoldersView,
   TrustedRepositoryOffer,
   TrustedRepositoryWriteResult,
@@ -1327,6 +1328,17 @@ export const fetchRepositoryTrustOffer = (path: string, options: { fresh?: boole
     undefined,
     `/api/trust/repositories?path=${encodeURIComponent(path)}${options.fresh ? "&fresh=1" : ""}`,
   );
+
+/** The one-time Trusted folders offer Settings > Setup > Repositories shows an upgraded install. */
+export const fetchTrustedFoldersOffer = () =>
+  trustedFoldersRequest<TrustedFoldersOfferView>("GET", undefined, "/api/trust/folders/offer");
+
+/**
+ * Answer the Setup offer: trust the folders named (each a `path` the offer listed), or none for
+ * **Not now**. All or nothing; a refusal leaves the offer pending.
+ */
+export const answerTrustedFoldersOffer = (trust: readonly string[]) =>
+  trustedFoldersRequest<TrustedFoldersOfferView>("POST", { trust }, "/api/trust/folders/offer");
 
 /** Trust one repository for Foreman, Workflows and GitHub Inspector, the Add repositories set. */
 export const trustRepository = (path: string) =>

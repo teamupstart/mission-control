@@ -8,12 +8,12 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
-[Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`) and
 [Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
 [Achievements](achievements.md) (`achievements`), [Copilot](copilot.md) (`copilot`),
+[Trusted folders](configuration.md#trusted-folders) (`trusted-folders`),
 [Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`),
 [Managed session completion](#managed-session-completion) (`managed-session-completion`),
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) (`leftover-checkouts`),

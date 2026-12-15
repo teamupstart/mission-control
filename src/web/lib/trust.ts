@@ -461,6 +461,21 @@ export function folderRevokeImpact(
   return impact;
 }
 
+/**
+ * Run writes one at a time, in the order they were asked for, so their answers arrive in the
+ * order the daemon committed them. Trust adopts each `POST /api/trust/grants` answer as the lists
+ * it draws; two quick clicks sent at once could otherwise answer out of order and leave the older
+ * lists on screen. A write that fails does not stop the ones queued behind it.
+ */
+export function createWriteQueue(): <T>(write: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(write: () => Promise<T>): Promise<T> => {
+    const run = tail.then(write);
+    tail = run.catch(() => undefined);
+    return run;
+  };
+}
+
 /** One indexed directory, as far as grouping needs it (`IndexedDirectoryView`). */
 export interface IndexedRoot {
   /** The directory as configured, which the group header prints. */

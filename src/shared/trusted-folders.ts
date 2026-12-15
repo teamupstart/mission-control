@@ -2,9 +2,10 @@
 // depth, is covered by the Foreman, Workflows and GitHub Inspector allowlists. The folder is one
 // ordinary entry in each of those lists; the shared prefix matcher (`allowlist.ts`) already
 // honours it, so nothing here changes a gate. Browser-safe: the daemon validates and writes, the
-// dashboard reads the view and calls the routes. See `docs/configuration.md#trusted-folders-preview`.
+// dashboard reads the view and calls the routes. See `docs/configuration.md#trusted-folders`.
 import { z } from "zod";
 import { cwdAllowlisted, stripTrailingSlash } from "./allowlist.ts";
+import { DEFAULT_INDEXED_DIRECTORIES } from "./repo-index.ts";
 
 /**
  * The grants a trusted folder gives, by the allowlist each one is written to. The same set
@@ -176,6 +177,44 @@ export interface TrustedFolderWriteResult extends TrustedFoldersView {
    */
   repositoryScanError: string | null;
 }
+
+/**
+ * The most folders the Setup offer can list: one per default indexed directory
+ * (`DEFAULT_INDEXED_DIRECTORIES`). Bounds what `POST /api/trust/folders/offer` accepts.
+ */
+export const TRUSTED_FOLDERS_OFFER_MAX = DEFAULT_INDEXED_DIRECTORIES.length;
+
+/** One folder the Setup offer lists: a default indexed directory that exists and may be trusted. */
+export interface TrustedFoldersOfferFolder {
+  /** The folder's resolved path, to send back in `POST /api/trust/folders/offer`. */
+  path: string;
+  /** `path` as the operator reads it: `~/...` under the home directory. */
+  displayPath: string;
+  /** Indexed repositories inside the folder, at any depth; zero for a folder that is still empty. */
+  repoCount: number;
+}
+
+/**
+ * `GET /api/trust/folders/offer`: whether Settings > Setup > Repositories shows the one-time
+ * Trusted folders offer an upgraded install gets, and the folders it lists. `show` is true only
+ * while the offer is unanswered, no folder is trusted yet, and at least one default indexed
+ * directory exists and passes the folder validation. `folders` lists every such directory - the
+ * set a fresh install trusts silently - and is empty whenever `show` is false. A fresh install never shows it: its folders were trusted silently.
+ */
+export interface TrustedFoldersOfferView {
+  show: boolean;
+  folders: TrustedFoldersOfferFolder[];
+}
+
+/**
+ * `POST /api/trust/folders/offer`: answer the offer. `trust` names the folders to trust, each a
+ * `path` the offer lists now; an empty list is **Not now**. Either way the offer is answered and
+ * not shown again, unless a folder is refused, which changes nothing and leaves it pending.
+ */
+export const TrustedFoldersOfferAnswerSchema = z.strictObject({
+  trust: z.array(FolderPathSchema).max(TRUSTED_FOLDERS_OFFER_MAX),
+});
+export type TrustedFoldersOfferAnswer = z.infer<typeof TrustedFoldersOfferAnswerSchema>;
 
 /**
  * The deepest root in `roots` that covers `repo`, by the shared matcher, or null when none

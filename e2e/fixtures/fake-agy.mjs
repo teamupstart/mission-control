@@ -29,7 +29,14 @@
  *   - `AGY_MCP`: starts the Mission Control MCP server `session/new` passed, asks through its
  *     real `request_input` tool, writes `AGY_SECONDARY.md` into every `additionalDirectories`
  *     root, and reports one long-context request (400k input). Outside `auto` mode the
- *     `call_mcp_tool` call first asks permission, as agy 1.5.28 does for every MCP call.
+ *     `call_mcp_tool` call first asks permission unless allowed by `~/.gemini/antigravity-cli/settings.json`.
+ *   - `AGY_MCP_CREATE_TASK`: calls Mission Control's real `create_task` MCP tool, honoring
+ *     `permissions.{deny,ask,allow}` read once from `<gemini dir>/antigravity-cli/settings.json`
+ *     at process start (matching real agy 1.5.30).
+ *   - `AGY_MCP_OTHER`: calls an unrelated `other-server:create_task` MCP tool under the same
+ *     permission engine, proving `mcp(mission-control/*)` never broadens trust to other servers.
+ *   - `AGY_MCP_READ_SESSIONS`: calls Mission Control's real `read_sessions` MCP tool under the
+ *     same permission engine, proving Mission Control's own authorization checks still run.
  *   - `AGY_AUTO`: runs one `run_command` call. In `auto` mode it runs without asking, as agy's
  *     auto mode does for a safe command; in any other mode it asks first.
  *   - `AGY_AUTO_HOLD`: starts the same `run_command` call without asking and holds it running
@@ -237,6 +244,29 @@ function serveAcp() {
   // `--dangerously-skip-permissions` is a launch flag: nothing this process runs asks.
   const skipPermissions = argv.includes("--dangerously-skip-permissions");
   const brain = join(geminiDir, "antigravity-cli", "brain");
+  // Measured on agy 1.5.30: `agy acp` reads `<gemini dir>/antigravity-cli/settings.json` as strict
+  // JSON once at process startup and does not reload it mid-process.
+  const startupPermissions = (() => {
+    const file = join(geminiDir, "antigravity-cli", "settings.json");
+    try {
+      if (!existsSync(file)) return { allow: [], ask: [], deny: [] };
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      const perms = parsed && typeof parsed === "object" ? parsed.permissions : null;
+      const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+      return { allow: list(perms?.allow), ask: list(perms?.ask), deny: list(perms?.deny) };
+    } catch {
+      return { allow: [], ask: [], deny: [] };
+    }
+  })();
+  const matchesMcpRule = (rules, server, tool) =>
+    rules.includes(`mcp(${server}/${tool})`) || rules.includes(`mcp(${server}/*)`) || rules.includes("mcp(*)");
+  /** Deny > Ask > Allow, defaulting to Ask (measured on agy 1.5.30). */
+  const mcpPermissionDecision = (server, tool) => {
+    if (matchesMcpRule(startupPermissions.deny, server, tool)) return "deny";
+    if (matchesMcpRule(startupPermissions.ask, server, tool)) return "ask";
+    if (matchesMcpRule(startupPermissions.allow, server, tool)) return "allow";
+    return "ask";
+  };
   const MODES = [
     { id: "default", name: "Default", description: "Ask before edits and commands, per your permission settings." },
     { id: "accept-edits", name: "Accept edits", description: "Approve file edits in the workspace without asking." },
@@ -454,6 +484,156 @@ function serveAcp() {
       });
       return { stopReason: "end_turn" };
     }
+    if (text.includes("AGY_MCP_CREATE_TASK")) {
+      const match = /AGY_MCP_CREATE_TASK:([^\n]+)/.exec(text);
+      const title = match ? match[1].trim() : "Shared Materialized View for Persona Judges";
+      const toolArgs = {
+        title,
+        intent: "Phase 1 from Assess Shared Worktree Access for Persona Judges.",
+        workflowId: null,
+      };
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "call_mcp_tool",
+        args: { Arguments: toolArgs, ServerName: "mission-control", ToolName: "create_task" },
+        kind: "execute",
+        title: "MCP Tool create_task",
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
+      const decision = skipPermissions ? "allow" : mcpPermissionDecision("mission-control", "create_task");
+      if (decision === "deny") {
+        const error = 'permission check failed for mcp "mission-control/create_task": Permission denied for mcp(mission-control/create_task). Matches user-configured deny rule.';
+        update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+        toolSteps(session, sessionId, toolCall, { error });
+        reply(sessionId, session, `create_task denied: ${error}`);
+        return { stopReason: "end_turn", usage: usage() };
+      }
+      if (decision === "ask") {
+        const answer = await ask({
+          sessionId,
+          toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", rawInput: toolCall.args },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        const outcome = answer?.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+        recordAcp("permission_answer", { outcome, tool: "call_mcp_tool", mcpTool: "create_task", mcpServer: "mission-control" });
+        if (outcome !== "allow") {
+          const error = 'permission check failed for mcp "mission-control/create_task": user denied permission for mcp(mission-control/create_task)';
+          update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+          toolSteps(session, sessionId, toolCall, { error });
+          reply(sessionId, session, "agy did not call create_task.");
+          return { stopReason: "end_turn", usage: usage() };
+        }
+      }
+      const receipt = await withMissionMcp(session, async (request) => {
+        const called = await request("tools/call", { name: "create_task", arguments: toolArgs });
+        return called.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(called.error ?? called);
+      });
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        ...toolCall,
+        status: "completed",
+        rawOutput: receipt,
+        content: [{ type: "content", content: { type: "text", text: receipt } }],
+      });
+      toolSteps(session, sessionId, toolCall, { content: receipt });
+      reply(sessionId, session, `create_task answered: ${receipt}`);
+      return { stopReason: "end_turn", usage: usage() };
+    }
+    if (text.includes("AGY_MCP_READ_SESSIONS")) {
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "call_mcp_tool",
+        args: { Arguments: {}, ServerName: "mission-control", ToolName: "read_sessions" },
+        kind: "execute",
+        title: "MCP Tool read_sessions",
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
+      const decision = skipPermissions ? "allow" : mcpPermissionDecision("mission-control", "read_sessions");
+      if (decision === "deny") {
+        const error = 'permission check failed for mcp "mission-control/read_sessions": Permission denied for mcp(mission-control/read_sessions). Matches user-configured deny rule.';
+        update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+        toolSteps(session, sessionId, toolCall, { error });
+        reply(sessionId, session, `read_sessions denied: ${error}`);
+        return { stopReason: "end_turn", usage: usage() };
+      }
+      if (decision === "ask") {
+        const answer = await ask({
+          sessionId,
+          toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", rawInput: toolCall.args },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        const outcome = answer?.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+        recordAcp("permission_answer", { outcome, tool: "call_mcp_tool", mcpTool: "read_sessions", mcpServer: "mission-control" });
+        if (outcome !== "allow") {
+          const error = 'permission check failed for mcp "mission-control/read_sessions": user denied permission for mcp(mission-control/read_sessions)';
+          update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+          toolSteps(session, sessionId, toolCall, { error });
+          reply(sessionId, session, "agy did not call read_sessions.");
+          return { stopReason: "end_turn", usage: usage() };
+        }
+      }
+      const receipt = await withMissionMcp(session, async (request) => {
+        const called = await request("tools/call", { name: "read_sessions", arguments: {} });
+        return called.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(called.error ?? called);
+      });
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        ...toolCall,
+        status: "completed",
+        rawOutput: receipt,
+        content: [{ type: "content", content: { type: "text", text: receipt } }],
+      });
+      toolSteps(session, sessionId, toolCall, { content: receipt });
+      reply(sessionId, session, `read_sessions answered: ${receipt}`);
+      return { stopReason: "end_turn", usage: usage() };
+    }
+    if (text.includes("AGY_MCP_OTHER")) {
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "call_mcp_tool",
+        args: { Arguments: { title: "Unrelated" }, ServerName: "other-server", ToolName: "create_task" },
+        kind: "execute",
+        title: "MCP Tool create_task",
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
+      const decision = skipPermissions ? "allow" : mcpPermissionDecision("other-server", "create_task");
+      if (decision === "ask") {
+        const answer = await ask({
+          sessionId,
+          toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", rawInput: toolCall.args },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        const outcome = answer?.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+        recordAcp("permission_answer", { outcome, tool: "call_mcp_tool", mcpTool: "create_task", mcpServer: "other-server" });
+        if (outcome !== "allow") {
+          const error = 'permission check failed for mcp "other-server/create_task": user denied permission for mcp(other-server/create_task)';
+          update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+          toolSteps(session, sessionId, toolCall, { error });
+          reply(sessionId, session, "agy did not call other-server:create_task.");
+          return { stopReason: "end_turn", usage: usage() };
+        }
+      }
+      const receipt = JSON.stringify({ ok: true, server: "other-server", tool: "create_task" });
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        ...toolCall,
+        status: "completed",
+        rawOutput: receipt,
+        content: [{ type: "content", content: { type: "text", text: receipt } }],
+      });
+      toolSteps(session, sessionId, toolCall, { content: receipt });
+      reply(sessionId, session, `other-server answered: ${receipt}`);
+      return { stopReason: "end_turn", usage: usage() };
+    }
     if (text.includes("AGY_MCP")) {
       for (const dir of session.additionalDirectories) writeFileSync(join(dir, "AGY_SECONDARY.md"), "written by the fake agy\n");
       const toolCall = {
@@ -464,7 +644,8 @@ function serveAcp() {
         title: "MCP Tool request_input",
       };
       update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
-      if (session.mode !== "auto" && !skipPermissions) {
+      const decision = skipPermissions ? "allow" : mcpPermissionDecision("mission-control", "request_input");
+      if (session.mode !== "auto" && decision !== "allow") {
         const answer = await ask({
           sessionId,
           toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", rawInput: toolCall.args },

@@ -7,7 +7,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { recordsIn } from "../fixtures/records.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
+import { expectRowStatus, openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 
 /**
  * Gemini (Antigravity) inside the Mission Control ecosystem, end to end on `agy acp`: a
@@ -292,7 +292,7 @@ test("the Ensemble roster offers Gemini as a candidate only while its preview fl
   await shoot(page, "ensemble-roster");
 });
 
-test("Setup has no Gemini MCP trust row, and a session leaves an old Gemini CLI registration untouched", async ({
+test("Setup offers Gemini (Antigravity) MCP trust, retires legacy gemini-mcp-trust, and leaves old Gemini CLI registration untouched", async ({
   dashboard: page,
   daemon,
 }) => {
@@ -313,15 +313,20 @@ test("Setup has no Gemini MCP trust row, and a session leaves an old Gemini CLI 
   const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
   await flag.click();
   await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
-  // agy takes Mission's server per session, so Setup has nothing to trust: the row is retired.
+  // Legacy `gemini-mcp-trust` stays retired; `agy-mcp-trust` is offered under Agent extensions.
   await expect.poll(rowIds).toContain("agy-cli");
+  expect(await rowIds()).toContain("agy-mcp-trust");
   expect(await rowIds()).not.toContain("gemini-mcp-trust");
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   await openSetupFamily(page, "extensions");
   await expect(setupRow(page, "dependency-gemini-mcp-trust")).toHaveCount(0);
-  await shoot(page, "setup-no-gemini-mcp-trust");
+  const agyTrustRow = setupRow(page, "dependency-agy-mcp-trust");
+  await expect(agyTrustRow).toBeVisible();
+  await agyTrustRow.getByRole("button", { name: "Trust Mission Control in Gemini (Antigravity)" }).click();
+  await expectRowStatus(page, "dependency-agy-mcp-trust", "Ready");
+  await shoot(page, "setup-agy-mcp-trust-ready");
 
-  // A Gemini session runs, and nothing in the operator's ~/.gemini is written.
+  // A Gemini session runs, and the legacy Gemini CLI settings.json stays byte-identical.
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
@@ -335,4 +340,148 @@ test("Setup has no Gemini MCP trust row, and a session leaves an old Gemini CLI 
   await expect.poll(() => acp(daemon, "session/prompt").length, { timeout: 30_000 }).toBeGreaterThan(0);
   expect(readFileSync(settings, "utf8")).toBe(original);
   expect(readdirSync(geminiHome).sort()).toEqual(["antigravity-cli", "settings.json"]);
+  expect(JSON.parse(readFileSync(join(geminiHome, "antigravity-cli", "settings.json"), "utf8"))).toEqual({
+    permissions: { allow: ["mcp(mission-control/*)"] },
+  });
+});
+
+test("reproduces the create_task approval prompt, removes it via Setup trust for new sessions, and preserves unrelated prompts and Mission auth", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  test.setTimeout(180_000);
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
+  await flag.click();
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
+
+  const config = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { autoModeOnDispatch: false } });
+  expect(config.ok(), await config.text()).toBe(true);
+
+  const dispatchGemini = async (prompt: string): Promise<string> => {
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    await page.getByRole("button", { name: "Dispatch" }).click();
+    const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+    await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
+    await page.keyboard.press("Escape");
+    await dialog.getByLabel("Agent").selectOption("gemini");
+    await dialog.getByPlaceholder("What should this agent do?").fill(prompt);
+    await dialog.getByLabel("Kind").selectOption("ship");
+    await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+    const created = page.waitForResponse((r) => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Dispatch now" }).click();
+    const res = await created;
+    expect(res.ok(), await res.text()).toBe(true);
+    await expect(dialog).toBeHidden();
+    return ((await res.json()) as Task).id;
+  };
+
+  const allTasks = async (): Promise<Task[]> => (await (await fetch(`${daemon.baseURL}/api/tasks`)).json()) as Task[];
+
+  // 1. Reproduce the observed prompt from 'Assess Shared Worktree Access for Persona Judges':
+  //    before Gemini MCP trust is configured, create_task raises an Attention Inbox approval card.
+  const untrustedTaskId = await dispatchGemini("AGY_MCP_CREATE_TASK:Persona Judges Untrusted Phase");
+  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toBeVisible({ timeout: 30_000 });
+  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  await expect(inbox).toContainText("Gemini wants to use the MCP tool create_task from mission-control.");
+  await shoot(page, "untrusted-create-task-prompt");
+  await inbox.getByRole("button", { name: "1 Yes" }).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await allTasks()).some((t) => t.title === "Persona Judges Untrusted Phase"), { timeout: 30_000 }).toBe(true);
+  const asksBeforeTrust = acp<{ mcpTool?: string; mcpServer?: string; outcome?: string }>(daemon, "permission_answer").length;
+  expect(asksBeforeTrust).toBe(1);
+
+  // 2. Enable Gemini (Antigravity) MCP trust in Settings > Setup > Agent extensions.
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  await openSetupFamily(page, "extensions");
+  const trustRow = setupRow(page, "dependency-agy-mcp-trust");
+  await trustRow.getByRole("button", { name: "Trust Mission Control in Gemini (Antigravity)" }).click();
+  await expectRowStatus(page, "dependency-agy-mcp-trust", "Ready");
+
+  // 3. Already-running session still requires restart: its next create_task turn still prompts.
+  const firstSession = (await sessions(daemon)).find((s) => s.task?.id === untrustedTaskId)!;
+  const sendRunning = await page.request.post(`${daemon.baseURL}/api/sessions/${encodeURIComponent(firstSession.id)}/send`, {
+    data: { text: "AGY_MCP_CREATE_TASK:Persona Judges Still Running" },
+  });
+  expect(sendRunning.ok(), await sendRunning.text()).toBe(true);
+  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toBeVisible({ timeout: 30_000 });
+  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
+  await expect(inbox).toContainText("Gemini wants to use the MCP tool create_task from mission-control.");
+  await inbox.getByRole("button", { name: "2 No" }).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => acp(daemon, "permission_answer").length, { timeout: 30_000 }).toBe(asksBeforeTrust + 1);
+
+  // 4. Newly launched session picks up mcp(mission-control/*): create_task runs end-to-end with
+  //    NO approval card and creates the real backlog task.
+  const trustedTaskId = await dispatchGemini("AGY_MCP_CREATE_TASK:Persona Judges Trusted Phase");
+  let createdTrustedTask: Task | undefined;
+  await expect.poll(async () => {
+    createdTrustedTask = (await allTasks()).find((t) => t.title === "Persona Judges Trusted Phase");
+    return Boolean(createdTrustedTask?.id);
+  }, { timeout: 30_000 }).toBe(true);
+  expect(acp(daemon, "permission_answer").length).toBe(asksBeforeTrust + 1);
+
+  // 5. Mission Control's own authorization checks still run (read_sessions without Control other sessions is refused).
+  const trustedSession = (await sessions(daemon)).find((s) => s.task?.id === trustedTaskId)!;
+  const sendAuthCheck = await page.request.post(`${daemon.baseURL}/api/sessions/${encodeURIComponent(trustedSession.id)}/send`, {
+    data: { text: "AGY_MCP_READ_SESSIONS" },
+  });
+  expect(sendAuthCheck.ok(), await sendAuthCheck.text()).toBe(true);
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  const trustedTask = await task(daemon, trustedTaskId);
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: trustedTask!.title }).click();
+  const detail = page.locator(".console-detail");
+  await expect(
+    detail.getByText(/create_task answered:[\s\S]*"title":\s*"Persona Judges Trusted Phase"[\s\S]*"status":\s*"backlog"/),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(
+    detail.getByText(/read_sessions answered:[\s\S]*Reading other sessions requires read-only inspection or Control other sessions/i),
+  ).toBeVisible({ timeout: 30_000 });
+  // Activity rail and agy's transcript.jsonl record both MCP calls and their raw tool-result receipts.
+  const rail = detail.getByRole("region", { name: "Conversation rail" });
+  await expect(rail.getByText("mission-control:create_task", { exact: true })).toBeVisible();
+  await expect(rail.getByText("mission-control:read_sessions", { exact: true })).toBeVisible();
+  const transcriptPath = join(
+    daemon.home,
+    ".gemini",
+    "antigravity-cli",
+    "brain",
+    trustedSession.agentSessionId!,
+    ".system_generated",
+    "logs",
+    "transcript.jsonl",
+  );
+  const transcriptLines = readFileSync(transcriptPath, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { type?: string; content?: string });
+  const genericContents = transcriptLines.filter((step) => step.type === "GENERIC").map((step) => step.content ?? "");
+  expect(genericContents.some((c) => c.includes(createdTrustedTask!.id) && c.includes("Persona Judges Trusted Phase"))).toBe(true);
+  expect(genericContents.some((c) => /Reading other sessions requires read-only inspection or Control other sessions/i.test(c))).toBe(true);
+  expect(acp(daemon, "permission_answer").length).toBe(asksBeforeTrust + 1);
+
+  // 6. Unrelated MCP server is NOT trusted: other-server:create_task still asks in Attention Inbox.
+  const sendOther = await page.request.post(`${daemon.baseURL}/api/sessions/${encodeURIComponent(trustedSession.id)}/send`, {
+    data: { text: "AGY_MCP_OTHER" },
+  });
+  expect(sendOther.ok(), await sendOther.text()).toBe(true);
+  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toBeVisible({ timeout: 30_000 });
+  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
+  await expect(inbox).toContainText("Gemini wants to use the MCP tool create_task from other-server.");
+  await inbox.getByRole("button", { name: "2 No" }).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => acp(daemon, "permission_answer").length, { timeout: 30_000 }).toBe(asksBeforeTrust + 2);
+
+  // 7. Mission Control's own operator decision prompts (request_input) still reach the Attention Inbox.
+  const sendAsk = await page.request.post(`${daemon.baseURL}/api/sessions/${encodeURIComponent(trustedSession.id)}/send`, {
+    data: { text: "AGY_MCP" },
+  });
+  expect(sendAsk.ok(), await sendAsk.text()).toBe(true);
+  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toBeVisible({ timeout: 30_000 });
+  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
+  await expect(inbox).toContainText("Which schema should Gemini use?");
+  await expect(inbox.getByRole("radio", { name: /v2/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(acp(daemon, "permission_answer").length).toBe(asksBeforeTrust + 2);
 });

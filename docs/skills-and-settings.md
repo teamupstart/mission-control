@@ -1035,7 +1035,9 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   as one collapsible row, collapsed by default, with the repositories it covers nested under it
   and a remove button that names the repositories that lose trust before anything changes. That
   list comes from the pane's last view, so it says when it is unknown or may be incomplete.
-  See [Trusted folders](configuration.md#trusted-folders-preview).
+  A repository that arrives in a trusted folder later is tagged **new** until you press **Mark
+  seen**. See [Trusted folders](configuration.md#trusted-folders-preview) and
+  [New arrivals](configuration.md#new-arrivals).
 - **Worktrees count too.** A grant names the **repo**, so a session in any worktree of a
   granted repo is covered, wherever that worktree lives on disk.
 - **Bare clones count too.** Add the bare repository or one of its linked worktrees. Trust

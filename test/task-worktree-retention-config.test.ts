@@ -114,6 +114,7 @@ test("the daemon honors a saved retention window and checks report-only at the c
   }, {
     backgroundWorktreeUseBlocker: () => null,
     backgroundWorktreeOccupancyBlocker: async () => null,
+    backgroundPoolSlotWindowBlocker: async () => null,
     backgroundNativeEarlyReturnBlocker: async () => "not a native pool slot",
     backgroundWorktreeActivity: async () => ({ kind: "known", digest: "stable-checkout" }),
     backgroundWorktreeReportOnly: async (_task, path) => { reported.push(path); return null; },

@@ -2,7 +2,7 @@
 // view it returns on success, and the refusal it returns for an HTTP error or a failed fetch.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changeTrustGrants, fetchTrustedFolders, trustFolder, untrustFolder } from "../src/web/lib/api.ts";
+import { changeTrustGrants, fetchTrustedFolders, markTrustedFolderArrivalsSeen, trustFolder, untrustFolder } from "../src/web/lib/api.ts";
 import type { TrustedFolderWriteResult, TrustedFoldersView } from "../src/shared/trusted-folders.ts";
 
 const view: TrustedFoldersView = {
@@ -46,6 +46,21 @@ test("trustFolder posts the typed path and returns the view after the write", as
   const sent = record(t, async () => Response.json(written));
   assert.deepEqual(await trustFolder("~/code"), { ok: true, view: written });
   assert.deepEqual(sent, [{ path: "/api/trust/folders", method: "POST", body: { path: "~/code" }, contentType: "application/json" }]);
+});
+
+test("markTrustedFolderArrivalsSeen posts each shown arrival with its time, and reports a refusal", async (t) => {
+  const arrivals = [{ path: "/Users/me/code/a", firstSeenAt: 1_797_000_000_000 }];
+  const sent = record(t, async () => Response.json(written));
+  assert.deepEqual(await markTrustedFolderArrivalsSeen(arrivals), { ok: true, view: written });
+  assert.deepEqual(sent, [{ path: "/api/trust/folders/arrivals/seen", method: "POST", body: { arrivals }, contentType: "application/json" }]);
+});
+
+test("markTrustedFolderArrivalsSeen returns the daemon's refusal rather than a view", async (t) => {
+  record(t, async () => Response.json({ error: "database or disk is full" }, { status: 500 }));
+  assert.deepEqual(
+    await markTrustedFolderArrivalsSeen([{ path: "/Users/me/code/a", firstSeenAt: 1 }]),
+    { ok: false, error: "database or disk is full", status: 500 },
+  );
 });
 
 test("untrustFolder sends DELETE with the path, and keepRepositories only when asked", async (t) => {

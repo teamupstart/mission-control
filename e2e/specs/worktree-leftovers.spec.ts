@@ -81,6 +81,8 @@ test("leftover checkouts are previewed, archived and removed from Settings, and 
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const group = dashboard.getByRole("region", { name: "Leftover checkouts" });
   await expect(group.getByRole("heading", { name: "Leftover checkouts" })).toBeVisible();
+  // The manual surface says it is not the only remover: automatic cleanup takes the same classes.
+  await expect(group.getByText("Folders, checkouts and Git registrations that no task, check or slot owns. Remove them here; while its preview is on, automatic cleanup also removes those that pass every proof.")).toBeVisible();
   await expect(group.getByText(/never touched/)).toBeVisible();
   const orphanRow = group.getByRole("listitem", { name: "Leftover task-gone" });
   await expect(orphanRow).toContainText("orphaned checkout");

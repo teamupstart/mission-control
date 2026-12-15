@@ -172,6 +172,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "voice",
       "workflows",
       "worktrees",
+      // Automatic worktree cleanup's run history, last-day totals, restored paths and notice
+      // digest. `operational`, never restored: it records what happened to this machine's disk.
+      "worktrees.sweep",
     ],
   );
 

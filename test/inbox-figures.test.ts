@@ -6,10 +6,10 @@ import type { PipelineRun } from "../src/shared/pipeline.ts";
 import type { AttentionDismissal, AttentionSnooze, UiConfig } from "../src/shared/protocol.ts";
 import type { ResidentRunSummary } from "../src/shared/residents.ts";
 import type { Stall } from "../src/shared/stall.ts";
-import type { MissionReport, ReviewItem, ServerEvent, Session } from "../src/shared/types.ts";
+import type { MissionReport, ReviewItem, ServerEvent, Session, Task } from "../src/shared/types.ts";
 import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
-import { mkEnsembleSummary, mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { mkEnsembleSummary, mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { mkReport } from "./helpers/report-fixture.ts";
 
 // The daemon's Inbox figures (`src/server/inbox-figures.ts`): that its one assembler folds what the
@@ -42,6 +42,9 @@ const { residentPlacement: placeResidents } = await import("../src/web/lib/resid
 const { residentMarksBySession, pinnedResidentSessions } = await import("../src/web/residents/marker.ts");
 const { Hono } = await import("hono");
 const { pipelineRunKeyOf } = await import("../src/shared/pipeline.ts");
+const { getResidentRun } = await import("../src/server/residents/store.ts");
+const { residentRunSummary } = await import("../src/shared/residents.ts");
+const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
 
 const T = 1_800_000_000_000;
 const HOUR = 60 * 60_000;
@@ -161,48 +164,49 @@ function fixture() {
   };
   return {
     sessions, reviews, stalls, reports, residentRuns, workflowRuns, dismissals, snoozes, ui,
-    ensembles: [] as EnsembleSummary[], pipelineRuns: [haltedRun()], pipelineCommissions: [], tasks: [],
+    ensembles: [] as EnsembleSummary[], pipelineRuns: [haltedRun()], pipelineCommissions: [], tasks: [] as Task[],
   };
 }
 
 /** The browser's fold of the fixture, assembled line for line as `App.tsx` assembles it. */
 function browserFigures(f: ReturnType<typeof fixture>) {
+  const systemTasks = new Set(f.tasks.filter((task) => task.systemResident).map((task) => task.id));
+  const fleetSessions = f.sessions.filter((session) => !session.task || !systemTasks.has(session.task.id));
   const dismissed = new Map(f.dismissals.map((entry) => [entry.itemId, entry.occurrence]));
   const snoozes = new Map(f.snoozes.map((s) => [s.itemId, { rule: s.rule, until: s.until }]));
   const runsBySession = new Map<string, WorkflowRunSummary[]>();
   for (const run of f.workflowRuns) if (run.sessionId) runsBySession.set(run.sessionId, [...(runsBySession.get(run.sessionId) ?? []), run]);
   const heldIds = heldSessionIds(runsBySession);
-  const residentBySession = residentMarksBySession(f.sessions, f.residentRuns, [], false);
+  const residentBySession = residentMarksBySession(fleetSessions, f.residentRuns, [], false);
   const pinnedResidents = pinnedResidentSessions(residentBySession);
   const placement = placeResidents({
     placement: f.ui.residentPlacement,
     residentIds: residentBySession.keys(),
     toneOf: (id) => {
-      const session = f.sessions.find((candidate) => candidate.id === id);
+      const session = fleetSessions.find((candidate) => candidate.id === id);
       return session ? shared.stateDisplay(session).tone : null;
     },
     drawerOpen: false,
     openDetailId: null,
   });
-  const awaitingIds = awaitingSessionIds(f.sessions, T);
+  const awaitingIds = awaitingSessionIds(fleetSessions, T);
   const stalledById = shared.stalledSessions(f.stalls, dismissed, true);
   const pipelineRunByKey = new Map(f.pipelineRuns.map((run) => [pipelineRunKeyOf(run), run]));
   const pipelineCommissionById = new Map();
-  const placed = placement.excluded.size > 0 ? f.sessions.filter((s) => !placement.excluded.has(s.id)) : f.sessions;
+  const placed = fleetSessions.filter((s) => !placement.excluded.has(s.id));
   const stalledDrawn = shared.stalledInOrder(shared.orderSessions(
     placed, heldIds, f.ui.groupBoardByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, f.ui.blockedPlacement,
     awaitingIds, stalledById,
   ).groups);
-  const live = new Set(f.sessions.map((s) => s.id));
-  const answerableReviews = f.reviews.filter((r) => r.status === "pending").filter((r) => live.has(r.sessionId));
   const attention = shared.foldAttention({
-    sessions: f.sessions,
-    reviews: answerableReviews,
+    sessions: fleetSessions,
+    reviewSessions: f.sessions,
+    reviews: f.reviews.filter((r) => r.status === "pending"),
     residentRuns: f.residentRuns,
     ensembles: f.ensembles,
     pipelineRuns: f.pipelineRuns,
     pipelineCommissions: f.pipelineCommissions,
-    tasks: f.tasks,
+    tasks: f.tasks.filter((task) => !task.systemResident),
     dismissed,
     reports: f.reports,
     categories: f.ui.inbox.categories,
@@ -211,7 +215,7 @@ function browserFigures(f: ReturnType<typeof fixture>) {
     now: T,
     stalls: shared.inboxStalls(f.stalls, stalledDrawn),
   });
-  return { attention, figures: shared.inboxFigures(attention), stalledDrawn };
+  return { attention, figures: shared.inboxFigures(attention), stalledDrawn, fleetSessions };
 }
 
 function daemonInputs(f: ReturnType<typeof fixture>, over: Partial<Parameters<typeof computeInboxFigures>[0]> = {}) {
@@ -335,6 +339,53 @@ test("reportCountsNow omits inbox with the flag off and carries it with the flag
     assert.deepEqual(counts.inbox, {
       asks: 0, blocking: 0, stillWorking: 0, unreadReports: 0, held: false, needYou: 0, working: 0,
     });
+  } finally {
+    flag(false);
+  }
+});
+
+test("reportCountsNow counts Copilot's live question even though the browser fleet excludes it", () => {
+  clearStores();
+  setUiConfig({ residentPlacement: "drawer" });
+  flag(true);
+  try {
+    const registry = new Registry();
+    const id = "sdk:inbox-figures-copilot";
+    const cwd = "/repo/copilot";
+    registry.registerSdkSession({ id, agent: "claude", name: "Copilot", cwd, agentSessionId: "thread:copilot" });
+    const task = mkTask({
+      id: "inbox-copilot-task", kind: "resident", status: "running", sessionId: id, worktreePath: cwd,
+    });
+    const run = getResidentRun(seedResidentRun(task.id))?.run;
+    assert.ok(run);
+    const resident = residentRunSummary(run);
+    assert.ok(resident);
+    // Publishing the task derives its system-resident mark from the stored run.
+    registry.upsertTask(task);
+    registry.upsertResidentRun(resident);
+    registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
+    assert.equal(registry.taskListForReads().find((task) => task.id === resident.taskId)?.systemResident, true);
+
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
+    const reviews = new ReviewManager(registry);
+    const asked = reviews.create(id, "input", "Which phrases?", "Which phrases?", null, { snoozable: true, waitMode: "message" });
+    const browser = browserFigures({
+      ...fixture(),
+      sessions: registry.sessionList(),
+      tasks: registry.taskListForReads(),
+      reviews: registry.reviewList(),
+      residentRuns: registry.listResidentRuns(),
+      pipelineRuns: [], workflowRuns: [], stalls: [], reports: [], dismissals: [], snoozes: [],
+    });
+    assert.deepEqual(browser.fleetSessions, []);
+    assert.equal(browser.figures.asks, 1);
+    assert.equal(browser.figures.stillWorking, 1);
+    assert.equal(registry.reportCountsNow().inbox?.asks, browser.figures.asks);
+    assert.equal(registry.reportCountsNow().inbox?.stillWorking, browser.figures.stillWorking);
+    assert.deepEqual([...registry.sessionsNeedingYou()], [id]);
+
+    reviews.withdrawQuestion(id, asked.id, "Reword the question");
+    assert.equal(registry.reportCountsNow().inbox?.asks, 0);
   } finally {
     flag(false);
   }

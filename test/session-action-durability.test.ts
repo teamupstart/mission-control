@@ -70,6 +70,7 @@ test("every durable tuple this phase touches is APPENDED, never reordered", () =
     "parked_repair_reminder",
     "evidence_readiness",
     "evidence_capture_repair",
+    "pull_request_draft_preflight",
   ]);
   assert.deepEqual([...WORKFLOW_RUN_STATUSES], [
     "capturing", "running", "waiting_for_session", "waiting_for_pr", "waiting_for_inspector",

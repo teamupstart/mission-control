@@ -65,6 +65,10 @@ function harness(overrides: Partial<InboxControllerDeps> = {}) {
       calls.push(`resident:${runId}:${action}`);
       return ok({ ok: true });
     },
+    fix: async (request) => {
+      calls.push(`fix:${JSON.stringify(request)}`);
+      return ok({ ok: true as const, fixId: request.fixId, runId: request.runId, idempotent: false, status: "running" as const, phase: "review" });
+    },
     after: (ms, fn) => {
       const timer = { ms, fn, cancelled: false };
       timers.push(timer);

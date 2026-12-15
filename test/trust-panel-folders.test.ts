@@ -33,6 +33,11 @@ import {
   allMatrixRows,
   candidateRepos,
   grantPatch,
+  arrivalBatches,
+  arrivalTimes,
+  markArrivalsSeenInBatches,
+  visibleMatrixRows,
+  shownArrivals,
   checkExecutionGrants,
   checksArmedReading,
   coverage,
@@ -126,9 +131,112 @@ test("a covered repository's cells say which grants are the folder's and which a
     { foreman: true, workflows: true, inspector: true, merge: false },
   );
   assert.equal(webRow!.folder, CODE);
-  // Every row carries the new-arrival flag phase 5 fills from `firstSeenAt`; it is false here.
+  // Nothing recorded as an arrival, so neither row is new.
   assert.equal(apiRow!.isNew, false);
   assert.equal(webRow!.isNew, false);
+});
+
+// ---- new arrivals ------------------------------------------------------------------------
+
+/** `folder`, with a recorded first-seen time for some of its covered repositories. */
+function folderSeen(path: string, covered: Record<string, number | null>): TrustedFolderView {
+  return folder(path, [], {
+    coveredRepos: Object.entries(covered).map(([p, firstSeenAt]) => ({ path: p, firstSeenAt })),
+  });
+}
+
+test("a covered repository is new while it is an arrival not yet marked seen, whatever its time", () => {
+  const api = `${CODE}/api`;
+  const web = `${CODE}/web`;
+  const cli = `${CODE}/cli`;
+  // The daemon serves a time only for an unseen arrival: `api` was there, or has been marked seen.
+  const code = folderSeen(CODE, { [api]: null, [web]: 2_000, [cli]: 1_000 });
+  const rows = trustMatrix(trustedCode(), [code]).folders[0]!.rows;
+  assert.deepEqual(Object.fromEntries(rows.map((r) => [r.repo, r.isNew])), { [api]: false, [cli]: true, [web]: true });
+  // The row keeps the shape phase 3 gave it: the time is read from the view, not stored on it.
+  assert.deepEqual(Object.keys(rows[0]!).sort(), ["folder", "foreman", "inspector", "isNew", "merge", "repo", "source", "workflows"]);
+  assert.deepEqual([...arrivalTimes([code])], [[web, 2_000], [cli, 1_000]]);
+});
+
+test("a repository outside every trusted folder is never new, whatever it carries", () => {
+  // Own grants only, no folder: a top-level row, which the tag never reaches.
+  const matrix = trustMatrix(lists({ foreman: ["/elsewhere/repo"] }), [folderSeen(CODE, {})]);
+  assert.equal(matrix.rows[0]!.isNew, false);
+});
+
+test("a repository nested folders both list is one row with one time", () => {
+  const cli = `${CODE}/tools/cli`;
+  const tools = `${CODE}/tools`;
+  const matrix = trustMatrix(
+    lists({ foreman: [CODE, tools], workflows: [CODE, tools], inspector: [CODE, tools] }),
+    [folderSeen(CODE, { [cli]: 5 }), folderSeen(tools, { [cli]: 5 })],
+  );
+  const rows = allMatrixRows(matrix).filter((r) => r.repo === cli);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.folder, tools);
+  assert.equal(rows[0]!.isNew, true);
+});
+
+test("Mark seen sends the scanner's key for an arrival whose own grant is stored with a trailing slash", () => {
+  // The record is keyed by the scanner's spelling. A row can carry a stored grant's spelling.
+  const code = folderSeen(CODE, { [`${CODE}/a`]: 300 });
+  const l = lists({ foreman: [CODE, `${CODE}/a/`], workflows: [CODE], inspector: [CODE] });
+  const rows = allMatrixRows(trustMatrix(l, [code]));
+  assert.ok(rows.some((row) => row.repo === `${CODE}/a/` && row.isNew), "the row carries the stored spelling, tagged");
+  assert.deepEqual(shownArrivals(rows, [code]), [{ path: `${CODE}/a`, firstSeenAt: 300 }]);
+});
+
+test("Mark seen sends exactly the arrivals on screen, each with the time it is drawn with", () => {
+  const code = folderSeen(CODE, { [`${CODE}/a`]: 300, [`${CODE}/b`]: 700, [`${CODE}/c`]: null });
+  const other = folderSeen("/Users/dev/work", { "/Users/dev/work/d": 900 });
+  const l = lists({
+    foreman: [CODE, "/Users/dev/work"], workflows: [CODE, "/Users/dev/work"], inspector: [CODE, "/Users/dev/work"],
+  });
+  // Every tag shown, in every folder, and each by its own time: never a watermark that would also
+  // clear an earlier arrival the pane is not showing (one out of the index, say).
+  assert.deepEqual(
+    shownArrivals(allMatrixRows(trustMatrix(l, [code, other])), [code, other]).sort((x, y) => x.path.localeCompare(y.path)),
+    [
+      { path: `${CODE}/a`, firstSeenAt: 300 },
+      { path: `${CODE}/b`, firstSeenAt: 700 },
+      { path: "/Users/dev/work/d", firstSeenAt: 900 },
+    ],
+  );
+  const none = [folderSeen(CODE, { [`${CODE}/c`]: null })];
+  assert.deepEqual(shownArrivals(allMatrixRows(trustMatrix(l, none)), none), []);
+  assert.deepEqual(shownArrivals([], [code]), []);
+});
+
+test("Mark seen sends more arrivals than one request takes as batches the daemon accepts, in order", () => {
+  const arrivals = Array.from({ length: 20_001 }, (_, i) => ({ path: `${CODE}/r${i}`, firstSeenAt: i }));
+  const batches = arrivalBatches(arrivals);
+  assert.deepEqual(batches.map((b) => b.length), [10_000, 10_000, 1]);
+  assert.deepEqual(batches.flat(), arrivals);
+  assert.deepEqual(arrivalBatches(arrivals.slice(0, 10_000)).map((b) => b.length), [10_000]);
+  assert.deepEqual(arrivalBatches([]), []);
+});
+
+test("Mark seen's requests go out one batch at a time, in order, and stop at the first refusal", async () => {
+  const arrivals = Array.from({ length: 25_001 }, (_, i) => ({ path: `${CODE}/r${i}`, firstSeenAt: i }));
+  const sent: { first: number; size: number }[] = [];
+  let inFlight = 0;
+  const answer = (fail: number | null) => async (batch: typeof arrivals) => {
+    // Never two at once: each batch waits for the one before it.
+    inFlight += 1;
+    assert.equal(inFlight, 1);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    inFlight -= 1;
+    sent.push({ first: batch[0]!.firstSeenAt, size: batch.length });
+    return sent.length === fail ? { ok: false as const, error: "database or disk is full" } : { ok: true as const };
+  };
+
+  assert.deepEqual(await markArrivalsSeenInBatches(arrivals, answer(null)), { ok: true });
+  assert.deepEqual(sent, [{ first: 0, size: 10_000 }, { first: 10_000, size: 10_000 }, { first: 20_000, size: 5_001 }]);
+
+  // The second batch is refused: the third is never sent, and the refusal is the answer.
+  sent.length = 0;
+  assert.deepEqual(await markArrivalsSeenInBatches(arrivals, answer(2)), { ok: false, error: "database or disk is full" });
+  assert.deepEqual(sent, [{ first: 0, size: 10_000 }, { first: 10_000, size: 10_000 }]);
 });
 
 test("a repository with grants of its own inside a folder is nested, even when the index missed it", () => {
@@ -397,7 +505,7 @@ test("removing an outer folder names what a repository nested under a narrower i
 function folderRowHtml(
   open: boolean,
   over: Partial<TrustedFolderView> = {},
-  extra: { listedDeeper?: number; coverageUnknown?: boolean } = {},
+  extra: { listedDeeper?: number; coverageUnknown?: boolean; onMarkSeen?: () => void } = {},
 ): string {
   const api = `${CODE}/api`;
   const code = folder(CODE, [api], over);
@@ -441,6 +549,58 @@ test("a folder row is collapsed by default, names its count, and offers removal"
   assert.match(html, /per repo/);
   assert.doesNotMatch(html, /aria-pressed/);
   assert.doesNotMatch(html, /nested-probe/);
+});
+
+test("a folder row with new arrivals says how many, and offers Mark seen", () => {
+  const arrived = { coveredRepos: [{ path: `${CODE}/api`, firstSeenAt: 1_000 }, { path: `${CODE}/web`, firstSeenAt: 2_000 }] };
+  const html = folderRowHtml(false, arrived, { onMarkSeen: () => {} });
+  assert.match(html, /class="trust-new-tag trust-new-count"[^>]*>\+2 new</);
+  assert.match(html, /<button type="button" class="settings-link trust-mark-seen"[^>]*>Mark seen<\/button>/);
+  // The count stays the disclosure's name, so the row is found by it whatever arrived.
+  assert.match(html, /aria-label="~\/code, 2 repositories"/);
+  // The first marked seen (the daemon then serves it no time): one is still new.
+  const oneSeen = { coveredRepos: [{ path: `${CODE}/api`, firstSeenAt: null }, { path: `${CODE}/web`, firstSeenAt: 2_000 }] };
+  assert.match(folderRowHtml(false, oneSeen, { onMarkSeen: () => {} }), />\+1 new</);
+  // Both marked seen: no chip and no Mark seen.
+  const bothSeen = { coveredRepos: [{ path: `${CODE}/api`, firstSeenAt: null }, { path: `${CODE}/web`, firstSeenAt: null }] };
+  const seen = folderRowHtml(false, bothSeen, { onMarkSeen: () => {} });
+  assert.doesNotMatch(seen, /new</);
+  assert.doesNotMatch(seen, /Mark seen/);
+});
+
+test("under a filter, a folder row's chip counts only the arrivals the filter keeps", () => {
+  const arrived = { coveredRepos: [{ path: `${CODE}/api`, firstSeenAt: 1_000 }, { path: `${CODE}/web`, firstSeenAt: 2_000 }] };
+  const code = folder(CODE, [], arrived);
+  const row = trustMatrix(trustedCode(), [code]).folders[0]!;
+  const html = renderToStaticMarkup(createElement(FolderMatrixRow, {
+    row,
+    nested: row.rows.filter((r) => r.repo.endsWith("/web")),
+    open: false,
+    busy: false,
+    checksArmed: false,
+    localReview: false,
+    onToggle: () => {},
+    onRemove: () => {},
+    renderNested: () => createElement("div"),
+    onMarkSeen: () => {},
+  }));
+  assert.match(html, />\+1 new</);
+});
+
+test("the rows Mark seen reads are the filter's: nested rows of kept folders, open or not, then kept top-level rows", () => {
+  const code = folder(CODE, [`${CODE}/api`, `${CODE}/web`]);
+  const matrix = trustMatrix(trustedCode({ foreman: ["/elsewhere/repo"] }), [code]);
+  const [api, web] = matrix.folders[0]!.rows;
+  const top = matrix.rows[0]!;
+  assert.deepEqual(visibleMatrixRows([{ nested: [web!] }], [top]).map((r) => r.repo), [web!.repo, top.repo]);
+  assert.deepEqual(visibleMatrixRows([{ nested: [api!, web!] }], []).map((r) => r.repo), [api!.repo, web!.repo]);
+  assert.deepEqual(visibleMatrixRows([], []), []);
+});
+
+test("a folder row with nothing new draws no chip and no Mark seen", () => {
+  const html = folderRowHtml(false, {}, { onMarkSeen: () => {} });
+  assert.doesNotMatch(html, /trust-new-count/);
+  assert.doesNotMatch(html, /Mark seen/);
 });
 
 test("an open folder row draws its nested repositories", () => {

@@ -241,6 +241,27 @@ test("Run full setup turns every row green, and Check again refreshes a row chan
   if (process.env.MC_E2E_EVIDENCE) await evidence(page, "ready");
 });
 
+test("Run full setup turns on Skills and the retro skill, and Settings > Skills shows them on", async ({ dashboard: page, daemon }) => {
+  // A machine with Skills off, as a headless user's is: the master switch and the retro row both off.
+  const off = await page.request.put(daemon.baseURL + "/api/skills/config", { data: { enabled: false, skills: { retro: false } } });
+  expect(off.ok()).toBe(true);
+  await page.goto(`${daemon.baseURL}/#/settings/skills`);
+  const master = page.getByRole("checkbox", { name: "Enable Mission Control skills" });
+  const retro = page.getByRole("checkbox", { name: /^Enable \/retro in every .* session Mission Control starts$/ });
+  await expect(master).not.toBeChecked();
+  await expect(retro).not.toBeChecked();
+
+  await openMenu(page, daemon.baseURL);
+  await menu(page).getByRole("button", { name: "Run full setup" }).click();
+  await expect(menu(page).getByRole("button", { name: "Run full setup" })).toBeEnabled();
+  await expect(menu(page).getByRole("alert")).toHaveCount(0);
+
+  // Both read the one setting: what setup wrote is what the Skills panel draws.
+  await page.goto(`${daemon.baseURL}/#/settings/skills`);
+  await expect(master).toBeChecked();
+  await expect(retro).toBeChecked();
+});
+
 async function evidence(page: Page, name: string): Promise<void> {
   const dir = artifactsDir("headless-setup-menu");
   mkdirSync(dir, { recursive: true });

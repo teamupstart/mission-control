@@ -713,7 +713,7 @@ test("Foreman rejects a decision change after the final read at the completion t
     assert.equal(reads.length, 2, "the worker already checked the decision history again after verifying");
     // Settle the operator's review at the last boundary before the daemon takes the write lock.
     insertReview({
-      id: reviewId, sessionId: d.sessionId, kind: "input", title: question, body: "", workflowDecisionEligible: true,
+      id: reviewId, sessionId: d.sessionId, taskId: "task-decision-claim-race", kind: "input", title: question, body: "", workflowDecisionEligible: true,
       status: "pending", response: null, createdAt: now + 1, resolvedAt: null,
     });
     updateReviewStatus(reviewId, "answered", answer, now + 2, null, "human", null, true);

@@ -79,6 +79,15 @@ export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
 /**
+ * The one owner of the Automatic worktree cleanup preview's id: the background sweep over
+ * finished task checkouts, idle pool leases, check residue and leftovers, its holding area, its
+ * Settings > Worktrees status and its settings. Off, task worktree retention behaves as it always
+ * has and nothing else is swept. See
+ * `docs/worktrees-and-checks.md#automatic-worktree-cleanup-preview`.
+ */
+export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+
+/**
  * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
  * as login-started LaunchAgents. Opt-in. It gates only new installs from Settings; status, restart and
  * removal never depend on it. See `docs/background-service.md`.
@@ -306,6 +315,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Lets the operator remove ownerless worktree leftovers after a preview.",
     keywords: ["worktrees", "leftover", "orphaned", "cleanup", "prune", "storage"],
+  },
+  {
+    id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+    label: "Automatic worktree cleanup",
+    description: "Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.",
+    stage: "preview",
+    sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
+    keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

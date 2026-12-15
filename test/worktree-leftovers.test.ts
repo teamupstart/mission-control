@@ -449,6 +449,26 @@ test("an empty pool ordinal goes only while no slot row names it and it stays em
   assert.ok(existsSync(join(w.pool.poolPath, "2")));
 });
 
+test("an automatic sweep is asked right before each empty pool folder's rmdir, and a stop keeps the folder", async (t) => {
+  const w = world(t);
+  for (const ordinal of ["2", "3", "4"]) mkdirSync(join(w.pool.poolPath, ordinal));
+  const request = { action: "removeEmptyOrdinals" as const, poolId: "pool-1" };
+  const preview = await w.leftovers.preview(request, new Set());
+  assert.equal(preview.affected.length, 3);
+  // The operator switches the sweep off after the first folder went: the rest stay.
+  let asked = 0;
+  const gone: string[] = [];
+  await assert.rejects(
+    w.leftovers.execute(request, preview.affected, preview.plan, (target) => gone.push(target.path), undefined,
+      () => (++asked > 1 ? "the sweep stopped acting" : null)),
+    /the sweep stopped acting/,
+  );
+  assert.equal(asked, 2, "asked before each removal, and stopped at the second");
+  assert.deepEqual(gone, [preview.affected[0]!.path]);
+  assert.equal(existsSync(preview.affected[0]!.path), false, "the first folder really went from disk");
+  for (const target of preview.affected.slice(1)) assert.ok(existsSync(target.path), `${target.path} was kept`);
+});
+
 test("an empty slot folder a process is in, or a Git registration names, is refused at preview and again at execution", async (t) => {
   const w = world(t);
   const folder = join(w.pool.poolPath, "2");

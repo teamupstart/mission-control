@@ -305,14 +305,34 @@ The **Setup** row sets up or refines a repository for coding agents when someone
 The session reads the repository first, without installing, building or running anything. It
 then asks only what the files cannot answer, one decision at a time, each with options and a
 recommended answer. After that it creates or refines a short root `AGENTS.md` with commands,
-constraints and links. In a monorepo it does the same for the one package the person
-chooses, and never walks every package. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
+constraints and links. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
 overwritten. When only `CLAUDE.md` exists, the person chooses between moving its content
 into `AGENTS.md` and keeping it with a short `AGENTS.md` that points at it.
 
-For the package it covers, the root in a repository with one package, setup also finds the
-patterns the code already follows: how tests, errors, logging, data access and six other
-topics are written. It counts each from the tracked files, never from git history. The
+Setup covers every code package in the repository. From the tracked files and the
+manifests alone, it lists the directories that are declared workspace or build members or
+carry their own manifest, and that hold tracked source. It leaves out imported, vendored and
+generated code by evidence: submodules, directories marked vendored or generated in
+`.gitattributes`, tracked dependency directories such as `node_modules`, generated-only
+packages and fixtures. Directories whose evidence can mislead, such as a `third_party/` or
+`examples/` directory, a local copy of a published library, or a manifest with no source,
+are borderline. Before any discovery starts, one question shows the packages it found, what
+it leaves out and why, and how many sets of packages there are. The person ticks the
+borderline directories to cover, or narrows the run. Borderline directories left out that
+carry vendoring evidence are named as imported code in one line of the root `AGENTS.md`, so
+a later run does not ask again.
+
+Setup cuts the confirmed packages into sets of at most eight, grouped by ecosystem and
+parent directory, and covers one set a run. Its summary lists the sets left, and the next
+run takes the next one. A package whose `AGENTS.md` holds a `## Patterns` section counts as
+covered, and setup keeps no other record and no state file. A run in a repository where a
+package is already covered is a re-run. It first asks whether to cover the new and uncovered packages
+only, to recheck every package, or to stop. When nothing is new, the default answer reads no
+package source, asks nothing more and writes nothing. A recheck counts the patterns again,
+and asks about a recorded rule that now holds in under half of the places it covers.
+
+For each package it covers, setup also finds the patterns the code already follows: how
+tests, errors, logging, data access and six other topics are written. It counts each from the tracked files, never from git history. The
 person ticks the consistent patterns they want agents to follow, and for each topic where
 the code disagrees with itself chooses one pattern, a rule by area, "match the file being
 edited", or to decide later. The chosen rules go word for word into a `## Patterns` section
@@ -587,6 +607,8 @@ session is owed a reload. If you're testing with an isolated home, know that its
 live from the moment it boots.
 
 ## Settings
+
+With **Voice form fill** enabled, you can [jump to a setting by voice](voice.md#navigating-by-voice).
 
 Settings is a **page**, not a modal: `#/settings/<category>` in the URL, reached from the ⚙
 gear in the top bar, from **Mission Control → Settings…** / <kbd>⌘</kbd><kbd>,</kbd> in the

@@ -26,18 +26,102 @@ git ls-files | grep -iE '(^|/)(AGENTS|CLAUDE|GEMINI)\.md$|(^|/)\.cursorrules$|^\
 ownership or service catalog file) are not agent files, but they are what `AGENTS.md` links
 to instead of copying.
 
-## Shape: one package or a monorepo
+## Code packages
 
-| Signal | Reads as |
-|---|---|
-| `package.json` `workspaces`, `pnpm-workspace.yaml`, `lerna.json`, `nx.json` | JavaScript workspace: each package directory with its own `package.json` and source |
-| `settings.gradle(.kts)` `include(...)`, `pom.xml` `<modules>` | JVM subprojects: each included directory with code |
-| `go.work` | several Go modules |
-| `Cargo.toml` `[workspace]` | several Rust crates |
-| several `pyproject.toml` files, each next to code | several Python packages |
-| `workspace.toml` with `bases/`, `components/`, `projects/` (Polylith) | usually one package: the projects reassemble shared bricks and hold no code of their own |
-| `turbo.json` alone, with no workspaces | one package with a build cache |
-| a second app in its own directory with its own manifest (for example a web client inside a service repository) | a second package |
+Step 3 of the skill builds the package inventory from this section. Work from `git ls-files`
+and from manifests and workspace declarations alone: open no package source to find a
+package.
+
+### What counts as a code package
+
+A **code package** is a directory that meets all three conditions:
+
+- it is a declared member of a workspace or build, or it carries its own manifest;
+- it holds first-party source files that git tracks;
+- no exclusion below applies to it.
+
+The repository root is a package when it holds tracked source of its own outside every
+member package. In a repository with one package, the root is that package. Each tracked
+file belongs to exactly one package: the deepest package directory that contains it. A
+**source file** is a file in one of the package's programming languages: not documentation,
+data, images, lockfiles or the manifest itself.
+
+### Detection order
+
+Start from one list of every tracked manifest and build file, at any depth, and work through
+all of it. Do not search only for the kinds you expect: a Swift package under `scripts/` or a
+native add-on beside a JavaScript app is found the same way.
+
+```sh
+git ls-files | grep -E '(^|/)(package\.json|pnpm-workspace\.yaml|lerna\.json|nx\.json|project\.json|settings\.gradle(\.kts)?|build\.gradle(\.kts)?|pom\.xml|go\.mod|go\.work|Cargo\.toml|pyproject\.toml|setup\.py|setup\.cfg|requirements[^/]*\.txt|Gemfile|composer\.json|Package\.swift|[^/]+\.(sln|csproj|fsproj)|binding\.gyp|CMakeLists\.txt|meson\.build|workspace\.toml|turbo\.json)$'
+```
+
+1. **Declared members.** Resolve every workspace and build declaration, and honour its own
+   exclude list, such as a `!` pattern in `workspaces` or an `exclude` key in a Cargo
+   `[workspace]`:
+
+   | Declaration | Members |
+   |---|---|
+   | `package.json` `workspaces`, `pnpm-workspace.yaml`, `lerna.json`, `nx.json` with `project.json` files | JavaScript: each matched directory with its own `package.json` |
+   | `settings.gradle(.kts)` `include(...)`, `pom.xml` `<modules>` | JVM: each included directory |
+   | `go.work` `use` | Go: each listed module |
+   | `Cargo.toml` `[workspace]` `members` | Rust: each listed crate |
+   | a Python workspace table, such as `[tool.uv.workspace]` in `pyproject.toml` | Python: each listed member |
+   | `Package.swift` | Swift: one package per manifest |
+   | a `.sln` solution file | .NET: each project it lists, by its `.csproj` or `.fsproj` |
+   | `binding.gyp`, or the top `CMakeLists.txt` or `meson.build` of a tree | native code: the directory that holds it |
+
+2. **Undeclared packages.** Any other tracked manifest, from the table above or from
+   [Language and framework](#language-and-framework), whose directory holds tracked source
+   of its own: for example a web client inside a service repository, or a tool in its own
+   directory.
+3. **Record** each candidate: its path; its ecosystem; its manifest; how it was found (the
+   declaration that names it, or its own manifest); its tracked source file count, leaving
+   out the files that belong to a deeper package and the files excluded below; and whether
+   it has an `AGENTS.md`.
+
+Two shapes stay one package, as they are:
+
+- `turbo.json` alone, with no workspaces: one package with a build cache.
+- `workspace.toml` with `bases/`, `components/` and `projects/` (Polylith): the projects
+  reassemble shared bricks and hold no code of their own.
+
+### What is excluded
+
+Imported libraries, vendored code and generated code are never covered. Check each
+candidate against the exclusions in this order; the first that applies is its reason, and
+the user sees every exclusion with its reason.
+
+| # | Excluded | Evidence | Certainty |
+|---|---|---|---|
+| E1 | Installed dependencies, build output, virtual environments | not in `git ls-files` | firm |
+| E2 | Git submodules | gitlink entries, mode `160000` in `git ls-files -s`, and the paths in `.gitmodules` | firm |
+| E3 | Directories marked vendored or generated | `git check-attr linguist-vendored linguist-generated -- <paths>` reports `set` or `true` | firm |
+| E4 | Tool-managed dependency directories that are tracked | a path segment `node_modules`, `bower_components`, `Pods`, `Carthage`, `.yarn` or `site-packages`, or a `vendor` directory with its tool's record, such as `vendor/modules.txt` beside `go.mod` or `vendor/autoload.php` beside `composer.json` | firm |
+| E5 | Other vendoring directories | a path segment `vendor`, `vendored`, `third_party`, `third-party`, `external` or `extern` | borderline |
+| E6 | A local copy of someone else's library | a vendoring metadata file in the directory (such as `vendor.json`, `README.vendor` or an `UPSTREAM` file naming another repository), a manifest whose origin is another repository, or a dependency override that points a published library's name at the directory | borderline |
+| E7 | Generated-only packages | every source file carries a generated marker, or the directory is a generator's output | firm |
+| E8 | Directories with a manifest and no source of their own | wrappers, documentation sites with content only, configuration-only packages | borderline |
+| E9 | Fixture packages | under `fixtures`, `__fixtures__`, `testdata` or `test-data` | firm |
+| E10 | Sample packages | under `examples`, `samples` or `templates` | borderline |
+
+- **Firm** means the directory is left out, and the inventory question lists it with its
+  reason.
+- **Borderline** means the evidence can mislead: a team's own code can sit in an `external/`
+  directory, and a sample can be the product. Each borderline directory is an option in the
+  inventory question, and it is covered only when the user ticks it.
+- A **generated marker** is a header such as `Code generated ... DO NOT EDIT.`, `@generated`
+  or `<auto-generated>`, or a name such as `*.generated.*`, `*_pb2.py` or `*.pb.go`. A
+  **generator's output** is a directory that a script or configuration in the repository
+  names as where it writes.
+- Read `.gitmodules` and `.gitattributes` from the working tree. Never read them, or
+  anything else, through `git show`.
+
+Inside an included package, the files that meet E3, E4, E5 or E7 evidence on their own, such
+as a generated client or a vendored helper directory, are left out of its source count and
+of every pattern count. They cannot create a pattern or a conflict. Judge a file's path from
+the package's own directory down: a package the user ticked in spite of a borderline
+exclusion, such as `external/api`, keeps its source, and only E5 evidence below it counts.
 
 ## Language and framework
 

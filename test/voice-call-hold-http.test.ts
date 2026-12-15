@@ -269,9 +269,9 @@ test("with the hold off, a call drops lines and keeps none; a direct answer coun
   assert.equal((await player.poll()).speak, null);
 });
 
-test("while the operator muted Voice a call holds nothing, since nothing would have spoken", async t => {
+test("while the microphone is muted a call still holds lines and replays them while muted; playback off holds nothing", async t => {
   settle(t);
-  t.after(() => setVoiceConfig({ muted: false }));
+  t.after(() => setVoiceConfig({ muted: false, speech: { playback: true } }));
   const { voice, synthesized, player, held, call } = rig(t);
   await player.start();
   setVoiceConfig({ muted: true });
@@ -280,18 +280,51 @@ test("while the operator muted Voice a call holds nothing, since nothing would h
   reviews.create("sdk:Will", "input", "Muted call question", "Held while muted?");
   await reports.post(registry.getSession("sdk:Will")!, { title: "Muted call report", body: "Held while muted?" });
   await flush();
-  assert.equal((await held()).body.summary.total, 0);
+  assert.equal((await held()).body.summary.total, 2, "mic mute does not prevent holding replies during a call");
   assert.equal(synthesized.length, 0);
+
+  call(false);
+  assert.equal(voice.state().mode, "muted");
+  assert.equal((await held("/api/voice/held/play", {})).status, 200, "held lines can replay while the microphone is muted");
+  await flush();
+  const first = await player.poll();
+  assert.equal(first.capture, false);
+  assert.equal(first.speak.kind, "audio");
+  await player.event(first.speak.id, "started");
+  await player.event(first.speak.id, "ended");
+  await flush();
+  const second = await player.poll();
+  assert.equal(second.capture, false);
+  assert.equal(second.speak.kind, "audio");
+  await player.event(second.speak.id, "started");
+  await player.event(second.speak.id, "ended");
+  await flush();
+  assert.equal((await held()).body.summary.unread, 0);
+
+  // Turning Speak replies aloud off keeps calls from holding lines, since nothing would have spoken.
+  setVoiceConfig({ speech: { playback: false } });
+  call(true);
+  reviews.create("sdk:Will", "input", "Playback off call question", "Held when playback off?");
+  await flush();
+  assert.equal((await held()).body.summary.total, 0);
 });
 
-test("a saved Voice mute holds nothing even with no listener, when the mode reads unavailable", async t => {
+test("a saved microphone mute still holds lines without a listener, while playback off holds nothing even without a listener", async t => {
   settle(t);
-  t.after(() => setVoiceConfig({ muted: false }));
+  t.after(() => setVoiceConfig({ muted: false, speech: { playback: true } }));
   const { voice, held, call } = rig(t);
   setVoiceConfig({ muted: true });
   call(true);
   assert.equal(voice.state().mode, "unavailable", "no listener said hello");
   reviews.create("sdk:Will", "input", "Muted without a listener", "Held while muted?");
+  await flush();
+  assert.equal((await held()).body.summary.total, 1);
+
+  call(false);
+  await held("/api/voice/held", undefined, "DELETE");
+  setVoiceConfig({ speech: { playback: false } });
+  call(true);
+  reviews.create("sdk:Will", "input", "Playback off without a listener", "Held when playback off?");
   await flush();
   assert.equal((await held()).body.summary.total, 0);
 });

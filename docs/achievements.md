@@ -258,6 +258,9 @@ so a settings backup never carries or restores them.
 
 ## Page and settings
 
+Your track is available when the **Achievements** feature flag and **Show achievements**
+are both on. See [Navigating by voice](voice.md#navigating-by-voice) for the voice shortcut.
+
 While the flag is on, these surfaces exist. While it is off, none of them renders: no glyph, no
 route (`#/achievements` lands on the fleet), no Settings category and no palette row.
 

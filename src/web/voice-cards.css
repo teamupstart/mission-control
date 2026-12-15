@@ -1,3 +1,26 @@
+.settings-voice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding: 6px 12px 12px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+/* Keep the provider tag visible as the destination scrolls into view. */
+.settings-voice[data-settled] {
+  position: fixed;
+  top: calc(var(--topbar-h, 88px) + 12px);
+  right: 16px;
+  max-width: min(480px, 100vw - 32px);
+  z-index: 2;
+  padding-block: 2px;
+  box-shadow: var(--shadow);
+}
+.settings-voice .dispatch-voice { width: 100%; }
+.settings-voice .btn { white-space: normal; overflow-wrap: anywhere; }
+
 .inbox-form-chooser {
   display: flex;
   flex-wrap: wrap;

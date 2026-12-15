@@ -247,17 +247,30 @@ export type HomeDispatchSubagentCounts = z.infer<typeof HomeDispatchSubagentCoun
 
 /**
  * A workflow stage's tone, the colour vocabulary the dashboard's stage meter draws: `stopped` is a
- * stage carried from an earlier round, not a failure. Mirrors `PipelineStatusTone`, imported as a
+ * stage that was cancelled where it stood, `skipped` one carried from an earlier round or resolved
+ * without running, and neither is a failure. Mirrors `PipelineStatusTone`, imported as a
  * type only so the mod's bundle does not carry the stage fold: `satisfies` fails if a value here is
  * not a tone, and `HomeDispatchStageTonesComplete` fails if a tone is missing here.
  */
-export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed"] as const satisfies readonly PipelineStatusTone[];
+export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed", "skipped"] as const satisfies readonly PipelineStatusTone[];
 export type HomeDispatchStageTonesComplete = AssertNever<Exclude<PipelineStatusTone, (typeof HOME_DISPATCH_STAGE_TONES)[number]>>;
 
-/** One stage of a workflow run's current round, as the dashboard's stage meter shows it. */
+/** One reviewer, check or session action of a stage. */
+export const HomeDispatchStageMemberSchema = z.object({
+  name: z.string(),
+  kind: z.enum(["reviewer", "check", "action"]),
+  tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+});
+export type HomeDispatchStageMember = z.infer<typeof HomeDispatchStageMemberSchema>;
+
+/**
+ * One stage of a workflow run's current round, as the dashboard's stage meter shows it. `members`
+ * is optional so a payload from an older daemon still parses.
+ */
 export const HomeDispatchStageSchema = z.object({
   name: z.string(),
   tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+  members: z.array(HomeDispatchStageMemberSchema).optional(),
 });
 export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;
 

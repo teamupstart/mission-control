@@ -28,7 +28,7 @@ import type {
   StagePipeline,
   StageSessionActionNames,
 } from "./workflow-stages.ts";
-import { projectStages, stageMembers, stageName } from "./workflow-stages.ts";
+import { checkLabel, projectStages, stageMembers, stageName } from "./workflow-stages.ts";
 
 /**
  * What each stage of a workflow run's current round is doing, as one status per member and one
@@ -58,7 +58,15 @@ import { projectStages, stageMembers, stageName } from "./workflow-stages.ts";
  * stage with an execution this round never gave it.
  */
 
-export const PIPELINE_STATUS_TONES = ["running", "waiting", "passed", "failed", "stopped"] as const;
+/**
+ * `skipped` is a sixth tone that only `workflowStageProgress` produces: a stage or member that
+ * resolved without running here, carried from an earlier round (`carried_pass`) or advanced
+ * without being earned (`degraded`). `PipelineStatus` itself never carries it, so the dashboard's
+ * chips and ladders keep reading `stopped`/`waiting` plus `skipKind`/`degraded` exactly as before;
+ * the tone exists so a surface that has only a tone, the home-dispatch inbox, can tell "did not
+ * run" from "has not run yet" (`waiting`) and "was cancelled where it stood" (`stopped`).
+ */
+export const PIPELINE_STATUS_TONES = ["running", "waiting", "passed", "failed", "stopped", "skipped"] as const;
 export type PipelineStatusTone = (typeof PIPELINE_STATUS_TONES)[number];
 
 export interface PipelineStatus {
@@ -938,8 +946,17 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
 }
 
 /** A run's stages as one tone each, and which of them the run is on. */
+export type WorkflowStageMemberKind = "reviewer" | "check" | "action";
+
+/** One reviewer, check or session action of a stage, as one tone. */
+export interface WorkflowStageProgressMember {
+  name: string;
+  kind: WorkflowStageMemberKind;
+  tone: PipelineStatusTone;
+}
+
 export interface WorkflowStageProgress {
-  stages: Array<{ name: string; tone: PipelineStatusTone }>;
+  stages: Array<{ name: string; tone: PipelineStatusTone; members: WorkflowStageProgressMember[] }>;
   /**
    * The stage the run is on: the first that failed or is running, else the first still waiting
    * to run, else null once every stage has resolved. A stage carried from an earlier round, or
@@ -961,10 +978,31 @@ function stageHasWorkLeft(stage: StageWalkStage): boolean {
     !(status.tone === "passed" || status.degraded || status.skipKind === "carried_pass" || raw === "cancelled"));
 }
 
+/** A status as one tone: resolved without running (carried or degraded) reads `skipped`. */
+function progressTone(status: PipelineStatus): PipelineStatusTone {
+  return status.skipKind === "carried_pass" || status.degraded ? "skipped" : status.tone;
+}
+
+const MEMBER_KINDS: Record<StageWalkMember["member"]["kind"], WorkflowStageMemberKind> = {
+  persona: "reviewer",
+  check: "check",
+  session_action: "action",
+};
+
+function memberName(walk: StageWalk, { member }: StageWalkMember): string {
+  if (member.kind === "check") return checkLabel(member.slot);
+  if (member.kind === "session_action") {
+    return walk.actionNames.find((action) => action.id === member.sessionActionId)?.name
+      ?? "Missing session action";
+  }
+  return walk.personaNames.find((persona) => persona.id === member.personaId)?.name ?? "Missing persona";
+}
+
 /** The latest round's stages for a surface with room for one segment per stage. */
 export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageProgress | null {
-  const stages = walkWorkflowStages(detail)?.stages;
-  if (!stages) return null;
+  const walk = walkWorkflowStages(detail);
+  const stages = walk?.stages;
+  if (!walk || !stages) return null;
   const active = stages.find((stage) => stage.status.tone === "failed" || stage.status.tone === "running");
   // A run that can no longer move has no stage still to run, whatever its stages read.
   const next = workflowRunIsOpen(detail.run.status)
@@ -973,7 +1011,15 @@ export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageP
       && stageHasWorkLeft(stage))
     : undefined;
   return {
-    stages: stages.map((stage) => ({ name: stage.name, tone: stage.status.tone })),
+    stages: stages.map((stage) => ({
+      name: stage.name,
+      tone: progressTone(stage.status),
+      members: stage.members.map((member) => ({
+        name: memberName(walk, member),
+        kind: MEMBER_KINDS[member.member.kind],
+        tone: progressTone(member.status),
+      })),
+    })),
     current: (active ?? next)?.index ?? null,
   };
 }

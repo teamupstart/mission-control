@@ -2,7 +2,6 @@ import type { FlagSpec } from "../args.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { HomeDispatchForemanSchema, HomeDispatchGlobalSchema, type HomeDispatchForeman, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
-import { readForeman } from "../herdr-legacy.ts";
 import { nearest } from "../present/suggest.ts";
 import type { CommandSpec } from "./types.ts";
 
@@ -25,6 +24,14 @@ async function readGlobal(io: Parameters<CommandSpec["run"]>[1]): Promise<Global
   const parsed = HomeDispatchGlobalSchema.safeParse(body?.global);
   const foreman = HomeDispatchForemanSchema.safeParse(body?.foreman);
   return parsed.success ? { global: parsed.data, ...(foreman.success ? { foreman: foreman.data } : {}) } : { problem: UNREADABLE_ANSWER_PROBLEM };
+}
+
+/** The standalone Foreman route predates the inbox's Foreman block. */
+async function readForeman(io: Parameters<CommandSpec["run"]>[1]): Promise<HomeDispatchForeman | null> {
+  const read = await readDaemon(io, "/api/foreman/status", STATUS_TIMEOUT_MS);
+  if (!read.ok) return null;
+  const parsed = HomeDispatchForemanSchema.safeParse(read.body);
+  return parsed.success ? parsed.data : null;
 }
 
 export const command: CommandSpec = {

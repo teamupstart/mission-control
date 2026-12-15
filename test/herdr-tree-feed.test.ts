@@ -99,8 +99,8 @@ test("a labelled install has its own names and its own daemons.json entry, besid
   assert.deepEqual(missionControlNames({ MISSION_HERDR_APP_LABEL: " Dev " }), { layout: "mission-control-dev", mod: "mission-control-dev", title: "Mission Control (dev)" });
   assert.equal(missionControlNames({ MISSION_HERDR_APP_LABEL: "!!!" }).mod, "mission-control-other", "a label never falls back to the operator's names");
 
-  const prod = daemonEntry({}, ["/bin/mctl"], "k1");
-  const dev = daemonEntry({ MISSION_HERDR_APP_LABEL: "dev", MISSION_PORT: "7400" }, ["/bin/mctl-dev"], "k2");
+  const prod = daemonEntry({}, "/prod/token", "k1");
+  const dev = daemonEntry({ MISSION_HERDR_APP_LABEL: "dev", MISSION_PORT: "7400" }, "/dev/token", "k2");
   assert.deepEqual([prod.id, dev.id], ["prod", "dev"]);
   assert.equal(dev.url, "http://127.0.0.1:7400");
   const both = JSON.parse(upsertDaemon(upsertDaemon(null, prod), dev)) as { daemons: Array<{ id: string }> };

@@ -10,7 +10,7 @@ import { STATE_DIR } from "../config.ts";
  * serves `mctl` refuses because workers run `mctl` too.
  *
  * The key is made once and kept in the daemon's state directory, readable by its owner only.
- * Setup hands it to the panels in `daemons.json`, and a panel passes it to `mctl herdr answer`.
+ * Setup hands it to the panels in `daemons.json`, and a panel includes it in its answer request.
  * It stops the accident, a worker approving its own plan with an ordinary command; a worker that
  * goes looking can read it from the Herdr app's config, as it can read the daemon's token.
  */

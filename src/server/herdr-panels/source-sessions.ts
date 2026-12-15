@@ -7,7 +7,7 @@
  * summary that unfolds into the round meter and a vertical pipeline of stages, each of which peeks
  * at its steps on hover and pins them on a press. The Residents tab lists the running residents
  * (with their next run) above the ones available to run, each with a green Run that calls
- * `mctl resident start`.
+ * the resident launch route.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
@@ -65,7 +65,28 @@ function bucketTasks(groups, cwd) {
 const AGENT_ICONS = { claude: "icons/claude.svg", codex: "icons/codex.svg", gemini: "icons/gemini.svg", pi: "icons/pi.svg" };
 const iconOf = (agent) => AGENT_ICONS[agent] || "";
 
-// What a click on a row does: focus the Herdr terminal that runs a session, else ask mctl to open
+// The daemon makes resident launch requests idempotent. Reuse the id while it is starting.
+async function launchResident(cx, profile, id) {
+  const path = "/dispatch/residents/profiles/" + encodeURIComponent(id) + "/launch";
+  const body = { requestId: "herdr-" + Date.now() + "-" + Math.random().toString(36).slice(2), controlSessions: false };
+  const until = Date.now() + CALL_TIMEOUT_MS;
+  let left = CALL_TIMEOUT_MS;
+  while (left > 0) {
+    const got = await daemonCall(profile, path, left, body);
+    if (!got.ok) {
+      return got.reason === "unreachable" ? failedCall(got.reason, "The daemon did not confirm the launch.") : got;
+    }
+    if (got.value.state === "launched") return got;
+    if (got.value.state === "failed") return failedCall("other", got.value.error || "The launch failed.");
+    if (got.value.state !== "pending") return failedCall("unreadable");
+    const pause = until - Date.now();
+    if (pause > 0) await wait(cx, Math.min(250, pause));
+    left = until - Date.now();
+  }
+  return failedCall("other", "The resident is still starting.");
+}
+
+// What a click on a row does: focus the Herdr terminal that runs a session, else ask the daemon to open
 // it, else open the dashboard (an older daemon cannot show the session, and an ended one has none).
 function openTarget(task) {
   const session = task.sessions.find((s) => s.openable);
@@ -271,7 +292,7 @@ export default class MissionControlSessions extends View {
     cx.notify();
   }
 
-  // Launches a resident with its saved settings through mctl resident start, by profile id.
+  // Launches a resident with its saved settings through the daemon, by profile id.
   startResident(cx, resident, tree) {
     if (tree && tree.canStartResidents === false) {
       notify({ title: "Update Mission Control", body: "This Mission Control is too old to launch a resident from here.", level: "warning" });
@@ -280,7 +301,7 @@ export default class MissionControlSessions extends View {
     this.picking = false;
     cx.notify();
     cx.spawn(async (cx) => {
-      const got = await runMctl(this.profile(), ["resident", "start", resident.id, "--json"], CALL_TIMEOUT_MS);
+      const got = await launchResident(cx, this.profile(), resident.id);
       if (got.ok) notify({ title: "Started " + resident.name, body: "It appears under Running in a moment.", level: "info" });
       else notify({ title: "Couldn't start " + resident.name, body: got.error || troubleFor(got).title, level: "warning" });
     });
@@ -297,7 +318,7 @@ export default class MissionControlSessions extends View {
       return;
     }
     cx.spawn(async (cx) => {
-      const got = await runMctl(this.profile(), ["herdr", "open", target.session], CALL_TIMEOUT_MS);
+      const got = await daemonCall(this.profile(), "/dispatch/herdr/sessions/" + encodeURIComponent(target.session) + "/open", CALL_TIMEOUT_MS, {});
       if (!got.ok) notify({ title: "Couldn't open the session", body: got.error || troubleFor(got).title, level: "warning" });
     });
   }

@@ -6,7 +6,7 @@
 // without touching the real ones. It starts no daemon and opens nothing in the app.
 import { installHerdrPanelsHere } from "../src/server/herdr-panels/install-here.ts";
 
-const result = await installHerdrPanelsHere();
+const result = installHerdrPanelsHere();
 
 if (result.installed.length > 0) console.log(`In place in ${result.home}:\n${result.installed.map((path) => `  ${path}`).join("\n")}`);
 for (const warning of result.warnings) console.warn(`warning: ${warning}`);

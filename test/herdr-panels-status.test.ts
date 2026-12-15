@@ -9,16 +9,16 @@ import { panelMods } from "../src/server/herdr-panels/mods.ts";
 import { PANEL_MODS, SHARED } from "../src/server/herdr-panels/names.ts";
 import { STATUS_FILES, STATUS_LOGO, STATUS_LOGO_PATH } from "../src/server/herdr-panels/source-status.ts";
 import { BRAND } from "../src/modv2/hooks/banner.ts";
-import { asKind, daemonsJson, failed, json, loadPanel, need, profile, settle, treeOf, type Reply } from "./helpers/herdr-panels-harness.ts";
+import { asKind, daemonsJson, failed, json, loadPanel, need, profile, settle, treeOf, type DaemonRequest, type Reply } from "./helpers/herdr-panels-harness.ts";
 
 const status = panelMods().find((m) => m.name === PANEL_MODS.status)!;
 const GLOBAL = { running: 1, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 1, ceiling: 20 } };
 
-/** An exec handler that answers each mctl call from a queue per subcommand; an empty queue hangs, as a long poll does. */
-function router(routes: { tree?: Array<Reply | Promise<Reply>>; status?: Array<Reply | Promise<Reply>> }, calls: string[][] = []) {
-  return (argv: string[]) => {
+/** An exec handler that answers each daemon call from a queue per route; an empty queue hangs, as a long poll does. */
+function router(routes: { tree?: Array<Reply | Promise<Reply>>; status?: Array<Reply | Promise<Reply>> }, calls: DaemonRequest[] = []) {
+  return (argv: DaemonRequest) => {
     calls.push(argv);
-    const queue = argv.includes("tree") ? routes.tree : argv.includes("status") ? routes.status : undefined;
+    const queue = argv.path.startsWith("/dispatch/herdr/tree") ? routes.tree : argv.path.startsWith("/dispatch/inbox") ? routes.status : undefined;
     return queue?.shift() as Reply | Promise<Reply> | undefined;
   };
 }
@@ -77,7 +77,7 @@ test("the selected daemon defaults to prod when present, else the first, and is 
   const both = loadPanel(status, { daemons: daemonsJson(profile("dev"), profile("prod")) });
   await settle();
   assert.equal(both.store.get(SHARED.daemon), "prod");
-  assert.deepEqual(both.execs[0]?.slice(0, 1), ["/bin/mctl-prod"]);
+  assert.deepEqual(both.requests[0]?.url, "http://127.0.0.1:7317");
 
   const devOnly = loadPanel(status, { daemons: daemonsJson(profile("dev")) });
   await settle();
@@ -89,15 +89,15 @@ test("the selected daemon defaults to prod when present, else the first, and is 
 });
 
 test("a profile from an older install asks for Setup without running its checkout CLI", async () => {
-  const old = profile("prod", { transport: undefined, mctl: ["/checkout/node", "/checkout/dist/cli/mctl.mjs"] });
+  const old = profile("prod", { tokenFile: undefined, mctl: ["/checkout/node", "/checkout/dist/cli/mctl.mjs"] });
   const p = loadPanel(status, { daemons: daemonsJson(old) });
   await settle();
   assert.deepEqual(p.execs, []);
-  assert.match(JSON.stringify(p.store.get(SHARED.tree)), /Set up the installed mctl/);
+  assert.match(JSON.stringify(p.store.get(SHARED.tree)), /Connect these panels/);
 });
 
 test("it polls the tree, writes the shared keys and the badge, and toasts only what is new", async () => {
-  const calls: string[][] = [];
+  const calls: DaemonRequest[] = [];
   const reads = { tree: [json(treeOf([need()], [], 4)), json(treeOf([need(), need({ taskId: "t2", revision: "r1" })], [], 5)), json(treeOf([need(), need({ taskId: "t2", revision: "r1" })], [], 6))], status: [json(GLOBAL)] };
   const p = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router(reads, calls) });
   await settle();
@@ -112,8 +112,8 @@ test("it polls the tree, writes the shared keys and the badge, and toasts only w
   assert.equal(p.notified[0]!.title, "Needs you");
   assert.equal(p.notified[0]!.level, "warning");
   assert.deepEqual(p.sounds, ["blocked"]);
-  assert.deepEqual(calls.filter((c) => c.includes("tree")).map((c) => c.slice(1)), [
-    ["herdr", "tree"], ["herdr", "tree", "--since", "4"], ["herdr", "tree", "--since", "5"], ["herdr", "tree", "--since", "6"],
+  assert.deepEqual(calls.filter((c) => c.path.startsWith("/dispatch/herdr/tree")).map((c) => c.path), [
+    "/dispatch/herdr/tree", "/dispatch/herdr/tree?since=4", "/dispatch/herdr/tree?since=5", "/dispatch/herdr/tree?since=6",
   ]);
 });
 
@@ -151,7 +151,7 @@ test("a failed read shows the sentence for its reason, drops the tree and the ba
 test("health is read every few seconds while the window shows, and an unreachable daemon reads as down", async () => {
   const hidden = loadPanel(status, { daemons: daemonsJson(profile("prod")), visible: false, exec: router({ status: [json(GLOBAL)] }) });
   await settle();
-  assert.equal(hidden.execs.filter((c) => c.includes("status")).length, 0, "nothing polls while the window is hidden");
+  assert.equal(hidden.requests.filter((c) => c.path.startsWith("/dispatch/inbox")).length, 0, "nothing polls while the window is hidden");
 
   const up = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router({ status: [json({ ...GLOBAL, foreman: { enabled: true, running: false } })] }) });
   await settle();
@@ -163,9 +163,9 @@ test("health is read every few seconds while the window shows, and an unreachabl
   const health = down.store.get(SHARED.health) as { daemonState: string; foreman: string; detail: string };
   assert.equal(health.daemonState, "down");
   assert.equal(health.foreman, "unknown");
-  assert.equal(health.detail, "no answer at :7317");
+  assert.equal(health.detail, "Mission Control isn't running.");
 
-  // `mctl status --json` says nothing at all when the daemon is down: exit 1, empty stdout and stderr.
+  // A client that exits without a response also counts as unreachable.
   const silent = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router({ status: [{ code: 1, stdout: "", stderr: "" }] }) });
   await settle();
   const said = silent.store.get(SHARED.health) as { daemonState: string; detail: string };
@@ -175,12 +175,12 @@ test("health is read every few seconds while the window shows, and an unreachabl
 test("switching daemon resets the shared state, cancels the old poll and polls only the new daemon", async () => {
   let release!: (reply: Reply) => void;
   const prodRead = new Promise<Reply>((resolve) => (release = resolve));
-  const calls: string[][] = [];
-  const exec = (argv: string[]) => {
+  const calls: DaemonRequest[] = [];
+  const exec = (argv: DaemonRequest) => {
     calls.push(argv);
-    if (!argv.includes("tree")) return undefined;
-    if (argv[0] === "/bin/mctl-prod") return prodRead;
-    return argv.includes("--since") ? undefined : json(treeOf([need({ taskId: "d1" })], [], 9));
+    if (!argv.path.startsWith("/dispatch/herdr/tree")) return undefined;
+    if (argv.url === "http://127.0.0.1:7317") return prodRead;
+    return argv.path.includes("?since=") ? undefined : json(treeOf([need({ taskId: "d1" })], [], 9));
   };
   const p = loadPanel(status, { daemons: daemonsJson(profile("prod"), profile("dev")), exec });
   await settle();
@@ -202,7 +202,7 @@ test("switching daemon resets the shared state, cancels the old poll and polls o
   assert.equal((p.store.get(SHARED.tree) as { daemon: string }).daemon, "dev");
   assert.equal(p.store.get(SHARED.needs), 1);
   assert.equal(p.notified.length, 0, "the first reading of the new daemon is not toasted either");
-  assert.deepEqual(calls.filter((c) => c[0] === "/bin/mctl-prod" && c.includes("tree")).length, 1, "prod is not polled again");
+  assert.deepEqual(calls.filter((c) => c.url === "http://127.0.0.1:7317" && c.path.startsWith("/dispatch/herdr/tree")).length, 1, "prod is not polled again");
   assert.equal((p.store.get(SHARED.health) as { daemon: string }).daemon, "dev");
 });
 
@@ -226,13 +226,13 @@ test("a click on a dot toggles a one-line detail", async () => {
   const p = loadPanel(status, { daemons: daemonsJson(profile("prod")), exec: router({ status: [failed("unreachable", "no answer at :7317")] }) });
   await settle();
   p.render();
-  assert.equal(p.texts().includes("no answer at :7317"), false);
+  assert.equal(p.texts().includes("Mission Control isn't running."), false);
   p.handlers.get("dot-daemon")!({}, p.cx);
   p.render();
-  assert.ok(p.texts().includes("no answer at :7317"), "the daemon's last error");
+  assert.ok(p.texts().includes("Mission Control isn't running."), "the daemon's last error");
   p.handlers.get("dot-daemon")!({}, p.cx);
   p.render();
-  assert.equal(p.texts().includes("no answer at :7317"), false);
+  assert.equal(p.texts().includes("Mission Control isn't running."), false);
 });
 
 test("a check run starts nothing", async () => {

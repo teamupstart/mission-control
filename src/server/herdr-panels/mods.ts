@@ -8,12 +8,11 @@ import { STATUS_FILES, STATUS_IMPORTS, STATUS_JS } from "./source-status.ts";
 /**
  * Mission Control's four Herdr panel mods as the files Setup writes into the Herdr app's home
  * (`mods/<name>/mod.json` and `main.js`). They travel as text in the daemon bundle, so they
- * arrive with the daemon whose `mctl` they run. A mod cannot import another, so each `main.js`
+ * arrive with the daemon they contact. A mod cannot import another, so each `main.js`
  * is its own imports, the shared helpers and its own body, joined here.
  *
- * None of them holds a token: they run the selected daemon's `mctl` through Herdr's `exec`
- * (profiles in `daemons.json`, see `names.ts`) and talk to each other through Herdr's shared
- * state (`SHARED` in `names.ts`).
+ * The JavaScript never holds the daemon token. The mods use Herdr's `exec` for daemon requests
+ * and Herdr's shared state (`SHARED` in `names.ts`) to keep the panels in sync.
  */
 export interface PanelMod {
   name: string;
@@ -24,7 +23,7 @@ export interface PanelMod {
 }
 
 const compose = (title: string, imports: string, body: string): string =>
-  `// ${title}\n// Written by Mission Control's Setup; it reads Mission Control through mctl, never directly.\n\n${imports}\n${HERDR_IMPORT}\n${SHARED_JS}${body}`;
+  `// ${title}\n// Written by Mission Control's Setup; it reads Mission Control over its loopback API.\n\n${imports}\n${HERDR_IMPORT}\n${SHARED_JS}${body}`;
 
 /** `mod.json`: placed only where the layout puts it, so nothing lands in the person's own layout. */
 const modJson = (title: string, extra: Record<string, unknown> = {}): string => `${JSON.stringify({ place: "none", title, ...extra }, null, 2)}\n`;

@@ -285,7 +285,7 @@ test("registration says whether the panels are installed, only with Headless mod
     writeFileSync(join(appHome, "layouts", "main.json"), fixture("main.layout.json"));
     writeFileSync(join(appHome, "mods", "sheet-tabs", "main.js"), fixture("sheet-tabs.main.js"));
     writeFileSync(join(appHome, "keys.json"), fixture("keys.json"));
-    const installed = installHerdrPanels({ env: process.env, home: "/unused", mctlArgv: () => ["/bin/mctl"], boardKey: () => "k".repeat(64), panelMods });
+    const installed = installHerdrPanels({ env: process.env, home: "/unused", tokenFile: join(home, "token"), boardKey: () => "k".repeat(64), panelMods });
     assert.equal(installed.ok, true, JSON.stringify(installed));
     assert.equal(await register(), true, "installed with Headless mode on");
 

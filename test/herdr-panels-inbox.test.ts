@@ -21,7 +21,7 @@ async function open(needs: unknown[], options: { exec?: ExecHandler; cwd?: strin
     daemons: daemonsJson(profile("prod"), profile("dev")),
     shared,
     cwd: options.cwd ?? null,
-    exec: options.exec ?? ((argv) => (argv.includes("request") ? json({ title: "Plan", text: "# The plan\n\nDo it." }) : json({ id: "receipt-1" }))),
+    exec: options.exec ?? ((argv) => (argv.path.startsWith("/dispatch/herdr/requests/") ? json({ title: "Plan", text: "# The plan\n\nDo it." }) : json({ id: "receipt-1" }))),
   });
   await settle();
   p.tick();
@@ -30,7 +30,7 @@ async function open(needs: unknown[], options: { exec?: ExecHandler; cwd?: strin
   return p;
 }
 
-const answers = (p: Panel) => p.execs.filter((argv) => argv.includes("answer")).map((argv) => argv.slice(3));
+const answers = (p: Panel) => p.requests.filter((request) => request.path === "/dispatch/herdr/answers").map((request) => request.body as { key: string; answer: Record<string, unknown> });
 const key = (stroke: string) => ({ keystroke: stroke });
 const press = (p: Panel, stroke: string) => p.keyHandlers[0]!(key(stroke), p.cx);
 
@@ -88,28 +88,28 @@ test("a digit typed into the focused field is text, and the same digit answers o
   field.blur();
   press(p, "1");
   await settle();
-  assert.deepEqual(answers(p), [["--key", "key-prod", "--task", "t1", "--review", "rv1", "--action", "answer", "--option", "Redis"]]);
+  assert.deepEqual(answers(p), [{ key: "key-prod", answer: { taskId: "t1", reviewId: "rv1", action: "answer", option: "Redis" } }]);
 });
 
-test("each request kind answers through mctl with the install's key and what that kind settles", async () => {
-  const base = ["--key", "key-prod", "--task", "t1"];
+test("each request kind answers via the daemon with the install's key and what that kind settles", async () => {
+  const expected = (answer: Record<string, string>) => ({ key: "key-prod", answer: { taskId: "t1", ...answer } });
   const sent = async (row: unknown, act: (p: Panel, f: { text: string; submit(): void } | undefined) => void) => {
     const p = await open([row]);
     act(p, p.fields[0]);
     await settle();
     return answers(p)[0];
   };
-  assert.deepEqual(await sent(need(), (p) => press(p, "2")), [...base, "--review", "rv1", "--action", "answer", "--option", "Postgres"]);
-  assert.deepEqual(await sent(need(), (_p, f) => { f!.text = "  Use SQLite  "; f!.submit(); }), [...base, "--review", "rv1", "--action", "answer", "--text", "Use SQLite"], "Enter in the field sends it trimmed");
-  assert.deepEqual(await sent(PLAN, (p) => press(p, "a")), [...base, "--review", "rv-plan", "--action", "approve_plan", "--revision", "h1"]);
-  assert.deepEqual(await sent(PLAN, (_p, f) => { f!.text = "Split phase 2"; f!.submit(); }), [...base, "--review", "rv-plan", "--action", "request_changes", "--text", "Split phase 2"]);
-  assert.deepEqual(await sent(REVIEW, (p) => press(p, "a")), [...base, "--review", "rv-review", "--action", "approve_review", "--revision", "h1"]);
-  assert.deepEqual(await sent(REVIEW, (_p, f) => { f!.text = "Missing a test"; f!.submit(); }), [...base, "--review", "rv-review", "--action", "reject_review", "--text", "Missing a test"]);
+  assert.deepEqual(await sent(need(), (p) => press(p, "2")), expected({ reviewId: "rv1", action: "answer", option: "Postgres" }));
+  assert.deepEqual(await sent(need(), (_p, f) => { f!.text = "  Use SQLite  "; f!.submit(); }), expected({ reviewId: "rv1", action: "answer", text: "Use SQLite" }), "Enter in the field sends it trimmed");
+  assert.deepEqual(await sent(PLAN, (p) => press(p, "a")), expected({ reviewId: "rv-plan", action: "approve_plan", revisionHash: "h1" }));
+  assert.deepEqual(await sent(PLAN, (_p, f) => { f!.text = "Split phase 2"; f!.submit(); }), expected({ reviewId: "rv-plan", action: "request_changes", text: "Split phase 2" }));
+  assert.deepEqual(await sent(REVIEW, (p) => press(p, "a")), expected({ reviewId: "rv-review", action: "approve_review", revisionHash: "h1" }));
+  assert.deepEqual(await sent(REVIEW, (_p, f) => { f!.text = "Missing a test"; f!.submit(); }), expected({ reviewId: "rv-review", action: "reject_review", text: "Missing a test" }));
   assert.equal(await sent(need(), (_p, f) => f!.submit()), undefined, "an empty field sends nothing");
 });
 
 test("an answer shows as answered at once, and a refusal brings the card back with the daemon's words", async () => {
-  const p = await open([need(), need({ taskId: "t2" })], { exec: (argv) => (argv.includes("answer") ? failed("other", "This plan changed since you read it.") : undefined) });
+  const p = await open([need(), need({ taskId: "t2" })], { exec: (argv) => (argv.path === "/dispatch/herdr/answers" ? failed("other", "This plan changed since you read it.") : undefined) });
   press(p, "1");
   p.render();
   assert.ok(p.drawn.includes("answered-t1:r1"), "answered before the daemon says so");
@@ -186,18 +186,18 @@ const QUESTION_2 = { reviewId: "x", kind: "question", question: "Which?", option
 
 test("a plan is fetched and read as Markdown, with Approve and a field for the changes", async () => {
   const p = await open([PLAN]);
-  assert.deepEqual(p.execs.filter((argv) => argv.includes("request")).map((argv) => argv.slice(1)), [["herdr", "request", "rv-plan", "--json"]]);
+  assert.deepEqual(p.requests.filter((request) => request.path.startsWith("/dispatch/herdr/requests/")).map((request) => request.path), ["/dispatch/herdr/requests/rv-plan"]);
   assert.ok(p.trace.some(([name, arg]) => name === "markdown" && arg === "# The plan\n\nDo it."));
   assert.ok(p.drawn.includes("approve-t1:r1"));
   assert.ok(p.drawn.includes("send-t1:r1"));
   assert.equal(p.fields[0]!.placeholder, "What should change?");
   p.handlers.get("approve-t1:r1")!({}, p.cx);
   await settle();
-  assert.equal(answers(p)[0]!.includes("approve_plan"), true);
+  assert.equal(answers(p)[0]!.answer.action, "approve_plan");
 });
 
 test("a plan that cannot be fetched shows why, and a request only the dashboard settles opens the dashboard", async () => {
-  const bad = await open([PLAN], { exec: (argv) => (argv.includes("request") ? failed("other", "That request is gone.") : undefined) });
+  const bad = await open([PLAN], { exec: (argv) => (argv.path.startsWith("/dispatch/herdr/requests/") ? failed("other", "That request is gone.") : undefined) });
   assert.ok(bad.texts().includes("That request is gone."));
 
   const p = await open([DASH]);
@@ -240,7 +240,7 @@ test("Enter outside the field sends what was typed in it", async () => {
   field.text = "Use SQLite";
   press(p, "enter");
   await settle();
-  assert.deepEqual(answers(p)[0]!.slice(-2), ["--text", "Use SQLite"]);
+  assert.equal(answers(p)[0]!.answer.text, "Use SQLite");
 });
 
 test("the focus command gives the panel the keyboard", async () => {

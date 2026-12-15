@@ -6,7 +6,7 @@ import { daemonsPath } from "./names.ts";
 
 /**
  * The daemon profiles the Herdr mods read from `mods/mission-control-panels/daemons.json`: which
- * daemons this machine runs (prod, dev), where each is, and how to run its `mctl`. Each install
+ * daemons this machine runs (prod, dev), where each is, and where its token file lives. Each install
  * writes its own entry and keeps the others, so `npm run dev:headless-mode` adds `dev` beside `prod`.
  */
 export interface DaemonEntry {
@@ -14,8 +14,7 @@ export interface DaemonEntry {
   label: string;
   title: string;
   url: string;
-  mctl: string[];
-  transport?: "installed-mctl";
+  tokenFile?: string;
   key: string;
 }
 
@@ -25,7 +24,7 @@ export interface DaemonsFile {
 }
 
 /** The entry for this install: `prod` unless `MISSION_HERDR_APP_LABEL` names the daemon. */
-export function daemonEntry(env: NodeJS.ProcessEnv, mctl: readonly string[], key: string): DaemonEntry {
+export function daemonEntry(env: NodeJS.ProcessEnv, tokenFile: string, key: string): DaemonEntry {
   const names = missionControlNames(env);
   // `mission-control-dev` -> `dev`: the label is whatever follows the base name, so the id is as sanitized as the layout's.
   const label = names.mod === "mission-control" ? "prod" : names.mod.slice("mission-control-".length);
@@ -34,8 +33,7 @@ export function daemonEntry(env: NodeJS.ProcessEnv, mctl: readonly string[], key
     label,
     title: names.title,
     url: daemonBaseUrl(env),
-    mctl: [...mctl],
-    transport: "installed-mctl",
+    tokenFile,
     key,
   };
 }
@@ -49,8 +47,7 @@ const isEntry = (value: unknown): value is DaemonEntry => {
     typeof entry.title === "string" &&
     typeof entry.url === "string" &&
     typeof entry.key === "string" &&
-    Array.isArray(entry.mctl) &&
-    entry.mctl.every((part) => typeof part === "string")
+    (entry.tokenFile === undefined || typeof entry.tokenFile === "string")
   );
 };
 

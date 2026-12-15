@@ -14,7 +14,7 @@ import { missionControlNames } from "./labels.ts";
 export interface HerdrPanelsDeps {
   env: NodeJS.ProcessEnv;
   home: string;
-  mctlArgv(): readonly string[] | null;
+  tokenFile: string;
   /** The board key the panels answer with (`board-key.ts`), made the first time. */
   boardKey(): string;
   /** The four panel mods' files (`mods.ts`). */
@@ -189,8 +189,6 @@ function installKeys(home: string, installed: string[], warnings: string[]): voi
 export function installHerdrPanels(deps: HerdrPanelsDeps): HerdrPanelsInstall {
   const home = herdrAppHome(deps);
   const failed = (why: string): HerdrPanelsInstall => ({ ok: false, home, installed: [], warnings: [why] });
-  const mctl = deps.mctlArgv();
-  if (!mctl) return failed("Mission Control cannot find mctl for the Herdr app to run. Run mctl setup, then try again.");
   let key: string;
   try {
     key = deps.boardKey();
@@ -202,7 +200,7 @@ export function installHerdrPanels(deps: HerdrPanelsDeps): HerdrPanelsInstall {
   const warnings: string[] = [];
   try {
     // The profile first: a mod that starts reads it.
-    writeIfChanged(daemonsPath(home), upsertDaemon(readDaemonsText(home), daemonEntry(deps.env, mctl, key)));
+    writeIfChanged(daemonsPath(home), upsertDaemon(readDaemonsText(home), daemonEntry(deps.env, deps.tokenFile, key)));
     installed.push(`mods/${PANEL_MODS.data}/daemons.json`);
     for (const mod of deps.panelMods()) {
       writeIfChanged(join(home, "mods", mod.name, "mod.json"), mod.modJson);

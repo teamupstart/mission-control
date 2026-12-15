@@ -325,8 +325,6 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   // (its `main` layout, the `sheet-tabs` mod and a `keys.json`) only when a spec opts in.
   const herdrAppHome = join(home, "herdr-app-config");
   if (herdrAppEnabled) {
-    mkdirSync(join(home, "bin"), { recursive: true });
-    writeFileSync(join(home, "bin", "mctl"), '#!/bin/sh\necho "usage: mctl herdr tree [--since <seq>]"\n', { mode: 0o755 });
     mkdirSync(join(herdrAppHome, "layouts"), { recursive: true });
     mkdirSync(join(herdrAppHome, "mods", "sheet-tabs"), { recursive: true });
     copyFileSync(herdrAppFixture("main.layout.json"), join(herdrAppHome, "layouts", "main.json"));
@@ -594,9 +592,6 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     MISSION_HERDR_APP_BIN: herdrAppEnabled ? bins.herdrApp : join(home, "missing-herdr-app"),
     MISSION_HERDR_CORE_BIN: herdrAppEnabled ? bins.herdrCore : join(home, "missing-hc"),
     HERDR_APP_HOME: herdrAppHome,
-    // The mctl the Mission Control panels run, pinned so the profile written is the same on every
-    // machine. Setup probes its local help; no Herdr app loads the panels.
-    MISSION_MCTL_BIN: join(home, "bin", "mctl"),
     // Setup reports these registered emulators too. Pin both to absent paths inside the
     // disposable home so a developer's installed apps cannot make the browser result differ
     // from CI. Specs that need one can still override it through `daemonEnv` below.

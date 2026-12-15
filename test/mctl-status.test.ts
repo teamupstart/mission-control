@@ -8,7 +8,7 @@ import type { CliIo } from "../src/cli/commands/index.ts";
 const GLOBAL = { running: 2, waiting: 1, blocked: 0, ready: 0, queued: 0, slots: { used: 2, ceiling: 3 } };
 
 /** Runs `mctl status ...args` with `reply` standing in for the daemon. */
-async function status(reply: () => Promise<Response>, ...args: string[]) {
+async function status(reply: (url: string) => Promise<Response>, ...args: string[]) {
   const out: string[] = [];
   const err: string[] = [];
   const calls: { url: string; token: string | undefined }[] = [];
@@ -17,7 +17,7 @@ async function status(reply: () => Promise<Response>, ...args: string[]) {
     env: { MISSION_API_TOKEN: "t0ken", MISSION_PORT: "7399" },
     fetch: async (url, init) => {
       calls.push({ url, token: (init?.headers as Record<string, string> | undefined)?.["x-harness-token"] });
-      return reply();
+      return reply(url);
     },
   };
   const code = await runCli(["status", ...args], io);
@@ -87,4 +87,13 @@ test("a good answer prints and exits 0, in each form", async () => {
   const line = await status(json(200, { global: GLOBAL }), "--line");
   assert.equal(line.code, 0);
   assert.match(line.out, /^Mission Control {2}2 running/);
+});
+
+test("mctl status --json keeps the Foreman fallback for older daemons", async () => {
+  const foreman = { enabled: true, running: false };
+  const result = await status((url) => url.endsWith("/api/foreman/status")
+    ? json(200, foreman)()
+    : json(200, { global: GLOBAL })(), "--json");
+  assert.equal(result.code, 0);
+  assert.deepEqual(JSON.parse(result.out), { ...GLOBAL, foreman });
 });

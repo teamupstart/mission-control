@@ -31,7 +31,7 @@ import { launchPick } from "./launch-choices.ts";
 import { dispatchOptionsFor } from "./options.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
-// The Herdr app's panels reach Mission Control through these routes, by `mctl herdr`. They are
+// The Herdr app's panels reach Mission Control directly through these routes. They are
 // behind `headless-mode`, through the group they sit in (`routes.ts`).
 
 /** The tree as `GET /dispatch/herdr/tree` serves it, read as `mctl get tasks --all` reads the inbox. */

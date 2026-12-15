@@ -8,8 +8,7 @@ import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
  * Wire contracts for Mission Control in the Herdr app: the session tree its panels draw
  * (`GET /dispatch/herdr/tree`), the panels' answers (`POST /dispatch/herdr/answers`), the text a
  * request is read by (`GET /dispatch/herdr/requests/:reviewId`) and opening a session
- * (`POST /dispatch/herdr/sessions/:id/open`). `mctl herdr` prints these answers verbatim, so the
- * daemon, `mctl` and the panels parse one shape.
+ * (`POST /dispatch/herdr/sessions/:id/open`). The daemon and panels use the same response shape.
  *
  * Status words are the Herdr app's own (`working`, `blocked`, `done`, `idle`), so a panel colours a
  * row with the theme's colour of the same name and never translates.
@@ -210,7 +209,7 @@ export const HerdrTreeSchema = z.object({
   groups: z.array(HerdrTreeGroupSchema),
   /** The resident workers, for the Residents tab. Absent from an older daemon's answer. */
   residents: z.array(HerdrTreeResidentSchema).default([]),
-  /** Whether the daemon can launch a resident (`mctl resident start`). An older daemon cannot. */
+  /** Whether the daemon can launch a resident from the panels. An older daemon cannot. */
   canStartResidents: z.boolean().default(true),
   /** The dashboard's address, which a request's link (a dashboard path) is opened against. */
   dashboardUrl: z.string().min(1),
@@ -232,26 +231,6 @@ export const HerdrOpenResultSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 export type HerdrOpenResult = z.infer<typeof HerdrOpenResultSchema>;
-
-/**
- * Why a `mctl herdr` command failed, in a word a panel turns into a sentence: the panel shows the
- * person what to do, never `mctl`'s own error text.
- * - `unreachable`: no daemon answered.
- * - `token`: the daemon refused `mctl`'s token.
- * - `preview-off`: Headless mode is off.
- * - `unreadable`: the daemon answered with something this `mctl` cannot read (versions apart).
- * - `other`: anything else; the message says what.
- */
-export const HERDR_CLI_FAILURE_REASONS = ["unreachable", "token", "preview-off", "unreadable", "other"] as const;
-export type HerdrCliFailureReason = (typeof HERDR_CLI_FAILURE_REASONS)[number];
-
-/** What a `mctl herdr` command prints on stdout when it fails, beside its stderr sentence. */
-export const HerdrCliFailureSchema = z.object({
-  ok: z.literal(false),
-  reason: z.enum(HERDR_CLI_FAILURE_REASONS),
-  error: z.string(),
-});
-export type HerdrCliFailure = z.infer<typeof HerdrCliFailureSchema>;
 
 /** The caller the panels answer as: its actor is `home:herdr-board` or `home-approval:herdr-board`. */
 export const HERDR_BOARD_CALLER_ID = "herdr-board";

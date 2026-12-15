@@ -36,22 +36,20 @@ interface Setup {
 }
 
 async function open(setup: Setup = {}) {
-  const optionCalls: string[][] = [];
-  const fileCalls: string[][] = [];
+  const optionCalls: Array<Record<string, unknown>> = [];
+  const fileCalls: Array<Record<string, unknown>> = [];
   const p = loadPanel(newTask, {
     daemons: daemonsJson(profile("prod")),
     cwd: setup.cwd ?? "/w/a",
-    exec: (argv) => {
-      if (argv.includes("options")) {
-        optionCalls.push(argv.slice(2));
-        const arg = (name: string) => argv[argv.indexOf(name) + 1];
-        if (!argv.includes("--kind")) return json(KINDS);
-        const kind = arg("--kind")!;
-        return json(setup.answerFor ? setup.answerFor(kind) : forKind(kind, setup.repos));
+    exec: ({ path, body }) => {
+      if (path === "/dispatch/herdr/options") {
+        optionCalls.push(body!);
+        if (typeof body?.kind !== "string") return json(KINDS);
+        return json(setup.answerFor ? setup.answerFor(body.kind) : forKind(body.kind, setup.repos));
       }
-      if (argv.includes("file")) {
-        fileCalls.push(argv);
-        return setup.file ? setup.file(JSON.parse(argv.at(-1)!)) : json({ ok: true, taskId: "t1", started: true });
+      if (path === "/dispatch/herdr/tasks") {
+        fileCalls.push(body!);
+        return setup.file ? setup.file(body!) : json({ ok: true, taskId: "t1", started: true });
       }
       return undefined;
     },
@@ -79,7 +77,7 @@ test("the question pages are flattened per id, in the daemon's order, without th
 
 test("opening asks for the kinds from where the person is, then for that kind's choices, defaults first", async () => {
   const { p, optionCalls } = await open();
-  assert.deepEqual(optionCalls, [["options", "--cwd", "/w/a"], ["options", "--cwd", "/w/a", "--kind", "ship"]]);
+  assert.deepEqual(optionCalls, [{ cwd: "/w/a" }, { cwd: "/w/a", kind: "ship" }]);
   const texts = p.texts();
   for (const label of ["Kind", "After work", "Agent", "Model", "When", "Ship a change", "General Review", "Claude Code", "Codex", "Default (Opus 5.5)", "Fable 5.1", "Start now", "Save to backlog"]) {
     assert.ok(texts.includes(label), label);
@@ -118,7 +116,7 @@ test("a new kind resets After work but keeps an agent and model it can still run
   await pick(p, "model-gpt-6-astra");
   await pick(p, "afterWork-none");
   await pick(p, "kind-bugfix");
-  assert.deepEqual(optionCalls.at(-1), ["options", "--cwd", "/w/a", "--kind", "bugfix"]);
+  assert.deepEqual(optionCalls.at(-1), { cwd: "/w/a", kind: "bugfix" });
   assert.deepEqual({ ...p.mod.form }, { kind: "bugfix", repo: null, afterWork: null, agent: "codex", model: "gpt-6-astra", when: "now" });
 });
 
@@ -160,7 +158,7 @@ test("the body names only what the person picked: defaults are left for the daem
   assert.equal(helpers.buildBody({ ...none, repo: "/w/b" }, outside, "/w", "x").body.repo, "/w/b");
 });
 
-test("filing sends the body through mctl, closes the dialog and says what happened", async () => {
+test("filing sends the body through the daemon, closes the dialog and says what happened", async () => {
   const { p, fileCalls, field } = await open();
   field.text = "Fix the login redirect\nit loops";
   await pick(p, "agent-codex");
@@ -169,8 +167,7 @@ test("filing sends the body through mctl, closes the dialog and says what happen
   p.handlers.get("file")!({}, p.cx);
   await settle();
   assert.equal(fileCalls.length, 1);
-  assert.deepEqual(fileCalls[0]!.slice(1, 4), ["herdr", "file", "--json"]);
-  assert.deepEqual(JSON.parse(fileCalls[0]!.at(-1)!), { kind: "ship", words: "Fix the login redirect\nit loops", when: "now", workflowId: "none", agent: "codex", model: "gpt-6-astra", cwd: "/w/a" });
+  assert.deepEqual(fileCalls[0], { kind: "ship", words: "Fix the login redirect\nit loops", when: "now", workflowId: "none", agent: "codex", model: "gpt-6-astra", cwd: "/w/a" });
   assert.deepEqual(p.closed, ["ov1"]);
   assert.equal(p.notified[0]!.title, "Started: Fix the login redirect");
   assert.equal(p.notified[0]!.level, "success");
@@ -198,7 +195,7 @@ test("a refusal stays in the dialog in the daemon's words and the dialog stays o
   // It can be tried again.
   p.handlers.get("file")!({}, p.cx);
   await settle();
-  assert.equal(p.execs.filter((argv) => argv.includes("file")).length, 2);
+  assert.equal(p.requests.filter((request) => request.path === "/dispatch/herdr/tasks").length, 2);
 
   const down = await open({ file: () => failed("unreachable", "no answer") });
   down.field.text = "Do it";
@@ -243,5 +240,5 @@ test("the dialog follows the selected daemon", async () => {
   const shared = new Map<string, unknown>([["mission-control.daemon", "dev"]]);
   const p = loadPanel(newTask, { daemons: daemonsJson(profile("prod"), profile("dev")), shared, exec: () => json(KINDS) });
   await settle();
-  assert.equal(p.execs[0]![0], "/bin/mctl-dev");
+  assert.equal(p.requests[0]!.url, "http://127.0.0.1:7417");
 });

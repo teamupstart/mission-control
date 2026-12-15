@@ -1,9 +1,9 @@
 /**
  * The New task mod: a dialog that files a task through the selected daemon. Its choices come from
- * the same answer the Claude launcher reads (`mctl herdr options`): Kind, After work and Repo from
+ * the same answer the Claude launcher reads: Kind, After work and Repo from
  * the question pages, flattened the way `chipFactsFrom` in src/modv2/hooks/launcher-routes.ts
  * flattens them, and Agent and Model from the answer's `agents`, each with its model catalog. The
- * picks follow the dashboard's New task dialog. It files with `mctl herdr file`.
+ * picks follow the dashboard's New task dialog.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
@@ -123,16 +123,15 @@ function shownPicks(form, facts) {
   };
 }
 
-// The mctl herdr options arguments: where the person is, and the kind chosen so far. The agents
-// and their models come with the kind, so choosing an agent asks nothing more.
-function optionsArgs(cwd, kind) {
-  const args = ["herdr", "options"];
-  if (cwd) args.push("--cwd", cwd);
-  if (kind) args.push("--kind", kind);
-  return args;
+// The agents and models come with the kind, so choosing an agent asks nothing more.
+function optionsBody(cwd, kind) {
+  const body = {};
+  if (cwd) body.cwd = cwd;
+  if (kind) body.kind = kind;
+  return body;
 }
 
-// The body mctl herdr file sends, or the sentence that says what is missing. What the person left
+// The body the panel sends, or the sentence that says what is missing. What the person left
 // at its default is left out, so the daemon resolves it: only the agent, model and After work
 // the person picked are named.
 function buildBody(form, facts, cwd, words) {
@@ -150,7 +149,7 @@ function buildBody(form, facts, cwd, words) {
   return { body: body };
 }
 
-// What mctl herdr file answered: filed, or the sentence to show. A known failure reads as its
+// What the daemon answered: filed, or the sentence to show. A known failure reads as its
 // sentence; the daemon's own refusal is shown in the daemon's words.
 function fileResult(got) {
   if (got.ok && got.value.ok !== false) return { ok: true, started: got.value.started === true, error: null };
@@ -214,7 +213,7 @@ export default class MissionControlNewTask extends View {
     this.loading = true;
     this.error = null;
     cx.notify();
-    const got = await runMctl(this.profile(), optionsArgs(this.cwd, kind), CALL_TIMEOUT_MS);
+    const got = await daemonCall(this.profile(), "/dispatch/herdr/options", CALL_TIMEOUT_MS, optionsBody(this.cwd, kind));
     if (seq !== this.seq) return;
     this.loading = false;
     if (got.ok) {
@@ -246,7 +245,7 @@ export default class MissionControlNewTask extends View {
     const words = this.words.value();
     const when = built.body.when;
     cx.spawn(async (cx) => {
-      const got = await runMctl(this.profile(), ["herdr", "file", "--json", JSON.stringify(built.body)], CALL_TIMEOUT_MS);
+      const got = await daemonCall(this.profile(), "/dispatch/herdr/tasks", CALL_TIMEOUT_MS, built.body);
       const result = fileResult(got);
       this.filing = false;
       if (result.ok) {

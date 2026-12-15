@@ -65,7 +65,7 @@ function newAlerts(known, needs) {
   return { alerts: needs.filter((need) => need.alert && !had.has(needKey(need))), keys: keys };
 }
 
-// Foreman's word from what mctl status printed: off when switched off, running when a worker
+// Foreman's word from what the inbox returned: off when switched off, running when a worker
 // leads it, stopped when it is on and nothing leads it, unknown when the daemon did not say.
 function foremanState(status) {
   const foreman = status && (status.foreman || (status.global && status.global.foreman));
@@ -74,11 +74,15 @@ function foremanState(status) {
   return foreman.running ? "running" : "stopped";
 }
 
-// The health shared state for one mctl status reading.
+function validTree(tree) {
+  return Number.isSafeInteger(tree.seq) && tree.seq >= 0 && Array.isArray(tree.needsYou) &&
+    Array.isArray(tree.groups) && (tree.residents === undefined || Array.isArray(tree.residents));
+}
+
+// The health shared state for one inbox reading.
 function healthFrom(daemonId, profile, got) {
   const url = profile ? profile.url : "";
   if (got.ok) return { daemon: daemonId, daemonState: "up", foreman: foremanState(got.value), url: url, detail: null };
-  // mctl status --json fails silently so scripts can use it: a failure with no reason is a daemon that did not answer.
   const trouble = troubleFor(got.reason || got.error ? got : { reason: "unreachable", error: null });
   return { daemon: daemonId, daemonState: "down", foreman: "unknown", url: url, detail: got.error || trouble.title };
 }
@@ -117,7 +121,7 @@ function healthDots(health, treeOk) {
 }
 
 // The two numbers the Claude band puts beside its name, from the daemon's own counts in what
-// mctl status printed, as the band reads them (countsFromInbox in src/modv2/hooks/status.ts): tasks
+// the inbox returned, as the band reads them (countsFromInbox in src/modv2/hooks/status.ts): tasks
 // whose agent is working, and tasks waiting on the person's answer or on a run only a person can
 // move. They count tasks, not requests, so a task asking two questions is one while the Inbox lists
 // both. Null when the reading has no counts: none are drawn rather than a guess.
@@ -233,8 +237,9 @@ export default class MissionControlStatus extends View {
     let since = null;
     let failures = 0;
     while (this.gen === gen) {
-      const args = since === null ? ["herdr", "tree"] : ["herdr", "tree", "--since", String(since)];
-      const got = await runMctl(this.profiles.find((p) => p.id === id) || null, args, TREE_TIMEOUT_MS);
+      const path = "/dispatch/herdr/tree" + (since === null ? "" : "?since=" + since);
+      const read = await daemonCall(this.profiles.find((p) => p.id === id) || null, path, TREE_TIMEOUT_MS);
+      const got = read.ok && !validTree(read.value) ? failedCall("unreadable") : read;
       if (this.gen !== gen) return;
       if (got.ok) {
         failures = 0;
@@ -285,7 +290,12 @@ export default class MissionControlStatus extends View {
         const profiles = await loadProfiles();
         if (this.gen !== gen) return;
         if (JSON.stringify(profiles) !== JSON.stringify(this.profiles)) this.profiles = profiles;
-        const got = await runMctl(this.profiles.find((p) => p.id === id) || null, ["status", "--json"], CALL_TIMEOUT_MS);
+        const profile = this.profiles.find((p) => p.id === id) || null;
+        const got = await daemonCall(profile, "/dispatch/inbox?repo=%2A", CALL_TIMEOUT_MS);
+        if (got.ok && !got.value.foreman) {
+          const fallback = await daemonCall(profile, "/api/foreman/status", CALL_TIMEOUT_MS);
+          if (fallback.ok) got.value.foreman = fallback.value;
+        }
         if (this.gen !== gen) return;
         this.health = healthFrom(id, this.profiles.find((p) => p.id === id) || null, got);
         this.counts = got.ok ? statusCounts(got.value) : null;

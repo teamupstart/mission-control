@@ -25,7 +25,7 @@ const KEYS = {
 const NEW_TASK_MOD = "mission-control-new-task";
 const DAEMONS_FILE = "mods/mission-control-panels/daemons.json";
 
-// A tree read waits up to 50 s for a change; exec's own limit sits above that.
+// A tree read waits up to 50 s for a change; curl's limit sits above that.
 const TREE_TIMEOUT_MS = 70000;
 const CALL_TIMEOUT_MS = 30000;
 const ANSWER_TIMEOUT_MS = 20000;
@@ -36,8 +36,7 @@ const wait = (cx, ms) => new Promise((resolve) => cx.timer.after(ms, () => resol
 
 const str = (value) => (typeof value === "string" ? value : "");
 
-// The usable profiles in a daemons.json text: each needs an id and an mctl argv. Anything else
-// in the file is skipped, so one bad entry never hides the others.
+// Keep earlier profiles visible so they can tell the operator to register again.
 function parseDaemons(source) {
   let doc = null;
   try { doc = JSON.parse(source); } catch (e) { return []; }
@@ -45,14 +44,13 @@ function parseDaemons(source) {
   const out = [];
   for (const d of list) {
     if (!d || typeof d.id !== "string" || d.id === "") continue;
-    if (!Array.isArray(d.mctl) || d.mctl.length === 0 || !d.mctl.every((a) => typeof a === "string")) continue;
     if (out.some((p) => p.id === d.id)) continue;
     out.push({
       id: d.id,
       label: str(d.label) || d.id,
       title: str(d.title) || "Mission Control",
       url: str(d.url),
-      mctl: d.transport === "installed-mctl" ? d.mctl : [],
+      tokenFile: str(d.tokenFile),
       key: str(d.key),
     });
   }
@@ -88,13 +86,14 @@ function labelTone(label) {
 // ---- Failures, as the person reads them
 
 // What went wrong, as the person reads it: what is the matter, then what to do. Keyed by the
-// reason mctl herdr prints beside its own error text, which is for a terminal, not here.
+// transport failure, so the panel can give a short recovery message.
 const TROUBLE = {
-  "no-mctl": ["Set up the installed mctl for these panels.", "Run Setup in Mission Control again to register this daemon."],
-  "no-run": ["mctl couldn't start.", "Run mctl doctor in a terminal, then run Setup again."],
+  "no-profile": ["Connect these panels to Mission Control.", "Run Setup in Mission Control again to register this daemon."],
+  "no-run": ["The panels couldn't connect.", "Run Setup in Mission Control again."],
   unreachable: ["Mission Control isn't running.", "Open it and this panel fills in on its own."],
-  token: ["Mission Control didn't accept mctl.", "Run mctl doctor in a terminal."],
+  token: ["Mission Control didn't accept the panels' connection.", "Run Setup in Mission Control again."],
   "preview-off": ["Headless mode is off.", "Turn it on in Mission Control's feature flags."],
+  "update-daemon": ["Update Mission Control to connect these panels.", "This daemon does not have the Herdr routes."],
   unreadable: ["These panels and Mission Control are out of step.", "Run Setup in Mission Control again."],
 };
 
@@ -110,27 +109,49 @@ function troubleLine(profile, trouble) {
   return profile ? profile.label + ": " + trouble.title : trouble.title;
 }
 
-// ---- mctl
+// ---- Daemon HTTP
 
-// Run the profile's mctl and read what it printed. stdout is JSON whatever the exit code: an
-// answer, or a failure with its reason and the daemon's words.
-async function runMctl(profile, args, timeout) {
-  if (!profile || !Array.isArray(profile.mctl) || profile.mctl.length === 0) {
-    return { ok: false, value: null, reason: "no-mctl", error: null };
+// Herdr's mod runtime provides exec. Pass the token through curl's stdin, outside argv and
+// the mod's JS. Disable curl config, redirects and proxies, and only contact loopback.
+const CURL_DAEMON = [
+  'LC_ALL=C; export LC_ALL',
+  'IFS= read -r token < "$1" || [ -n "$token" ] || exit 78',
+  'case "$token" in ""|*[![:print:]]*) exit 78 ;; esac',
+  'shift',
+  'printf "x-harness-token: %s\\n" "$token" | /usr/bin/curl --disable --silent --show-error --noproxy "*" --proto "=http" --header @- --header "x-harness-surface: cli" --write-out "\\n%{http_code}" "$@"',
+].join("\n");
+
+function failedCall(reason, error) {
+  return { ok: false, value: null, reason: reason, error: error || null };
+}
+
+async function daemonCall(profile, path, timeout, body) {
+  if (!profile || !profile.tokenFile.startsWith("/") || !/^http:\/\/127\.0\.0\.1:\d+$/.test(profile.url)) {
+    return failedCall("no-profile");
   }
+  const args = ["-c", CURL_DAEMON, "mission-control", profile.tokenFile, "--max-time", String(timeout / 1000)];
+  if (body !== undefined) args.push("--header", "content-type: application/json", "--data-binary", JSON.stringify(body));
+  args.push("--url", profile.url + path);
   try {
-    const r = await exec(profile.mctl[0], profile.mctl.slice(1).concat(args), { timeout: timeout });
+    const r = await exec("/bin/sh", args, { timeout: timeout + 2000 });
+    if (r.code === 78) return failedCall("token");
+    if (r.code !== 0) return failedCall("unreachable");
+    const marker = r.stdout.lastIndexOf("\n");
+    const status = Number(r.stdout.slice(marker + 1));
     let value = null;
-    try { value = JSON.parse(r.stdout); } catch (e) { value = null; }
-    if (r.code === 0 && value) return { ok: true, value: value, reason: null, error: null };
-    return {
-      ok: false,
-      value: value,
-      reason: value && value.ok === false && typeof value.reason === "string" ? value.reason : null,
-      error: value && typeof value.error === "string" ? value.error : (r.stderr || "").trim() || null,
-    };
+    try { value = JSON.parse(r.stdout.slice(0, marker)); } catch (e) { /* non-JSON response */ }
+    if (status === 401) return failedCall("token");
+    if (status === 404 && value && value.feature === "headless-mode") return failedCall("preview-off");
+    if (status === 404 && !value) return failedCall("update-daemon");
+    if (status >= 200 && status < 300 && value && typeof value === "object") {
+      return { ok: true, value: value, reason: null, error: null };
+    }
+    if (status >= 200 && status < 300) {
+      return failedCall(path.startsWith("/dispatch/herdr/") ? "update-daemon" : "unreadable");
+    }
+    return failedCall("other", value && typeof value.error === "string" ? value.error : null);
   } catch (e) {
-    return { ok: false, value: null, reason: "no-run", error: String(e && e.message ? e.message : e) };
+    return failedCall("no-run");
   }
 }
 

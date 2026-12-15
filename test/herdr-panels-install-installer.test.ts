@@ -35,7 +35,7 @@ function shippedHome(): string {
 const depsFor = (home: string, env: NodeJS.ProcessEnv = {}, overrides: Partial<HerdrPanelsDeps> = {}): HerdrPanelsDeps => ({
   env: { HERDR_APP_HOME: home, ...env },
   home: "/unused",
-  mctlArgv: () => ["/bin/mctl"],
+  tokenFile: "/prod/token",
   boardKey: () => KEY,
   panelMods: () => FAKE_MODS,
   ...overrides,
@@ -66,7 +66,7 @@ test("installing writes the mods, the profile, the cloned tab bar, the layout an
 
   for (const mod of FAKE_MODS) assert.equal(read(home, `mods/${mod.name}/main.js`), mod.main);
   assert.deepEqual(parseDaemons(read(home, "mods/mission-control-panels/daemons.json")).daemons, [
-    { id: "prod", label: "prod", title: "Mission Control", url: "http://127.0.0.1:7317", mctl: ["/bin/mctl"], transport: "installed-mctl", key: KEY },
+    { id: "prod", label: "prod", title: "Mission Control", url: "http://127.0.0.1:7317", tokenFile: "/prod/token", key: KEY },
   ]);
 
   const tabs = "mods/mission-control-tabs";
@@ -196,11 +196,11 @@ test("a missing keys.json is not created: Herdr gives an untouched file its defa
 test("a labelled install adds a second daemon beside the first and shares the mods and layout", () => {
   const home = shippedHome();
   installHerdrPanels(depsFor(home, { MISSION_PORT: "7317" }));
-  const dev = installHerdrPanels(depsFor(home, { MISSION_PORT: "7417", MISSION_HERDR_APP_LABEL: "dev" }, { mctlArgv: () => ["/dev/mctl"], boardKey: () => "d".repeat(64) }));
+  const dev = installHerdrPanels(depsFor(home, { MISSION_PORT: "7417", MISSION_HERDR_APP_LABEL: "dev" }, { tokenFile: "/dev/token", boardKey: () => "d".repeat(64) }));
   assert.equal(dev.ok, true);
-  assert.deepEqual(parseDaemons(read(home, "mods/mission-control-panels/daemons.json")).daemons.map((daemon) => [daemon.id, daemon.title, daemon.url, daemon.mctl]), [
-    ["prod", "Mission Control", "http://127.0.0.1:7317", ["/bin/mctl"]],
-    ["dev", "Mission Control (dev)", "http://127.0.0.1:7417", ["/dev/mctl"]],
+  assert.deepEqual(parseDaemons(read(home, "mods/mission-control-panels/daemons.json")).daemons.map((daemon) => [daemon.id, daemon.title, daemon.url, daemon.tokenFile]), [
+    ["prod", "Mission Control", "http://127.0.0.1:7317", "/prod/token"],
+    ["dev", "Mission Control (dev)", "http://127.0.0.1:7417", "/dev/token"],
   ]);
   assert.equal(existsSync(join(home, "layouts", "mission-control-dev.json")), false);
 });
@@ -231,13 +231,18 @@ test("the old sidebar layout is removed when it names this daemon's board mod", 
   assert.equal(existsSync(join(home, "layouts", "mission-control-dev.json")), false);
 });
 
-test("without mctl nothing is written and the answer says what to run", () => {
+test("Setup asks to register profiles from a CLI-based install again", () => {
   const home = shippedHome();
-  const before = snapshot(home);
-  const result = installHerdrPanels(depsFor(home, {}, { mctlArgv: () => null }));
-  assert.equal(result.ok, false);
-  assert.match(result.warnings[0] ?? "", /mctl setup/);
-  assert.deepEqual(snapshot(home), before);
+  const deps = depsFor(home);
+  installHerdrPanels(deps);
+  const profiles = join(home, "mods", "mission-control-panels", "daemons.json");
+  const previous = JSON.parse(readFileSync(profiles, "utf8"));
+  previous.daemons[0].mctl = ["/bin/mctl"];
+  delete previous.daemons[0].tokenFile;
+  writeFileSync(profiles, JSON.stringify(previous));
+  assert.deepEqual(herdrPanelsStatus(deps).problems, ["register the prod daemon again to connect to the daemon"]);
+  assert.equal(installHerdrPanels(deps).ok, true);
+  assert.equal(herdrPanelsStatus(deps).installed, true);
 });
 
 test("the status names what is missing or stale, and is clean after an install", () => {

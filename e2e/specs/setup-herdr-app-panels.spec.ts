@@ -1,6 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { panelMods } from "../../src/server/herdr-panels/mods.ts";
+import { loadPanel } from "../../test/helpers/herdr-panels-harness.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { expectRowStatus, openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 
@@ -65,22 +69,30 @@ test("Setup adds the Mission Control panels to the Herdr app's home and the row 
   const keys = JSON.parse(readFileSync(path("keys.json"), "utf8")) as Record<string, Record<string, string>>;
   expect(keys["layout:mission-control"]).toEqual({ "cmd-alt-i": "mission-control-tabs.inbox" });
 
-  // The daemon's profile: prod, with the mctl the panels run and the key it answers with.
+  // The profile contains the daemon address and token-file path, never the raw daemon token.
   const key = readFileSync(join(daemon.home, "herdr-board.key"), "utf8").trim();
   expect(key).toMatch(/^[0-9a-f]{64}$/);
-  const profiles = JSON.parse(readFileSync(path("mods", "mission-control-panels", "daemons.json"), "utf8")) as {
-    daemons: Array<{ id: string; label: string; mctl: string[]; key: string }>;
+  const text = readFileSync(path("mods", "mission-control-panels", "daemons.json"), "utf8");
+  expect(JSON.parse(text)).toMatchObject({
+    daemons: [{ id: "prod", label: "prod", url: daemon.baseURL, tokenFile: join(daemon.home, "token"), key }],
+  });
+  expect(text).not.toContain(readFileSync(join(daemon.home, "token"), "utf8").trim());
+
+  const status = panelMods().find((mod) => mod.name === "mission-control-status")!;
+  const execCommand = async (file: string, args: string[]) => {
+    const { stdout, stderr } = await promisify(execFile)(file, args);
+    return { code: 0, stdout, stderr };
   };
-  expect(profiles.daemons).toHaveLength(1);
-  const profile = profiles.daemons[0]!;
-  expect(profile).toMatchObject({ id: "prod", label: "prod", transport: "installed-mctl", key });
-  expect(profile.mctl).toEqual([
-    "/usr/bin/env",
-    "-u", "MISSION_API_TOKEN",
-    "-u", "MISSION_API_TOKEN_FILE",
-    `MISSION_PORT=${new URL(daemon.baseURL).port}`,
-    `MISSION_HOME=${daemon.home}`,
-    expect.stringMatching(/^PATH=/),
-    join(daemon.home, "bin", "mctl"),
-  ]);
+  const panel = loadPanel({ ...status, main: readFileSync(path("mods", status.name, "main.js"), "utf8") }, { execCommand });
+  const profile = JSON.parse(text).daemons[0];
+  const tree = await panel.helpers.daemonCall(profile, "/dispatch/herdr/tree", 10_000);
+  expect(tree).toMatchObject({ ok: true, value: { needsYou: [], groups: [] } });
+  const options = await panel.helpers.daemonCall(profile, "/dispatch/herdr/options", 10_000, { cwd: daemon.repo });
+  expect(options.ok).toBe(true);
+  const health = await panel.helpers.daemonCall(profile, "/dispatch/inbox?repo=%2A", 10_000);
+  expect(health).toMatchObject({ ok: true, value: { global: { running: 0 } } });
+  const wrongToken = join(daemon.home, "wrong-herdr-token");
+  writeFileSync(wrongToken, "wrong-token\n", { mode: 0o600 });
+  const refused = await panel.helpers.daemonCall({ ...profile, tokenFile: wrongToken }, "/dispatch/herdr/tree", 10_000);
+  expect(refused).toMatchObject({ ok: false, reason: "token" });
 });

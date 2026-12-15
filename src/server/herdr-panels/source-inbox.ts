@@ -69,13 +69,13 @@ function keyAction(stroke, typing, need) {
   return null;
 }
 
-// The mctl arguments for one answer: the board key the daemon gave this install, the row, the action.
-function answerArgs(boardKey, need, action, fields) {
-  const args = ["herdr", "answer", "--key", boardKey, "--task", need.taskId, "--review", need.request.reviewId, "--action", action];
-  for (const name of ["option", "text", "revision"]) {
-    if (typeof fields[name] === "string") args.push("--" + name, fields[name]);
-  }
-  return args;
+// The daemon answer carries the separate board key alongside the selected action.
+function answerBody(boardKey, need, action, fields) {
+  const answer = { taskId: need.taskId, reviewId: need.request.reviewId, action: action };
+  if (typeof fields.option === "string") answer.option = fields.option;
+  if (typeof fields.text === "string") answer.text = fields.text;
+  if (typeof fields.revision === "string") answer.revisionHash = fields.revision;
+  return { key: boardKey, answer: answer };
 }
 
 // The line under an open card that says which keys work on it.
@@ -209,7 +209,7 @@ export default class MissionControlInbox extends View {
     this.reads.set(key, { state: "loading" });
     const profile = this.profile();
     cx.spawn(async (cx) => {
-      const got = await runMctl(profile, ["herdr", "request", need.request.reviewId, "--json"], CALL_TIMEOUT_MS);
+      const got = await daemonCall(profile, "/dispatch/herdr/requests/" + encodeURIComponent(need.request.reviewId), CALL_TIMEOUT_MS);
       if (got.ok && typeof got.value.text === "string") this.reads.set(key, { state: "ready", text: got.value.text });
       else this.reads.set(key, { state: "error", error: got.error || troubleFor(got).title });
       cx.notify();
@@ -225,7 +225,7 @@ export default class MissionControlInbox extends View {
     cx.notify();
   }
 
-  // Send one answer through mctl with the install's key; the daemon settles it as the Claude Code
+  // Send one answer with the install's key; the daemon settles it as the Claude Code
   // pane's would. The card shows as answered at once and comes back with the daemon's words if
   // the daemon refuses.
   answer(cx, need, action, fields) {
@@ -242,7 +242,7 @@ export default class MissionControlInbox extends View {
     this.answered.add(key);
     cx.notify();
     cx.spawn(async (cx) => {
-      const got = await runMctl(profile, answerArgs(profile.key, need, action, fields), ANSWER_TIMEOUT_MS);
+      const got = await daemonCall(profile, "/dispatch/herdr/answers", ANSWER_TIMEOUT_MS, answerBody(profile.key, need, action, fields));
       this.sending.delete(key);
       if (!got.ok) {
         this.answered.delete(key);

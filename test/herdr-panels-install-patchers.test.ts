@@ -259,22 +259,22 @@ test("keys: a second run adds nothing and returns the file untouched; a broken f
   assert.match(patchKeys("[]", DEFAULT_CHORDS).error ?? "", /not an object/);
 });
 
-test("daemons: prod when no label is set, the label otherwise, with this daemon's url, mctl and key", () => {
-  const prod = daemonEntry({ MISSION_PORT: "7317" }, ["/bin/mctl"], "k1");
-  assert.deepEqual(prod, { id: "prod", label: "prod", title: "Mission Control", url: "http://127.0.0.1:7317", mctl: ["/bin/mctl"], transport: "installed-mctl", key: "k1" });
-  const dev = daemonEntry({ MISSION_PORT: "7417", MISSION_HERDR_APP_LABEL: " Dev Stack " }, ["/dev/mctl"], "k2");
-  assert.deepEqual(dev, { id: "dev-stack", label: "dev-stack", title: "Mission Control (dev-stack)", url: "http://127.0.0.1:7417", mctl: ["/dev/mctl"], transport: "installed-mctl", key: "k2" });
+test("daemons: prod when no label is set, the label otherwise, with this daemon's url, token file and key", () => {
+  const prod = daemonEntry({ MISSION_PORT: "7317" }, "/prod/token", "k1");
+  assert.deepEqual(prod, { id: "prod", label: "prod", title: "Mission Control", url: "http://127.0.0.1:7317", tokenFile: "/prod/token", key: "k1" });
+  const dev = daemonEntry({ MISSION_PORT: "7417", MISSION_HERDR_APP_LABEL: " Dev Stack " }, "/dev/token", "k2");
+  assert.deepEqual(dev, { id: "dev-stack", label: "dev-stack", title: "Mission Control (dev-stack)", url: "http://127.0.0.1:7417", tokenFile: "/dev/token", key: "k2" });
 });
 
 test("daemons: an upsert keeps the other entries, replaces its own and tolerates a damaged file", () => {
-  const prod = daemonEntry({ MISSION_PORT: "7317" }, ["/bin/mctl"], "k1");
-  const dev = daemonEntry({ MISSION_PORT: "7417", MISSION_HERDR_APP_LABEL: "dev" }, ["/dev/mctl"], "k2");
+  const prod = daemonEntry({ MISSION_PORT: "7317" }, "/prod/token", "k1");
+  const dev = daemonEntry({ MISSION_PORT: "7417", MISSION_HERDR_APP_LABEL: "dev" }, "/dev/token", "k2");
   const one = upsertDaemon(null, prod);
   const two = upsertDaemon(one, dev);
   assert.deepEqual(parseDaemons(two), { version: 1, daemons: [prod, dev] });
-  const moved = upsertDaemon(two, { ...prod, mctl: ["/new/mctl"] });
-  assert.deepEqual(parseDaemons(moved).daemons.map((daemon) => [daemon.id, daemon.mctl]), [["prod", ["/new/mctl"]], ["dev", ["/dev/mctl"]]]);
-  assert.equal(upsertDaemon(moved, { ...prod, mctl: ["/new/mctl"] }), moved);
+  const moved = upsertDaemon(two, { ...prod, tokenFile: "/new/token" });
+  assert.deepEqual(parseDaemons(moved).daemons.map((daemon) => [daemon.id, daemon.tokenFile]), [["prod", "/new/token"], ["dev", "/dev/token"]]);
+  assert.equal(upsertDaemon(moved, { ...prod, tokenFile: "/new/token" }), moved);
   assert.deepEqual(parseDaemons(upsertDaemon("{ broken", prod)).daemons, [prod]);
   assert.deepEqual(parseDaemons(JSON.stringify({ daemons: [{ id: 1 }, prod] })).daemons, [prod]);
 });

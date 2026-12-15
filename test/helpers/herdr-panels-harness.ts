@@ -2,12 +2,18 @@ import type { PanelMod } from "../../src/server/herdr-panels/mods.ts";
 
 /**
  * Runs a generated panel mod's `main.js` with Herdr's modules stubbed, as the earlier board test did
- * runs the old board: the code under test is the text that ships. `exec` answers `mctl` from a
+ * runs the old board: the code under test is the text that ships. `exec` answers HTTP calls from a
  * function the test gives; `run`, `notify`, `setBadge` and the rest record what the mod asked for.
  */
 
 export type Reply = { code: number; stdout?: string; stderr?: string };
-export type ExecHandler = (argv: string[]) => Reply | Promise<Reply> | undefined;
+export interface DaemonRequest {
+  url: string;
+  path: string;
+  tokenFile: string;
+  body?: Record<string, unknown>;
+}
+export type ExecHandler = (request: DaemonRequest) => Reply | Promise<Reply> | undefined;
 
 export interface Cx {
   spawn(task: (cx: Cx) => Promise<void> | void): void;
@@ -30,6 +36,7 @@ export interface Field {
 
 export interface LoadOptions {
   exec?: ExecHandler;
+  execCommand?: (file: string, args: string[]) => Promise<Reply>;
   /** daemons.json text; absent means the file is missing. */
   daemons?: string | null;
   shared?: Map<string, unknown>;
@@ -55,7 +62,7 @@ export const settle = async (): Promise<void> => {
 /** One mctl profile, as daemons.json holds it. */
 export const profile = (id: string, over: Record<string, unknown> = {}) => ({
   id, label: id, title: id === "prod" ? "Mission Control" : `Mission Control (${id})`,
-  url: id === "prod" ? "http://127.0.0.1:7317" : "http://127.0.0.1:7417", mctl: [`/bin/mctl-${id}`], key: `key-${id}`, transport: "installed-mctl", ...over,
+  url: id === "prod" ? "http://127.0.0.1:7317" : "http://127.0.0.1:7417", tokenFile: `/state/${id}/token`, key: `key-${id}`, ...over,
 });
 export const daemonsJson = (...profiles: Array<Record<string, unknown>>) => JSON.stringify({ version: 1, daemons: profiles });
 
@@ -86,6 +93,7 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
 
   const ran: Array<[string, Record<string, unknown>]> = [];
   const execs: string[][] = [];
+  const requests: DaemonRequest[] = [];
   const notified: Array<Record<string, unknown>> = [];
   const sounds: string[] = [];
   const badges: Array<string | null> = [];
@@ -129,8 +137,18 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
   const exec = async (file: string, args: string[]): Promise<Reply> => {
     const argv = [file, ...args];
     execs.push(argv);
+    if (options.execCommand) return options.execCommand(file, args);
     if (file === "open") return { code: 0, stdout: "" };
-    return (await options.exec?.(argv)) ?? new Promise<Reply>(() => {});
+    const url = new URL(args[args.indexOf("--url") + 1]!);
+    const data = args.indexOf("--data-binary");
+    const request: DaemonRequest = {
+      url: url.origin,
+      path: url.pathname + url.search,
+      tokenFile: args[3]!,
+      ...(data === -1 ? {} : { body: JSON.parse(args[data + 1]!) }),
+    };
+    requests.push(request);
+    return (await options.exec?.(request)) ?? new Promise<Reply>(() => {});
   };
 
   const stubs: Record<string, unknown> = {
@@ -178,7 +196,7 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
   return {
     mod: instance,
     helpers: loaded.helpers,
-    cx, store, drawn, trace, handlers, hovers, openChanges, keyHandlers, ran, execs, notified, sounds, badges, overlays, closed, afters, intervals, fields,
+    cx, store, drawn, trace, handlers, hovers, openChanges, keyHandlers, ran, execs, requests, notified, sounds, badges, overlays, closed, afters, intervals, fields,
     get notifies() { return notifies; },
     setVisible: (value: boolean) => void (visible = value),
     setCwd: (value: string | null) => void (cwd = value),
@@ -203,8 +221,12 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
 
 export type Panel = ReturnType<typeof loadPanel>;
 
-export const json = (value: unknown): Reply => ({ code: 0, stdout: JSON.stringify(value) });
-export const failed = (reason: string, error: string): Reply => ({ code: 1, stdout: JSON.stringify({ ok: false, reason, error }), stderr: `mctl: ${error}` });
+export const json = (value: unknown): Reply => ({ code: 0, stdout: JSON.stringify(value) + "\n200" });
+export const failed = (reason: string, error: string): Reply => {
+  if (reason === "unreachable") return { code: 7, stderr: error };
+  if (reason === "preview-off") return { code: 0, stdout: JSON.stringify({ error, feature: "headless-mode" }) + "\n404" };
+  return { code: 0, stdout: JSON.stringify({ error }) + "\n409" };
+};
 
 /** A tree with the given needs and groups. */
 export const treeOf = (needsYou: unknown[] = [], groups: unknown[] = [], seq = 1, residents: unknown[] = [], canStartResidents = true) =>

@@ -36,11 +36,8 @@ Setup's **Herdr app** service (`herdr-app-layout`, button **Add the Mission Cont
 writes the panels into the Herdr app's home, `HERDR_APP_HOME` or `~/.config/herdr-app`. From a
 checkout, `npm run herdr:install` does the same install without the dashboard or a daemon; it also
 writes the board key into the state home (`MISSION_HOME`). Point both variables at scratch folders
-to try it without touching the real ones. Both installers use the installed Mission Control CLI.
-They resolve `mctl` on the login shell's PATH, with the app shim at `~/.local/bin/mctl` as a
-fallback. Setup checks `mctl herdr --help` before writing files. If the selected CLI predates
-`mctl herdr`, update Mission Control and run Setup again. Re-register each existing prod or dev
-profile once to switch it to the installed CLI.
+to try it without touching the real ones. Re-register any profile created by an earlier CLI-based
+integration. Setup can register a profile before its daemon starts.
 
 Setup writes these files:
 
@@ -73,15 +70,14 @@ an earlier height (`EARLIER_STATUS_BAR_PX`); Setup changes only that height and 
 the person's arrangement, and the doctor reports the old height until it does. A height the person
 chose themselves is left alone.
 
-The panels never hold the daemon token. They run `mctl herdr ...` through the app's `exec`, which
-reads the selected daemon's token itself, and share state through the app's `shared()` and `setShared()` under the
-keys `mission-control.daemon`, `.tree`, `.health`, `.needs` and `.focus-request`. An approval the
-`mctl` caller is refused (a plan or review) is answered as the board caller `herdr-board`, with a
-key in `herdr-board.key` (mode 0600, compared in constant time) that the installer puts in
-`daemons.json`.
+The panels call the daemon's loopback HTTP API through Herdr's `exec`. The profile records
+where the token file lives, and the HTTP client reads the current token for each call. The
+panels share state through the app's `shared()` and `setShared()` under the keys
+`mission-control.daemon`, `.tree`, `.health`, `.needs` and `.focus-request`. Inbox decisions
+also send the board key from `daemons.json`, which the daemon checks against `herdr-board.key`.
 
 Setup reports the row as installed only when all five mods, the patched tab bar, the patched
-layout and this daemon's installed CLI profile in `daemons.json` are present.
+layout and this daemon's profile with a token-file path are present.
 
 ### The Sessions panel
 
@@ -93,7 +89,7 @@ A row leads with its harness's icon (Herdr's own `icons/claude.svg`, `codex.svg`
 `pi.svg`) with a state dot, then the title with one pill at the right, then one muted line:
 repository, branch, time running and cost. The pill is `working` or `idle` while a task runs, and
 `needs you`, `blocked` or `failed` in its place when the person owes it attention. A click on the
-title or that line focuses the task's Herdr terminal, or opens it through `mctl herdr open`. A task
+title or that line focuses the task's Herdr terminal, or asks the daemon to open it. A task
 with no session to show, such as every task on a daemon older than the Herdr routes, opens the
 dashboard.
 
@@ -102,8 +98,7 @@ each attached repository's. A line has the state's mark (open, merged or closed,
 colours), `repo #number` and, while the pull request is open, its CI ("checks passing", "checks
 failing", "checks running"). A merged or closed pull request says so instead. A click opens it in the
 browser and leaves the terminal alone. The tree's `prs` come from the inbox item's `prs`, which the
-daemon reads from the task's per-repository records and the session's live state. An older daemon
-sends only `pr`; `mctl` then takes its state from the live session that watches it (`/api/sessions`), or calls it open when it reports checks, and lists it without a state otherwise (a merged or closed pull request of an ended session).
+daemon reads from the task's per-repository records and the session's live state.
 
 A task with an after-work run then shows one folded line: the Workflow, "Round 2 of 3" and the
 stage it is on ("Review (2/4)"). A click unfolds it into the round meter (a pip per round the run may
@@ -118,7 +113,7 @@ its status, and the reason when it was skipped. Steps are the dashboard ladder's
 
 The Residents tab lists the residents with a live run first (a `working`, `idle` or `paused` pill,
 the model and "next run in 12m"), then the ones available to run, each with a green **Run**. Run,
-and every row of the **New resident** list beside **New task**, call `mctl resident start <id>`,
+and every row of the **New resident** list beside **New task**, call the daemon's resident launch route,
 which launches the profile with its saved settings. The roster comes from the tree, which reads it
 as `mctl resident ls` does. Run controls for a live run (run now, pause) are not in the panel yet.
 
@@ -140,40 +135,26 @@ dashboard. A daemon that does not list the models draws no Model field.
 daemons can share one Herdr app. An unlabelled install is `prod`. The dev stack uses `dev`:
 `npm run dev:headless-mode -- --herdr-app` turns on Headless mode, sends Claude workers to the Herdr
 app and adds "Mission Control (dev)" beside `prod`; pick it in the status bar. Each profile
-runs the installed CLI with its own daemon port and state directory, so both profiles can use the
-same executable. The dev stack needs an installed CLI that supports `mctl herdr`.
+uses its own daemon address and token file.
 
-## Routes and `mctl herdr`
+## Daemon routes
 
-All behind `headless-mode`, under the daemon token:
+The dispatch routes require Headless mode and the daemon token.
 
-| Route | `mctl herdr` | Purpose |
-|---|---|---|
-| `GET /dispatch/herdr/tree` | `tree` | The tree: Needs you and sessions by group. `?since=<seq>` long-polls up to 50 seconds, and `seq` changes only when the content does |
-| `POST /dispatch/herdr/answers` | `answer` | Settle a request as the board caller |
-| `GET /dispatch/herdr/requests/:reviewId` | `request` | The full text of one request |
-| `POST /dispatch/herdr/sessions/:id/open` | `open` | Show a session's terminal in the app |
-| `POST /dispatch/herdr/options` | `options` | The New task pages: repositories, workflows, agents and models |
-| `POST /dispatch/herdr/tasks` | `file` | File a task without a home session |
+| Route | Purpose |
+|---|---|
+| `GET /dispatch/herdr/tree` | Needs you and sessions by group. `?since=<seq>` long-polls up to 50 seconds |
+| `POST /dispatch/herdr/answers` | Settle a request as the board caller |
+| `GET /dispatch/herdr/requests/:reviewId` | Full text of one request |
+| `POST /dispatch/herdr/sessions/:id/open` | Show a session's terminal in the app |
+| `POST /dispatch/herdr/options` | Repositories, workflows, agents and models for New task |
+| `POST /dispatch/herdr/tasks` | File a task without a home session |
+| `GET /dispatch/inbox?repo=%2A` | Global counts and Foreman status |
+| `POST /dispatch/residents/profiles/:id/launch` | Launch a resident and read the same launch until it settles |
 
-Filing goes through the same checks as a home-dispatched draft, so a refusal reads the same (for
-example, a `ship` task refused for Live delivery trust). Terminal access sits behind the
-`herdr-panels/terminals.ts` seam, so the dispatch code never imports the terminal backends.
-
-### Against an older Mission Control
-
-When the daemon predates the `/dispatch/herdr` routes, the installed `mctl herdr`
-falls back to what every headless daemon serves: the tree and a request's text come from
-`/dispatch/inbox`, and Foreman in `mctl status --json` comes from `/api/foreman/status`. Requests
-show as answered in the dashboard (no inline buttons), sessions are not listed, and answering
-inline, opening a session, the New task form and its options, and report that Mission Control needs
-updating. A run's pipeline is read as the dashboard reads it
-(the task's session from `/dispatch/sessions`, its newest run from `/api/workflow-runs?session=`,
-and the run's detail), because the older inbox sends stages only for an open run and a finished run
-would show none. Rounds read `Round 1 of 15`, the repair budget itself. Residents come from the roster route behind `mctl resident ls` (`/dispatch/residents/profiles`)
-when the daemon has it, with live status, next run and a working Run. A daemon older than that lists
-the profiles from `/api/residents/profiles`, all as available, and launching one reports that
-Mission Control needs updating. A daemon that has the routes never takes this path.
+Filing uses the same checks as a home-dispatched draft. Terminal access sits behind
+`herdr-panels/terminals.ts`. If the selected daemon predates the Herdr routes, the panels
+ask you to update that daemon.
 
 ## Claude sessions inside the app
 

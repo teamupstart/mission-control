@@ -148,23 +148,23 @@ test("no dot on Running when nothing waits on the person", async () => {
   assert.equal(p.drawn.includes("tab-needs"), false);
 });
 
-test("clicking a row focuses its Herdr terminal; one with only an argv goes through mctl herdr open; one with neither opens the dashboard", async () => {
+test("clicking a row focuses its Herdr terminal; one with only an argv goes through the daemon open route; one with neither opens the dashboard", async () => {
   const p = await open([group("a", "/w/a", [
     task("t-term", "Running", "running", { sessions: [session("s1", { terminal: "t7" })] }),
     task("t-open", "Running", "running", { sessions: [session("s2")] }),
     task("t-none", "Running", "running", { sessions: [session("s3", { openable: false })] }),
-  ])], { exec: (argv) => (argv.includes("open") ? json({ ok: true }) : undefined) });
+  ])], { exec: (argv) => (argv.path.endsWith("/open") ? json({ ok: true }) : undefined) });
   p.handlers.get("task-t-term")!({}, p.cx);
   assert.deepEqual(p.ran, [["pane.focus", { terminal: "t7" }]]);
   p.handlers.get("task-t-open")!({}, p.cx);
   await settle();
-  assert.deepEqual(p.execs.filter((argv) => argv.includes("open") && argv[0] !== "open"), [["/bin/mctl-prod", "herdr", "open", "s2"]]);
+  assert.deepEqual(p.requests.filter((request) => request.path.endsWith("/open")), [{ url: "http://127.0.0.1:7317", path: "/dispatch/herdr/sessions/s2/open", tokenFile: "/state/prod/token", body: {} }]);
   p.handlers.get("task-t-none")!({}, p.cx);
   assert.deepEqual(p.execs.filter((argv) => argv[0] === "open"), [["open", "http://127.0.0.1:7317/"]]);
   assert.equal(p.ran.length, 1, "nothing else moves");
 });
 
-test("a session mctl cannot open says so", async () => {
+test("a session the daemon cannot open says so", async () => {
   const p = await open([group("a", "/w/a", [task("t", "Running", "running", { sessions: [session("s2")] })])], { exec: () => failed("other", "That session has ended.") });
   p.handlers.get("task-t")!({}, p.cx);
   await settle();
@@ -238,18 +238,19 @@ test("the Residents tab draws the running ones with their pill and next run, abo
   assert.equal(p.drawn.includes("run-a"), false, "a running resident has no Run");
 });
 
-test("Run launches a resident by its id through mctl resident start, and says it started", async () => {
-  const p = await open([], { residents: [resident("r-7", { name: "Tech Lead" })], exec: (argv) => (argv.includes("start") ? json({ state: "launched" }) : undefined) });
+test("Run launches a resident by its id through the daemon launch route, and says it started", async () => {
+  const p = await open([], { residents: [resident("r-7", { name: "Tech Lead" })], exec: (argv) => (argv.path.endsWith("/launch") ? json({ state: "launched" }) : undefined) });
   p.handlers.get("tab-residents")!({}, p.cx);
   p.render();
   p.handlers.get("run-r-7")!({}, p.cx);
   await settle();
-  assert.deepEqual(p.execs.filter((argv) => argv.includes("start")), [["/bin/mctl-prod", "resident", "start", "r-7", "--json"]]);
+  assert.deepEqual(p.requests.map((request) => request.path), ["/dispatch/residents/profiles/r-7/launch"]);
+  assert.equal(p.requests[0]!.body?.controlSessions, false);
   assert.equal(p.notified[0]!.title, "Started Tech Lead");
 });
 
-test("a resident mctl cannot start says why", async () => {
-  const p = await open([], { residents: [resident("r-7", { name: "Tech Lead" })], exec: () => ({ code: 1, stdout: "", stderr: "mctl resident start: that profile is archived" }) });
+test("a resident the daemon cannot start says why", async () => {
+  const p = await open([], { residents: [resident("r-7", { name: "Tech Lead" })], exec: () => (failed("other", "that profile is archived")) });
   p.handlers.get("tab-residents")!({}, p.cx);
   p.render();
   p.handlers.get("run-r-7")!({}, p.cx);
@@ -258,20 +259,20 @@ test("a resident mctl cannot start says why", async () => {
   assert.match(String(p.notified[0]!.body), /archived/);
 });
 
-test("on an older daemon Run asks to update Mission Control and does not call mctl", async () => {
+test("on an older daemon Run asks to update Mission Control and sends no launch request", async () => {
   const p = await open([], { residents: [resident("r-7")], canStartResidents: false });
   p.handlers.get("tab-residents")!({}, p.cx);
   p.render();
   p.handlers.get("run-r-7")!({}, p.cx);
   await settle();
-  assert.equal(p.execs.some((argv) => argv.includes("start")), false);
+  assert.equal(p.requests.some((request) => request.path.endsWith("/launch")), false);
   assert.equal(p.notified[0]!.title, "Update Mission Control");
 });
 
 test("New resident lists the residents free to run, launches one on a click, and Back returns to the tab", async () => {
   const p = await open([group("a", "/w/a", [task("a1", "Running", "running")])], {
     residents: [resident("r-1", { status: "running" }), resident("r-2", { name: "PR watcher" })],
-    exec: (argv) => (argv.includes("start") ? json({ state: "launched" }) : undefined),
+    exec: (argv) => (argv.path.endsWith("/launch") ? json({ state: "launched" }) : undefined),
   });
   p.handlers.get("new-resident")!({}, p.cx);
   p.render();
@@ -281,7 +282,8 @@ test("New resident lists the residents free to run, launches one on a click, and
 
   p.handlers.get("run-r-2")!({}, p.cx);
   await settle();
-  assert.deepEqual(p.execs.filter((argv) => argv.includes("start")), [["/bin/mctl-prod", "resident", "start", "r-2", "--json"]]);
+  assert.deepEqual(p.requests.map((request) => request.path), ["/dispatch/residents/profiles/r-2/launch"]);
+  assert.equal(p.requests[0]!.body?.controlSessions, false);
   p.render();
   assert.ok(p.drawn.includes("task-a1"), "after a launch the panel is back on its tab");
 

@@ -291,21 +291,28 @@ test("Preflight reports the saved skill's missing migration note and accepts a c
   const { binding, session, scope } = await stageReviewedCandidate(h, candidate);
   registerDraftClaim(h, binding.noteKey, checkout, "criterion-reviewed-content");
   const first = await h.manager.submit(binding.id, { requestId: "submit-incomplete-draft" });
-  assert.equal(first.ok, false);
-  assert.match(first.message, /Preflight requires changes.*Add the required migration note/);
+  assert.equal(first.ok, true, JSON.stringify(first));
   const run = h.store.activeRunForBinding(binding.id)!;
-  const failed = h.store.latestSubmission(run.id)!;
-  assert.equal(failed.status, "failed");
-  assert.deepEqual(h.store.listAttempts(failed.id), []);
-  assert.deepEqual(h.store.listDeliveries(run.id), []);
+  assert.equal(run.status, "waiting_for_session");
+  assert.equal(run.currentPhase, "pull_request_draft_preflight");
+  const waiting = h.store.latestSubmission(run.id)!;
+  assert.equal(waiting.status, "waiting_for_session");
+  assert.deepEqual(h.store.listAttempts(waiting.id), []);
+  await waitFor(() => h.store.listDeliveries(run.id).some(d => d.kind === "pull_request_draft_preflight" && d.state === "delivered"),
+    "the draft preflight repair packet was not delivered");
+  const preflightDelivery = h.store.listDeliveries(run.id).find(d => d.kind === "pull_request_draft_preflight")!;
+  assert.match(preflightDelivery.payload, /Add the required migration note/);
 
   const read = await h.manager.pullRequestWriting.read(session, { ...scope, operation: "draft" });
   assert.equal(read.writing.markdown, selectedMarkdown);
   await fixture.setWriting("Use this only for new drafts.");
   const corrected = { ...candidate, body: `${candidate.body}\n\n${migrationNote}` };
   await h.manager.pullRequestWriting.stage(session, { ...scope, candidate: corrected, digest: read.writing.digest });
-  const next = await h.manager.resubmit(run.id, { requestId: "submit-corrected-draft", resubmitUnchanged: true });
+  const next = await h.manager.resubmit(run.id, { requestId: "submit-corrected-draft" });
   assert.ok(next.ok, JSON.stringify(next));
+  assert.equal(next.value.submission.round, 1);
+  assert.equal(next.value.submission.segment, 1);
+  assert.equal(next.value.submission.refinementReason, "pull_request_draft_preflight");
   const draft = WorkflowContextSnapshotSchema.parse(next.value.submission.context).pullRequestDraft;
   assert.deepEqual(draft?.candidate, corrected);
   assert.deepEqual(draft?.writing, read.writing);

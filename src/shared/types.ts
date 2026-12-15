@@ -1371,6 +1371,8 @@ export interface ForemanEpisode {
   /** Same key as the note: `agentSessionId` when known, else the synthetic id. */
   noteKey: string;
   sessionId: string;
+  /** Task owning the session when this episode was created, or null if taskless / pre-migration. */
+  taskId?: string | null;
   /** `Pending.marker` - the stable id of this waiting episode. */
   marker: string;
   situation: string;
@@ -3451,6 +3453,10 @@ export interface ReviewItem {
   snoozable?: boolean;
   /** Explicit workflow decision provenance. Absent on questions from before it was recorded. */
   workflowDecisionEligible?: boolean;
+  /** True when the desktop verified this review answer as an authoritative workflow decision. */
+  workflowDecisionVerified?: boolean;
+  /** Owning task id captured when this review was created, when the session had one. */
+  taskId?: string | null;
   /** The operator's "Remind me later", while snoozed and after it comes back. Absent if never. */
   snooze?: ReviewSnooze | null;
   /**

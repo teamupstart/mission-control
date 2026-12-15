@@ -44,17 +44,14 @@ test("matches .env and .env.* by basename only", () => {
   assert.equal(isEnvFileName("env"), false);
 });
 
-test("the legacy env scan skips examples only inside ignored directories", async () => {
-  const { main, slot } = fixture("lease-env-legacy-example-", { ".gitignore": IGNORES.replace("!.env.example\n", "") });
-  write(slot, "node_modules/pkg/.env.example", "PLACEHOLDER=example\n");
-  assert.equal(await hasUnrecordedEnvFiles(slot, main), false);
-
-  // Git may collapse a directory with only ignored files without ignoring that directory.
-  const example = write(slot, "config/.env.example", "FROM=config\n");
-  assert.equal(await hasUnrecordedEnvFiles(slot, main), true);
+test("the legacy env scan includes ignored examples and leaves Git-tracked examples alone", async () => {
+  const { slot } = fixture("lease-env-legacy-example-");
+  assert.equal(await hasUnrecordedEnvFiles(slot), false);
+  const example = write(slot, "node_modules/pkg/.env.example", "PLACEHOLDER=example\n");
+  assert.equal(await hasUnrecordedEnvFiles(slot), true);
   rmSync(example);
-  write(slot, "node_modules/pkg/.env.local", "FROM=lease\n");
-  assert.equal(await hasUnrecordedEnvFiles(slot, main), true);
+  write(slot, "config/.env.example", "FROM=config\n");
+  assert.equal(await hasUnrecordedEnvFiles(slot), true);
 });
 
 test("copies .env, .env.local and a nested .env.test.local with their modes", async () => {

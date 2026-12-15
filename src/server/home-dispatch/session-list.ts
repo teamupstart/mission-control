@@ -25,6 +25,7 @@ import { isCliRequest, resolveCaller } from "./caller.ts";
 import { endedOnShutdown } from "../http-shutdown.ts";
 import { resolveRepoRoot } from "../repos.ts";
 import { unref } from "../util/timers.ts";
+import { catalogModelLabel, modelChoicesSnapshot, type ModelChoice } from "./catalog.ts";
 import { repoNameOf, sameRepo } from "./inbox.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -51,6 +52,8 @@ export interface SessionRowInputs {
   needsYou: ReadonlySet<string>;
   /** Whether the `managed-session-completion` flag is on, which the end commands' eligibility reads. */
   managedCompletion?: boolean;
+  /** The catalog choices for the session's provider. */
+  modelChoices?: readonly ModelChoice[];
 }
 
 function kindOf(session: Session, residentName: string | null): SessionRowKind {
@@ -74,7 +77,7 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
   const residentName = task ? inputs.residentName(task.id) : null;
   const kind = kindOf(session, residentName);
   const callSign = sessionCallSign({ task: task ?? null });
-  const model = sessionModelLabel(session);
+  const model = catalogModelLabel(session.meta?.modelId ?? session.configuredModel, inputs.modelChoices ?? [], sessionModelLabel(session));
   // A resident without a repository runs in a workspace directory, which is not a repository.
   const repoRoot = (task && !taskHasRepository(task) ? null : session.repoRoot ?? session.gitRoot) ?? null;
   const repoName = repoNameOf(repoRoot);
@@ -232,7 +235,8 @@ async function resolveQuery(c: Parameters<Handler>[0], deps: HomeDispatchDeps): 
 }
 
 /** Every session the registry holds as a row, unfiltered and unordered. */
-function allRows(registry: HomeDispatchDeps["registry"]): SessionRow[] {
+function allRows(deps: HomeDispatchDeps): SessionRow[] {
+  const { registry } = deps;
   const runs = new Map(registry.listResidentRuns().map((run) => [run.taskId, run]));
   const residentName = (taskId: string): string | null => {
     const run = runs.get(taskId);
@@ -241,9 +245,10 @@ function allRows(registry: HomeDispatchDeps["registry"]): SessionRow[] {
   };
   const needsYou = registry.sessionsNeedingYou();
   const managedCompletion = featureEnabled("managed-session-completion");
+  const choices = modelChoicesSnapshot(deps);
   return registry.sessionList().map((session) => {
     const taskEffort = session.task ? registry.getTask(session.task.id)?.effort ?? null : null;
-    return sessionRow(session, { residentName, taskEffort, needsYou, managedCompletion });
+    return sessionRow(session, { residentName, taskEffort, needsYou, managedCompletion, modelChoices: choices[session.agent] });
   });
 }
 
@@ -258,7 +263,7 @@ export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps):
   const resolved = await resolveQuery(c, deps);
   if (!resolved.ok) return resolved.res;
   const { filters, repoFilters, hereRoot } = resolved.query;
-  const rows = allRows(deps.registry);
+  const rows = allRows(deps);
   if (filters.tasks) rows.push(...sessionlessTaskRows(deps.registry, rows));
   const body: SessionList = { sessions: orderRows(filterRows(rows, filters, repoFilters, hereRoot)) };
   return c.json(body);
@@ -334,7 +339,7 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
     const unsubscribeCounts = registry.onReportCountsInvalidated(mark);
     stream.onAbort(() => { unsubscribe(); unsubscribeCounts(); wake?.(); });
     try {
-      const first = orderRows(filterRows(allRows(registry), query.filters, query.repoFilters, query.hereRoot));
+      const first = orderRows(filterRows(allRows(deps), query.filters, query.repoFilters, query.hereRoot));
       for (const row of first) sent.set(row.sessionId, JSON.stringify(row));
       await stream.writeSSE({ data: JSON.stringify({ type: "snapshot", sessions: first } satisfies SessionStreamEvent) });
       let nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
@@ -343,7 +348,7 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
           // Let a burst of events settle so one set of frames covers it.
           await new Promise<void>((resolve) => unref(setTimeout(resolve, SESSION_STREAM_COALESCE_MS)));
           dirty = false;
-          for (const event of diffSessionStream(allRows(registry), query, sent)) {
+          for (const event of diffSessionStream(allRows(deps), query, sent)) {
             await stream.writeSSE({ data: JSON.stringify(event) });
             nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
           }

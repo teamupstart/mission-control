@@ -33,7 +33,7 @@ Bare `mctl ls` lists every live session: sessions that work a task, residents, a
 | NAME | The call sign, else the session's name. |
 | STATE | `starting`, `idle`, `working`, `awaiting input`, `awaiting review` or `stopping`. With `--all`, also `ended` and `recoverable`. |
 | PROVIDER | The harness display name: Claude Code, Codex, Pi or Gemini (Antigravity). |
-| MODEL | The model the session runs, or `-`. |
+| MODEL | The model the session runs, named by the daemon's latest model catalog, or `-` when the model is unknown. |
 | TASK | The task title; a resident's profile name; `-` for an ad-hoc session. |
 | REPO@BRANCH | The repository's short name and the branch, or `-` when the session has no repository. |
 | ACTIVE | Time since the last activity, such as `2m ago`. |
@@ -345,6 +345,8 @@ Names resolve through the shared resolver, so an unknown kind, workflow, provide
 - The `pipeline` kind is refused with the dashboard's unavailability reason.
 - A repository the daemon does not trust is refused with the trust reason when the dispatch would arm a workflow that needs repository trust. The default After work does, and `--after-work none` does not. The message ends with how to fix it: `mctl trust grant <repository>`, with the path quoted when it holds spaces.
 - A model must be one the dashboard offers for the provider, discovered Pi and Codex models included. `mctl get models` lists the same choices.
+
+The `mctl run` summary and `--json` plan use the display name from `mctl get models`. `mctl ls` uses the same names from the daemon's catalog cache, with shipped names before discovery.
 
 A refusal the operator can fix by changing a flag is exit 2. A refusal that is the daemon's policy, such as trust, is exit 1. Both say `Nothing was created`.
 

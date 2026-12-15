@@ -86,6 +86,24 @@ export interface ModelChoice {
   label: string;
 }
 
+/** Reuse the catalog's display name, with the existing label for a model outside the catalog. */
+export function catalogModelLabel(
+  model: string | null | undefined,
+  choices: readonly ModelChoice[],
+  fallback = modelLabel(model),
+): string | null {
+  return choices.find((choice) => choice.id === model)?.label ?? fallback;
+}
+
+/** Session reads use the last discovered catalog so a slow provider probe cannot block them. */
+export function modelChoicesSnapshot(deps: Pick<HomeDispatchDeps, "modelCatalogs">): Record<AgentType, readonly ModelChoice[]> {
+  const choices: Record<AgentType, readonly ModelChoice[]> = { ...HARNESS_MODEL_CATALOG };
+  for (const agent of AGENT_TYPES) {
+    choices[agent] = deps.modelCatalogs?.modelChoicesSnapshot(agent) ?? choices[agent];
+  }
+  return choices;
+}
+
 /**
  * The models each provider offers a dispatch right now: the dashboard's aggregate catalog, so a Pi
  * or Codex model discovered from this installation is offered and accepted here as it is in the

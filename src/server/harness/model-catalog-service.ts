@@ -65,6 +65,12 @@ export class HarnessModelCatalogService {
     return this.cache.get(agent)?.choices.map(choice => choice.id) ?? [];
   }
 
+  /** Choices available immediately, including the shipped fallback before the first discovery. */
+  modelChoicesSnapshot(agent: AgentType): readonly HarnessModelCatalogChoice[] {
+    const cached = this.discoveryEnabled(agent) ? this.cache.get(agent) : undefined;
+    return cached?.choices ?? this.specs[agent].shipped;
+  }
+
   /** Execution uses shipped defaults if the latest probe failed, even if pickers retain stale rows. */
   codexModelIds(): string[] | undefined {
     if (!this.codexProbe || this.codexProbe.problem) return undefined;

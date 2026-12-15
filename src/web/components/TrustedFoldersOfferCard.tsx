@@ -96,12 +96,14 @@ export function TrustedFoldersOffer({ folders, selected, busy, error, onToggle, 
           {folders.map((folder) => (
             <li key={folder.path}>
               <label>
-                <input
-                  type="checkbox"
-                  checked={selected.has(folder.path)}
-                  disabled={busy}
-                  onChange={(event) => onToggle(folder.path, event.target.checked)}
-                />
+                <Tooltip label={`Include ${folder.displayPath} when you trust the selected folders`}>
+                  <input
+                    type="checkbox"
+                    checked={selected.has(folder.path)}
+                    disabled={busy}
+                    onChange={(event) => onToggle(folder.path, event.target.checked)}
+                  />
+                </Tooltip>
                 <Tooltip label={folder.path}>
                   <span className="trusted-folders-offer-path">{folder.displayPath}</span>
                 </Tooltip>

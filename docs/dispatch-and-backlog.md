@@ -229,7 +229,7 @@ A [resident](residents.md) takes its Persona from its profile and never from thi
 
 ## A call sign for the task
 
-With the **Voice addressing** preview on, **Advanced** also offers a **Call sign**: a short name
+With the **Voice addressing** flag on (the default), **Advanced** also offers a **Call sign**: a short name
 you can say to address the task's session by [voice](voice.md#spoken-names). It is optional, 1 to
 40 characters, and every kind offers it. Under the field, the sentence you would say ("**Alice,**
 check the build") sits above a four-step meter that loses a step for each warning: an everyday

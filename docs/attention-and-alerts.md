@@ -284,7 +284,7 @@ click-only.
 
 ### Replies (preview)
 
-With the **Voice replies in the inbox** preview (`voice-inbox-replies`) on, the written reply to a
+With the **Voice replies in the inbox** flag (`voice-inbox-replies`, on by default) on, the written reply to a
 voice request that was not fully spoken is filed under **Replies**, directly before **Reports**.
 Like reports, Replies are something to read: one row per agent, agents in the order of their
 oldest Reply, each counted in the neutral **to read** figure and never in **need you**. In the

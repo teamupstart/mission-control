@@ -1,8 +1,10 @@
 # Voice addressing
 
-Voice addressing is being built in phases behind the **Voice addressing** preview flag (`voice`).
-When it is finished, the operator will talk to an agent by name, with speech recognized on this
-machine; the plan is in [`docs/plans/voice-addressing-for-agents/`](plans/voice-addressing-for-agents/plan.md).
+Voice addressing lets the operator talk to an agent by name, with speech recognized on this
+machine. Its **Voice addressing** flag (`voice`) is on by default, with its switch under
+**Settings > Feature flags > Advanced**. The flag only makes voice available: nothing listens,
+asks for the microphone, downloads or speaks until you download the speech model and allow the
+microphone in Setup. See [Voice is on by default](feature-flags.md#voice-is-on-by-default). The plan is in [`docs/plans/voice-addressing-for-agents/`](plans/voice-addressing-for-agents/plan.md).
 
 While listening, Voice types into the focused text field in the active dashboard. This works in
 Dispatch, session messages, comments, search and other editable fields. The live microphone
@@ -295,7 +297,7 @@ Teardown releases the binding without clearing the draft.
 
 ## Listening from the desktop app
 
-Enable Voice addressing and its required previews in Settings. In Setup, download the speech
+Voice addressing and its spoken-reply flags are on by default. In Setup, download the speech
 model and choose **Ask macOS** to grant the microphone. The app also asks automatically when
 the verified model and listener are available. If the request fails while permission is still
 undetermined, the app retries with backoff. After a denial, **Open System Settings** opens
@@ -777,8 +779,8 @@ with its own recall control when the daemon restores its session.
 
 A cough, a knock or background noise the recognizer writes as a word (“Mm.”, “Yeah.”, “So”) leaves
 “Yeah. Sidekick, check the build.” without an opening name, so the rule above drops it. The
-**Voice prefix recovery** preview flag (`voice-prefix-recovery`, in Settings > Feature flags, off by
-default) looks for the call sign in the **address window**: the first five words of the capture,
+**Voice prefix recovery** flag (`voice-prefix-recovery`, on by default, under Settings > Feature
+flags > Advanced) looks for the call sign in the **address window**: the first five words of the capture,
 `VOICE_ADDRESS_WINDOW_WORDS` in `src/shared/voice-routing.ts`. The rule is the same in Always-on
 and Push-to-talk.
 
@@ -1306,9 +1308,9 @@ tasks the notice lists and its markup.
 
 ## Turning voice on
 
-Switch **Voice addressing** on in **Settings > Feature flags**. The Setup panel re-reads the
-machine when the flag changes in any window, so the **Settings > Setup > Voice** family appears as
-soon as the flag is switched.
+**Voice addressing** is on by default. An explicit off under **Settings > Feature flags >
+Advanced** stays off. The Setup panel re-reads the machine when the flag changes in any window,
+so the **Settings > Setup > Voice** family appears or leaves as soon as the flag is switched.
 
 The family has two rows, both optional, so neither raises the Setup banner:
 
@@ -1491,7 +1493,7 @@ search result opens the tab that holds its control before highlighting it.
 | Tab | Groups and rows |
 | --- | --- |
 | **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
-| **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed) |
+| **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed). **Custom words**, while [its flag](#custom-words-preview) is on |
 | **Spoken replies** | **Spoken replies**: [Your name](#your-name), Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
@@ -1542,8 +1544,8 @@ the utterance and the word is ordinary speech.
 
 ### Custom words (preview)
 
-Turn on **Voice custom words** (`voice-custom-words`) in Settings > Feature flags. A **Custom
-words** group then appears on the **Names & routing** tab, below **Who you can address**. It
+**Voice custom words** (`voice-custom-words`) is on by default, under Settings > Feature flags >
+Advanced. While it is on, a **Custom words** group appears on the **Names & routing** tab, below **Who you can address**. It
 lists words voice mishears and what speech-to-text writes instead, such as **MySQL** heard as
 “my sequel”. Voice writes the word wherever it hears one of its forms: in dictation into a focused
 field, in routed messages, and in the live preview.
@@ -1920,11 +1922,20 @@ example when several steers already share a Codex turn, the daemon asks
 the responder to append a daemon-issued receipt. That line is visible in native
 terminals and exported transcripts. The dashboard shows the full written
 answer with the verified receipt hidden. It also hides the request line on the
-operator turn that received it. A line copied from a terminal into another
+operator turn that received it, from the turn's first draw: a delivery whose native record is
+still being confirmed is hidden as well (`pendingRequestId`), so the line never flashes in the
+conversation and then disappears. A line copied from a terminal into another
 message stays visible and searchable. Each recipient of a split address has its own
-request. An operator dispatch reserves its request ID before launch. The agent's first
-prompt includes the request line only when the **Spoken inbox announcements** preview is
-enabled. If Pi's terminal environment has too little room for the extra task context,
+request.
+
+An operator turn carries the request line only while a session voice could speak the answer:
+Voice addressing and **Spoken inbox announcements** on, **Speak replies aloud** on, a listener
+that can play audio, and the Mission Control voices downloaded
+(`VoiceStateStore.spokenAnswersUnavailable`). Mute, a call and a held talk key do not count, since a
+held reply still plays after a call. Otherwise the agent receives your words alone and makes no
+`spoken_reply` call, so an installation that has not set up spoken replies pays nothing for them.
+An operator dispatch reserves its request ID before launch, and the agent's first prompt follows
+the same rule. If Pi's terminal environment has too little room for the extra task context,
 Pi falls back to the original prompt and keeps the preview's request line.
 A queued request follows its conversation through **Continue in terminal**. A session
 restored on the same SDK conversation and work episode can verify a staged receipt.
@@ -1997,8 +2008,8 @@ request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
 
 ### Speaker overlay (preview)
 
-Enable **Speaker overlay** (`voice-speaker-overlay`) in Settings > Feature flags alongside **Voice
-addressing** and **Spoken inbox announcements**. In **Settings > Voice > Spoken replies**,
+**Speaker overlay** (`voice-speaker-overlay`) is on by default, and needs **Voice addressing** and
+**Spoken inbox announcements**. All three switches are under Settings > Feature flags > Advanced. In **Settings > Voice > Spoken replies**,
 **Speaker overlay** shows the current session or resident in a small pill below the top right
 of the title bar. On Fleet, the pill sits below the Line so its counts stay visible.
 After a disconnect, the pill stays hidden until the dashboard receives a fresh snapshot.
@@ -2063,7 +2074,7 @@ preference for next time.
 
 ### Spoken inbox announcements (preview)
 
-With the **Spoken inbox announcements** preview (`voice-spoken-replies`, off by default), Voice
+With the **Spoken inbox announcements** flag (`voice-spoken-replies`, on by default), Voice
 addressing and **Speak replies aloud** all on, a session or resident says one short line when it
 files something new for you:
 
@@ -2169,7 +2180,7 @@ their announcer when they are constructed.
 
 ### Replies in the inbox (preview)
 
-With the **Voice replies in the inbox** preview (`voice-inbox-replies`, off by default) on, along
+With the **Voice replies in the inbox** flag (`voice-inbox-replies`, on by default) on, along
 with Voice addressing and **Spoken inbox announcements**, the written reply to a voice request is
 filed under **Replies** in the inbox whenever it was not fully spoken. "Finch, fix CI." Finch
 works and writes its final. If the line Mission Control speaks is the generic cue, it says "My
@@ -2337,7 +2348,7 @@ next line and never stops a line that is already prepared or playing.
 
 ### Spoken answer length (preview)
 
-With the **Spoken answer length** preview (`voice-answer-length`, off by default), Voice
+With the **Spoken answer length** flag (`voice-answer-length`, on by default), Voice
 addressing and **Spoken inbox announcements** on, **Settings > Voice > Spoken replies** shows
 **Spoken answer length** under **Direct answers**:
 
@@ -3081,7 +3092,7 @@ empty, keeps its words through a pause and clears at key-up.
 ### First-preview hold measurements
 
 [`e2e/specs/voice-first-preview-hold.spec.ts`](../e2e/specs/voice-first-preview-hold.spec.ts) checks
-that the flag starts off, that its toggle changes the Always-on directive live without a new capture
+that a switched-off flag leaves the hold out of the directive, that its toggle changes the Always-on directive live without a new capture
 grant, and then measures the hold through the real overlay. Each native test drives the release Swift
 listener loop with a 16 kHz playlist at microphone callback pace, into an isolated daemon with three
 call-signed sessions. It plays the playlist once with the flag off and once with it on, and records
@@ -3296,8 +3307,8 @@ What these runs did not establish:
 ### Prefix recovery measurements
 
 [`e2e/specs/voice-prefix-recovery.spec.ts`](../e2e/specs/voice-prefix-recovery.spec.ts) has two tests.
-The first drives the dashboard with posted transcripts. The flag starts off and leaves “Um, Steve,
-check the build.” unrouted. Switched on in Settings > Feature flags, the flag routes that capture
+The first drives the dashboard with posted transcripts. Switched off, the flag leaves “Um, Steve,
+check the build.” unrouted. Switched back on under Settings > Feature flags > Advanced, it routes that capture
 and each message the operator reported dropped as an ordinary card. It opens an unsure card for
 “Fish. Steven, …” that sends only after a pick, and cancels with “Uh, cancel.”. With Will and Willow
 running, “Well, Luna, try the other branch.” and “Steven, check the build, Luna run the tests.”
@@ -3907,9 +3918,9 @@ A window that cannot confirm its state during a companion submit must answer a f
 
 ### Card fill without a name (preview)
 
-Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Feature flags, off by
-default) to answer the focused card without a call sign. A [voice practice](#voice-practice)
-agent's question takes an answer without a name with the preview off as well, and its card's hint
+**Voice card fill without a name** (`voice-card-fill`, on by default, under Settings > Feature
+flags > Advanced) lets you answer the focused card without a call sign. A [voice practice](#voice-practice)
+agent's question takes an answer without a name with the flag off as well, and its card's hint
 says so: the practice teaches “option B” as the answer to its own question. With a question or plan card focused in
 the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
 “first one A, second one B”, “option two”, “pick B”, “Postgres” or “my answer is Postgres”, which
@@ -4141,8 +4152,8 @@ every open phrase every 800 ms for the live transcript, and the speech model ten
 near-silent snapshot with a filler such as “Okay.”, “Yeah.” or “Mm-hmm.”. The final decode of the
 same phrase is usually empty, so nothing is routed, but the filler flashes on screen.
 
-The **Voice first-preview hold** preview flag (`voice-first-preview-hold`, in Settings > Feature
-flags, off by default) holds back a phrase's first live words until that phrase holds 300 ms of
+The **Voice first-preview hold** flag (`voice-first-preview-hold`, on by default, under Settings >
+Feature flags > Advanced) holds back a phrase's first live words until that phrase holds 300 ms of
 audio the voice activity detector marked voiced. From then on its words update on every pass as
 before. The count belongs to one phrase: a new phrase, after an end-of-speech pause, an input
 interruption or a live delay edit that closes the open one, starts again from zero.

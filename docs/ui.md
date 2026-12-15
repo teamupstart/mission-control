@@ -1534,7 +1534,7 @@ in Board and Console.
 **Settings → Display → Board card → Call sign** chooses how a session card shows the name voice
 answers to while Always-on is listening or the Push-to-talk shortcut is held: **Subtitle line** (the default), **Trailing badge**,
 **Leading chip**, **Edge tab** or **Off**. The card keeps the session's title in every style. It is
-offered while the Voice addressing preview is on, and a second preview card redraws as you pick.
+offered while the Voice addressing flag is on, and a second preview card redraws as you pick.
 See [Call signs on cards](voice.md#call-signs-on-cards). The attention inbox does not follow this
 choice: its rows and headers name the session and draw the call sign beside it in one fixed
 layout, described in [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).

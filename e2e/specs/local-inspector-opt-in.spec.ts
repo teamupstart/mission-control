@@ -40,10 +40,21 @@ test("upgrade switches Local Inspector off for an alpha operator who had it on, 
   await expect(dashboard.getByRole("checkbox", { name: localReview })).toHaveCount(0);
 
   await dashboard.goto(daemon.baseURL + "/#/settings/feature-flags");
+  const recovery = dashboard.getByRole("button", { name: /^Automatic Local Inspector recovery:/ });
+  await expect(recovery).toHaveAccessibleName("Automatic Local Inspector recovery: off");
   await toggle.click();
   await expect(toggle).toHaveAccessibleName("Local Inspector: on");
   const config = await (await fetch(daemon.baseURL + "/api/feature-flags")).json() as { config: { overrides: Record<string, boolean> } };
   expect(config.config.overrides).toEqual({ "local-inspector-opt-in": true });
+  await recovery.press("Space");
+  await expect(recovery).toHaveAccessibleName("Automatic Local Inspector recovery: on");
+  if (process.env.MC_E2E_EVIDENCE) {
+    await dashboard.locator(".feature-flag-row").filter({ has: recovery }).screenshot({
+      path: artifactsDir("local-inspector-opt-in") + "automatic.png",
+    });
+  }
+  await dashboard.goto(daemon.baseURL + "/#/library/commands/inspector");
+  await expect(dashboard.getByText(/multiple calls and increase cost/)).toBeVisible();
 
   await dashboard.goto(daemon.baseURL + "/#/settings/inspector");
   await expect(dashboard.getByRole("checkbox", { name: localReview })).toBeVisible();

@@ -508,7 +508,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      column existed stay NULL, and no reason is ever inferred for them.
 // 153: remember the spoken answer level for held replies. Existing lines use the brief budget.
 // 154: attempt-scoped, internal serial Local Inspector operations and receipts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 154;
+// 155: opt-in Local Inspector recovery checkpoints. Existing operations keep their original limits.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 155;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1986,6 +1987,19 @@ function createSchemaObjects(d: DatabaseSync): void {
       accepted INTEGER NOT NULL DEFAULT 0, stored_bytes INTEGER NOT NULL DEFAULT 0,
       gap_json TEXT, aggregate_json TEXT
     );
+    CREATE TABLE IF NOT EXISTS workflow_inspector_recovery (
+      attempt_id TEXT PRIMARY KEY REFERENCES workflow_inspector_operations(attempt_id) ON DELETE CASCADE,
+      started_at INTEGER NOT NULL, total INTEGER NOT NULL, bytes INTEGER NOT NULL, token_bound INTEGER NOT NULL,
+      step_deadline INTEGER, wake INTEGER, login_retry INTEGER NOT NULL DEFAULT 0,
+      pending INTEGER NOT NULL DEFAULT 0, reviewed INTEGER NOT NULL DEFAULT 0,
+      synthesis INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS workflow_inspector_retries (
+      attempt_id TEXT NOT NULL REFERENCES workflow_inspector_recovery(attempt_id) ON DELETE CASCADE,
+      unit_id TEXT NOT NULL, call_id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id),
+      kind TEXT NOT NULL, instruction_json TEXT, digest TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_inspector_retries_unit ON workflow_inspector_retries(attempt_id,unit_id);
     CREATE TABLE IF NOT EXISTS workflow_inspector_units (
       attempt_id TEXT NOT NULL REFERENCES workflow_inspector_operations(attempt_id) ON DELETE CASCADE,
       unit_id TEXT NOT NULL, role TEXT NOT NULL, ordinal INTEGER NOT NULL, generation INTEGER NOT NULL,

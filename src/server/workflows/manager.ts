@@ -20,8 +20,8 @@ import { isImplementationTaskKind } from "@shared/task.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { WorkflowRecoveryNotifier, type RecoveryNoteOutbox } from "./recovery-notifier.ts";
 import type { ReviewManager } from "../reviews.ts";
-import { ENSEMBLE_LIVE_REVIEW_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { checkBlockedReason, WORKFLOW_OPERATOR_ANSWERS_BYTES, WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { INSPECTOR_RECOVERY_FLAG_ID, ENSEMBLE_LIVE_REVIEW_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { checkBlockedReason, checkRunBudgetSpent, defaultWorkflowCommandMaxRuns, WORKFLOW_OPERATOR_ANSWERS_BYTES, WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import type { WorkflowRepositoryArtifactCandidate } from "./repository-artifact/service.ts";
 import type { WorkflowRawCaptureRead, RawWorkflowContext } from "./context.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
@@ -327,6 +327,7 @@ import {
   taskReposFor,
   workCycleFor,
 } from "../db.ts";
+import { liveInspectorGrants, localInspectorDenial } from "./local-inspector.ts";
 import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
 import { inspectorPosture } from "@shared/inspector.ts";
@@ -3680,6 +3681,23 @@ export class WorkflowManager {
         reason: "not_infrastructure_failure",
         message: "The selected Persona no longer has an infrastructure failure to retry",
       };
+    }
+    if (WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy === "automatic-v1") {
+      const binding = this.store.getBinding(run.bindingId);
+      const permitted = binding && !localInspectorDenial(
+        liveInspectorGrants(true, getInspectorConfig()), getWorkflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
+      for (const attempt of currentAttempts) {
+        if (attempt.state !== "error") continue;
+        const output = attempt.output;
+        const condition = output && typeof output === "object" && !Array.isArray(output) && output.inspectorCondition;
+        if (!condition) continue;
+        const restored = condition === "permission" || (condition === "allowance" && !checkRunBudgetSpent(
+          this.store.checkRunsSpent(run.id, "inspector", run.checkBudgetEpochRound ?? null),
+          this.store.getWorkflowCommand("inspector")?.maxRuns ?? defaultWorkflowCommandMaxRuns("inspector")));
+        if (!restored || !permitted) return { ok: false, reason: "not_infrastructure_failure",
+          message: condition === "snapshot" ? "Local Inspector requires a fresh submission to verify the missing evidence."
+            : "Restore Local Inspector permissions and the Command allowance before retrying." };
+      }
     }
     const retried = this.store.manualInfrastructureRetry(
       run.id,
@@ -9870,6 +9888,10 @@ export class WorkflowManager {
       const hasLocalInspector = version?.graph.nodes.some(n => n.kind === "check" && n.slot === "inspector");
       const localInspectorEnabled = hasLocalInspector ? priorCapture.data?.evidence.localInspectorEnabled
         ?? this.captureLocalInspector() : undefined;
+      // Only a new capture may opt in. Recapture and evidence recovery keep the original policy, including absence.
+      const inspectorPolicy = priorCapture.data?.evidence.localInspectorEnabled !== undefined
+        ? priorCapture.data.evidence.localInspectorPolicy
+        : localInspectorEnabled && featureEnabled(INSPECTOR_RECOVERY_FLAG_ID) ? "automatic-v1" : undefined;
       // Preserve the submitted setting on a permission denial so the stage can block.
       const canCaptureForInspector = localInspectorEnabled
         && !checkBlockedReason(getWorkflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
@@ -10175,6 +10197,10 @@ export class WorkflowManager {
       if (localInspectorEnabled !== undefined) {
         captured.context.evidence.localInspectorEnabled = localInspectorEnabled;
         captured.raw.evidence.localInspectorEnabled = localInspectorEnabled;
+        if (inspectorPolicy) {
+          captured.context.evidence.localInspectorPolicy = inspectorPolicy;
+          captured.raw.evidence.localInspectorPolicy = inspectorPolicy;
+        }
       }
       if (needsRepository) {
         sealing = true;
@@ -11455,6 +11481,7 @@ export class WorkflowManager {
     if (this.resumptionRunning) return;
     this.resumptionRunning = true;
     try {
+      this.engine.reconcileInspectorWaits(now);
       // Detach the retry queue in constant time. Failures during this pass
       // go into the new queue and wait for the next sweep.
       const unpublished = this.resumptionUnpublished;

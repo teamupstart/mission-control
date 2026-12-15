@@ -55,6 +55,13 @@ controls and skips the stage when a saved workflow reaches it. It is an
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
+**Automatic Local Inspector recovery** (`local-inspector-recovery`) is a separate
+operator opt-in. Enable all and Alpha updates leave it off. Its searchable key
+`featureFlags.local-inspector-recovery` is protected because multiple timed calls
+may add provider cost. It also requires Local Inspector, Local review and the
+repository's Commands grant. Turning it off prevents new automatic reviews and
+holds any unfinished automatic review. See [Automatic recovery](workflows.md#automatic-local-inspector-recovery).
+
 **Pull request writing instructions** (`pull-request-writing`) is opt-in. It enables the scoped
 writing reader and the [Markdown editor in Settings → Skills](skills-and-settings.md#edit-the-pull-request-skill).
 Turning it off returns new drafts to the shipped instructions and keeps the saved personal copy

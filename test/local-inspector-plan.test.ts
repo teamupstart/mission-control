@@ -1314,7 +1314,7 @@ for (const count of [4096, 4097]) {
 
 for (const [oldCount, newCount] of [[31, 31], [32, 32], [32, 33], [33, 32]] as const) {
   const over = oldCount > 32 || newCount > 32;
-  const expected = over ? "returns a quota refusal" : "requires one search per distinct name";
+  const expected = over ? "returns a quota refusal" : "requires one search per distinct name in each assignment";
   test(`serial planner with ${oldCount} old and ${newCount} new declarations ${expected}`, async t => {
     const f = fixture(t);
     const names = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => prefix + i);
@@ -1333,15 +1333,23 @@ for (const [oldCount, newCount] of [[31, 31], [32, 32], [32, 33], [33, 32]] as c
     }
     const p = await plan(t, input);
     const [entry] = [...p.pages()].flat();
-    assert.deepEqual(entry!.removedDeclarations.map(seed => seed.name), removed);
-    assert.deepEqual(entry!.addedDeclarations?.map(seed => seed.name), added);
-    const searches = [];
+    const offsets = entry!.removedDeclarations;
+    assert.deepEqual(offsets.map(seed => seed.name), oldCount === 32 ? [...removed, removed[0]] : removed);
+    if (oldCount === 32) assert.ok(offsets.at(-1)!.offset > offsets[0]!.offset);
+    assert.deepEqual(entry!.addedDeclarations?.map(seed => seed.name), newCount === 32 ? [...added, added[0]] : added);
+    if (newCount === 32) assert.ok(entry!.addedDeclarations!.at(-1)!.offset > entry!.addedDeclarations![0]!.offset);
+    const searched = new Set<string>();
     for await (const unit of p.units()) {
       const item = contentItem(unit, entry!);
-      assert.ok(item.searches.includes("api"));
-      searches.push(...item.searches.filter(name => name !== "api"));
+      const required = new Set(["api"]);
+      for (const [side, start, end] of item.ranges) {
+        const seeds = side === "old" ? offsets : entry!.addedDeclarations!;
+        for (const { name, offset } of seeds) if (start <= offset && offset < end) required.add(name);
+      }
+      assert.deepEqual(item.searches.sort(), [...required].sort());
+      for (const name of item.searches) searched.add(name);
     }
-    assert.deepEqual(searches.sort(), [...removed, ...added].sort());
+    assert.deepEqual(searched, new Set(["api", ...removed, ...added]));
   });
 }
 

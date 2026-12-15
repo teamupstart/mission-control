@@ -44,6 +44,8 @@ export interface Pair {
 
 export interface Core {
   entryId: string;
+  /** Unchanged bytes before this edit, shared by both sides and all split pieces. */
+  edit?: number;
   side: "old" | "new";
   start: number;
   end: number;
@@ -60,7 +62,7 @@ export interface Entry extends Pair {
   group: string;
   checks: string[];
   /** Search seeds only. All removed ranges still require caller and registration checks. */
-  removedDeclarations: { name: string; offset: number }[];
+  removedDeclarations: { name: string; offset: number; window?: { start: number; end: number } }[];
   addedDeclarations?: { name: string; offset: number }[];
   ranges: Core[];
   replacement: boolean;

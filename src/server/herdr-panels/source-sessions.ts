@@ -9,7 +9,7 @@
  * at its steps on hover and pins them on a press. The Residents tab lists the running residents
  * (with their next run) above the ones available to run, each with a green Run that calls the
  * dashboard's resident launch route. A looping resident carries the dashboard's loop controls:
- * Pause or Resume, and Run now. Rows are ruled apart, and the tabs sit at the panel's foot.
+ * Pause or Resume, and Run now. Rows are ruled apart, and the calls to action sit at the panel's foot.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
@@ -599,7 +599,7 @@ export default class MissionControlSessions extends View {
 
   // The tab bar: each tab with its count, and an accent dot on Running while something waits on the person.
   tabBar(t, counts, waiting) {
-    return h_flex().id("session-tabs").px(12).pt(8).pb(10).gap(4).flex_none().items_center().border_t_1().border_color(t.border)
+    return h_flex().id("session-tabs").px(12).pt(12).pb(8).gap(4).flex_none().items_center().border_b_1().border_color(t.border)
       .children(TABS.map((tab) => {
         const on = this.tab === tab.id;
         return h_flex().id("tab-" + tab.id).h(26).px(10).gap(6).flex_none().items_center().rounded(7).cursor_pointer()
@@ -633,14 +633,14 @@ export default class MissionControlSessions extends View {
       .size_full()
       .min_h(0)
       .bg(t.surface)
-      .child(h_flex().flex_none().px(12).pt(12).pb(8).items_center()
+      .when(Boolean(tree) && !this.picking, (el) => el.child(this.tabBar(t, counts, waiting)))
+      .when(!tree, (el) => el.child(treeProblem(t, this.daemon, state)))
+      .child(v_flex().id("sessions-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows))
+      .child(h_flex().id("session-actions").flex_none().px(12).pt(10).pb(12).items_center().border_t_1().border_color(t.border)
         .child(div().flex_1())
         .child(h_flex().gap(8)
           .child(actionButton("new-resident", "New resident", "user.svg", ACTION_BLUE, (cx) => { this.picking = true; cx.notify(); }))
-          .child(actionButton("new-task", "New task", "plus.svg", ACTION_GREEN, () => openNewTask()))))
-      .when(!tree, (el) => el.child(treeProblem(t, this.daemon, state)))
-      .child(v_flex().id("sessions-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows))
-      .when(Boolean(tree) && !this.picking, (el) => el.child(this.tabBar(t, counts, waiting)));
+          .child(actionButton("new-task", "New task", "plus.svg", ACTION_GREEN, () => openNewTask()))));
   }
 }
 `;

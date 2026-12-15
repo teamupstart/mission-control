@@ -336,10 +336,10 @@ test("rows are ruled apart, never above the first or below the last", async () =
   assert.equal(one.drawn.some((id) => id.startsWith("rule-")), false);
 });
 
-test("the tabs sit below the list, and the two calls to action lead with their icons", async () => {
+test("the tabs sit above the list, and the two calls to action below it lead with their icons", async () => {
   const p = await open([group("a", "/w/a", [task("a1", "Running", "running")])]);
-  assert.ok(p.drawn.indexOf("sessions-list") < p.drawn.indexOf("session-tabs"), "the tab bar is at the panel's foot");
-  assert.ok(p.drawn.indexOf("new-resident") < p.drawn.indexOf("sessions-list"), "the buttons stay at the top");
+  assert.ok(p.drawn.indexOf("session-tabs") < p.drawn.indexOf("sessions-list"), "the tab bar is at the top");
+  assert.ok(p.drawn.indexOf("sessions-list") < p.drawn.indexOf("new-resident"), "the buttons are at the panel's foot");
   const icons = p.trace.filter(([name]) => name === "svg").map(([, path]) => String(path));
   assert.deepEqual(icons.filter((path) => path.endsWith("user.svg") || path.endsWith("plus.svg")), [ICON_DIR + "user.svg", ICON_DIR + "plus.svg"]);
   for (const file of ["user.svg", "plus.svg"]) assert.ok(sessions.files?.[file]?.startsWith("<svg"), `${file} ships`);

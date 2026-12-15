@@ -18,7 +18,7 @@ import type {
   WorktreeRiskKey,
 } from "@shared/worktrees.ts";
 import { leftoverRootsComplete, worktreeRetryRequest } from "@shared/worktrees.ts";
-import type { WorktreesState } from "../useWorktrees.ts";
+import { useSavedDaysDraft, type WorktreesState } from "../useWorktrees.ts";
 import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import { relativeTime } from "../lib/format.ts";
 import { openWorktreeTerminal } from "../lib/api.ts";
@@ -903,7 +903,7 @@ export function LeftoverCheckouts({
 }
 
 function RetentionSettings({ days, save }: { days: number; save: WorktreesState["updateConfig"] }): React.JSX.Element {
-  const [draft, setDraft] = useState(String(days));
+  const [draft, setDraft] = useSavedDaysDraft(days);
   const [saving, setSaving] = useState(false);
   const value = Number(draft);
   const valid = Number.isInteger(value) && value >= TASK_RETENTION_MIN_DAYS && value <= TASK_RETENTION_MAX_DAYS;
@@ -933,7 +933,7 @@ function RetentionSettings({ days, save }: { days: number; save: WorktreesState[
 
 /** How long a managed session's recovery diff stays restorable. Edits apply to future diffs. */
 function RecoveryDiffRetentionSettings({ days, save }: { days: number; save: WorktreesState["updateConfig"] }): React.JSX.Element {
-  const [draft, setDraft] = useState(String(days));
+  const [draft, setDraft] = useSavedDaysDraft(days);
   const [saving, setSaving] = useState(false);
   const value = Number(draft);
   const valid = Number.isInteger(value) && value >= RECOVERY_DIFF_RETENTION_MIN_DAYS && value <= RECOVERY_DIFF_RETENTION_MAX_DAYS;
@@ -1092,10 +1092,13 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
         <p className="settings-hint">A repository with its own override ignores both of these. Open its pool below to see or clear that override.</p>
       </section>
 
-      {config && <RetentionSettings key={config.taskRetentionDays} days={config.taskRetentionDays} save={state.updateConfig} />}
-      {config && managedCompletion && <RecoveryDiffRetentionSettings key={config.recoveryDiffRetentionDays} days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
+      {/* Each section syncs its own draft when its saved day count changes instead of remounting
+          via a numeric key; matching day counts across sibling sections would collide React keys
+          and leak duplicate DOM sections on every re-render. */}
+      {config && <RetentionSettings days={config.taskRetentionDays} save={state.updateConfig} />}
+      {config && managedCompletion && <RecoveryDiffRetentionSettings days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
       {automaticCleanup
-        ? <AutomaticCleanupSettings key={automaticCleanup.holdDays} view={automaticCleanup} save={state.updateConfig} refresh={state.refresh} />
+        ? <AutomaticCleanupSettings view={automaticCleanup} save={state.updateConfig} refresh={state.refresh} />
         : automaticCleanupEnabled && <AutomaticCleanupPending loading={!inventory} />}
 
       <section className="wt-group" data-anchor="worktrees/native-pools">

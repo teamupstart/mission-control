@@ -119,7 +119,9 @@ the user sees every exclusion with its reason.
 
 Inside an included package, the files that meet E3, E4, E5 or E7 evidence on their own, such
 as a generated client or a vendored helper directory, are left out of its source count and
-of every pattern count. They cannot create a pattern or a conflict.
+of every pattern count. They cannot create a pattern or a conflict. Judge a file's path from
+the package's own directory down: a package the user ticked in spite of a borderline
+exclusion, such as `external/api`, keeps its source, and only E5 evidence below it counts.
 
 ## Language and framework
 

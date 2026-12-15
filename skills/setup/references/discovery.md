@@ -52,7 +52,9 @@ secrets.
    on a recheck.
 6. **Recheck.** Only on a recheck: for each topic the package's `## Patterns` section
    decides, count the places again and say whether the recorded rule now holds in under
-   half of them.
+   half of them. The recorded rule is always one of the topic's patterns, with its share and
+   an example location, even when it is not among the three largest: the question about it
+   quotes both.
 7. **Root rules.** A finding that the root `AGENTS.md` already states for the whole
    repository is not a pattern of the package. In a repository whose root holds code beside
    its member packages, the root's own `## Patterns` section holds the root package's

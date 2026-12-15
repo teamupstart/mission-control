@@ -296,6 +296,8 @@ const EXCLUSIONS: Array<[string, "firm" | "borderline"]> = [
 
 test("references/inspect.md defines a code package, the detection order and E1 to E10 with their certainty", () => {
   const packages = flat(inspectText.slice(inspectText.indexOf("## Code packages"), inspectText.indexOf("## Language and framework")));
+  // A package the user ticked in spite of E5 keeps its source: its own path does not exclude its files.
+  assert.ok(packages.includes("Judge a file's path from the package's own directory down: a package the user ticked in spite of a borderline exclusion, such as `external/api`, keeps its source, and only E5 evidence below it counts."));
   for (const condition of [
     "it is a declared member of a workspace or build, or it carries its own manifest;",
     "it holds first-party source files that git tracks;",
@@ -389,7 +391,7 @@ test("the inventory question comes before any discovery and shows what is covere
   assert.ok(step4.includes("a typed answer can narrow the run to named directories"));
   assert.ok(step4.includes("the inventory waits for the coverage answer, and the pattern questions wait for the inventory"));
   // Only an answer records a directory as imported, and only one with vendoring evidence.
-  assert.ok(step4.includes("A borderline directory with vendoring evidence (E5 or E6) that the user left unticked is confirmed as imported, and step 5 records it."));
+  assert.ok(step4.includes("A borderline directory with vendoring evidence (E5 or E6) that the user left unticked is confirmed as imported, and step 5 records it, unless a typed answer narrowed the run to directories that do not hold it: that directory was not rejected, so it is left unrecorded and a later run offers it again."));
   assert.ok(step4.includes("With nothing ticked, or a dismissed question, no package is covered and nothing is recorded about the directories"));
   // Inventory sits before the patterns in the order, and nothing in step 3 discovers.
   const order = [...section("## 4. Ask the user, one decision at a time").matchAll(/^\d\. \*\*(.+?)\*\*/gm)].map((m) => m[1]);
@@ -465,6 +467,8 @@ test("a recheck is opt-in and turns a rule that holds in under half of its place
   assert.ok(flat(section("## 5. Create or refine AGENTS.md")).includes("The one exception is a rule the user changed in a Recorded rule question: that bullet is replaced in place by the rule chosen"));
   const discovery = flat(discoveryText);
   assert.ok(discovery.includes("**Recheck.** Only on a recheck: for each topic the package's `## Patterns` section decides, count the places again and say whether the recorded rule now holds in under half of them."));
+  // The Recorded rule question quotes the rule's share and an example, so the report keeps them past the top three.
+  assert.ok(discovery.includes("The recorded rule is always one of the topic's patterns, with its share and an example location, even when it is not among the three largest: the question about it quotes both."));
   assert.ok(discovery.includes("`contradictsRecordedRule` is `true` only on a recheck, when the rule the package's `## Patterns` section records for the topic holds in under half of the places counted."));
 });
 

@@ -323,8 +323,10 @@ depend on each other may be open at the same time.
 **What the inventory answer means.** The run covers the packages listed when that option is
 ticked, and each borderline directory that is ticked; step 3 cuts the sets again when the
 answer changes them. A borderline directory with vendoring evidence (E5 or E6) that the user
-left unticked is confirmed as imported, and step 5 records it. Any other borderline
-directory left unticked is left out of this run only. With nothing ticked, or a dismissed
+left unticked is confirmed as imported, and step 5 records it, unless a typed answer
+narrowed the run to directories that do not hold it: that directory was not rejected, so it
+is left unrecorded and a later run offers it again. Any other borderline directory left
+unticked is left out of this run only. With nothing ticked, or a dismissed
 question, no package is covered and nothing is recorded about the directories; the run goes
 on with the root alone. On a re-run, the question lists only the packages the coverage
 answer chose, and offers only the borderline directories that no earlier run recorded.

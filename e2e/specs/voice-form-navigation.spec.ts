@@ -111,6 +111,29 @@ test("Dispatch takes over an active Settings lookup and leaves the spoken draft 
   expect(await api(daemon, "/api/tasks")).toHaveLength(0);
 });
 
+test("a rejected Dispatch snapshot after Settings takeover returns the draft to manual editing", async ({ dashboard: page, daemon }) => {
+  const { say, writes, submissions } = await start(page, daemon);
+  await say("Settings");
+  await expect(lookup(page)).toContainText("Say the name of a setting");
+  await page.route("**/api/voice/forms", route => {
+    const request = route.request().postDataJSON();
+    if (request.kind === "snapshot" && request.snapshot.formId === "dispatch") {
+      return route.fulfill({ status: 409, json: { error: "Snapshot expired" } });
+    }
+    return route.continue();
+  });
+  await say("Dispatch fix the login timeout");
+  const dispatch = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await expectContentClearsBorder(dispatch);
+  await expect(dispatch.getByRole("status", { name: "Voice form fill" })).toContainText("Finish manually");
+  await expect(dispatch.getByPlaceholder("What should this agent do?")).toBeEditable();
+  await dispatch.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(lookup(page)).toBeHidden();
+  expect(formTurns(daemon)).toEqual([]);
+  expect(writes).toEqual([]);
+  expect(submissions).toEqual([]);
+});
+
 test("ambiguous destinations wait for keyboard, speech or pointer selection and hidden controls are absent", async ({ dashboard: page, daemon }) => {
   await flag(daemon, "task-shaping", false);
   const { say, writes, submissions } = await start(page, daemon);

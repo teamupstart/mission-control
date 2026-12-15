@@ -254,7 +254,11 @@ export class VoiceFormClient {
     const { instance, kind, formId: id, finalOnly } = message;
     if (kind === "open") {
       const open = this.targets.get(id);
-      if (this.binding && voiceForms.navigation(this.binding.id)) this.close();
+      if (this.binding && voiceForms.navigation(this.binding.id)) {
+        this.close();
+        // The incoming open still owns its readiness timeout and snapshot failures.
+        this.latest = reference;
+      }
       if (!open || focusedDictationField() || this.binding || (id === "inbox" && message.inboxGeneration !== this.inboxGeneration)) {
         await exchange({ kind: "close", windowId: this.windowId, instance });
         return;

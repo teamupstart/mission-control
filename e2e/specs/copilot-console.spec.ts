@@ -1,5 +1,6 @@
 import { COPILOT_PROFILE_ID, copilotRegion, daemonApi, evidence, startCopilot, waitForCopilotIdle } from "../fixtures/copilot.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import type { CopilotLearnerView } from "../../src/shared/copilot.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 // The Copilot console (Phase 3 of `docs/plans/copilot/`): Shift+C opens it, a question goes
@@ -182,5 +183,181 @@ test.describe("with a large native connector set", () => {
     await expect(console.getByText("Mock reply to: How do I turn off Copilot's daily wake?")).toBeVisible({ timeout: 30_000 });
     await expect(console.getByText(/Prompt is too long/)).toHaveCount(0);
     await capture(page, "05-large-connector-set-answers");
+  });
+});
+
+// The second half of the same failure: connectors the operator's configuration marks always-load,
+// so tool search defers none of them and the request still overflows. Before its first turn the
+// preflight measures the request (`get_context_usage`), starts Copilot with Mission Control's
+// tools only for that launch, and says why and what to change, in the console and on its page.
+test.describe("with connectors that would not fit even with tool search", () => {
+  test.use({ daemonEnv: { MC_E2E_NATIVE_CONNECTOR_TOOLS: "1500", MC_E2E_NATIVE_CONNECTORS_ALWAYS_LOAD: "1" } });
+
+  test("Copilot starts with Mission Control's tools only and its console and Residents page say which connectors and what to change", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(120_000);
+    const live = await startCopilot(daemon);
+    await waitForCopilotIdle(daemon, live.sessionId);
+    // The opening turn waited for the preflight, so no turn was refused and the loop runs on.
+    const run = withDaemonDb(daemon, (db) => db.prepare("SELECT loop_state, pause_reason FROM resident_runs WHERE id = ?").get(live.runId)) as { loop_state: string; pause_reason: string | null };
+    expect(run.pause_reason).toBeNull();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.reload();
+    await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+    const console = copilotRegion(page);
+    await console.getByRole("button", { name: "Half", exact: true }).click();
+
+    // The banner: what happened, the three largest connectors by name, and the fix.
+    const banner = console.getByRole("status", { name: "Connectors off" });
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("Copilot started with Mission Control's tools only: its connectors would not fit in the context window");
+    await expect(banner).toContainText("claude.ai Datadog, claude.ai Vercel and claude.ai Slack are the largest");
+    await expect(banner).toContainText("Under Residents → Copilot → MCP servers, choose Pinned at launch");
+    await expect(banner).toContainText("then restart Copilot.");
+    await expect(banner.getByRole("button", { name: "Open Copilot settings" })).toBeVisible();
+    // The header says so too, which is all a Peek bar shows.
+    const chip = console.locator("header.copilot-head").getByText("Connectors off", { exact: true });
+    await expect(chip).toBeVisible();
+
+    // Pixel layout: the banner spans the console's full inner width directly under its header,
+    // above the conversation body, and neither its text nor its button spill out of it.
+    const strip = console.locator(".copilot-bands");
+    const [region, head, band, body, text, button, bands] = await Promise.all([
+      console.boundingBox(),
+      console.locator("header.copilot-head").boundingBox(),
+      banner.boundingBox(),
+      console.locator(".copilot-body").boundingBox(),
+      banner.locator(".copilot-context-text").boundingBox(),
+      banner.getByRole("button", { name: "Open Copilot settings" }).boundingBox(),
+      strip.boundingBox(),
+    ]);
+    if (!region || !head || !band || !body || !text || !button || !bands) throw new Error("the console's parts were not laid out");
+    // The strip of bands spans the console; the banner spans the strip's inner width, which a
+    // scrollbar narrows when the strip holds more than its share of the console.
+    expect(Math.abs(bands.x - region.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(bands.width - region.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(band.x - region.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(band.width - await strip.evaluate((node) => node.clientWidth))).toBeLessThanOrEqual(1);
+    expect(Math.abs(band.y - (head.y + head.height))).toBeLessThanOrEqual(1);
+    expect(bands.height).toBeLessThanOrEqual(Math.min(region.height * 0.45, region.height - 190) + 1);
+    // The next band (a waiting tip card, or else the conversation) starts at its bottom edge.
+    const gap = await banner.evaluate((node) => {
+      // A waiting tip card in the same strip, or else the conversation after the strip.
+      const next = node.nextElementSibling ?? node.parentElement?.nextElementSibling ?? null;
+      return next ? next.getBoundingClientRect().top - node.getBoundingClientRect().bottom : null;
+    });
+    expect(gap).not.toBeNull();
+    expect(Math.abs(gap!)).toBeLessThanOrEqual(1);
+    expect(body.y).toBeGreaterThanOrEqual(bands.y + bands.height - 1);
+    for (const inner of [text, button]) {
+      expect(inner.x).toBeGreaterThanOrEqual(band.x + 13);
+      expect(inner.x + inner.width).toBeLessThanOrEqual(band.x + band.width - 13);
+      expect(inner.y + inner.height).toBeLessThanOrEqual(band.y + band.height - 9);
+    }
+    expect(await banner.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await capture(console, "06-connectors-off-banner");
+
+    // Copilot still answers, on Mission Control's tools, and nothing says "Prompt is too long".
+    const box = console.getByRole("textbox", { name: "Message Copilot" });
+    await box.fill("How do I turn off Copilot's daily wake?");
+    await box.press("Enter");
+    await expect(console.getByText("Mock reply to: How do I turn off Copilot's daily wake?")).toBeVisible({ timeout: 30_000 });
+    await expect(console.getByText(/Prompt is too long/)).toHaveCount(0);
+    await expect(banner).toBeVisible();
+
+    // Its Residents page section says the same, under the line on what Mission Control is doing.
+    await banner.getByRole("button", { name: "Open Copilot settings" }).click();
+    const editor = page.getByRole("region", { name: "Resident profile Copilot" });
+    await expect(editor.getByRole("status").filter({ hasText: /^Running with Mission Control's tools only, for this run\./ })).toBeVisible();
+    const notice = editor.getByRole("alert").filter({ hasText: "Connectors off" });
+    await expect(notice).toContainText("claude.ai Datadog, claude.ai Vercel and claude.ai Slack are the largest");
+    await capture(page, "07-residents-page-connectors-off");
+  });
+});
+
+// The two notices together: Copilot started without its connectors, and then one of its turns was
+// refused as too long. Both explanations stand side by side; a turn that fits clears only the
+// turn's, because Copilot is still running without its connectors.
+test.describe("with connectors off and then a turn refused as too long", () => {
+  const REFUSED = "Summarize every task you can see, in full.";
+  test.use({ daemonEnv: { MC_E2E_NATIVE_CONNECTOR_TOOLS: "1500", MC_E2E_NATIVE_CONNECTORS_ALWAYS_LOAD: "1", MC_E2E_REFUSE_PROMPT: REFUSED } });
+
+  test("the console and Residents page show both notices, and a turn that fits clears only the turn's", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(120_000);
+    const live = await startCopilot(daemon);
+    await waitForCopilotIdle(daemon, live.sessionId);
+    // The first-dispatch tip waits too, so every band the console draws above the conversation
+    // stands at once: the connectors banner, the tip card and, after the refusal, the turn notice.
+    await expect.poll(async () => (await daemonApi<CopilotLearnerView>(daemon, "/api/copilot/learner"))
+      .learner.tips.find((tip) => tip.ruleId === "first-dispatch")?.state ?? null, { timeout: 30_000 }).toBe("pending");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.reload();
+    await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+    const console = copilotRegion(page);
+    await console.getByRole("button", { name: "Half", exact: true }).click();
+    const connectorsBanner = console.getByRole("status", { name: "Connectors off" });
+    await expect(connectorsBanner).toBeVisible();
+
+    // A refused turn: its explanation beside the message box, and the connectors banner stays.
+    const box = console.getByRole("textbox", { name: "Message Copilot" });
+    await box.fill(REFUSED);
+    await box.press("Enter");
+    const turnNotice = console.getByRole("alert").filter({ hasText: "Did not fit" });
+    await expect(turnNotice).toContainText("This turn stopped: the request was about 1,080,117 tokens", { timeout: 30_000 });
+    await expect(connectorsBanner).toBeVisible();
+    await expect(connectorsBanner).toContainText("claude.ai Datadog, claude.ai Vercel and claude.ai Slack are the largest");
+    // The header chip keeps naming the start's state, which outlasts the turn.
+    await expect(console.locator("header.copilot-head").getByText("Connectors off", { exact: true })).toBeVisible();
+    // The banner sits under the header and the turn notice by the message box: they never overlap.
+    const composer = console.locator("textarea.transcript-input");
+    const [region, strip, turn, box2] = await Promise.all([
+      console.boundingBox(), console.locator(".copilot-bands").boundingBox(), turnNotice.boundingBox(), composer.boundingBox(),
+    ]);
+    if (!region || !strip || !turn || !box2) throw new Error("the notices or the message box were not laid out");
+    expect(turn.y).toBeGreaterThanOrEqual(strip.y + strip.height - 1);
+    // However many bands stand at once (the banner, a waiting tip card, the turn notice), the
+    // message box stays inside the console and on screen, at a usable size.
+    const viewport = page.viewportSize()!;
+    await expect(composer).toBeVisible();
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    // The tip card stands with both notices: in the capped strip, which scrolls to it, and the
+    // message box stays where it is when it does.
+    const tip = console.getByRole("region", { name: "Copilot tip" });
+    await expect(tip).toContainText("You haven't dispatched a task yet.");
+    await capture(console, "08-console-all-bands-at-rest");
+    expect(await console.locator(".copilot-bands").evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+    await tip.scrollIntoViewIfNeeded();
+    await expect(tip).toBeInViewport();
+    await expect(connectorsBanner).toBeVisible();
+    await expect(turnNotice).toBeInViewport({ ratio: 1 });
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    expect((await composer.boundingBox())!.y).toBeCloseTo(box2.y, 0);
+    expect(box2.y).toBeGreaterThanOrEqual(turn.y + turn.height - 1);
+    expect(box2.y + box2.height).toBeLessThanOrEqual(Math.min(region.y + region.height, viewport.height) + 1);
+    expect(box2.height).toBeGreaterThanOrEqual(36);
+    expect(box2.width).toBeGreaterThanOrEqual(region.width / 2);
+    await capture(console, "08-console-both-notices");
+
+    // Its Residents page section shows both too, the start's first.
+    await page.goto(`${daemon.baseURL}/#/residents`);
+    await page.getByRole("complementary", { name: "Resident profiles" }).getByRole("button").filter({ hasText: "Copilot" }).filter({ hasText: "system" }).click();
+    const editor = page.getByRole("region", { name: "Resident profile Copilot" });
+    const notices = editor.getByRole("alert");
+    await expect(notices.filter({ hasText: "Connectors off" })).toContainText("claude.ai Datadog, claude.ai Vercel and claude.ai Slack are the largest");
+    await expect(notices.filter({ hasText: "Did not fit" })).toContainText("This turn stopped: the request was about 1,080,117 tokens");
+    await expect(notices.nth(0)).toContainText("Connectors off");
+    await capture(page, "09-residents-page-both-notices");
+
+    // A turn that fits clears the turn notice everywhere; the connectors notice stays.
+    // The conversation is drawn now, so the next message goes through its own composer: sent
+    // from the layout above, with every band still standing.
+    await composer.fill("What can you do?");
+    await composer.press("Enter");
+    await expect(console.getByText("Mock reply to: What can you do?")).toBeVisible({ timeout: 30_000 });
+    await expect(console.getByRole("alert").filter({ hasText: "Did not fit" })).toHaveCount(0);
+    await expect(connectorsBanner).toBeVisible();
+    await expect(notices.filter({ hasText: "Did not fit" })).toHaveCount(0);
+    await expect(notices.filter({ hasText: "Connectors off" })).toBeVisible();
+    await expect(editor.getByRole("status").filter({ hasText: /^Running with Mission Control's tools only, for this run\./ })).toBeVisible();
+    await capture(page, "10-after-a-turn-that-fits");
   });
 });

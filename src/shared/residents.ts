@@ -44,6 +44,12 @@ export const RESIDENT_RESTART_PAUSE_REASON = "Restarting on new profile";
  * exact spelling, so it is never reworded.
  */
 export const RESIDENT_NEEDS_YOU_PAUSE_REASON = "needs-you";
+/**
+ * The pause reason the loop records when the provider refused a resident's turn as larger than
+ * its model's context window, so the next wake is not refused the same way. The session's card
+ * and the inbox carry the plain explanation (`Session.contextNotice`).
+ */
+export const RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON = "Paused: its last turn did not fit the model's context window";
 
 /**
  * The harnesses a resident may run on, in picker order.

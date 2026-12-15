@@ -21,6 +21,30 @@ const CONTEXT_EXHAUSTION_MESSAGES = [
   /\b(?:maximum context length|too many input tokens|input exceeds? (?:the )?context window|input token count .* exceeds? the maximum number of tokens)\b/i,
 ];
 
+/**
+ * A request larger than the model's context window, in each harness's words: Claude's
+ * `prompt_too_long` and its "Prompt is too long", the API's `context_length_exceeded`, Codex's
+ * "Codex ran out of room in the model's context window" (`contextWindowExceeded`), Gemini's "The
+ * input token count (N) exceeds the maximum number of tokens allowed (M)", and Pi's own "Context
+ * overflow recovery failed". Never `max_output_tokens`: that caps the reply, not the request.
+ */
+const PROMPT_OVERFLOW_CODES = new Set(["context_length_exceeded", "prompt_too_long", "contextwindowexceeded"]);
+const PROMPT_OVERFLOW_MESSAGES = [
+  /\b(?:context_length_exceeded|prompt_too_long|model_context_window_exceeded)\b/i,
+  /\bprompt (?:is )?too long\b/i,
+  /\b(?:context window|input) (?:is )?(?:too long|exceeds? (?:the )?(?:model )?(?:token|context) limit)\b/i,
+  /\b(?:maximum context length|too many input tokens|exceeds? the context window|input token count.*exceeds? the maximum)\b/i,
+  /\bran out of room in the model's context window\b/i,
+  /\bcontext (?:window|length) exceeded\b/i,
+  /\bcontext overflow recovery failed\b/i,
+];
+
+/** True when a provider refused a request as larger than the model's context window. */
+export function isPromptOverflow(message: string, code?: string | null): boolean {
+  if (code && PROMPT_OVERFLOW_CODES.has(code.toLowerCase())) return true;
+  return PROMPT_OVERFLOW_MESSAGES.some((pattern) => pattern.test(message));
+}
+
 /** True when a provider says one CONVERSATION is out of context, whatever else it ends with. */
 export function isContextExhaustion(message: string, code?: string | null): boolean {
   if (code && CONTEXT_EXHAUSTION_CODES.has(code.toLowerCase())) return true;

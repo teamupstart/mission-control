@@ -299,6 +299,128 @@ to. Attached repositories are recognized the same way: each by its path as typed
 spelling by the repository it resolves to. If a profile is archived while one of its launches is still
 unanswered, Dispatch keeps that one launch available to retry exactly.
 
+### When a launch would not fit
+
+Before a resident starts, and again at every resume, Mission Control measures the request it is
+about to send against its model's context window: the harness's system prompt, the standing
+instructions, the tool definitions sent on every request and the MCP servers' instructions. A
+request whose fixed part leaves no room for a conversation would be refused on every turn, so the
+resident is not started into that loop.
+
+How it is measured depends on the harness:
+
+| Harness | Source | How accurate |
+| --- | --- | --- |
+| Claude Code | Claude Code's own breakdown of its request (`getContextUsage`, summary detail), per MCP server, after waiting up to 30 seconds for native servers and claude.ai connectors that are still connecting | An estimate Claude Code counts locally from each part's length, without calling the token-count API, of exactly what it would send. Tool definitions it defers behind tool search are not counted, because they are not sent. A server still connecting after 30 seconds is not in the breakdown, so the start is not taken to fit (see below). When Claude Code cannot report its breakdown, as an older CLI cannot, Mission Control reads it a second time, then falls back to the documented estimate below, with about 13,000 tokens for Claude Code's own system prompt, built-in tools and bundled skills, measured from Claude Code 2.1.346's own breakdown. That fallback counts only what is known to be sent: each named server's 100-token entry, and the names of every connected server's tools from Claude Code's MCP status, its own configuration's included. It does not guess at the rest. The status lists tools without their schemas, and neither it nor the tool list Claude Code reports at start says which tools tool search defers, so the size of any server besides Mission Control's is unknown. A start whose known part is already past the window is refused, or falls back, as any other. Otherwise, if any server besides Mission Control's is connected or still connecting with tools to send, the start is not taken to fit (see below). Only a start with Mission Control's server alone is decided by the estimate |
+| Codex | Mission Control's estimate: about 8,000 tokens for Codex's own system prompt and built-in tools, measured from the first turns of local Codex rollouts, plus the standing instructions at three bytes a token, plus 100 tokens for each MCP server the launch names, against the model's known window | A rough estimate. Codex sends no MCP tool definitions up front, only each server's name, so connectors cannot overflow a Codex start. A server Codex loads from its own configuration is not counted, and adds only its entry |
+| Gemini | The same estimate, with about 17,500 tokens for agy's own system prompt and built-in tools, measured from a recorded agy 1.5.28 first turn | A rough estimate. agy reaches every MCP tool through its one `call_mcp_tool` tool, so it sends no per-tool definitions either |
+
+On a fresh start, the opening message the first request sends is part of it too, counted at
+three bytes a token; Claude Code holds it until the check passes, so a start refused for it never
+sends it. On a resume, the resumed conversation is part of the request. Claude Code's breakdown counts it
+directly. For Codex and Gemini, and for Claude Code when it cannot report its breakdown, Mission Control reads the size of the conversation's last request
+from the harness's own transcript, which records the tokens it occupied. Whatever that request held
+beyond the fixed part it was sent with is the conversation, and today's request is that conversation
+beside today's fixed part, so connectors or instructions added since are counted.
+
+The recorded fixed part is a floor. Until a start's turn is answered, the transcript's last request
+may have been sent with that start's fixed part or with the one before, and nothing tells which, so
+before sending anything a start lowers the record to its own figure when that is smaller and never
+raises it. Once a turn it sent is answered, with usage, the record is set to the start's figure
+exactly. A turn that failed for any reason, its size, capacity or another error, or one that ended with no usage, sets nothing.
+Taking the smaller figure off the last request counts the conversation in full or more, never less:
+a restore that sends no turn, or a daemon that stops between sending a request and that turn ending,
+can make a resume read high, never low enough to admit one past the window. A session whose start
+recorded no fixed part, as before this version, takes today's fixed part off instead.
+
+A conversation the transcript records no request for is empty only if it never had a turn
+answered. Mission Control marks a session the first time one of its turns is answered with usage.
+A resume of a marked session whose transcript cannot be found or read, or gives no size, has an
+unknown conversation, not an empty one, and does not resume: its message says so and says to end
+the run and launch it again, which starts a new conversation. Copilot is refused the same way,
+since dropping its connectors would not shrink the conversation. A session never answered, or one
+from before this version, still counts a missing record as empty.
+
+The three-bytes-a-token rate is the one Copilot's knowledge pack is budgeted in, measured at 3.02
+bytes a token against Claude's tokenizer on dense Markdown. A request fits when the whole of it,
+the fixed part and the opening message or resumed conversation, is below the window. The room
+Claude Code keeps free for compaction is not counted: a request the model takes is never refused
+for it, though one that leaves little room compacts often. Claude Code reports two windows,
+the model's and the one its compaction policy uses, and the preflight measures against the larger,
+so it never refuses a request the model would take. The one exception is a Claude Code request
+it could not measure that carries MCP servers besides Mission Control's: it is treated as not
+fitting, so a resident is never let into a loop of refused turns on a guess. Its message states no
+size. It says Claude Code did not report the size of the request, names the servers it could not
+size with their tool counts, and gives the fix: update Claude Code so it reports the size of its
+request, or pin only the servers the resident needs. The cost is that, on a Claude Code too old to
+report its breakdown, an ordinary resident with such servers does not start, and Copilot starts
+with Mission Control's tools only, until Claude Code is updated or the servers are pinned away.
+A server still connecting after the 30-second wait is treated the same way, whatever the
+breakdown says, since its tools arrive after the measurement: its message names the server as
+still connecting and says to launch again once it has connected, or to pin it away. So is a start
+whose MCP status Claude Code did not report when the preflight read it, though the start may carry
+servers besides Mission Control's: no server is then known to be connected, so none can be known
+to be counted. Its message says the status was not reported and to launch again, or pin the servers.
+
+When it would not fit:
+
+- **Copilot**, the system resident, starts again with Mission Control's tools only, for that start
+  and every resume of it: no native server, no claude.ai connector and no custom server. On Codex
+  and Gemini it starts that way from the outset, when the estimate says it fits that way. This is
+  tried only when the connectors are what does not fit; a resumed conversation too large on its own
+  is refused as it is. Its
+  console shows a **Connectors off** banner and header chip, and its section of the Residents page
+  says it is running with Mission Control's tools only, both with the cause and the fix, for
+  example "Copilot started with Mission Control's tools only: its connectors would not fit in the
+  context window (about 1,357,000 tokens against Sonnet 5.5's limit of 1,000,000). Its connectors'
+  tool definitions take about 1,350,000 tokens: claude.ai Datadog, claude.ai Vercel and claude.ai
+  Slack are the largest." The notice stays for that whole start, beside the explanation of any turn
+  a provider later refuses. The next launch, a **Restart** or a relaunch measures the full set again,
+  so fixing the configuration is enough. Copilot is how you learn Mission Control and ask what went
+  wrong, so it is never left stopped by a connector set it was given by default. It does not count
+  as a failed launch. If it does not fit even with Mission Control's tools alone, it does not start
+  and that counts as a failure.
+- **Any other resident** does not start. Its launch stays on the board as a
+  [Did not start](#launching-a-resident) tile whose reason names the same facts, for example
+  "Sidekick did not start: its first request would not fit in the context window (...). Its
+  connectors' tool definitions take ...: ... are the largest. Under the Sidekick profile's MCP
+  servers card, choose Pinned at launch and select only the servers it needs, or turn off
+  alwaysLoad in those servers' own configuration so their tools load on demand, then launch it
+  again." It is not started without its connectors, because it was launched to do work they may be
+  essential to. A resume is refused the same way, with the same reason, rather than reopened into
+  the loop.
+- **Neither moves to the [model fallback](#model-fallback).** An over-long request is not an
+  unavailable or exhausted provider, and the same profile carries the same connectors on the other
+  harness.
+
+The fix depends on what is large. Connectors are large when a server sends its tools on every
+request: one whose configuration sets `alwaysLoad: true`, or any server while tool search is off
+for the harness. Instructions are large when the profile or run instructions are. A resumed
+conversation that has itself grown past the window is refused with "Compact the conversation or
+start a new one": launching the resident again starts a new conversation.
+
+**After a turn is refused.** If a provider still refuses a turn as too long, in whatever words its
+harness uses (Claude Code's `prompt_too_long` and "Prompt is too long", Codex's
+`contextWindowExceeded` and "Codex ran out of room in the model's context window", Gemini's "The
+input token count ... exceeds the maximum number of tokens allowed", or Pi's own overflow detector),
+Mission Control replaces it with a plain explanation on every such turn, not only the first. Claude
+Code explains only the first refusal of a conversation and says just "Prompt is too long" after
+it, so Mission Control keeps the figures that first refusal gave and the latest measurement, and
+names what is large and what to do each time. The explanation is drawn:
+
+- on the session's Board card, under a **Did not fit** label;
+- beside the conversation's message box;
+- in the inbox, as one [Did not fit](attention-and-alerts.md) row per session, replaced by each
+  refused turn and removed by the next turn that ends cleanly. A turn that fails for another
+  reason, such as the provider being at capacity or any other provider error, shows nothing about
+  the size and leaves it, on every harness.
+
+A resident whose turn was refused has its loop paused with the reason "Paused: its last turn did
+not fit the model's context window", so a wake is not refused the same way. A message from you
+still reaches it, and the first turn that ends cleanly resumes the loop by itself, as the
+explanation clears with it; **Resume** does
+the same once the cause is fixed.
+
 ## Finding a resident
 
 **Settings → Display → Residents → Where residents live** decides where running residents are
@@ -1003,7 +1125,8 @@ Two things move a resident to its fallback, and the profile can turn off either:
   Claude's weekly limit when only its tagged assistant error carries the details, Claude's
   `blocking_limit` for account usage, and Codex's `usageLimitExceeded` and spend limits.
   A prompt that outgrew the model's context window is not a usage
-  limit and moves nothing, even when Claude Code closes it as `blocking_limit`. The message you
+  limit and moves nothing, even when Claude Code closes it as `blocking_limit`; nor does a launch
+  the start preflight finds would not fit (see [When a launch would not fit](#when-a-launch-would-not-fit)). The message you
   sent that the exhausted turn never answered is sent again, once, to the new conversation,
   including when that turn ended before the message's delivery was recorded. A late
   delivery must match the outbox turn already sending at exhaustion and the same
@@ -1357,7 +1480,8 @@ A system resident whose other built-in tools are removed keeps tool search for t
 ([Copilot](copilot.md#connectors)). Two kinds of tool are sent whole on every request instead, and
 Mission Control honors both: every tool of a server whose configuration explicitly sets
 `alwaysLoad: true`, and any tool a server marks always-load itself, as some claude.ai connectors do
-for their search tool.
+for their search tool. A start whose always-load tools would not fit the model's window is caught
+before its first turn; see [When a launch would not fit](#when-a-launch-would-not-fit).
 
 Switching a pinned profile to native sources asks for confirmation. Native configuration is read again at each start or
 resume, and the resident can use the permissions of the harness's saved logins. Mission Control

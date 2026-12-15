@@ -5,7 +5,7 @@
 
 import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, type ResidentRunSummary } from "../residents.ts";
 import type { EnsembleSummary, TaskEnsembleLink } from "../ensemble.ts";
-import type { ReviewItem, Session, SessionControlRequestView, Task } from "../types.ts";
+import type { ReviewItem, Session, SessionContextNotice, SessionControlRequestView, Task } from "../types.ts";
 import {
   pipelineCommissionAttention,
   pipelineCommissionAttentionEntries,
@@ -190,6 +190,20 @@ export type AttentionItem =
       context: string | null;
     }
   | {
+      /**
+       * A session whose last turn the provider refused as larger than its model's context window
+       * (`Session.contextNotice`, `turn_overflow`). One row per session, replaced by each refused
+       * turn and gone once a turn fits, carrying Mission Control's plain explanation rather than
+       * the provider's bare "Prompt is too long". Claims its session from the backstop, so a
+       * resident whose loop paused for it is not drawn again under Waiting on you.
+       */
+      kind: "session_context";
+      id: string;
+      session: Session;
+      notice: SessionContextNotice;
+      context: string | null;
+    }
+  | {
       kind: "parked_finalization";
       id: string;
       runId: string;
@@ -260,6 +274,7 @@ export const INBOX_SECTION_ORDER = [
   "pipeline_halt",
   "session_blocked",
   "session_stuck",
+  "session_context",
   "parked_finalization",
   "launch_failure",
   "voice_replies",
@@ -292,6 +307,8 @@ export const INBOX_CATEGORY_OF_KIND = {
   agent_reports: "reports",
   session_reviews: null,
   launch_failure: null,
+  // A session that cannot take another turn until someone changes what it sends: never hidden.
+  session_context: null,
 } as const satisfies Record<AttentionItem["kind"], InboxCategory | null>;
 
 /**
@@ -519,6 +536,9 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
       return [];
     case "session_stuck":
       return [stallDismissalKey(item.session.id, item.stall)];
+    case "session_context":
+      // Each refused turn is a new occurrence, so a dismissed row comes back on the next one.
+      return [{ itemId: item.id, occurrence: occurrenceOf(String(item.notice.at), item.notice.message) }];
   }
 }
 
@@ -900,6 +920,23 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     }
     represented.add(session.id);
     items.push(item);
+  }
+
+  // (7b) Sessions whose last turn did not fit their model's context window. Before the backstop,
+  // which would otherwise draw a resident paused for it as "Waiting on you" with no explanation.
+  // Newest refusal first; ties break on the session id.
+  for (const session of input.sessions
+    .filter((s) => s.contextNotice?.kind === "turn_overflow" && !isSettling(s))
+    .sort((a, b) => b.contextNotice!.at - a.contextNotice!.at || (a.id < b.id ? -1 : 1))) {
+    const item: AttentionItem = {
+      kind: "session_context",
+      id: `context:${session.id}`,
+      session,
+      notice: session.contextNotice!,
+      context: contextFor(session),
+    };
+    represented.add(session.id);
+    if (!isDismissed(item, dismissed)) items.push(item);
   }
 
   // (6) The backstop: sessions the fleet paints amber that nothing above accounts for. See

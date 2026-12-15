@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useState } from "react";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { COPILOT_MEMORY_PRIVACY_NOTE, type CopilotStatus } from "@shared/copilot.ts";
+import type { SessionContextNotice } from "@shared/types.ts";
 import {
   applyProfileOverrides,
   copilotSettingsOverride,
@@ -25,6 +26,7 @@ import { fetchCopilotStatus, fetchResidentOverrides, resetResidentOverrides, sav
 import { RESIDENT_EDITOR_SECTIONS, type ResidentEditorSection } from "./editor-sections.tsx";
 import { residentDraftProblem } from "./ResidentProfileEditor.tsx";
 import { ResidentState } from "./ResidentState.tsx";
+import { ResidentContextNotice } from "./ResidentContextNotice.tsx";
 
 /** The editor cards an override may change. The rest are shown, read-only, for reference. */
 /** How long after a due attempt, or between reads while one is in flight, the status is read again. */
@@ -61,7 +63,7 @@ function markerFor(field: string): { card: ResidentEditorSection["id"]; label: s
 }
 
 /** A sentence on what the supervisor is doing with Copilot right now. */
-function supervisionLine(status: CopilotStatus | null, live: boolean, unavailable: boolean): string {
+function supervisionLine(status: CopilotStatus | null, live: boolean, unavailable: boolean, notice: SessionContextNotice | null = null): string {
   if (!status) {
     if (live) return "Running.";
     return unavailable ? "Could not read whether Copilot is running. Trying again…" : "Checking whether Copilot is running…";
@@ -70,6 +72,7 @@ function supervisionLine(status: CopilotStatus | null, live: boolean, unavailabl
   if (status.unavailableReason) return `Paused: ${status.unavailableReason}. Copilot checks again every 15 minutes and whenever Setup checks this machine.`;
   if (status.waitingForIdle === "restart") return "Restarting on its new settings as soon as it is idle.";
   if (status.waitingForIdle === "complete") return "Turned off: ending its run as soon as it is idle.";
+  if (live && notice?.kind === "connectors_dropped") return "Running with Mission Control's tools only, for this run. Mission Control relaunches it a minute after its run ends.";
   if (live) return "Running. Mission Control relaunches it a minute after its run ends.";
   if (status.nextAttemptAt !== null) {
     const at = new Date(status.nextAttemptAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -89,11 +92,16 @@ function supervisionLine(status: CopilotStatus | null, live: boolean, unavailabl
  * restarts Copilot itself, so there is no Launch, Duplicate or Archive: a saved change restarts it
  * when it is next idle.
  */
-export function SystemResidentEditor({ profile, personas, runs, onDirtyChange }: {
+export function SystemResidentEditor({ profile, personas, runs, contextNotices = [], onDirtyChange }: {
   profile: ResidentProfile;
   personas: readonly PersonaView[];
   /** This profile's live runs (at most one). */
   runs: readonly ResidentRunSummary[];
+  /**
+   * Why the live run started without its connectors, or why its last turn did not fit, from its
+   * session (`Session.contextNotice`). Drawn under the status line for as long as it stands.
+   */
+  contextNotices?: readonly SessionContextNotice[];
   onDirtyChange?: (dirty: boolean) => void;
 }): React.JSX.Element {
   const featureFlags = useContext(FeatureFlagsContext);
@@ -240,7 +248,8 @@ export function SystemResidentEditor({ profile, personas, runs, onDirtyChange }:
         you have not changed, and Reset to defaults removes them all. Its Persona and knowledge are
         Mission Control&apos;s and cannot be edited. {COPILOT_MEMORY_PRIVACY_NOTE}
       </p>
-      <p className="resident-system-status" role="status">{supervisionLine(status, runs.length > 0, statusUnavailable)}</p>
+      <p className="resident-system-status" role="status">{supervisionLine(status, runs.length > 0, statusUnavailable, contextNotices.find((notice) => notice.kind === "connectors_dropped") ?? null)}</p>
+      {runs.length > 0 && <ResidentContextNotice notices={contextNotices} />}
       {error && <p className="resident-error" role="alert">{error}</p>}
       {!error && dirty && problem && <p className="field-hint resident-problem">{problem}</p>}
       <div className="resident-cards">

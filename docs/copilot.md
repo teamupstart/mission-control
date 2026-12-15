@@ -133,7 +133,11 @@ with its conversation where you left it. It is a region named **Copilot** with:
   and close. The menu holds **What Copilot knows about you** (see [Memory](#memory)), **Quiet
   mode**, **Daily wake**, the **Teaching level** choices, **Settings** (Copilot's resident
   profile) and **Restart**.
-- **A tip card**, above the conversation while a [tip](#tips) waits.
+- **A tip card**, above the conversation while a [tip](#tips) waits. It shares one strip with
+  the **Connectors off** banner (see [Connectors](#connectors)) and, while no conversation is
+  drawn, a refused turn's notice. The strip takes at most 45% of the console, never so much that a
+  refused turn's notice and the message box lose their room, and scrolls within that, so the
+  message box stays in view and usable whatever stands above it.
 - **A body:** Copilot's live conversation and its message box. While no run is live it shows what
   Mission Control is doing instead: **Starting**, **Restarting**, or why it stopped, with
   **Try again**. **Restart** and **Try again** both call `POST /api/copilot/restart`, the
@@ -361,6 +365,18 @@ are sent whole on every request instead: every tool of a server whose own config
 `alwaysLoad: true`, and any tool a server marks always-load itself, as some claude.ai connectors do
 for their search tool. A connector loaded either way is under the same rules as any other, below.
 
+If those always-load tools would not fit the model's context window, Copilot starts with Mission
+Control's tools only, for that launch, rather than answering "Prompt is too long" on every turn.
+Before its first turn Mission Control measures the request through Claude Code's own breakdown,
+and when it would not fit, Copilot's console shows a **Connectors off** banner and header chip, and
+its Residents page section says **Running with Mission Control's tools only, for this run**, each
+naming the size, the largest connectors and the fix: pin a smaller set under **Residents → Copilot
+→ MCP servers**, or turn off `alwaysLoad` in those servers' own configuration, then restart
+Copilot. The banner's **Open Copilot settings** opens that page. The next launch measures the full
+set again. The banner stays for the whole launch, whatever its turns do. A turn a provider still refuses as too long is explained in plain words on every
+refusal, on the console beside the message box and in the inbox. See
+[When a launch would not fit](residents.md#when-a-launch-would-not-fit).
+
 Before its first call to a connector, Copilot asks you once through
 the inbox whether it may use it and what for. When you agree, it records the grant in its learner
 record and does not ask again. Grants are listed under **Connectors you allowed** in What Copilot
@@ -516,7 +532,9 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
 - **One run at a time.** The database holds at most one live Copilot run, whichever path tries to
   start a second.
 - **Relaunch.** When its run ends, Mission Control launches it again a minute later. A launch that
-  fails, or a run that ends within five minutes of starting, counts as a failure. The next attempt
+  fails, or a run that ends within five minutes of starting, counts as a failure. A launch that
+  started with Mission Control's tools only because its connectors would not fit is not a failure
+  (see [Connectors](#connectors)). The next attempt
   waits five minutes after the first failure and fifteen after the second. After the third failure
   in a row it stops and records why, which the Copilot section shows. Saving a change on that
   page, or restarting Mission Control, starts it again.

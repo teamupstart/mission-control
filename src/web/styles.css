@@ -8198,7 +8198,8 @@ a.btn {
   border-left: 3px solid var(--attention);
 }
 .inbox-parked,
-.inbox-launch-failure {
+.inbox-launch-failure,
+.inbox-context {
   border-left: 3px solid var(--danger);
 }
 /* A Did not start row's actions sit under its sentences, like the tile they come from. */
@@ -19515,6 +19516,27 @@ select.ensemble-judge-persona {
   margin: 0;
   font-size: 12px;
   color: var(--muted);
+}
+/* Why a resident's live run has no connectors, or why its last turn did not fit, with the fix:
+   under Copilot's supervision line, and under any other live run's status. */
+.resident-context-notice {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklab, var(--attention) 40%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--attention) 7%, transparent);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.resident-context-notice-kind {
+  margin-right: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--attention);
 }
 .resident-override-markers {
   display: flex;
@@ -36016,6 +36038,32 @@ span.line-run-prov {
 .tile-blocker-waiting {
   color: var(--muted);
 }
+/* A context notice on a card: why its last turn was refused as too long, or why it started
+   without its connectors. Clamped to three lines; the tooltip holds the whole explanation. */
+.tile-context {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--fg);
+  min-width: 0;
+}
+.tile-context-kind {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--danger);
+}
+.tile-context-message {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 .tile-blocker-link {
   position: relative;
   z-index: 1;
@@ -43009,6 +43057,23 @@ body.foreman-sidecar-open .modal-backdrop {
 .compose-notice .cn-glyph {
   color: var(--dim);
 }
+/* A turn refused as too long for the model: the reason the next turn will be refused too. */
+.compose-notice-context {
+  align-items: baseline;
+  flex-wrap: nowrap;
+  color: var(--fg);
+  border-top: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: color-mix(in oklab, var(--danger) 6%, transparent);
+  line-height: 1.4;
+}
+.compose-notice-kind {
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--danger);
+}
 .compose-notice .cn-link {
   color: var(--working);
   text-decoration: none;
@@ -45385,6 +45450,8 @@ body.foreman-sidecar-open .modal-backdrop {
 .resident-compaction-layers { display: block; margin-top: 3px; }
 .resident-loop-error { color: var(--danger); flex-basis: 100%; font-size: 12px; }
 .resident-live-run { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px; border-bottom: 1px solid var(--border); }
+/* A context notice takes a line of its own under the run's status and controls. */
+.resident-live-run .resident-context-notice { flex: 1 1 100%; margin: 0; }
 .resident-card-loop { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .resident-card-loop-menu { display: inline-flex; flex: none; }
 /* The dock card's loop facts: the short ones as tags, a reason as its sentence, compaction as
@@ -47643,6 +47710,19 @@ button.vi { cursor: pointer; }
   font: 12.5px var(--sans);
 }
 .copilot-notice-dismiss { margin-left: auto; border: 0; background: none; color: var(--muted); font: 12px var(--sans); cursor: pointer; }
+/* The notices and the tip card above the conversation: together capped (below), and
+   scrolled within that, so the conversation and its message box always keep the rest. */
+.copilot-bands {
+  /* Its own height up to the cap: the conversation below is what gives way. */
+  flex: 0 0 auto;
+  min-height: 0;
+  /* At most 45% of the console, and never so tall that the header, a refused turn's notice and
+     the message box below it lose their room (about 190px together). */
+  max-height: min(45%, calc(100% - 190px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.copilot-bands > * { flex: none; }
 .copilot-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .copilot-body > * { flex: 1 1 auto; min-height: 0; }
 /* The embedded conversation: the console's own inset, and no terminal prompt beside its box. */
@@ -47735,6 +47815,35 @@ button.vi { cursor: pointer; }
 }
 .copilot-tip-text { margin: 0; font: 13px/1.45 var(--sans); }
 .copilot-tip-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Why Copilot runs without its connectors, for the whole run: the tip card's band, in the
+   attention tone, with the fix beside it. Not dismissible, so it carries no Dismiss. */
+.copilot-context {
+  flex: none;
+  display: flex;
+  /* The fix's button beside the words on a wide console, under them on a narrow one. */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0;
+  padding: 10px 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--attention) 35%, var(--border-soft));
+  background: color-mix(in oklab, var(--attention) 8%, transparent);
+}
+.copilot-context-text {
+  flex: 1 1 420px;
+  min-width: 0;
+  margin: 0;
+  font: 13px/1.45 var(--sans);
+  overflow-wrap: anywhere;
+}
+.copilot-context-kind {
+  margin-right: 6px;
+  font: 700 10px var(--sans);
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--attention);
+}
+.copilot-context-actions { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
 .copilot-menu-group { display: flex; flex-direction: column; border-top: 1px solid var(--border-soft); }
 .copilot-menu-group > button {
   padding: 6px 10px 6px 18px;
@@ -47804,7 +47913,8 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 /* Copilot on its fallback model (Phase 5): the model chip turns amber, as the resident fallback chip
    does, and the closed tab names the fallback model. A paused Copilot says so on its tab. */
-.copilot-chip-fallback {
+.copilot-chip-fallback,
+.copilot-chip-context {
   border-color: color-mix(in oklab, var(--attention) 55%, transparent);
   color: var(--attention);
   font-weight: 600;

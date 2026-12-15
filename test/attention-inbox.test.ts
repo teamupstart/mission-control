@@ -516,7 +516,7 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
 
 test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they are derived in", () => {
   // R24: Decisions, Questions from agents, Parked on a menu, Pipeline lifecycle, Pipeline halts,
-  // Waiting on you, Stuck, Stuck finalizations, Did not start, Replies, Reports.
+  // Waiting on you, Stuck, Did not fit, Stuck finalizations, Did not start, Replies, Reports.
   assert.deepEqual([...INBOX_SECTION_ORDER], [
     "ensemble_decision",
     "session_reviews",
@@ -526,6 +526,7 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     "pipeline_halt",
     "session_blocked",
     "session_stuck",
+    "session_context",
     "parked_finalization",
     "launch_failure",
     "voice_replies",
@@ -560,6 +561,7 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
       mkSession({ id: "s-amber", name: "Amber", state: "awaiting_input" }),
       mkSession({ id: "s-pipe", name: "Pipe", task: mkTaskSummary({ id: "pipeline-task", kind: "pipeline" }) }),
       mkSession({ id: "s-quiet", name: "Quiet", state: "idle" }),
+      mkSession({ id: "s-full", name: "Full", state: "idle", contextNotice: { kind: "turn_overflow", message: "This turn stopped.", at: 2 } }),
     ],
     reviews: [review({ id: "r-1", sessionId: "s-ask" })],
     stalls: [stall("s-quiet")],
@@ -586,7 +588,9 @@ test("a stall becomes one Stuck row, counted once, directly between Waiting on y
   const order = [...INBOX_SECTION_ORDER] as string[];
   // Placed by its neighbours, which is how the plan fixes it.
   assert.equal(order.indexOf("session_stuck"), order.indexOf("session_blocked") + 1);
-  assert.equal(order.indexOf("parked_finalization"), order.indexOf("session_stuck") + 1);
+  // A turn that did not fit sits between Stuck and Stuck finalizations.
+  assert.equal(order.indexOf("session_context"), order.indexOf("session_stuck") + 1);
+  assert.equal(order.indexOf("parked_finalization"), order.indexOf("session_context") + 1);
   const result = foldAttention({
     sessions: [
       mkSession({ id: "s-amber", name: "Amber", state: "awaiting_input" }),
@@ -1180,4 +1184,30 @@ test("the inbox opens on the Did not start row an entry point asks for", async (
   assert.match(selected, /Rename the helper/);
   assert.doesNotMatch(selected, /Plan the CSS skins work/);
   assert.match(html, /aria-label="Rename the helper did not start"/);
+});
+
+// ---- Did not fit rows ----
+
+test("a turn refused as too long is one Did not fit row per session, replaced by each refusal, claiming its paused resident from the backstop", () => {
+  const notice = { kind: "turn_overflow" as const, message: "This turn stopped: the request was about 1,080,117 tokens.", at: 5 };
+  const session = mkSession({ id: "s-full", name: "Full", state: "idle", task: mkTaskSummary({ id: "t-full", kind: "resident" }), contextNotice: notice });
+  const run = { taskId: "t-full", loopState: "paused", pauseReason: "Paused: its last turn did not fit the model's context window" };
+  const fold = (over: Partial<Session> = {}, dismissed?: Map<string, string>) => foldAttention({
+    sessions: [{ ...session, ...over }],
+    reviews: [],
+    ensembles: [],
+    residentRuns: [run as never],
+    ...(dismissed ? { dismissed } : {}),
+  });
+  const first = fold();
+  assert.deepEqual(first.items.map((item) => item.id), ["context:s-full"], "never drawn again under Waiting on you");
+  assert.equal(first.items[0]!.kind === "session_context" && first.items[0]!.notice.message, notice.message);
+  // A dropped-connectors notice is the console's and the Residents page's, not the inbox's.
+  const dropped = fold({ contextNotice: { kind: "connectors_dropped", message: "Copilot started with Mission Control's tools only.", at: 1 } });
+  assert.deepEqual(dropped.items.map((item) => item.kind), ["session_blocked"]);
+  // Dismissed, it stays away until the next refusal.
+  const [key] = attentionDismissalKeys(first.items[0]!);
+  const dismissed = new Map([[key!.itemId, key!.occurrence]]);
+  assert.deepEqual(fold({}, dismissed).items.map((item) => item.id), []);
+  assert.deepEqual(fold({ contextNotice: { ...notice, at: 6 } }, dismissed).items.map((item) => item.id), ["context:s-full"]);
 });

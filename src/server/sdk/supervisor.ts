@@ -7,7 +7,7 @@ import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentOpeningForTask, residentOpeningHeld } from "../residents/store.ts";
-import { residentWorkspaceForTask, residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
+import { estimatedContextDecision, residentContextPreflightForTask, residentWorkspaceForTask, residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
 import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
@@ -29,12 +29,13 @@ import type {
   RestoringSession,
   SdkSendDisposition,
   Session,
+  SessionContextNotice,
   Task,
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkModelSelector, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
-import { sdkFor } from "../harness/index.ts";
+import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkModelSelector, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
+import { sdkFor, transcriptFor } from "../harness/index.ts";
 import {
   COPILOT_MISSION_MCP_TOOLS,
   copilotRequirementTools,
@@ -95,6 +96,8 @@ import {
   clearSdkSessionResumeDeferrals,
   setSdkSessionTurnInProgress,
   upsertSdkSession,
+  recordSdkSessionContextFixed,
+  lowerSdkSessionContextFixed,
   type SdkSessionRow,
   type SdkSessionStatus,
 } from "./store.ts";
@@ -167,6 +170,32 @@ function missionMcpForSession(
 /** The Mission MCP calls a launch is held to: Copilot's for a system resident, on either boundary. */
 function systemResidentMissionCalls(boundary: SystemResidentBoundary | undefined): readonly string[] | undefined {
   return boundary ? COPILOT_MISSION_MCP_TOOLS : undefined;
+}
+
+/**
+ * The size of the last request a resumed conversation sent, from the harness's own transcript
+ * (`RuntimeMetaRead.contextTokens`: what occupied the window, input and cache). Read before a
+ * resident resumes on a harness that cannot measure itself, so a conversation that has outgrown
+ * the window is not resumed into a refusal.
+ *
+ * - `tokens`: the recorded size, or null when no request is on record, which is an empty
+ *   conversation only when the session never had an answered turn.
+ * - `unreadable`: the session had an answered turn (`contextRequestRecorded`), but its transcript
+ *   could not be found, read, or gave no size: the conversation's size is unknown, not empty.
+ */
+function resumedRequestSize(row: SdkSessionRow): { tokens: number | null; unreadable: boolean } {
+  const known = (tokens: number | null) => ({ tokens, unreadable: tokens === null && row.contextRequestRecorded === true });
+  if (!row.agent || !row.agentSessionId || !row.cwd) return known(null);
+  try {
+    const transcript = transcriptFor({ agent: row.agent });
+    const path = transcript?.locateByConversation?.({
+      agent: row.agent, id: row.id, cwd: row.cwd, agentSessionId: row.agentSessionId, startedAt: row.createdAt, transcriptPath: null,
+    });
+    return known(path ? transcript!.passiveRead(path).meta?.contextTokens ?? null : null);
+  } catch (error) {
+    console.warn(`[sdk] could not read the resumed conversation's size for ${row.id}:`, error);
+    return known(null);
+  }
 }
 
 /**
@@ -282,6 +311,12 @@ export class SdkSupervisor {
   private pumps = new Map<string, Promise<void>>();
   /** Disposable state owned until the corresponding driver event stream ends. */
   private stateHomes = new Map<string, string>();
+  /**
+   * The fixed part a start counted, held until a turn it sent ends: only then is the transcript's
+   * last request known to carry it (`commitContextFixed`). Until then the row holds the smaller of
+   * it and the earlier figure (`lowerSdkSessionContextFixed`).
+   */
+  private pendingContextFixed = new Map<string, number | undefined>();
   private unfinishedTurns = new Map<string, number>();
   private acceptingTurns = new Set<string>();
   /**
@@ -655,6 +690,10 @@ export class SdkSupervisor {
       this.startOwnership.delete(ownership);
     };
     let deferResidentOpening: ReturnType<typeof residentOpeningForTask>;
+    /** Why an estimating harness's start went ahead with Mission Control's server alone. */
+    let launchContextNotice: SessionContextNotice | undefined;
+    /** What an estimating harness's start counted as sent before any conversation. */
+    let launchContextFixed: number | undefined;
     let handle: LaunchedSdkSession;
     let namedEnvironment: NamedAgentEnvironment | undefined;
     try {
@@ -668,8 +707,19 @@ export class SdkSupervisor {
       const undeliveredSkills = undeliveredSkillProblem(input.agent, sessionSkills, input.requiredSkills ?? []);
       if (undeliveredSkills) throw new Error(undeliveredSkills);
       deferResidentOpening = residentOpeningForTask(input.taskId, id);
+      const contextPreflight = await residentContextPreflightForTask(input.taskId);
+      const estimated = estimatedContextDecision({
+        agent: input.agent, preflight: contextPreflight, model: input.model ?? null, standingInstructions: outOfBandStanding || null,
+        missionServer: input.mcp?.serverName ?? null, residentMcp: input.residentMcp ?? null,
+        openingPrompt: input.prompt || null,
+      });
+      if (estimated.kind === "refuse") throw new Error(estimated.message);
+      if (estimated.kind === "mission-only") launchContextNotice = estimated.notice;
+      launchContextFixed = estimated.fixedTokens;
+      const launchResidentMcp = estimated.kind === "mission-only" ? estimated.residentMcp : input.residentMcp ?? null;
       handle = await spec.launch({
         deferResidentOpening,
+        ...(contextPreflight ? { contextPreflight } : {}),
         childOwner,
         ...(scriptedAgent ? { scriptedAgent } : {}),
         cwd: input.cwd,
@@ -691,7 +741,7 @@ export class SdkSupervisor {
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(id) } : {}),
-        residentMcp: input.residentMcp ?? null,
+        residentMcp: launchResidentMcp,
         extraDirs,
         sessionSkillsDir: sessionSkills.directory,
         // A runtime that refuses the folder leaves its skills undelivered: discard it, and refuse
@@ -734,6 +784,8 @@ export class SdkSupervisor {
         throw new Error("The replacement driver did not hold its opening turn. Update the harness before retrying.");
       }
       started = this.adopt({
+        ...(launchContextNotice ? { contextNotice: launchContextNotice } : {}),
+        ...(launchContextFixed !== undefined ? { contextFixedTokens: launchContextFixed } : {}),
         registration: {
           id,
           agent: input.agent,
@@ -814,6 +866,18 @@ export class SdkSupervisor {
     stateHome?: string;
     /** A fresh launch's already-accepted turn one, held until `bound` supplies its key. */
     acceptedInitialPrompt?: string;
+    /**
+     * Why the start preflight started this session with Mission Control's server alone, on a
+     * harness whose driver does not measure itself (`estimatedContextDecision`). Applied once the
+     * card exists, as a driver's own `context_notice` would be.
+     */
+    contextNotice?: SessionContextNotice;
+    /**
+     * What an estimating harness's start counted as sent before any conversation; a driver that
+     * measures itself reports its own (`SdkSessionHandle.contextFixedTokens`). The row is lowered
+     * to it at once and set to it once a turn this start sent ends (`commitContextFixed`).
+     */
+    contextFixedTokens?: number;
     /**
      * How the dashboard should present turn one. Persisted BEFORE registration - see the
      * write below for why that ordering is the contract and not a preference.
@@ -899,6 +963,10 @@ export class SdkSupervisor {
       configuredModel: durable.model,
       agentSessionId: durable.agentSessionId ?? null,
     });
+    if (input.contextNotice) this.registry.applyDriverEvent(registration.id, { kind: "context_notice", notice: input.contextNotice });
+    this.pendingContextFixed.set(registration.id, input.contextFixedTokens);
+    const startFixed = handle.contextFixedTokens ?? input.contextFixedTokens;
+    if (startFixed !== undefined) lowerSdkSessionContextFixed(registration.id, startFixed);
     this.handles.set(registration.id, handle);
     this.lifetimeOwners.set(registration.id, handle);
     if (input.stateHome) this.stateHomes.set(registration.id, input.stateHome);
@@ -1728,6 +1796,23 @@ export class SdkSupervisor {
    * the driver is invoked. Lifecycle events and rejected-send rollback use this best-effort
    * mirror, preferring an extra recovery prompt over silently losing accepted work.
    */
+  /**
+   * Record the fixed part this start counted, exactly, once a turn it sent has been answered: from
+   * then on the transcript's last request is one sent with it, which the next resume's preflight
+   * takes off. Only a turn that ended cleanly with usage proves that; one refused for its size or
+   * capacity, or ended with no usage (as when its login closed), may have left the last request as
+   * it was, so it commits nothing and the row keeps the smaller figure the start lowered it to.
+   * Read from the handle at commit time, so a start that measured itself again (a mission-only
+   * restart) records that figure.
+   */
+  private commitContextFixed(id: string, handle: SdkSessionHandle, failure: SdkTurnFailure | undefined, usage: unknown): void {
+    if (!this.pendingContextFixed.has(id)) return;
+    if (failure || usage === null || usage === undefined) return;
+    const tokens = handle.contextFixedTokens ?? this.pendingContextFixed.get(id);
+    this.pendingContextFixed.delete(id);
+    if (tokens !== undefined) recordSdkSessionContextFixed(id, tokens);
+  }
+
   private recordTurnInProgress(id: string, turnInProgress: boolean): void {
     try {
       setSdkSessionTurnInProgress(id, turnInProgress);
@@ -2024,8 +2109,30 @@ export class SdkSupervisor {
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
       const scriptedAgent = voicePracticeLaunch(task);
+      // Measured again on every restore: native configuration is read again at each start.
+      const resumedPreflight = await residentContextPreflightForTask(row.taskId);
+      const resumedSize = resumedPreflight ? resumedRequestSize(row) : { tokens: null, unreadable: false };
+      const resumedTokens = resumedSize.tokens;
+      const contextPreflight = resumedPreflight && {
+        ...resumedPreflight, resumedRequestTokens: resumedTokens, resumedFixedTokens: row.contextFixedTokens ?? null,
+        ...(resumedSize.unreadable ? { resumedUnreadable: true as const } : {}),
+      };
+      const snapshotMcp = task ? this.residentMcp?.(task) ?? null : null;
+      const estimated = estimatedContextDecision({
+        agent: row.agent, preflight: contextPreflight, model: row.model ?? null, standingInstructions: resumeStanding || null,
+        missionServer: mcp?.serverName ?? null, residentMcp: snapshotMcp,
+        resumedRequestTokens: resumedTokens,
+        resumedFixedTokens: row.contextFixedTokens ?? null,
+        resumedUnreadable: resumedSize.unreadable,
+      });
+      if (estimated.kind === "refuse") throw new Error(estimated.message);
+      // Before the driver can send anything on the resumed conversation.
+      if (estimated.fixedTokens !== undefined) lowerSdkSessionContextFixed(row.id, estimated.fixedTokens);
+      const restoredMcp = estimated.kind === "mission-only" ? estimated.residentMcp : snapshotMcp;
+      const restoredNotice = estimated.kind === "mission-only" ? estimated.notice : undefined;
       const handle = await spec.launch({
         childOwner,
+        ...(contextPreflight ? { contextPreflight } : {}),
         ...(scriptedAgent ? { scriptedAgent } : {}),
         namedEnvironment,
         cwd: row.cwd,
@@ -2052,7 +2159,7 @@ export class SdkSupervisor {
           ? { missionToolCaller: missionToolCaller(row.id) } : {}),
         // A resident's MCP set comes from its run's snapshot, never from native configuration,
         // so a restart resumes exactly the servers it launched with.
-        residentMcp: task ? this.residentMcp?.(task) ?? null : null,
+        residentMcp: restoredMcp,
         extraDirs,
         // Rebuilt for the restored driver under the same session id: a restart may have swept
         // the old folder, and the catalog or the enabled set may have moved since.
@@ -2100,6 +2207,8 @@ export class SdkSupervisor {
         return;
       }
       this.adopt({
+        ...(restoredNotice ? { contextNotice: restoredNotice } : {}),
+        ...(estimated.fixedTokens !== undefined ? { contextFixedTokens: estimated.fixedTokens } : {}),
         registration: {
           id: row.id,
           agent: row.agent,
@@ -2356,6 +2465,7 @@ export class SdkSupervisor {
           }
           this.recordTurnInProgress(id, remaining > 0 || retryPending !== null);
           deferIdle = remaining > 0;
+          this.commitContextFixed(id, handle, evt.failure, evt.usage);
         }
         // The driver is idle while a retry waits, but the work is not done. No current driver
         // reports idle after a turn ends; this keeps one that does from releasing it early.
@@ -2414,6 +2524,7 @@ export class SdkSupervisor {
       this.acceptingTurns.delete(id);
       this.pendingLaunchGoalPrompts.delete(id);
       this.launchGoalNoteKeys.delete(id);
+      this.pendingContextFixed.delete(id);
       // Decided before `stopping` is forgotten: nobody asked this driver to end. Not a stop, a
       // hibernation, a handoff or the daemon going down, so its runtime went away by itself.
       const unexpected = !this.shuttingDown && !this.stopping.has(id) && !this.endsHibernated(id) && !this.handingOff.has(id);

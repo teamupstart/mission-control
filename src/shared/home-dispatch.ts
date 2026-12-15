@@ -644,6 +644,12 @@ export const HomeDispatchConfirmResultSchema = z.object({
   choice: z.enum(HOME_DISPATCH_CONFIRM_CHOICES),
   taskId: z.string().nullable(),
   started: z.boolean(),
+  /**
+   * The worker's session id, set only when the task started and its launch has bound a session (the confirm waits briefly for it). It is what
+   * `GET /dispatch/workers/{workerSessionId}/launch-context` is read by, and the one place a home
+   * session learns it. Absent for a backlog or refused start, and from an older daemon.
+   */
+  workerSessionId: z.string().min(1).optional(),
 });
 export type HomeDispatchConfirmResult = z.infer<typeof HomeDispatchConfirmResultSchema>;
 

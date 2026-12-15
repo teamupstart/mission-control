@@ -20,6 +20,7 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
   speaker: SpeakerSummary | null; error: string | null; reload(): void; setMuted(muted: boolean): Promise<boolean>; busy: boolean;
 } {
   const key = of ? ("session" in of ? `session:${of.session}` : `resident:${of.resident}`) : null;
+  const muteRevision = useContext(VoiceWindow)?.state.speakerMuteRevision;
   const [loaded, setSpeaker] = useState<(SpeakerSummary & { key: string }) | null>(null);
   const speaker = loaded?.key === key ? loaded : null;
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +45,7 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
       }
     });
     return () => { live = false; };
-  }, [key, generation]);
+  }, [key, generation, muteRevision]);
   const reload = useCallback(() => setGeneration(n => n + 1), []);
   const setMuted = useCallback(async (muted: boolean) => {
     if (!speaker || busy) return false;
@@ -112,12 +113,12 @@ function ConversationToggle({ session, speaker }: { session: Session; speaker: S
   const reason = active ? null : !call ? "Turn on Voice addressing." : call.unavailable ??
     (!canMessage(session) || session.state === "exited" || session.state === "stopping" ? "Session unavailable."
       : speaker?.muted ? "Unmute this speaker first." : null);
-  const { pending, error, change } = useConversationChange(call && !reason
+  const { pending, error, change } = useConversationChange(call
     ? { action: active ? "end" : "start", sessionId: session.id, generation: call.generation } : null);
   return <>
     <Tooltip label={reason ?? (active ? "End conversation with " + call.target!.name : label + " · Push-to-talk")}>
       <button type="button" className="launch-btn session-toolbar-btn conversation-toggle" aria-label={label}
-        aria-pressed={active} aria-disabled={!!reason || pending} onClick={change}>
+        aria-pressed={active} aria-disabled={!!reason || pending} onClick={reason ? undefined : change}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
           <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
         </svg>

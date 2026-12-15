@@ -1006,7 +1006,9 @@ Say “end conversation”, select the active button again or choose **End conve
 in the status line. Dictation and ordinary routing resume. Mute, detection of a phone
 call, loss of the session, speaker or listener, disabling a prerequisite, switching off
 the preview or restarting the daemon also ends the conversation. Start again explicitly.
-An accepted message can still arrive after hangup. Unplayed conversation lines are
+An accepted message can still arrive after hangup if the session is doing the same work.
+If the work episode changes before delivery, the message fails instead of going to the new episode.
+Unplayed conversation lines are
 discarded and never enter the held calls list.
 
 ### Conversation delivery and privacy

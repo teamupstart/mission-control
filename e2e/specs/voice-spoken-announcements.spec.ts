@@ -17,7 +17,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test as base } from "../fixtures/test.ts";
 import { pausePlaybackClock, runningAgent } from "../fixtures/voice-cards.ts";
 import { beSpeaker, beVoiceShortcut, enableVoice, startModelServer, voiceToken, type ModelServer } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { downloadSpeakerVoices, openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 import { openFeatureFlagsAdvanced, setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // Spoken inbox announcements (`voice-spoken-replies`): the switches in Settings > Voice >
@@ -89,9 +89,9 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
   const speaker = await beSpeaker(daemon);
   try {
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Announcements", daemon.baseURL);
     const replies = page.getByRole("region", { name: "Spoken replies" });
-    const inbox = replies.getByRole("group", { name: "Inbox announcements" });
+    const inbox = replies.getByRole("group", { name: "New inbox items" });
     const questions = inbox.getByRole("checkbox", { name: "Announce inbox questions" });
     const reports = inbox.getByRole("checkbox", { name: "Announce reports" });
     const privately = inbox.getByRole("checkbox", { name: "Private inbox announcements" });
@@ -103,8 +103,8 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
 
     // A second window follows each switch without a reload.
     const other = await page.context().newPage();
-    await openVoiceTab(other, "Spoken replies", daemon.baseURL);
-    const otherReports = other.getByRole("group", { name: "Inbox announcements" }).getByRole("checkbox", { name: "Announce reports" });
+    await openSpokenRepliesSection(other, "Announcements", daemon.baseURL);
+    const otherReports = other.getByRole("group", { name: "New inbox items" }).getByRole("checkbox", { name: "Announce reports" });
     await reports.uncheck();
     await expect(otherReports).not.toBeChecked();
     const saved = async () => (await api<{ config: { spokenReplies: unknown } }>(daemon, "/api/voice/config")).config.spokenReplies;
@@ -114,7 +114,9 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await other.close();
 
     // The speaker voices are the downloaded Mission Control voices; nothing else is substituted.
+    await openSpokenRepliesSection(page, "Playback");
     await replies.getByRole("button", { name: /^Download/ }).click();
+    await openSpokenRepliesSection(page, "Announcements");
     await expect(inbox).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
     await capture(replies, "settings");
 
@@ -228,7 +230,7 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await expect(page.getByRole("menuitemradio", { name: "Mute" })).toBeChecked();
     await page.getByRole("menuitemradio", { name: "Announce" }).click();
     await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Announcements", daemon.baseURL);
     await privately.check();
     await expect.poll(saved).toEqual({ workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: true, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
     await postReport(daemon, steve, "Secret launch plan");
@@ -303,9 +305,7 @@ test("a bound resident answers in its launch voice and verifies a second final s
   const speaker = await beSpeaker(daemon);
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
-    const replies = page.getByRole("region", { name: "Spoken replies" });
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+    await downloadSpeakerVoices(page);
     const { launchVoice, sessionId, run, sourceKey } = await launchResidentWithPinnedVoice(daemon);
     const ask = async (text: string) => {
       const { pendingTurn } = await api<{ pendingTurn: { id: string } }>(daemon, "/api/sessions/" + encodeURIComponent(sessionId) + "/send",
@@ -337,9 +337,7 @@ test("a typed request marker is hidden while its record awaits verification and 
   const speaker = await beSpeaker(daemon);
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
-    const replies = page.getByRole("region", { name: "Spoken replies" });
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    await downloadSpeakerVoices(page);
     const agent = await runningAgent(page, daemon, "Finch");
     await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat" }, "PUT");
     await page.goto(daemon.baseURL + "/#/fleet");
@@ -404,11 +402,11 @@ test("conversation names reach spoken replies at the listener and change on reac
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     const replies = page.getByRole("region", { name: "Spoken replies" });
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    await downloadSpeakerVoices(page);
     const agent = await runningAgent(page, daemon, "Finch");
     const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(agent.id));
     const save = async (name: string) => {
+      await openSpokenRepliesSection(page, "Names & captions");
       const field = replies.getByRole("textbox", { name: "Your name" });
       await field.fill(name);
       await field.press("Enter");
@@ -458,19 +456,21 @@ test("the conversation composer uses typed spoken requests and direct answers fo
   await expect(page.getByRole("button", { name: "Spoken inbox announcements: on", exact: true })).toBeVisible();
   const speaker = await beSpeaker(daemon);
   try {
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Answers", daemon.baseURL);
     const replies = page.getByRole("region", { name: "Spoken replies" });
     const scope = replies.getByLabel("When to answer aloud");
     const intent = replies.getByLabel("Addressed messages");
     await expect(scope).toHaveValue("addressed");
     await expect(intent).toHaveValue("questions");
     const other = await page.context().newPage();
-    await openVoiceTab(other, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(other, "Answers", daemon.baseURL);
     await other.getByRole("checkbox", { name: "Direct answers" }).uncheck();
     await expect(scope).toBeDisabled();
     await replies.getByRole("checkbox", { name: "Direct answers" }).check();
     await expect(other.getByRole("checkbox", { name: "Direct answers" })).toBeChecked();
+    await openSpokenRepliesSection(page, "Playback");
     await replies.getByRole("button", { name: /^Download/ }).click();
+    await openSpokenRepliesSection(page, "Answers");
     await capture(replies, "direct-answer-settings");
     await scope.selectOption("explicit");
     await expect(intent).toBeDisabled();
@@ -716,9 +716,7 @@ test("a saved dashboard launch without a pause override speaks its initial answe
   const speaker = await beSpeaker(daemon);
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
-    const replies = page.getByRole("region", { name: "Spoken replies" });
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+    await downloadSpeakerVoices(page);
     const title = "Check the spoken adapter probe";
     const intent = "Answer aloud: Did the probe pass? Check the spoken adapter probe.";
     const task = await api<{ id: string; status: string }>(daemon, "/api/tasks", {
@@ -779,9 +777,7 @@ for (const visibility of ["buffered", "visible"] as const) {
     const speaker = await beSpeaker(daemon);
     try {
       await openVoiceTab(page, "Spoken replies", daemon.baseURL);
-      const replies = page.getByRole("region", { name: "Spoken replies" });
-      await replies.getByRole("button", { name: /^Download/ }).click();
-      await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+      await downloadSpeakerVoices(page);
       const task = await api<{ id: string }>(daemon, "/api/tasks", { kind: "ship", agent: "codex",
         title: "Late steer", intent: "Check the build.", workflowId: null, repoRoot: daemon.repo });
       let session: Session | undefined;
@@ -834,19 +830,19 @@ test("typed work speaks its start and a private final cue with direct answers of
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
   const speaker = await beSpeaker(daemon);
   try {
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Answers", daemon.baseURL);
     const replies = page.getByRole("region", { name: "Spoken replies" });
     const peer = await page.context().newPage();
-    await openVoiceTab(peer, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(peer, "Announcements", daemon.baseURL);
     await replies.getByLabel("Direct answers", { exact: true }).uncheck();
+    await openSpokenRepliesSection(page, "Announcements");
     for (const name of ["Work started", "Completion acknowledgment"]) {
       const control = replies.getByRole("checkbox", { name, exact: true });
       await expect(control).not.toBeChecked();
       await control.check();
       await expect(peer.getByRole("checkbox", { name, exact: true })).toBeChecked();
     }
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+    await downloadSpeakerVoices(page);
     await capture(replies, "work-settings");
     const session = await runningAgent(page, daemon, "Finch");
     const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(session.id));
@@ -873,13 +869,12 @@ test("a Claude work final reached through parallel tool results and an attachmen
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
   const speaker = await beSpeaker(daemon);
   try {
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Announcements", daemon.baseURL);
     const replies = page.getByRole("region", { name: "Spoken replies" });
     const completion = replies.getByRole("checkbox", { name: "Completion acknowledgment", exact: true });
     await completion.check();
     await expect(completion).toBeChecked();
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+    await downloadSpeakerVoices(page);
     const session = await runningAgent(page, daemon, "Finch");
     const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(session.id));
     await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat" }, "PUT");
@@ -909,13 +904,13 @@ test("resident work uses its pinned voice for start and final, and live mute sil
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
   const speaker = await beSpeaker(daemon);
   try {
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Answers", daemon.baseURL);
     const replies = page.getByRole("region", { name: "Spoken replies" });
     await replies.getByRole("checkbox", { name: "Direct answers", exact: true }).uncheck();
+    await openSpokenRepliesSection(page, "Announcements");
     await replies.getByRole("checkbox", { name: "Work started", exact: true }).check();
     await replies.getByRole("checkbox", { name: "Completion acknowledgment", exact: true }).check();
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
+    await downloadSpeakerVoices(page);
     const { launchVoice, sessionId, run, sourceKey } = await launchResidentWithPinnedVoice(daemon);
     const path = "/api/sessions/" + encodeURIComponent(sessionId);
     const release = join(daemon.recordDir, "release-work-final");
@@ -975,8 +970,8 @@ async function checkDelayedDelivery(page: Page, daemon: DaemonHandle, refresh: "
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     const replies = page.getByRole("region", { name: "Spoken replies" });
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    await downloadSpeakerVoices(page);
+    await openSpokenRepliesSection(page, "Names & captions");
     await replies.getByRole("checkbox", { name: "Live captions" }).check();
     const wren = await runningAgent(page, daemon, "Wren");
 
@@ -1141,9 +1136,7 @@ async function withHeldPlaybackEvents(page: Page, daemon: DaemonHandle,
   const speaker = await beSpeaker(daemon, { holdPlayback: true });
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
-    const replies = page.getByRole("region", { name: "Spoken replies" });
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    await downloadSpeakerVoices(page);
     const wren = await runningAgent(page, daemon, "Wren");
     await api(daemon, "/api/voice/config", { listeningMode: "push-to-talk", spokenReplies: { liveCaptions } }, "PUT");
     await page.addInitScript(() => {
@@ -2141,9 +2134,7 @@ test("speaker overlay shortens or skips a delayed fade and caps late barge-in ca
   const speaker = await beSpeaker(daemon, { holdPlayback: true });
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
-    const replies = page.getByRole("region", { name: "Spoken replies" });
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    await downloadSpeakerVoices(page);
     const wren = await runningAgent(page, daemon, "Wren");
     type DelayedStop = Window & { delayMs: number; stopped?: Promise<{ delay: number | null; removed: number }> };
     await page.addInitScript(() => {
@@ -2322,9 +2313,10 @@ test("speaker overlay shows the current call sign, captions only spoken words an
     await page.screenshot({ path: dir + name + ".png", clip: { x: width - 640, y: 0, width: 640, height: 300 } });
   };
   try {
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Answers", daemon.baseURL);
     const replies = page.getByRole("region", { name: "Spoken replies" });
     await expect(replies.getByRole("checkbox", { name: "Direct answers" })).toBeVisible();
+    await openSpokenRepliesSection(page, "Names & captions");
     await expect(toggle).toHaveCount(0);
     const disabled = await page.request.put(daemon.baseURL + "/api/voice/config", { data: { spokenReplies: { liveCaptions: true } } });
     expect(disabled.status()).toBe(404);
@@ -2339,8 +2331,7 @@ test("speaker overlay shows the current call sign, captions only spoken words an
     await expect(captions).toBeDisabled();
     await toggle.check();
     await expect(captions).toBeEnabled();
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    await downloadSpeakerVoices(page);
     const wren = await runningAgent(page, daemon, "Wren");
     const finch = await runningAgent(page, daemon, "Finch");
     await page.goto(daemon.baseURL + "/#/fleet");
@@ -2391,11 +2382,11 @@ test("speaker overlay shows the current call sign, captions only spoken words an
     await page.clock.setSystemTime(new Date());
     await page.clock.resume();
 
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Names & captions", daemon.baseURL);
     await captions.check();
     await expect.poll(async () => (await state()).speech.overlay?.captions).toBe(true);
     await page.reload();
-    await openVoiceTab(page, "Spoken replies");
+    await openSpokenRepliesSection(page, "Names & captions");
     await expect(captions).toBeChecked();
     await capture(settings, "speaker-settings");
     await api(daemon, "/api/voice/config", { listeningMode: "push-to-talk" }, "PUT");

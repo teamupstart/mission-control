@@ -9,7 +9,7 @@ import { SETUP_FAMILY_IDS } from "../src/shared/setup-catalog.ts";
 import { StorageSettingsPanelView } from "../src/web/components/StorageSettingsPanel.tsx";
 import { STORAGE_TABS } from "../src/web/lib/storage-view.ts";
 import { VoiceSettingsPanel } from "../src/web/components/VoiceSettingsPanel.tsx";
-import { VOICE_SETTINGS_TABS } from "../src/web/lib/voice-settings-tabs.ts";
+import { SPOKEN_REPLIES_SECTIONS, VOICE_SETTINGS_TABS } from "../src/web/lib/voice-settings-tabs.ts";
 import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
 import {
   IDLE_ACTIONS,
@@ -200,6 +200,18 @@ function renderedAnchors(): Set<string> {
       voice: null,
       onNavigate: () => {},
       jumpAnchor: tab.anchors[0],
+      jumpRequestId: 1,
+    })));
+    for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
+  }
+  // Spoken replies, one of those tabs, shows one section at a time as well, and a deep link to a
+  // section's control selects that section during render.
+  for (const section of SPOKEN_REPLIES_SECTIONS) {
+    const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(VoiceSettingsPanel, {
+      state: VOICE_STATE,
+      voice: null,
+      onNavigate: () => {},
+      jumpAnchor: section.anchors[0],
       jumpRequestId: 1,
     })));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);

@@ -22,3 +22,30 @@ export async function openVoiceTab(page: Page, name: VoiceSettingsTab, baseURL?:
 export function heardCellName(text: string): RegExp {
   return new RegExp("^" + text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "( Fix a word)?$");
 }
+
+/** The sections of Settings > Voice > Spoken replies, by the names an operator reads. */
+export type SpokenRepliesSection = "Playback" | "Answers" | "Announcements" | "Inbox replies" | "Names & captions";
+
+/**
+ * Spoken replies shows one section at a time and opens on Playback. Open the Spoken replies tab
+ * (loading the page first when a base URL is given), then select a section by its visible name
+ * and wait until it says it is selected.
+ */
+export async function openSpokenRepliesSection(page: Page, name: SpokenRepliesSection, baseURL?: string): Promise<void> {
+  await openVoiceTab(page, "Spoken replies", baseURL);
+  const tab = page.getByRole("tablist", { name: "Spoken replies sections" }).getByRole("tab", { name, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+}
+
+/**
+ * Download the Mission Control voices from Spoken replies > Playback, then wait until
+ * Announcements says each speaker uses its own downloaded voice. Leaves Announcements open.
+ */
+export async function downloadSpeakerVoices(page: Page): Promise<void> {
+  const replies = page.getByRole("region", { name: "Spoken replies" });
+  await openSpokenRepliesSection(page, "Playback");
+  await replies.getByRole("button", { name: /^Download/ }).click();
+  await openSpokenRepliesSection(page, "Announcements");
+  await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+}

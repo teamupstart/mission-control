@@ -66,7 +66,7 @@ test("installing writes the mods, the profile, the cloned tab bar, the layout an
 
   for (const mod of FAKE_MODS) assert.equal(read(home, `mods/${mod.name}/main.js`), mod.main);
   assert.deepEqual(parseDaemons(read(home, "mods/mission-control-panels/daemons.json")).daemons, [
-    { id: "prod", label: "prod", title: "Mission Control", url: "http://127.0.0.1:7317", mctl: ["/bin/mctl"], key: KEY },
+    { id: "prod", label: "prod", title: "Mission Control", url: "http://127.0.0.1:7317", mctl: ["/bin/mctl"], transport: "installed-mctl", key: KEY },
   ]);
 
   const tabs = "mods/mission-control-tabs";

@@ -251,6 +251,10 @@ export const command: CommandSpec = {
   owner: "herdr",
   implemented: true,
   run: async (args, io) => {
+    if (args.length === 1 && args[0] === "--help") {
+      io.stdout(`usage: ${USAGE}\n`);
+      return 0;
+    }
     const [sub, ...rest] = args;
     if (sub === "tree") return tree(rest, io);
     if (sub === "open") return open(rest, io);

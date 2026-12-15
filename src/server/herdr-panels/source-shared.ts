@@ -52,7 +52,7 @@ function parseDaemons(source) {
       label: str(d.label) || d.id,
       title: str(d.title) || "Mission Control",
       url: str(d.url),
-      mctl: d.mctl,
+      mctl: d.transport === "installed-mctl" ? d.mctl : [],
       key: str(d.key),
     });
   }
@@ -90,7 +90,7 @@ function labelTone(label) {
 // What went wrong, as the person reads it: what is the matter, then what to do. Keyed by the
 // reason mctl herdr prints beside its own error text, which is for a terminal, not here.
 const TROUBLE = {
-  "no-mctl": ["The panels don't know where mctl is.", "Run Setup in Mission Control again to register this daemon."],
+  "no-mctl": ["Set up the installed mctl for these panels.", "Run Setup in Mission Control again to register this daemon."],
   "no-run": ["mctl couldn't start.", "Run mctl doctor in a terminal, then run Setup again."],
   unreachable: ["Mission Control isn't running.", "Open it and this panel fills in on its own."],
   token: ["Mission Control didn't accept mctl.", "Run mctl doctor in a terminal."],

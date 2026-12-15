@@ -24,7 +24,7 @@ async function herdrAppPanelsAdd(): Promise<SetupServiceStartResult> {
   if (!featureEnabled(HEADLESS_MODE_FLAG_ID)) {
     return { ok: false, error: "Turn on Headless mode in Feature flags first.", outcomeUnknown: false };
   }
-  const installed = installHerdrPanelsHere();
+  const installed = await installHerdrPanelsHere();
   if (!installed.ok) return { ok: false, error: installed.warnings.join(" "), outcomeUnknown: false };
   // The mods and the profile are in either way; a warning is a part the Herdr app's own files did not allow.
   return { ok: true, outcomeUnknown: false, ...(installed.warnings.length > 0 ? { note: installed.warnings.join(" ") } : {}) };

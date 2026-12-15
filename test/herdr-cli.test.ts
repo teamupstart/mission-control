@@ -34,6 +34,14 @@ function cli(route: (url: string, init: RequestInit) => Answer) {
 const TREE = { seq: 4, needsYou: [], groups: [], residents: [], canStartResidents: true, dashboardUrl: "http://127.0.0.1:7999/" };
 const failureOf = (out: string[]) => HerdrCliFailureSchema.parse(JSON.parse(out.join("")));
 
+test("mctl herdr --help reports command availability without calling the daemon", async () => {
+  const run = cli(() => new Error("unexpected daemon request"));
+  assert.equal(await runCli(["herdr", "--help"], run.io), 0);
+  assert.match(run.out.join(""), /^usage: mctl herdr tree /);
+  assert.deepEqual(run.err, []);
+  assert.deepEqual(run.calls, []);
+});
+
 test("mctl herdr tree prints the daemon's tree and passes --since through for the long wait", async () => {
   const run = cli(() => ({ status: 200, body: TREE }));
   assert.equal(await runCli(["herdr", "tree", "--since", "3"], run.io), 0);

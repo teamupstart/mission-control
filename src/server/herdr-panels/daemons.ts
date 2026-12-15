@@ -15,6 +15,7 @@ export interface DaemonEntry {
   title: string;
   url: string;
   mctl: string[];
+  transport?: "installed-mctl";
   key: string;
 }
 
@@ -34,6 +35,7 @@ export function daemonEntry(env: NodeJS.ProcessEnv, mctl: readonly string[], key
     title: names.title,
     url: daemonBaseUrl(env),
     mctl: [...mctl],
+    transport: "installed-mctl",
     key,
   };
 }

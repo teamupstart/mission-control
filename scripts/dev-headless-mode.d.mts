@@ -11,7 +11,6 @@ export interface DevPaths {
   claudeSettings: string;
   pluginDir: string;
   lockDir: string;
-  mctlBin: string;
 }
 
 export interface Launcher {
@@ -29,7 +28,6 @@ export const DEFAULT_AGENT: AgentName;
 export function parseArgs(argv: string[], launchers?: Readonly<Record<string, Launcher>>): { fresh: boolean; herdrApp: boolean; help: boolean; agent: string; harnessArgs: string[] };
 export function devPaths(repoRoot: string): DevPaths;
 export function stackEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;
-export function mctlWrapper(repoRoot: string, port: number, paths: DevPaths, node?: string): string;
 export interface HerdrAppStep { label: string; method: "PUT" | "POST"; path: string; body: unknown }
 export function herdrAppSteps(): HerdrAppStep[];
 export function setupEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;

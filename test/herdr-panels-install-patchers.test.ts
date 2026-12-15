@@ -261,9 +261,9 @@ test("keys: a second run adds nothing and returns the file untouched; a broken f
 
 test("daemons: prod when no label is set, the label otherwise, with this daemon's url, mctl and key", () => {
   const prod = daemonEntry({ MISSION_PORT: "7317" }, ["/bin/mctl"], "k1");
-  assert.deepEqual(prod, { id: "prod", label: "prod", title: "Mission Control", url: "http://127.0.0.1:7317", mctl: ["/bin/mctl"], key: "k1" });
+  assert.deepEqual(prod, { id: "prod", label: "prod", title: "Mission Control", url: "http://127.0.0.1:7317", mctl: ["/bin/mctl"], transport: "installed-mctl", key: "k1" });
   const dev = daemonEntry({ MISSION_PORT: "7417", MISSION_HERDR_APP_LABEL: " Dev Stack " }, ["/dev/mctl"], "k2");
-  assert.deepEqual(dev, { id: "dev-stack", label: "dev-stack", title: "Mission Control (dev-stack)", url: "http://127.0.0.1:7417", mctl: ["/dev/mctl"], key: "k2" });
+  assert.deepEqual(dev, { id: "dev-stack", label: "dev-stack", title: "Mission Control (dev-stack)", url: "http://127.0.0.1:7417", mctl: ["/dev/mctl"], transport: "installed-mctl", key: "k2" });
 });
 
 test("daemons: an upsert keeps the other entries, replaces its own and tolerates a damaged file", () => {

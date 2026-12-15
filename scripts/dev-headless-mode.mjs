@@ -7,7 +7,7 @@
 // The decisions live in the exported functions, which `test/dev-headless-mode.test.ts` covers; `main`
 // only starts processes and waits on them.
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +39,7 @@ export const LOG_NAMES = ["build-native", "build-modv2", "server", "modv2", "for
 /** Every file under the state home that this run writes through, so none may be a symlink. */
 /** The daemon database and the SQLite sidecars it opens beside it for writing. */
 export const DB_FILES = ["harness.db", "harness.db-wal", "harness.db-shm", "harness.db-journal"];
-export const SCRATCH_WRITE_PATHS = ["logs", "bin", join("bin", "mctl"), "token", "claude-settings.json", ...DB_FILES, ...LOG_NAMES.map((name) => join("logs", `${name}.log`))];
+export const SCRATCH_WRITE_PATHS = ["logs", "token", "claude-settings.json", ...DB_FILES, ...LOG_NAMES.map((name) => join("logs", `${name}.log`))];
 
 /** The log file for a registered log name under `logsDir`. */
 export function logPath(logsDir, name) {
@@ -129,8 +129,6 @@ export function devPaths(repoRoot) {
     pluginDir: join(repoRoot, "dist", "modv2", "mission-controller"),
     // One run per checkout: held from before the scratch state is touched until this process exits.
     lockDir: join(repoRoot, LOCK_DIR_NAME),
-    // The `mctl` the Herdr app's panels run; see `mctlWrapper`.
-    mctlBin: join(stateHome, "bin", "mctl"),
   };
 }
 
@@ -157,34 +155,8 @@ export function stackEnv(base, port, paths) {
     MISSION_HOME: paths.stateHome,
     CLAUDE_SETTINGS_PATH: paths.claudeSettings,
     MISSION_MOD_PLUGIN_DIR: paths.pluginDir,
-    // Set with or without --herdr-app, so panels added from the dev dashboard's Setup also read this
-    // daemon and list it beside the installed app's.
-    MISSION_MCTL_BIN: paths.mctlBin,
     MISSION_HERDR_APP_LABEL: HERDR_APP_LABEL,
   };
-}
-
-const shellQuote = (text) => "'" + text.replaceAll("'", "'\\''") + "'";
-
-/**
- * The `mctl` the daemon hands the Herdr app. The app's `exec` starts programs with the app's own
- * environment, not this stack's, so the wrapper carries the dev port and state home itself, where
- * `mctl` finds the token. It runs the CLI from source on this Node by absolute path: an app opened
- * from the Dock may have no `node` on its `PATH`.
- */
-export function mctlWrapper(repoRoot, port, paths, node = process.execPath) {
-  const tsx = join(repoRoot, "node_modules", "tsx", "dist", "cli.mjs");
-  const run = [node, tsx, "--tsconfig", join(repoRoot, "tsconfig.json"), join(repoRoot, "src", "cli", "main.ts")];
-  return [
-    "#!/bin/sh",
-    "# Written by npm run dev:headless-mode: mctl for the dev daemon, for the Herdr app's panels.",
-    `export MISSION_PORT=${port}`,
-    `export MISSION_HOME=${shellQuote(paths.stateHome)}`,
-    // A token from the app's environment would be the installed daemon's.
-    "unset MISSION_API_TOKEN MISSION_API_TOKEN_FILE",
-    `exec ${run.map(shellQuote).join(" ")} "$@"`,
-    "",
-  ].join("\n");
 }
 
 /**
@@ -559,9 +531,6 @@ async function main() {
   }
   mkdirSync(paths.logsDir, { recursive: true });
 
-  mkdirSync(dirname(paths.mctlBin), { recursive: true });
-  writeFileSync(paths.mctlBin, mctlWrapper(repoRoot, port, paths), { mode: 0o755 });
-  chmodSync(paths.mctlBin, 0o755);
   const env = stackEnv(process.env, port, paths);
   const tsx = join(repoRoot, "node_modules", ".bin", "tsx");
   say("building the native addon and the v2 mod");

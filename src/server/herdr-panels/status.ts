@@ -61,9 +61,11 @@ export function herdrPanelsStatus(deps: HerdrPanelsHomeDeps): HerdrPanelsStatus 
     problems.push(patched.ok && patched.resized ? `the ${PANELS_LAYOUT} layout's status bar is an earlier build's height` : `the ${PANELS_LAYOUT} layout has no Inbox and Sessions panels`);
   }
 
-  // Which daemon this is comes from the environment; its mctl and key are not compared, as they move.
+  // Which daemon this is comes from the environment. Older profiles need Setup to resolve the installed CLI.
   const id = daemonEntry(deps.env, [], "").id;
-  if (!parseDaemons(readDaemonsText(home)).daemons.some((daemon) => daemon.id === id)) problems.push(`daemons.json does not list the ${id} daemon`);
+  const profile = parseDaemons(readDaemonsText(home)).daemons.find((daemon) => daemon.id === id);
+  if (!profile) problems.push(`daemons.json does not list the ${id} daemon`);
+  else if (profile.transport !== "installed-mctl") problems.push(`register the ${id} daemon again to use the installed mctl`);
 
   return { installed: problems.length === 0, path: home, problems };
 }

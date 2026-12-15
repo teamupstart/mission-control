@@ -72,5 +72,15 @@ test("Setup adds the Mission Control panels to the Herdr app's home and the row 
     daemons: Array<{ id: string; label: string; mctl: string[]; key: string }>;
   };
   expect(profiles.daemons).toHaveLength(1);
-  expect(profiles.daemons[0]).toMatchObject({ id: "prod", label: "prod", mctl: [join(daemon.home, "bin", "mctl")], key });
+  const profile = profiles.daemons[0]!;
+  expect(profile).toMatchObject({ id: "prod", label: "prod", transport: "installed-mctl", key });
+  expect(profile.mctl).toEqual([
+    "/usr/bin/env",
+    "-u", "MISSION_API_TOKEN",
+    "-u", "MISSION_API_TOKEN_FILE",
+    `MISSION_PORT=${new URL(daemon.baseURL).port}`,
+    `MISSION_HOME=${daemon.home}`,
+    expect.stringMatching(/^PATH=/),
+    join(daemon.home, "bin", "mctl"),
+  ]);
 });

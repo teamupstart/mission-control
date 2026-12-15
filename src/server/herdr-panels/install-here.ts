@@ -1,19 +1,25 @@
+import { daemonBaseUrl } from "../../mod/daemon-link.ts";
 import { ensureBoardKey } from "../home-dispatch/herdr-board-key.ts";
 import { installHerdrPanels, type HerdrPanelsInstall } from "./install.ts";
-import { resolveMctlArgv } from "./mctl.ts";
+import { installedMctl, mctlArgv, supportsHerdr } from "./mctl.ts";
 import { panelMods } from "./mods.ts";
-import { defaultHomeDeps } from "./status.ts";
+import { defaultHomeDeps, herdrAppHome } from "./status.ts";
 
-/**
- * Installs the Mission Control panels into this machine's Herdr app home, with this machine's
- * `mctl` and board key. The one place those dependencies are wired, shared by Setup's button
- * (`setup/service.ts`) and `npm run herdr:install`, so the two cannot drift apart. `mctlArgv`
- * names the CLI the panels run when the caller knows a better one than the installed shim.
- */
-export function installHerdrPanelsHere(options: { mctlArgv?: readonly string[] | null } = {}): HerdrPanelsInstall {
+/** Installs the panels from either the dashboard's Setup or `npm run herdr:install`. */
+export async function installHerdrPanelsHere(): Promise<HerdrPanelsInstall> {
+  const deps = defaultHomeDeps();
+  const mctl = await installedMctl();
+  if (mctl && !(await supportsHerdr(mctl))) {
+    return {
+      ok: false,
+      home: herdrAppHome(deps),
+      installed: [],
+      warnings: ["The selected mctl does not support Herdr. Update Mission Control and make sure its mctl is first on your PATH."],
+    };
+  }
   return installHerdrPanels({
-    ...defaultHomeDeps(),
-    mctlArgv: () => options.mctlArgv ?? resolveMctlArgv(),
+    ...deps,
+    mctlArgv: () => mctl ? mctlArgv(mctl, daemonBaseUrl(deps.env)) : null,
     boardKey: () => ensureBoardKey(),
     panelMods,
   });

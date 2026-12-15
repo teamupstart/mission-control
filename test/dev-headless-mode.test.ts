@@ -25,7 +25,6 @@ import {
   claudeEnv,
   devPaths,
   herdrAppSteps,
-  mctlWrapper,
   parseArgs,
   setupCommand,
   setupEnv,
@@ -93,7 +92,6 @@ test("the scratch state, its logs and the v2 mod live in the checkout", () => {
     claudeSettings: join(REPO, ".dev-state", "claude-settings.json"),
     pluginDir: join(REPO, "dist", "modv2", "mission-controller"),
     lockDir: join(REPO, ".dev-state.lock"),
-    mctlBin: join(REPO, ".dev-state", "bin", "mctl"),
   });
 });
 
@@ -367,23 +365,12 @@ test("--herdr-app is the script's own flag, and is not passed to the agent", () 
   assert.equal(parseArgs(["--claude", "--", "--herdr-app"]).herdrApp, false);
 });
 
-test("the dev daemon labels its Herdr app profile and hands the panels its own mctl", () => {
+test("the dev daemon labels its Herdr profile without creating a checkout mctl", () => {
   const env = stackEnv({}, DEV_PORT, paths);
   assert.equal(env.MISSION_HERDR_APP_LABEL, HERDR_APP_LABEL);
-  assert.equal(env.MISSION_MCTL_BIN, paths.mctlBin);
-  assert.equal(paths.mctlBin, join(paths.stateHome, "bin", "mctl"));
-  assert.ok(SCRATCH_WRITE_PATHS.includes(join("bin", "mctl")), "the wrapper is written through the symlink guard");
-});
-
-test("the mctl wrapper carries the dev port and home and drops an inherited token", () => {
-  const script = mctlWrapper(REPO, DEV_PORT, paths, "/usr/local/bin/node");
-  assert.ok(script.startsWith("#!/bin/sh\n"));
-  assert.ok(script.includes("export MISSION_PORT=7417"));
-  assert.ok(script.includes("export MISSION_HOME='" + paths.stateHome + "'"));
-  assert.ok(script.includes("unset MISSION_API_TOKEN MISSION_API_TOKEN_FILE"));
-  assert.ok(script.includes("'/usr/local/bin/node'"));
-  assert.ok(script.includes(join(REPO, "src", "cli", "main.ts")));
-  assert.ok(script.endsWith('"$@"\n'));
+  assert.equal(env.MISSION_MCTL_BIN, undefined);
+  assert.equal(env.MISSION_PORT, String(DEV_PORT));
+  assert.equal(env.MISSION_HOME, paths.stateHome);
 });
 
 test("--herdr-app turns on the preview, routes Claude to the Herdr app, then installs the panels, in order", () => {

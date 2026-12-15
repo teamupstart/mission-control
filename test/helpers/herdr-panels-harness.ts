@@ -55,7 +55,7 @@ export const settle = async (): Promise<void> => {
 /** One mctl profile, as daemons.json holds it. */
 export const profile = (id: string, over: Record<string, unknown> = {}) => ({
   id, label: id, title: id === "prod" ? "Mission Control" : `Mission Control (${id})`,
-  url: id === "prod" ? "http://127.0.0.1:7317" : "http://127.0.0.1:7417", mctl: [`/bin/mctl-${id}`], key: `key-${id}`, ...over,
+  url: id === "prod" ? "http://127.0.0.1:7317" : "http://127.0.0.1:7417", mctl: [`/bin/mctl-${id}`], key: `key-${id}`, transport: "installed-mctl", ...over,
 });
 export const daemonsJson = (...profiles: Array<Record<string, unknown>>) => JSON.stringify({ version: 1, daemons: profiles });
 

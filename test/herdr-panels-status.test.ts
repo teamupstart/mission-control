@@ -88,6 +88,14 @@ test("the selected daemon defaults to prod when present, else the first, and is 
   assert.equal(remembered.store.get(SHARED.daemon), "dev", "a stored choice survives a restart");
 });
 
+test("a profile from an older install asks for Setup without running its checkout CLI", async () => {
+  const old = profile("prod", { transport: undefined, mctl: ["/checkout/node", "/checkout/dist/cli/mctl.mjs"] });
+  const p = loadPanel(status, { daemons: daemonsJson(old) });
+  await settle();
+  assert.deepEqual(p.execs, []);
+  assert.match(JSON.stringify(p.store.get(SHARED.tree)), /Set up the installed mctl/);
+});
+
 test("it polls the tree, writes the shared keys and the badge, and toasts only what is new", async () => {
   const calls: string[][] = [];
   const reads = { tree: [json(treeOf([need()], [], 4)), json(treeOf([need(), need({ taskId: "t2", revision: "r1" })], [], 5)), json(treeOf([need(), need({ taskId: "t2", revision: "r1" })], [], 6))], status: [json(GLOBAL)] };

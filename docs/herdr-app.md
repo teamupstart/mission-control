@@ -36,7 +36,13 @@ Setup's **Herdr app** service (`herdr-app-layout`, button **Add the Mission Cont
 writes the panels into the Herdr app's home, `HERDR_APP_HOME` or `~/.config/herdr-app`. From a
 checkout, `npm run herdr:install` does the same install without the dashboard or a daemon; it also
 writes the board key into the state home (`MISSION_HOME`). Point both variables at scratch folders
-to try it without touching the real ones. Running it again changes nothing:
+to try it without touching the real ones. Both installers use the installed Mission Control CLI.
+They resolve `mctl` on the login shell's PATH, with the app shim at `~/.local/bin/mctl` as a
+fallback. Setup checks `mctl herdr --help` before writing files. If the selected CLI predates
+`mctl herdr`, update Mission Control and run Setup again. Re-register each existing prod or dev
+profile once to switch it to the installed CLI.
+
+Setup writes these files:
 
 | File | What it is |
 |---|---|
@@ -68,14 +74,14 @@ the person's arrangement, and the doctor reports the old height until it does. A
 chose themselves is left alone.
 
 The panels never hold the daemon token. They run `mctl herdr ...` through the app's `exec`, which
-reads the token itself, and share state through the app's `shared()` and `setShared()` under the
+reads the selected daemon's token itself, and share state through the app's `shared()` and `setShared()` under the
 keys `mission-control.daemon`, `.tree`, `.health`, `.needs` and `.focus-request`. An approval the
 `mctl` caller is refused (a plan or review) is answered as the board caller `herdr-board`, with a
 key in `herdr-board.key` (mode 0600, compared in constant time) that the installer puts in
 `daemons.json`.
 
 Setup reports the row as installed only when all five mods, the patched tab bar, the patched
-layout and this daemon's entry in `daemons.json` are present.
+layout and this daemon's installed CLI profile in `daemons.json` are present.
 
 ### The Sessions panel
 
@@ -133,7 +139,9 @@ dashboard. A daemon that does not list the models draws no Model field.
 `MISSION_HERDR_APP_LABEL` gives an install its own names, layout and `daemons.json` entry, so two
 daemons can share one Herdr app. An unlabelled install is `prod`. The dev stack uses `dev`:
 `npm run dev:headless-mode -- --herdr-app` turns on Headless mode, sends Claude workers to the Herdr
-app and adds "Mission Control (dev)" beside `prod`; pick it in the status bar.
+app and adds "Mission Control (dev)" beside `prod`; pick it in the status bar. Each profile
+runs the installed CLI with its own daemon port and state directory, so both profiles can use the
+same executable. The dev stack needs an installed CLI that supports `mctl herdr`.
 
 ## Routes and `mctl herdr`
 
@@ -154,9 +162,7 @@ example, a `ship` task refused for Live delivery trust). Terminal access sits be
 
 ### Against an older Mission Control
 
-The panels run `mctl`, and `npm run herdr:install` registers this checkout's built `dist/cli/mctl.mjs`
-when it exists (run `npm run build` first), not the `~/.local/bin/mctl` shim, which runs whichever
-Mission Control app is installed. When the daemon predates the `/dispatch/herdr` routes, `mctl herdr`
+When the daemon predates the `/dispatch/herdr` routes, the installed `mctl herdr`
 falls back to what every headless daemon serves: the tree and a request's text come from
 `/dispatch/inbox`, and Foreman in `mctl status --json` comes from `/api/foreman/status`. Requests
 show as answered in the dashboard (no inline buttons), sessions are not listed, and answering

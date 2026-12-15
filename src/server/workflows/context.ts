@@ -947,10 +947,11 @@ export function attributableOperatorDecisions(
     // a task is known they cannot establish task ownership on a reused session; current-task
     // transcript turns are attributed below only when timestamped >= taskStartedAt.
     if (scope?.taskId && decision.source.kind === "transcript") continue;
-    // Only desktop-verified review decisions (`verified: true`) may satisfy operator-rejection
+    // Only explicitly verified review decisions (`verified: true`) may satisfy operator-rejection
     // attribution. Unverified `input`, `plan-decisions`, and `plan` reviews (stamped `verified: false`
-    // by `workflowReviewDecision`) remain in `humanDecisions` for context but are excluded here.
-    if (decision.source.kind === "review" && decision.verified === false) continue;
+    // by `workflowReviewDecision`), as well as pre-upgrade frozen decisions lacking `verified`,
+    // remain in `humanDecisions` for context but are excluded here.
+    if (decision.source.kind === "review" && decision.verified !== true) continue;
     const baseIds = [decision.source.id, `${decision.source.kind}:${decision.source.id}`] as const;
     const entries = parseHumanDecisionEntries(decision);
     for (let i = 0; i < entries.length; i += 1) {
@@ -1167,13 +1168,57 @@ function summarySupportedByKeptRejections(
 
 const CONSEQUENCE_CONNECTIVE = /^(?:so|therefore|thus|hence|consequently|meaning|which|that)\b/i;
 
+const GENERIC_SUMMARY_LEAD_IN = /^(?:pull request draft|pr draft|draft|preflight)\s+(?:needs changes|failed|has issues|requires updates|cannot pass)$/i;
+
+function extractRequirementWords(text: string): Set<string> {
+  const normalized = text
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, " ");
+  const words = new Set<string>();
+  for (const word of normalized.split(/\s+/)) {
+    if (!word) continue;
+    if (TOPIC_STOPWORDS.has(word)) continue;
+    // Keep short alphanumeric identifiers (e.g. v1, v2, 1, 2) so versioned requirements stay distinct.
+    if (word.length >= 3 || /\d/.test(word)) {
+      words.add(word);
+    }
+  }
+  return words;
+}
+
+function deterministicSummaryClauseCoveredByKept(
+  clauseItem: PullRequestDraftFinding,
+  kept: readonly PullRequestDraftFinding[],
+): boolean {
+  const clauseWords = extractRequirementWords(clauseItem.detail);
+  if (clauseWords.size === 0) return false;
+  const clauseIdentifiers = [...clauseWords].filter((word) => /\d/.test(word));
+  return kept.some((existing) => {
+    const existingWords = extractRequirementWords(`${existing.title}\n${existing.detail}\n${existing.requiredAction}`);
+    for (const word of clauseWords) {
+      if (!existingWords.has(word)) return false;
+    }
+    const existingIdentifiers = [...existingWords].filter((word) => /\d/.test(word));
+    // Never suppress a clause when either side carries a version/number qualifier the other lacks.
+    if (clauseIdentifiers.length !== existingIdentifiers.length) return false;
+    for (const id of existingIdentifiers) {
+      if (!clauseWords.has(id)) return false;
+    }
+    return true;
+  });
+}
+
 /**
- * Extract independent non-rejection actionable requirements from a findings-less `needs_changes`
- * summary that also contained an unsupported operator-rejection claim, so filtering the
- * unsupported claim never silently waives unrelated draft requirements (e.g. a missing Migration
- * Note).
+ * Extract independent non-rejection actionable requirements from a `needs_changes` summary
+ * whenever attribution enforcement will replace the summary, so filtering unsupported
+ * operator-rejection claims never silently waives unrelated mandatory draft requirements
+ * (e.g. a missing Migration Note).
  */
-function extractIndependentSummaryRequirements(summary: string): PullRequestDraftFinding[] {
+function extractIndependentSummaryRequirements(
+  summary: string,
+  discardedFindings: readonly PullRequestDraftFinding[] = [],
+): PullRequestDraftFinding[] {
   const clauses = summary
     .split(/[.!?\n]+/)
     .flatMap((sentence) => {
@@ -1192,12 +1237,17 @@ function extractIndependentSummaryRequirements(summary: string): PullRequestDraf
       rejectionTokens.add(token);
     }
   }
+  for (const discardedFinding of discardedFindings) {
+    for (const token of extractTopicTokens(`${discardedFinding.title}\n${discardedFinding.detail}\n${discardedFinding.requiredAction}`)) {
+      rejectionTokens.add(token);
+    }
+  }
   const independent: PullRequestDraftFinding[] = [];
   for (const clause of clauses) {
     if (textClaimsOperatorRejection(clause)) continue;
     if (CONSEQUENCE_CONNECTIVE.test(clause)) continue;
     const cleaned = clause.replace(/^(?:both\s+)?(?:that\s+)?/i, "").trim();
-    if (!cleaned || textClaimsOperatorRejection(cleaned)) continue;
+    if (!cleaned || textClaimsOperatorRejection(cleaned) || GENERIC_SUMMARY_LEAD_IN.test(cleaned)) continue;
     const tokens = extractTopicTokens(cleaned);
     if (tokens.size === 0) continue;
     let overlapsRejection = false;
@@ -1375,18 +1425,18 @@ export function enforcePullRequestDraftAttribution(
       summarySupported = summarySupportedByKeptRejections(assessment.summary, keptRejectionDecisions);
     }
   }
-  if (!summarySupported) {
-    if (discarded.length === 0) {
-      discarded.push({
-        title: "Unsupported operator-rejection summary",
-        detail: assessment.summary,
-        requiredAction: "Provide an attributable operator decision for this task and question.",
-        claimsOperatorRejection: true,
-      });
-    }
+  if (!summarySupported && discarded.length === 0) {
+    discarded.push({
+      title: "Unsupported operator-rejection summary",
+      detail: assessment.summary,
+      requiredAction: "Provide an attributable operator decision for this task and question.",
+      claimsOperatorRejection: true,
+    });
+  }
+  if (!summarySupported || discarded.length > 0) {
     const summaryIndependent = audit
       ? audit.summaryIndependentRequirements.filter((item) => !findingClaimsOperatorRejection(item))
-      : extractIndependentSummaryRequirements(assessment.summary);
+      : extractIndependentSummaryRequirements(assessment.summary, discarded);
     const requirementKey = (item: Pick<PullRequestDraftFinding, "title" | "detail" | "requiredAction">) =>
       JSON.stringify([
         item.title.trim().toLowerCase(),
@@ -1394,24 +1444,12 @@ export function enforcePullRequestDraftAttribution(
         item.requiredAction.trim().toLowerCase(),
       ]);
     const existingKeys = new Set(kept.map(requirementKey));
-    const existingTokenSets = kept.map((item) =>
-      extractTopicTokens(`${item.title}\n${item.detail}\n${item.requiredAction}`),
-    );
     for (const item of summaryIndependent) {
       const key = requirementKey(item);
       if (existingKeys.has(key)) continue;
-      const itemTokens = extractTopicTokens(`${item.title}\n${item.detail}\n${item.requiredAction}`);
-      const alreadyCovered = itemTokens.size > 0 && existingTokenSets.some((keptTokens) => {
-        for (const token of itemTokens) {
-          if (!keptTokens.has(token)) return false;
-        }
-        return true;
-      });
-      if (!alreadyCovered) {
-        kept.push(item);
-        existingKeys.add(key);
-        existingTokenSets.push(itemTokens);
-      }
+      if (!audit && deterministicSummaryClauseCoveredByKept(item, kept)) continue;
+      kept.push(item);
+      existingKeys.add(key);
     }
   }
   if (discarded.length === 0) {
@@ -1442,7 +1480,7 @@ function attributionAuditPrompt(
   return [
     "Audit every finding and the summary of a pull request draft preflight needs_changes assessment for operator-rejection claims.",
     "Return only JSON with summaryClaimsOperatorRejection (boolean), summarySupportedByDecisionIndex (0-based index into attributableDecisions or null), summaryIndependentRequirements (array of {title, detail, requiredAction}), and findings (one entry per input finding with findingIndex, claimsOperatorRejection, supportedByDecisionIndex, claimOnlyInMetadata, independentRequirements, and rationale).",
-    "Whenever summaryClaimsOperatorRejection is true (whether findings is empty or non-empty), extract every independent non-rejection actionable draft requirement mentioned in summary that is not already covered by a non-rejection finding (such as a missing Migration Note or test command, with all unsupported operator-rejection claims omitted) into summaryIndependentRequirements; otherwise return an empty array. Similarly, for any finding whose claimsOperatorRejection is true and supportedByDecisionIndex is null, set claimOnlyInMetadata to true when the rejection claim appears ONLY in evidenceRef or operatorDecisionId while title/detail/requiredAction state a valid independent requirement, or extract any independent non-rejection actionable requirements from that finding into its independentRequirements array (otherwise null or empty array).",
+    "Whenever summaryClaimsOperatorRejection is true OR any finding has claimsOperatorRejection true with supportedByDecisionIndex null (whether findings is empty or non-empty), extract every independent non-rejection actionable draft requirement mentioned in summary that is not already covered by a non-rejection finding (such as a missing Migration Note or test command, with all unsupported operator-rejection claims omitted) into summaryIndependentRequirements; otherwise return an empty array. Similarly, for any finding whose claimsOperatorRejection is true and supportedByDecisionIndex is null, set claimOnlyInMetadata to true when the rejection claim appears ONLY in evidenceRef or operatorDecisionId while title/detail/requiredAction state a valid independent requirement, or extract any independent non-rejection actionable requirements from that finding into its independentRequirements array (otherwise null or empty array).",
     "An operator-rejection claim is ANY assertion - in ANY phrasing (such as skipped, declined, rejected, refused, vetoed, nixed, dismissed, blocked, disallowed, ruled out, turned down, passed on, told not to, did not want/approve, or omitted per the operator) - that the human/operator/user/developer did not want, rejected, or opted out of something.",
     "Inspect EVERY delivered field of each finding (title, detail, requiredAction, evidenceRef, operatorDecisionId) and the summary independently, even when claimsOperatorRejection is false or omitted and even when operatorDecisionId is omitted.",
     "Set supportedByDecisionIndex (or summarySupportedByDecisionIndex) to a 0-based index in attributableDecisions ONLY when that single decision genuinely answers the EXACT SAME question and records a rejection/skip/decline of the EXACT SAME item claimed. Shared vocabulary or related controls (for example, skipping a 'dispatch model selector' vs 'dispatch model effort', or skipping 'telemetry benchmarks' vs 'What's New card') are NOT the same question - return null. Never combine multiple decisions or unrelated findings to support a claim. When uncertain, return null.",

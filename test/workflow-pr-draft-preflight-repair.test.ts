@@ -248,9 +248,13 @@ test("PR draft preflight preserves and reuses frozen screenshots when evidence i
     probeEvidence: true,
     resumptionPolicy: "auto",
     deliveryMode: "live",
-    assessPullRequestDraft: async () => {
+    assessPullRequestDraft: async (prompt) => {
       calls += 1;
       if (calls === 1) {
+        assert.ok(
+          prompt.includes("phase5-inbox-shot") && prompt.includes("Phase 5 Inbox rendered view"),
+          "Initial preflight prompt must include registered screenshot metadata",
+        );
         return {
           kind: "ok",
           value: {
@@ -260,6 +264,24 @@ test("PR draft preflight preserves and reuses frozen screenshots when evidence i
               title: "Missing focused test output",
               detail: "The PR body claims focused regression tests passed, but no command evidence is registered.",
               requiredAction: "Register focused test output with submit_workflow_evidence.",
+            }],
+          },
+        };
+      }
+      const hasRegisteredCommand = prompt.includes("phase5-test-run")
+        && prompt.includes("Focused inbox regression passed")
+        && /"exitCode"\s*:\s*0\b/.test(prompt)
+        && prompt.includes("phase5-inbox-shot");
+      if (!hasRegisteredCommand) {
+        return {
+          kind: "ok",
+          value: {
+            verdict: "needs_changes",
+            summary: "Registered command evidence metadata was missing from preflight input.",
+            findings: [{
+              title: "Missing focused test output",
+              detail: "Recaptured preflight prompt omitted the newly registered command metadata or reused screenshot.",
+              requiredAction: "Include registered evidence metadata in the preflight prompt.",
             }],
           },
         };
@@ -999,16 +1021,19 @@ function createAttributionSnapshot() {
         decision: "Answer: Answered:\n\n• Should this feature get a 'what's new' card?\n  → Yes\nShould this feature get a 'what's new' card?",
         rationale: null,
         source: { kind: "review" as const, id: "rev-phase5-yes" },
+        verified: true,
       },
       {
         decision: "Should we run the nightly benchmark suite?\nAnswer: Skip",
         rationale: null,
         source: { kind: "review" as const, id: "rev-other-question-skip" },
+        verified: true,
       },
       {
         decision: "Answer: Answered:\n\n• Should this feature get a “what’s new” card?\n  → Skip the card\nShould this feature get a “what’s new” card?",
         rationale: null,
         source: { kind: "review" as const, id: "rev-same-question-skip" },
+        verified: true,
       },
       {
         decision: [
@@ -1022,31 +1047,37 @@ function createAttributionSnapshot() {
         ].join("\n"),
         rationale: null,
         source: { kind: "review" as const, id: "rev-multi-qa" },
+        verified: true,
       },
       {
         decision: "Should we add a telemetry badge to the voice preview?\nAnswer: Skip",
         rationale: null,
         source: { kind: "review" as const, id: "rev-single-token-overlap" },
+        verified: true,
       },
       {
         decision: "Should we include a dispatch model selector?\nAnswer: Skip",
         rationale: null,
         source: { kind: "review" as const, id: "rev-dispatch-selector-skip" },
+        verified: true,
       },
       {
         decision: "Should we add voice effort telemetry?\nAnswer: Skip",
         rationale: null,
         source: { kind: "review" as const, id: "rev-voice-effort-telemetry-skip" },
+        verified: true,
       },
       {
         decision: "Should we add a dispatch model?\nAnswer: Skip",
         rationale: null,
         source: { kind: "review" as const, id: "rev-dispatch-model-subset-skip" },
+        verified: true,
       },
       {
         decision: "Should 'Voice-filled Dispatch model and effort' get a What's New card?\nAnswer: Skip the card",
         rationale: null,
         source: { kind: "review" as const, id: "rev-verbose-whats-new-skip" },
+        verified: true,
       },
     ],
     constraints: [],
@@ -1126,6 +1157,11 @@ test("attributableOperatorDecisions extracts bullet/arrow, Other/Context, verifi
         source: { kind: "review" as const, id: "rev-unverified-skip" },
         verified: false,
       },
+      {
+        decision: "Should this feature get a 'what's new' card?\nAnswer: Skip",
+        rationale: null,
+        source: { kind: "review" as const, id: "rev-legacy-absent-verified-skip" },
+      },
     ],
     evidence: {
       ...fullSnapshot.evidence,
@@ -1148,6 +1184,7 @@ test("attributableOperatorDecisions extracts bullet/arrow, Other/Context, verifi
   assert.equal(bodySampleEntries.length, 1, "Sample bullets inside review body must not be parsed as operator answers");
   assert.equal(bodySampleEntries[0]?.answer, "Yes");
   assert.ok(!extractedIds.has("review:rev-unverified-skip"), "Unverified review must not be attributable");
+  assert.ok(!extractedIds.has("review:rev-legacy-absent-verified-skip"), "Pre-upgrade review lacking verified: true must not be attributable");
   assert.ok(!extractedIds.has("transcript-turn-2"), "Non-operator user turn must not be attributable");
   assert.ok(extractedIds.has("transcript-turn-3"), "Operator user turn remains attributable");
 
@@ -2270,19 +2307,28 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
   assert.equal(naturalKept?.findings?.length, 1);
   assert.equal(naturalKept?.discardedUnsupportedFindings, undefined);
 
-  // 2. Duplicate findingIndex audit entries are rejected (fail closed to null).
+  // 2. Duplicate findingIndex audit entries with matching entry count are rejected (fail closed to null),
+  //    while distinct indices 0 and 1 pass validation.
   const duplicateRejected = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
     execute: async () => ({
       kind: "ok",
       value: {
         verdict: "needs_changes",
-        summary: "Remove card.",
-        findings: [{
-          title: "Remove card",
-          detail: "Operator did not want this.",
-          requiredAction: "Remove it.",
-          claimsOperatorRejection: false,
-        }],
+        summary: "Draft needs changes.",
+        findings: [
+          {
+            title: "Remove card",
+            detail: "Operator did not want this.",
+            requiredAction: "Remove it.",
+            claimsOperatorRejection: false,
+          },
+          {
+            title: "Missing Migration Note",
+            detail: "PR body omits the Migration Note.",
+            requiredAction: "Add the Migration Note.",
+            claimsOperatorRejection: false,
+          },
+        ],
       },
     }),
     auditAttribution: async () => ({
@@ -2293,12 +2339,51 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
         summaryIndependentRequirements: [],
         findings: [
           { findingIndex: 0, claimsOperatorRejection: true, supportedByDecisionIndex: null, rationale: "First" },
-          { findingIndex: 0, claimsOperatorRejection: false, supportedByDecisionIndex: null, rationale: "Conflicting duplicate" },
+          { findingIndex: 0, claimsOperatorRejection: false, supportedByDecisionIndex: null, rationale: "Conflicting duplicate for index 0" },
         ],
       },
     }),
   });
   assert.equal(duplicateRejected, null);
+
+  const distinctIndicesAccepted = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+    execute: async () => ({
+      kind: "ok",
+      value: {
+        verdict: "needs_changes",
+        summary: "Draft needs changes.",
+        findings: [
+          {
+            title: "Remove card",
+            detail: "Operator did not want this.",
+            requiredAction: "Remove it.",
+            claimsOperatorRejection: false,
+          },
+          {
+            title: "Missing Migration Note",
+            detail: "PR body omits the Migration Note.",
+            requiredAction: "Add the Migration Note.",
+            claimsOperatorRejection: false,
+          },
+        ],
+      },
+    }),
+    auditAttribution: async () => ({
+      kind: "ok",
+      value: {
+        summaryClaimsOperatorRejection: false,
+        summarySupportedByDecisionIndex: null,
+        summaryIndependentRequirements: [],
+        findings: [
+          { findingIndex: 0, claimsOperatorRejection: true, supportedByDecisionIndex: null, rationale: "Unsupported rejection" },
+          { findingIndex: 1, claimsOperatorRejection: false, supportedByDecisionIndex: null, rationale: "Independent requirement" },
+        ],
+      },
+    }),
+  });
+  assert.equal(distinctIndicesAccepted?.verdict, "needs_changes");
+  assert.equal(distinctIndicesAccepted?.findings?.length, 1);
+  assert.equal(distinctIndicesAccepted?.findings?.[0]?.title, "Missing Migration Note");
 
   // 3. Mixed finding preserves independent requirements reported by semantic audit while dropping unsupported rejection.
   const auditMixed = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
@@ -2413,6 +2498,83 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
   assert.equal(sameTitleDistinctRequirements.findings?.length, 2);
   assert.match(sameTitleDistinctRequirements.summary, /Add a Security Note section/);
   assert.match(sameTitleDistinctRequirements.summary, /Add a Migration Note section/);
+
+  // Non-rejection mandatory summary requirement is preserved even when the only structured finding
+  // is an unsupported operator rejection (and summary itself does not claim rejection).
+  const nonRejectionSummaryPreserved = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "The required Migration Note is missing.",
+    findings: [{
+      title: "Remove What's New card",
+      detail: "Operator skipped the What's New card.",
+      requiredAction: "Remove the What's New card.",
+      claimsOperatorRejection: true,
+    }],
+  }, [], {
+    audit: {
+      summaryClaimsOperatorRejection: false,
+      summarySupportedByDecisionIndex: null,
+      summaryIndependentRequirements: [{
+        title: "Missing Migration Note",
+        detail: "The required Migration Note is missing.",
+        requiredAction: "Add the Migration Note.",
+      }],
+      findings: [{
+        findingIndex: 0,
+        claimsOperatorRejection: true,
+        supportedByDecisionIndex: null,
+        rationale: "Unsupported rejection.",
+      }],
+    },
+  });
+  assert.equal(nonRejectionSummaryPreserved.verdict, "needs_changes");
+  assert.equal(nonRejectionSummaryPreserved.findings?.length, 1);
+  assert.equal(nonRejectionSummaryPreserved.findings?.[0]?.title, "Missing Migration Note");
+
+  // Same case when the summary only echoes the discarded rejection: still returns pass.
+  const echoedRejectionSummaryPasses = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Remove the What's New card.",
+    findings: [{
+      title: "Remove What's New card",
+      detail: "Operator skipped the What's New card.",
+      requiredAction: "Remove the What's New card.",
+      claimsOperatorRejection: true,
+    }],
+  }, []);
+  assert.equal(echoedRejectionSummaryPasses.verdict, "pass");
+
+  // Version-qualified requirements (v1 vs v2 compatibility tests) must never suppress each other
+  // via topic-token containment.
+  const distinctVersionedRequirements = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Operator skipped the What's New card, and add v2 compatibility test.",
+    findings: [{
+      title: "Add v1 compatibility test",
+      detail: "Add v1 compatibility test.",
+      requiredAction: "Add v1 compatibility test.",
+    }],
+  }, [], {
+    audit: {
+      summaryClaimsOperatorRejection: true,
+      summarySupportedByDecisionIndex: null,
+      summaryIndependentRequirements: [{
+        title: "Add v2 compatibility test",
+        detail: "Add v2 compatibility test.",
+        requiredAction: "Add v2 compatibility test.",
+      }],
+      findings: [{
+        findingIndex: 0,
+        claimsOperatorRejection: false,
+        supportedByDecisionIndex: null,
+        rationale: "Independent v1 compatibility requirement.",
+      }],
+    },
+  });
+  assert.equal(distinctVersionedRequirements.verdict, "needs_changes");
+  assert.equal(distinctVersionedRequirements.findings?.length, 2);
+  assert.ok(distinctVersionedRequirements.findings?.some((f) => /v1/.test(f.title)));
+  assert.ok(distinctVersionedRequirements.findings?.some((f) => /v2/.test(f.title)));
 });
 
 test("schema 148 upgrade backfills active running task ownership for pre-upgrade reviews and Foreman episodes", () => {

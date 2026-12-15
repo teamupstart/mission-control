@@ -20,6 +20,13 @@ const actions: InboxActions = {
   setChangesDraft: (plan, text) => void answers.push({ draft: plan, text }),
   requestChanges: (plan, text) => void answers.push({ changes: plan, text }),
   residentAction: (run, action) => void answers.push({ resident: run, action }),
+  formChoose: (form, decisionId, option) => void answers.push({ form: form.reviewId, decisionId, option }),
+  formRewrite: (form, decisionId, text) => void answers.push({ form: form.reviewId, decisionId, text }),
+  formWriting: (form, open) => void answers.push({ form: form.reviewId, writing: open }),
+  setFormDraft: (form, decisionId, text) => void answers.push({ form: form.reviewId, decisionId, draft: text }),
+  formStep: (form, delta) => void answers.push({ form: form.reviewId, step: delta }),
+  formSubmit: (form) => void answers.push({ form: form.reviewId, submit: true }),
+  formDismiss: (form) => void answers.push({ form: form.reviewId, dismiss: true }),
   toggleSheet: () => void answers.push({ sheet: true }),
   toggleLaunch: (taskId) => void answers.push({ launch: taskId }),
   toggleLaunchSection: (taskId, sectionId) => void answers.push({ launch: taskId, section: sectionId }),
@@ -513,4 +520,83 @@ test("A section longer than its budget is cut at a line, saying where the rest i
   assert.ok(cut.length <= LAUNCH_SECTION_CHAR_BUDGET + 64);
   assert.match(cut, /of the skill\n\n… \(cut here; the rest is in Mission Control\)$/);
   assert.equal(budgeted("short"), "short");
+});
+
+// ---- a multi-decision form in Needs you ----
+
+const RETRO_FORM = {
+  revisionHash: "h1",
+  body: "## memory-one\nFirst memory, in full, with its evidence: the grep wrapper returned zero matches.\n\n### Evidence\nTurn 14.\n\n## memory-two\nSecond memory text.\n\n## memory-three\nThird memory text.",
+  decisions: ["memory-one", "memory-two", "memory-three"].map((id) => ({
+    id, question: `Commit ${id}?`, allowsText: true,
+    options: [{ id: "add", label: "Commit this memory" }, { id: "skip", label: "Skip it" }],
+  })),
+};
+const formItem = (form: typeof RETRO_FORM | undefined) =>
+  item({
+    taskId: "retro", title: "retro", state: "waiting", changedAt: 0,
+    pending: { reviewId: "rf", kind: "plan-decisions", question: "Retro", allowsText: false, dashboardOnly: true, decisions: 3, ...(form ? { form } : {}) },
+  });
+const formSections = (form: typeof RETRO_FORM | undefined) => groupInbox(inbox([formItem(form)], ["retro"]), []);
+const formView = (over: Partial<InboxSnapshot> = {}, form: typeof RETRO_FORM | undefined = RETRO_FORM) =>
+  read(inboxNodes(snapshot({ tab: "needs-you", sections: formSections(form), ...over }), 60, actions));
+
+test("a form shows Memory 1 of 3 with the memory's full text and evidence, and the review's own option labels", () => {
+  const lines = formView();
+  assert.ok(lines.some((l) => l.includes("Memory 1 of 3")));
+  assert.ok(lines.some((l) => l.includes("First memory, in full, with its evidence")), "the full text is drawn");
+  assert.ok(lines.some((l) => l.includes("Turn 14.")), "its evidence, a subsection, is drawn with it");
+  assert.ok(!lines.some((l) => l.includes("Second memory text")), "another memory is not mixed in");
+  assert.ok(lines.includes("  [○ Commit this memory]"));
+  assert.ok(lines.includes("  [○ Skip it]"));
+  assert.ok(lines.includes("  [○ Rewrite]"));
+  assert.ok(!lines.some((l) => l.includes("Mission Control ↗")), "no link to the app");
+  assert.ok(!lines.some((l) => l.includes("Previous")), "nothing before the first memory");
+});
+
+test("Submit is dim until every memory is answered, going back shows the answer, and Rewrite opens the field", () => {
+  const answers = new Map<string, { option?: string; text?: string }>([["memory-one", { option: "add" }], ["memory-two", { option: "skip" }]]);
+  const progress = (step: number, rewriting = false) => ({ revisionHash: "h1", step, answers, rewriting, drafts: new Map<string, string>() });
+  const nodes = (step: number, rewriting = false) =>
+    inboxNodes(snapshot({ tab: "needs-you", sections: formSections(RETRO_FORM), forms: new Map([["rf", progress(step, rewriting)]]) }), 60, actions);
+  const submit = (step: number) => {
+    const card = nodes(step).find((n) => n.kind === "card");
+    return (card?.kind === "card" ? card.controls ?? [] : []).flatMap((n) => (n.kind === "button" && n.button.key?.endsWith(":submit") ? [n.button] : []))[0]!;
+  };
+  assert.equal(submit(1).dim, true);
+  assert.match(submit(1).label, /1 left to answer/);
+  const second = read(nodes(1));
+  assert.ok(second.some((l) => l.includes("Memory 2 of 3")));
+  assert.ok(second.includes("  [← Previous memory]") && second.includes("  [Next memory →]"));
+  assert.ok(second.includes("  [● Skip it]"), "the chosen option is marked");
+  assert.ok(read(nodes(2, true)).includes("  <Write your own wording>"));
+  const done = new Map<string, { option?: string; text?: string }>([...answers, ["memory-three", { text: "My wording" }]]);
+  const ready = inboxNodes(snapshot({ tab: "needs-you", sections: formSections(RETRO_FORM), forms: new Map([["rf", { revisionHash: "h1", step: 2, answers: done, rewriting: false, drafts: new Map() }]]) }), 60, actions);
+  const card = ready.find((n) => n.kind === "card");
+  const button = (card?.kind === "card" ? card.controls ?? [] : []).flatMap((n) => (n.kind === "button" && n.button.key?.endsWith(":submit") ? [n.button] : []))[0]!;
+  assert.equal(button.dim, undefined);
+  assert.equal(button.label, "Submit answers");
+});
+
+test("without a form (an older daemon, a multi-select review) the card keeps its link to the dashboard", () => {
+  const lines = read(inboxNodes(snapshot({ tab: "needs-you", sections: formSections(undefined) }), 60, actions));
+  assert.ok(lines.some((l) => l.includes("plan decisions ↗")), JSON.stringify(lines));
+  assert.ok(!lines.some((l) => l.includes("Memory 1 of")));
+  const followed = read(inboxNodes(snapshot({ sections: formSections(undefined), chat: chat({ taskId: "retro", title: "retro" }) }), 60, actions));
+  assert.ok(followed.includes("Answer in Mission Control ↗ -> http://127.0.0.1:7317/"));
+});
+
+test("a followed session with a form sends the person to Needs you, with no link and no controls", () => {
+  const nodes = inboxNodes(snapshot({ sections: formSections(RETRO_FORM), chat: chat({ taskId: "retro", title: "retro" }) }), 60, actions);
+  const lines = read(nodes);
+  assert.ok(lines.includes("Answer it under Needs you."));
+  assert.ok(!lines.some((l) => l.includes("Mission Control ↗")));
+  assert.deepEqual(nodes.flatMap((n) => (n.kind === "button" ? [n.button.label] : [])), ["← Back to inbox"]);
+});
+
+test("sectionFor falls back to the whole review when no heading names the decision", async () => {
+  const { sectionFor } = await import("../src/modv2/hooks/inbox-form.ts");
+  const body = "# Retro\n\nOne.\n\n## alpha\nA text\n\n## beta\nB text";
+  assert.equal(sectionFor(body, { id: "alpha", question: "Commit alpha?" }), "## alpha\nA text");
+  assert.equal(sectionFor(body, { id: "gamma", question: "Commit gamma?" }), body);
 });

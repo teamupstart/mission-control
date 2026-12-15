@@ -12,7 +12,7 @@ import {
   HOME_DISPATCH_CHAT_FIRST_TEXT,
 } from "@shared/home-dispatch-inbox.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import type { PlanDecision, PlanDecisionAnswer, ReviewActor, ReviewItem } from "@shared/types.ts";
+import type { PlanDecision, PlanDecisionAnswer, ReviewActor, ReviewItem, Task } from "@shared/types.ts";
 import { loadIntentProposal, openDb } from "../db.ts";
 import { INTENT_PROPOSAL_ACCEPT, INTENT_PROPOSAL_DECISION, isIntentProposalReview } from "@shared/intent.ts";
 import { ResolveReviewSchema } from "@shared/protocol.ts";
@@ -23,6 +23,7 @@ import {
   ANSWER_IN_DASHBOARD,
   APPROVE_BUNDLE_SELECTION,
   NEEDS_REVISION_OPTION,
+  decisionFormOf,
   reviewShapeOf,
   revisionHashFor,
   taskOwningSession,
@@ -86,7 +87,7 @@ function actorFor(resolved: ResolvedCaller, approving: boolean): ReviewActor {
 
 /** What settling a review takes: the resolve action, the flattened response and the structured selections. */
 interface Settlement {
-  action: "approve" | "reject" | "answer";
+  action: "approve" | "reject" | "answer" | "dismiss";
   response: string | null;
   selections: PlanDecisionAnswer[] | null;
   approving: boolean;
@@ -126,12 +127,69 @@ function questionSettlement(
   };
 }
 
+const FORM_CHANGED = "the review changed since you read it; read it again before answering. Nothing was sent.";
+
+/**
+ * Every decision of a form answered at once, or the whole form dismissed. The reply is checked
+ * against the form's current version, every decision must be answered exactly once from its own
+ * options or, where it takes text, the person's words as typed, and the response is the one the
+ * dashboard's form would have sent, so the agent reads the same message either way. The actor is
+ * `home-approval:`: the person at the pane approved this text, which is what the outcome ledger
+ * asks of a retro's review.
+ */
+function decisionsSettlement(
+  review: ReviewItem,
+  body: Extract<HomeDispatchAnswerRequest, { action: "answer_decisions" | "dismiss_decisions" }>,
+): Settlement | Refusal {
+  const form = decisionFormOf(review);
+  if (!form) return { status: 400, error: `${body.action} does not fit this review` };
+  if (body.revisionHash !== form.revisionHash) return { status: 409, error: FORM_CHANGED };
+  if (body.action === "dismiss_decisions") {
+    return { action: "dismiss", response: null, selections: null, approving: true, sent: "Dismissed" };
+  }
+  const decisions = review.decisions ?? [];
+  const seen = new Set<string>();
+  const selections: PlanDecisionAnswer[] = [];
+  const sent: string[] = [];
+  for (const given of body.answers) {
+    const decision = decisions.find((d) => d.id === given.decisionId);
+    if (!decision) return { status: 400, error: `"${given.decisionId}" is not one of this review's decisions` };
+    if (seen.has(decision.id)) return { status: 400, error: `"${decision.id}" is answered twice` };
+    seen.add(decision.id);
+    const option = given.option === undefined ? undefined : decision.options.find((o) => o.id === given.option);
+    if (given.option !== undefined && !option) {
+      return { status: 400, error: `"${given.option}" is not an option of "${decision.id}": ${decision.options.map((o) => o.id).join(", ")}` };
+    }
+    // Kept as typed: the agent commits the person's wording, so nothing is trimmed or rewrapped here.
+    const text = given.text?.trim() ? given.text : undefined;
+    if (text !== undefined && decision.allowOther !== true) return { status: 400, error: `"${decision.id}" takes one of its options, not text` };
+    if (!option && text === undefined) return { status: 400, error: `"${decision.id}" needs one of its options or text` };
+    selections.push({ decisionId: decision.id, selected: option ? [option.id] : [], other: text ?? null });
+    sent.push(text !== undefined ? (option ? `${option.label}: ${text}` : text) : option!.label);
+  }
+  const missing = decisions.filter((d) => !seen.has(d.id));
+  if (missing.length > 0) return { status: 400, error: `answer every decision first; missing: ${missing.map((d) => d.id).join(", ")}` };
+  // In the review's own order, whatever order the answers arrived in.
+  const position = (id: string) => decisions.findIndex((d) => d.id === id);
+  selections.sort((a, b) => position(a.decisionId) - position(b.decisionId));
+  return {
+    action: "answer",
+    response: formatResponse(decisions, selections, decisionLead(review.kind)),
+    selections,
+    approving: true,
+    sent: sent.length > 1 ? sent.map((line, i) => `${i + 1}. ${line}`).join(" | ") : sent[0]!,
+  };
+}
+
 /** Builds the settlement for an action, or the refusal for one that does not fit the review. */
 function settlementFor(review: ReviewItem, shape: ReviewShape, body: HomeDispatchAnswerRequest): Settlement | Refusal {
   const doesNotFit: Refusal = { status: 400, error: `${body.action} does not fit this review` };
   switch (body.action) {
     case "answer":
       return shape.type === "question" ? questionSettlement(review, shape.decision, body) : doesNotFit;
+    case "answer_decisions":
+    case "dismiss_decisions":
+      return doesNotFit;
     case "chat_first":
       return shape.type === "question"
         ? { action: "answer", response: HOME_DISPATCH_CHAT_FIRST_TEXT, selections: null, approving: false, sent: HOME_DISPATCH_CHAT_FIRST_SENT }
@@ -279,9 +337,28 @@ function answer(
   }
 
   const shape = reviewShapeOf(review);
+  if (body.action === "answer_decisions" || body.action === "dismiss_decisions") {
+    const settled = decisionsSettlement(review, body);
+    return settle(deps, resolved, review, task, identity, settled);
+  }
   if (shape.type === "dashboard-only") return refuse(400, ANSWER_IN_DASHBOARD);
 
-  const settlement = settlementFor(review, shape, body);
+  return settle(deps, resolved, review, task, identity, settlementFor(review, shape, body));
+}
+
+/**
+ * Settles the review with the settlement, its receipt committed in the same transaction, or returns
+ * the refusal.
+ */
+function settle(
+  deps: HomeDispatchDeps,
+  resolved: ResolvedCaller,
+  review: ReviewItem,
+  task: Task,
+  identity: string,
+  settlement: Settlement | Refusal,
+): { receipt: HomeDispatchReceipt } | { refusal: Refusal } {
+  const surface = resolved.caller.surface;
   if (isRefusal(settlement)) return { refusal: settlement };
 
   // The receipt is written in the SAME transaction as the settle (`persistWith`), so the two commit

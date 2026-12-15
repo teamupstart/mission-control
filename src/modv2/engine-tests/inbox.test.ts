@@ -247,6 +247,60 @@ test("a plan in Needs you opens its changes field and is approved in place, thro
   await ui.unmount();
 });
 
+test("a retro's memory review is answered in Needs you one memory at a time, and sent together as one reply", async ($, on) => {
+  const asked: string[] = [];
+  const posted: unknown[] = [];
+  const opened: unknown[] = [];
+  const slugs = ["memory-one", "memory-two"];
+  const form = {
+    revisionHash: "h1",
+    body: "## memory-one\nFirst memory text in full.\n\n## memory-two\nSecond memory text in full.",
+    decisions: slugs.map((id) => ({ id, question: `Commit ${id}?`, allowsText: true, options: [{ id: "add", label: "Commit this memory" }, { id: "skip", label: "Skip it" }] })),
+  };
+  const retro = {
+    ...INBOX,
+    items: INBOX.items.map((row) =>
+      row.taskId === "ask" ? { ...row, pending: { reviewId: "rf", kind: "plan-decisions", question: "Retro", allowsText: false, dashboardOnly: true, decisions: 2, form } } : row,
+    ),
+  };
+  const clock = world(on, asked, opened, (e) => {
+    if (e.url.includes("/dispatch/answers")) {
+      posted.push(JSON.parse(e.init.body));
+      return { reviewId: "rf", taskId: "ask", sent: "1. Commit this memory | 2. my words", at: 3 };
+    }
+    return e.url.includes("/dispatch/inbox") ? retro : answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:needs-you" });
+  expect(await ui.find({ type: "Text", text: /Memory 1 of 2/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /First memory text in full/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Mission Control ↗/ })).toBeUndefined();
+  await ui.press({ key: "form:ask:memory-one:add" });
+  expect(await ui.find({ type: "Text", text: /Memory 2 of 2/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Second memory text in full/ })).toBeDefined();
+  await ui.press({ key: "form:ask:submit" });
+  await clock.settle();
+  expect(posted).toEqual([]);
+  await ui.press({ key: "form:ask:memory-two:rewrite" });
+  expect(await ui.find({ type: "Input" })).toBeDefined();
+  await ui.press({ key: "form:ask:memory-two:skip" });
+  await ui.press({ key: "form:ask:prev" });
+  expect(await ui.find({ type: "Text", text: /Memory 1 of 2/ })).toBeDefined();
+  await ui.press({ key: "form:ask:submit" });
+  await clock.settle();
+  expect(posted).toEqual([{
+    action: "answer_decisions", taskId: "ask", reviewId: "rf", revisionHash: "h1", sessionId: "s1", cwd: "/repo",
+    answers: [{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", option: "skip" }],
+  }]);
+  expect(await ui.find({ type: "Text", text: /Memory 1 of 2/ })).toBeUndefined();
+  await ui.unmount();
+});
+
 test("a resident's detail view shows its status and next run, and pauses it through the same route v1's pane uses", async ($, on) => {
   const asked: string[] = [];
   const posted: { url: string; body: unknown }[] = [];

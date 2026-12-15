@@ -783,3 +783,147 @@ test("canMessage is true only where the send route would accept a message", asyn
   assert.equal((await read(h)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, true);
   assert.equal((await read(other)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, false, "another repository's task offers no message box");
 });
+
+// ---- a multi-decision form, answered one decision at a time in the pane ----------------
+
+const MEMORY = (id: string): PlanDecision => ({
+  id, question: `Commit ${id}?`, allowOther: true,
+  options: [{ id: "add", label: "Commit this memory" }, { id: "skip", label: "Skip it" }],
+});
+const RETRO_BODY = "## memory-one\nFull text of the first memory.\n\nEvidence: one.\n\n## memory-two\nFull text of the second.\n\n## memory-three\nThird.";
+
+async function retroForm(name: string, decisions: PlanDecision[] = [MEMORY("memory-one"), MEMORY("memory-two"), MEMORY("memory-three")], body = RETRO_BODY) {
+  const h = await homeIn(name);
+  const taskId = `t-${name}`;
+  const worker = addTask(taskId, h.repo, "home-session");
+  const review = reviews.create(worker, "plan-decisions", "Retro", body, decisions);
+  const inbox = (await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json()) as
+    { items: Array<{ taskId: string; pending?: { dashboardOnly: boolean; form?: { revisionHash: string; body: string; decisions: unknown[] } } }> };
+  const pending = inbox.items.find((i) => i.taskId === taskId)?.pending;
+  return { h, taskId, review, form: pending?.form, dashboardOnly: pending?.dashboardOnly };
+}
+
+const ALL_THREE = (over: Record<string, { option?: string; text?: string }> = {}) =>
+  ["memory-one", "memory-two", "memory-three"].map((decisionId) => ({ decisionId, option: "add", ...over[decisionId] }));
+
+test("a multi-decision form is offered to the pane whole, and still marked dashboard-only for an older mod", async () => {
+  const { form, dashboardOnly } = await retroForm("form-offer");
+  assert.ok(form, "the inbox carries the form");
+  assert.equal(dashboardOnly, true, "a mod that predates the form keeps its link");
+  assert.equal(form.body, RETRO_BODY, "the full text, never a summary");
+  assert.equal(form.decisions.length, 3);
+  assert.match(form.revisionHash, /^[0-9a-f]{64}$/);
+});
+
+test("a form answered in the pane settles once, with the response and selections the dashboard would send", async () => {
+  const { h, taskId, review, form } = await retroForm("form-answer");
+  const res = await answer(h, {
+    action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash,
+    answers: ALL_THREE({ "memory-two": { option: "skip" }, "memory-three": { option: undefined, text: "My own\nwording" } }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  const settled = row(review.id);
+  assert.equal(settled.status, "answered");
+  assert.equal(settled.resolvedBy, `home-approval:${h.sessionId}`);
+  assert.deepEqual(settled.selections, [
+    { decisionId: "memory-one", selected: ["add"], other: null },
+    { decisionId: "memory-two", selected: ["skip"], other: null },
+    { decisionId: "memory-three", selected: [], other: "My own\nwording" },
+  ]);
+  const { formatResponse, decisionLead } = await import("../src/shared/review-item.ts");
+  assert.equal(settled.response, formatResponse(settled.decisions!, settled.selections!, decisionLead("plan-decisions")));
+  assert.match(settled.response!, /Other: My own\nwording/, "rewrite text reaches the agent as typed");
+  // A retry by the same session returns its receipt; the review is settled once.
+  const again = await answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash, answers: ALL_THREE() });
+  assert.equal(again.status, 200);
+  assert.equal(row(review.id).response, settled.response);
+});
+
+test("a form needs every decision answered from its own options, and refuses a changed version", async () => {
+  const { h, taskId, review, form } = await retroForm("form-refuse");
+  const send = (body: Record<string, unknown>) => answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash, ...body });
+  assert.equal((await send({ answers: ALL_THREE().slice(0, 2) })).status, 400);
+  assert.equal((await send({ answers: ALL_THREE({ "memory-one": { option: "bogus" } }) })).status, 400);
+  assert.equal((await send({ answers: [...ALL_THREE(), { decisionId: "memory-one", option: "skip" }] })).status, 400);
+  assert.equal((await send({ answers: ALL_THREE({ "memory-one": { option: undefined } }) })).status, 400, "an empty answer is not an answer");
+  assert.equal((await send({ revisionHash: "0".repeat(64), answers: ALL_THREE() })).status, 409);
+  assert.equal(row(review.id).status, "pending", "a refusal settles nothing");
+});
+
+test("a form dismissed from the pane is a dismissal: nothing is answered", async () => {
+  const { h, taskId, review, form } = await retroForm("form-dismiss");
+  assert.equal((await answer(h, { action: "dismiss_decisions", taskId, reviewId: review.id, revisionHash: "f".repeat(64) })).status, 409);
+  const res = await answer(h, { action: "dismiss_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash });
+  assert.equal(res.status, 200, await res.clone().text());
+  const settled = row(review.id);
+  assert.equal(settled.status, "dismissed");
+  assert.equal(settled.response, null);
+  assert.equal(settled.selections, null);
+});
+
+test("a form already answered in the dashboard is refused, not answered a second time", async () => {
+  const { h, taskId, review, form } = await retroForm("form-settled");
+  reviews.resolve(review.id, "answer", "from the dashboard", "human", null);
+  const res = await answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash, answers: ALL_THREE() });
+  assert.equal(res.status, 409);
+  assert.equal(row(review.id).response, "from the dashboard");
+});
+
+test("text is refused for a decision that takes none, and an unknown decision is refused; nothing settles", async () => {
+  const { h, taskId, review, form } = await retroForm("form-notext", [MEMORY("memory-one"), { ...MEMORY("memory-two"), allowOther: false }]);
+  assert.ok(form);
+  const send = (answers: unknown[]) => answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form.revisionHash, answers });
+  const text = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", text: "my own words" }]);
+  assert.equal(text.status, 400);
+  assert.match(await errorOf(text), /takes one of its options, not text/);
+  const unknown = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "nope", option: "add" }]);
+  assert.equal(unknown.status, 400);
+  assert.match(await errorOf(unknown), /not one of this review's decisions/);
+  assert.equal(row(review.id).status, "pending");
+});
+
+test("the form is offered at 60,000 characters of body and withheld at 60,001, which keeps the dashboard link", async () => {
+  const fits = await retroForm("form-limit-ok", undefined, "x".repeat(60_000));
+  assert.ok(fits.form, "a body at the limit is offered whole");
+  assert.equal(fits.form.body.length, 60_000);
+  const over = await retroForm("form-limit-over", undefined, "x".repeat(60_001));
+  assert.equal(over.form, undefined, "a body that could not be shown whole is not offered");
+  assert.equal(over.dashboardOnly, true);
+  const res = await answer(over.h, { action: "answer_decisions", taskId: over.taskId, reviewId: over.review.id, revisionHash: "a".repeat(64), answers: ALL_THREE() });
+  assert.equal(res.status, 400);
+});
+
+test("a managed plan review is never offered as a form", async () => {
+  const h = await homeIn("form-managed");
+  const worker = addTask("t-form-managed", h.repo, "home-session");
+  const review = reviews.create(worker, "plan-decisions", "Plan", "The plan", [BUNDLE, { ...BUNDLE, id: "second" }]);
+  openDb()
+    .prepare(`INSERT INTO managed_plan_reviews (review_id, plan_id, revision, session_id, task_id, manifest_hash) VALUES (?, ?, 1, ?, ?, ?)`)
+    .run(review.id, `plan-${review.id}`, worker, "t-form-managed", "c".repeat(64));
+  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
+  assert.equal(decisionFormOf(row(review.id)), null);
+});
+
+test("a form no task owns is listed dashboard-only without its form", async () => {
+  const h = await homeIn("form-taskless");
+  const session = liveSession("w-form-taskless", h.repo);
+  const review = reviews.create(session, "plan-decisions", "Loose retro", RETRO_BODY, [MEMORY("memory-one"), MEMORY("memory-two")]);
+  const inbox = await (await app.request(`/dispatch/inbox?session=${h.sessionId}`, { headers })).json() as
+    { items: Array<{ taskId: string; pending?: { dashboardOnly: boolean; form?: unknown } }> };
+  const item = inbox.items.find((i) => i.taskId === `review:${review.id}`);
+  assert.equal(item?.pending?.dashboardOnly, true);
+  assert.equal(item?.pending?.form, undefined, "nothing could answer it from the pane");
+});
+
+test("a multi-select form, a single decision and a plain question stay out of the pane's form path", async () => {
+  const multi = await retroForm("form-multi", [MEMORY("memory-one"), { ...MEMORY("memory-two"), multiSelect: true }]);
+  assert.equal(multi.form, undefined);
+  assert.equal(multi.dashboardOnly, true);
+  const refused = await answer(multi.h, { action: "answer_decisions", taskId: multi.taskId, reviewId: multi.review.id, revisionHash: "a".repeat(64), answers: [{ decisionId: "memory-one", option: "add" }] });
+  assert.equal(refused.status, 400);
+  assert.equal((await retroForm("form-single", [MEMORY("memory-one")])).form, undefined);
+  const h = await homeIn("form-q");
+  const worker = addTask("t-form-q", h.repo, "home-session");
+  const q = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  assert.equal((await answer(h, { action: "answer_decisions", taskId: "t-form-q", reviewId: q.id, revisionHash: "a".repeat(64), answers: [{ decisionId: "q", option: "keep" }] })).status, 400);
+});

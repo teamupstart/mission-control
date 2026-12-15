@@ -17,6 +17,7 @@ import {
   type InboxTab,
   type ResidentAction,
 } from "./inbox-model.ts";
+import { formNodes, formOf, type FormActions, type FormProgress } from "./inbox-form.ts";
 import { activityLine, activityTurns, followedActivity, type ChatLive } from "./inbox-activity.ts";
 import { launchCard, type LaunchActions, type LaunchCard, type LaunchCardState } from "./inbox-launch.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
@@ -86,6 +87,8 @@ export interface InboxSnapshot {
   changing: string | null;
   /** What the person has typed as changes to each plan, by `askKey`: feedback is for one revision. */
   changeDrafts: ReadonlyMap<string, string>;
+  /** Where the person is in each multi-decision form they are answering, by `reviewId`. */
+  forms?: ReadonlyMap<string, FormProgress>;
   /** The resident (`runId`) whose run now, pause or resume is on its way, if any. */
   acting: string | null;
   /** The keyboard shortcuts, or null while the Headless mode flag is off: no keycaps and no sheet. */
@@ -122,7 +125,7 @@ export interface PlanTarget extends AnswerTarget {
   revisionHash: string;
 }
 
-export interface InboxActions extends LaunchActions {
+export interface InboxActions extends LaunchActions, FormActions {
   selectTab: (tab: InboxTab) => void;
   follow: (target: { taskId: string; title: string }) => void;
   back: () => void;
@@ -232,7 +235,13 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
     const chord = followable ? slotChord(snapshot, sections, plain.follow.taskId) : null;
     const card = chord ? withKeycap(plain, keycap(chord), columns) : plain;
     const waiting = snapshot.tab === "needs-you" ? sections.needsYou.find((item) => item.taskId === card.follow.taskId) : undefined;
-    const controls = waiting ? [...answerNodes(snapshot, waiting, columns, actions), ...planNodes(snapshot, waiting, actions)] : [];
+    const controls = waiting
+      ? [
+          ...answerNodes(snapshot, waiting, columns, actions),
+          ...planNodes(snapshot, waiting, actions),
+          ...formNodes(waiting, snapshot.forms?.get(waiting.pending?.reviewId ?? ""), columns, snapshot.answering === waiting.pending?.reviewId, actions),
+        ]
+      : [];
     out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
   }
   const more = tabCount(sections, snapshot.tab) - cards.length;
@@ -391,7 +400,9 @@ function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: numbe
   // made here; decision controls stay out of a conversation window.
   if (found?.needsYou) {
     out.push(text([span("▲ Waiting on you: ", "waiting"), waitingOn(found.item)]));
-    if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Answer in Mission Control ↗" });
+    // A form the pane walks is answered under its card in Needs you, never in the conversation window.
+    if (formOf(found.item)) out.push(text([span("Answer it under Needs you.", "meta")]));
+    else if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Answer in Mission Control ↗" });
   }
 
   // The conversation, latest turns last.

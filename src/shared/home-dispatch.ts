@@ -260,6 +260,25 @@ export const HomeDispatchStageSchema = z.object({
 });
 export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;
 
+/**
+ * A `request_plan_decisions` review whose decisions are all single-choice, as the pane walks it:
+ * the review's whole body (its proposed text and evidence, never a summary), and each decision with
+ * the options' own ids and labels. `revisionHash` names exactly this version of it, and an answer
+ * for any other version is refused.
+ */
+const HomeDispatchDecisionFormSchema = z.object({
+  revisionHash: z.string(),
+  body: z.string(),
+  decisions: z.array(z.object({
+    id: Text,
+    question: z.string(),
+    options: z.array(z.object({ id: Text, label: z.string(), detail: z.string().optional() })),
+    /** The decision takes the person's own words, alone or beside an option. */
+    allowsText: z.boolean(),
+  })),
+});
+export type HomeDispatchDecisionForm = z.infer<typeof HomeDispatchDecisionFormSchema>;
+
 export const HomeDispatchInboxItemSchema = z.object({
   taskId: Text,
   title: z.string(),
@@ -343,6 +362,12 @@ export const HomeDispatchInboxItemSchema = z.object({
     link: z.string().optional(),
     dashboardOnly: z.boolean(),
     decisions: Count.optional(),
+    /**
+     * A multi-decision form the pane can answer in place, one decision at a time (`answer_decisions`).
+     * `dashboardOnly` stays true beside it, so a mod that predates this field keeps showing the link
+     * to the dashboard; a mod that reads it answers here instead. Absent for every other request.
+     */
+    form: HomeDispatchDecisionFormSchema.optional(),
   }).optional(),
   resident: z.object({ runId: Text, name: z.string() }).optional(),
   /**
@@ -400,7 +425,16 @@ export const HomeDispatchInboxQuerySchema = z.object({
 
 export const HOME_DISPATCH_ANSWER_ACTIONS = [
   "answer", "approve_plan", "request_changes", "approve_review", "reject_review", "chat_first",
+  "answer_decisions", "dismiss_decisions",
 ] as const;
+
+/** One decision's answer inside `answer_decisions`: an option's id, the person's own words, or both. */
+const HomeDispatchDecisionAnswerSchema = z.object({
+  decisionId: Text,
+  option: z.string().optional(),
+  text: z.string().optional(),
+});
+export type HomeDispatchDecisionAnswer = z.infer<typeof HomeDispatchDecisionAnswerSchema>;
 
 const AnswerTarget = { taskId: Text, reviewId: Text } as const;
 const AnswerCaller = { ...HomeDispatchCallerSchema.shape, fromForm: z.boolean().optional() } as const;
@@ -419,6 +453,10 @@ export const HomeDispatchAnswerRequestSchema = z.discriminatedUnion("action", [
     revisionHash: Text, text: z.string().optional() }),
   z.object({ action: z.literal("reject_review"), ...AnswerTarget, ...AnswerCaller, text: z.string().optional() }),
   z.object({ action: z.literal("chat_first"), ...AnswerTarget, ...AnswerCaller }),
+  // Every decision of a form at once, for the version the person read (`pending.form.revisionHash`).
+  z.object({ action: z.literal("answer_decisions"), ...AnswerTarget, ...AnswerCaller,
+    revisionHash: Text, answers: z.array(HomeDispatchDecisionAnswerSchema).min(1) }),
+  z.object({ action: z.literal("dismiss_decisions"), ...AnswerTarget, ...AnswerCaller, revisionHash: Text }),
 ]);
 export type HomeDispatchAnswerRequest = z.infer<typeof HomeDispatchAnswerRequestSchema>;
 

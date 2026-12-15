@@ -351,6 +351,14 @@ export const HomeDispatchInboxItemSchema = z.object({
    * carries no field. Built from `currentShaping(task)` in `src/shared/shaping.ts`.
    */
   shaping: z.object({ state: z.string(), summary: z.string() }).optional(),
+  /**
+   * A retro worth running for this task, present only when the daemon's offer rule says so
+   * (`retroOfferReasons`, the rule behind the dashboard's Run retro button): the pull request is
+   * clean and the work was steered or resolved Inspector findings. `reasons` are the daemon's
+   * names; `because` the same reasons in plain words ("you steered it"). Absent otherwise, and
+   * once a retro has started. Optional and additive, so an older mod's parse ignores it.
+   */
+  retro: z.object({ reasons: z.array(z.string()), because: z.array(z.string()) }).optional(),
 });
 export type HomeDispatchInboxItem = z.infer<typeof HomeDispatchInboxItemSchema>;
 
@@ -864,6 +872,8 @@ export const HOME_DISPATCH_ROUTES = [
   // The same sections, for a worker named by its session id (what a headless dispatcher holds).
   { method: "GET", path: "/dispatch/workers/:workerSessionId/launch-context", owner: "P9" },
   { method: "POST", path: "/dispatch/tasks/:taskId/send", owner: "P9" },
+  // Start the task's retro: finds its worker and does what the dashboard's retro route does.
+  { method: "POST", path: "/dispatch/tasks/:taskId/retro", owner: "retro-in-headless" },
   // The editable intent's `mctl` door (docs/plans/editable-intent, phase 1).
   { method: "GET", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },
   { method: "POST", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },

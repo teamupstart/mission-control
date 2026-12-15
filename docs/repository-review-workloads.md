@@ -683,3 +683,87 @@ A copied access token can be revoked while a review runs, because another Claude
 Personas with read access do not retry yet. Their refusal asks you to sign in.
 
 If a login is missing or expired, sign in again with the named provider or configure its credential in the daemon launcher. Restart the daemon after changing its launcher environment, then retry the review. A GUI launch may have different environment variables from an interactive shell.
+
+## Local Inspector inventory contract (internal, inactive)
+
+The Phase 1 planner in `src/server/workflows/local-inspector-plan.ts` prepares inputs only.
+No workflow calls it yet. The existing Local Inspector Command, provider, execution accounting,
+GitHub Inspector and publication gate keep their current behavior. An inventory is never a
+verdict or evidence that anyone read the code.
+
+### Subject and proof
+
+Use the existing reviewed commit precedence and freeze the comparison once. The optional
+`streamingInventory` mode requires full IDs and tests tree equality without listing names.
+The verified stacked base still wins. Supply `planLocalInspector` with the submission ID,
+artifact digest, active materialized lease, comparison, reviewed commit and publication tree.
+Keep the lease through iteration and call the plan's `close()` before releasing it. The
+materializer owns active-claim validation. The planner checks the returned identity, sealed
+merge base, commit hashes, tree and policy version. A synthetic commit outside the lease
+requires its exact commit body, verified against the submitted ID and captured parent.
+Only the sealed worktree tree or its normalized comparison tree can prove publication.
+A different projection, including one that excluded local artifacts and has no matching
+sealed tree, requires compatible capture. There is no fallback to a checkout or evidence diff.
+
+Two isolated tree walks and a NUL-delimited raw diff must agree on every raw path, mode,
+object ID and status. Renames are independent removals and additions. Symlinks supply
+literal bytes. Submodules are never traversed. A nonzero exit, stderr, malformed record,
+missing object, or incomplete walk refuses the operation. The planner never returns a
+partial listing as an empty comparison.
+
+### Disposition and replay
+
+- `refused` names a failure class and, when known, an opaque entry ID.
+- `incomplete` has a paged inventory and explicit gaps. It releases no units. Unapproved,
+  undecodable, colliding and tag-like names stay opaque. The planner checks whole blobs for
+  secrets before slicing. Redacted content, binary or invalid text, gitlinks and LFS payloads
+  need separate proof. There is no special-check bypass. Future checks must bind both
+  object IDs, the policy and the consumer scope. Generated and vendored text takes the full
+  text path. No generator, filter, hook or submitted tool runs.
+- `planned` exposes `pages()` and a reproducible async `units()` iterator. The version 1
+  root binds the frozen subject, policy, model, capacity, framing, entries and ordered unit
+  digests. Each entry identifies a directory group and obligations for consumers,
+  registrations, schema pairs, tests and, where applicable, removals and surviving callers.
+  These require later review against both sides, including unchanged consumers.
+  `matchesPlan` compares complete inputs in any order. It cannot establish model coverage.
+
+For eligible small inputs the isolated Git renderer uses the same `--minimal` alignment
+as the count check, with ordinary or zero context as selected by the caller. It performs
+no compact retry. It omits optional function labels from hunk headers before replay and
+prompt sizing because only the coordinates are verified. Each aggregate patch section must
+match the sealed paths, mode transition and abbreviated object IDs. A mode-only change
+requires both mode lines even though it has no hunks. Every hunk is replayed against both
+blobs, including skipped spans and final newline state. Only verified unchanged lines
+separate edit blocks, even across hunk headers. If a block removes and adds the same
+complete line, including its terminator, replay refuses the patch before counting its
+ranges. A line can still move between separate blocks. When multiple blocks include
+both removals and additions, the planner checks their totals against a separate
+`git diff --minimal --numstat -z` of the two sealed blobs. This check binds both
+object IDs and caps output at 256 bytes. It rejects extra edits hidden by matching
+different copies of a repeated line before releasing ranges. Larger inputs use per-file edits
+or full replacement extents for type changes and pathological pairs. Each core carries
+a side, half-open byte offsets, one-based line, count of lines completed and content digest.
+Packed prompt headers use the starting line and byte offsets of each piece.
+An unterminated final line counts once. The planner reconciles packed intervals against the
+inventory before exposing any unit. Replaying a unit verifies its exact digest.
+
+### Bounds
+
+- The existing tree and blob limits apply. Each Git stream has a 30-second deadline,
+  a byte cap and a 64 KiB maximum inventory record. A timed-out stream fails even if
+  Git then exits successfully. The reader sends SIGTERM, escalates to SIGKILL after
+  500 ms if necessary and waits for the child to close before releasing the private
+  Git wrapper. Planning and each replay allow
+  ten minutes. Expanded blob pairs are capped at 1 GiB. Anonymous SQLite scratch space
+  holds metadata only, with a 128 MiB limit and a 2 MiB page cache. Pages hold up to 128
+  entries. No workflow database schema changes or durable checkpoints are involved.
+- At most 4 MiB of paired source enters a Git patch operation with at most 12 MiB of output.
+  Large modifications use replacement extents. Packing takes whole edits, then lines,
+  then UTF-8 code points, with a positive advance or a refusal. At most 100,000 units
+  are admitted. A unit uses the existing model byte cap for a fitting single patch,
+  otherwise the lower of that cap and 400,000 bytes.
+- Render the local prompt with actual prior findings and recheck UTF-16 length, UTF-8
+  bytes and token headroom. Serialized prompt bytes are reported separately. Without
+  trusted capacity, the planner budgets one token per UTF-8 byte in a 128,000-token
+  window with 32,000 for tools and reads, 16,000 for reasoning and 8,000 for replies.
+  These are planning bounds. A future executor must verify the actual provider envelope.

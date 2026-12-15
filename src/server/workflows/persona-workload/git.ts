@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   realpath,
   lstat,
@@ -8,18 +8,23 @@ import {
   writeFile,
   rm,
 } from "node:fs/promises";
+import { REPOSITORY_MAX_BLOB_BYTES } from "@shared/repository-access.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+interface IsolatedOptions {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  windowsHide: boolean;
+}
+
 /** Only closed reader commands reach Git. Never load the artifact's Git configuration. */
-export async function repositoryGit(
-  executable: string,
+async function withRepositoryGit<T>(
   directory: string,
   args: string[],
   signal: AbortSignal,
-  timeout: number,
-  maxBuffer: number,
-): Promise<Buffer> {
+  run: (argv: string[], options: IsolatedOptions) => Promise<T>,
+): Promise<T> {
   signal.throwIfAborted();
   const root = await realpath(directory);
   for (const path of [
@@ -61,65 +66,127 @@ export async function repositoryGit(
         join(wrapper, "config"),
         "[core]\nrepositoryformatversion = 1\nbare = true\n[extensions]\nobjectformat = sha256\n",
       );
-    return await new Promise((resolve, reject) => {
-      execFile(
-        executable,
-        [
-          "--no-optional-locks",
-          "--literal-pathspecs",
-          "--no-replace-objects",
-          "-c",
-          "core.bare=true",
-          "-c",
-          "core.hooksPath=/dev/null",
-          "-c",
-          "core.attributesFile=/dev/null",
-          "-c",
-          "diff.external=",
-          "-c",
-          "core.pager=cat",
-          "-c",
-          "credential.helper=",
-          "-c",
-          "protocol.allow=never",
-          "-c",
-          "core.quotePath=false",
-          "-c",
-          "core.fsmonitor=false",
-          "-c",
-          "mailmap.file=/dev/null",
-          "-c",
-          "mailmap.blob=",
-          "--git-dir",
-          wrapper,
-          ...args,
-        ],
-        {
-          cwd: wrapper,
-          env: {
-            PATH: "/usr/bin:/bin",
-            HOME: wrapper,
-            GIT_OBJECT_DIRECTORY: join(root, "objects"),
-            GIT_CONFIG_NOSYSTEM: "1",
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_CONFIG_SYSTEM: "/dev/null",
-            GIT_CONFIG_COUNT: "0",
-            GIT_NO_LAZY_FETCH: "1",
-            GIT_TERMINAL_PROMPT: "0",
-            GIT_ATTR_NOSYSTEM: "1",
-            GIT_OPTIONAL_LOCKS: "0",
-            LC_ALL: "C",
-          },
-          encoding: "buffer",
-          signal,
-          timeout,
-          maxBuffer,
-          windowsHide: true,
-        },
-        (error, stdout) => (error ? reject(error) : resolve(stdout)),
-      );
-    });
+    const argv = [
+      "--no-optional-locks",
+      "--literal-pathspecs",
+      "--no-replace-objects",
+      "-c",
+      "core.bare=true",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "core.attributesFile=/dev/null",
+      "-c",
+      "diff.external=",
+      "-c",
+      "core.pager=cat",
+      "-c",
+      "credential.helper=",
+      "-c",
+      "protocol.allow=never",
+      "-c",
+      "core.quotePath=false",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "mailmap.file=/dev/null",
+      "-c",
+      "mailmap.blob=",
+      "--git-dir",
+      wrapper,
+      ...args,
+    ];
+    const options = {
+      cwd: wrapper,
+      env: {
+        PATH: "/usr/bin:/bin",
+        HOME: wrapper,
+        GIT_OBJECT_DIRECTORY: join(root, "objects"),
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_SYSTEM: "/dev/null",
+        GIT_CONFIG_COUNT: "0",
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ATTR_NOSYSTEM: "1",
+        GIT_OPTIONAL_LOCKS: "0",
+        LC_ALL: "C",
+      },
+      windowsHide: true,
+    };
+    signal.throwIfAborted();
+    return await run(argv, options);
   } finally {
     await rm(wrapper, { recursive: true, force: true });
   }
+}
+
+/** Stream bounded inventory output. Any stderr, failed exit or expired deadline invalidates all chunks. */
+export function streamRepositoryGit(
+  executable: string,
+  directory: string,
+  args: string[],
+  signal: AbortSignal,
+  timeout: number,
+  maxBytes: number,
+  consume: (chunk: Buffer) => void,
+): Promise<void> {
+  return withRepositoryGit(directory, args, signal, async (argv, options) => {
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+    const child = spawn(executable, argv, {
+      ...options,
+      env: { ...options.env, GIT_ALLOC_LIMIT: String(REPOSITORY_MAX_BLOB_BYTES + 1) },
+    });
+    let closed = false, failed = false;
+    let escalation: NodeJS.Timeout | undefined;
+    const terminate = () => {
+      if (closed || escalation) return;
+      child.kill("SIGTERM");
+      escalation = setTimeout(() => child.kill("SIGKILL"), 500);
+    };
+    const done = new Promise<number | null>(resolve => child.once("close", code => {
+      closed = true;
+      clearTimeout(escalation);
+      resolve(code);
+    }));
+    child.on("error", () => { failed = true; });
+    child.stderr.on("data", () => { failed = true; terminate(); });
+    stop.addEventListener("abort", terminate, { once: true });
+    try {
+      child.stdin.end();
+      for await (const chunk of child.stdout) {
+        stop.throwIfAborted();
+        maxBytes -= chunk.length;
+        if (maxBytes < 0) throw new RangeError("Inventory output limit");
+        consume(chunk);
+      }
+      const code = await done;
+      // A child may handle SIGTERM and exit successfully after the deadline.
+      stop.throwIfAborted();
+      if (code !== 0 || failed) throw new Error("Inventory Git command failed");
+    } finally {
+      stop.removeEventListener("abort", terminate);
+      terminate();
+      // Even a failing consumer must leave the wrapper intact until the child closes.
+      await done;
+    }
+  });
+}
+
+/** Buffered repository reader. Preserve execFile's output and error contract. */
+export function repositoryGit(
+  executable: string,
+  directory: string,
+  args: string[],
+  signal: AbortSignal,
+  timeout: number,
+  maxBuffer: number,
+): Promise<Buffer> {
+  return withRepositoryGit(directory, args, signal, (argv, options) =>
+    new Promise<Buffer>((resolve, reject) => {
+      execFile(
+        executable, argv, { ...options, signal, timeout, encoding: "buffer", maxBuffer },
+        (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      );
+    }));
 }

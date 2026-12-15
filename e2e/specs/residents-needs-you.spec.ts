@@ -143,9 +143,7 @@ test("two back-to-back questions answered on two different surfaces resume the l
   await capture(page, "question-in-inbox");
   await inbox.getByRole("radio", { name: /Split by tenant/ }).check();
   await inbox.getByRole("button", { name: "Submit" }).click();
-  await expect(inbox.getByRole("radio", { name: /Split by tenant/ })).toHaveCount(0);
-  await expect(inbox).not.toContainText("Waiting on you: needs-you");
-  await page.keyboard.press("Escape");
+  await expect(inbox).toBeHidden();
 
   // Second question straight after, answered on the session's own review card.
   const second = await askResident(daemon, FOLLOW_UP);

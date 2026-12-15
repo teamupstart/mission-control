@@ -88,6 +88,18 @@ without a separate **Re-check**. While `MISSION_WORKSPACE_DIRS` is set, the edit
 override and keeps the saved list read-only. Indexing offers a checkout to pickers; it grants
 nothing, and Trust stays separate.
 
+An install that existed before [Trusted folders](configuration.md#trusted-folders) became the
+default also sees a one-time **Trust your repository folders** card above the row. It lists each
+default indexed directory that exists and passes the trusted-folder checks, empty or not (the
+same folders a new install trusts), with its repository count and a ticked checkbox, and says
+what trusting them grants: Foreman, Workflows and GitHub Inspector for every repository inside,
+never YOLO merges. A default that is itself a repository, resolves to your home directory or
+above, or sits inside Mission Control's state is left out; see
+[Defaults on a new install and on an upgrade](configuration.md#defaults-on-a-new-install-and-on-an-upgrade). **Trust selected folders** trusts the ticked folders;
+**Not now** trusts nothing. Either answer retires the card. A new install never sees it: it
+trusted those folders silently when it was created. The card is gone, too, once any folder is
+trusted, and with `MISSION_WORKSPACE_DIRS` set.
+
 This used to be its own **Settings → Repositories** category. A kept `#/settings/repositories`
 link now opens Setup.
 

@@ -44023,6 +44023,47 @@ body.foreman-sidecar-open .modal-backdrop {
   padding-left: 16px;
 }
 
+/* The one-time Trusted folders offer, before the Repositories rows: a card, not a check. */
+.trusted-folders-offer {
+  background: color-mix(in oklab, var(--working) 5%, var(--bg-2));
+  border: 1px solid color-mix(in oklab, var(--working) 28%, var(--border-soft));
+  border-radius: 8px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+}
+
+.trusted-folders-offer-list {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.trusted-folders-offer-list label {
+  align-items: center;
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+}
+
+.trusted-folders-offer-path {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.trusted-folders-offer-count {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.trusted-folders-offer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 /* The Terminals family's outside-sessions switch, below the multiplexer rows. */
 .setup-external-sessions {
   margin-top: 14px;

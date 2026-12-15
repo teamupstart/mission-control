@@ -152,7 +152,18 @@ test("deleted Reply text leaves the write-ahead log: one checkpoint follows dele
   const wal = openDb().location() + "-wal";
   assert.ok(statSync(wal).size > 0, "the deletes have written frames");
   checkpoint()[0]!.fn();
-  // Observe the synchronous checkpoint before yielding to any unrelated database writes.
+  // The database's own checkpoint worker reads the log on a second connection, so under load
+  // TRUNCATE can come back busy; the manager then schedules its 30 s retry. Run that retry once the
+  // worker lets go. Each size check follows a checkpoint with no yield in between, so unrelated
+  // writes cannot refill the log first.
+  const retries = () => f.timers.filter(timer => timer.ms === 30_000 && !timer.cleared);
+  for (let attempt = 0; retries().length > 0 && attempt < 50; attempt++) {
+    const retry = retries()[0]!;
+    retry.cleared = true;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    retry.fn();
+  }
+  assert.equal(retries().length, 0, "a busy checkpoint is retried until it runs");
   assert.equal(statSync(wal).size, 0, "the log holding the deleted frames is truncated");
 
   // A checkpoint still pending when the daemon stopped is lost with it: the next start schedules one

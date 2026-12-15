@@ -10397,15 +10397,44 @@ export class WorkflowStore {
       // "is the parent still latest?" first would make every resume after a crash - the one
       // path this reservation exists to survive - look like a stale completion and refuse.
       const state = this.sessionActionState(attempt);
-      const reserved = state?.continuationSubmissionId
+      const existing = (state?.continuationSubmissionId
         ? this.getSubmission(state.continuationSubmissionId)
-        : null;
-      if (reserved) {
-        return { ok: true, submission: reserved, parent, idempotent: true } as const;
-      }
-      const byTrigger = this.submissionByTrigger(input.triggerKey);
-      if (byTrigger) {
-        return { ok: true, submission: byTrigger, parent, idempotent: true } as const;
+        : null) ?? this.submissionByTrigger(input.triggerKey);
+      if (existing) {
+        // When an earlier hold returned the run to `waiting_for_action` while the reserved
+        // child submission remained `capturing` (for example after a digest-backed pre-seal hold),
+        // resuming the reservation must restore `capturing` so `captureAndActivate` can re-enter.
+        if (existing.status === "capturing" && run.status !== "capturing") {
+          this.db.prepare(
+            `UPDATE workflow_node_attempts SET output_json = ?, updated_at = ?
+              WHERE id = ? AND state = 'waiting'`,
+          ).run(
+            JSON.stringify({
+              ...(state ?? {
+                wait: "capturing" as const,
+                deliveryId: null,
+                anchor: null,
+                pickedUpAt: null,
+                settledAt: null,
+                expectation: null,
+                continuationSubmissionId: null,
+                blocked: null,
+              }),
+              wait: "capturing",
+              continuationSubmissionId: existing.id,
+            } satisfies SessionActionAttemptState),
+            input.now,
+            attempt.id,
+          );
+          this.setRunState(
+            parent.runId,
+            "capturing",
+            "session_action_capture",
+            { nodeId: attempt.nodeId, attemptId: attempt.id, submissionId: existing.id },
+            input.now,
+          );
+        }
+        return { ok: true, submission: existing, parent, idempotent: true } as const;
       }
       // Only now, for a genuinely NEW reservation: the action ran against the parent's
       // evidence, so a newer segment means something else already moved this run on and this

@@ -1111,11 +1111,15 @@ test("an Inbox-dismissed pending question keeps a session action waiting on need
     assert.equal(h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.wait, "needs_operator");
     assert.equal(h.store.getAttempt(attemptId)?.state, "waiting");
 
-    // Answering q3 lifts the hold and lets the reserved continuation seal and complete.
+    // Answering q3 lifts the hold and lets the reserved continuation re-enter capture and seal,
+    // including when the reserved child submission remained in `capturing` across the hold.
+    const reservedChildId = h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.continuationSubmissionId;
+    assert.ok(reservedChildId, "hold kept the reserved continuation submission");
+    h.store.setSubmissionState(reservedChildId, "capturing", first + 60_001);
     onBeforeReadContext = null;
     h.registry.upsertReview({ ...q3, status: "answered", response: "main", resolvedAt: 4, resolvedBy: "human" });
     await h.manager.sweepSessionActions(first + 60_002);
-    await waitFor(() => h.store.getRun(runId)?.status === "completed", "answering the question should allow publication to complete");
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "answering the question should allow publication to re-enter capture and complete");
   } finally { release?.(); await pending; await h.stop(); }
 });
 

@@ -1145,6 +1145,46 @@ test("/mission-control-added prints a task whose row was only ever drawn expande
   expect(workerRead.paths.length).toBe(1);
 });
 
+test("/mission-control-added says a task number that has been dropped is no longer kept, and names the oldest kept", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  for (let i = 1; i <= 41; i += 1) {
+    await $.tool.run({ tool: TOOL, tool_use_id: "p" + i, ...FIRST });
+    await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+    await $.tool.run({ tool: TOOL, tool_use_id: "c" + i, confirm: "mc-" + i });
+  }
+  await clock.settle();
+  const run = async (args: string) => JSON.stringify(await $.command.run({ command: "mission-control-added", args }));
+  const dropped = await run("1");
+  expect(dropped).toMatch(/Task 1 is no longer kept/);
+  expect(dropped).toMatch(/oldest now is task 2\./);
+  expect(dropped).not.toMatch(/Always run the tests/);
+  // Task 2 is still task 2, and a number beyond the newest is a usage error, not an expiry.
+  expect(await run("2")).toMatch(/Always run the tests/);
+  expect(await run("99")).toMatch(/Usage/);
+});
+
+test("/mission-control-added answers that Headless mode is off, and reads nothing, once the mode is off", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const registration = { ...REGISTRATION };
+  const { clock } = world(on, registration, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  await runFlow($, clock);
+  workerRead.paths = [];
+  registration.launcherMenu = false;
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const printed = JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
+  expect(printed).toMatch(/Headless mode is off/);
+  expect(printed).not.toMatch(/Always run the tests/);
+  expect(workerRead.paths.length).toBe(0);
+});
+
 test("/mission-control-added with nothing read says so and changes nothing", async ($, on) => {
   workerRead.current = { status: 409, body: { error: "gone", code: "session_not_live" } };
   const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);

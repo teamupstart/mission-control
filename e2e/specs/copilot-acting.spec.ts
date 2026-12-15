@@ -105,7 +105,7 @@ test("Copilot's filed questions reach the Inbox, can be replaced and wake it wit
   await expect(inbox.getByRole("radio", { name: "Use exact option labels" })).toBeVisible();
   await capture(inbox, "copilot-question-in-inbox");
 
-  await inbox.getByRole("button", { name: "Remind me later…" }).click();
+  await inbox.getByRole("button", { name: "Remind me later", exact: true }).click();
   const reminder = inbox.getByRole("group", { name: "Remind me later" });
   await reminder.getByRole("button", { name: /^Remind me (at|tomorrow)/ }).click();
   await expect(inboxMark(0)).toHaveAccessibleName(/1 snoozed/);

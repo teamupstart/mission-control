@@ -25,7 +25,8 @@ import { globalLinkDelivers, sessionBundleFor, sessionSkillCopyIsCurrent } from 
  * cause, which keeps only its `message`.
  *  - `skills-off`: Skills, or this skill, is switched off.
  *  - `worker-predates`: the skill is on, but this live session started before it was and has not
- *    loaded it (and will not until it is restarted or has reloaded).
+ *    acknowledged the reload that brought it in. Only that case: an install problem (a missing
+ *    link, a bundle without the skill) keeps its own message.
  */
 export type SkillRefusalReason = "skills-off" | "worker-predates";
 
@@ -163,24 +164,14 @@ export function requiredSkillCommand(
   deps: RequiredSkillCommandDeps = defaultDeps,
 ): RequiredSkillCommand {
   const live = deps.sessionInstallProblem;
-  // The live check is the one that says "this conversation does not have it", so a refusal that
-  // came from it is the session predating the skill, not the skill being off.
-  let missingFromSession = false;
   const resolved = skillInvocationForAgent(
     session.agent,
     id,
-    live
-      ? {
-        ...deps,
-        installProblem: () => {
-          const problem = live(session, id);
-          if (problem) missingFromSession = true;
-          return problem;
-        },
-      }
-      : deps,
+    live ? { ...deps, installProblem: () => live(session, id) } : deps,
   );
-  if (!resolved.ok) return missingFromSession ? { ...resolved, reason: "worker-predates" } : resolved;
+  // An install problem keeps its own diagnostic: a missing link is not a worker that is too old,
+  // and ending the worker would not fix it.
+  if (!resolved.ok) return resolved;
 
   // A null reload command means the harness watches its skills directory itself. For a
   // reload-capable harness, the generation watermark is proof that THIS conversation

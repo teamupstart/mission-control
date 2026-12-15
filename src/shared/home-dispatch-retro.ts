@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { RetroResponse } from "./protocol.ts";
 import { retroOutcome } from "./session-end-copy.ts";
+import { RETRO_SKILL } from "./skills.ts";
 
 /**
  * Wire contract of `POST /dispatch/tasks/:taskId/retro`: start the retro for a task from the
@@ -22,7 +23,8 @@ export const HEADLESS_RETRO_REFUSALS: Readonly<Record<RetroRefusalCode, string>>
   "skill-off": "The retro skill is off, so a retro cannot run. Run `mctl setup` to turn it on, then run the retro again.",
   "worker-predates-skill":
     "This worker started before the retro skill was on, so it cannot run the retro now. "
-    + "Once the worker has ended, run the retro again and it will be filed as a task.",
+    + "Once the worker has ended, run the retro again and it will be filed as a task. "
+    + "If the worker has since reloaded its skills, running it again now also works.",
 };
 
 const TaskRefSchema = z.object({ id: z.string().min(1), title: z.string() });
@@ -48,6 +50,8 @@ export const HomeDispatchRetroResultSchema = z.object({
   pasted: z.boolean().optional(),
   /** On a refusal, the stable name of the cause when it has one. */
   code: z.enum(RETRO_REFUSAL_CODES).optional(),
+  /** On a `skill-off` refusal, the skill that is off. A post-merge retro needs the pull-request skill too. */
+  skillId: z.string().optional(),
 });
 export type HomeDispatchRetroResult = z.infer<typeof HomeDispatchRetroResultSchema>;
 
@@ -57,6 +61,20 @@ const OUTCOME_OF: Readonly<Record<RetroResponse["kind"], HeadlessRetroOutcome>> 
   started: "started",
   queued: "queued",
 };
+
+/**
+ * Whether a 200 body from the dashboard's retro route is one of the arms this reads. The body
+ * crosses an in-process call, so a change to that envelope must refuse here, not format garbage.
+ */
+export function isRetroResponse(body: unknown): body is RetroResponse {
+  if (typeof body !== "object" || body === null) return false;
+  const { kind, task } = body as { kind?: unknown; task?: unknown };
+  if (kind === "delivered") return typeof (body as { submitVerified?: unknown }).submitVerified === "boolean";
+  if (kind !== "dispatched" && kind !== "started" && kind !== "queued") return false;
+  const t = task as { id?: unknown; title?: unknown } | undefined;
+  if (typeof t?.id !== "string" || typeof t.title !== "string") return false;
+  return kind !== "queued" || typeof (body as { reason?: unknown }).reason === "string";
+}
 
 /** The accepted answer, in the words the dashboard uses for the same outcome. */
 export function headlessRetroSuccess(taskId: string, response: RetroResponse): HomeDispatchRetroResult {
@@ -72,9 +90,11 @@ export function headlessRetroSuccess(taskId: string, response: RetroResponse): H
  */
 export function headlessRetroRefusal(
   taskId: string,
-  refusal: { status: number; error: string; pasted?: boolean; code?: RetroRefusalCode },
+  refusal: { status: number; error: string; pasted?: boolean; code?: RetroRefusalCode; skillId?: string },
 ): HomeDispatchRetroResult {
-  const known = refusal.code ? HEADLESS_RETRO_REFUSALS[refusal.code] : undefined;
+  const known = refusal.code === "skill-off" && refusal.skillId && refusal.skillId !== RETRO_SKILL
+    ? `The ${refusal.skillId} skill is off, and a retro that follows a merged pull request needs it. Turn it on in Settings, then run the retro again.`
+    : refusal.code ? HEADLESS_RETRO_REFUSALS[refusal.code] : undefined;
   const base = known ?? refusal.error;
   const delivery = refusal.status === 503 ? " " + deliveryNote(refusal.pasted) : "";
   return {
@@ -83,6 +103,7 @@ export function headlessRetroRefusal(
     message: base + delivery,
     ...(refusal.pasted === undefined ? {} : { pasted: refusal.pasted }),
     ...(refusal.code ? { code: refusal.code } : {}),
+    ...(refusal.skillId && refusal.code === "skill-off" ? { skillId: refusal.skillId } : {}),
   };
 }
 

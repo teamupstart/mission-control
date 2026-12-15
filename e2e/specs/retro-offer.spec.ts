@@ -297,6 +297,14 @@ test("a corrected session is offered a retro once its review is clean, and one c
   observed("the offer reached the card over SSE, naming the reason it is being made");
   await shoot(card, dashboard, "02-offer-on-the-card");
 
+  // The Complete dialog's backstop offers the same retro while it is still on offer, so the
+  // absence checked after the retro starts is a withdrawal and not a dialog that never had it.
+  await card.getByRole("button", { name: "Complete" }).click();
+  const completeBefore = dashboard.getByRole("dialog", { name: "Complete task and close session" });
+  await expect(completeBefore.getByRole("button", { name: "Run a retro first" })).toBeVisible();
+  await dashboard.keyboard.press("Escape");
+  await expect(completeBefore).toBeHidden();
+
   await retro.click();
 
   // The instruction is in the conversation the browser is rendering. This is the whole

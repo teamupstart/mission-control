@@ -7544,6 +7544,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           error: result.error,
           ...(result.pasted === undefined ? {} : { pasted: result.pasted }),
           ...(result.code === undefined ? {} : { code: result.code }),
+          ...(result.skillId === undefined ? {} : { skillId: result.skillId }),
         },
         result.status,
       );

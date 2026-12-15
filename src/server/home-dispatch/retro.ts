@@ -1,7 +1,7 @@
 import type { Handler, Hono } from "hono";
-import type { RetroResponse } from "@shared/protocol.ts";
 import {
   headlessRetroRefusal,
+  isRetroResponse,
   headlessRetroSuccess,
   isRetroRefusalCode,
   type HomeDispatchRetroResult,
@@ -33,7 +33,11 @@ export const retroHandler = (deps: HomeDispatchDeps, app: Hono): Handler => asyn
 
   const reply = await callApi(c, app, "/api/sessions/" + encodeURIComponent(session.id) + "/retro", undefined);
   if (reply.status === 200) {
-    return c.json(headlessRetroSuccess(taskId, reply.body as unknown as RetroResponse));
+    // The dashboard's route answered; read its answer as the arms this knows, never as a cast.
+    if (!isRetroResponse(reply.body)) {
+      return c.json({ ok: false, taskId, message: "The retro started, but its answer was not one this daemon reads. Check the task list." } satisfies HomeDispatchRetroResult, 500);
+    }
+    return c.json(headlessRetroSuccess(taskId, reply.body));
   }
   const status = reply.status === 404 || reply.status === 500 || reply.status === 503 ? reply.status : 409;
   const code = isRetroRefusalCode(reply.body.code) ? reply.body.code : undefined;
@@ -42,6 +46,7 @@ export const retroHandler = (deps: HomeDispatchDeps, app: Hono): Handler => asyn
     error: typeof reply.body.error === "string" ? reply.body.error : "could not start a retro for this task",
     ...(typeof reply.body.pasted === "boolean" ? { pasted: reply.body.pasted } : {}),
     ...(code ? { code } : {}),
+    ...(typeof reply.body.skillId === "string" ? { skillId: reply.body.skillId } : {}),
   });
   return c.json(refusal, status);
 };

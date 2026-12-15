@@ -22,14 +22,16 @@ const flags = await import("../src/server/feature-flags/index.ts");
 const { buildInbox } = await import("../src/server/home-dispatch/inbox.ts");
 const { runRetro } = await import("../src/server/retro.ts");
 const { requiredSkillCommand } = await import("../src/server/skills/invoke.ts");
-const { setSkillsConfig } = await import("../src/server/skills/config.ts");
+const { setSkillsConfig, getSkillsConfig } = await import("../src/server/skills/config.ts");
+const { setAppConfig } = await import("../src/server/db.ts");
+const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { skillsDirFor } = await import("../src/server/skills/reconcile.ts");
 const { CLAUDE_SKILLS, skillCommand } = await import("../src/shared/harness-capabilities.ts");
 const { PULL_REQUEST_SKILL, RETRO_SKILL, missionSkillDirName } = await import("../src/shared/skills.ts");
 const { retroOfferReasons, retroReasonWords } = await import("../src/shared/retro-offer-rule.ts");
 const { retroOffer } = await import("../src/web/lib/retro-offer.ts");
 const { HomeDispatchInboxItemSchema } = await import("../src/shared/home-dispatch.ts");
-const { HEADLESS_RETRO_REFUSALS, headlessRetroRefusal } = await import("../src/shared/home-dispatch-retro.ts");
+const { HEADLESS_RETRO_REFUSALS, headlessRetroRefusal, isRetroResponse } = await import("../src/shared/home-dispatch-retro.ts");
 const { noteKeyFor } = await import("../src/server/registry.ts");
 
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
@@ -380,35 +382,57 @@ test("a skill refused for a live worker that predates it is coded, and worded fo
 test("the headless route words a worker that started before the skill was turned on", async () => {
   const f = fixture();
   const { session, task } = worker(f, "/repo/predates-route");
-  // The skill is on, but this live conversation does not have it: its link is not in place for
-  // the harness this worker runs, which is the live install check refusing.
-  rmSync(join(skillsDirFor(CLAUDE_SKILLS), missionSkillDirName(RETRO_SKILL)), { force: true });
+  // The skills generation moved after this worker began (what turning a skill on does to the
+  // disk), and the worker never acknowledged the reload.
+  const config = getSkillsConfig();
+  setAppConfig(APP_CONFIG_ENTRIES.skills, { ...config, generation: config.generation + 1, generationAt: Date.now() });
   patchSession(f, session.id, { startedAt: 1 });
   const res = await post(f, task.id);
   const body = (await res.json()) as Body;
   assert.equal(res.status, 409, body.message);
-  assert.equal(body.code, "worker-predates-skill");
+  assert.equal(body.code, "worker-predates-skill", body.message);
   assert.match(body.message, /started before the retro skill was on/);
   assert.match(body.message, /Once the worker has ended, run the retro again and it will be filed as a task/);
   assert.equal(f.typed.length, 0);
-  assert.ok(session);
 });
 
-test("a refusal from the live session's own install check is a worker that predates the skill", () => {
+test("a missing skill link keeps its own diagnostic and is not called an old worker", async () => {
+  const f = fixture();
+  const { task } = worker(f, "/repo/missing-link");
+  const link = join(skillsDirFor(CLAUDE_SKILLS), missionSkillDirName(RETRO_SKILL));
+  rmSync(link, { force: true });
+  const res = await post(f, task.id);
+  const body = (await res.json()) as Body;
+  assert.equal(res.status, 409);
+  assert.equal(body.code, undefined);
+  assert.doesNotMatch(body.message, /started before the retro skill was on/);
   const session = mkSession({ id: "live-install" });
-  const base = {
+  const refused = requiredSkillCommand(session, RETRO_SKILL, {
     config: () => ({ enabled: true, skills: { [RETRO_SKILL]: true }, defaultSkillEnabled: false, generation: 0, generationAt: 0 }),
     catalog: () => ({ readable: true, skills: [{ id: RETRO_SKILL, name: "retro", description: "", category: "shipping", enforcement: "triggered" as const }], present: new Set([RETRO_SKILL]), problems: [] }),
     acks: () => new Map<string, number>(),
     installProblem: () => null,
+    sessionInstallProblem: () => "the link is missing",
     command: skillCommand,
-  };
-  const refused = requiredSkillCommand(session, RETRO_SKILL, { ...base, sessionInstallProblem: () => "start a new session to load it" });
+  });
   assert.equal(refused.ok, false);
-  assert.equal(refused.ok ? null : refused.reason, "worker-predates");
-  const off = requiredSkillCommand(session, RETRO_SKILL, { ...base, config: () => ({ ...base.config(), enabled: false }), sessionInstallProblem: () => null });
-  assert.equal(off.ok ? null : off.reason, "skills-off");
-  assert.equal(requiredSkillCommand(session, RETRO_SKILL, { ...base, sessionInstallProblem: () => null }).ok, true);
+  assert.equal(refused.ok ? null : refused.reason, undefined);
+  assert.equal(refused.ok ? null : refused.message, "the link is missing");
+});
+
+test("a post-merge retro refused for the pull-request skill names that skill", () => {
+  const result = headlessRetroRefusal("t", { status: 409, error: "x", code: "skill-off", skillId: PULL_REQUEST_SKILL });
+  assert.match(result.message, new RegExp(`The ${PULL_REQUEST_SKILL} skill is off`));
+  assert.doesNotMatch(result.message, /retro skill is off/);
+  assert.equal(result.skillId, PULL_REQUEST_SKILL);
+  assert.match(headlessRetroRefusal("t", { status: 409, error: "x", code: "skill-off", skillId: RETRO_SKILL }).message, /mctl setup/);
+});
+
+test("an answer the dashboard route should not give is refused, not formatted", () => {
+  assert.equal(isRetroResponse({ kind: "started" }), false);
+  assert.equal(isRetroResponse({ kind: "queued", task: { id: "a", title: "b" } }), false);
+  assert.equal(isRetroResponse({ kind: "delivered", sessionId: "s", submitVerified: true }), true);
+  assert.equal(isRetroResponse({ kind: "started", task: { id: "a", title: "b" } }), true);
 });
 
 test("a resident that would otherwise qualify is never offered a memory retro", () => {

@@ -535,3 +535,17 @@ test("a real non-grant offer (retry the failed call) runs through the endpoint a
   assert.ok(store.listEvents(runId).some((event) => event.kind === "manual_infrastructure_retry"));
   assert.equal(headlessEvents(runId).length, 1);
 });
+
+test("a repeat sent while the first is still applying gets the first result, not stale", async () => {
+  const h = await homeIn("concurrent");
+  const { taskId, runId } = stoppedRun("concurrent", h.repo);
+  const grant = (await fixesOfItem(h, taskId)).find((f) => f.id === "grant-rounds")!;
+  const base = { taskId, runId, fixId: "grant-rounds", requestId: grant.requestId, rounds: 3 };
+  const [a, b] = await Promise.all([runFix(h, base), runFix(h, base)]);
+  assert.deepEqual([a.status, b.status], [200, 200]);
+  const results = [HomeDispatchFixResultSchema.parse(await a.json()), HomeDispatchFixResultSchema.parse(await b.json())];
+  assert.deepEqual(results.map((r) => r.idempotent).sort(), [false, true]);
+  assert.deepEqual(results.map((r) => r.rounds), [3, 3]);
+  assert.equal(budget(runId), 4);
+  assert.equal(headlessEvents(runId).length, 1);
+});

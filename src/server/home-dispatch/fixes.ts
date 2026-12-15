@@ -88,6 +88,29 @@ function recordedFix(manager: WorkflowManager, runId: string, requestId: string)
   return null;
 }
 
+type Answer = { refusal: Refusal } | { result: HomeDispatchFixResult };
+const inFlight = new Map<string, Promise<Answer>>();
+
+/**
+ * One call at a time per request id. A repeat that arrives while the first is still applying (after
+ * the dashboard route ran, before the headless record is written) waits for it and gets its answer
+ * as a replay, instead of reading the half-finished state as another surface's work.
+ */
+async function runOnce(key: string, run: () => Promise<Answer>): Promise<Answer> {
+  const running = inFlight.get(key);
+  if (running) {
+    const first = await running;
+    return "result" in first ? { result: { ...first.result, idempotent: true } } : first;
+  }
+  const started = run();
+  inFlight.set(key, started);
+  try {
+    return await started;
+  } finally {
+    inFlight.delete(key);
+  }
+}
+
 export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
   const parsed = await parseBody(c, HomeDispatchFixRequestSchema);
   if (!parsed.ok) return parsed.res;
@@ -103,7 +126,7 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
   const manager = deps.workflows;
   if (!manager) return c.json({ code: "refused", error: "The workflow manager is unavailable." }, 503);
 
-  const answered = await decide();
+  const answered = await runOnce(body.runId + ":" + body.requestId, decide);
   if ("refusal" in answered) {
     return c.json({ code: answered.refusal.code, error: answered.refusal.error }, answered.refusal.status);
   }

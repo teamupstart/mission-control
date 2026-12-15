@@ -1272,8 +1272,12 @@ test("unattended rebuild keeps unverified env files after startup clears an inte
 });
 
 test("unattended rebuild holds unknown env files after other failed reservations", async (t) => {
-  for (const registered of [true, false]) {
-    await t.test(registered ? "registered checkout" : "unregistered checkout", async () => {
+  for (const [name, registered, copies] of [
+    ["registered checkout without a copy record", true, null],
+    ["unregistered checkout without a copy record", false, null],
+    ["unregistered checkout whose copy record cannot prove identity", false, []],
+  ] as const) {
+    await t.test(name, async () => {
       const fixture = repositoryWithEnv("lease-owned-failed-reservation-env-");
       const m = manager();
       const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "seed")).lease;
@@ -1284,10 +1288,11 @@ test("unattended rebuild holds unknown env files after other failed reservations
         ownerKind: "manual", ownerKey: "failed", now: Date.now(),
       });
       assert.ok(reservation);
+      if (copies) assert.equal(m.store.recordLeaseEnvCopies(reservation.id, reservation.version, "failed", copies), true);
       const failed = m.store.quarantine(reservation.id, "transition", "operator-authored setup command failed",
         null, Date.now(), reservation.version, "failed");
       assert.ok(failed);
-      assert.equal(failed.leaseEnvCopies, null);
+      assert.deepEqual(failed.leaseEnvCopies, copies);
       assert.equal(failed.activeLeaseId, null);
       if (!registered) {
         gitIn(fixture.clone, "worktree", "remove", "--force", lease.path);

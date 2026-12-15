@@ -2836,8 +2836,8 @@ export class WorktreeManager {
     const orphaned = await observeSlotOrphan(slot.path);
     if (!orphaned) return { outcome: "refused", reason: "slot has no safe Git worktree registration" };
     if (orphaned === "unregistered") {
-      if (refuseMounts && !Array.isArray(slot.leaseEnvCopies)) {
-        const reason = "Git no longer recognizes this slot, so its unrecorded env files need operator review before removal";
+      if (refuseMounts) {
+        const reason = "Git no longer recognizes this slot, so its env files need operator review before removal";
         this.quarantine(slot, ENV_COPY_OWNERSHIP_QUARANTINE, reason);
         return { outcome: "refused", reason };
       }

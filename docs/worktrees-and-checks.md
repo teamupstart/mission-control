@@ -2207,7 +2207,7 @@ a package ships in `node_modules`, stay with the layer as setup output.
   A candidate at the same path leaves ownership unknown. If an unverified env file is present or
   Git cannot complete the check, the pool holds the slot for recovery. Inspect and save any files
   you need outside the slot before retrying return. Unattended removal checks registered slots
-  with no copy record and holds unregistered directories with no record for operator review.
+  with no copy record and holds unregistered directories for operator review.
 
 With the flag off, new leases skip env provisioning, and any copies made for an existing lease
 still leave on return.

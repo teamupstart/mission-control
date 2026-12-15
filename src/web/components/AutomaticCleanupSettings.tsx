@@ -7,6 +7,7 @@ import {
 } from "@shared/worktree-automatic-cleanup.ts";
 import { fetchHeldCheckouts, restoreHeldCheckout, runAutomaticCleanup } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
+import { useSavedDaysDraft } from "../useWorktrees.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 const MODE_LABELS: Record<AutomaticCleanupMode, string> = { on: "On", "dry-run": "Dry run", off: "Off" };
@@ -59,7 +60,7 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
   refresh: () => Promise<void>;
   now?: number;
 }): React.JSX.Element {
-  const [holdDraft, setHoldDraft] = useState(String(view.holdDays));
+  const [holdDraft, setHoldDraft] = useSavedDaysDraft(view.holdDays);
   const [pending, setPending] = useState<string | null>(null);
   // Dry run or Off picked before the retention question was answered: asked inline, saved together.
   const [askingFor, setAskingFor] = useState<AutomaticCleanupMode | null>(null);

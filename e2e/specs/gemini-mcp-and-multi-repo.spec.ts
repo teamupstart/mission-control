@@ -345,49 +345,66 @@ test("Setup offers Gemini (Antigravity) MCP trust, retires legacy gemini-mcp-tru
   });
 });
 
+async function enableGeminiManualApproval(page: Page, daemon: DaemonHandle): Promise<void> {
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
+  await flag.click();
+  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
+  const config = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { autoModeOnDispatch: false } });
+  expect(config.ok(), await config.text()).toBe(true);
+}
+
+async function dispatchGeminiTask(page: Page, daemon: DaemonHandle, prompt: string): Promise<string> {
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.getByRole("button", { name: "Dispatch" }).click();
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
+  await page.keyboard.press("Escape");
+  await dialog.getByLabel("Agent").selectOption("gemini");
+  await dialog.getByPlaceholder("What should this agent do?").fill(prompt);
+  await dialog.getByLabel("Kind").selectOption("ship");
+  await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+  const created = page.waitForResponse((r) => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
+  await dialog.getByRole("button", { name: "Dispatch now" }).click();
+  const res = await created;
+  expect(res.ok(), await res.text()).toBe(true);
+  await expect(dialog).toBeHidden();
+  return ((await res.json()) as Task).id;
+}
+
+async function openInbox(page: Page) {
+  const trigger = page.locator("button.pulse-seg", { hasText: "to answer" });
+  await expect(trigger).toBeVisible({ timeout: 30_000 });
+  await trigger.click();
+  return page.getByRole("dialog", { name: "Attention inbox" });
+}
+
+async function answerInbox(page: Page, expectedText: string, buttonName: string, screenshotName?: string): Promise<void> {
+  const inbox = await openInbox(page);
+  await expect(inbox).toContainText(expectedText);
+  if (screenshotName) await shoot(page, screenshotName);
+  await inbox.getByRole("button", { name: buttonName }).click();
+  await page.keyboard.press("Escape");
+}
+
 test("reproduces the create_task approval prompt, removes it via Setup trust for new sessions, and preserves unrelated prompts and Mission auth", async ({
   dashboard: page,
   daemon,
 }) => {
   test.setTimeout(180_000);
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
-  await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
-
-  const config = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { autoModeOnDispatch: false } });
-  expect(config.ok(), await config.text()).toBe(true);
-
-  const dispatchGemini = async (prompt: string): Promise<string> => {
-    await page.goto(`${daemon.baseURL}/#/fleet`);
-    await page.getByRole("button", { name: "Dispatch" }).click();
-    const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
-    await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
-    await page.keyboard.press("Escape");
-    await dialog.getByLabel("Agent").selectOption("gemini");
-    await dialog.getByPlaceholder("What should this agent do?").fill(prompt);
-    await dialog.getByLabel("Kind").selectOption("ship");
-    await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
-    const created = page.waitForResponse((r) => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
-    await dialog.getByRole("button", { name: "Dispatch now" }).click();
-    const res = await created;
-    expect(res.ok(), await res.text()).toBe(true);
-    await expect(dialog).toBeHidden();
-    return ((await res.json()) as Task).id;
-  };
+  await enableGeminiManualApproval(page, daemon);
 
   const allTasks = async (): Promise<Task[]> => (await (await fetch(`${daemon.baseURL}/api/tasks`)).json()) as Task[];
 
   // 1. Reproduce the observed prompt from 'Assess Shared Worktree Access for Persona Judges':
   //    before Gemini MCP trust is configured, create_task raises an Attention Inbox approval card.
-  const untrustedTaskId = await dispatchGemini("AGY_MCP_CREATE_TASK:Persona Judges Untrusted Phase");
-  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toBeVisible({ timeout: 30_000 });
-  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
-  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
-  await expect(inbox).toContainText("Gemini wants to use the MCP tool create_task from mission-control.");
-  await shoot(page, "untrusted-create-task-prompt");
-  await inbox.getByRole("button", { name: "1 Yes" }).click();
-  await page.keyboard.press("Escape");
+  const untrustedTaskId = await dispatchGeminiTask(page, daemon, "AGY_MCP_CREATE_TASK:Persona Judges Untrusted Phase");
+  await answerInbox(
+    page,
+    "Gemini wants to use the MCP tool create_task from mission-control.",
+    "1 Yes",
+    "untrusted-create-task-prompt",
+  );
   await expect.poll(async () => (await allTasks()).some((t) => t.title === "Persona Judges Untrusted Phase"), { timeout: 30_000 }).toBe(true);
   const asksBeforeTrust = acp<{ mcpTool?: string; mcpServer?: string; outcome?: string }>(daemon, "permission_answer").length;
   expect(asksBeforeTrust).toBe(1);
@@ -405,16 +422,12 @@ test("reproduces the create_task approval prompt, removes it via Setup trust for
     data: { text: "AGY_MCP_CREATE_TASK:Persona Judges Still Running" },
   });
   expect(sendRunning.ok(), await sendRunning.text()).toBe(true);
-  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toBeVisible({ timeout: 30_000 });
-  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
-  await expect(inbox).toContainText("Gemini wants to use the MCP tool create_task from mission-control.");
-  await inbox.getByRole("button", { name: "2 No" }).click();
-  await page.keyboard.press("Escape");
+  await answerInbox(page, "Gemini wants to use the MCP tool create_task from mission-control.", "2 No");
   await expect.poll(() => acp(daemon, "permission_answer").length, { timeout: 30_000 }).toBe(asksBeforeTrust + 1);
 
   // 4. Newly launched session picks up mcp(mission-control/*): create_task runs end-to-end with
   //    NO approval card and creates the real backlog task.
-  const trustedTaskId = await dispatchGemini("AGY_MCP_CREATE_TASK:Persona Judges Trusted Phase");
+  const trustedTaskId = await dispatchGeminiTask(page, daemon, "AGY_MCP_CREATE_TASK:Persona Judges Trusted Phase");
   let createdTrustedTask: Task | undefined;
   await expect.poll(async () => {
     createdTrustedTask = (await allTasks()).find((t) => t.title === "Persona Judges Trusted Phase");
@@ -466,11 +479,7 @@ test("reproduces the create_task approval prompt, removes it via Setup trust for
     data: { text: "AGY_MCP_OTHER" },
   });
   expect(sendOther.ok(), await sendOther.text()).toBe(true);
-  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toBeVisible({ timeout: 30_000 });
-  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
-  await expect(inbox).toContainText("Gemini wants to use the MCP tool create_task from other-server.");
-  await inbox.getByRole("button", { name: "2 No" }).click();
-  await page.keyboard.press("Escape");
+  await answerInbox(page, "Gemini wants to use the MCP tool create_task from other-server.", "2 No");
   await expect.poll(() => acp(daemon, "permission_answer").length, { timeout: 30_000 }).toBe(asksBeforeTrust + 2);
 
   // 7. Mission Control's own operator decision prompts (request_input) still reach the Attention Inbox.
@@ -478,10 +487,55 @@ test("reproduces the create_task approval prompt, removes it via Setup trust for
     data: { text: "AGY_MCP" },
   });
   expect(sendAsk.ok(), await sendAsk.text()).toBe(true);
-  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toBeVisible({ timeout: 30_000 });
-  await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
+  const inbox = await openInbox(page);
   await expect(inbox).toContainText("Which schema should Gemini use?");
   await expect(inbox.getByRole("radio", { name: /v2/ })).toBeVisible();
   await page.keyboard.press("Escape");
   expect(acp(daemon, "permission_answer").length).toBe(asksBeforeTrust + 2);
+});
+
+test("enforces explicit deny rules over allow rules for Mission Control and unrelated MCP servers", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  test.setTimeout(120_000);
+  await enableGeminiManualApproval(page, daemon);
+
+  // Seed explicit deny restrictions alongside the default Mission Control allow rule.
+  const settingsDir = join(daemon.home, ".gemini", "antigravity-cli");
+  mkdirSync(settingsDir, { recursive: true });
+  writeFileSync(
+    join(settingsDir, "settings.json"),
+    JSON.stringify({
+      permissions: {
+        allow: ["mcp(mission-control/*)"],
+        deny: ["mcp(other-server/*)", "mcp(mission-control/request_input)"],
+      },
+    }, null, 2),
+  );
+
+  const allTasks = async (): Promise<Task[]> => (await (await fetch(`${daemon.baseURL}/api/tasks`)).json()) as Task[];
+  const taskId = await dispatchGeminiTask(page, daemon, "AGY_MCP_CREATE_TASK:Allowed Under Deny Rules");
+  await expect.poll(async () => (await allTasks()).some((t) => t.title === "Allowed Under Deny Rules"), { timeout: 30_000 }).toBe(true);
+  const session = (await sessions(daemon)).find((s) => s.task?.id === taskId)!;
+
+  // Denied unrelated server call fails immediately without asking or reporting success.
+  const sendOther = await page.request.post(`${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/send`, {
+    data: { text: "AGY_MCP_OTHER" },
+  });
+  expect(sendOther.ok(), await sendOther.text()).toBe(true);
+
+  // Explicit deny on mission-control/request_input overrides mcp(mission-control/*) allow rule.
+  const sendRequestInput = await page.request.post(`${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/send`, {
+    data: { text: "AGY_MCP" },
+  });
+  expect(sendRequestInput.ok(), await sendRequestInput.text()).toBe(true);
+
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  const dispatched = await task(daemon, taskId);
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: dispatched!.title }).click();
+  const detail = page.locator(".console-detail");
+  await expect(detail.getByText(/other-server:create_task denied:[\s\S]*Permission denied for mcp\(other-server\/create_task\)/)).toBeVisible({ timeout: 30_000 });
+  await expect(detail.getByText(/request_input denied:[\s\S]*Permission denied for mcp\(mission-control\/request_input\)/)).toBeVisible({ timeout: 30_000 });
+  expect(acp(daemon, "permission_answer").length).toBe(0);
 });

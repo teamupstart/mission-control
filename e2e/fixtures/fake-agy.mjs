@@ -454,6 +454,14 @@ function serveAcp() {
     });
   };
 
+  const denyMcpCall = (session, sessionId, toolCall, server, tool, label = tool) => {
+    const error = `permission check failed for mcp "${server}/${tool}": Permission denied for mcp(${server}/${tool}). Matches user-configured deny rule.`;
+    update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+    toolSteps(session, sessionId, toolCall, { error });
+    reply(sessionId, session, `${label} denied: ${error}`);
+    return { stopReason: "end_turn", usage: usage() };
+  };
+
   async function runPrompt(sessionId, text) {
     const session = sessions.get(sessionId);
     if (session.finishAutoWrite && session.mode === "plan") {
@@ -501,13 +509,7 @@ function serveAcp() {
       };
       update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
       const decision = skipPermissions ? "allow" : mcpPermissionDecision("mission-control", "create_task");
-      if (decision === "deny") {
-        const error = 'permission check failed for mcp "mission-control/create_task": Permission denied for mcp(mission-control/create_task). Matches user-configured deny rule.';
-        update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
-        toolSteps(session, sessionId, toolCall, { error });
-        reply(sessionId, session, `create_task denied: ${error}`);
-        return { stopReason: "end_turn", usage: usage() };
-      }
+      if (decision === "deny") return denyMcpCall(session, sessionId, toolCall, "mission-control", "create_task");
       if (decision === "ask") {
         const answer = await ask({
           sessionId,
@@ -552,13 +554,7 @@ function serveAcp() {
       };
       update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
       const decision = skipPermissions ? "allow" : mcpPermissionDecision("mission-control", "read_sessions");
-      if (decision === "deny") {
-        const error = 'permission check failed for mcp "mission-control/read_sessions": Permission denied for mcp(mission-control/read_sessions). Matches user-configured deny rule.';
-        update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
-        toolSteps(session, sessionId, toolCall, { error });
-        reply(sessionId, session, `read_sessions denied: ${error}`);
-        return { stopReason: "end_turn", usage: usage() };
-      }
+      if (decision === "deny") return denyMcpCall(session, sessionId, toolCall, "mission-control", "read_sessions");
       if (decision === "ask") {
         const answer = await ask({
           sessionId,
@@ -603,6 +599,7 @@ function serveAcp() {
       };
       update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
       const decision = skipPermissions ? "allow" : mcpPermissionDecision("other-server", "create_task");
+      if (decision === "deny") return denyMcpCall(session, sessionId, toolCall, "other-server", "create_task", "other-server:create_task");
       if (decision === "ask") {
         const answer = await ask({
           sessionId,
@@ -645,6 +642,7 @@ function serveAcp() {
       };
       update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
       const decision = skipPermissions ? "allow" : mcpPermissionDecision("mission-control", "request_input");
+      if (decision === "deny") return denyMcpCall(session, sessionId, toolCall, "mission-control", "request_input");
       if (session.mode !== "auto" && decision !== "allow") {
         const answer = await ask({
           sessionId,

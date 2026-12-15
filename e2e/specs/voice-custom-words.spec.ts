@@ -55,10 +55,14 @@ test("custom words are added, warned about, edited, tried, imported, exported an
   await expect(group).toHaveClass(/settings-flash/);
   await expect(page.getByRole("tab", { name: "Names & routing", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(group).toContainText("No custom words yet.");
-  // The group sits below Who you can address.
-  const rosterBox = await page.locator('[data-anchor="voice/roster"]').boundingBox();
-  const groupBox = await group.boundingBox();
-  expect(groupBox!.y).toBeGreaterThan(rosterBox!.y);
+  // The search jump scrolls smoothly. Measure both groups in the same frame.
+  const { rosterBottom, groupTop } = await group.evaluate(element => {
+    const roster = document.querySelector('[data-anchor="voice/roster"]')?.getClientRects()[0];
+    const words = element.getClientRects()[0];
+    if (!roster || !words) throw new Error("Expected both Who you can address and Custom words to have layout boxes");
+    return { rosterBottom: roster.bottom, groupTop: words.top };
+  });
+  expect(groupTop).toBeGreaterThanOrEqual(rosterBottom);
 
   await group.getByRole("button", { name: "Add word" }).click();
   const editor = group.getByRole("form", { name: "New custom word" });

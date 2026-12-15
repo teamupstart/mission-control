@@ -290,8 +290,9 @@ export async function residentNativeCompactionForTask(taskId: string | null, tok
 
 /**
  * How a system resident's own harness tools are kept inside its read-only boundary. On its
- * primary, a harness that removes them (`builtinToolAllowlist`) launches with Copilot's list
- * (`builtinTools`). On its fallback, a harness that cannot remove them may run it inside a
+ * primary, a harness that removes them (`builtinToolAllowlist`) launches with Copilot's list plus
+ * the harness's tool search (`builtinTools`), so its connectors' definitions load on demand
+ * rather than all on every request. On its fallback, a harness that cannot remove them may run it inside a
  * read-only sandbox with no network (`systemResidentSandbox`), by the operator's choice for
  * Copilot's GPT Terra fallback (Phase 5): its shell can read but cannot write or reach the daemon.
  */
@@ -311,8 +312,9 @@ export async function residentSystemBoundaryForTask(agent: AgentType, taskId: st
   if (!run || !isSystemResident(run)) return undefined;
   const problem = systemResidentHarnessProblem(agent, run.executionSlot);
   if (problem) throw new Error(problem);
-  return capabilitiesFor(agent).builtinToolAllowlist
-    ? { kind: "builtin-tools", runId: run.id, builtinTools: COPILOT_BUILTIN_TOOLS }
+  const allowlist = capabilitiesFor(agent).builtinToolAllowlist;
+  return allowlist
+    ? { kind: "builtin-tools", runId: run.id, builtinTools: [...COPILOT_BUILTIN_TOOLS, allowlist.toolSearch] }
     : { kind: "read-only-sandbox", runId: run.id };
 }
 

@@ -381,7 +381,7 @@ test("Copilot runs only on a harness that can withhold its built-in tools", asyn
 const seededRunId = (taskId: string): string =>
   (openDb().prepare("SELECT id FROM resident_runs WHERE task_id = ? AND ended_at IS NULL").get(taskId) as { id: string }).id;
 
-test("a system resident's run keeps no built-in tools and never reopens in a terminal", async () => {
+test("a system resident's run keeps only tool search among its built-ins and never reopens in a terminal", async () => {
   const { residentSystemBoundaryForTask } = await import("../src/server/residents/launch.ts");
   const { resumeContext, SYSTEM_RESIDENT_TERMINAL_REFUSAL } = await import("../src/server/resume-context.ts");
   const { prepareTerminalResume } = await import("../src/server/harness/resume.ts");
@@ -389,7 +389,7 @@ test("a system resident's run keeps no built-in tools and never reopens in a ter
   seedResidentRun("copilot-task");
   seedResidentRun("shepherd-task", "builtin:agent-shepherd");
   const copilotRun = seededRunId("copilot-task");
-  assert.deepEqual(await residentSystemBoundaryForTask("claude", "copilot-task"), { kind: "builtin-tools", runId: copilotRun, builtinTools: [] });
+  assert.deepEqual(await residentSystemBoundaryForTask("claude", "copilot-task"), { kind: "builtin-tools", runId: copilotRun, builtinTools: ["ToolSearch"] });
   await assert.rejects(residentSystemBoundaryForTask("codex", "copilot-task"), /built-in tools cannot be limited/);
   assert.equal(await residentSystemBoundaryForTask("claude", "shepherd-task"), undefined);
   assert.equal(await residentSystemBoundaryForTask("claude", null), undefined);

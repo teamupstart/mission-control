@@ -161,3 +161,26 @@ test("the menu's Restart restarts Copilot through the supervisor and shows it st
   expect(status.stoppedReason).toBeNull();
   expect(status.runId).not.toBe(live.runId);
 });
+
+// The reported failure: with many native connectors, Copilot's launch had removed tool search, so
+// every connector definition went out on every request and each turn ended "Prompt is too long".
+// The fake CLI models the account's 1,500 claude.ai connector tools and the real CLI's rule: a
+// `--tools` list without ToolSearch sends every definition, over the 1,000,000-token limit.
+test.describe("with a large native connector set", () => {
+  test.use({ daemonEnv: { MC_E2E_NATIVE_CONNECTOR_TOOLS: "1500" } });
+
+  test("Copilot's console answers a docs question instead of 'Prompt is too long'", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(120_000);
+    const live = await startCopilot(daemon);
+    await waitForCopilotIdle(daemon, live.sessionId);
+    await page.reload();
+    await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+    const console = copilotRegion(page);
+    const box = console.getByRole("textbox", { name: "Message Copilot" });
+    await box.fill("How do I turn off Copilot's daily wake?");
+    await box.press("Enter");
+    await expect(console.getByText("Mock reply to: How do I turn off Copilot's daily wake?")).toBeVisible({ timeout: 30_000 });
+    await expect(console.getByText(/Prompt is too long/)).toHaveCount(0);
+    await capture(page, "05-large-connector-set-answers");
+  });
+});

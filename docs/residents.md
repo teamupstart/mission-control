@@ -1349,6 +1349,16 @@ Mission Control's server and any custom server the profile selects.
   Vercel. For a previously pinned profile, select **All native sources (not pinned)** under
   **MCP servers**, confirm, save and launch. If a login has expired, sign in again through Codex.
 
+Native sources can bring thousands of tools. By default both harnesses send their definitions on
+demand rather than on every request: Claude Code lists connector tools by name and loads one
+through tool search (`ToolSearch`) when the resident needs it, and Codex sends no connector
+definitions up front, only each server's name.
+A system resident whose other built-in tools are removed keeps tool search for this reason
+([Copilot](copilot.md#connectors)). Two kinds of tool are sent whole on every request instead, and
+Mission Control honors both: every tool of a server whose configuration explicitly sets
+`alwaysLoad: true`, and any tool a server marks always-load itself, as some claude.ai connectors do
+for their search tool.
+
 Switching a pinned profile to native sources asks for confirmation. Native configuration is read again at each start or
 resume, and the resident can use the permissions of the harness's saved logins. Mission Control
 requires its own server and the selected custom servers. The harness handles native startup and

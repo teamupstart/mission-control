@@ -127,7 +127,8 @@ interface Registration {
 }
 
 interface Observation {
-  view: WorktreeLeftoversView;
+  roots: WorktreeLeftoversView["roots"];
+  owned: number;
   entries: Map<string, Entry>;
   registrations: Map<string, Registration>;
   ordinals: EmptyPoolOrdinalView[];
@@ -416,28 +417,38 @@ export class WorktreeLeftovers {
       const chunk = await this.inspectOccupancy(offered.slice(start, start + OCCUPANCY_QUERY_CHUNK).map((entry) => entry.view.path));
       for (const [path, seen] of chunk) occupancy.set(path, seen);
     }
-    const inUse = new Set<string>();
     for (const entry of offered) {
       const seen = occupancy.get(entry.view.path);
       if (seen?.status === "known") {
-        if (seen.occupants.length > 0) inUse.add(entry.view.id);
+        if (seen.occupants.length > 0) observed.entries.delete(entry.view.id);
         continue;
       }
       entry.view.removable = false;
       entry.view.note = `Whether a process is using it could not be checked (${seen?.reason ?? "occupancy was not inspected"}), so it is not offered.`;
     }
-    const { view } = observed;
-    view.entries = view.entries.filter((entry) => !inUse.has(entry.id))
+    const entries = [...observed.entries.values()].map((entry) => entry.view)
       .sort((a, b) => Number(b.removable) - Number(a.removable) || a.id.localeCompare(b.id));
-    view.bytes = 0;
-    view.unmeasured = 0;
-    for (const entry of view.entries) {
+    const paths: string[] = [];
+    let bytes = 0;
+    let unmeasured = 0;
+    for (const entry of entries) {
+      entry.diskBytes = this.cachedSize(entry.path);
       if (!entry.removable) continue;
-      if (entry.diskBytes === null) view.unmeasured += 1;
-      else view.bytes += entry.diskBytes;
+      paths.push(entry.path);
+      if (entry.diskBytes === null) unmeasured += 1;
+      else bytes += entry.diskBytes;
     }
-    this.measureInBackground(view.entries.filter((entry) => entry.removable).map((entry) => entry.path));
-    return view;
+    this.measureInBackground(paths);
+    return {
+      roots: observed.roots,
+      owned: observed.owned,
+      entries,
+      registrations: [...observed.registrations.values()].map((entry) => entry.view)
+        .sort((a, b) => a.repository.localeCompare(b.repository) || a.name.localeCompare(b.name)),
+      emptyOrdinals: observed.ordinals,
+      bytes,
+      unmeasured,
+    };
   }
 
   /** Settles when the background size measurement started so far has finished. */
@@ -509,27 +520,9 @@ export class WorktreeLeftovers {
     }
     const registrations = await this.deadRegistrations(known);
     const ordinals = await this.emptyOrdinals();
-    let bytes = 0;
-    let unmeasured = 0;
-    for (const entry of entries.values()) {
-      const size = this.cachedSize(entry.view.path);
-      entry.view.diskBytes = size;
-      if (!entry.view.removable) continue;
-      if (size === null) unmeasured += 1;
-      else bytes += size;
-    }
     return {
-      view: {
-        roots: { task: taskRoot.state, check: checkRoot.state },
-        owned: ownedCount,
-        entries: [...entries.values()].map((entry) => entry.view)
-          .sort((a, b) => Number(b.removable) - Number(a.removable) || a.id.localeCompare(b.id)),
-        registrations: [...registrations.values()].map((entry) => entry.view)
-          .sort((a, b) => a.repository.localeCompare(b.repository) || a.name.localeCompare(b.name)),
-        emptyOrdinals: ordinals,
-        bytes,
-        unmeasured,
-      },
+      roots: { task: taskRoot.state, check: checkRoot.state },
+      owned: ownedCount,
       entries,
       registrations,
       ordinals,

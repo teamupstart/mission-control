@@ -1917,6 +1917,9 @@ for (const managed of [true, false]) for (const mode of ["control", "read", "abs
     }
     for (const direction of ["fallback", "primary"]) {
       const from = h.registry.getTask(run.taskId)!.sessionId!;
+      // Observe the driver after the fake dispatcher has bound the task. A session without
+      // a grant otherwise gets no further observation before the move.
+      h.registry.applyDriverEvent(from, { kind: "bound", agentSessionId: `native-${run.taskId}`, transcriptPath: null, modelId: null, pid: null });
       const moved = direction === "fallback" ? await fallback.relaunchOnFallback(run.id, "limit") : await fallback.relaunchOnPrimary(run.id);
       assert.ok(moved.ok && moved.result.state === "launched", JSON.stringify(moved));
       const next = moved.result.run;
@@ -1924,9 +1927,13 @@ for (const managed of [true, false]) for (const mode of ["control", "read", "abs
       assert.equal(h.registry.getTask(run.taskId)?.status, "done");
       // An enrolled predecessor ends through its episode; any other through a closure row.
       const episode = openDb().prepare("SELECT end_session_id, state FROM managed_episodes WHERE task_id = ?").get(run.taskId);
-      if (!managed) assert.equal(episode, undefined, "nothing enrolls with managed session completion off");
-      if (episode) assert.deepEqual({ ...episode }, { end_session_id: from, state: "ending" });
-      else assert.equal(openDb().prepare("SELECT session_id FROM task_session_closures WHERE task_id = ?").get(run.taskId)?.session_id, from);
+      if (managed) {
+        assert.ok(episode, "the predecessor enrolled in managed completion");
+        assert.deepEqual({ ...episode }, { end_session_id: from, state: "ending" });
+      } else {
+        assert.equal(episode, undefined, "nothing enrolls with managed session completion off");
+        assert.equal(openDb().prepare("SELECT session_id FROM task_session_closures WHERE task_id = ?").get(run.taskId)?.session_id, from);
+      }
       assert.equal(h.registry.getTask(next.taskId)?.status, "running");
       assert.equal(h.registry.sessionControlEnabled(from, "read"), false);
       assert.equal(h.registry.sessionControlEnabled(to, "read"), mode !== "absent" && mode !== "revoked");

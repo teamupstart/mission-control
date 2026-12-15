@@ -2388,8 +2388,10 @@ export class WorktreeManager {
     // `beforeReset` is task policy for the tree as it stands before the reset: retention's guard
     // compares its Git activity with what was archived, and the reset moves HEAD by design.
     // Lease output is deleted after the reset, so that step rechecks ownership, occupancy and the
-    // caller's `afterReset` policy, never `beforeReset`.
-    const postReset = async () => await ownership() ?? await options.afterReset?.() ?? null;
+    // caller's `afterReset` policy, never `beforeReset`. Check the lease-owned flag itself:
+    // both lease-owned returns and an explicit opt-out of both policies have no sweep policy.
+    const postReset = async () => await ownership() ?? await options.afterReset?.() ??
+      (leaseOwnedSlotState() ? null : "Lease-owned slot state was turned off during reset. The slot's files are kept.");
     if (sweepPolicy) {
       const refusal = await this.sweepReturnSlot(slot, pool, target.value, sweepPolicy, reference, "beforeReset", recheck);
       if (refusal) return refusal;

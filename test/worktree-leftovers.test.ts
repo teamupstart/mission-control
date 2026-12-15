@@ -219,6 +219,9 @@ test("the list never offers a folder a process is in, and offers it once the pro
       ? [{ pid: 4242, ppid: 1, startRaw: "", startMs: 0, command: "node", cwd: at, knownOwner: null }] : [] }]));
   w.occupy(inUse);
   const listed = await w.leftovers.inventory();
+  assert.equal(listed.unmeasured, 1, "only the idle folder needs measurement");
+  await w.leftovers.idle();
+  assert.equal((await w.leftovers.inventory()).bytes, 2048, "only the idle folder contributes bytes");
   const ids = listed.entries.map((entry) => entry.id);
   assert.equal(ids.includes("check/attempt-in-use"), false, "a folder a process is in is not listed");
   assert.deepEqual(listed.entries.filter((entry) => entry.id === "check/attempt-idle").map((entry) => entry.removable), [true],
@@ -227,6 +230,7 @@ test("the list never offers a folder a process is in, and offers it once the pro
   // The process exits: the folder is an ordinary leftover again.
   w.occupy(idle);
   const freed = await w.leftovers.inventory();
+  assert.equal(freed.unmeasured, 1, "the busy folder was not measured while hidden");
   assert.deepEqual(freed.entries.filter((entry) => entry.id === "check/attempt-in-use").map((entry) => entry.removable), [true]);
 
   // When the process table cannot be read, nothing is offered: each folder is listed, not removable.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test, type TestContext } from "node:test";
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
 import { openDb } from "../src/server/db.ts";
 import { buildClaimEnvironment } from "../src/server/worktrees/claim.ts";
@@ -196,6 +196,28 @@ test("an untouched installation returns native slots under lease-owned state wit
   assert.equal((await m.release(first)).outcome, "released");
   assert.equal(existsSync(join(first.path, "dist")), false, "lease output is deleted at return, not swept to evidence");
   assert.equal(readFileSync(join(first.path, "deps/pkg/index.js"), "utf8"), "installed", "the layer stays");
+});
+
+for (const sweep of [true, false]) test(`opting out during reset keeps lease output with the sweep ${sweep ? "on" : "off"}`, async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, sweep);
+  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const fixture = repository("lease-owned-opt-out-");
+  const git = new NativeWorktreeGit();
+  const m = manager({}, { git });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  mkdirSync(join(lease.path, "dist"));
+  const output = join(lease.path, "dist/out.js");
+  writeFileSync(output, "built");
+  const reset = git.reset.bind(git);
+  t.mock.method(git, "reset", async (...args: Parameters<typeof reset>) => {
+    const result = await reset(...args);
+    setLeaseOwned(false);
+    return result;
+  });
+  const released = await m.release(lease);
+  assert.equal(released.outcome, "refused", JSON.stringify(released));
+  assert.equal(readFileSync(output, "utf8"), "built");
+  assert.equal(onlySlot(m).state, "returning");
 });
 
 test("a task policy guard is rechecked before the reset, never against the reset checkout", async () => {

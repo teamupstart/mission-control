@@ -3162,6 +3162,8 @@ process, so it has exactly the dashboard's effect and the dashboard's idempotenc
 needs the dashboard (a fresh capture with an image evidence packet, or skipping a judge) is listed
 with the plain reason and cannot be run here. See
 [the headless inbox](headless-mode.md#running-a-workflow-fix) for the request and its refusals.
+A session can also run one in plain language, confirmed by the operator's own typed message, as
+[fixing a blocked run from the conversation](headless-mode.md#fixing-a-blocked-run-from-the-conversation) describes.
 
 A fix run from a headless client leaves a `headless_fix_run` event in the run's history with the
 fix, the calling session, the surface (`headless`) and, for a grant, the rounds it added, beside

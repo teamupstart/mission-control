@@ -292,6 +292,23 @@ An inbox word counts only when it is the whole argument, so `check the flaky log
 
 The daemon decides whether to offer the menu (`offerLauncher`) with the same rule as v1's launcher, plus Headless mode for a client that sends `launcherMenu: true`, and answers `launcherMenu` and `keyboardShortcuts` with Headless mode's state so the mod knows whether to register the tool. The state machine is `src/modv2/hooks/launcher-model.ts`. `test/modv2-launcher-model.test.ts`, `test/modv2-launcher-draw.test.ts` and `test/modv2-launcher-tool.test.ts` cover it, the trees and the tool, and `src/modv2/engine-tests/launcher.test.ts` runs the menu, the chip, the tool path (the first call answering at once, a confirm refused before your reply and filed after it) and `/mission-dispatch` (mid-session, with a kind and words, with the flag off, and over an open chip) and `/mission-control-dispatch` (through filing, and with Headless mode off for a kind, `inbox` and `pane`) in the engine.
 
+### Fixing a blocked run from the conversation
+
+Ask Claude in plain words to unblock a task, for example "give the auth refactor two more rounds", and the v2 mod's `workflow_fix` tool puts the fix to you before anything runs. It is the chat door to [running a workflow fix](#running-a-workflow-fix), and it rides `headless-mode` alone: with the flag off the mod registers no tool, and a call made after the flag was turned off is declined with the reason.
+
+The tool takes two calls, like `start_dispatch`. The first reads the inbox and proposes: it names the task by its title (never an id), the fix and, for a grant, the count, and it runs nothing. Claude proposes only a fix the daemon currently offers for that task's blocked run, and only the count you named:
+
+- A request that matches no offered fix gets an explanation and the list of what is offered, not an invented action.
+- A count outside the allowed range gets the range (from 1 to what the workflow limit leaves) and is never adjusted to fit.
+- A fix only the dashboard can run gets its reason and a pointer to the dashboard.
+- Claude does not propose or run a fix you did not ask for, including when it notices a blocked run on its own.
+
+The second call carries the confirmation code the first gave. The mod refuses it unless it names the latest proposal and you typed a message after the proposal, at the terminal or through Remote Control. This is the launch proposal's own rule (`confirmRefusal`, shared with `start_dispatch`), so a notification, a peer's message or a slash command does not count and Claude cannot approve its own proposal. A proposal stays confirmable until the daemon's offer changes or the session ends. A fix whose confirmation asks for a typed phrase runs only when one of your own messages after the proposal contains that exact phrase; the tool has no field to pass it, so Claude cannot supply it.
+
+On a confirm the mod reads the inbox again and refuses, running nothing, when the run, the fix or its request id differ from what you were shown, a grant's count is no longer in range, or the run was fixed elsewhere: Claude reports that the run has already moved on and nothing was granted. Otherwise it sends the one `POST /dispatch/workflow-fixes` request that every headless client uses, with the request id the daemon offered, so the daemon's checks and idempotency apply unchanged and the run's history records `headless_fix_run` with the session's id. The mod holds the operator token and makes the call; Claude never receives it. Claude then reports the result, or the daemon's reason word for word, in plain English, and the inbox pane reads the list at once, as it does after one of its own actions.
+
+You confirm in the conversation because you asked for the fix and are at the terminal. This is not a question an agent raised, which still goes to the attention inbox. The logic is in `src/modv2/hooks/workflow-fix-tool.ts` and `workflow-fix.ts`; `test/modv2-workflow-fix-tool.test.ts` covers the rules and `src/modv2/engine-tests/workflow-fix.test.ts` runs the tool in the engine.
+
 ### The task proposal card (preview)
 
 Claude Code draws a plugin tool's call as one generic row, which for `start_dispatch` dumps the whole brief and context inline and says nothing about what the call does. Turn on **Task proposal card** (`task-proposal-card`) in Settings > Feature flags, with Headless mode already on, and the mod draws the call as a short sentence instead. It is off by default, and it changes only how the row looks: the call, its input, its answer and the confirmation flow are the same with it on or off.

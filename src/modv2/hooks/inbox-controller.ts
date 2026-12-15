@@ -159,6 +159,8 @@ export interface InboxController {
    * either end. With nothing followed, the first or last session.
    */
   step: (delta: 1 | -1) => Promise<JumpOutcome>;
+  /** Reads the list now, as after a pane action, so a change made elsewhere (a chat-confirmed fix) shows without the poll. */
+  refresh: () => void;
   stop: () => void;
 }
 
@@ -866,6 +868,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       if (!current) return { kind: "refused", text: NOT_READ };
       return stepOutcome(current, chat?.taskId ?? null, delta);
     },
+    refresh: () => listLoop.now(),
     stop: () => {
       stopped = true;
       listLoop.stop();

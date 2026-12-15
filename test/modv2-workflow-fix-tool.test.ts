@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { HomeDispatchFix, HomeDispatchInboxItem } from "../src/shared/home-dispatch.ts";
+import { CONFIRM_TOO_SOON, CONFIRM_UNKNOWN, confirmRefusal } from "../src/modv2/hooks/launcher-tool.ts";
+import {
+  WORKFLOW_FIX_TOOL_DESCRIPTION,
+  WORKFLOW_FIX_TOOL_SCHEMA,
+  confirmedRequest,
+  fixConfirmCodeFrom,
+  fixProposalText,
+  proposeFix,
+  type PendingFix,
+} from "../src/modv2/hooks/workflow-fix-tool.ts";
+
+const GRANT: HomeDispatchFix = {
+  id: "grant-rounds", requestId: "req-1", role: "primary", label: "Give it more repair rounds", explanation: "Adds repair rounds so the run can keep fixing.",
+  confirmation: null, runnable: true, grant: { suggested: 2, min: 1, max: 3 },
+};
+const RESTART: HomeDispatchFix = {
+  id: "restart", role: "alternative", label: "Restart the run", explanation: "Starts over.", confirmation: null, runnable: false,
+  reason: "Restarting discards the run's progress.",
+};
+const PHRASED: HomeDispatchFix = {
+  id: "force", requestId: "req-2", role: "alternative", label: "Force it through", explanation: "Skips the check.",
+  confirmation: { title: "Force", body: "b", confirmLabel: "Force", confirmHint: "h", requirePhrase: "FORCE IT" }, runnable: true,
+};
+
+function item(title: string, taskId: string, fixes?: HomeDispatchFix[], runId = "run-1", inThisRepo = true): HomeDispatchInboxItem {
+  return { taskId, title, inThisRepo, ...(fixes ? { run: { blockedReason: "spent", reviewers: [], runId, fixes } } : {}) } as unknown as HomeDispatchInboxItem;
+}
+const inboxOf = (...items: HomeDispatchInboxItem[]) => ({ items });
+const AUTH = item("Auth refactor", "t-auth", [GRANT, RESTART, PHRASED]);
+const CALLER = { sessionId: "s1", cwd: "/work/mission-control" };
+
+function proposed(input: Record<string, unknown>, inbox = inboxOf(AUTH)) {
+  const out = proposeFix(inbox, input);
+  assert.ok("offer" in out, `expected a proposal, got: ${"answer" in out ? out.answer : ""}`);
+  return out;
+}
+function answered(input: Record<string, unknown>, inbox = inboxOf(AUTH)): string {
+  const out = proposeFix(inbox, input);
+  assert.ok("answer" in out, "expected no proposal");
+  return out.answer;
+}
+const pendingOf = (offer: PendingFix["offer"], replies: string[] = ["yes"]): PendingFix => ({ code: "mcfix-1", offer, replied: replies.length > 0, replies });
+
+test("two more rounds proposes the grant by the task's title, with the count, and runs nothing", () => {
+  const { offer, fix } = proposed({ task: "auth refactor", rounds: 2 });
+  assert.deepEqual(offer, { taskId: "t-auth", title: "Auth refactor", runId: "run-1", fixId: "grant-rounds", label: GRANT.label, requestId: "req-1", rounds: 2 });
+  const words = fixProposalText(offer, fix, "mcfix-1");
+  assert.match(words, /^Not run yet\./);
+  assert.match(words, /Task: "Auth refactor"/);
+  assert.match(words, /add 2 repair rounds/);
+  assert.doesNotMatch(words, /t-auth|run-1|req-1/, "the task is named by title, never an id");
+});
+
+test("a grant with no count proposes the suggested one, and says so in the proposal", () => {
+  assert.equal(proposed({ task: "Auth refactor", fix: "Give it more repair rounds" }).offer.rounds, 2);
+});
+
+test("only a fix the daemon offers is proposed; anything else is explained", () => {
+  assert.match(answered({ task: "Auth refactor", fix: "delete the branch" }), /does not offer "delete the branch"[\s\S]*Give it more repair rounds/);
+  assert.match(answered({ task: "Nothing like it", rounds: 2 }), /No task called "Nothing like it"/);
+  assert.match(answered({ task: "Docs", rounds: 1 }, inboxOf(item("Docs", "t-docs"))), /no blocked workflow run that offers a fix/);
+});
+
+test("a request with no fix lists the offer and proposes nothing", () => {
+  const listed = answered({ task: "Auth refactor" });
+  assert.match(listed, /Give it more repair rounds \(from 1 to 3 rounds, 2 suggested\)/);
+  assert.match(listed, /Restart the run: dashboard only/);
+});
+
+test("a count outside the range is explained and never adjusted", () => {
+  for (const rounds of [0, 4, 2.5, "two"]) assert.match(answered({ task: "Auth refactor", rounds }), /whole number from 1 to 3/, String(rounds));
+  assert.match(answered({ task: "Auth refactor", rounds: 1 }, inboxOf(item("Auth refactor", "t", [{ ...GRANT, grant: { suggested: 0, min: 1, max: 0 } }]))), /limit is already reached/);
+});
+
+test("a dashboard-only fix gets its reason and the pointer to the dashboard", () => {
+  const words = answered({ task: "Auth refactor", fix: "restart the run" });
+  assert.match(words, /Restarting discards the run's progress\./);
+  assert.match(words, /dashboard/);
+});
+
+test("a count is refused for a fix that takes none", () => {
+  assert.match(answered({ task: "Auth refactor", fix: "Force it through", rounds: 2 }), /does not take a count/);
+});
+
+test("two tasks with the same words are asked about, not guessed", () => {
+  const inbox = inboxOf(item("Auth refactor", "a", [GRANT]), item("Auth refactor docs", "b", [GRANT]));
+  assert.match(answered({ task: "auth", rounds: 1 }, inbox), /More than one task matches/);
+  assert.equal(proposed({ task: "Auth refactor", rounds: 1 }, inbox).offer.taskId, "a", "an exact title wins");
+});
+
+test("the tool is described as operator-initiated and never unprompted, and takes no phrase", () => {
+  assert.match(WORKFLOW_FIX_TOOL_DESCRIPTION, /Never offer or run a fix unprompted/);
+  assert.match(WORKFLOW_FIX_TOOL_DESCRIPTION, /you cannot supply it/);
+  assert.deepEqual(Object.keys(WORKFLOW_FIX_TOOL_SCHEMA.properties).sort(), ["confirm", "fix", "rounds", "task"], "no phrase, token or id can be passed");
+  assert.equal(fixConfirmCodeFrom({ confirm: " mcfix-3 " }), "mcfix-3");
+  assert.equal(fixConfirmCodeFrom({}), undefined);
+});
+
+test("the typed-message guard is the launch proposal's own, worded for a fix", () => {
+  assert.equal(confirmRefusal(null, "x", "run"), CONFIRM_UNKNOWN.replace("created", "run"));
+  assert.equal(confirmRefusal({ code: "a", replied: false }, "a", "run"), CONFIRM_TOO_SOON.replace("created", "run"));
+  assert.equal(confirmRefusal({ code: "a", replied: true }, "a", "run"), null);
+  assert.equal(confirmRefusal(null, "x"), CONFIRM_UNKNOWN, "a launch proposal keeps its words");
+});
+
+test("a confirm that matches the offer sends the daemon's own identity, the count and the calling session", () => {
+  const { offer } = proposed({ task: "Auth refactor", rounds: 2 });
+  const out = confirmedRequest(pendingOf(offer), inboxOf(AUTH), CALLER);
+  assert.deepEqual(out, { request: { ...CALLER, taskId: "t-auth", runId: "run-1", fixId: "grant-rounds", requestId: "req-1", rounds: 2 } });
+});
+
+test("a proposal cannot be confirmed once the offer changed or the run moved on", () => {
+  const { offer } = proposed({ task: "Auth refactor", rounds: 2 });
+  const pending = pendingOf(offer);
+  const movedOn = /has moved on[\s\S]*nothing was run or granted/;
+  // Fixed elsewhere: the run offers nothing now.
+  assert.match((confirmedRequest(pending, inboxOf(item("Auth refactor", "t-auth")), CALLER) as { refusal: string }).refusal, movedOn);
+  // Stopped somewhere else: a new request id.
+  assert.match((confirmedRequest(pending, inboxOf(item("Auth refactor", "t-auth", [{ ...GRANT, requestId: "req-9" }])), CALLER) as { refusal: string }).refusal, movedOn);
+  // A rebound run.
+  assert.match((confirmedRequest(pending, inboxOf(item("Auth refactor", "t-auth", [GRANT], "run-2")), CALLER) as { refusal: string }).refusal, movedOn);
+  // The range shrank under the count.
+  assert.match((confirmedRequest(pending, inboxOf(item("Auth refactor", "t-auth", [{ ...GRANT, grant: { suggested: 1, min: 1, max: 1 } }])), CALLER) as { refusal: string }).refusal, movedOn);
+  // The task left the inbox.
+  assert.match((confirmedRequest(pending, inboxOf(), CALLER) as { refusal: string }).refusal, movedOn);
+});
+
+test("a fix with a confirmation phrase runs only when the person's own message contains it exactly", () => {
+  const { offer } = proposed({ task: "Auth refactor", fix: "Force it through" });
+  assert.equal(offer.phrase, "FORCE IT");
+  assert.match(fixProposalText(offer, PHRASED, "mcfix-1"), /type exactly: FORCE IT/);
+  for (const replies of [["yes"], ["force it"], ["FORCE  IT"], []]) {
+    const out = confirmedRequest(pendingOf(offer, replies), inboxOf(AUTH), CALLER);
+    assert.ok("refusal" in out && /exact phrase "FORCE IT"/.test(out.refusal), JSON.stringify(replies));
+  }
+  const ok = confirmedRequest(pendingOf(offer, ["ok", "FORCE IT"]), inboxOf(AUTH), CALLER);
+  assert.ok("request" in ok);
+  assert.equal(ok.request.confirmPhrase, "FORCE IT");
+});
+
+test("a phrase that changed since the proposal is not confirmable", () => {
+  const { offer } = proposed({ task: "Auth refactor", fix: "Force it through" });
+  const changed = item("Auth refactor", "t-auth", [{ ...PHRASED, confirmation: { ...PHRASED.confirmation!, requirePhrase: "SOMETHING ELSE" } }]);
+  const out = confirmedRequest(pendingOf(offer, ["FORCE IT"]), inboxOf(changed), CALLER);
+  assert.ok("refusal" in out && out.movedOn === true);
+});
+
+test("a task in another repository is neither proposed nor run, even if the daemon lists its fixes", () => {
+  const other = item("Billing rewrite", "t-bill", [GRANT], "run-9", false);
+  assert.match(answered({ task: "Billing rewrite", rounds: 1 }, inboxOf(AUTH, other)), /different repository than this session/);
+  assert.match(answered({ task: "billing", rounds: 1 }, inboxOf(AUTH, other)), /different repository/);
+  // A proposal made while the task was in this repository cannot be confirmed once it is not.
+  const { offer } = proposed({ task: "Auth refactor", rounds: 2 });
+  const out = confirmedRequest(pendingOf(offer), inboxOf(item("Auth refactor", "t-auth", [GRANT], "run-1", false)), CALLER);
+  assert.ok("refusal" in out && out.movedOn === true);
+  // An item the daemon did not mark as this repository's is treated as elsewhere.
+  const unmarked = { ...AUTH, inThisRepo: undefined } as unknown as HomeDispatchInboxItem;
+  assert.match(answered({ task: "Auth refactor", rounds: 1 }, inboxOf(unmarked)), /different repository|No task called/);
+});

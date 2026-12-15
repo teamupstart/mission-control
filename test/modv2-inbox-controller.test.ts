@@ -899,3 +899,16 @@ test("A daemon that refuses the answer keeps the progress for another try", asyn
   assert.equal(ctl.snapshot().forms?.get("rf")?.answers.size, 3);
   assert.equal(ctl.snapshot().notice?.tone, "error");
 });
+
+test("refresh reads the list now, as after a pane action, and does nothing while the pane is hidden", async () => {
+  const { ctl, calls } = harness();
+  ctl.refresh();
+  await settle();
+  assert.deepEqual(calls, [], "a hidden pane reads nothing");
+  ctl.setShown(true);
+  await settle();
+  const before = calls.filter((call) => call === "inbox").length;
+  ctl.refresh();
+  await settle();
+  assert.equal(calls.filter((call) => call === "inbox").length, before + 1, "one more list read, without waiting for the poll");
+});

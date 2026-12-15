@@ -129,7 +129,7 @@ nothing is changed:
 | `outside_repository` | 403 | The task is not in the calling session's repository. |
 | `bad_count` | 400 | A grant's `rounds` is not a whole number from `min` to `max`. |
 | `phrase_required` | 403 | The exact confirmation phrase was not sent. |
-| `refused` | 409, 403, 503 | The workflow itself refused, the caller is the command line, or the manager is unavailable. |
+| `refused` | 400, 403, 404, 409, 503 | The call was refused before any fix was considered or the workflow itself refused it. 400 or 403: the caller could not be resolved (no session or repository named, or an unregistered session), is the command line, or has no registered session. 404 or 409: the workflow reported the run missing (404) or refused the fix (409). 503: the workflow manager is unavailable. |
 
 Sending the same request again returns the first result with `idempotent: true` and applies
 nothing more, even when the repeat asks for another count. The first result is read from the run's `headless_fix_run` record, so a repeat gets it even after the run has moved on; an id another surface applied was not run here and is `stale`. The run's history records the call as a

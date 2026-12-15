@@ -148,6 +148,9 @@ async function confirmFixCall($: EngineInterface, current: WorkflowFixWiring, co
   if (inbox.kind !== "ok") return unreadable(inbox);
   // Claude may have proposed another fix while the inbox was read: the one the person was shown stands.
   if (pending !== proposal) return FIX_NOT_PENDING;
+  // The person may have answered while the inbox was read: their latest word, after the last await, is what counts.
+  const withdrawn = fixApprovalRefusal(proposal);
+  if (withdrawn !== null) return withdrawn;
   const checked = confirmedRequest(proposal, inbox.value, current.session);
   if ("refusal" in checked) {
     // A run that moved on leaves nothing to confirm; a missing phrase leaves the proposal for the person to type it.

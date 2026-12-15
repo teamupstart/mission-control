@@ -206,3 +206,13 @@ test("a reply that revises the count or asks a question does not approve the pro
   for (const fine of ["yes, 2 rounds", "ok, two", "go ahead"]) assert.equal(fixApprovalRefusal(pendingOf(offer, [fine])), null, fine);
   assert.match(fixApprovalRefusal(pendingOf(offer, ["ok make it three"]))!, /make the first call again with the change/);
 });
+
+test("a question that holds a yes or the phrase is discussion, not approval", () => {
+  const { offer } = proposed({ task: "Auth refactor", fix: "Force it through" });
+  for (const asking of ["What happens if I say yes?", "What does FORCE IT do?", "should I type FORCE IT?"]) {
+    const pending = pendingOf(offer, [asking]);
+    assert.equal(pending.approved, false, asking);
+    assert.equal(pending.phraseTyped, false, asking);
+  }
+  assert.equal(pendingOf(offer, ["FORCE IT"]).approved, true);
+});

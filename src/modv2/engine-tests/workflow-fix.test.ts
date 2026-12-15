@@ -342,3 +342,21 @@ test("when the daemon answers that Headless mode is off, the proposal is dropped
   expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-1" }))).toMatch(/not the latest proposal/);
   expect(fixPosts(seen).length).toBe(0);
 });
+
+test("a reply that arrives while a confirm reads the inbox withdraws it", async ($, on) => {
+  reset();
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.tool.run({ tool: TOOL, task: "Auth refactor", rounds: 2 });
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  await clock.settle();
+  let release: () => void = () => undefined;
+  const reached = new Promise<void>((resolve) => { hold.reached = resolve; });
+  hold.inbox = new Promise<void>((resolve) => { release = resolve; });
+  const confirming = $.tool.run({ tool: TOOL, confirm: "mcfix-1" });
+  await reached;
+  await $.prompt.submit({ text: "wait, hold on", origin: { kind: "composer" } });
+  release();
+  expect(resultText(await confirming)).toMatch(/did not clearly approve/);
+  expect(fixPosts(seen).length).toBe(0);
+});

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 import type { WorktreeOwnerReference } from "./manager.ts";
 import { nativeWorktreeOwnerReferenced, releasedTaskDispatch } from "./owners.ts";
 import { isLeaseEnvPath } from "./lease-env.ts";
@@ -213,7 +214,7 @@ export interface WorktreeSlotRow {
   state: string;
   version: number;
   requestedHeadSha: string | null;
-  /** JSON inventory of outgoing ignored paths, written once the target reset succeeds. */
+  /** After checkout, a selective sweep's JSON path array or lease cleanup phase, copies and saved omissions. */
   returnCleanupIgnored: string | null;
   currentHeadSha: string | null;
   activeLeaseId: string | null;
@@ -308,6 +309,27 @@ function leaseEnvCopies(value: unknown): WorktreeSlotRow["leaseEnvCopies"] {
   if (value == null) return null;
   const paths = preparedLayer(value);
   return paths?.every(isLeaseEnvPath) ? paths : "invalid";
+}
+
+const LeaseCleanupSchema = z.object({
+  phase: z.enum(["clean", "output"]),
+  envCopies: z.array(z.string()).nullable(),
+  omittedPaths: z.array(z.string().min(1)),
+});
+const ReturnCleanupSchema = z.union([LeaseCleanupSchema, z.array(z.string().min(1))]);
+type LeaseCleanup = z.infer<typeof LeaseCleanupSchema>;
+
+/** Only the original env record can resume a lease clean. Older selective returns store a path array. */
+export function pendingReturnCleanup(slot: WorktreeSlotRow): LeaseCleanup | "invalid" | string[] | null {
+  const raw = slot.returnCleanupIgnored;
+  if (raw === null) return null;
+  try {
+    const parsed = ReturnCleanupSchema.parse(JSON.parse(raw));
+    if (Array.isArray(parsed)) return parsed;
+    return JSON.stringify(parsed.envCopies) === JSON.stringify(slot.leaseEnvCopies) ? parsed : "invalid";
+  } catch {
+    return "invalid";
+  }
 }
 
 function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
@@ -627,10 +649,19 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
-  recordReturnCleanup(slotId: string, version: number, outgoingIgnored: readonly string[]): boolean {
+  recordReturnCleanup(slotId: string, version: number,
+    progress: readonly string[] | LeaseCleanup): boolean {
     const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = ?
       WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored IS NULL`)
-      .run(JSON.stringify(outgoingIgnored), slotId, version);
+      .run(JSON.stringify(progress), slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /** Keep archive omissions protected until ignored output has also been removed. */
+  recordLeaseOutputPending(slotId: string, version: number, progress: LeaseCleanup): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = ?
+      WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored IS NOT NULL`)
+      .run(JSON.stringify(progress), slotId, version);
     return Number(changed.changes) === 1;
   }
 

@@ -1,8 +1,7 @@
 import { constants } from "node:fs";
 import { chmod, copyFile, link, lstat, mkdir, mkdtemp, realpath, rename, unlink } from "node:fs/promises";
-import { dirname, join, sep } from "node:path";
+import { join, sep } from "node:path";
 import { removeTree } from "../util/remove-tree.ts";
-import { listIgnoredTopLevel } from "./lease-output.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 
 /**
@@ -136,34 +135,14 @@ async function copyableSource(mainCheckout: string, mainReal: string, relative: 
   return resolved.startsWith(mainReal + sep) ? info : null;
 }
 
-/** Look for legacy env files without treating dependency examples as lease configuration. */
-export async function hasUnrecordedEnvFiles(slot: string, mainCheckout: string): Promise<boolean> {
+/** An untracked env file in an older lease has no known provenance, even inside an ignored tree. */
+export async function hasUnrecordedEnvFiles(slot: string): Promise<boolean> {
   const result = await isolatedGit(["ls-files", "--others", "-z", "--", ":(glob)**/.env", ":(glob)**/.env.*"], slot);
   if (!answered(result) || result.stderr || result.stdout.includes("�") ||
       (result.stdout && !result.stdout.endsWith("\0"))) {
     throw new Error("Git could not verify the slot's untracked env files");
   }
-  const paths = result.stdout.split("\0").filter(Boolean);
-  if (paths.length === 0) return false;
-  if (paths.some(path => !path.endsWith("/.env.example"))) return true;
-  // A path the older producer could have copied needs review even inside an ignored directory.
-  const candidates = new Set(await mainCheckoutEnvFiles(mainCheckout));
-  if (paths.some(path => candidates.has(path))) return true;
-
-  // Git can collapse a directory whose files are all ignored even if the directory itself
-  // is not ignored. Check the enclosing directory once, so an ordinary project directory's
-  // env example still needs review and a whole dependency tree needs only one Git check.
-  const ignored = new Set(await listIgnoredTopLevel(slot));
-  const verifiedDirectories = new Set<string>();
-  for (const path of paths) {
-    let directory = dirname(path);
-    while (directory !== "." && !ignored.has(directory)) directory = dirname(directory);
-    if (!verifiedDirectories.has(directory)) {
-      if (directory === "." || !(await slotIgnores(slot, `${directory}/`))) return true;
-      verifiedDirectories.add(directory);
-    }
-  }
-  return false;
+  return result.stdout.length > 0;
 }
 
 /**
@@ -285,9 +264,11 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
  * are the copies this lease recorded. Checked-in files and directories are left in place.
  * Each parent must be a real directory inside the slot. Symbolic links are never followed.
  */
-export async function cleanupEnvCopies(slot: string, paths: readonly string[], mode: "delete" | "observe"): Promise<{
+export async function cleanupEnvCopies(slot: string, paths: readonly string[], mode: "delete" | "observe",
+  beforeUnlink?: () => string | null): Promise<{
   copies: string[];
   failed: EnvProvisionFailure[];
+  blocker?: string;
 }> {
   const copies: string[] = [];
   const failed: EnvProvisionFailure[] = [];
@@ -331,7 +312,12 @@ export async function cleanupEnvCopies(slot: string, paths: readonly string[], m
       }
       if (!untracked.stdout) continue;
       if (info.dev !== device) throw new Error("another volume is mounted at the env file");
-      if (mode === "delete") await unlink(join(slot, relative));
+      if (mode === "delete") {
+        // Filesystem and Git checks yield between copies. Verify ownership again at each unlink.
+        const blocker = beforeUnlink?.();
+        if (blocker) return { copies, failed, blocker };
+        await unlink(join(slot, relative));
+      }
       copies.push(relative);
     } catch (error) {
       failed.push({ path: relative, reason: message(error) });

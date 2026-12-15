@@ -2243,6 +2243,13 @@ export class WorktreeManager {
       /** Task policy rechecked under the slot lock, after all provider awaits. */
       beforeReset?: () => Promise<string | null>;
       /**
+       * Rechecked under the slot lock after the reset and immediately before Lease-owned slot
+       * state deletes the lease's output. It must hold for the reset tree, such as write
+       * exclusion and ownership, and never compare with the checkout as it was before the reset,
+       * which `beforeReset` alone does.
+       */
+      afterReset?: () => Promise<string | null>;
+      /**
        * Rechecked after the final Git verification and immediately before the slot is published
        * as available. A blocker leaves the slot `returning` (unavailable) with its verified
        * target, so a later release through the same lease finishes the accounting without
@@ -2374,9 +2381,15 @@ export class WorktreeManager {
     }
     const policyBlocker = await options.beforeReset?.();
     if (policyBlocker) return { outcome: "refused", reason: policyBlocker };
-    const recheck = async () => (options.ownerAuthorized
-      ? await this.occupancyBlocker(slot.path) : await this.releaseBlocker(reference, slot.path)) ?? await options.beforeReset?.() ??
+    const ownership = async () => options.ownerAuthorized
+      ? await this.occupancyBlocker(slot.path) : await this.releaseBlocker(reference, slot.path);
+    const recheck = async () => await ownership() ?? await options.beforeReset?.() ??
       this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy);
+    // `beforeReset` is task policy for the tree as it stands before the reset: retention's guard
+    // compares its Git activity with what was archived, and the reset moves HEAD by design.
+    // Lease output is deleted after the reset, so that step rechecks ownership, occupancy and the
+    // caller's `afterReset` policy, never `beforeReset`.
+    const postReset = async () => await ownership() ?? await options.afterReset?.() ?? null;
     if (sweepPolicy) {
       const refusal = await this.sweepReturnSlot(slot, pool, target.value, sweepPolicy, reference, "beforeReset", recheck);
       if (refusal) return refusal;
@@ -2420,8 +2433,8 @@ export class WorktreeManager {
       this.quarantineGitFailure(returning, reset, "return reset failed");
       return { outcome: "outcomeUnknown", reason: reset.reason };
     }
-    return this.finishReturning(returning, pool, target.value, sweepPolicy, reference, recheck, undefined, undefined, options,
-      leaseOwned ? "delete" : undefined);
+    return this.finishReturning(returning, pool, target.value, sweepPolicy, reference, leaseOwned ? postReset : recheck,
+      undefined, undefined, options, leaseOwned ? "delete" : undefined);
   }
 
   /** Finish the persisted return without fetching a newer target or resetting the checkout again. */

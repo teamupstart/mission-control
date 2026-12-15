@@ -387,7 +387,7 @@ test("refreshing a preview drops acknowledgements that the new token does not re
   await expect(returned).toBeVisible();
 });
 
-test("Return settles an interrupted legacy lease without replaying its cleanup list", async ({ dashboard, daemon }) => {
+test("Return settles an interrupted legacy lease after restart without replaying its cleanup list", async ({ dashboard, daemon }) => {
   const acquired = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
     data: { repositoryPath: daemon.repo, label: "interrupted legacy return" },
   });
@@ -395,12 +395,15 @@ test("Return settles an interrupted legacy lease without replaying its cleanup l
   const lease = await acquired.json() as { path: string; leaseId: string };
   const local = join(lease.path, "unfinished.txt");
   writeFileSync(local, "save me\n");
+  const oldCleanup = JSON.stringify(["README.md", "unfinished.txt"]);
+  await daemon.shutdown();
   withDaemonDb(daemon, (db) => {
     const changed = db.prepare(`UPDATE worktree_slots SET state = 'returning', version = version + 1,
       requested_head_sha = current_head_sha, return_cleanup_ignored = ? WHERE active_lease_id = ?`)
-      .run(JSON.stringify(["README.md", "unfinished.txt"]), lease.leaseId);
+      .run(oldCleanup, lease.leaseId);
     expect(Number(changed.changes)).toBe(1);
   });
+  await daemon.restart();
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const repo = dashboard.locator(".wt-pool", { hasText: "demo-repo" });
@@ -414,6 +417,10 @@ test("Return settles an interrupted legacy lease without replaying its cleanup l
   await expect(preview.getByText(/Save local work outside the slot first/)).toBeVisible();
   await expect(preview.getByRole("button", { name: "Execute" })).toBeDisabled();
   expect(readFileSync(local, "utf8")).toBe("save me\n");
+  withDaemonDb(daemon, (db) => {
+    expect(db.prepare(`SELECT state, active_lease_id, return_cleanup_ignored FROM worktree_slots WHERE path = ?`)
+      .get(lease.path)).toMatchObject({ state: "returning", active_lease_id: lease.leaseId, return_cleanup_ignored: oldCleanup });
+  });
   await preview.getByRole("button", { name: "Cancel", exact: true }).click();
 
   const saved = join(daemon.repo, "saved-from-legacy-slot");
@@ -429,6 +436,12 @@ test("Return settles an interrupted legacy lease without replaying its cleanup l
   await expect(slot.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
   expect(readFileSync(tracked, "utf8")).toBe(original);
   expect(readFileSync(saved, "utf8")).toBe("save me\n");
+  withDaemonDb(daemon, (db) => {
+    expect(db.prepare(`SELECT state, active_lease_id, last_released_lease_id, return_cleanup_ignored FROM worktree_slots WHERE path = ?`)
+      .get(lease.path)).toMatchObject({
+      state: "available", active_lease_id: null, last_released_lease_id: lease.leaseId, return_cleanup_ignored: null,
+    });
+  });
 });
 
 test("Destroy reclaims an exactly owned lease that a transient observation quarantined", async ({

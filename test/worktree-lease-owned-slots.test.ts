@@ -1115,26 +1115,34 @@ test("return accepts tracked additions beside files in a saved directory", async
   assert.equal(readFileSync(join(lease.path, relative, "README"), "utf8"), "a tracked sibling\n");
 });
 
-test("return refuses a target that would overwrite a saved path during checkout", async () => {
-  const fixture = repository("lease-owned-preserve-checkout-conflict-");
-  const m = manager({ preservePaths: [".tools/cache"] });
-  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
-  const saved = join(lease.path, ".tools/cache/data");
-  mkdirSync(join(lease.path, ".tools/cache"), { recursive: true });
-  writeFileSync(saved, "keep cache\n");
+for (const replacement of ["tracked file", "tracked symlink"] as const) {
+  test(`return refuses a target ${replacement} that would overwrite a saved path during checkout`, async () => {
+    const fixture = repository("lease-owned-preserve-checkout-conflict-");
+    const m = manager({ preservePaths: [".tools/cache"] });
+    const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+    const saved = join(lease.path, ".tools/cache/data");
+    mkdirSync(join(lease.path, ".tools/cache"), { recursive: true });
+    writeFileSync(saved, "keep cache\n");
 
-  const ignores = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
-  mkdirSync(join(fixture.origin, ".tools/cache"), { recursive: true });
-  advance(fixture, { ".gitignore": ignores, ".tools/cache/data": "tracked replacement\n" });
+    const ignores = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
+    if (replacement === "tracked symlink") {
+      mkdirSync(join(fixture.origin, ".tools"));
+      symlinkSync("../README.md", join(fixture.origin, ".tools/cache"));
+      advance(fixture, { ".gitignore": ignores });
+    } else {
+      mkdirSync(join(fixture.origin, ".tools/cache"), { recursive: true });
+      advance(fixture, { ".gitignore": ignores, ".tools/cache/data": "tracked replacement\n" });
+    }
 
-  const returned = await m.release(lease);
-  assert.equal(returned.outcome, "refused", JSON.stringify(returned));
-  assert.match(returned.reason, /Reset would replace a saved preservation path/);
-  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), fixture.sha);
-  assert.equal(onlySlot(m).state, "leased");
-  assert.equal(onlySlot(m).activeLeaseId, lease.leaseId);
-  assert.equal(readFileSync(saved, "utf8"), "keep cache\n");
-});
+    const returned = await m.release(lease);
+    assert.equal(returned.outcome, "refused", JSON.stringify(returned));
+    assert.match(returned.reason, /Reset would replace a saved preservation path/);
+    assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), fixture.sha);
+    assert.equal(onlySlot(m).state, "leased");
+    assert.equal(onlySlot(m).activeLeaseId, lease.leaseId);
+    assert.equal(readFileSync(saved, "utf8"), "keep cache\n");
+  });
+}
 
 test("return stops before checkout when the first preservation rule is saved during reset", async () => {
   const fixture = repository("lease-owned-first-preservation-rule-");

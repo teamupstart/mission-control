@@ -249,15 +249,24 @@ function refusalOf(refused: Refused): RunRefusal {
   return fix ? { error, code: "refused", fix } : { error, code: refused.status === 409 || refused.status === 503 ? "refused" : "invalid" };
 }
 
-/** The one sentence for a session that cannot be the origin of a run, or the registered session when it can. */
-export const UNKNOWN_CALLING_SESSION = "the calling session is not a live Mission Control home session. Nothing was created";
+/** The one sentence for a session that cannot be the origin of a run. The CLI adds "Nothing was created". */
+export const UNKNOWN_CALLING_SESSION = "the calling session is not a live Mission Control home session";
 
-function callingSession(deps: HomeDispatchDeps, sessionId: string): HomeSessionRow | null {
+/**
+ * How long a registered home session may stay unknown to the registry before it counts as ended.
+ * Registration comes from the session's start hook and can precede terminal discovery, so a fresh
+ * registration is accepted; one the registry never found, or has since evicted, is not live.
+ */
+export const HOME_DISCOVERY_GRACE_MS = 2 * 60_000;
+
+/** The registered home session when it is live, else null: exited, evicted, or never discovered past the grace. */
+function callingSession(deps: HomeDispatchDeps, sessionId: string, now: number = Date.now()): HomeSessionRow | null {
   const home = requireHomeSession(deps, sessionId);
   if (!home.ok) return null;
-  const live =
+  const known =
     deps.registry.getSession(sessionId) ?? deps.registry.sessionList().find((s) => s.agentSessionId === sessionId);
-  return live?.state === "exited" ? null : home.session;
+  if (known) return known.state === "exited" ? null : home.session;
+  return now - home.session.startedAt < HOME_DISCOVERY_GRACE_MS ? home.session : null;
 }
 
 export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => async (c) => {

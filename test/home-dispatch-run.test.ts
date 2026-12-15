@@ -25,6 +25,7 @@ const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const shared = await import("../src/shared/home-dispatch-run.ts");
+const { HOME_DISCOVERY_GRACE_MS } = await import("../src/server/home-dispatch/run.ts");
 const { SessionListSchema } = await import("../src/shared/home-dispatch-sessions.ts");
 const watch = await import("../src/shared/home-dispatch-run-watch.ts");
 const { CONDUCTOR_UNAVAILABLE_DETAIL } = await import("../src/shared/conductor-integration.ts");
@@ -363,12 +364,12 @@ test("an open stream sends a later change without resending earlier events, and 
 
 // ---- a run attributed to the calling home session ----
 
-function registerHome(sessionId: string, repoRoot: string): void {
+function registerHome(sessionId: string, repoRoot: string, startedAt: number = Date.now()): void {
   openDb()
     .prepare(
       "INSERT INTO home_dispatch_sessions (session_id, harness, cwd, repo_root, client_version, start_source, entrypoint, launcher_offered_at, launcher_disabled, started_at) VALUES (?, 'claude', ?, ?, NULL, NULL, NULL, NULL, 0, ?)",
     )
-    .run(sessionId, repoRoot, repoRoot, Date.now());
+    .run(sessionId, repoRoot, repoRoot, startedAt);
 }
 
 function shelveInsteadOfStarting(): void {
@@ -410,5 +411,34 @@ test("a run naming an unknown or ended session is refused and creates nothing", 
   const ended = await post("/dispatch/run", { prompt: "x", repo, kind: "scout", workflowId: null, sessionId: "home-ended" });
   assert.equal(ended.status, 400);
   assert.equal(shared.RunRefusalSchema.parse(await ended.json()).error, refusal.error);
+  assert.equal(registry.listTasks().length, before);
+});
+
+test("a registration the registry has not discovered yet is live, until the grace passes", async () => {
+  shelveInsteadOfStarting();
+  registerHome("home-fresh", repo);
+  const fresh = await post("/dispatch/run", { prompt: "before discovery", repo, kind: "scout", workflowId: null, sessionId: "home-fresh" });
+  assert.equal(fresh.status, 200, await fresh.clone().text());
+
+  const before = registry.listTasks().length;
+  registerHome("home-evicted", repo, Date.now() - HOME_DISCOVERY_GRACE_MS - 1000);
+  const stale = await post("/dispatch/run", { prompt: "after eviction", repo, kind: "scout", workflowId: null, sessionId: "home-evicted" });
+  assert.equal(stale.status, 400);
+  assert.match(shared.RunRefusalSchema.parse(await stale.json()).error, /not a live Mission Control home session/);
+  assert.equal(registry.listTasks().length, before);
+});
+
+test("a session that exited is refused when it is found only by its agent session id", async () => {
+  const before = registry.listTasks().length;
+  registerHome("home-by-agent-id", repo);
+  registry.applyDiscovery([
+    { syntheticId: "home-by-agent-pane", agent: "claude", name: "home-by-agent-pane", nameSource: "process", cwd: join(home, "wt-by-agent"), gitBranch: "main", gitRoot: repo, repoRoot: repo, pid: 4243, tty: null, terminals: [], startedAt: 0 },
+  ]);
+  registry.applyHook({ agent: "claude", event: "Stop", sessionId: "home-by-agent-id", cwd: join(home, "wt-by-agent"), transcriptPath: null, env: {} });
+  registry.applyDiscovery([]);
+  assert.equal(registry.getSession("home-by-agent-id"), undefined, "the registry key is the pane id, not the agent id");
+  assert.equal(registry.sessionList().find((s) => s.agentSessionId === "home-by-agent-id")?.state, "exited");
+  const res = await post("/dispatch/run", { prompt: "x", repo, kind: "scout", workflowId: null, sessionId: "home-by-agent-id" });
+  assert.equal(res.status, 400);
   assert.equal(registry.listTasks().length, before);
 });

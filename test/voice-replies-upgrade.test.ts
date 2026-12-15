@@ -104,15 +104,17 @@ test("a schema 128 database gains a Reply's follow-up task and reply request, an
   } finally { d.close(); }
 });
 
-test("upgrading from schema 151 keeps held replies and their read marks with the original brief budget", () => {
+test("upgrading from schema 152 keeps held replies and their read marks with the original brief budget", () => {
   const d = new DatabaseSync(join(home, "held-answers.db"));
   try {
     upgradeDatabaseToCurrentSchema(d);
     d.exec(`ALTER TABLE voice_call_holds DROP COLUMN spoken_level;
             INSERT INTO voice_call_holds (id, held_at, speaker, name, voice_id, kind, text, estimated_ms, read_at)
               VALUES ('held', 1, 'session:s-1', 'Finch', 'voice', 'reply', 'CI passed.', 1000, 2);
-            PRAGMA user_version = 151`);
+            PRAGMA user_version = 152`);
     upgradeDatabaseToCurrentSchema(d);
+    assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 153);
+    assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
     assert.deepEqual({ ...d.prepare("SELECT text, read_at, spoken_level FROM voice_call_holds").get() },
       { text: "CI passed.", read_at: 2, spoken_level: null });
   } finally { d.close(); }

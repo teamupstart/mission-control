@@ -183,9 +183,11 @@ function ModeLine({ voice, onOpenSetup, onOpenHeld }: {
               : null}
       </span>
       {onOpenHeld && showHeldReplies(hold) && (
-        <button type="button" className="settings-link" onClick={onOpenHeld}>
-          Held replies{hold.unread > 0 ? ` · ${hold.unread} ${hold.active ? "held" : "to play"}` : hold.active ? " · Call detected" : ""}
-        </button>
+        <Tooltip label="View held replies in Recently heard">
+          <button type="button" className="settings-link" onClick={onOpenHeld}>
+            Held replies{hold.unread > 0 ? ` · ${hold.unread} ${hold.active ? "held" : "to play"}` : hold.active ? " · Call detected" : ""}
+          </button>
+        </Tooltip>
       )}
       {reasons.length > 0 && (
         <Tooltip label="Open the Voice family in Settings > Setup, where each missing piece has its fix">

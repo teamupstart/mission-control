@@ -169,6 +169,9 @@ test("Push-to-talk shows held replies across Voice tabs without a tray and repla
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     const link = page.getByRole("status", { name: "Voice mode" }).getByRole("button", { name: /Held replies/ });
     await expect(link).toContainText("1 held");
+    await expect(link).toHaveAccessibleDescription("View held replies in Recently heard");
+    await link.hover();
+    await expect(page.locator(".tooltip").filter({ hasText: "View held replies in Recently heard" })).toBeVisible();
     await capture("voice-call-hold", page.locator(".voice-mode-line"), "settings-hold-link");
     await link.click();
     const held = page.getByRole("region", { name: "Held replies" });

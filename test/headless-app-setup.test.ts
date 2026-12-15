@@ -276,14 +276,14 @@ test("the installer's flag predicate reads the daemon, and answers every flag un
   }
 });
 
-async function machine(version = "2.2.0") {
+async function machine(version = "2.2.0", skills?: { enabled: boolean; rows: Record<string, boolean> }) {
   const home = tempDir("mission-app-setup-");
   const state = join(home, "state");
   const source = join(home, "built-mod");
   mkdirSync(state, { recursive: true });
   writeModBuild(source, version);
   const claude = createFakeClaude({ stagedVersion: version });
-  const daemon = createFakeDaemon({ flag: true });
+  const daemon = createFakeDaemon({ flag: true, ...(skills ? { skills } : {}) });
   const { port } = await daemon.listen();
   const env: Record<string, string> = {
     HOME: home, PATH: "", MISSION_HOME: state, MISSION_PORT: String(port),
@@ -325,7 +325,7 @@ test("the readiness rows are the doctor's own results for the same machine, in m
       assert.deepEqual(readiness.display, headlessSetupDisplay({ rows: readiness.rows }));
       assert.deepEqual(readiness.rows.map((r) => r.id), [
         "mctl", "claude", ...MODS_CHECK_NAMES,
-        "mod-enabled", "mod-current", "mod-calls", "keys", "foreman-launch-agent",
+        "mod-enabled", "mod-current", "mod-calls", "keys", "retro-skill", "foreman-launch-agent",
       ]);
       // Every doctor check but the ones the app answers by being the daemon is a row: none is left out.
       assert.deepEqual(readiness.rows.slice(1).map((r) => r.id), doctor.map((c) => c.name).filter((n) => !APP_KNOWN_CHECKS.has(n)));
@@ -389,12 +389,12 @@ test("full setup runs the mctl setup steps in order with the same skip rules", a
     run: async () => { seen.push(real.id); return { id: real.id, status: real.id === "mod" ? "failed" : "ok", message: real.id + " done" }; },
   });
   const steps = SETUP_STEPS.map(fake);
-  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
+  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "trust", "skills", "mod", "keys", "agents", "codex", "doctor"]);
   const lines: string[] = [];
   const result = await runSetup({ live: false }, (line) => lines.push(line.id + ":" + line.status), steps);
   // List order, a failed step not stopping the rest, and a stub reported and never run.
-  assert.deepEqual(seen, ["daemon", "flag", "trust", "mod", "keys", "doctor"]);
-  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "trust:ok", "mod:failed", "keys:ok", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
+  assert.deepEqual(seen, ["daemon", "flag", "trust", "skills", "mod", "keys", "doctor"]);
+  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "trust:ok", "skills:ok", "mod:failed", "keys:ok", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
   assert.equal(result.failed, 1);
   seen.length = 0;
   const off = await runSetup({ live: false, off: true }, undefined, steps);
@@ -427,7 +427,7 @@ test("the setup actions install the shim, run one step and run the whole setup",
     assert.match(step.line.message, /installed the mod mission-controller@mission-control 2\.2\.0/);
 
     const full = await (await post("/api/headless/setup/run", {})).json() as { ok: boolean; lines: { id: string; status: string }[] };
-    assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
+    assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "trust", "skills", "mod", "keys", "agents", "codex", "doctor"]);
     assert.equal(full.ok, true, JSON.stringify(full));
 
     assert.ok(HeadlessReadinessSchema.safeParse(await (await app.request("/api/headless/setup")).json()).success);
@@ -517,7 +517,7 @@ test("a mod install that fails twice through the run route reports a failed line
     assert.match(mod.message, /plugin install mission-controller@mission-control --scope user/);
     // Retried once, then stopped: two install attempts, and the other steps still ran.
     assert.equal(m.claude.invocations().filter((i) => i.argv[0] === "plugin" && i.argv[1] === "install").length, 2);
-    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "trust", "mod", "keys", "agents", "codex", "doctor"]);
+    assert.deepEqual(body.lines.map((l) => l.id), ["daemon", "flag", "trust", "skills", "mod", "keys", "agents", "codex", "doctor"]);
   } finally { await m.cleanup(); }
 });
 
@@ -1576,5 +1576,31 @@ test("a read the person asked for (?fresh=1) forgets the kept Mods can load answ
     assert.equal(resets, 0);
     assert.equal((await app.request(HEADLESS_SETUP_ROUTES.readiness + "?fresh=1")).status, 200);
     assert.equal(resets, 1);
+  } finally { await m.cleanup(); }
+});
+
+test("the app runs the skills step through the single-step route, and the retro-skill row offers it as its fix", async () => {
+  const m = await machine("2.2.0", { enabled: false, rows: { retro: false, grill: true } });
+  try {
+    const app = new Hono();
+    registerHeadlessSetupRoutes(app, m.deps, async (_c, next) => next());
+    const post = (body: unknown) =>
+      app.request("/api/headless/setup/step", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const read = async () => HeadlessSetupReadSchema.parse(await (await app.request("/api/headless/setup")).json());
+
+    const before = (await read()).rows.find((r) => r.id === "retro-skill")!;
+    assert.equal(before.state, "missing");
+    assert.deepEqual(before.fix, { kind: "step", step: "skills" });
+
+    const ran = await (await post({ id: "skills" })).json() as { ok: boolean; line: { id: string; status: string; message: string } };
+    assert.equal(ran.ok, true);
+    assert.equal(ran.line.id, "skills");
+    assert.match(ran.line.message, /turned on Skills and the retro skill; Skills also switched on grill/);
+
+    const after = await read();
+    assert.equal(after.rows.find((r) => r.id === "retro-skill")!.state, "ok");
+    // The sub-menu draws only its six lines, so the row adds nothing to what the dashboard shows.
+    assert.deepEqual(after.display.rows.map((r) => r.id), (await headlessReadiness(m.deps)).display.rows.map((r) => r.id));
+    assert.ok(!after.display.rows.some((r) => r.id.includes("retro")));
   } finally { await m.cleanup(); }
 });

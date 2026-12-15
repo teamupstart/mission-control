@@ -385,3 +385,46 @@ test("With Headless mode off no fix is drawn or sent, even from a read kept from
   await ctl.fixRun(target(GRANT), null);
   assert.deepEqual(sent, []);
 });
+
+test("A list poll that began before a fix cannot put its older inbox back over the post-fix read", async () => {
+  const older = inbox([blocked([GRANT, PLAIN])], ["t1"]);
+  const newer = running();
+  const held: Array<(value: DaemonResult<HomeDispatchInbox>) => void> = [];
+  const timers: Array<() => void> = [];
+  let calls = 0;
+  const deps: InboxControllerDeps = {
+    register: async () => ok({ sessionId: "s", repoRoot: null, created: true, offerLauncher: false, counts: { running: 0, waiting: 0 }, daemonVersion: "2", minModApi: 1, dashboardUrl: "http://127.0.0.1:7317/", keyboardShortcuts: true }),
+    inbox: () => {
+      calls += 1;
+      // Read 1 paints the card, read 2 is a scheduled poll held in flight, read 3 follows the fix.
+      if (calls === 2) return new Promise((resolve) => held.push(resolve));
+      return Promise.resolve(ok(calls === 1 ? older : newer));
+    },
+    residents: async () => ok({ residents: [] }),
+    transcript: async () => ({ kind: "error", status: 404 }),
+    launchContext: async () => ({ kind: "error", status: 404 }),
+    send: async () => ok({ ok: true as const, at: 1 }),
+    answer: async () => ({ kind: "error", status: 500 }),
+    residentAction: async () => ok({}),
+    fix: async (request) => ok<HomeDispatchFixResult>({ ok: true, fixId: request.fixId, runId: request.runId, idempotent: false, status: "running", phase: "review" }),
+    after: (_ms, fn) => {
+      timers.push(fn);
+      return { cancel: () => undefined };
+    },
+    now: async () => 50_000,
+    redraw: () => undefined,
+    log: () => undefined,
+  };
+  const ctl = createInboxController(deps);
+  ctl.setShown(true);
+  await settle();
+  assert.ok(ctl.snapshot().sections?.items[0]?.run?.fixes, "the first read shows the fixes");
+  timers.shift()?.();
+  await settle();
+  assert.equal(held.length, 1, "the scheduled poll is in flight");
+  await ctl.fixRun(target(GRANT), null);
+  assert.equal(ctl.snapshot().sections?.items[0]?.run?.fixes, undefined, "the post-fix read took hold");
+  held[0]!(ok(older));
+  await settle();
+  assert.equal(ctl.snapshot().sections?.items[0]?.run?.fixes, undefined, "the older poll was dropped");
+});

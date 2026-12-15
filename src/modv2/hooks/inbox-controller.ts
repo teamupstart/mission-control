@@ -246,7 +246,15 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     return Math.min(POLL.listMs * 2 ** (failures - 1), POLL.backoffCapMs);
   }
 
+  /**
+   * Reads are stamped when they start. A read that finishes after a newer one has committed is
+   * dropped, so a poll begun before a fix cannot put its pre-fix inbox back over the post-fix read.
+   */
+  let readsStarted = 0;
+  let readsCommitted = 0;
+
   async function readList(): Promise<void> {
+    const stamp = ++readsStarted;
     if (!registered) {
       const answer = await deps.register();
       if (answer.kind !== "ok") return failed(answer);
@@ -255,10 +263,12 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       shortcuts = answer.value.keyboardShortcuts === true;
     }
     const [inbox, residents, at] = await Promise.all([deps.inbox(), deps.residents(), deps.now()]);
+    if (stamp < readsCommitted) return;
     if (inbox.kind !== "ok") return failed(inbox);
     // A daemon without the residents route still has an inbox worth showing.
     const runs = residents.kind === "ok" ? residents.value.residents : [];
     if (residents.kind !== "ok") deps.log(`mission-controller inbox: residents unavailable (${residents.kind})`);
+    readsCommitted = stamp;
     failures = 0;
     health = "live";
     readAt = at;

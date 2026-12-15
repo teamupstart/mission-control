@@ -115,19 +115,22 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
 }
 
 /**
- * A task that has no session yet as a row, so a command that names a task (a dependency) finds a
- * saved or waiting task the same way it finds a running one. The task's id is the row's session id.
+ * A task with no session as a row. Dependencies can name saved or waiting tasks, and end commands
+ * can report settled tasks after their sessions leave the list. The task's id is the row's session id.
  */
 export function taskRow(task: Task): SessionRow {
   const callSign = task.callSign;
   const repoName = repoNameOf(task.repoRoot);
+  const { status } = task;
+  const terminal = isTerminalTask(status);
   return {
     sessionId: task.id,
     taskId: task.id,
     kind: "task",
     name: callSign ?? task.title,
     ...(callSign ? { callSign } : {}),
-    state: task.status === "backlog" ? "backlog" : isTerminalTask(task.status) ? "ended" : "starting",
+    state: status === "backlog" ? "backlog" : terminal ? "ended" : "starting",
+    ...(terminal ? { taskSettlement: { status, endedAt: task.completedAt ?? task.updatedAt } } : {}),
     agent: task.agent,
     provider: AGENT_IDENTITY[task.agent].label,
     task: task.title,

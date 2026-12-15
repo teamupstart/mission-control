@@ -1564,7 +1564,7 @@ export function App(): React.JSX.Element {
   const { showToursOnStartup, announcedTours, namePromptSeen } = useUiConfig();
   const tourPreferenceHydrated = useUiConfigHydrated();
   const namePromptPending = tourPreferenceHydrated && !namePromptSeen && !standalone;
-  // A tour that needs a preview (voice practice needs voice) is listed only while it is on.
+  // List a tour only while its required feature is on.
   const catalog = useMemo(
     () => tourCatalog(availableTourEntries({ voice: spokenNames })),
     [spokenNames],
@@ -2003,11 +2003,9 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     const decision = startupTourDecision({
       handled: startupTourHandled.current,
-      // The flags arrive with the first snapshot. When the only tour owed sits behind a preview
-      // (voice practice), deciding before them would settle without announcing it.
+      // Wait for stored choices before recording any announcement that depends on a flag.
       hydrated: tourPreferenceHydrated && (hasSnapshot || !announcementAwaitsFlags(
         withOwedAnnouncements(announcedToursRef.current, readOwedAnnouncements()),
-        catalog.map((entry) => entry.id),
         PREVIEW_TOURS,
       )),
       enabled: showToursOnStartup,

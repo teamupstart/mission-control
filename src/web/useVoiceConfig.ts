@@ -320,7 +320,7 @@ export interface VoiceDecisionKeyState {
  * the chosen provider changes, and on the same poll as the config, so a key saved in another
  * window or a provider chosen there shows here too.
  */
-export function useVoiceDecisionKey(enabled: boolean, { keyReportVersion: providerRevision, observeProvider, clock }:
+export function useVoiceDecisionKey(optedIn: boolean, { keyReportVersion: providerRevision, observeProvider, clock }:
     Pick<VoiceConfigState, "keyReportVersion" | "observeProvider" | "clock">): VoiceDecisionKeyState {
   const [status, setStatus] = useState<{
     revision: string;
@@ -333,7 +333,6 @@ export function useVoiceDecisionKey(enabled: boolean, { keyReportVersion: provid
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!enabled) return;
     let reads = new AbortController();
     let nextRead = 0;
     let appliedRead = 0;
@@ -374,7 +373,7 @@ export function useVoiceDecisionKey(enabled: boolean, { keyReportVersion: provid
       refresh.current = null;
       clearInterval(id);
     };
-  }, [clock, enabled, providerRevision, observeProvider]);
+  }, [clock, optedIn, providerRevision, observeProvider]);
 
   const report = status?.revision === providerRevision ? status.report : undefined;
   const mutate = useCallback(async (provider: VoiceKeyProvider, request: (options: VoiceKeyWriteOptions) => ReturnType<typeof api.saveVoiceDecisionKey>): Promise<KeyWriteOutcome> => {

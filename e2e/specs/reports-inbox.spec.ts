@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ReportItem } from "../../src/shared/reports.ts";
@@ -19,6 +20,9 @@ import type { Session, Task } from "../../src/shared/types.ts";
  * exact channel the MCP `post_report` tool uses (`/mcp/reports` with the daemon token and the
  * session's own checkout), and the agents are the suite's fakes.
  */
+
+// Exercise the call signs an operator sees with Voice on.
+test.beforeEach(async ({ daemon }) => { await setFeatureFlag(daemon.baseURL, "voice", true); });
 
 const EVIDENCE = artifactsDir("reports");
 

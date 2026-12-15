@@ -14,7 +14,7 @@ import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 // The model step's settings and rungs (voice plan, Phase 4), end to end. Voice settings' "Faster
 // routing" group saves a decision-model key per provider and never shows it again, says where each
 // provider's key comes from, and names the provider in use and what is sent to it. With
-// OPENAI_API_KEY in the daemon's environment and nothing chosen, OpenAI Decisions is in use and the
+// explicit Voice opt-in and OPENAI_API_KEY in the daemon's environment, OpenAI Decisions is in use and the
 // group says so; Off stops it, and an ambiguous sentence is then settled by the `voice-routing`
 // job, which the suite's fake `codex` answers for two Codex agents.
 //
@@ -146,6 +146,29 @@ async function holdProviderRequest(page: Page, stage: "write" | "reservation" = 
     await route.continue();
   });
   return { held: held.promise, release: release.resolve };
+}
+
+for (const environmentKey of [ENVIRONMENT_KEY, null]) {
+  test.describe(`default Voice with ${environmentKey ? "an environment key" : "a signed-in Codex job"}`, () => {
+    test.use({ shippedFlagDefaults: true, environmentKey });
+    test("ambiguous speech offers choices until explicit opt-in", async ({ dashboard: page, daemon, decisions }) => {
+      await api(daemon, "/api/voice/config", { cancelWindow: { enabled: true, seconds: 30 } }, "PUT");
+      await codexAgents(daemon);
+      const local = await sayAndSettle(daemon, SPLIT);
+      expect(local.entry.outcome).toBe("unsure");
+      expect(local.card?.candidates.length).toBeGreaterThan(1);
+      expect(decisions.requests).toHaveLength(0);
+
+      await openVoiceSettings(page, daemon);
+      await expect(line(page)).toContainText("Model routing is off");
+      if (environmentKey) await expect(row(page, "OpenAI Decisions")).toContainText("From the environment");
+      await panel(page).getByRole("button", { name: "Allow model routing" }).click();
+      await expect(line(page)).toHaveText(environmentKey ? using("OpenAI Decisions") : NOT_SET);
+      const routed = await sayAndSettle(daemon, SPLIT);
+      expect(routed.entry.detail).toBe(environmentKey ? "OpenAI Decisions answered: split" : "job on codex answered: split");
+      expect(decisions.requests).toHaveLength(environmentKey ? 1 : 0);
+    });
+  });
 }
 
 test("a saved key is never shown again: its row reads Saved on this Mac, the group names the provider, and Remove clears it", async ({ dashboard: page, daemon, decisions }) => {
@@ -874,7 +897,7 @@ test.describe("with OPENAI_API_KEY in the daemon's environment", () => {
     await capture(panel(page).locator('[data-anchor="voice/faster-routing"]'), "13-confirmed-off");
   });
 
-  test("the key alone switches OpenAI Decisions on and the group says so; Off stops it and the job answers instead", async ({ dashboard: page, daemon, decisions }) => {
+  test("after Voice opt-in Automatic uses the environment key and Off falls back to the job", async ({ dashboard: page, daemon, decisions }) => {
     await turnVoiceOn(daemon);
     await codexAgents(daemon);
     await openVoiceSettings(page, daemon);

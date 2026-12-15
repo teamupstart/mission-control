@@ -31,7 +31,7 @@ const DEFAULT_ON = [
 const bundle = resolve("dist/server", `e2e-whats-new-voice-${process.pid}-${Date.now()}.mjs`);
 test.beforeAll(() => bundleWhatsNewReleaseDaemon(bundle, "2.6.0"));
 test.afterAll(() => rmSync(bundle, { force: true }));
-test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle } });
+test.use({ shippedFlagDefaults: true, daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle } });
 
 test("an untouched install has voice on and inert: Settings, Setup and spoken replies show, nothing listens or downloads, and an explicit off hides it", async ({ dashboard: page, context, daemon }) => {
   test.setTimeout(120_000);

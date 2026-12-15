@@ -419,11 +419,10 @@ export const FEATURE_FLAGS = [
     id: VOICE_FLAG,
     label: "Voice addressing",
     description:
-      "Talk to agents by name, with speech recognized on this machine. Settings > Voice shows whether " +
-      "voice is listening and why not, and who can be addressed: residents by name or reference name, " +
-      "and sessions given a call sign under Dispatch > Advanced.",
+      "Talk to agents by name, with speech recognized on this machine. Explicitly switching Voice on also " +
+      "allows a decision provider or signed-in Codex to receive unclear sentences as text with candidate names or card choices.",
     stage: "default-on",
-    sessionSetting: "Controls availability of workstation microphone capture.",
+    sessionSetting: "Controls workstation microphone capture and consent to send ambiguous speech to routing models.",
     keywords: ["voice", "speech", "microphone", "listen", "hands-free", "dictation", "call sign", "reference name", "mute"],
   },
   {

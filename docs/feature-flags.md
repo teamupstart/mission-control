@@ -378,6 +378,10 @@ speaks by itself:
   while a session voice could speak the answer (see
   [Direct spoken answers](voice.md#direct-spoken-answers-preview)), so an installation without a
   listener and downloaded voices adds nothing to what its agents receive.
+- **Model routing requires an explicit choice.** The shipped default and Enable all leave
+  ambiguous speech for the operator to resolve. Only an explicit `voice: true` override
+  allows key providers and the signed-in Codex job to receive text. Switching Voice addressing
+  on or choosing [Allow model routing](voice.md#the-model-step) saves that choice.
 - **Names change for everyone.** A task launched without a call sign is given an
   [automatic call sign](voice.md#automatic-call-signs) when one is free, and while `voice` is on that call sign names
   the agent in the inbox, on cards, in alerts and report notifications ("Juniper's back: …"), in the

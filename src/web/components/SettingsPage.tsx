@@ -720,6 +720,7 @@ export function SettingsPage({
         return (
           <VoiceSettingsPanel
             state={voiceConfig}
+            featureFlagsSettings={featureFlagsSettings}
             voice={voice}
             replyMutes={replyMutes}
             sessions={sessions}

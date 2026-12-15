@@ -48,9 +48,8 @@ export const test = base.extend<{
   outsideSessions: boolean;
   /**
    * Start the daemon with the shipped feature-flag defaults. Every other fixture daemon starts with
-   * Copilot and Achievements switched off (`FIXTURE_FEATURE_FLAGS_SEED` in `daemon.ts`), because
-   * both run background work every spec would share. A spec about what an untouched install gets,
-   * or about the Feature flags panel and its Enable all, sets this.
+   * Copilot, Achievements and Voice switched off (`FIXTURE_FEATURE_FLAGS_SEED` in `daemon.ts`).
+   * Use this for untouched installations and for the Feature flags panel and its Enable all control.
    */
   shippedFlagDefaults: boolean;
   daemon: DaemonHandle;

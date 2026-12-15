@@ -165,11 +165,12 @@ See [Test temp directories](../docs/test-temp-dirs.md#the-e2e-root-lives-in-memo
 Copilot and Achievements are on by default, and each runs background work every spec would
 otherwise share: Copilot a fake model session whose task and session every `/api/tasks` and
 `/api/sessions` read would see, Achievements a tracker whose ribbons and level-up dialog can land
-over what a spec clicks. So every fixture daemon's fresh database starts with both switched off,
+over what a spec clicks. Voice adds call signs, changes inbox labels and adds controls even
+without a listener. Each fixture daemon starts with all three switched off,
 through `MISSION_FEATURE_FLAGS_SEED` (`FIXTURE_FEATURE_FLAGS_SEED` in `fixtures/daemon.ts`,
 [configuration](../docs/configuration.md#configuration)). They are stored as an operator's off
 is, so the Feature flags panel lists them as switched off and Enable all asks before turning them
-on. A spec about either switches it on. A spec about what an untouched install gets, or about the
+on. A spec about one of these features switches it on. A spec about what an untouched install gets, or about the
 Feature flags panel itself, sets `test.use({ shippedFlagDefaults: true })`, which seeds nothing.
 A spec about the first enable's backfill seeds its history through `startOnHistory` in
 `fixtures/achievements.ts`. Guided tours in Setup is not seeded: a spec that starts a tour from

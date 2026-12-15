@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { pinSidebarTourLinks } from "../fixtures/tours.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectSpotlight } from "../fixtures/tour-spotlight.ts";
@@ -140,11 +141,11 @@ test("both entry points are drawn from the tour registry, and start the same one
   await dashboard.emulateMedia({ reducedMotion: "reduce" });
   // The sidebar footer is the entry point with Guided tours in Setup switched off.
   await pinSidebarTourLinks(daemon);
+  await setFeatureFlag(daemon.baseURL, "voice", true);
   await dashboard.goto(`${daemon.baseURL}/#/settings/keyboard`);
 
   // The Settings footer draws one row per registered tour - a list, not hardcoded buttons
-  // that happen to look alike. Six tours are offered, Voice practice among them because Voice
-  // addressing is on by default, and each has exactly one row beside Browse tours.
+  // that happen to look alike. With Voice on, all six tours have a row beside Browse tours.
   const helpAndTours = dashboard.getByRole("group", { name: "Help & tours" });
   await expect(helpAndTours.getByRole("button")).toHaveCount(7);
   await expect(helpAndTours.getByRole("button", { name: /^Start Practice voice/ })).toHaveCount(1);

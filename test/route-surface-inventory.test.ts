@@ -70,6 +70,9 @@ test("every route registered in source is present in the composed surface", () =
 });
 
 test("every registered route answers identically however the deps are ordered", async (t) => {
+  // Pin Voice off. Live voice routes share mutable listener state and advance revisions on reads and writes.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
   // Compare dependency ordering under the same clock, including repo-index scan timestamps.
   t.mock.method(Date, "now", () => 1_700_000_000_000);
   const forward = buildApp(FORWARD);

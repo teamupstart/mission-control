@@ -546,12 +546,11 @@ may have announced the tour meanwhile.
 It can only make a tour owed again, never mark one as seen, and a different browser does not
 see it.
 
-A tour whose entry needs a preview is offered only while that preview is on: **Practice voice**
-needs voice (`availableTourEntries` in `src/web/tour/entries.ts`), and the picker, the palette and
-Settings all list it from that one rule. Its announcement stays owed while voice is off, so the
-first picker opening with voice on makes it. The automatic opening also waits for the event
-stream's first snapshot, which carries the flags: deciding before it would read such a tour as
-unavailable and settle without announcing it.
+**Practice voice** appears in the picker, palette and Settings only when Voice is on
+(`availableTourEntries` in `src/web/tour/entries.ts`). While Voice is off, the announcement
+stays due until the first picker opening with Voice on. When a pending announcement depends on
+a feature flag, the startup picker waits for the first event stream snapshot. This lets it
+honor saved choices before it features a tour or records any announcements as seen.
 
 **Dismiss**, the close button, Escape, or the backdrop closes the picker for the current
 document. Refocusing, navigating, or reconnecting does not reopen it. **Browse tours** in

@@ -855,7 +855,14 @@ Both still show their dropped words.
 
 ## The model step
 
-A sentence the names alone could not settle goes to one model step, with a five-second budget
+By default, Voice offers choices for an unclear sentence. To let a model help, choose
+**Settings > Voice > Names & routing > Allow model routing**. This saves the same explicit
+`voice: true` choice as switching **Voice addressing** on in **Feature flags > Advanced**.
+An existing explicit on still counts. The shipped default, **Enable all**, a saved or
+environment key and a signed-in Codex session do not grant consent. Switching Voice addressing
+off stops both Voice and model routing. Voice form fill keeps its separate opt-in.
+
+After opt-in, a sentence the names alone could not settle goes to one model step, with a five-second budget
 for the whole of it, process start included. It asks only what is left in doubt:
 
 - **Split or mention.** “Steve, check the build, and Alice, review the PR” is one card with two
@@ -1683,26 +1690,26 @@ Bilder) at Strong and requires the transcript to stay unchanged
 On the **Names & routing** tab, the **When a sentence is unclear** group chooses the decision model (`decisionProvider`) and holds a key for
 each provider, since a key belongs to a provider.
 
-- The line at the top names the provider in use. When no provider is in use, it reads
-  “Not set: routing uses Luna for Codex sessions, and shows the candidates for others”.
+- The status reads **Model routing is off** until [explicit opt-in](#the-model-step).
+  After opt-in, it names the active key provider or describes which rosters can use the routing job.
 - **Decision model**: **Automatic** (null, the default), **Off** (`off`), **OpenAI Decisions**
   (`openai`) or **Jev** (`jev`). Automatic takes the first of four keys that exists, in a fixed
   order: a saved OpenAI Decisions key, a saved Jev key, `OPENAI_API_KEY` in the daemon's
-  environment, `TYPESAFE_API_KEY` in it. So a key in the environment alone switches the decision
-  model on, a saved key beats any environment key, and within each OpenAI Decisions comes first.
+  environment, `TYPESAFE_API_KEY` in it. Key selection only applies after opt-in.
   A provider chosen by name is used only with its own key; another provider's key is never sent
-  to it. Off sends nothing to either, whatever keys exist.
+  to it. Off skips both key providers. After opt-in, the signed-in Codex job can still run.
 - The **OpenAI Decisions key** and **Jev key** rows show **From the environment**, **Saved on
   this Mac** or **Not set**. Enter a key and choose **Save** to add or replace that provider's
   key. Choose **Remove** to delete its saved key. If that provider also has an environment key,
   its row then shows **From the environment**. Each action affects only the selected provider.
   If the daemon cannot read the key store, the rows flag the saved key status as unavailable.
-  The banner still names the provider receiving speech through an environment key, or
+  After opt-in the banner still names the provider receiving speech through an environment key, or
   describes the job and roster fallback when neither provider is in use.
   For storage and disclosure details, see [Saved voice decision keys](security.md#saved-voice-decision-keys).
 
 `GET /api/voice/decision-key` returns `{ provider, keys: { openai: { source }, jev: { source } } }`
-with `source` one of `settings`, `environment` or null. An unreadable store adds
+with `source` one of `settings`, `environment` or null. Before opt-in, the report includes
+`routingOptInRequired: true` and `provider: null` even when a key is present. An unreadable store adds
 `savedKeysUnavailable: true` and the report identifies the usable environment keys.
 Dashboard reads of both config and key status carry the provider selection revision and the
 order in which the daemon read the snapshot. A delayed poll can still show a new cancel-window
@@ -3295,7 +3302,8 @@ What these runs did not establish:
   offers the listener's devices. `startModelServer()` in `e2e/fixtures/voice.ts` stands in for
   Hugging Face with three small files and a manifest pinning them, so no spec downloads the real
   model.
-- `e2e/specs/voice-decision-key.spec.ts`: a saved OpenAI Decisions key reads **Saved on this Mac**
+- `e2e/specs/voice-decision-key.spec.ts` verifies manual choices before opt-in with both an environment
+  key and a signed-in Codex job. After opt-in a saved OpenAI Decisions key reads **Saved on this Mac**
   and the group names OpenAI Decisions, the page never holds the key, and Remove clears it; with
   keys on both rows Automatic names OpenAI Decisions and choosing Jev names Jev, and a split
   sentence reaches Jev with its own key; with `OPENAI_API_KEY` in the daemon's environment the
@@ -3444,7 +3452,7 @@ The development set's silent guess is “Steve and Luna, check the build.”, wi
 opening-name rule sends it to Steve with the flag off as well, and recovery leaves it alone. The
 holdout's opener that offered other names, with the flag off as well as on, is “Well, Luna, try the
 other branch.”: the opening-name rule hears “Well” as close to both Will and Willow and asks which.
-That is the existing rule, not recovery. With a decision key saved, the model step would choose
+That is the existing rule, not recovery. After opt-in with a decision key saved, the model step would choose
 between Will and Willow for it.
 
 What the recognizer wrote explains most of the rest. It usually put a comma after a spoken name,

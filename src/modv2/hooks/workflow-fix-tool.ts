@@ -67,20 +67,26 @@ export interface PendingFix {
 /** Words that say yes. A reply approves only if it holds at least one of them. */
 const YES_WORDS: ReadonlySet<string> = new Set(["yes", "yeah", "yep", "yup", "y", "ok", "okay", "sure", "ahead", "proceed", "confirm", "confirmed", "approve", "approved", "lgtm", "do", "run", "ship", "good", "great", "perfect", "absolutely", "definitely", "go"]);
 /** Words that may sit beside a yes without adding a condition, a change or a question. */
-const FILLER_WORDS: ReadonlySet<string> = new Set(["it", "that", "this", "the", "fix", "please", "thanks", "thank", "you", "now", "for", "sounds", "add", "more", "round", "rounds", "repair", "grant", "give", "right", "all"]);
+const FILLER_WORDS: ReadonlySet<string> = new Set(["it", "that", "this", "the", "fix", "please", "thanks", "thank", "now", "for", "sounds", "add", "more", "round", "rounds", "repair", "grant", "give", "right", "all"]);
 const NUMBER_WORDS: Readonly<Record<string, number>> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
 
 /**
  * Whether a message is nothing but a plain yes to this proposal. This is an allowlist, not a search for
  * bad words: any word it does not know (a condition such as "after CI passes", a change such as "make it",
  * a refusal, a question) makes the message not an approval, and so does a question mark. A count is
- * allowed only when it is the proposed one. `needsYes` is false for the rest of a message that held the phrase.
+ * allowed only when it is the proposed one, as a whole number. `needsYes` is false for the rest of a message that held the phrase.
  */
 function plainYes(message: string, proposed: number | undefined, needsYes: boolean): boolean {
   if (message.includes("?")) return false;
-  const words = message.toLowerCase().replace(/[.,!;:"()]/g, " ").split(/\s+/).filter(Boolean);
+  // A dot or comma between digits stays in its token, so "2.2" is one number and never a "2" and another "2".
+  const words = message.toLowerCase().replace(/[!;:"()]/g, " ").replace(/[.,](?!\d)|(?<!\d)[.,]/g, " ").split(/\s+/).filter(Boolean);
   let yes = false;
-  for (const word of words) {
+  for (const [index, word] of words.entries()) {
+    // "you" only in "thank you": anywhere else it addresses someone, as in a question ("do you approve this fix").
+    if (word === "you") {
+      if (words[index - 1] === "thank") continue;
+      return false;
+    }
     if (YES_WORDS.has(word)) yes = true;
     else if (FILLER_WORDS.has(word)) continue;
     else if ((NUMBER_WORDS[word] ?? (/^\d+$/.test(word) ? Number(word) : undefined)) === proposed && proposed !== undefined) continue;

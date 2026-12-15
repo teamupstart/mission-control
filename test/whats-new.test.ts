@@ -4,8 +4,9 @@ import { WHATS_NEW_CARDS } from "../src/server/whats-new-registry.ts";
 import { releasedCards } from "../src/server/whats-new-release.ts";
 import { freshUiConfigSeed, readUiConfigSeed } from "../src/server/ui-config-seed.ts";
 import { parseReleaseVersion } from "../src/shared/update.ts";
-import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
-import type { WhatsNewCard } from "../src/shared/whats-new.ts";
+import { FEATURE_FLAGS, TRUSTED_FOLDERS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
+import { availableCardCategory, cardEnabled, type WhatsNewCard } from "../src/shared/whats-new.ts";
 import { tempDir } from "./temp-root.mjs";
 
 process.env.MISSION_HOME = tempDir("mission-whats-new-");
@@ -27,6 +28,26 @@ test("shipped cards have unique ids, valid release and flag references, and boun
     if (card.featureFlag) assert.ok(FEATURE_FLAGS.some(flag => flag.id === card.featureFlag));
     if (card.action) assert.ok(card.action.label.trim());
   }
+});
+
+test("the trusted-folders new-arrival card waits for its release and its flag, and then opens Trust", () => {
+  const card = WHATS_NEW_CARDS.find(c => c.id === "trusted-folders-new-arrivals-preview");
+  assert.ok(card);
+  assert.equal(card.featureFlag, TRUSTED_FOLDERS_FLAG_ID);
+  // Not released to a build older than the one it ships in, whatever the flag says.
+  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.5.0").includes(card));
+  const released = releasedCards(WHATS_NEW_CARDS, "2.6.0");
+  assert.ok(released.includes(card));
+  // Released, it is eligible only with the preview on, and its shortcut opens Trust only then.
+  const off: FeatureFlagsConfig = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [TRUSTED_FOLDERS_FLAG_ID]: false } };
+  const on: FeatureFlagsConfig = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [TRUSTED_FOLDERS_FLAG_ID]: true } };
+  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), false, "the preview ships off");
+  assert.equal(cardEnabled(card, off), false);
+  assert.equal(availableCardCategory(card, off), null);
+  assert.equal(cardEnabled(card, on), true);
+  assert.equal(availableCardCategory(card, on), "trust");
+  assert.deepEqual(released.filter(c => cardEnabled(c, off)).map(c => c.id).includes(card.id), false);
+  assert.deepEqual(released.filter(c => cardEnabled(c, on)).map(c => c.id).includes(card.id), true);
 });
 
 test("release eligibility includes the installed version, preserves order and compares numeric components", () => {

@@ -321,6 +321,16 @@ test("a trusted-when-unsearched mark is cleared only by a walk that started afte
   assert.equal(later.trustedWhenUnsearchedSince, undefined);
 });
 
+test("nothing below a .bare folder is covered by a walk of a root above it", () => {
+  // `/w/.bare` is a plain folder: a walk of `/w` never enters it; `/w/.bare/team` was walked directly.
+  const roots = [{ root: "/w", maxDepth: null }, { root: "/w/.bare/team", maxDepth: null }];
+  const stored = { arrivals: { "/w/.bare/team/r": seenAt(50) }, known: ["/w/.bare/team/r"], reached: roots };
+  const next = nextArrivalState(stored, [], W, 100) ?? stored;
+  assert.deepEqual(next.arrivals["/w/.bare/team/r"], seenAt(50), "a walk of /w never looked there");
+  // A bare repository recorded as the `.bare` folder itself is still covered.
+  assert.equal(searchedBefore({ arrivals: {}, known: [], reached: W }, "/w/layout/.bare"), true);
+});
+
 test("a walk that started before an arrival was recorded never drops it", () => {
   const stored = { arrivals: { "/w/new": unseen(200) }, known: ["/w/a", "/w/new"], reached: W, lastAt: 200 };
   // Listed before the clone landed, folded after a newer walk recorded it.

@@ -432,12 +432,12 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
   for (const { folder: asked, adding: trusting } of unique) {
     const folder = await resolvedBounded(asked);
     const state = recordNow();
-    const targets = walkTargets(state, folder);
+    const targets = walkTargets(state, folder, indexedStopped);
     if (targets.length === 0) continue;
     const stopped = [...indexedStopped];
     for (const target of targets) {
       // The index searched it as far as walks have gone there before: the rescan above stands.
-      if (searchesInto(indexed, state, target)) continue;
+      if (searchesInto(indexed, state, target, indexedStopped)) continue;
       const startedAt = Date.now();
       const found = await walkFolderBounded(target);
       if (found === null) {
@@ -495,12 +495,14 @@ export interface WalkResult {
  * there before, and every root walked on its own inside it that this does not already cover - one
  * indexed alone and since taken out of the index, say. None when no walk has reached any of it.
  */
-function walkTargets(state: Readonly<ArrivalState>, folder: string): WalkedRoot[] {
+function walkTargets(state: Readonly<ArrivalState>, folder: string, stops: readonly string[] = []): WalkedRoot[] {
   const want = depthBelow(state.reached, folder);
   const targets: WalkedRoot[] = want === -Infinity ? [] : [{ root: folder, maxDepth: Number.isFinite(want) ? want : null }];
   for (const root of state.reached) {
     if (!root.root.startsWith(`${folder}/`)) continue;
-    if (searchesInto(targets, state, root)) continue;
+    // Its own target unless the folder's walk reaches it: not below a repository, nor below where
+    // walks of the folder are known to stop.
+    if (searchesInto(targets, state, root, stops)) continue;
     targets.push(root);
   }
   return targets;
@@ -510,13 +512,21 @@ function walkTargets(state: Readonly<ArrivalState>, folder: string): WalkedRoot[
  * Whether a walk of `roots` searches `target` as deep as it goes: deep enough, and with no known
  * repository between a covering root and it, since a walk never descends into one.
  */
-function searchesInto(roots: readonly WalkedRoot[], state: Readonly<ArrivalState>, target: WalkedRoot): boolean {
+function searchesInto(
+  roots: readonly WalkedRoot[],
+  state: Readonly<ArrivalState>,
+  target: WalkedRoot,
+  stops: readonly string[] = [],
+): boolean {
   const known = new Set(state.known.map((repo) => (repo.endsWith("/.git") ? repo.slice(0, -"/.git".length) : repo)));
+  const stopped = new Set(stops);
   return roots.some((root) => {
     if (depthBelow([root], target.root) < (target.maxDepth ?? Infinity)) return false;
     for (let dir = target.root; dir !== root.root && dir.startsWith(`${root.root}/`); dir = dir.slice(0, dir.lastIndexOf("/"))) {
-      if (known.has(dir)) return false;
+      // A walk never descends into a repository, nor below a directory it could not search.
+      if (known.has(dir) || stopped.has(dir)) return false;
     }
+    if (stopped.has(root.root)) return false;
     return !known.has(root.root) || root.root === target.root;
   });
 }

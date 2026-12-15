@@ -534,7 +534,8 @@ test("trusting a folder below a directory that cannot be read is refused, naming
     const res = await folders("POST", { path: tools });
     chmodSync(code, 0o755);
     assert.equal(res.status, 409);
-    assert.match(((await res.json()) as { error: string }).error, new RegExp(`${code.replaceAll("/", "\\/")} could not be read just now`));
+    // Named first; the folder itself, walked directly since the index stopped above it, may follow.
+    assert.match(((await res.json()) as { error: string }).error, new RegExp(`was not trusted: ${code.replaceAll("/", "\\/")}(, [^ ]+)? could not be read just now`));
     assert.deepEqual(lists(), { foreman: [], workflows: [], inspector: [] });
     assert.equal((await folders("POST", { path: tools })).status, 200);
   } finally {
@@ -1491,6 +1492,33 @@ test("a grant change adding a too-broad entry is refused for that, without walki
     assert.match(((await res.json()) as { error: string }).error, /at or above your home directory/);
   } finally {
     chmodSync(locked, 0o755);
+  }
+});
+
+test("an earlier root below a directory the index could not search is walked directly before a trust change", async (t) => {
+  // `w7/locked` can be entered but not listed, so the index walk of `w7` stops there; `team` inside
+  // it was indexed on its own before and can still be listed.
+  const w7 = join(home, "w7");
+  const locked = join(w7, "locked");
+  const team = join(locked, "team");
+  git("init", "-q", join(team, "existing"));
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/w7/locked/team" }] });
+  await listRepos({ rescan: true });
+  chmodSync(locked, 0o111);
+  try {
+    setRepoIndexConfig({ directories: [{ path: "~/w7" }] });
+    await listRepos({ rescan: true });
+    const counted = await stallableReaddir(t, team);
+    try {
+      await walkBeforeTrustChange([{ folder: w7, adding: false }]);
+      assert.ok(counted.reads() >= 1, "the index stopped above it, so it is walked on its own");
+    } finally {
+      await counted.restore();
+    }
+  } finally {
+    chmodSync(locked, 0o755);
+    clearArrivalState();
   }
 });
 

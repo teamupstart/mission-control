@@ -237,6 +237,9 @@ export function covers(roots: readonly WalkedRoot[], repo: string): boolean {
     // A walk never enters a dependency or hidden folder, so it covers nothing inside one - though
     // a root walked from inside one does.
     if (below.some(skippedByWalk)) return false;
+    // A walk enters a `.bare` folder only when it is a bare repository, and stops there: nothing
+    // below one is ever reached from a root above it, a plain folder so named included.
+    if (below.slice(0, -1).includes(".bare")) return false;
     return maxDepth === null || below.length <= maxDepth;
   });
 }

@@ -18,7 +18,7 @@ import { parseBody } from "../http-body.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { stripTrailingSlash } from "@shared/allowlist.ts";
 import { canonicalize, expandHome } from "../repo-index-config.ts";
-import { isFolderDirectory } from "./folder-validation.ts";
+import { broadAllowlistEntryRefusal, isFolderDirectory } from "./folder-validation.ts";
 import { markArrivalsSeen, setArrivalTrustSource } from "../repo-first-seen.ts";
 import { isScanUnavailable, listRepos, resolveTaskRepoRoot, walkBeforeTrustChange } from "../repos.ts";
 import { ArrivalRecordUnavailableError, TrustChangeBlockedError, type TrustChange } from "./trust-change.ts";
@@ -161,11 +161,12 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     const parsed = await parseBody(c, TrustGrantChangesSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     // Only a change to a folder entry moves which folders are trusted; a repository's own entry
-    // never counts as a trusted folder for arrivals (`trustedFolderCoverage`).
+    // never counts as a trusted folder for arrivals (`trustedFolderCoverage`). An addition the
+    // write refuses as too broad is never walked for: it is refused for that.
     const folderChanges: TrustChange[] = parsed.data.changes.flatMap(({ add, remove }) => [
       ...add.map((entry) => ({ folder: stripTrailingSlash(entry), adding: true })),
       ...remove.map((entry) => ({ folder: stripTrailingSlash(entry), adding: false })),
-    ]).filter(({ folder }) => isFolderDirectory(folder));
+    ]).filter(({ folder, adding }) => isFolderDirectory(folder) && !(adding && broadAllowlistEntryRefusal(folder)));
     const removals = folderChanges.filter(({ adding }) => !adding);
     if (folderChanges.length > 0) {
       const refused = await refusalBeforeTrustChange(folderChanges);

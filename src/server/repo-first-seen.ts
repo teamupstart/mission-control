@@ -248,10 +248,33 @@ export function searchedBefore(
   const { unsearched, repositories } = lookupsFor(state);
   if (atOrBelow(unsearched, path)) return false;
   if (options.insideRepositories) return true;
-  for (let dir = parentOf(repoDir(path)); dir !== null; dir = parentOf(dir)) {
-    if (repositories.has(dir)) return false;
+  // Per root: a root walked from inside a repository searches what a root above it never sees.
+  return state.reached.some((root) => covers([root], path) && !repositoryBetween(repositories, root.root, path));
+}
+
+/** Whether a known repository lies between `root`, inclusive, and `path`'s own directory, exclusive. */
+function repositoryBetween(repositories: ReadonlySet<string>, root: string, path: string): boolean {
+  for (let dir = parentOf(repoDir(path)); dir !== null && (dir === root || dir.startsWith(`${root}/`)); dir = parentOf(dir)) {
+    if (repositories.has(dir)) return true;
   }
-  return true;
+  return false;
+}
+
+/**
+ * Whether every root of `roots` that covers `path` stopped on the way to it: at one of `stops`
+ * between that root, inclusive, and `path`'s own directory, inclusive. A stop one root's walk
+ * met above another root does not hide what that other root searches.
+ */
+function stoppedOnEveryRoot(stops: ReadonlySet<string>, roots: readonly WalkedRoot[], path: string): boolean {
+  const covering = roots.filter((root) => covers([root], path));
+  if (covering.length === 0 || stops.size === 0) return false;
+  return covering.every(({ root }) => {
+    for (let dir: string | null = repoDir(path); dir !== null; dir = parentOf(dir)) {
+      if (stops.has(dir)) return true;
+      if (dir === root) return false;
+    }
+    return false;
+  });
 }
 
 /** `searchedBefore`'s sets for one state, built once however many paths a walk asks about. */
@@ -326,7 +349,7 @@ export function nextArrivalState(
   const stops = new Set([...repos.map(repoDir), ...blocked]);
   // From the repository's own directory up: one the walk could not read, or whose metadata it
   // could not read, is as unsearched as one below a stop.
-  const hidden = (repo: string): boolean => atOrBelow(stops, repo);
+  const hidden = (repo: string): boolean => stoppedOnEveryRoot(stops, walked, repo);
   const gone = (repo: string) => !listed.has(repo) && covers(walked, repo) && !hidden(repo);
   // This walk searched `dir`: its limits reach it and nothing it stopped at holds it.
   const searchedNow = (dir: string): boolean => covers(walked, dir) && !hidden(dir);
@@ -353,7 +376,9 @@ export function nextArrivalState(
   // A blocked directory joins the unsearched only when no walk searched it before; one searched
   // before keeps its baseline, and its repositories are hidden, not gone, while it is blocked.
   const unsearched = [
-    ...(stored.unsearched ?? []).filter((dir) => !searchedNow(dir)),
+    // Cleared only by a walk that searched it as deep as walks have gone below it: a shallower one
+    // read the directory but not what an earlier, deeper walk would have found inside.
+    ...(stored.unsearched ?? []).filter((dir) => !searchedNow(dir) || depthBelow(walked, dir) < depthBelow(stored.reached, dir)),
     ...blocked.filter((dir) => !searchedBefore(stored, dir)),
   ];
   const next = compact({

@@ -391,48 +391,23 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
   const unique = [...new Map(changes.map((change) => [`${change.adding}|${change.folder}`, change])).values()];
   for (const { folder: asked, adding: trusting } of unique) {
     const folder = resolvedOrSpelled(asked);
-    const want = depthBelow(arrivalState().reached, folder);
-    if (want === -Infinity) continue;
-    let stopped = indexedStopped;
-    if (depthBelow(indexed, folder) < want) {
+    const targets = walkTargets(arrivalState().reached, folder);
+    if (targets.length === 0) continue;
+    const stopped = [...indexedStopped];
+    for (const target of targets) {
+      // The index walked it as far as walks have gone there before: the rescan above stands. And a
+      // root that no longer exists holds nothing to classify; walked, it would read as unreadable.
+      if (depthBelow(indexed, target.root) >= (target.maxDepth ?? Infinity) || !existsSync(target.root)) continue;
       const startedAt = Date.now();
-      const walkKey = `${folder}|${want}`;
-      let deadline: ReturnType<typeof setTimeout> | undefined;
-      let found: { repos: string[]; stopped: string[] } | null = null;
-      // A walk of this folder that timed out is still blocked: another would only pile up beside
-      // it on the same stalled mount, so this change goes ahead as that one did.
-      if (!stuckFolderWalks.has(walkKey)) {
-        const walk = scanReposDetailed([folder], want);
-        try {
-          found = await Promise.race([
-            walk,
-            new Promise<never>((_, reject) => {
-              deadline = setTimeout(() => reject(new ReposScanTimeoutError([folder], SCAN_TIMEOUT_MS)), SCAN_TIMEOUT_MS);
-              deadline.unref?.();
-            }),
-          ]);
-        } catch (error) {
-          if (!(error instanceof ReposScanTimeoutError)) throw error;
-          // Stalled: nothing to classify by, and nothing to refuse for. Remembered until the
-          // blocked walk finally returns, however it ends.
-          const settled: Promise<void> = walk.then(() => undefined, () => undefined).then(() => {
-            if (stuckFolderWalks.get(walkKey) === settled) stuckFolderWalks.delete(walkKey);
-          });
-          stuckFolderWalks.set(walkKey, settled);
-          found = null;
-        } finally {
-          clearTimeout(deadline);
-        }
+      const found = await walkFolderBounded(target);
+      if (!found) continue;
+      for (const repo of found.repos) seen.add(repo);
+      stopped.push(...found.stopped);
+      try {
+        recordWalk(found.repos, [target], startedAt, null, found.stopped);
+      } catch (error) {
+        unsaved(error);
       }
-      if (found) {
-        for (const repo of found.repos) seen.add(repo);
-        try {
-          recordWalk(found.repos, [{ root: folder, maxDepth: Number.isFinite(want) ? want : null }], startedAt, null, found.stopped);
-        } catch (error) {
-          unsaved(error);
-        }
-      }
-      stopped = found?.stopped ?? [];
     }
     if (!trusting) {
       // Stopping trust marks the whole folder, whatever this walk saw. A repository that lands
@@ -455,6 +430,54 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
     if (inside.length > 0 || above.length > 0) throw new TrustChangeBlockedError(asked, [...above, ...inside]);
   }
   return [...seen].sort();
+}
+
+/**
+ * What to walk ahead of a change to `folder`'s trust: the folder itself, as deep as walks have gone
+ * there before, and every root walked on its own inside it that this does not already cover - one
+ * indexed alone and since taken out of the index, say. None when no walk has reached any of it.
+ */
+function walkTargets(reached: readonly WalkedRoot[], folder: string): WalkedRoot[] {
+  const want = depthBelow(reached, folder);
+  const targets: WalkedRoot[] = want === -Infinity ? [] : [{ root: folder, maxDepth: Number.isFinite(want) ? want : null }];
+  for (const root of reached) {
+    if (!root.root.startsWith(`${folder}/`)) continue;
+    if (depthBelow(targets, root.root) >= (root.maxDepth ?? Infinity)) continue;
+    targets.push(root);
+  }
+  return targets;
+}
+
+/**
+ * One walk of `target` ahead of a trust change, given up after `SCAN_TIMEOUT_MS`: null when it
+ * timed out, or when an earlier walk of it that timed out is still blocked - another would only
+ * pile up beside it on the same stalled mount. Remembered until the blocked walk returns.
+ */
+async function walkFolderBounded(target: WalkedRoot): Promise<{ repos: string[]; stopped: string[] } | null> {
+  const depth = target.maxDepth ?? Infinity;
+  const walkKey = `${target.root}|${depth}`;
+  if (stuckFolderWalks.has(walkKey)) return null;
+  const walk = scanReposDetailed([target.root], depth);
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      walk,
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new ReposScanTimeoutError([target.root], SCAN_TIMEOUT_MS)), SCAN_TIMEOUT_MS);
+        deadline.unref?.();
+      }),
+    ]);
+  } catch (error) {
+    if (!(error instanceof ReposScanTimeoutError)) throw error;
+    // Stalled: nothing to classify by, and nothing to refuse for.
+    const settled: Promise<void> = walk.then(() => undefined, () => undefined).then(() => {
+      if (stuckFolderWalks.get(walkKey) === settled) stuckFolderWalks.delete(walkKey);
+    });
+    stuckFolderWalks.set(walkKey, settled);
+    return null;
+  } finally {
+    clearTimeout(deadline);
+  }
 }
 
 /** A path resolved through symlinks, as a walk resolves its roots, or as given when it cannot be. */

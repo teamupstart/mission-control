@@ -712,17 +712,17 @@ test("a clone made after the walk before stopping trust with Keep each, but befo
 test("one Mark seen takes at most 10,000 arrivals: 10,000 are marked, 10,001 are refused and nothing changes", async () => {
   const { TRUSTED_FOLDER_ARRIVALS_SEEN_MAX } = await import("../src/shared/trusted-folders.ts");
   assert.equal(TRUSTED_FOLDER_ARRIVALS_SEEN_MAX, 10_000);
-  // Filler the daemon does not hold, then the one real arrival last, so a cut-off batch would miss it.
-  const batch = (n: number) => [
-    ...Array.from({ length: n - 1 }, (_, i) => ({ path: join(code, "gone", `r${i}`), firstSeenAt: 1 })),
-    { path: repoCli, firstSeenAt: 1_797_000_000_000 },
-  ];
+  // Filler the daemon does not hold, with the one real arrival first or last.
+  const filler = (n: number) => Array.from({ length: n }, (_, i) => ({ path: join(code, "gone", `r${i}`), firstSeenAt: 1 }));
+  const real = { path: repoCli, firstSeenAt: 1_797_000_000_000 };
   await withOneArrival(async (seen) => {
-    const refused = await seen({ arrivals: batch(10_001) });
+    // First, inside the first 10,000: a handler that marked what fits before refusing would mark it.
+    const refused = await seen({ arrivals: [real, ...filler(10_000)] });
     assert.equal(refused.status, 400);
     assert.equal(cliSeen(), false, "a refused batch marks nothing, not even the arrivals inside the limit");
 
-    const accepted = await seen({ arrivals: batch(10_000) });
+    // Last of exactly 10,000: a cut-off batch would miss it.
+    const accepted = await seen({ arrivals: [...filler(9_999), real] });
     assert.equal(accepted.status, 200);
     const view = (await accepted.json()) as TrustedFolderWriteResult;
     assert.equal(view.folders[0]!.coveredRepos.find((c) => c.path === repoCli)!.firstSeenAt, null);
@@ -1189,6 +1189,64 @@ test("a walk before a trust change that times out holds up neither trusting a fo
     assert.ok((arrivalState().trustedWhenUnsearched ?? []).includes(drift), "the removal still marks the folder");
   } finally {
     await stalled.restore();
+  }
+});
+
+test("trusting a folder walks a root indexed on its own inside it before, so a clone made then is not tagged", async () => {
+  // `group/team` was indexed alone, then taken out of the index; `group` itself was never walked.
+  const group = join(home, "group");
+  const team = join(group, "team");
+  git("init", "-q", join(team, "existing"));
+  mkdirSync(join(home, "group-elsewhere"), { recursive: true });
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/group/team" }] });
+  await listRepos({ rescan: true });
+  setRepoIndexConfig({ directories: [{ path: "~/group-elsewhere" }] });
+  await listRepos({ rescan: true });
+  // Cloned while nothing trusts it, then the folder above is trusted with no walk in between.
+  const before = join(team, "cloned-before");
+  git("init", "-q", before);
+  assert.equal((await folders("POST", { path: group })).status, 200);
+  const after = join(team, "cloned-after");
+  git("init", "-q", after);
+  setRepoIndexConfig({ directories: [{ path: "~/group" }] });
+  await listRepos({ rescan: true });
+  assert.equal(arrivalState().arrivals[before], undefined, "landed before the folder was trusted");
+  assert.equal(arrivalState().arrivals[after]?.seen, false, "landed after");
+});
+
+test("trusting a folder is not refused for a root walked inside it before that has since been removed", async () => {
+  const parent = join(home, "parent-of-removed");
+  const removed = join(parent, "removed");
+  git("init", "-q", join(removed, "r"));
+  mkdirSync(join(home, "parent-elsewhere"), { recursive: true });
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/parent-of-removed/removed" }] });
+  await listRepos({ rescan: true });
+  setRepoIndexConfig({ directories: [{ path: "~/parent-elsewhere" }] });
+  await listRepos({ rescan: true });
+  rmSync(removed, { recursive: true, force: true });
+  assert.equal((await folders("POST", { path: parent })).status, 200);
+});
+
+test("a grant change adding a too-broad entry is refused for that, without walking what is below it", async () => {
+  // A root inside home that was walked before and cannot be read now: walking home for the
+  // addition would refuse it as unreadable instead of as too broad.
+  const locked = join(home, "locked-root");
+  git("init", "-q", join(locked, "r"));
+  mkdirSync(join(home, "locked-elsewhere"), { recursive: true });
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/locked-root" }] });
+  await listRepos({ rescan: true });
+  setRepoIndexConfig({ directories: [{ path: "~/locked-elsewhere" }] });
+  await listRepos({ rescan: true });
+  chmodSync(locked, 0o000);
+  try {
+    const res = await grants({ changes: [{ grant: "inspector", add: [home] }] });
+    assert.equal(res.status, 400);
+    assert.match(((await res.json()) as { error: string }).error, /at or above your home directory/);
+  } finally {
+    chmodSync(locked, 0o755);
   }
 });
 

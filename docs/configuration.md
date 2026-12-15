@@ -665,7 +665,9 @@ tagged. Nothing can tell it from a clone made just after the grant, it was not i
 confirmed, and leaving it untagged would leave such a clone silently trusted. If what the walk finds cannot be saved, trusting a folder is refused with that reason and
 nothing changes, while stopping trust still goes ahead, since removing trust matters more than the
 tag; arrivals there since the last saved walk are then not tagged. If the walk cannot run at all,
-as on a stalled mount, either change goes ahead. A `POST /api/trust/grants` that both adds and
+as on a stalled mount, either change goes ahead. Trusting then errs toward tagging, as it does
+for a clone made while the grant is written: a repository that landed since the last saved walk
+is tagged once a walk reaches it, since nothing recorded whether it came before the grant. A `POST /api/trust/grants` that both adds and
 removes folder entries applies its removals even when its additions are refused, and answers the
 refusal with the lists as they now stand. To keep one out, move it out of the folder or stop trusting the
 folder.

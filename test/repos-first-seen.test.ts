@@ -283,6 +283,33 @@ test("inside a known repository is not searched: a repository nested there is th
   assert.deepEqual(second.arrivals, { "/w/outer/team/new": unseen(200) });
 });
 
+test("with overlapping roots, a root walked from inside a repository searches what the root above stops at", () => {
+  // `/w` stops at the repository `/w/outer`; `/w/outer/team` is indexed on its own and searched.
+  const roots = [{ root: "/w", maxDepth: null }, { root: "/w/outer/team", maxDepth: null }];
+  const stored = { arrivals: { "/w/outer/team/old": unseen(50) }, known: ["/w/outer", "/w/outer/team/old"], reached: roots };
+  // A clone below `team` is an arrival: the `team` root searched there, whatever `/w` stopped at.
+  const cloned = nextArrivalState(stored, ["/w/outer", "/w/outer/team/new", "/w/outer/team/old"], roots, 100)!;
+  assert.deepEqual(cloned.arrivals["/w/outer/team/new"], unseen(100));
+  // And one deleted below `team` is gone: the `team` walk searched there and did not find it.
+  const deleted = nextArrivalState(stored, ["/w/outer"], roots, 100)!;
+  assert.equal(deleted.arrivals["/w/outer/team/old"], undefined);
+  assert.ok(!deleted.known.includes("/w/outer/team/old"));
+  // With only `/w` walked, the same repository is hidden below the stop, not gone.
+  const hidden = nextArrivalState(stored, ["/w/outer"], [roots[0]!], 100);
+  assert.equal((hidden ?? stored).arrivals["/w/outer/team/old"]?.at, 50);
+});
+
+test("a shallow walk keeps a directory unsearched until a walk reaches as deep as walks have gone below it", () => {
+  const stored = { arrivals: {}, known: [], reached: [{ root: "/w", maxDepth: null }], unsearched: ["/w/locked"] };
+  // Readable now, but walked one level deep: nothing below `/w/locked` was searched.
+  const shallow = nextArrivalState(stored, [], [{ root: "/w", maxDepth: 1 }], 100) ?? stored;
+  assert.deepEqual(shallow.unsearched, ["/w/locked"]);
+  // The first full search of it: what it finds is the baseline.
+  const full = nextArrivalState(shallow, ["/w/locked/deep/old"], W, 200)!;
+  assert.deepEqual(full.arrivals, {});
+  assert.equal(full.unsearched, undefined);
+});
+
 test("an arrival already recorded keeps its time and whether it was seen", () => {
   // Recorded, but missing from the baseline (a baseline written before the arrival's own write).
   const stored = (seen: boolean) => ({ arrivals: { "/w/b": { at: 50, seen } }, known: ["/w/a"], reached: W });

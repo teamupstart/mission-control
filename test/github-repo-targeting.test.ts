@@ -100,8 +100,8 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
     { fn: "readRecoveryApi", argv: '["api", "--hostname", "github.com", "-H", "Cache-Control: no-cache", endpoint, ...args]', how: "explicit", why: "Inspector review recovery: each caller passes a `repos/<owner>/<repo>/...` REST path or GraphQL `owner`/`repo` variables parsed from the PR URL or its recorded repository" },
   ],
   "src/server/pr.ts": [
-    { fn: "listOpen", argv: "args", how: "resolver", why: "prListArgs passes --repo from checkoutGitHubRepository and can constrain the open PR lookup to the intended base" },
-    { fn: "queryUniqueOpenPrUrl", argv: '["repo", "view", repo.repo, "--json", "defaultBranchRef"]', how: "resolver", why: "the same resolved repository is passed to repo view to disambiguate open PRs by its default branch" },
+    { fn: "listOpen", argv: "args", how: "explicit", why: "the publication verifier passes its checkout's GitHub origin to prListArgs" },
+    { fn: "queryUniqueOpenPrUrl", argv: '["repo", "view", repository, "--json", "defaultBranchRef"]', how: "explicit", why: "the same publication repository supplies the default branch for disambiguating open PRs" },
     { fn: "queryPr", argv: "prListArgs(branch, repo.repo, search)", how: "resolver", why: "the episode search; `--repo` from `checkoutGitHubRepository`, no gh call when it fails" },
     { fn: "queryPr", argv: "prListArgs(branch, repo.repo)", how: "resolver", why: "`--repo` from `checkoutGitHubRepository`; no gh call when it fails" },
     { fn: "queryPrUrl", argv: '["pr", "view", url, "--json", "state,mergedAt,mergeCommit"]', how: "url", why: "the adopted PR's URL" },

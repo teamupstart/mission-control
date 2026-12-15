@@ -906,12 +906,12 @@ and blocking release any sibling repository's held feedback. See the
 for the proof and continuation rules.
 
 Mission Control can also discover an open pull request through its branch poller, including one
-opened through GitHub's API or web UI. The poller's result triggers a fresh branch lookup. When
-multiple open PRs share that branch, the workflow continues only if exactly one targets the
-intended base. Before adopting a discovered PR or a PR the session supplies by URL during the
-publication handoff, the daemon verifies the repository, source branch, intended base, and
-reviewed content. If the published commit differs from the bound checkout's HEAD, GitHub's tree
-for the exact PR head must match the reviewed tree.
+opened through GitHub's API or web UI. The poller's result triggers a fresh branch lookup in the
+bound checkout's GitHub origin. When multiple open PRs share that branch, the workflow continues
+only if exactly one targets the intended base. Before adopting a discovered PR or a PR the session
+supplies by URL during the publication handoff, the daemon verifies the repository, source branch,
+intended base, and reviewed content. If the published commit differs from the bound checkout's HEAD,
+GitHub's tree for the exact PR head must match the reviewed tree.
 Transient GitHub failures leave the action waiting for another observation. In **Runs**, choose
 **Recheck pull request** to look for a new or reopened pull request without resending the
 instruction or starting another review. If a check is already in progress, the requested lookup

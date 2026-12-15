@@ -132,11 +132,9 @@ export function prListArgs(branch: string, repo: string, search?: string, state:
 }
 
 /** Find the sole open candidate on the reviewed base before verifying publication. */
-export async function queryUniqueOpenPrUrl(cwd: string, branch: string, baseBranch?: string): Promise<string | null> {
-  const repo = await checkoutGitHubRepository(cwd);
-  if (!repo.ok) return null;
+export async function queryUniqueOpenPrUrl(cwd: string, branch: string, repository: string, baseBranch?: string): Promise<string | null> {
   const listOpen = async (base?: string): Promise<unknown> => {
-    const args = prListArgs(branch, repo.repo, undefined, "open");
+    const args = prListArgs(branch, repository, undefined, "open");
     if (base) args.push("--base", base);
     const result = await run(ghBin(), args, { cwd, timeoutMs: 8000 });
     return result.code === 0 ? JSON.parse(result.stdout) as unknown : null;
@@ -146,7 +144,7 @@ export async function queryUniqueOpenPrUrl(cwd: string, branch: string, baseBran
     // When the base is the default, first try the cheap branch lookup. Multiple matches
     // require GitHub's current default and a server-side base filter before the result limit.
     if (!baseBranch && Array.isArray(rows) && rows.length > 1) {
-      const result = await run(ghBin(), ["repo", "view", repo.repo, "--json", "defaultBranchRef"], { cwd, timeoutMs: 8000 });
+      const result = await run(ghBin(), ["repo", "view", repository, "--json", "defaultBranchRef"], { cwd, timeoutMs: 8000 });
       if (result.code !== 0) return null;
       const defaultBranch = (JSON.parse(result.stdout) as { defaultBranchRef?: { name?: unknown } } | null)?.defaultBranchRef?.name;
       if (typeof defaultBranch !== "string" || !defaultBranch) return null;

@@ -380,7 +380,7 @@ export class WorkflowPullRequestWriting {
     if (!isDeepStrictEqual(publication, this.publicationCheckout(binding, reviewedBase, pinnedScope))) {
       return { kind: "failed", detail: "The pull request checkout or intended base changed during verification. Verify the publication again." };
     }
-    if (result.kind !== "verified" || result.headOid === head) return result;
+    if (result.kind !== "verified") return result;
     // A newer observation can supersede the head read before draft and comment verification finished.
     const target = parsePrUrl(url);
     const poll = this.polledPublicationTarget(binding.sessionId, publication.scope, branch);
@@ -455,18 +455,18 @@ export class WorkflowPullRequestWriting {
     const reviewedBase = snapshotBase(submission);
     const intendedBase = this.publicationForScope(binding, scope, reviewedBase).target.base;
     if (intendedBase.kind === "unknown") throw refuse();
+    const repository = await checkoutGitHubOrigin(scope.checkout);
+    if (!repository) throw refuse();
     const url = policy.kind === "session_request" ? policy.url
-      : await queryUniqueOpenPrUrl(scope.checkout, branch, intendedBase.kind === "branch" ? intendedBase.name : undefined);
+      : await queryUniqueOpenPrUrl(scope.checkout, branch, repository, intendedBase.kind === "branch" ? intendedBase.name : undefined);
     const target = url ? parsePrUrl(url) : null;
-    if (!target || !Number.isSafeInteger(target.number)) throw refuse();
-    const repository = `${target.owner}/${target.repo}`.toLowerCase();
+    if (!target || !Number.isSafeInteger(target.number)
+      || `${target.owner}/${target.repo}`.toLowerCase() !== repository) throw refuse();
     const targetKey = `${repository}#${target.number}`;
     if (!permitsAdoption(known, targetKey, policy, known)) throw refuse();
 
-    const [origin, checkoutHead] = await Promise.all([
-      checkoutGitHubOrigin(scope.checkout), readWorkflowRepositoryHead(scope.checkout),
-    ]);
-    if (origin !== repository || checkoutHead?.branch !== branch || !checkoutHead.headOid) throw refuse();
+    const checkoutHead = await readWorkflowRepositoryHead(scope.checkout);
+    if (checkoutHead?.branch !== branch || !checkoutHead.headOid) throw refuse();
     const match = await fetchPr(scope.checkout, target.owner, target.repo, target.number);
     const pr = match.value;
     if (!match.ok || !pr || pr.state !== "OPEN"
@@ -483,7 +483,7 @@ export class WorkflowPullRequestWriting {
     const liveSession = this.registry.getSession(session.id);
     const current = liveSession && this.currentPublicationHandoff(liveSession, repoSlot);
     if (latestHead?.headOid !== checkoutHead.headOid || latestHead.branch !== branch
-      || latestOrigin !== origin || !liveSession || current?.deliveryId !== handoff.deliveryId || current.scope.episode !== scope.episode
+      || latestOrigin !== repository || !liveSession || current?.deliveryId !== handoff.deliveryId || current.scope.episode !== scope.episode
       || current.scope.checkout !== scope.checkout) throw refuse();
     const publication = this.publicationForScope(current.binding, current.scope, reviewedBase);
     if (!isDeepStrictEqual(publication.target.base, intendedBase)) throw refuse();

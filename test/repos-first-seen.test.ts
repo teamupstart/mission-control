@@ -26,6 +26,7 @@ import {
   clearArrivalState,
   markArrivalsSeen,
   markTrustedWhenUnsearched,
+  noteGrantKinds,
   writeArrivalState,
   nextArrivalState,
   repoFirstSeen,
@@ -318,6 +319,27 @@ test("a trusted-when-unsearched mark is cleared only by a walk that started afte
   const later = nextArrivalState(stored, [], W, 110)!;
   assert.equal(later.trustedWhenUnsearched, undefined);
   assert.equal(later.trustedWhenUnsearchedSince, undefined);
+});
+
+test("a walk that started before an arrival was recorded never drops it", () => {
+  const stored = { arrivals: { "/w/new": unseen(200) }, known: ["/w/a", "/w/new"], reached: W, lastAt: 200 };
+  // Listed before the clone landed, folded after a newer walk recorded it.
+  const older = nextArrivalState(stored, ["/w/a"], W, 150) ?? stored;
+  assert.deepEqual(older.arrivals["/w/new"], unseen(200));
+  assert.ok(older.known.includes("/w/new"));
+  // A walk that started after it, and does not find it, finds it gone.
+  const later = nextArrivalState(stored, ["/w/a"], W, 250)!;
+  assert.equal(later.arrivals["/w/new"], undefined);
+  assert.ok(!later.known.includes("/w/new"));
+});
+
+test("grant kinds are recorded, carried through walks, and a path trusted as a folder leaves them", () => {
+  noteGrantKinds({ repositories: ["/x/repo"] });
+  assert.deepEqual(arrivalState().repositoryGrants, ["/x/repo"]);
+  const walked = nextArrivalState(arrivalState(), ["/w/a"], W, 100)!;
+  assert.deepEqual(walked.repositoryGrants, ["/x/repo"], "a walk keeps them");
+  noteGrantKinds({ folders: ["/x/repo"] });
+  assert.equal(arrivalState().repositoryGrants, undefined);
 });
 
 test("a raised depth limit that meets a blocked directory leaves what is below it unsearched", () => {

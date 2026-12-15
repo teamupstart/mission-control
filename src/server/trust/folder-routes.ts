@@ -18,8 +18,8 @@ import { parseBody } from "../http-body.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { stripTrailingSlash } from "@shared/allowlist.ts";
 import { canonicalize, expandHome } from "../repo-index-config.ts";
-import { broadAllowlistEntryRefusal } from "./folder-validation.ts";
-import { arrivalState, knownRepositoryDirs, markArrivalsSeen, setArrivalTrustSource } from "../repo-first-seen.ts";
+import { broadAllowlistEntryRefusal, isFolderDirectory, isRepositoryDirectory } from "./folder-validation.ts";
+import { arrivalState, knownRepositoryDirs, markArrivalsSeen, noteGrantKinds, setArrivalTrustSource } from "../repo-first-seen.ts";
 import { isScanUnavailable, listRepos, resolveTaskRepoRoot, walkBeforeTrustChange, type WalkResult } from "../repos.ts";
 import { ArrivalRecordUnavailableError, TrustChangeBlockedError, type TrustChange } from "./trust-change.ts";
 import {
@@ -77,7 +77,9 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     const refused = await walkUnderCurrentTrust(c, [{ folder: canonicalize(expandHome(parsed.data.path.trim())), adding: true }]);
     if (refused) return refused;
     const before = getForemanConfig();
-    return answer(c, trustFolder(parsed.data.path), before);
+    const write = trustFolder(parsed.data.path);
+    if (write.ok) recordGrantKinds({ folders: [canonicalize(expandHome(parsed.data.path.trim()))] });
+    return answer(c, write, before);
   });
 
   app.delete("/api/trust/folders", gate, async (c) => {
@@ -105,7 +107,9 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
       : found.complete ? [...new Set([...found.repos, ...read.filter(hidden)])].sort()
       : [...new Set([...read, ...found.repos])].sort();
     const before = getForemanConfig();
-    return answer(c, untrustFolder(parsed.data.path, { keepRepositories: parsed.data.keepRepositories, repos }), before);
+    const write = untrustFolder(parsed.data.path, { keepRepositories: parsed.data.keepRepositories, repos });
+    if (write.ok && parsed.data.keepRepositories) recordGrantKinds({ repositories: repos });
+    return answer(c, write, before);
   });
 
   // Mark seen: the arrivals the pane showed tagged new stop being new, each one only while it is
@@ -156,6 +160,7 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     const before = getForemanConfig();
     const write = trustRepository(resolved);
     if (!write.ok) return c.json({ error: write.error }, write.status);
+    recordGrantKinds({ repositories: [resolved] });
     committed(write, before);
     return c.json({ repoRoot: resolved, changed: write.changed } satisfies TrustedRepositoryWriteResult);
   });
@@ -199,6 +204,9 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     const before = getForemanConfig();
     const write = changeGrants(parsed.data.changes);
     if (!write.ok) return c.json({ error: write.error }, write.status);
+    // What each added entry is, read here where the write already reads the disk, never in a fold.
+    const added = [...new Set(parsed.data.changes.flatMap(({ add }) => add.map(stripTrailingSlash)))];
+    recordGrantKinds({ repositories: added.filter(isRepositoryDirectory), folders: added.filter(isFolderDirectory) });
     committed(write, before);
     return c.json({ lists: grantLists() } satisfies TrustGrantChangesResult);
   });
@@ -233,6 +241,15 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
       if (error instanceof ArrivalRecordUnavailableError) return { status: 503, message: error.message, partial: error.partial };
       if (error instanceof TrustChangeBlockedError) return { status: 409, message: error.message, partial: error.partial };
       throw error;
+    }
+  }
+
+  /** `noteGrantKinds`, logged rather than failing a grant write that has already committed. */
+  function recordGrantKinds(kinds: { repositories?: readonly string[]; folders?: readonly string[] }): void {
+    try {
+      noteGrantKinds(kinds);
+    } catch (error) {
+      console.warn(`[trust] could not record which grants are repositories, so a clone nested in one granted outside the index may be tagged new: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

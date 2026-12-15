@@ -69,6 +69,7 @@ const ArrivalStateSchema = z.strictObject({
   unsearched: z.array(z.string()).optional(),
   trustedWhenUnsearched: z.array(z.string()).optional(),
   trustedWhenUnsearchedSince: z.record(z.string(), z.number()).optional(),
+  repositoryGrants: z.array(z.string()).optional(),
   lastAt: z.number().optional(),
 });
 
@@ -187,6 +188,13 @@ export interface ArrivalState {
    */
   trustedWhenUnsearchedSince?: Record<string, number>;
   /**
+   * Grant entries Trust wrote as one repository's own grant (the Dispatch trust card, a grant
+   * change adding a repository, Keep each). A walk tells a repository's own entry from a folder by
+   * the repositories it knows, and one granted outside every indexed root is not among them; this
+   * names it without reading the disk. An entry later trusted as a folder leaves it. Sorted.
+   */
+  repositoryGrants?: string[];
+  /**
    * The latest time any arrival was recorded at. Every new arrival is stamped strictly after it,
    * so no two arrivals - least of all one at a path and its re-arrival there - ever share a time,
    * and a Mark seen for one can never match another (`withArrivalsSeen`). Absent until the first.
@@ -243,7 +251,7 @@ export function skippedByWalk(name: string): boolean {
 
 /** `state` without its optional lists when they are empty, so equal states compare equal. */
 function compact(state: ArrivalState): ArrivalState {
-  const { unsearched, trustedWhenUnsearched, trustedWhenUnsearchedSince, ...rest } = state;
+  const { unsearched, trustedWhenUnsearched, trustedWhenUnsearchedSince, repositoryGrants, ...rest } = state;
   const since = Object.fromEntries(Object.entries(trustedWhenUnsearchedSince ?? {})
     .filter(([dir]) => trustedWhenUnsearched?.includes(dir))
     .sort(([a], [b]) => a.localeCompare(b)));
@@ -252,6 +260,7 @@ function compact(state: ArrivalState): ArrivalState {
     ...(unsearched && unsearched.length > 0 ? { unsearched: [...unsearched].sort() } : {}),
     ...(trustedWhenUnsearched && trustedWhenUnsearched.length > 0 ? { trustedWhenUnsearched: [...trustedWhenUnsearched].sort() } : {}),
     ...(Object.keys(since).length > 0 ? { trustedWhenUnsearchedSince: since } : {}),
+    ...(repositoryGrants && repositoryGrants.length > 0 ? { repositoryGrants: [...new Set(repositoryGrants)].sort() } : {}),
   };
 }
 
@@ -381,7 +390,10 @@ export function nextArrivalState(
   // From the repository's own directory up: one the walk could not read, or whose metadata it
   // could not read, is as unsearched as one below a stop.
   const hidden = (repo: string): boolean => stoppedOnEveryRoot(stops, walked, repo);
-  const gone = (repo: string) => !listed.has(repo) && covers(walked, repo) && !hidden(repo);
+  // Never one recorded arriving after this walk started: a newer walk found it, after this one
+  // may have passed where it is. A later walk that searches there can still find it gone.
+  const newer = (repo: string): boolean => (stored.arrivals[repo]?.at ?? -Infinity) > at;
+  const gone = (repo: string) => !listed.has(repo) && covers(walked, repo) && !hidden(repo) && !newer(repo);
   // This walk searched `dir`: its limits reach it and nothing it stopped at holds it.
   const searchedNow = (dir: string): boolean => covers(walked, dir) && !hidden(dir);
   const known = new Set(stored.known);
@@ -427,6 +439,7 @@ export function nextArrivalState(
     // And only a walk that started after the mark was placed clears any of it.
     ...handedDownMarks(stored, (dir) => searchedNow(dir) && depthBelow(walked, dir) >= depthBelow(stored.reached, dir), stops, at),
     ...(lastAt === undefined ? {} : { lastAt }),
+    ...(stored.repositoryGrants ? { repositoryGrants: stored.repositoryGrants } : {}),
   });
   const was = compact({ ...stored, known: [...stored.known].sort(), reached: widen(stored.reached, []) });
   return JSON.stringify(next) === JSON.stringify(was) ? null : next;
@@ -452,7 +465,22 @@ export function setArrivalTrustSource(source: (repositories: ReadonlySet<string>
 
 /** The directories of the repositories `state` knows: what a grant entry is when it is not a folder. */
 export function knownRepositoryDirs(state: Readonly<ArrivalState>, also: readonly string[] = []): Set<string> {
-  return new Set([...state.known, ...also].map(repoDir));
+  return new Set([...state.known, ...also, ...(state.repositoryGrants ?? [])].map(repoDir));
+}
+
+/**
+ * Record which grant entries Trust just wrote as a repository's own grant and which as a folder
+ * (`ArrivalState.repositoryGrants`). Synchronous; a failed write throws, and the caller logs it:
+ * the grant itself stands either way.
+ */
+export function noteGrantKinds(kinds: { repositories?: readonly string[]; folders?: readonly string[] }): void {
+  const state = arrivalStateForWrite();
+  const folders = new Set(kinds.folders ?? []);
+  const next = compact({
+    ...state,
+    repositoryGrants: [...(state.repositoryGrants ?? []).filter((entry) => !folders.has(entry)), ...(kinds.repositories ?? [])],
+  });
+  if (JSON.stringify(next) !== JSON.stringify(compact(state))) writeArrivalState(next);
 }
 
 /** Whether a trusted folder entry covers what is inside `dir` right now: the folder or one above it. */

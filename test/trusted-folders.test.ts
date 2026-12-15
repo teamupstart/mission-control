@@ -1400,6 +1400,25 @@ test("trusting a folder is refused for a part searched before at a lower depth l
   }
 });
 
+test("a repository granted on its own outside the index is no trusted folder for a clone nested in it", async () => {
+  const outside = join(home, "outside-repo");
+  const team = join(outside, "team");
+  git("init", "-q", outside);
+  mkdirSync(team, { recursive: true });
+  clearArrivalState();
+  // Granted from the Dispatch trust card; no index root lists it, only one inside it.
+  assert.equal((await request("/api/trust/repositories", "POST", { path: outside })).status, 200);
+  setRepoIndexConfig({ directories: [{ path: "~/outside-repo/team" }] });
+  await listRepos({ rescan: true });
+  const nested = join(team, "nested");
+  git("init", "-q", nested);
+  await listRepos({ rescan: true });
+  assert.ok((await listRepos()).includes(nested));
+  assert.equal(arrivalState().arrivals[nested], undefined, "a repository's own grant is not a trusted folder");
+  rmSync(outside, { recursive: true, force: true });
+  clearArrivalState();
+});
+
 test("stopping trust with Keep each keeps the grant of a repository below a directory the walk cannot read", async () => {
   clearArrivalState();
   const area = join(code, "locked-area");

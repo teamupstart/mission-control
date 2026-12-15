@@ -887,16 +887,20 @@ export class WorktreeLeftovers {
         if (!current || current.adminDir !== target.path || !current.view.removable) {
           throw new LeftoverRefusal(`the registration at ${target.path} changed before it was removed`);
         }
-        // Read again right before the delete: still unlocked, still naming the same missing checkout.
-        if ((await absent(join(current.adminDir, "locked"))) !== true ||
-          await readGitdirFile(join(current.adminDir, "gitdir")).catch(() => null) !== current.gitdirTarget ||
-          (await absent(current.gitdirTarget)) !== true || (await absent(dirname(current.gitdirTarget))) !== true) {
-          throw new LeftoverRefusal(`the registration at ${target.path} changed before it was removed`);
-        }
-        const busy = await this.occupied(current.adminDir);
-        if (busy) throw new LeftoverRefusal(busy);
+        // Read again right before the delete: still unlocked, still naming the same missing
+        // checkout, and nothing in it. A hold runs the same proof again at the move itself.
+        const stillDead = async (): Promise<string | null> => {
+          if ((await absent(join(current.adminDir, "locked"))) !== true ||
+            await readGitdirFile(join(current.adminDir, "gitdir")).catch(() => null) !== current.gitdirTarget ||
+            (await absent(current.gitdirTarget)) !== true || (await absent(dirname(current.gitdirTarget))) !== true) {
+            return `the registration at ${target.path} changed before it was removed`;
+          }
+          return await this.occupied(current.adminDir);
+        };
+        const blocked = await stillDead();
+        if (blocked) throw new LeftoverRefusal(blocked);
         try {
-          if (disposal) await disposal(current.adminDir, current.adminDir, "registration");
+          if (disposal) await disposal(current.adminDir, current.adminDir, "registration", stillDead);
           else await this.deps.remove(current.adminDir);
         } catch (error) {
           throw new LeftoverRefusal(error instanceof Error && disposal

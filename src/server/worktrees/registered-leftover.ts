@@ -102,6 +102,10 @@ export async function linkEscaping(root: string, limit = LINK_WALK_LIMIT): Promi
   let seen = 0;
   while (pending.length > 0) {
     const dir = pending.pop()!;
+    // Listed as a folder, but opened later by name: one replaced by a link meanwhile would be
+    // followed by `opendir`, out of the checkout. Confirm it is still a real folder first.
+    const now = await lstat(dir).catch(() => null);
+    if (!now || now.isSymbolicLink() || !now.isDirectory()) return `${relative(root, dir) || "."} changed while it was being checked`;
     let handle;
     try {
       handle = await opendir(dir);

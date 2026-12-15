@@ -386,7 +386,20 @@ export class WorktreeSweep {
   }
 
   /** Put one held leftover back where it was taken from. */
-  async restore(id: string): Promise<HeldCheckoutView> {
+  private restoreChain: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Restores run one after another, each as one unit: the lookup, the restored record, the move
+   * back and any rollback. Two overlapping restores of one item cannot interleave, so the one
+   * that finds nothing to move never rolls back the record the other one's restore wrote.
+   */
+  restore(id: string): Promise<HeldCheckoutView> {
+    const result = this.restoreChain.then(() => this.restoreNow(id));
+    this.restoreChain = result.catch(() => {});
+    return result;
+  }
+
+  private async restoreNow(id: string): Promise<HeldCheckoutView> {
     // Recorded first: once the move back happens, the path is the operator's, and a stop between
     // the move and a later write must not leave it for the next sweep to take again.
     const entry = (await this.deps.holding.list()).find((item) => item.id === id);

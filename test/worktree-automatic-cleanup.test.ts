@@ -712,6 +712,46 @@ test("paths, spaces and all, never reach a sweep's stored reasons", () => {
     "a path inside the checkout is the operator's clue, not a home path");
 });
 
+test("two overlapping restores of one item run in turn, and the refused one never undoes the other's record", async (t) => {
+  const clock = { now: 1_900_000_000_000 };
+  const dir = root(t, "restore-overlap-");
+  const area = holding(dir, clock);
+  const w = sweepWorld(t, "on", { now: () => clock.now, holding: area });
+  await w.sweep.run("manual");
+  const [held] = await area.list();
+  const results = await Promise.allSettled([w.sweep.restore(held!.id), w.sweep.restore(held!.id)]);
+  assert.deepEqual(results.map((r) => r.status), ["fulfilled", "rejected"], "the first restores, the second finds nothing held");
+  assert.deepEqual(w.state().restored.map((item) => item.path), [held!.originalPath], "the first restore's record survives the second's refusal");
+});
+
+test("a dead registration is proved again at the move: a checkout that reappears during preparation keeps its registration", async (t) => {
+  const w = leftoverWorld(t);
+  const gone = join(w.dir, "elsewhere", "deleted-by-hand");
+  gitIn(w.repo, "worktree", "add", "--detach", gone);
+  rmSync(join(w.dir, "elsewhere"), { recursive: true });
+  const registration = (await w.leftovers.inventory()).registrations[0]!;
+  const late = new WorktreeHolding({
+    root: join(w.dir, "holding-registration"), now: () => Date.now(), remove: async (at) => rmSync(at, { recursive: true }),
+    // The checkout reappears while the holding area measures and records the registration.
+    measure: async () => { mkdirSync(gone, { recursive: true }); return 1; },
+  });
+  const disposal = async (source: string, original: string, kind: "folder" | "registration", beforeMove?: () => Promise<string | null>) => {
+    await late.hold({ source, originalPath: original, kind, class: "leftover", holdMs: 3 * DAY, beforeMove });
+  };
+  const outcome = await w.operations.automaticLeftover({ action: "pruneRegistrations", registrationIds: [registration.id] }, disposal);
+  assert.equal(outcome.kind, "skipped", JSON.stringify(outcome));
+  assert.ok(existsSync(registration.path), "the administrative folder is where Git keeps it");
+  assert.deepEqual(readdirSync(join(w.dir, "holding-registration")), [], "no holding entry is left behind");
+});
+
+test("the link walk never opens a folder that became a link", async (t) => {
+  const dir = root(t, "walk-replaced-");
+  mkdirSync(join(dir, "outside"));
+  symlinkSync(join(dir, "outside"), join(dir, "looks-like-a-folder"));
+  // What the walk sees when a queued folder was swapped for a link before it opened it.
+  assert.equal(await linkEscaping(join(dir, "looks-like-a-folder")), ". changed while it was being checked");
+});
+
 test("a purge asks before every entry, so it stops where it is told to", async (t) => {
   const dir = root(t, "purge-stops-");
   const clock = { now: 1_900_000_000_000 };

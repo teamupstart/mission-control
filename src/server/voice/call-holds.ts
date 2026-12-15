@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { longAnswerLevel } from "@shared/voice-direct-answers.ts";
 import {
   CALL_HOLD_LIMIT, estimatedSpeechMs, HELD_LINE_KINDS, type CallHoldList, type CallHoldSummary, type HeldLine,
 } from "@shared/voice-call-holds.ts";
@@ -24,14 +25,15 @@ export interface CallHoldStore {
 
 interface Row {
   id: string; held_at: number; speaker: string; name: string; voice_id: string; kind: string; text: string;
-  estimated_ms: number; read_at: number | null;
+  estimated_ms: number; read_at: number | null; spoken_level: string | null;
 }
 
 function lineFromRow(row: Row): HeldLine | null {
   const kind = HELD_LINE_KINDS.find(candidate => candidate === row.kind);
   if (!kind) return null;
+  const level = longAnswerLevel(row.spoken_level);
   return { id: row.id, heldAt: row.held_at, speaker: row.speaker, name: row.name, voiceId: row.voice_id, kind,
-    text: row.text, estimatedMs: row.estimated_ms, readAt: row.read_at };
+    text: row.text, ...(level && { level }), estimatedMs: row.estimated_ms, readAt: row.read_at };
 }
 
 export function databaseCallHoldStore(): CallHoldStore {
@@ -45,9 +47,9 @@ export function databaseCallHoldStore(): CallHoldStore {
       return { lines: rows.flatMap(row => lineFromRow(row) ?? []), dropped: state?.dropped ?? 0 };
     },
     insert(line) {
-      openDb().prepare(`INSERT INTO voice_call_holds (id, held_at, speaker, name, voice_id, kind, text, estimated_ms, read_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(line.id, line.heldAt, line.speaker, line.name, line.voiceId, line.kind,
-        line.text, line.estimatedMs, line.readAt);
+      openDb().prepare(`INSERT INTO voice_call_holds (id, held_at, speaker, name, voice_id, kind, text, estimated_ms, read_at, spoken_level)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(line.id, line.heldAt, line.speaker, line.name, line.voiceId, line.kind,
+        line.text, line.estimatedMs, line.readAt, line.level ?? null);
     },
     remove(ids) {
       if (ids.length) openDb().prepare(`DELETE FROM voice_call_holds WHERE id IN (${placeholders(ids)})`).run(...ids);
@@ -104,7 +106,7 @@ export interface CallHoldDeps {
   player?: HeldLinePlayer;
 }
 
-export type HeldLineInput = Pick<HeldLine, "speaker" | "name" | "voiceId" | "kind" | "text">;
+export type HeldLineInput = Pick<HeldLine, "speaker" | "name" | "voiceId" | "kind" | "text" | "level">;
 
 export class CallHoldQueue {
   private lines: HeldLine[] = [];

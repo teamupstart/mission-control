@@ -886,7 +886,7 @@ deadline, one execution reservation and at most one copied-login reread.
 
 ### Checkpoints
 
-Schema 153 adds `workflow_inspector_operations` and `workflow_inspector_units`.
+Schema 154 adds `workflow_inspector_operations` and `workflow_inspector_units`.
 The operation stores the manifest root, snapshot and identity digests, generation,
 deadline, allowance, progress, active call, retry count, gap and final receipt.
 The supported call roles are single, content, group and integration. Page references are hashes and ordinals into the reproducible inventory.

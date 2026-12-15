@@ -2579,9 +2579,14 @@ Completion acknowledgment, inbox question and decision form announcements, and r
 announcements. A line already playing when the call starts stops through the listener's stop
 handshake and is held whole; lines waiting behind it are held too. A line its producer would no
 longer speak (stale, speaker muted, switched off, over the spoken-line budget) is not held, and nothing is
-held while **Speak replies aloud** is off. Microphone mute does not prevent holding replies during a call. Each line
-keeps the speaker's call sign (or display name), the time, a kind, its words and an estimated play
-length:
+held while **Speak replies aloud** is off. Microphone mute does not prevent holding replies during a call.
+
+Detailed and Extended answers keep their original words and length setting, even after a restart.
+Play reads them sentence by sentence. If **Spoken answer length** is now off or the listener
+cannot play parts, the answer stays unread and the panel explains why.
+
+Each line keeps the speaker's call sign (or display name), the time, its words, an estimated play
+length and one of the following kinds.
 
 | Kind | Held for |
 | --- | --- |
@@ -2596,7 +2601,13 @@ and **Play sample** answers "A call is in progress. Play a sample after it ends.
 **The tray and the panel.** While the call holds lines the menu bar title reads "4 held", and
 after the call "4 to play". The tray menu adds **Held Replies: 4 held** (or **to play**), which
 opens the tray popover with the held list above Recently heard. The same list shows at the top
-of **Settings > Voice > Recently heard**. During the call the panel says **Voice playback held**,
+of **Settings > Voice > Recently heard** in both the desktop and browser dashboards. From any
+other Voice tab, choose **Held replies** beside the listening status. It appears during a hold,
+even before the first reply, and stays while the list has entries. You can also search for
+“held replies” and choose **Recently heard**. A browser alone cannot detect calls. The desktop
+app reports microphone activity to the daemon that serves both dashboards.
+
+During the call the panel says **Voice playback held**,
 "Held since 12:41 - 4 replies, about 0:28 to play", and "Auto-listening is also off" when listening
 is auto-muted; the play buttons are disabled. A call with nothing held shows the banner during the
 call and nothing after it.
@@ -2617,11 +2628,10 @@ is not ready, and the panel says why.
 **Bound and restart.** The list keeps the newest 50 lines. Past that, a line already played or
 read is removed first, then the oldest unread line, and the panel says how many were dropped. The
 list, its read marks and that count are kept in the daemon's database (`voice_call_holds`,
-`voice_call_hold_state`), so they survive a restart and a long call. These are the only spoken
-words Mission Control stores; they are deleted by Clear all, by the bound and when the next call
-starts once read, and they are never logged. Turning Voice or the preview off deletes the whole list,
-since no panel or route can then show or clear it; so does a daemon that starts with either off. A
-session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
+`voice_call_hold_state`), so they survive a restart and a long call. The held words are deleted
+by Clear all, by the bound and when the next call starts once read. They are never logged.
+Turning Voice or the preview off deletes the whole list because no panel or route can then show
+or clear it. The daemon also clears the list if it starts with either off. A session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
 because it is what stores the words.
 
 `GET /api/voice/held` returns `{ summary, lines }`, oldest first. `POST /api/voice/held/play`

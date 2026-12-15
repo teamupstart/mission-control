@@ -1079,7 +1079,18 @@ and event routes. The development FluidAudio launcher uses the same supervision 
 its launch service provides a credential. [Credential provisioning](storage.md#voice-supervisor-credentials)
 
 The native tray retains the need-you count. While voice is on, left click toggles manual mute
-and right click opens the menu with voice status, mute and Recently Heard. The shell reports
+in Always-on mode. In Push-to-talk, left click opens the dashboard. Right click opens
+the menu with voice status and Recently Heard. For unread [held replies](voice.md#holding-spoken-replies-during-a-call-preview),
+the title adds “N held” during the call or “N to play” afterward. **Held Replies** in the
+menu opens the same popover as **Recently Heard**.
+
+If the item is missing, check that the desktop app is running. A browser tab alone creates
+no menu bar item. On a crowded menu bar, macOS can place the entire button offscreen while
+the app keeps holding replies. Freeing space in the menu bar can bring it back without
+restarting the app. The same queue is available under **Settings > Voice > Recently heard**
+in the desktop app or a browser connected to its daemon.
+
+The shell reports
 `floating-windows` on macOS. The dashboard renders its existing card into a same-origin
 window on the reserved pill or popover route. Its card clock and action handlers stay live
 through minimize. The shell positions the pill on the pointer display and the popover under

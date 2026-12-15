@@ -44,6 +44,7 @@ const FACTS: RunFacts = {
   defaultModel: (agent) => (agent === "claude" ? "claude-opus-5-5" : null),
   defaultEffort: (agent) => (agent === "claude" ? "high" : null),
   agentUnavailable: () => null,
+  workflowNeedsLive: () => false,
   persona: () => null,
   taskName: () => null,
   callSignsInUse: () => [],

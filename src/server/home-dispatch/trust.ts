@@ -72,6 +72,8 @@ export function autoTrustRepository(
 export const WorkflowTrustChangeSchema = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("grant"), repo: z.string().min(1).max(4096), enableLive: z.boolean() }),
   z.strictObject({ op: z.literal("revoke"), repo: z.string().min(1).max(4096) }),
+  // Only the machine-wide switch: no repository entry is read or written.
+  z.strictObject({ op: z.literal("enable-live") }),
 ]);
 export type WorkflowTrustChange = z.infer<typeof WorkflowTrustChangeSchema>;
 
@@ -108,6 +110,11 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
       }
       patch.repoAllowlist = [...current.repoAllowlist, change.repo];
       repoChanged = true;
+    }
+  } else if (change.op === "enable-live") {
+    if (!current.liveEnabled) {
+      patch.liveEnabled = true;
+      liveChanged = true;
     }
   } else {
     const kept = current.repoAllowlist.filter((entry) => stripSlash(entry) !== stripSlash(change.repo));

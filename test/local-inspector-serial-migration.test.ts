@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { upgradeDatabaseToCurrentSchema, CURRENT_DATABASE_SCHEMA_VERSION } from "../src/server/db.ts";
 
-for (const old of [null, 149, 152]) test("serial Inspector ledger opens twice on " + (old ? "schema " + old : "a fresh database"), () => {
+for (const old of [null, 149, 152, 153]) test("serial Inspector ledger opens twice on " + (old ? "schema " + old : "a fresh database"), () => {
   const db = new DatabaseSync(":memory:");
   try {
     if (old) {

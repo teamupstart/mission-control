@@ -2066,6 +2066,11 @@ dependency path omitted from the archive has been staged, the pool refuses check
 and keeps the lease active. It verifies that cleanup will still keep saved paths before
 deleting lease output.
 
+If a retention check stops a lease-owned return after checkout but before Git clean, the
+slot stays unavailable. A retry needs a fresh archive and access check, the original env
+copy record and the same detached commit. It checks saved paths again and finishes the
+clean without repeating checkout. An accounting-only retry leaves the files in place.
+
 ### Self-healing slots
 
 With the flag on, no native slot waits for a person. A slot that holds no active lease and whose

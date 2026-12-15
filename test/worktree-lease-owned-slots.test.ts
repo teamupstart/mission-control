@@ -585,6 +585,124 @@ for (const timing of ["after checkout", "as Git clean starts"]) {
   });
 }
 
+test("task retention resumes an interrupted lease clean only under a fresh archive guard", async () => {
+  const fixture = repositoryWithEnv("lease-owned-retention-resume-clean-");
+  writeFileSync(join(fixture.clone, ".env.local"), "FROM=fixture\n");
+  let checkouts = 0;
+  let interrupt: (() => void) | undefined;
+  const git = new NativeWorktreeGit(async (command, args, options) => {
+    const result = await run(command, args, options);
+    if (args[2] === "checkout" && result.code === 0) {
+      checkouts++;
+      interrupt?.();
+    }
+    return result;
+  });
+  const policy = { preservePaths: ["saved"] };
+  const m = manager(policy, { git });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "finished-task:0")).lease;
+  const notes = join(lease.path, "notes.txt");
+  const saved = join(lease.path, "saved/tool");
+  const copy = join(lease.path, ".env.local");
+  mkdirSync(join(lease.path, "saved"));
+  writeFileSync(saved, "keep\n");
+  writeFileSync(notes, "archived\n");
+  const ignore = join(lease.path, ".gitignore");
+  const ignores = readFileSync(ignore, "utf8").replace(".env.*\n", "");
+  writeFileSync(ignore, ignores);
+  const target = advance(fixture, { ".gitignore": ignores });
+  const archive = await collectNativeLocalWork(lease.path, () => m.retentionReturnTarget(fixture.clone, lease));
+  assert.equal(archive.kind, "files");
+  assert.deepEqual(archive.files.map(file => file.path), [".gitignore", "notes.txt"]);
+  const writeCopies = db.prepare("UPDATE worktree_slots SET lease_env_copies = ? WHERE id = ?");
+  interrupt = () => writeCopies.run("[]", lease.slotId);
+  checkouts = 0;
+  const first = await m.release(lease, { retainedUnder: archive.retainedUnder });
+  assert.equal(first.outcome, "refused");
+  assert.match(first.reason, /env copy record changed/);
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), target);
+  interrupt = undefined;
+  const restarted = manager(policy, { git });
+  const slot = onlySlot(restarted);
+  assert.equal(slot.state, "returning");
+  const retry = { ...lease, slotVersion: slot.version };
+  const changed = await restarted.release(retry, { ownerAuthorized: true, beforeReset: async () => null });
+  assert.equal(changed.outcome, "refused");
+  assert.match(changed.reason, /env copy record/);
+  writeCopies.run(JSON.stringify([".env.local"]), lease.slotId);
+  advance(fixture, { "other.txt": "later default\n" });
+  const current = await collectNativeLocalWork(retry.path, () => restarted.retentionReturnTarget(fixture.clone, retry));
+  assert.equal(current.kind, "files");
+  assert.deepEqual(current.files.map(file => file.path), ["notes.txt"]);
+  assert.deepEqual(current.retainedUnder?.omittedPaths, ["saved/tool"]);
+  assert.deepEqual(current.retainedUnder?.omittedEnvCopies, [".env.local"]);
+  const options = { ownerAuthorized: true, retainedUnder: current.retainedUnder, beforeReset: async () => null };
+  assert.equal((await restarted.release(retry, { ...options, accountingOnly: true })).outcome, "refused");
+  assert.equal((await restarted.release(retry, { ...options, beforeReset: undefined })).outcome, "refused");
+  const expired = await restarted.release(retry, { ...options, beforeReset: async () => "archive guard expired" });
+  assert.deepEqual(expired, { outcome: "refused", reason: "archive guard expired" });
+  let checks = 0;
+  const drift = await restarted.release(retry, {
+    ...options, beforeReset: async () => {
+      if (++checks === 2) writeCopies.run("[]", lease.slotId);
+      return null;
+    },
+  });
+  assert.equal(drift.outcome, "refused");
+  assert.match(drift.reason, /env copy record changed/);
+  writeCopies.run(JSON.stringify([".env.local"]), lease.slotId);
+  gitIn(lease.path, "add", "notes.txt");
+  assert.equal((await restarted.release(retry, options)).outcome, "refused");
+  assert.equal(gitIn(lease.path, "show", ":notes.txt"), "archived");
+  gitIn(lease.path, "restore", "--staged", "notes.txt");
+  assert.equal(readFileSync(notes, "utf8"), "archived\n");
+  assert.equal(readFileSync(copy, "utf8"), "FROM=fixture\n");
+  assert.equal(onlySlot(restarted).activeLeaseId, lease.leaseId);
+  assert.deepEqual(await restarted.release(retry, {
+    ...options, beforeReset: async () => existsSync(notes) ? null : "pre-clean fingerprint no longer matches",
+  }), { outcome: "released" });
+  assert.equal(checkouts, 1);
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), target);
+  assert.equal(existsSync(notes), false);
+  assert.equal(existsSync(copy), false);
+  assert.equal(readFileSync(saved, "utf8"), "keep\n");
+  assert.equal(onlySlot(restarted).state, "available");
+  assert.equal(onlySlot(restarted).returnCleanupIgnored, null);
+});
+
+test("task retention rechecks ownership on retry when checkout now ignores the only omission", async () => {
+  const fixture = repositoryWithEnv("lease-owned-retention-ignored-retry-");
+  writeFileSync(join(fixture.clone, ".env.local"), "FROM=fixture\n");
+  const writeCopies = db.prepare("UPDATE worktree_slots SET lease_env_copies = ? WHERE id = ?");
+  let afterCheckout: (() => void) | undefined;
+  const git = new NativeWorktreeGit(async (command, args, options) => {
+    const result = await run(command, args, options);
+    if (args[2] === "checkout" && result.code === 0) afterCheckout?.();
+    return result;
+  });
+  const m = manager({}, { git });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "finished-task:0")).lease;
+  const ignore = join(lease.path, ".gitignore");
+  writeFileSync(ignore, readFileSync(ignore, "utf8").replace(".env.*\n", ""));
+  const collect = () => collectNativeLocalWork(lease.path, () => m.retentionReturnTarget(fixture.clone, lease));
+  const archive = await collect();
+  assert.equal(archive.kind, "files");
+  assert.deepEqual(archive.retainedUnder?.omittedEnvCopies, [".env.local"]);
+  afterCheckout = () => writeCopies.run("[]", lease.slotId);
+  assert.equal((await m.release(lease, { retainedUnder: archive.retainedUnder })).outcome, "refused");
+  const retry = { ...lease, slotVersion: onlySlot(m).version };
+  writeCopies.run(JSON.stringify([".env.local"]), lease.slotId);
+  assert.deepEqual(await collect(), { kind: "files", files: [] });
+  const drift = await m.release(retry, {
+    beforeReset: async () => null,
+    beforeLeaseCleanup: async () => { writeCopies.run("[]", lease.slotId); return null; },
+  });
+  assert.equal(drift.outcome, "refused");
+  assert.match(drift.reason, /env copy record changed/);
+  assert.equal(readFileSync(join(lease.path, ".env.local"), "utf8"), "FROM=fixture\n");
+  assert.equal(onlySlot(m).state, "returning");
+});
+
 test("task retention refuses cleanup when saved paths change after checkout", async () => {
   const fixture = repositoryWithEnv("lease-owned-retention-cleanup-drift-");
   writeFileSync(join(fixture.clone, ".env.local"), "FROM=fixture\n");
@@ -1415,13 +1533,38 @@ for (const timing of ["after collection", "during the last access check", "after
   });
 }
 
-test("task retention refuses checkout when the omitted env index check fails", async () => {
+test("task retention checks literal omissions in batches even when the full index exceeds the buffer", async () => {
+  const fixture = repository("lease-owned-retention-index-size-");
+  let probes = 0;
+  const git = new NativeWorktreeGit(async (command, args, options) => {
+    if (args[2] === "ls-files" && args.includes("--cached")) {
+      probes++;
+      // Even the fixture's tracked names exceed this cap. No omitted path is tracked.
+      return run(command, args, { ...options, maxBuffer: 4 });
+    }
+    return run(command, args, options);
+  });
+  const m = manager({ preservePaths: ["saved"] }, { git });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "finished-task:0")).lease;
+  mkdirSync(join(lease.path, "saved"));
+  for (let i = 0; i < 65; i++) writeFileSync(join(lease.path, "saved", `tool[${i}]`), "keep\n");
+  const archive = await collectNativeLocalWork(lease.path, () => m.retentionReturnTarget(fixture.clone, lease));
+  assert.equal(archive.kind, "files");
+  assert.equal(archive.retainedUnder?.omittedPaths.length, 65);
+  assert.deepEqual(await m.release(lease, { retainedUnder: archive.retainedUnder }), { outcome: "released" });
+  assert.ok(probes > 1);
+  assert.equal(readFileSync(join(lease.path, "saved/tool[64]"), "utf8"), "keep\n");
+});
+
+for (const failure of ["error", "overflow"]) test(`task retention refuses checkout on omitted env index ${failure}`, async () => {
   const fixture = repositoryWithEnv("lease-owned-retention-index-failure-");
   writeFileSync(join(fixture.clone, ".env.local"), "FROM=fixture\n");
   const git = new NativeWorktreeGit(async (command, args, options) => {
     const result = await run(command, args, options);
     if (args[2] === "ls-files" && args.includes("--cached")) {
-      return { ...result, code: 1, stdout: "", stderr: "fixture index failure" };
+      return failure === "overflow"
+        ? { ...result, overflowed: true, stdout: ".env.local\0" }
+        : { ...result, code: 1, stdout: "", stderr: "fixture index failure" };
     }
     return result;
   });

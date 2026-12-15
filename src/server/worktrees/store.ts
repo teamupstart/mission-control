@@ -213,7 +213,7 @@ export interface WorktreeSlotRow {
   state: string;
   version: number;
   requestedHeadSha: string | null;
-  /** JSON inventory of outgoing ignored paths, written once the target reset succeeds. */
+  /** After checkout, a selective sweep's JSON path array or a pending lease clean with its copy record. */
   returnCleanupIgnored: string | null;
   currentHeadSha: string | null;
   activeLeaseId: string | null;
@@ -308,6 +308,18 @@ function leaseEnvCopies(value: unknown): WorktreeSlotRow["leaseEnvCopies"] {
   if (value == null) return null;
   const paths = preparedLayer(value);
   return paths?.every(isLeaseEnvPath) ? paths : "invalid";
+}
+
+export function leaseCleanProgress(slot: WorktreeSlotRow) {
+  return { leaseOwned: true as const, envCopies: slot.leaseEnvCopies };
+}
+
+/** Only the original env record can resume a lease clean. Older selective returns store a path array. */
+export function pendingReturnCleanup(slot: WorktreeSlotRow): "lease" | "invalid" | string[] | null {
+  const raw = slot.returnCleanupIgnored;
+  if (raw === null) return null;
+  if (slot.leaseEnvCopies !== "invalid" && raw === JSON.stringify(leaseCleanProgress(slot))) return "lease";
+  return preparedLayer(raw) ?? "invalid";
 }
 
 function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
@@ -627,10 +639,11 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
-  recordReturnCleanup(slotId: string, version: number, outgoingIgnored: readonly string[]): boolean {
+  recordReturnCleanup(slotId: string, version: number,
+    progress: readonly string[] | ReturnType<typeof leaseCleanProgress>): boolean {
     const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = ?
       WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored IS NULL`)
-      .run(JSON.stringify(outgoingIgnored), slotId, version);
+      .run(JSON.stringify(progress), slotId, version);
     return Number(changed.changes) === 1;
   }
 

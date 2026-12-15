@@ -2099,6 +2099,7 @@ test("GitHub read-back verifies the exact title, body, head and planned comment"
 for (const [index, [scenario, name]] of ([
   ["same-tree", "Pull Request read-back advances the original attempt on a moved head with the reviewed tree"],
   ["inspector-same-tree", "Inspector completes on the verified remote-only head of a Pull Request continuation"],
+  ["inspector-remote-adoption", "Inspector recovers a remote-only PR adoption without a poller candidate"],
   ["changed-tree", "Pull Request read-back rejects a moved head with a different tree"],
   ["changed-comment", "Pull Request read-back still checks the reviewed comment after the head moves"],
   ["newer-poll", "Pull Request read-back waits if a newer poll contradicts the verified head"],
@@ -2115,7 +2116,8 @@ for (const [index, [scenario, name]] of ([
     const inspectorSawClosure = scenario === "adopted-head-closed";
     const staleClosure = scenario === "stale-closure";
     const staleHeadMismatch = scenario === "stale-head-mismatch";
-    const inspector = scenario === "inspector-same-tree";
+    const adoptsMovedHead = scenario === "inspector-remote-adoption";
+    const inspector = scenario === "inspector-same-tree" || adoptsMovedHead;
     const missingExactTree = scenario === "missing-moved-tree" || scenario === "older-tree-node";
     const readAdoptedHead = pollSawMove || inspectorSawClosure || staleClosure;
     const checkout = tempDir("pr-moved-during-readback-");
@@ -2170,7 +2172,8 @@ for (const [index, [scenario, name]] of ([
       headRepository: { nameWithOwner: "owner/repo" }, baseRefName: "main", repository: { defaultBranchRef: { name: "main" } },
     };
     github.writeBranchMatches([{ url, state: "OPEN" }]);
-    github.write(pr);
+    github.write(adoptsMovedHead ? { ...pr, headRefOid: movedHead,
+      commits: { nodes: [{ commit: { oid: movedHead, tree: { oid: reviewedTree } } }] } } : pr);
     // The publication read also asks for the reviewed comment. Hold its response when
     // modeling a newer observation of the same PR during that read.
     const readHead = readAdoptedHead ? adoptedHead : movedHead;
@@ -2217,9 +2220,10 @@ for (const [index, [scenario, name]] of ([
       release?.();
     }
     await h.settle();
-    assert.equal(reads(), 2);
+    if (!adoptsMovedHead) assert.equal(reads(), 2);
     assert.partialDeepStrictEqual(getInspectorPr(key), {
-      source: "workflow", observedHeadSha: adoptedHead, state: inspectorSawClosure ? "closed" : "open",
+      source: "workflow", observedHeadSha: adoptsMovedHead ? movedHead : adoptedHead,
+      state: inspectorSawClosure ? "closed" : "open",
     });
     assert.equal(h.store.runSummary(runId)?.round, original.round);
     assert.equal(h.injected.length, 1);
@@ -2230,6 +2234,7 @@ for (const [index, [scenario, name]] of ([
       });
       assert.equal(h.store.latestSubmission(runId)?.parentSubmissionId, original.id);
       if (inspector) {
+        assert.equal(h.registry.getSession(h.sessionId)?.prUrl, null);
         assert.equal(git("rev-parse", "HEAD"), adoptedHead);
         await observeCleanInspectorReview(h, number, movedHead, Date.now());
         await h.settle();

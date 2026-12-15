@@ -3980,21 +3980,28 @@ export class WorkflowManager {
     return publication?.kind === "pull_request" ? publication.pullRequestKey : null;
   }
 
-  /** Resolve the submitted head in the same repository as the action's adoption. */
+  /** Recover a head to locate the completed action's own PR before gate verification. */
   private async completedPublicationHead(
     binding: WorkflowBinding,
     submission: WorkflowSubmission,
     expectation: Extract<SessionActionContinuationExpectation, { kind: "pull_request" }>,
     adoptedRepoRoot: string,
+    observedHead: string | null,
   ): Promise<string | null> {
     const root = binding.sessionRepoRoot;
     if (!root || !submission.prHeadSha) return null;
     const identify = this.options.readRepositoryId ?? readWorkflowRepositoryId;
     const resolve = this.options.resolveCommit ?? resolveCapturedCommit;
+    const context = WorkflowContextSnapshotSchema.safeParse(submission.context).data;
+    // A reviewed draft can point to a remote-only commit. This selects its existing
+    // adoption as a candidate; the gate still verifies the current publication and tree.
+    const expectedRemoteHead = observedHead && observedHead !== submission.prHeadSha && observedHead === expectation.expectedHeadOid
+      && context?.pullRequestDraft && expectation.acceptedContentTreeOid
+      && workflowPublicationTree(context.evidence) === expectation.acceptedContentTreeOid ? observedHead : null;
     const [repository, adoptedRepository, head] = await Promise.all([
       identify(root).catch(() => null),
       identify(adoptedRepoRoot).catch(() => null),
-      resolve(root, submission.prHeadSha).catch(() => null),
+      expectedRemoteHead ?? resolve(root, submission.prHeadSha).catch(() => null),
     ]);
     return repository && repository === adoptedRepository
       && (expectation.repositoryRoot === null || expectation.repositoryRoot === repository)
@@ -6694,15 +6701,14 @@ export class WorkflowManager {
       const publication = submission ? this.completedPullRequestAction(submission) : null;
       const original = publication?.kind === "pull_request" ? getInspectorPr(publication.pullRequestKey) : null;
       if (submission && publication?.kind === "pull_request" && original?.repoRoot && inspectorPrSeenOpen(original, null)) {
-        const head = await this.completedPublicationHead(binding, submission, publication, original.repoRoot);
+        const head = await this.completedPublicationHead(binding, submission, publication, original.repoRoot, original.observedHeadSha);
         const currentRun = this.store.getRunMetadata(runId);
         const currentBinding = this.store.getBinding(run.bindingId);
         if (currentRun?.status !== run.status || currentRun.currentPhase !== run.currentPhase
           || currentBinding?.updatedAt !== binding.updatedAt || transferForNote(binding.noteKey)
           || this.store.latestSubmissionIdentity(runId)?.id !== submission.id) return;
         now = Date.now();
-        // The action can finish with a warning. Use the submitted head and the current ledger,
-        // which may have advanced while Git was resolving the repository and commit.
+        // The ledger may have advanced while Git was resolving the repository and head.
         const current = head ? getInspectorPr(publication.pullRequestKey) : null;
         if (current && current.repoRoot === original.repoRoot && current.url === publication.pullRequestUrl
           && inspectorPrSeenOpen(current, null) && current.observedAt !== null

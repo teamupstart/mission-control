@@ -162,6 +162,7 @@ for (const environmentKey of [ENVIRONMENT_KEY, null]) {
       await openVoiceSettings(page, daemon);
       await expect(line(page)).toContainText("Model routing is off");
       if (environmentKey) await expect(row(page, "OpenAI Decisions")).toContainText("From the environment");
+      if (environmentKey) await capture(panel(page).getByRole("group", { name: "When a sentence is unclear", exact: true }), "routing-opt-in");
       await panel(page).getByRole("button", { name: "Allow model routing" }).click();
       await expect(line(page)).toHaveText(environmentKey ? using("OpenAI Decisions") : NOT_SET);
       const routed = await sayAndSettle(daemon, SPLIT);

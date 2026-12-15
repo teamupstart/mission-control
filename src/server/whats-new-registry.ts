@@ -48,7 +48,7 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     introducedIn: "2.6.0",
     featureFlag: VOICE_FLAG,
     title: "Talk to your agents by name",
-    body: "Voice addressing is now on. In the macOS desktop app it listens only after you download the speech model and allow the microphone in Setup, and speech is recognized on this machine.",
+    body: "Voice addressing is on by default on Mac. If you already downloaded the speech model and allowed microphone access, listening may resume after this update. Mute the microphone or turn off Voice addressing in Feature flags to stop listening.",
     illustration: "voice",
     action: { label: "Set up voice", target: "settings/setup" },
   },

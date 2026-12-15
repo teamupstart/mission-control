@@ -2,9 +2,11 @@
 
 Voice addressing lets the operator talk to an agent by name, with speech recognized on this
 machine. Its **Voice addressing** flag (`voice`) is on by default, with its switch under
-**Settings > Feature flags > Advanced**. The flag only makes voice available: nothing listens,
-asks for the microphone, downloads or speaks until you download the speech model and allow the
-microphone in Setup. See [Voice is on by default](feature-flags.md#voice-is-on-by-default). The plan is in [`docs/plans/voice-addressing-for-agents/`](plans/voice-addressing-for-agents/plan.md).
+**Settings > Feature flags > Advanced**. Listening on Mac requires a downloaded speech model
+and microphone access. If you set both up previously, listening may resume after upgrade in
+your saved mode. Mute the microphone or switch Voice addressing off to stop listening.
+[Model routing](#the-model-step) requires explicit opt-in.
+See [Voice is on by default](feature-flags.md#voice-is-on-by-default). The plan is in [`docs/plans/voice-addressing-for-agents/`](plans/voice-addressing-for-agents/plan.md).
 
 While listening, Voice types into the focused text field in the active dashboard. This works in
 Dispatch, session messages, comments, search and other editable fields. The live microphone

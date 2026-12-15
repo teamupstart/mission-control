@@ -102,7 +102,8 @@ test("an upgraded operator sees the voice card, its shortcut opens Setup, and sw
   await dashboard.goto(daemon.baseURL + "/#/fleet");
   const card = dashboard.getByRole("article", { name: "Talk to your agents by name" });
   await expect(card).toBeVisible();
-  await expect(card).toContainText("listens only after you download the speech model and allow the microphone in Setup");
+  await expect(card).toContainText("If you already downloaded the speech model and allowed microphone access, listening may resume after this update.");
+  await expect(card).toContainText("Mute the microphone");
   if (EVIDENCE) {
     mkdirSync(EVIDENCE, { recursive: true });
     await card.screenshot({ path: `${EVIDENCE}whats-new-card.png`, animations: "disabled" });

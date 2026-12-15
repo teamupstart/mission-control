@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { after, test } from "node:test";
+import { EventParser } from "../src/cli/daemon-stream.ts";
 import { runCli } from "../src/cli/index.ts";
+import { SessionListSchema, SessionStreamEventSchema } from "../src/shared/home-dispatch-sessions.ts";
 import { HARNESS_MODEL_CATALOG } from "../src/shared/model.ts";
 import { meta, mkSession } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -60,6 +62,7 @@ const app = buildApp({
   }),
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken() };
+const cliHeaders = { ...headers, "x-harness-surface": "cli" };
 
 async function listPersonas(): Promise<Array<{ slug: string; id: string }>> {
   const res = await app.request("/dispatch/catalog/personas", { headers });
@@ -133,7 +136,7 @@ test("a slug whose item left the catalog is reported as retired, so a client can
   assert.deepEqual((stored() as { workflows: Record<string, string> }).workflows, { "wf-1": "kept" });
 });
 
-test("mctl get models and mctl ls agree on discovered and shipped model labels", async () => {
+test("mctl get models and mctl ls agree on discovered and shipped model labels, including open watches", async () => {
   enableHeadlessMode();
   registry.sessionList = () => [
     mkSession({
@@ -152,7 +155,7 @@ test("mctl get models and mctl ls agree on discovered and shipped model labels",
       env: {},
       cwd: home,
       stdinIsTty: false,
-      fetch: async (url) => app.request(url, { headers: { ...headers, "x-harness-surface": "cli" } }),
+      fetch: async (url) => app.request(url, { headers: cliHeaders }),
     });
     assert.equal(code, 0, err.join(""));
     return out.join("");
@@ -160,11 +163,64 @@ test("mctl get models and mctl ls agree on discovered and shipped model labels",
 
   assert.match(await call(["ls"]), /^reported\s+.*\sGPT-6\.2 Sol\s/m);
   assert.equal(probes, 0, "listing sessions does not start discovery");
-  const catalog = await call(["get", "models"]);
-  assert.match(catalog, /gpt-6\.2-sol\s+GPT-6\.2-Sol/);
-  assert.match(catalog, /gpt-6\.2-astra\s+GPT-6\.2 Astra/);
-  const rows = await call(["ls"]);
-  assert.match(rows, /^reported\s+.*\sGPT-6\.2-Sol\s/m);
-  assert.match(rows, /^configured\s+.*\sGPT-6\.2-Sol\s/m);
-  assert.match(rows, /^shipped\s+.*\sGPT-6\.2 Astra\s/m);
+  const stream = await app.request("/dispatch/sessions/stream", { headers: cliHeaders });
+  assert.equal(stream.status, 200);
+  const reader = stream.body!.getReader();
+  const decoder = new TextDecoder();
+  const parser = new EventParser();
+  const frames: string[] = [];
+  const next = async () => {
+    while (frames.length === 0) {
+      const { done, value } = await reader.read();
+      assert.equal(done, false, "the watch should publish the label change after discovery");
+      frames.push(...parser.push(decoder.decode(value, { stream: true })));
+    }
+    return SessionStreamEventSchema.parse(JSON.parse(frames.shift()!));
+  };
+  const deadline = setTimeout(() => void reader.cancel(), 3_000);
+  try {
+    const snapshot = await next();
+    assert.ok(snapshot.type === "snapshot");
+    assert.equal(snapshot.sessions.find((row) => row.sessionId === "reported")?.model, "GPT-6.2 Sol");
+    assert.equal(probes, 0, "opening the watch does not start discovery");
+
+    const catalog = await call(["get", "models"]);
+    assert.match(catalog, /gpt-6\.2-sol\s+GPT-6\.2-Sol/);
+    assert.match(catalog, /gpt-6\.2-astra\s+GPT-6\.2 Astra/);
+    const rows = await call(["ls"]);
+    assert.match(rows, /^reported\s+.*\sGPT-6\.2-Sol\s/m);
+    assert.match(rows, /^configured\s+.*\sGPT-6\.2-Sol\s/m);
+    assert.match(rows, /^shipped\s+.*\sGPT-6\.2 Astra\s/m);
+
+    // Only discovery ran between frames. No registry event woke the watch.
+    const updates = [await next(), await next()];
+    assert.deepEqual(new Map(updates.map((update) => {
+      assert.ok(update.type === "upsert");
+      return [update.session.sessionId, update.session.model];
+    })), new Map([
+      ["configured", discovered.label], ["reported", discovered.label],
+    ]));
+  } finally {
+    clearTimeout(deadline);
+    await reader.cancel();
+  }
+});
+
+test("mctl ls preserves the reported model name when the harness reports no model ID", async () => {
+  enableHeadlessMode();
+  registry.sessionList = () => [
+    mkSession({
+      id: "reported-name", agent: "codex", configuredModel: "gpt-6.2-astra",
+      meta: meta({ modelId: null, model: "Reported Model" }),
+    }),
+    mkSession({
+      id: "reported-id", agent: "codex", configuredModel: "gpt-6.2-astra",
+      meta: meta({ modelId: "gpt-9-switched", model: null }),
+    }),
+  ];
+  const res = await app.request("/dispatch/sessions", { headers: cliHeaders });
+  assert.equal(res.status, 200);
+  const { sessions } = SessionListSchema.parse(await res.json());
+  assert.equal(sessions.find((row) => row.sessionId === "reported-name")?.model, "Reported Model");
+  assert.equal(sessions.find((row) => row.sessionId === "reported-id")?.model, "GPT-9 Switched");
 });

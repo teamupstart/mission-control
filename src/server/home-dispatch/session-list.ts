@@ -15,7 +15,6 @@ import {
   type SessionRowState,
   type SessionStreamEvent,
 } from "@shared/home-dispatch-sessions.ts";
-import { sessionModelLabel } from "@shared/model.ts";
 import { sessionEndEligibility } from "@shared/session-end-actions.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -77,7 +76,9 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
   const residentName = task ? inputs.residentName(task.id) : null;
   const kind = kindOf(session, residentName);
   const callSign = sessionCallSign({ task: task ?? null });
-  const model = catalogModelLabel(session.meta?.modelId ?? session.configuredModel, inputs.modelChoices ?? [], sessionModelLabel(session));
+  const reportedLabel = session.meta?.model;
+  const modelId = session.meta?.modelId ?? (reportedLabel == null ? session.configuredModel : null);
+  const model = catalogModelLabel(modelId, inputs.modelChoices ?? [], reportedLabel ?? undefined);
   // A resident without a repository runs in a workspace directory, which is not a repository.
   const repoRoot = (task && !taskHasRepository(task) ? null : session.repoRoot ?? session.gitRoot) ?? null;
   const repoName = repoNameOf(repoRoot);
@@ -275,9 +276,10 @@ export const SESSION_STREAM_COALESCE_MS = 100;
 /**
  * The registry events that can change a row. `needsYou` follows the attention inbox, which also
  * changes when an ask is dismissed; that event is listed here because report-counts invalidation
- * reports it only while the `inbox-title-bar` flag is on.
+ * reports it only while the `inbox-title-bar` flag is on. Feature flags can change which model
+ * choices the snapshot exposes.
  */
-const ROW_EVENTS: ReadonlySet<string> = new Set(["session_upsert", "session_remove", "attention_dismissals_changed"]);
+const ROW_EVENTS: ReadonlySet<string> = new Set(["session_upsert", "session_remove", "attention_dismissals_changed", "feature_flags"]);
 
 /**
  * What one connection sends next, given what it has sent. Pure, so a test drives it without a
@@ -335,9 +337,13 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
     let dirty = false;
     let wake: (() => void) | undefined;
     const mark = (): void => { dirty = true; wake?.(); };
-    const unsubscribe = registry.subscribe((event) => { if (ROW_EVENTS.has(event.type)) mark(); });
-    const unsubscribeCounts = registry.onReportCountsInvalidated(mark);
-    stream.onAbort(() => { unsubscribe(); unsubscribeCounts(); wake?.(); });
+    const subscriptions = [
+      registry.subscribe((event) => { if (ROW_EVENTS.has(event.type)) mark(); }),
+      registry.onReportCountsInvalidated(mark),
+      deps.modelCatalogs?.onModelChoicesChanged(mark),
+    ];
+    const unsubscribe = (): void => { for (const stop of subscriptions) stop?.(); };
+    stream.onAbort(() => { unsubscribe(); wake?.(); });
     try {
       const first = orderRows(filterRows(allRows(deps), query.filters, query.repoFilters, query.hereRoot));
       for (const row of first) sent.set(row.sessionId, JSON.stringify(row));
@@ -368,7 +374,6 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
       }
     } finally {
       unsubscribe();
-      unsubscribeCounts();
     }
   }));
 };

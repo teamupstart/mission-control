@@ -33,7 +33,7 @@ Bare `mctl ls` lists every live session: sessions that work a task, residents, a
 | NAME | The call sign, else the session's name. |
 | STATE | `starting`, `idle`, `working`, `awaiting input`, `awaiting review` or `stopping`. With `--all`, also `ended` and `recoverable`. |
 | PROVIDER | The harness display name: Claude Code, Codex, Pi or Gemini (Antigravity). |
-| MODEL | The model the session runs, named by the daemon's latest model catalog, or `-` when the model is unknown. |
+| MODEL | The model the session reports, or the configured model before a report arrives. When the daemon knows its ID, it uses the latest catalog label. `-` means the model is unknown. |
 | TASK | The task title; a resident's profile name; `-` for an ad-hoc session. |
 | REPO@BRANCH | The repository's short name and the branch, or `-` when the session has no repository. |
 | ACTIVE | Time since the last activity, such as `2m ago`. |
@@ -72,7 +72,7 @@ On a terminal, when a row needs you, a line on stderr says how many, names the f
 
 `mctl ls --watch` (or `-w`) keeps the table on screen and redraws it in place until Ctrl-C. It does not poll: it reads `GET /dispatch/sessions/stream`, a server-sent-event route that sends the same rows, filters and order as the list, so `mctl` keeps no rule of its own. The route sits behind the headless-mode preview and the CLI token like every `/dispatch` route.
 
-- **Rows.** The first frame is a snapshot of the list. After it, a session upsert adds or updates one row, and a removal event removes it. A session whose state becomes `ended` stays listed, marked `ended`, until the daemon drops it. A row that stops matching your filters leaves the table; a session outside them never joins. Without `--all`, a session that is already ended when it first appears is not added.
+- **Rows.** The first frame is a snapshot of the list. After it, a session upsert adds or updates one row, and a removal event removes it. Model labels update when discovery changes the catalog. A session whose state becomes `ended` stays listed, marked `ended`, until the daemon drops it. A row that stops matching your filters leaves the table; a session outside them never joins. Without `--all`, a session that is already ended when it first appears is not added.
 - **Status line.** The first line reads `N sessions  filters: <filters or none>  <connection state>`. The connection state is `connected`, or `reconnecting (attempt N, retry in Ns)`.
 - **Dropped stream.** When the stream drops, or goes silent for three heartbeats, `mctl` retries after 1s, 2s, 4s and so on up to 30s. While it waits, a `STALE: not current` line sits above the table, with when it was last read, and the rows are dimmed on a terminal. A fresh snapshot on reconnect replaces the rows and clears the mark. A refusal (token, preview off) or a daemon that is not answering when the watch starts exits 1 instead of retrying.
 - **Time and size.** Relative times keep advancing between events. A terminal resize lays the table out again, the status, stale and overflow lines are cut to the width so none wraps, and a table taller than the terminal is cut with a `+N more` line. `-o wide` and every filter apply.

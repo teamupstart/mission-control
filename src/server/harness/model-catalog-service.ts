@@ -45,6 +45,7 @@ export class HarnessModelCatalogService {
   private readonly cache = new Map<AgentType, CacheEntry>();
   private readonly inFlight = new Map<AgentType, Promise<HarnessModelCatalog>>();
   private readonly controllers = new Map<AgentType, AbortController>();
+  private readonly choiceListeners = new Set<() => void>();
   private stopped = false;
   private codexProbe: { checkedAtMs: number; problem: HarnessModelCatalog["problem"] } | null = null;
   private readonly onCodexDefaultChange?: () => void;
@@ -69,6 +70,12 @@ export class HarnessModelCatalogService {
   modelChoicesSnapshot(agent: AgentType): readonly HarnessModelCatalogChoice[] {
     const cached = this.discoveryEnabled(agent) ? this.cache.get(agent) : undefined;
     return cached?.choices ?? this.specs[agent].shipped;
+  }
+
+  /** Re-read the snapshot after discovery replaces cached choices. */
+  onModelChoicesChanged(listener: () => void): () => void {
+    this.choiceListeners.add(listener);
+    return () => { this.choiceListeners.delete(listener); };
   }
 
   /** Execution uses shipped defaults if the latest probe failed, even if pickers retain stale rows. */
@@ -177,6 +184,13 @@ export class HarnessModelCatalogService {
         const refreshedAtMs = this.now();
         const choices = parsed.data;
         this.cache.set(agent, { choices, refreshedAtMs });
+        for (const listener of this.choiceListeners) {
+          try {
+            listener();
+          } catch (error) {
+            console.warn("[model-catalog] change listener failed", error);
+          }
+        }
         return {
           choices: [...choices],
           source: "live",

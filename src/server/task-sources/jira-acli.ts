@@ -478,18 +478,17 @@ export async function acliPreflightDeleteClose(
 ): Promise<DeleteClosePreflightResult> {
   const key = input.ref.externalId.trim();
   const read = await readStatus(cfg, key, ctx, writeDeps(deps));
-  if ("problem" in read) return { ok: false, error: writeDiagnostic(`${read.problem}, so nothing was written`) };
+  if ("problem" in read) {
+    return { ok: false, error: writeDiagnostic(`${read.problem}, so nothing was written`), readFailed: true };
+  }
   const statusCategory = statusCategoryKeyFrom(read.body);
   const configuredTarget = cfg.resolveTransition.trim();
   const alreadyAtConfiguredTarget = Boolean(
     configuredTarget && read.status.toLowerCase() === configuredTarget.toLowerCase(),
   );
+  const alreadyAtClosedStatus = statusCategory === "done" || alreadyAtConfiguredTarget;
   const wantedStatus = input.jiraTargetStatus?.trim() || "";
-  if (
-    input.confirmAlreadyClosed &&
-    (statusCategory === "done" || alreadyAtConfiguredTarget) &&
-    !input.jiraTransitionId
-  ) {
+  if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
     return {
       ok: true,
       alreadyClosed: true,
@@ -505,6 +504,14 @@ export async function acliPreflightDeleteClose(
       detail: `already "${read.status}"`,
       resolvedTargetName: read.status,
       resolvedTransitionId: null,
+    };
+  }
+  if (alreadyAtClosedStatus) {
+    return {
+      ok: false,
+      error: writeDiagnostic(
+        `${key} is already in "${read.status}" upstream - re-check the issue to confirm keeping its current status without changing it`,
+      ),
     };
   }
   if (Array.isArray(record(read.body)?.transitions)) {
@@ -598,16 +605,23 @@ export async function acliCloseDeleteItem(
   const alreadyAtConfiguredTarget = Boolean(
     configuredTarget && read.status.toLowerCase() === configuredTarget.toLowerCase(),
   );
+  const alreadyAtClosedStatus = statusCategory === "done" || alreadyAtConfiguredTarget;
   const wantedStatus = input.jiraTargetStatus?.trim() || "";
-  if (
-    input.confirmAlreadyClosed &&
-    (statusCategory === "done" || alreadyAtConfiguredTarget) &&
-    !input.jiraTransitionId
-  ) {
+  if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
     return { error: null, outcomeUnknown: false, detail: `already "${read.status}"`, alreadyClosed: true };
   }
   if (wantedStatus && read.status.toLowerCase() === wantedStatus.toLowerCase()) {
     return { error: null, outcomeUnknown: false, detail: `already "${read.status}"`, alreadyClosed: true };
+  }
+  if (alreadyAtClosedStatus) {
+    return {
+      ...writeResult(
+        writebackRefusal(
+          `${key} is already in "${read.status}" upstream - re-check the issue to confirm keeping its current status without changing it`,
+        ),
+      ),
+      alreadyClosed: false,
+    };
   }
   let destination = wantedStatus;
   if (Array.isArray(record(read.body)?.transitions)) {

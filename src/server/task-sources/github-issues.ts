@@ -867,9 +867,20 @@ export function ghDeleteCommentArgs(
 }
 
 /**
+ * True when a non-zero `gh` diagnostic describes a gateway/transport failure where GitHub may
+ * already have committed the mutation before the response was lost.
+ */
+function isAmbiguousGhWriteFailure(said: string): boolean {
+  return /\b(?:HTTP\s+(?:408|502|503|504)|status\s+(?:408|502|503|504)|502\s+Bad\s+Gateway|503\s+Service\s+Unavailable|504\s+Gateway\s+Timeout|408\s+Request\s+Timeout|i\/o\s+timeout|context\s+deadline\s+exceeded|client\.Timeout|connection\s+reset|unexpected\s+EOF|broken\s+pipe)\b/i.test(
+    said,
+  );
+}
+
+/**
  * Classify one `gh issue comment` run for interactive backlog deletion.
- * Accepts exit 0, preserves unknown outcomes, and treats every non-zero exit as a refusal
- * so a failed comment whose stderr mentions "already closed" is never misread as delivery.
+ * Accepts exit 0, preserves unknown outcomes (including ambiguous gateway/transport failures),
+ * and treats definite non-zero exits as refusals so a failed comment whose stderr mentions
+ * "already closed" is never misread as delivery.
  */
 export function deleteCloseCommentResultFrom(
   res: RunResult,
@@ -890,6 +901,13 @@ export function deleteCloseCommentResultFrom(
     const why =
       ssoRefusal(res, target) ??
       sanitizeProviderDiagnostic((said.split("\n")[0] ?? "").slice(0, 1_000));
+    if (isAmbiguousGhWriteFailure(said)) {
+      return {
+        error: `gh reported an ambiguous failure${why ? ` (${why})` : ""} - the closing comment may have landed; check GitHub before retrying`,
+        outcomeUnknown: true,
+        detail: null,
+      };
+    }
     return {
       error: `gh refused${why ? `: ${why}` : ""}`,
       outcomeUnknown: false,
@@ -902,7 +920,8 @@ export function deleteCloseCommentResultFrom(
 /**
  * Classify one `gh issue close` run for interactive backlog deletion.
  * Recognizes GitHub CLI's already-closed diagnostic format on both exit-0 and non-zero `gh`
- * versions without misclassifying a newly closed issue whose title contains "already closed".
+ * versions without misclassifying a newly closed issue (on stdout or stderr) whose title
+ * contains "already closed", and marks ambiguous gateway/transport failures as unknown outcomes.
  */
 export function deleteCloseActionResultFrom(
   res: RunResult,
@@ -921,13 +940,17 @@ export function deleteCloseActionResultFrom(
   if (gone) return { error: gone, outcomeUnknown: false, detail: null, alreadyClosed: false };
   const stdout = res.stdout.trim();
   const stderr = res.stderr.trim();
+  const combined = [stderr, stdout].filter(Boolean).join("\n");
   const said = (stderr || stdout).trim();
-  // `gh issue close` prints `✓ Closed issue owner/repo#N (Title)` on a new close; do not let
-  // "already closed" inside the issue title flip a real close into `alreadyClosed`.
-  const newlyClosedLine = res.code === 0 && /^\s*✓\s+Closed\s+issue\b/i.test(stdout) && !stderr;
+  // `gh issue close` (including v2.101+ on stderr) prints `✓ Closed issue owner/repo#N (Title)`
+  // on a new close; do not let "already closed" inside the issue title flip a real close into
+  // `alreadyClosed`.
+  const newlyClosedLine = res.code === 0 && /^\s*✓\s+Closed\s+issue\b/im.test(combined);
+  // Match gh's already-closed diagnostic OUTSIDE any parenthesized issue title so an open issue
+  // titled `This issue is already closed` never matches.
   const alreadyClosedDiagnostic =
     !newlyClosedLine &&
-    /(?:^|\n)\s*(?:!\s*)?(?:(?:github\s+)?issue\b[^\n]*\bis\s+already\s+closed\b|.*\bissue\s+is\s+already\s+closed\b|.*\balready\s+closed\s*$)/i.test(
+    /(?:^|\n)\s*(?:!\s*)?(?:(?:github\s+)?issue(?:\s+\S+)?(?:\s+\([^\n]*\))?\s+is\s+already\s+closed\b|[^\n]*:\s*issue\s+is\s+already\s+closed\b)\s*(?:\n|$)/i.test(
       said,
     );
   if (alreadyClosedDiagnostic) {
@@ -937,6 +960,14 @@ export function deleteCloseActionResultFrom(
     const why =
       ssoRefusal(res, target) ??
       sanitizeProviderDiagnostic((said.split("\n")[0] ?? "").slice(0, 1_000));
+    if (isAmbiguousGhWriteFailure(said)) {
+      return {
+        error: `gh reported an ambiguous failure${why ? ` (${why})` : ""} - the issue may already be closed; check GitHub before retrying`,
+        outcomeUnknown: true,
+        detail: null,
+        alreadyClosed: false,
+      };
+    }
     return {
       error: `gh refused${why ? `: ${why}` : ""}`,
       outcomeUnknown: false,

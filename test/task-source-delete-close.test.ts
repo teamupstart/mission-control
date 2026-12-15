@@ -231,6 +231,7 @@ function configureSources(sources: unknown[]): void {
 interface ScriptedReply {
   status: number;
   body?: unknown;
+  headers?: Record<string, string>;
   throwError?: string;
 }
 
@@ -261,7 +262,7 @@ async function withScriptedJiraRest<T>(
       throw new Error(reply.throwError);
     }
     const payload = reply.body === undefined ? null : JSON.stringify(reply.body);
-    return new Response(payload, { status: reply.status });
+    return new Response(payload, { status: reply.status, ...(reply.headers ? { headers: reply.headers } : {}) });
   }) as typeof globalThis.fetch;
   try {
     return { result: await run(), sent };
@@ -2802,6 +2803,10 @@ test("Foreman actor, stale recovery revisions, unlisted Jira comment ordering, g
     const assignInFlight = await tasks.assign(tHeld.id, "sess-nonexistent");
     assert.equal(assignInFlight.ok, false);
     assert.match(assignInFlight.error ?? "", /unfinished upstream source close/i);
+    const cancelInFlight = await tasks.cancel(tHeld.id);
+    assert.equal(cancelInFlight.ok, false);
+    assert.match(cancelInFlight.error ?? "", /source close.*in progress/i);
+    assert.equal(registry.getTask(tHeld.id)?.status, "backlog");
   } finally {
     releaseClose();
     settledHold = await inFlightPromise;
@@ -3039,4 +3044,205 @@ test("Foreman actor, stale recovery revisions, unlisted Jira comment ordering, g
   assert.equal(confirmConfigured.result.ok, true);
   assert.equal(confirmConfigured.result.alreadyClosed, true);
   assert.equal(getTask(tConfigured.id), undefined);
+});
+
+test("GitHub 504/stderr titles, Jira strict 201/204 + same-origin GET redirects + read-error checkpoint preservation + stale Done transition guard", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme Issues", repoRoot: repoDir, config: {} },
+    {
+      id: "src-jira",
+      kind: "jira",
+      label: "Acme Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "local", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+  ]);
+  process.env.JIRA_EMAIL = "ops@acme.invalid";
+  process.env.JIRA_API_TOKEN = "jira-secret-token";
+
+  // 1. Ambiguous GitHub HTTP 504 / connection reset failures are unknown outcomes on both
+  //    close and comment; definite 403 remains retryable refusal.
+  const gh504Close = deleteCloseActionResultFrom(
+    { code: 1, stdout: "", stderr: "HTTP 504: Gateway Timeout", outcomeUnknown: false, overflowed: false },
+    "closed as not planned",
+    { repo: "acme/demo", source: "configured" },
+  );
+  assert.equal(gh504Close.outcomeUnknown, true);
+  assert.ok(gh504Close.error);
+
+  const gh504Comment = deleteCloseCommentResultFrom(
+    { code: 1, stdout: "", stderr: "Post https://api.github.com: 502 Bad Gateway", outcomeUnknown: false, overflowed: false },
+    "commented",
+    { repo: "acme/demo", source: "configured" },
+  );
+  assert.equal(gh504Comment.outcomeUnknown, true);
+  assert.ok(gh504Comment.error);
+
+  const gh403Comment = deleteCloseCommentResultFrom(
+    { code: 1, stdout: "", stderr: "HTTP 403: Resource not accessible", outcomeUnknown: false, overflowed: false },
+    "commented",
+    { repo: "acme/demo", source: "configured" },
+  );
+  assert.equal(gh403Comment.outcomeUnknown, false);
+  assert.ok(gh403Comment.error);
+
+  // 2. GitHub CLI v2.101+ writes `✓ Closed issue ... (This issue is already closed)` to stderr:
+  //    must NOT be misclassified as alreadyClosed.
+  const stderrClosedTitle = deleteCloseActionResultFrom(
+    {
+      code: 0,
+      stdout: "",
+      stderr: "✓ Closed issue acme/demo#42 (This issue is already closed)\n",
+      outcomeUnknown: false,
+      overflowed: false,
+    },
+    "closed as not planned",
+    { repo: "acme/demo", source: "configured" },
+  );
+  assert.equal(stderrClosedTitle.error, null);
+  assert.equal(stderrClosedTitle.alreadyClosed, false);
+
+  // 3. Jira REST: same-origin GET redirect follows cleanly, cross-origin GET redirect stops,
+  //    and unexpected 200 OK (proxy sign-in page) on comment or transition POST is unknown (never success).
+  const tSameOrigin = seedTask(registry, {
+    id: "task-jira-same-origin-get",
+    source: { sourceId: "src-jira", externalId: "MC-910", url: "https://acme.atlassian.net/browse/MC-910" },
+  });
+  const sameOriginGet = await withScriptedJiraRest(
+    [
+      { status: 302, headers: { location: "/rest/api/3/issue/MC-910?fields=status&expand=transitions&canonical=1" } },
+      {
+        status: 200,
+        body: {
+          fields: { status: { name: "In Review", statusCategory: { key: "indeterminate" } } },
+          transitions: [{ id: "41", name: "Close", to: { name: "Done", statusCategory: { key: "done" } } }],
+        },
+      },
+    ],
+    () => inspectTaskSourceClose(tSameOrigin),
+  );
+  assert.equal(sameOriginGet.result.supported, true);
+  assert.equal(sameOriginGet.result.jira?.currentStatus, "In Review");
+  assert.equal(sameOriginGet.sent.length, 2);
+  assert.ok(sameOriginGet.sent.every((s) => s.redirect === "manual"));
+
+  const crossOriginGet = await withScriptedJiraRest(
+    [{ status: 302, headers: { location: "https://evil.example/steal" } }],
+    () => inspectTaskSourceClose(tSameOrigin),
+  );
+  assert.equal(crossOriginGet.result.supported, false);
+  assert.equal(crossOriginGet.sent.length, 1, "cross-origin GET redirect must never be followed");
+
+  // Proxy 200 OK HTML login page on comment POST -> unknown outcome, local task preserved!
+  const tProxy200 = seedTask(registry, {
+    id: "task-jira-proxy-200",
+    source: { sourceId: "src-jira", externalId: "MC-911", url: "https://acme.atlassian.net/browse/MC-911" },
+  });
+  const openIssueReply: ScriptedReply = {
+    status: 200,
+    body: {
+      fields: { status: { name: "In Review", statusCategory: { key: "indeterminate" } } },
+      transitions: [{ id: "41", name: "Close", to: { name: "Done", statusCategory: { key: "done" } } }],
+    },
+  };
+  const comment200 = await withScriptedJiraRest(
+    [openIssueReply, { status: 200, body: "<html>sign in</html>" }],
+    () =>
+      deleteTaskWithSourceClose(
+        tProxy200.id,
+        { operationKey: "op-proxy-200-comment", jiraTransitionId: "41", jiraTargetStatus: "Done", reason: "Check 201" },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(comment200.result.ok, false);
+  assert.equal(comment200.result.kind, "unknown-outcome");
+  assert.match(comment200.result.error, /HTTP 200 instead of 201 Created/);
+  assert.ok(getTask(tProxy200.id));
+
+  // Proxy 200 OK on transition POST -> unknown outcome, local task preserved!
+  const tProxy200Trans = seedTask(registry, {
+    id: "task-jira-proxy-200-trans",
+    source: { sourceId: "src-jira", externalId: "MC-912", url: "https://acme.atlassian.net/browse/MC-912" },
+  });
+  const trans200 = await withScriptedJiraRest(
+    [openIssueReply, openIssueReply, { status: 200, body: "<html>sign in</html>" }],
+    () =>
+      deleteTaskWithSourceClose(
+        tProxy200Trans.id,
+        { operationKey: "op-proxy-200-trans", jiraTransitionId: "41", jiraTargetStatus: "Done" },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(trans200.result.ok, false);
+  assert.equal(trans200.result.kind, "unknown-outcome");
+  assert.match(trans200.result.error, /HTTP 200 instead of 204 No Content/);
+  assert.ok(getTask(tProxy200Trans.id));
+
+  // 4. Temporary Jira status-read failure (503) during already-closed retry preserves
+  //    `closeState: "already-closed"` rather than resetting it to `"pending"`.
+  const tReadFail = seedTask(registry, {
+    id: "task-jira-recheck-503",
+    source: { sourceId: "src-jira", externalId: "MC-913", url: "https://acme.atlassian.net/browse/MC-913" },
+  });
+  const doneReply: ScriptedReply = {
+    status: 200,
+    body: { fields: { status: { name: "Done", statusCategory: { key: "done" } } }, transitions: [] },
+  };
+  const firstFail = await withScriptedJiraRest([doneReply, { status: 403, body: "comment blocked" }], () =>
+    deleteTaskWithSourceClose(
+      tReadFail.id,
+      { operationKey: "op-recheck-503", confirmAlreadyClosed: true, reason: "Keep closed checkpoint" },
+      tasks,
+      registry,
+    ),
+  );
+  assert.equal(firstFail.result.ok, false);
+  assert.equal(firstFail.result.recovery?.closeState, "already-closed");
+
+  const readFailRetry = await withScriptedJiraRest([{ status: 503, body: "jira outage" }], () =>
+    deleteTaskWithSourceClose(
+      tReadFail.id,
+      { operationKey: "op-recheck-503", confirmAlreadyClosed: true, reason: "Keep closed checkpoint" },
+      tasks,
+      registry,
+    ),
+  );
+  assert.equal(readFailRetry.result.ok, false);
+  assert.equal(
+    readFailRetry.result.recovery?.closeState,
+    "already-closed",
+    "transient 503 status-read error must keep closeState as already-closed",
+  );
+
+  // 5. Stale transition ID cannot move an issue that already moved to Done upstream without
+  //    fresh confirmation.
+  const tStaleDone = seedTask(registry, {
+    id: "task-jira-stale-done",
+    source: { sourceId: "src-jira", externalId: "MC-914", url: "https://acme.atlassian.net/browse/MC-914" },
+  });
+  const staleDoneRes = await withScriptedJiraRest(
+    [
+      {
+        status: 200,
+        body: {
+          fields: { status: { name: "Done", statusCategory: { key: "done" } } },
+          transitions: [{ id: "41", name: "Cancel", to: { name: "Cancelled", statusCategory: { key: "done" } } }],
+        },
+      },
+    ],
+    () =>
+      deleteTaskWithSourceClose(
+        tStaleDone.id,
+        { operationKey: "op-stale-done", jiraTransitionId: "41", jiraTargetStatus: "Cancelled" },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(staleDoneRes.result.ok, false);
+  assert.match(staleDoneRes.result.error, /already in "Done" upstream/i);
+  assert.equal(staleDoneRes.sent.filter((s) => s.method === "POST").length, 0);
+  assert.ok(getTask(tStaleDone.id));
 });

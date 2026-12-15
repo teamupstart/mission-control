@@ -968,12 +968,20 @@ export function BacklogDeleteModal({
     setActionError(null);
     const jira = inspection?.jira;
     const selectedTransition = jira?.transitions?.find((t) => t.id === jiraTransitionId) ?? null;
-    const commentAlreadyDone = recovery?.commentState === "done";
+    const currentRecovery = recoveryRef.current ?? recovery;
+    const commentAlreadyDone = currentRecovery?.commentState === "done";
+    // When retrying an unknown comment, submit the exact saved reason the operator verified
+    // upstream (even if this dialog opened with a blank draft before adopting another window's
+    // unknown checkpoint). For definite refusals, keep using the editable draft.
+    const submittedReason =
+      recoveryAction === "retry-unknown" && currentRecovery?.commentState === "unknown"
+        ? (currentRecovery.reasonText ?? "").trim()
+        : reason.trim();
     const body: DeleteTaskWithSourceClose = {
       operationKey: operationKeyRef.current,
       // Always send the trimmed reason when editable (including "") so clearing the field
       // during recovery explicitly cancels the stored reason instead of re-posting it.
-      ...(commentAlreadyDone ? {} : { reason: reason.trim() }),
+      ...(commentAlreadyDone ? {} : { reason: submittedReason }),
       ...(inspection?.github ? { githubCloseReason } : {}),
       ...(jira
         ? jira.alreadyClosed
@@ -988,8 +996,8 @@ export function BacklogDeleteModal({
             }
         : {}),
       recoveryAction,
-      ...(recoveryAction !== "default" && recoveryRef.current
-        ? { recoveryRevision: recoveryRef.current.checkpointRevision }
+      ...(recoveryAction !== "default" && currentRecovery
+        ? { recoveryRevision: currentRecovery.checkpointRevision }
         : {}),
     };
     const r = await api.deleteTaskWithSourceClose(task.id, body);
@@ -1001,13 +1009,12 @@ export function BacklogDeleteModal({
     }
     setActionError(r.error ?? "Could not close the upstream item.");
     if (r.recovery) {
-      const revChanged =
-        recoveryRef.current !== null &&
-        recoveryRef.current.checkpointRevision !== r.recovery.checkpointRevision;
+      const prevRev = recoveryRef.current?.checkpointRevision ?? null;
+      const revChanged = prevRev !== null && prevRev !== r.recovery.checkpointRevision;
       recoveryRef.current = r.recovery;
       setRecovery(r.recovery);
       operationKeyRef.current = r.recovery.operationKey;
-      if (revChanged) {
+      if (revChanged || r.recovery.commentState === "unknown") {
         reasonDirtyRef.current = false;
         setReason(r.recovery.reasonText ?? "");
       }

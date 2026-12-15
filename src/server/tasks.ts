@@ -6637,6 +6637,9 @@ export class TaskManager {
   async cancel(id: string): Promise<Ok> {
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    if (isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     const engineerReservation = t.kind === "pipeline"
       ? this.registry.requestPipelineEngineerReservationCancellation(id)
       : null;
@@ -6663,6 +6666,9 @@ export class TaskManager {
 
   /** `cancel`'s body, once the cleanup reservation is held. */
   private async cancelReserved(id: string, t: Task): Promise<Ok> {
+    if (isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     const cancellationWarnings: string[] = [];
     const commission = this.registry.pipelineCommissionForTask(id);
     // Once Engineer handed off a specification, cancelling the Task applies to the later

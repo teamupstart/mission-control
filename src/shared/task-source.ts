@@ -452,6 +452,8 @@ export type DeleteClosePreflightResult =
       error: string;
       /** Set when the source/method cannot close upstream at all (e.g. read-only UpstartClaw). */
       unsupported?: boolean;
+      /** Set when preflight could not read live upstream state (network/auth/parse failure), rather than observing an open/mismatched workflow status. */
+      readFailed?: boolean;
     };
 
 /** Outcome of one provider close/resolve mutation during backlog deletion. */

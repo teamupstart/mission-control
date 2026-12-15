@@ -2046,19 +2046,50 @@ async function restIssueCall(
 
   const basic = Buffer.from(`${cred.email}:${cred.token}`, "utf8").toString("base64");
   const json = init.body === undefined ? null : JSON.stringify(init.body);
+  const expectedHost = siteHost(cfg.site).toLowerCase();
+  const maxRedirects = init.method === "GET" ? 3 : 0;
+  let currentUrl = `https://${siteHost(cfg.site)}${path}`;
   try {
-    const res = await fetch(`https://${siteHost(cfg.site)}${path}`, {
-      method: init.method,
-      redirect: "manual",
-      headers: {
-        authorization: `Basic ${basic}`,
-        accept: "application/json",
-        ...(json === null ? {} : { "content-type": "application/json" }),
-      },
-      ...(json === null ? {} : { body: json }),
-      signal: AbortSignal.timeout(JIRA_TIMEOUT_MS),
-    });
-    return { ok: res.ok, status: res.status, body: await res.text().catch(() => "") };
+    for (let hop = 0; ; hop += 1) {
+      const res = await fetch(currentUrl, {
+        method: init.method,
+        redirect: "manual",
+        headers: {
+          authorization: `Basic ${basic}`,
+          accept: "application/json",
+          ...(json === null ? {} : { "content-type": "application/json" }),
+        },
+        ...(json === null ? {} : { body: json }),
+        signal: AbortSignal.timeout(JIRA_TIMEOUT_MS),
+      });
+      // Follow canonical same-origin HTTPS redirects for read-only GETs only, never
+      // forwarding credentials across origins and never following redirects on POST mutations.
+      if (
+        hop < maxRedirects &&
+        (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308)
+      ) {
+        const location = res.headers?.get?.("location")?.trim();
+        if (location) {
+          let nextUrl: URL | null = null;
+          try {
+            nextUrl = new URL(location, currentUrl);
+          } catch {
+            nextUrl = null;
+          }
+          if (
+            nextUrl &&
+            nextUrl.protocol === "https:" &&
+            !nextUrl.username &&
+            !nextUrl.password &&
+            nextUrl.host.toLowerCase() === expectedHost
+          ) {
+            currentUrl = nextUrl.href;
+            continue;
+          }
+        }
+      }
+      return { ok: res.ok, status: res.status, body: await res.text().catch(() => "") };
+    }
   } catch (err) {
     // The message and the cause code, never the request: a thrown fetch must not carry the
     // Authorization header into a panel or a log line. `restSearch`'s rule, and it matters
@@ -2504,6 +2535,7 @@ async function preflightDeleteClose(
       error: sanitizeProviderDiagnostic(
         rungs.restProblem ? `${RESOLVE_NEEDS_READ} (${rungs.restProblem})` : RESOLVE_NEEDS_READ,
       ),
+      readFailed: true,
     };
   }
   const read = await restIssueCall(
@@ -2518,6 +2550,7 @@ async function preflightDeleteClose(
       error: sanitizeProviderDiagnostic(
         restReadFailure(read, cfg, `${target.key} could not be read`).error ?? `${target.key} could not be read`,
       ),
+      readFailed: true,
     };
   }
   let body: unknown;
@@ -2527,6 +2560,7 @@ async function preflightDeleteClose(
     return {
       ok: false,
       error: `Jira's answer for ${target.key} was not JSON, so its transitions could not be read`,
+      readFailed: true,
     };
   }
   const status = currentStatusFrom(body);
@@ -2535,12 +2569,9 @@ async function preflightDeleteClose(
   const alreadyAtConfiguredTarget = Boolean(
     configuredTarget && status && status.toLowerCase() === configuredTarget.toLowerCase(),
   );
+  const alreadyAtClosedStatus = statusCategory === "done" || alreadyAtConfiguredTarget;
   const wantedStatus = input.jiraTargetStatus?.trim() || "";
-  if (
-    input.confirmAlreadyClosed &&
-    (statusCategory === "done" || alreadyAtConfiguredTarget) &&
-    !input.jiraTransitionId
-  ) {
+  if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
     return {
       ok: true,
       alreadyClosed: true,
@@ -2556,6 +2587,12 @@ async function preflightDeleteClose(
       detail: `already "${status}"`,
       resolvedTargetName: status,
       resolvedTransitionId: null,
+    };
+  }
+  if (alreadyAtClosedStatus) {
+    return {
+      ok: false,
+      error: `${target.key} is already in "${status || "Done"}" upstream - re-check the issue to confirm keeping its current status without changing it`,
     };
   }
   const transitions = deleteCloseTransitionsFrom(body);
@@ -2605,6 +2642,13 @@ async function commentDeleteClose(
     body: { body: deleteCloseCommentAdf(input.reason, Boolean(input.beforeClose)) },
   });
   if (!res.ok) return sanitizeResult(deleteCloseRestFailure(res, cfg, "the comment could not be posted"));
+  if (res.status !== 201) {
+    return {
+      error: `posting the comment on ${target.key} returned unexpected HTTP ${res.status} instead of 201 Created - check Jira before retrying`,
+      outcomeUnknown: true,
+      detail: null,
+    };
+  }
   return writebackDone("commented");
 }
 
@@ -2651,6 +2695,14 @@ async function closeDeleteItem(
       ...sanitizeResult(
         deleteCloseRestFailure(post, cfg, `${target.key} could not be moved to "${pre.resolvedTargetName}"`),
       ),
+      alreadyClosed: false,
+    };
+  }
+  if (post.status !== 204) {
+    return {
+      error: `moving ${target.key} to "${pre.resolvedTargetName}" returned unexpected HTTP ${post.status} instead of 204 No Content - check Jira before retrying`,
+      outcomeUnknown: true,
+      detail: null,
       alreadyClosed: false,
     };
   }

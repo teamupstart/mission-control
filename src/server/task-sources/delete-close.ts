@@ -722,6 +722,15 @@ export async function deleteTaskWithSourceClose(
           return { ok: false, kind: "upstream", error: row.lastError!, recovery: recoveryOf(row) };
         }
         if (!recheck.ok) {
+          if (recheck.readFailed) {
+            // Preserve `closeState = "already-closed"` when Jira could not be read; only clear
+            // the checkpoint once a successful read confirms the issue is open again.
+            const row = persist(
+              "failed",
+              `Could not re-verify ${ref.externalId} upstream (${recheck.error}). Try again once Jira is reachable.`,
+            );
+            return { ok: false, kind: "upstream", error: row.lastError!, recovery: recoveryOf(row) };
+          }
           closeState = "pending";
           const row = persist(
             "failed",

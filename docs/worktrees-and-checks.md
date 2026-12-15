@@ -568,10 +568,12 @@ in this order:
   nothing. An inventory that could not be observed says so and offers Refresh; it is never drawn as
   zero pools.
 - **Leftover checkouts** follows Pools while its preview is on. It lists what no task, check or
-  slot owns, for the operator to preview and remove by hand; see
-  [Leftover checkouts](#leftover-checkouts-preview). While its own preview is on,
-  [automatic worktree cleanup](#automatic-worktree-cleanup-preview) removes the same classes
-  automatically, once every proof passes.
+  slot owns. Folders, dead registrations and empty pool folders can be previewed and removed
+  there by hand. A checkout Git still registers is only listed, because removing it needs Git;
+  see [Leftover checkouts](#leftover-checkouts-preview). While its own preview is on,
+  [automatic worktree cleanup](#automatic-worktree-cleanup-preview) removes those same folders,
+  registrations and empty pool folders once every proof passes, and also moves a registered
+  checkout nothing owns into the holding area with `git worktree move`.
 - **Automatic cleanup** follows the retention settings while its preview is on: the sweep's mode
   and holding period, what the last sweep reclaimed and skipped, and the holding area; see
   [Automatic worktree cleanup](#automatic-worktree-cleanup-preview).
@@ -1073,11 +1075,23 @@ files captured at one moment rather than the live registry, and it runs no Git o
 It also classifies retention rows and leases with its own summary rules. The report is
 therefore an estimate for review, and retention's live proofs decide.
 
-Before December 2026 an ancestor counted as a user. An agent the operator ran at `/` or `~`, such
-as the Codex app, then held every checkout on the machine for as long as it ran. Each time a new
-one appeared it reset every finished task's deadline to held. No clock could elapse, no pool
-slot of a finished task was returned early, and leases outlived their sessions indefinitely.
-`test/task-worktree-return.test.ts` pins the rule.
+Before December 2026 an ancestor counted as a user, so an agent running at `/` or `~` held every
+checkout on the machine for as long as it ran. What was observed and what was inferred:
+
+- **Reproduced.** The ancestor tests in `test/task-worktree-return.test.ts` (a hidden discovery
+  at the filesystem root, the state home or the checkout's parent, and a newly hidden ancestor)
+  fail under the old rule: the ancestor held the checkout and reset the task's retention row to
+  held with `cleanup_due_at 0`, so no window could elapse and no early pool return ran. They
+  pass under the new rule.
+- **Observed** in a read-only snapshot of one operator's state, taken 2026-12-15 at 03:50 UTC
+  (a `VACUUM INTO` copy of the database and the running agents' cwds; the report is attached to
+  pull request #2312). All 222 `task_worktree_retention` rows were `observing` with
+  `cleanup_due_at 0`, and no cleanup attempt had ever been recorded. 205 rows recorded "checkout
+  is in use or reserved for launch" and 17 "a tracked session still uses a checkout". Of 37
+  running agent processes, one had its cwd at `/` and one at the home folder.
+- **Inferred.** That those ancestor agents, held over time, are why every one of those rows was
+  stuck and why finished tasks' pool leases outlived their sessions. The snapshot shows the
+  state and the agents that cause it under the old rule, not each row's history.
 If a session returns, it invalidates the deadline and any pending cleanup claim. Its next
 verified departure earns a fresh window. Restart preserves a verified deadline. An older ledger
 without a verified departure earns a full window on its first eligible observation.

@@ -10,6 +10,7 @@ import type {
 } from "@shared/types.ts";
 import { isPaused } from "@shared/pause.ts";
 import { hasBlocker, isAwaiting, reportBucket, settledIdle } from "@shared/session.ts";
+import { heldBySnoozedPlan } from "@shared/async-input.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { canMessage } from "@shared/pane.ts";
 import { hasOperatorHandoffHold, isHandoffReleaseOnlyGoal, resolvedSessionIntent } from "@shared/goal.ts";
@@ -353,6 +354,9 @@ export function decideQueueTick(input: QueueTickInput): QueueAction {
   // 2b. A durable blocker holds the queue whole: no next item, no in-flight verdict and no
   //     wrap-up. Items stay queued exactly as they are until the blocker is cleared.
   if (hasBlocker(session)) return { kind: "none" };
+  // 2a'. A plan form the operator snoozed holds it the same way: the plan is unapproved and its
+  //      agent was told to hold, so no next item is sent and nothing is verified or wrapped up.
+  if (heldBySnoozedPlan(session)) return { kind: "none" };
   // 2c. A declared wait on a background process holds it the same way until its deadline: the
   //     session resumes on its own, and draining the next item or asking to wrap up would
   //     interrupt work that is not finished, only waiting.

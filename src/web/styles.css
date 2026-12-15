@@ -8953,7 +8953,7 @@ a.btn {
   cursor: pointer;
 }
 
-/* ---- "Remind me later" on a request_input question ----
+/* ---- "Remind me later" on a request_input question or a filed plan form ----
    The snooze is its own path, distinct from answering, so it wears the "not now" blue the
    Chat-about-it path already wears rather than the gold of a question still owed. Left of the
    footer beside Dismiss: the two ways to leave a question without answering it sit together,
@@ -8972,6 +8972,11 @@ a.btn {
 .decisions-actions > .btn-later,
 .decisions-actions > .tt-anchor:has(> .btn-later) {
   margin-right: auto;
+}
+/* A final bundle's standing approval after it: the button's push alone carries it to Submit. */
+.decisions-actions > .tt-anchor:has(> .btn-later) ~ .decisions-standing-approval,
+.decisions-actions > .btn-later ~ .decisions-standing-approval {
+  margin-left: 0;
 }
 .btn-snooze {
   display: inline-flex;
@@ -9281,9 +9286,26 @@ a.btn {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
   font-size: 12px;
   color: var(--muted);
+}
+/* The line takes the room and wraps inside it, so a long meanwhile (a plan form's) keeps the
+   clock beside its text and Answer now at the right edge, rather than wrapping each onto a line
+   of its own. */
+.review-snoozed-line {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* The line already pushes Answer now to the edge; a growing spacer would halve its width. */
+.review-snoozed-foot > .inbox-spacer {
+  display: none;
+}
+/* Answer now keeps its width and one line; the text wraps instead. Its tooltip anchor is the flex
+   item when it has one. */
+.review-snoozed-foot > .btn,
+.review-snoozed-foot > .tt-anchor {
+  flex: none;
+  white-space: nowrap;
 }
 .snooze-when {
   font: 500 11px/1.2 var(--mono);

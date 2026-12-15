@@ -2646,7 +2646,14 @@ test("a ship objective that demands a PR still completes at the delivered bounda
   assert.equal(claudeCalls(fake.log).length, 1, `verified more than once\n${out}`);
 });
 
-test("a genuinely unfinished managed ship task receives its held gaps in the same pass", async () => {
+// The snoozed variant drives the worker's last check before typing (`deliverShipRecovery`): the
+// recovery is selected and claimed while the session holds nothing, then the agent's filed plan
+// form is snoozed before the worker's fresh read. The session stays idle and not needs-you, but
+// its plan is unapproved, so the claim is released undelivered and nothing is typed. The plain
+// variant is its control: the same pass, unheld, delivers.
+for (const snoozeAfterClaim of [false, true]) test(snoozeAfterClaim
+  ? "a plan form the operator snoozes after the recovery claim stops the worker's delivery at its fresh check"
+  : "a genuinely unfinished managed ship task receives its held gaps in the same pass", async () => {
   // The other half of the boundary: deferring the pull request must not defer anything
   // else. This verifier answers incomplete for a reason that has nothing to do with the
   // PR, so the hold stands - and now says what it believed was missing, which is the state
@@ -2683,6 +2690,9 @@ process.stdin.on("end", () => {
   const stopAt = Date.now() - 120_000;
   let queue = mkQueue(repo);
   let deliveredAt = 0;
+  // Set once the daemon accepts the claim: every later session read carries the snoozed plan.
+  let snoozed = false;
+  let heldReadsServed = 0;
 
   const stub = await startStub((req, url, raw) => {
     const p = url.pathname;
@@ -2692,7 +2702,10 @@ process.stdin.on("end", () => {
     if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
     if (p === "/api/sessions") {
       const now = Date.now();
-      return { status: 200, json: [{ ...session, lastSeen: now, lastActivity: stopAt }] };
+      if (snoozed) heldReadsServed++;
+      // A snoozed plan form is in neither count, so the session still reads idle, not needs-you.
+      const held = snoozed ? { pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 1 } : {};
+      return { status: 200, json: [{ ...session, lastSeen: now, lastActivity: stopAt, ...held }] };
     }
     if (p === "/api/reviews") return { status: 200, json: [] };
     if (p === "/api/queues") return { status: 200, json: [] };
@@ -2774,13 +2787,18 @@ process.stdin.on("end", () => {
         },
         updatedAt: Date.now(),
       };
+      if (snoozeAfterClaim) snoozed = true;
       return { status: 200, json: queue };
     }
     if (p === "/api/sessions/s1/queue/ship-recovery/delivery") {
       assert.ok(queue.promptedRecovery);
+      const body = JSON.parse(raw) as { delivery?: string };
       queue = {
         ...queue,
-        promptedRecovery: { ...queue.promptedRecovery, lastDelivery: "delivered" },
+        promptedRecovery: {
+          ...queue.promptedRecovery,
+          lastDelivery: body.delivery === "confirmed_undelivered" ? "confirmed_undelivered" : "delivered",
+        } as NonNullable<SessionQueue["promptedRecovery"]>,
         updatedAt: Date.now(),
       };
       deliveredAt = Date.now();
@@ -2816,6 +2834,18 @@ process.stdin.on("end", () => {
   const injects = stub.to("POST", "/api/sessions/s1/inject");
   const deliveries = stub.to("POST", "/api/sessions/s1/queue/ship-recovery/delivery");
   assert.equal(claims.length, 1, `the held gaps did not spend exactly one recovery attempt\n${out}`);
+  if (snoozeAfterClaim) {
+    // Selected and claimed while unheld; the worker's fresh read then saw the snoozed plan.
+    assert.ok(heldReadsServed > 0, `the worker never re-read the session after the claim\n${out}`);
+    assert.equal(injects.length, 0, `the worker typed into a session holding a snoozed, unapproved plan\n${out}`);
+    assert.equal(deliveries.length, 1, `the claim was not released exactly once\n${out}`);
+    assert.equal((deliveries[0]!.body as { delivery?: string }).delivery, "confirmed_undelivered", out);
+    assert.ok(
+      stub.calls.indexOf(claims[0]!) < stub.calls.indexOf(deliveries[0]!),
+      "the release must follow the claim it releases",
+    );
+    return;
+  }
   assert.equal(
     (claims[0]!.body as { deliveryRoute?: string }).deliveryRoute,
     "immediate-held",

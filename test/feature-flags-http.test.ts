@@ -6,7 +6,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { Hono } from "hono";
 import type { ServerEvent } from "../src/shared/types.ts";
-import type { FeatureFlagId } from "../src/shared/feature-flags.ts";
+import type { FeatureFlagId, FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-feature-flags-");
@@ -21,6 +21,8 @@ const hooks = registerHooks({
   },
 });
 const { openDb, closeDb, setAppConfig, getAppConfig } = await import("../src/server/db.ts");
+const { RELEASED_CARDS } = await import("../src/server/whats-new-release.ts");
+const { cardEnabled } = await import("../src/shared/whats-new.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -40,6 +42,12 @@ beforeEach(() => {
 });
 afterEach(() => { for (const stop of bridges.splice(0)) stop(); });
 after(() => { closeDb(); hooks.deregister(); rmSync(home, { recursive: true, force: true }); });
+
+function expectedFlagEvent(config: FeatureFlagsConfig): Extract<ServerEvent, { type: "feature_flags" }> {
+  // A fresh install has seen every released card. Only eligible cards put the empty list on the wire.
+  const hasEligibleCard = RELEASED_CARDS.some(card => cardEnabled(card, config));
+  return { type: "feature_flags", config, ...(hasEligibleCard ? { whatsNew: [] } : {}) };
+}
 
 function fixture() {
   const registry = new Registry();
@@ -70,8 +78,8 @@ test("GET defaults; validated PUT persists, notifies, emits once, and reaches re
     assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.featureFlags), expected);
     assert.deepEqual(registry.snapshot().featureFlags, expected);
     assert.deepEqual(events.filter((event) => event.type === "feature_flags"), [
-      { type: "feature_flags", config: { enableAll: true, overrides: {} } },
-      { type: "feature_flags", config: expected },
+      expectedFlagEvent({ enableAll: true, overrides: {} }),
+      expectedFlagEvent(expected),
     ]);
     assert.equal(notified, 2);
     for (const body of [{ kind: "flag", id: "unknown", enabled: true }, { kind: "master", enabled: "yes" }, {}]) {
@@ -110,8 +118,8 @@ test("a choice made during Registry delivery reaches every window after the oute
     assert.deepEqual(flags.getFeatureFlagsConfig(), latest);
     assert.deepEqual(registry.snapshot().featureFlags, latest);
     for (const events of windows) assert.deepEqual(events, [
-      { type: "feature_flags", config: { enableAll: true, overrides: {} } },
-      { type: "feature_flags", config: latest },
+      expectedFlagEvent({ enableAll: true, overrides: {} }),
+      expectedFlagEvent(latest),
     ]);
     assert.deepEqual(await response.json(), { config: latest });
   } finally { off(); offWindows.forEach((unsubscribe) => unsubscribe()); }
@@ -134,7 +142,7 @@ test("direct daemon choices publish to connected registries without a route call
   flags.applyFeatureFlagIntent({ kind: "master", enabled: true });
   flags.applyFeatureFlagIntent({ kind: "master", enabled: true });
   assert.deepEqual(events.filter((event) => event.type === "feature_flags"), [
-    { type: "feature_flags", config: { enableAll: true, overrides: {} } },
+    expectedFlagEvent({ enableAll: true, overrides: {} }),
   ]);
 });
 
@@ -152,8 +160,8 @@ test("a daemon listener's nested choice keeps HTTP, gates and both windows on th
     const response = await put({ kind: "master", enabled: true });
     const latest = { enableAll: true, overrides: { "fixture-preview": false } };
     const expected = [
-      { type: "feature_flags", config: { enableAll: true, overrides: {} } },
-      { type: "feature_flags", config: latest },
+      expectedFlagEvent({ enableAll: true, overrides: {} }),
+      expectedFlagEvent(latest),
     ];
     assert.deepEqual(events.filter((event) => event.type === "feature_flags"), expected);
     assert.deepEqual(peer, expected);
@@ -231,7 +239,7 @@ test("real settings restore reloads the cache, subscribers and event; legacy bac
     const expected = { enableAll: false, overrides: { "fixture-preview": false } };
     assert.deepEqual(flags.getFeatureFlagsConfig(), expected);
     assert.deepEqual(registry.snapshot().featureFlags, expected);
-    assert.deepEqual(events.filter((event) => event.type === "feature_flags"), [{ type: "feature_flags", config: expected }]);
+    assert.deepEqual(events.filter((event) => event.type === "feature_flags"), [expectedFlagEvent(expected)]);
     assert.equal(notifications, 1);
     const { digest: _digest, ...body } = saved.snapshot;
     const legacy = createSettingsBackupEnvelope({ ...body, id: "daily-2026-11-17", localDate: "2026-11-17",

@@ -727,6 +727,10 @@ test.describe("the trusted folder rows", () => {
     const { table } = panes(dashboard);
     const grantForeman = table.getByRole("button", { name: new RegExp(`^Grant: Foreman sends live for ${daemon.repo}/?$`) });
     await expect(grantForeman).toHaveCount(1);
+    // The lists arrive one at a time. Until the trusted folders load, the matrix has no folder
+    // handling, so `repo` and the staged `repo/` draw as two disabled rows for a moment. An
+    // enabled grant is the settled, merged row. The assertion retries through the two-row moment.
+    await expect(grantForeman).toBeEnabled();
 
     await grantForeman.click();
     await expect.poll(async () => (await allowlist(daemon.baseURL, "foreman")).map((p) => p.replace(/\/$/, ""))).toEqual([folder, daemon.repo]);

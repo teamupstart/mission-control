@@ -30,6 +30,7 @@ import { deferred } from "./helpers/deferred.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { tempDir } from "./temp-root.mjs";
 const { buildApp } = await import("../src/server/routes.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { driverDialog } = await import("../src/server/sdk/dialog.ts");
 const { mkTask, mkSession, mkEmuHandle } = await import("./helpers/session-fixture.ts");
@@ -396,6 +397,8 @@ test("parallel driver requests stay ordered and promote the next unanswered ask"
 });
 
 test("the handoff clears the task binding and marks telemetry BEFORE stopping the driver", async (t) => {
+  // This stub discovers a terminal without the process proof managed adoption requires.
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const registry = new Registry();
   captureSessionTelemetry(t, registry);
   const session = seed(registry, null, "sdk:hand");

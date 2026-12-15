@@ -475,6 +475,23 @@ test("with no harness that can run it, Copilot pauses with the reason: no run, n
   assert.deepEqual([status.unavailableReason, status.failures], [null, 0]);
 });
 
+test("a flag change during a readiness check rechecks before the pause timer expires", async () => {
+  const h = harness();
+  let finishProbe!: (reason: string) => void;
+  const probe = new Promise<string>(resolve => { finishProbe = resolve; });
+  let calls = 0;
+  const s = supervise(h, { unavailable: async () => ++calls === 1 ? probe : "both signed out" });
+  s.supervisor.start();
+  await settle();
+  assert.equal(calls, 1);
+  await s.flagChanged();
+  finishProbe("primary signed out");
+  await settle();
+  assert.equal(s.supervisor.status().unavailableReason, "both signed out");
+  assert.equal(s.pending().length, 1);
+  assert.equal(runs().length, 0);
+});
+
 test("a readiness check still running when shutdown begins or the flag goes off launches nothing", async () => {
   for (const interrupt of ["shutdown", "flag off"] as const) {
     const h = harness();

@@ -114,12 +114,14 @@ async function settled(): Promise<void> {
 
 test("unconfirmed departure waits until a deadline from the first check, then relaunches instead of reopening", async () => {
   seedEpisode();
+  const scans: string[][] = [];
   let checks = 0;
   let now = 1_000_000;
   const { subject, recorded } = recovery({
     now: () => now,
     departureWaitMs: 60_000,
     departureRetryMs: 3_600_000,
+    afterScan: waiting => scans.push([...waiting]),
     departureBlocker: async () => { checks++; return "Original runtime departure is unconfirmed"; },
   });
   await subject.recover();
@@ -131,6 +133,7 @@ test("unconfirmed departure waits until a deadline from the first check, then re
   await subject.recover();
   subject.stop();
   assert.equal(checks, 3);
+  assert.deepEqual(scans, [[SESSION], [SESSION], []], "only scheduled departure retries keep startup reviews open");
   assert.deepEqual(recorded.reopened, [], "never reopened while the old runtime might still be there");
   assert.equal(recorded.launched.length, 1, "the deadline, not a number of scans, ends the wait");
   assert.equal(recorded.completed.length, 1);

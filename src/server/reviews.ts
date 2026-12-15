@@ -206,7 +206,12 @@ export class ReviewManager {
   /** Told after a question or decision form commits; spoken announcements, when wired. */
   private readonly announcements: InboxAnnouncements;
 
-  constructor(private registry: Registry, options: { announcements?: InboxAnnouncements } = {}) {
+  private readonly awaitingStartupRecovery = new Set<string>();
+
+  constructor(private registry: Registry, options: {
+    announcements?: InboxAnnouncements;
+    startupRecoveryPending?: (sessionId: string) => boolean;
+  } = {}) {
     this.announcements = guardedInboxAnnouncements(options.announcements);
     // A review is durable state BOUND TO A SESSION, so it needs the same two halves every
     // other such subscriber has (see `Registry.beginEviction`). Without them a pending row
@@ -240,7 +245,7 @@ export class ReviewManager {
     // discovery rebuilds it, so the same reconciliation waits for the first COMPLETED
     // sweep. Running it any earlier would orphan the questions of every agent that
     // outlived the restart, which are exactly the ones still worth answering.
-    this.registry.onSessionsObserved(() => this.orphanReviewsWithNoLiveSession());
+    this.registry.onSessionsObserved(() => this.orphanReviewsWithNoLiveSession(options.startupRecoveryPending));
   }
 
   /**
@@ -1195,10 +1200,24 @@ export class ReviewManager {
   settleRuntimeTransfer(sourceId: string): void { this.orphanReviewsFor(sourceId); }
 
   /** The restart half: pending reviews bound to a session the first sweep never found. */
-  private orphanReviewsWithNoLiveSession(): void {
+  private orphanReviewsWithNoLiveSession(recoveryPending?: (sessionId: string) => boolean): void {
     for (const r of this.registry.outstandingReviews()) {
       if (this.registry.getSession(r.sessionId) || transferForSource(r.sessionId)) continue;
+      if (recoveryPending?.(r.sessionId)) {
+        this.awaitingStartupRecovery.add(r.sessionId);
+        continue;
+      }
       this.settle(r, "orphaned", null);
+    }
+  }
+
+  /** A resident can reopen under its original id after discovery. A replacement cannot
+   * answer for that conversation. Only revisit sessions missing from the first sweep. */
+  reconcileStartupReviews(waiting: ReadonlySet<string>): void {
+    for (const id of this.awaitingStartupRecovery) {
+      if (waiting.has(id)) continue;
+      if (!this.registry.getSession(id)) this.orphanReviewsFor(id);
+      this.awaitingStartupRecovery.delete(id);
     }
   }
 

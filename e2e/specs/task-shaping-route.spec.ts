@@ -256,6 +256,11 @@ test("an after-work prompt queued while task shaping is on is never delivered on
 test.describe("handed over to a running agent", () => {
   // A discovered terminal agent is the only kind a task can be handed to; see `fixtures/pane-agent.ts`.
   test.use(PANE_AGENT_DAEMON);
+  // These handovers reuse a live pane after requeue. An enrolled episode owns the task
+  // until it ends, so only the unmanaged path permits that second assignment.
+  test.beforeEach(async ({ daemon }) => {
+    await api(daemon, "/api/feature-flags", { kind: "flag", id: "managed-session-completion", enabled: false }, "PUT");
+  });
   test.skip(!hasTmux(), "tmux is not installed on this machine");
 
   test("a task handed to the same agent twice gets its own after-work prompt for each launch", async ({ daemon }) => {

@@ -161,7 +161,7 @@ export class CopilotSupervisor {
     this.stopped = false;
     writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
     this.unsubscribes.push(this.deps.registry.subscribe((event) => this.observe(event)));
-    this.unsubscribes.push(this.deps.onFlagsChanged(() => { this.recheckIfUnavailable(); void this.reconcile("start"); }));
+    this.unsubscribes.push(this.deps.onFlagsChanged(() => { void this.reconcile("start"); }));
     void this.reconcile("start");
   }
 
@@ -180,7 +180,6 @@ export class CopilotSupervisor {
   profileChanged(): void {
     if (this.stopped) return;
     writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
-    this.recheckIfUnavailable();
     void this.reconcile("restart");
   }
 
@@ -190,13 +189,7 @@ export class CopilotSupervisor {
    */
   harnessesChecked(): void {
     if (this.stopped || this.unavailableReason === null) return;
-    this.recheckIfUnavailable();
     void this.reconcile("start");
-  }
-
-  /** Drop a pending readiness re-check, so the next reconcile asks again at once. */
-  private recheckIfUnavailable(): void {
-    if (this.unavailableReason !== null) this.cancelTimer();
   }
 
   status(): CopilotStatus {
@@ -346,6 +339,9 @@ export class CopilotSupervisor {
       if (!getAvailableResidentProfile(this.profileId)) return;
       const stored = readSystemResidentSupervision(this.profileId);
       if (stored?.stoppedReason) return;
+      // A probe in flight when the settings changed can arm its old pause after the
+      // notification. Drop that pause inside the queue, leaving failure backoff alone.
+      if (reason !== "relaunch" && this.unavailableReason !== null) this.cancelTimer();
       if (this.timer) return; // A relaunch or retry is already due.
       await this.launchNow(reason);
     }).catch(() => {}); // `serial` logged it; callers fire and forget, so nothing may reject.

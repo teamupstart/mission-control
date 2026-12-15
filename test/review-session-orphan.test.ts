@@ -156,6 +156,23 @@ test("the restart twin: a pending review no sweep can account for is orphaned", 
   assert.deepEqual(pendingFor(registry, "restart-dead"), []);
 });
 
+test("startup keeps reviews through a resident reopen but orphans the replaced session's reviews", () => {
+  const first = wired();
+  first.registry.applyDiscovery([mkDiscovered("reopen"), mkDiscovered("replace", { pid: 2 })]);
+  const live = first.reviews.create("reopen", "input", "resume me", "body");
+  const dead = first.reviews.create("replace", "input", "old conversation", "body");
+
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry, { startupRecoveryPending: () => true });
+  registry.applyDiscovery([]);
+  reviews.reconcileStartupReviews(new Set(["reopen"]));
+  assert.equal(registry.getReview(dead.id)?.status, "orphaned");
+  assert.equal(registry.getReview(live.id)?.status, "pending");
+  registry.applyDiscovery([mkDiscovered("reopen")]);
+  reviews.reconcileStartupReviews(new Set());
+  assert.deepEqual(pendingFor(registry, "reopen"), [live.id]);
+});
+
 test("the first sweep leaves a review whose agent is still there alone", () => {
   const first = wired();
   first.registry.applyDiscovery([mkDiscovered("restart-live")]);

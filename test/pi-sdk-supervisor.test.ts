@@ -259,12 +259,14 @@ test("a managed Pi launch persists Pi's own session id as the thing a restart re
 
 for (const taskId of [null, "pi-task-tools"]) {
   test(`a daemon restart reopens the EXACT Pi conversation with ${taskId ? "required" : "optional"} Mission tools`, async () => {
+    // A previous restore can leave a managed episode under its session id.
+    const sessionId = `sdk:pi-restore-${taskId ?? "optional"}`;
     const sdk = new FakePiSdk();
     sdk.sessions.set("pi-session-1", "/fake/.pi/agent/sessions/--wt-pi--/ts_pi-session-1.jsonl");
     const scripted = withScriptedPi(sdk);
     try {
       upsertSdkSession({
-        id: "sdk:pi-restore",
+        id: sessionId,
         agent: "pi",
         agentSessionId: "pi-session-1",
         cwd: "/wt/pi",
@@ -289,9 +291,9 @@ for (const taskId of [null, "pi-task-tools"]) {
         "/fake/.pi/agent/sessions/--wt-pi--/ts_pi-session-1.jsonl",
       );
       assert.deepEqual(sdk.runtime.session.deliveries, [], "a resumed idle session gets no turn");
-      assert.equal(registry.getSession("sdk:pi-restore")?.agentSessionId, "pi-session-1");
+      assert.equal(registry.getSession(sessionId)?.agentSessionId, "pi-session-1");
       // The row keeps the id it is being picked up from rather than being blanked and relearned.
-      assert.equal(getSdkSession("sdk:pi-restore")?.agentSessionId, "pi-session-1");
+      assert.equal(getSdkSession(sessionId)?.agentSessionId, "pi-session-1");
       await supervisor.stopAll(50);
     } finally {
       scripted.restore();

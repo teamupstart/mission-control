@@ -145,10 +145,14 @@ function needRevision(item) {
   return (pending && (pending.revisionHash || pending.reviewId)) || item.state + ":" + item.changedAt;
 }
 
-// The resident workers as the Residents tab lists them, in the roster's own order.
+// The resident workers as the Residents tab lists them, in the roster's own order. The run id
+// addresses Pause, Resume and Run now; the mode says whether there is a loop to control at all.
 function treeResidents(roster) {
   const profiles = roster && Array.isArray(roster.profiles) ? roster.profiles : [];
-  return profiles.map((p) => ({ id: p.id, name: p.name, agent: p.agent, model: p.model || null, status: p.status, nextWakeAt: p.nextWakeAt || null }));
+  return profiles.map((p) => ({
+    id: p.id, name: p.name, agent: p.agent, model: p.model || null, status: p.status, nextWakeAt: p.nextWakeAt || null,
+    runId: p.runId || null, mode: p.mode === "loop" ? "loop" : "on-call",
+  }));
 }
 
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);

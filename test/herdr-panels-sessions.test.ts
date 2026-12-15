@@ -279,6 +279,72 @@ test("New resident lists the residents free to run, launches one on a click, and
   assert.ok(p.drawn.includes("task-a1"));
 });
 
+test("a looping resident offers the dashboard's loop controls, and an on-call one or an older daemon's none", () => {
+  const { helpers } = loadPanel(sessions);
+  const actions = (over: Record<string, unknown>) =>
+    helpers.residentControls(resident("x", { mode: "loop", runId: "run-x", ...over })).map((c: { action: string }) => c.action);
+  assert.deepEqual(actions({ status: "standing-by" }), ["pause", "run-now"]);
+  assert.deepEqual(actions({ status: "paused" }), ["resume", "run-now"]);
+  assert.deepEqual(actions({ status: "running" }), ["pause"], "mid-turn there is no next run to bring forward");
+  assert.deepEqual(actions({ status: "not-running" }), []);
+  assert.deepEqual(actions({ status: "standing-by", mode: "on-call" }), [], "a message wakes an on-call resident, not a loop");
+  assert.deepEqual(actions({ status: "standing-by", runId: null }), [], "no run id, nothing to address");
+});
+
+test("Pause, Resume and Run now call the resident's run on the dashboard's routes", async () => {
+  const p = await open([], {
+    residents: [
+      resident("a", { name: "Nova", status: "standing-by", mode: "loop", runId: "run-a", nextWakeAt: now() + 4 * 60_000 }),
+      resident("b", { name: "Ada", status: "paused", mode: "loop", runId: "run-b" }),
+    ],
+    exec: (argv) => (argv.path.startsWith("/api/residents/runs/") ? json({ ok: true }) : undefined),
+  });
+  p.handlers.get("tab-residents")!({}, p.cx);
+  p.render();
+  assert.ok(p.texts().some((text) => /^GPT-5 · next run in [34]m$/.test(text)), "a standing-by resident says when it next runs");
+  assert.deepEqual(p.drawn.filter((id) => /^(pause|resume|run-now)-/.test(id)), ["pause-a", "run-now-a", "resume-b", "run-now-b"]);
+  p.handlers.get("pause-a")!({}, p.cx);
+  p.handlers.get("run-now-b")!({}, p.cx);
+  p.handlers.get("resume-b")!({}, p.cx);
+  await settle();
+  assert.deepEqual(p.requests.map((r) => [r.method, r.path, r.tokenFile]), [
+    ["POST", "/api/residents/runs/run-a/pause", null],
+    ["POST", "/api/residents/runs/run-b/run-now", null],
+    ["POST", "/api/residents/runs/run-b/resume", null],
+  ]);
+  assert.deepEqual(p.notified.map((n) => n.title), ["Paused Nova", "Asked to run now: Ada", "Resumed Ada"]);
+});
+
+test("a loop control the daemon refuses says why", async () => {
+  const p = await open([], {
+    residents: [resident("a", { name: "Nova", status: "standing-by", mode: "loop", runId: "run-a" })],
+    exec: () => failed("other", "No such resident."),
+  });
+  p.handlers.get("tab-residents")!({}, p.cx);
+  p.render();
+  p.handlers.get("pause-a")!({}, p.cx);
+  await settle();
+  assert.equal(p.notified[0]!.title, "Couldn't change Nova");
+  assert.match(String(p.notified[0]!.body), /No such resident/);
+});
+
+test("rows are ruled apart, never above the first or below the last", async () => {
+  const p = await open([group("a", "/w/a", [task("a1", "Running", "running"), task("a2", "Running", "running"), task("a3", "Running", "running")])]);
+  const ids = p.drawn.filter((id) => id.startsWith("row-") || id.startsWith("rule-"));
+  assert.deepEqual(ids, ["row-a1", "rule-running-1", "row-a2", "rule-running-2", "row-a3"]);
+  const one = await open([group("a", "/w/a", [task("a1", "Running", "running")])]);
+  assert.equal(one.drawn.some((id) => id.startsWith("rule-")), false);
+});
+
+test("the tabs sit below the list, and the two calls to action lead with their icons", async () => {
+  const p = await open([group("a", "/w/a", [task("a1", "Running", "running")])]);
+  assert.ok(p.drawn.indexOf("sessions-list") < p.drawn.indexOf("session-tabs"), "the tab bar is at the panel's foot");
+  assert.ok(p.drawn.indexOf("new-resident") < p.drawn.indexOf("sessions-list"), "the buttons stay at the top");
+  const icons = p.trace.filter(([name]) => name === "svg").map(([, path]) => String(path));
+  assert.deepEqual(icons.filter((path) => path.endsWith("user.svg") || path.endsWith("plus.svg")), [ICON_DIR + "user.svg", ICON_DIR + "plus.svg"]);
+  for (const file of ["user.svg", "plus.svg"]) assert.ok(sessions.files?.[file]?.startsWith("<svg"), `${file} ships`);
+});
+
 // ---- Pull requests and the after-work pipeline
 
 const pr = (number: number, state: string | null, over: Record<string, unknown> = {}) =>
@@ -307,7 +373,7 @@ test("a row lists each pull request with its state's mark, CI while open, and wh
   const p = await open([group("mc", "/w/mc", [task("a1", "Running", "running", {
     prs: [pr(12, "open", { checks: "passing" }), pr(3, "merged", { repo: "herdr" }), pr(4, "closed"), pr(5, null, { repo: "" })],
   })])]);
-  const icons = p.trace.filter(([name]) => name === "svg").map(([, path]) => path);
+  const icons = p.trace.filter(([name, path]) => name === "svg" && String(path).startsWith(ICON_DIR + "pr-")).map(([, path]) => path);
   assert.deepEqual(icons, ["pr-open.svg", "pr-merged.svg", "pr-closed.svg", "pr-open.svg"].map((file) => ICON_DIR + file),
     "a state the daemon could not tell draws the open mark");
   const texts = p.texts();

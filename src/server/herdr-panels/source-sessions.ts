@@ -8,7 +8,8 @@
  * summary that unfolds into the round meter and a vertical pipeline of stages, each of which peeks
  * at its steps on hover and pins them on a press. The Residents tab lists the running residents
  * (with their next run) above the ones available to run, each with a green Run that calls the
- * dashboard's resident launch route.
+ * dashboard's resident launch route. A looping resident carries the dashboard's loop controls:
+ * Pause or Resume, and Run now. Rows are ruled apart, and the tabs sit at the panel's foot.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
@@ -24,6 +25,8 @@ export const SESSIONS_FILES: Readonly<Record<string, string>> = {
   "pr-merged.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 7.5v9"/><path d="M6 7.5c0 3 2.5 4.5 5.5 4.5h4"/></svg>\n`,
   "pr-closed.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M6 7.5v9"/><path d="M18 11v5.5"/><path d="M15.5 3.5l5 5M20.5 3.5l-5 5"/></svg>\n`,
   "arrow-down.svg": `<svg ${ICON}><path d="M12 4v15"/><path d="M7 14l5 5 5-5"/></svg>\n`,
+  "plus.svg": `<svg ${ICON}><path d="M12 5v14"/><path d="M5 12h14"/></svg>\n`,
+  "user.svg": `<svg ${ICON}><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>\n`,
 };
 
 export const SESSIONS_JS = String.raw`
@@ -148,6 +151,19 @@ function residentWhen(resident, now) {
   return ms <= 0 ? "waking now" : "next run in " + spanOf(ms);
 }
 
+// The loop controls a running resident offers, as the dashboard's resident card does: Pause or
+// Resume, and Run now while it is not mid-turn. An on-call resident has no loop to control, and a
+// row without a run id (an older daemon's) has nothing to address them to.
+function residentControls(resident) {
+  if (resident.mode !== "loop" || !resident.runId) return [];
+  if (resident.status === "paused") return [{ action: "resume", label: "Resume" }, { action: "run-now", label: "Run now" }];
+  if (resident.status === "standing-by") return [{ action: "pause", label: "Pause" }, { action: "run-now", label: "Run now" }];
+  if (resident.status === "running") return [{ action: "pause", label: "Pause" }];
+  return [];
+}
+
+const CONTROL_DONE = { pause: "Paused ", resume: "Resumed ", "run-now": "Asked to run now: " };
+
 const residentFacts = (resident, now) =>
   [resident.model, resident.status === "not-running" ? "" : residentWhen(resident, now)].filter(Boolean).join(" · ");
 
@@ -269,6 +285,30 @@ const overlayShows = (state, key) => state.pinned === key || state.peek === key;
 
 // ---- The view
 
+// A hairline between neighbouring rows of one list, never above the first or below the last.
+function ruled(t, key, items, draw) {
+  const out = [];
+  items.forEach((item, i) => {
+    if (i > 0) out.push(div().id("rule-" + key + "-" + i).h(1).mx(8).flex_none().bg(t.border));
+    out.push(draw(item));
+  });
+  return out;
+}
+
+// The panel's two calls to action: green with white text and icon, whatever the theme, so they
+// read as the way in. Larger than the panel's other buttons.
+const ACTION_GREEN = "#1f9d55";
+const ACTION_WHITE = "#ffffff";
+function actionButton(id, label, icon, onClick) {
+  return h_flex().id(id).h(32).px(14).gap(6).flex_none().items_center().rounded(8).cursor_pointer()
+    .text_size(13).font_medium().bg(ACTION_GREEN).text_color(ACTION_WHITE)
+    .accessibility_label(label)
+    .hover((s) => s.opacity(0.88))
+    .on_click((_e, cx) => onClick(cx))
+    .child(svg(ICON_DIR + icon).size(14).flex_none().text_color(ACTION_WHITE))
+    .child(div().child(label));
+}
+
 export default class MissionControlSessions extends View {
   init(_props, cx) {
     this.daemon = null;
@@ -298,6 +338,16 @@ export default class MissionControlSessions extends View {
       const got = await launchResident(cx, this.daemon, resident.id);
       if (got.ok) notify({ title: "Started " + resident.name, body: "It appears under Running in a moment.", level: "info" });
       else notify({ title: "Couldn't start " + resident.name, body: got.error || troubleFor(got).title, level: "warning" });
+    });
+  }
+
+  // Pause, Resume or Run now on a resident's live run, through the dashboard's own route. The
+  // tree catches up on the Status mod's next read, so the row changes there.
+  controlResident(cx, resident, action) {
+    cx.spawn(async (_cx) => {
+      const got = await operatorCall(this.daemon, "POST", "/api/residents/runs/" + encodeURIComponent(resident.runId) + "/" + action, {});
+      if (got.ok) notify({ title: CONTROL_DONE[action] + resident.name, level: "info" });
+      else notify({ title: "Couldn't change " + resident.name, body: got.error || troubleFor(got).title, level: "warning" });
     });
   }
 
@@ -468,7 +518,7 @@ export default class MissionControlSessions extends View {
           .when(Boolean(pill), (el) => el.child(this.pill(t, (pill.attention ? "needs-" : "state-") + task.id, pill.text,
             pill.attention ? t.blocked : statusColor(t, task.status)))))
         .child(div().truncate().text_size(11.5).text_color(t.dim).child(placeOf(entry, Date.now()))));
-    return h_flex().id("row-" + task.id).pr(8).py(2).gap(5).flex_none().items_stretch()
+    return h_flex().id("row-" + task.id).pr(8).py(8).gap(5).flex_none().items_stretch()
       .child(div().id("edge-" + task.id).w(3).flex_none().rounded(2).bg(needs ? t.blocked : t.surface))
       .child(v_flex().flex_1().min_w(0)
         .child(head)
@@ -479,21 +529,26 @@ export default class MissionControlSessions extends View {
   }
 
   // A running resident: its harness icon, its name with a state pill, and its model with the next run.
+  // Below the facts, its loop controls when it has any.
   residentRow(t, resident, now) {
     const color = resident.status === "paused" ? t.idle || t.dim : t.working;
-    return h_flex().id("resident-" + resident.id).pr(8).py(6).gap(8).flex_none().items_start()
+    const controls = residentControls(resident);
+    return h_flex().id("resident-" + resident.id).pr(8).py(10).gap(8).flex_none().items_start()
       .child(div().w(3).h(30).flex_none())
       .child(this.badge(t, "r-" + resident.id, resident.agent, color))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(resident.name))
           .child(this.pill(t, "state-r-" + resident.id, RESIDENT_PILLS[resident.status] || resident.status, color)))
-        .child(div().truncate().text_size(11.5).text_color(t.dim).child(residentFacts(resident, now))));
+        .child(div().truncate().text_size(11.5).text_color(t.dim).child(residentFacts(resident, now)))
+        .when(controls.length > 0, (el) => el.child(h_flex().pt(6).gap(6)
+          .children(controls.map((control) => button(t, control.action + "-" + resident.id, control.label, false,
+            (cx) => this.controlResident(cx, resident, control.action)))))));
   }
 
   // A resident free to run: the same row, with a green Run that launches it with its saved settings.
   availableRow(t, resident) {
-    return h_flex().id("available-" + resident.id).pr(8).py(6).gap(8).flex_none().items_center()
+    return h_flex().id("available-" + resident.id).pr(8).py(10).gap(8).flex_none().items_center()
       .child(div().w(3).h(30).flex_none())
       .child(this.badge(t, "a-" + resident.id, resident.agent, t.idle || t.dim))
       .child(v_flex().flex_1().min_w(0).gap(2)
@@ -512,18 +567,18 @@ export default class MissionControlSessions extends View {
       .child(div().child(label)).child(div().child(String(count)));
   }
 
-  // The Residents tab: those running, then those available to run.
+  // The Residents tab: those running, then those available to run, each segment ruled apart.
   residentRows(t, residents, tree) {
     const segments = residentSegments(residents);
     const now = Date.now();
     const rows = [];
     if (segments.running.length > 0) {
       rows.push(this.segment(t, "running", "Running", segments.running.length));
-      for (const resident of segments.running) rows.push(this.residentRow(t, resident, now));
+      rows.push(...ruled(t, "running", segments.running, (resident) => this.residentRow(t, resident, now)));
     }
     if (segments.available.length > 0) {
       rows.push(this.segment(t, "available", "Available to run", segments.available.length));
-      for (const resident of segments.available) rows.push(this.availableRow(t, resident));
+      rows.push(...ruled(t, "available", segments.available, (resident) => this.availableRow(t, resident)));
     }
     return rows;
   }
@@ -537,13 +592,13 @@ export default class MissionControlSessions extends View {
         .child(button(t, "picker-back", "Back", false, (cx) => { this.picking = false; cx.notify(); })),
     ];
     if (available.length === 0) rows.push(note(t, "Every resident is already running."));
-    for (const resident of available) rows.push(this.availableRow(t, resident));
+    rows.push(...ruled(t, "picker", available, (resident) => this.availableRow(t, resident)));
     return rows;
   }
 
   // The tab bar: each tab with its count, and an accent dot on Running while something waits on the person.
   tabBar(t, counts, waiting) {
-    return h_flex().id("session-tabs").px(12).pb(6).gap(4).flex_none().items_center()
+    return h_flex().id("session-tabs").px(12).pt(8).pb(10).gap(4).flex_none().items_center().border_t_1().border_color(t.border)
       .children(TABS.map((tab) => {
         const on = this.tab === tab.id;
         return h_flex().id("tab-" + tab.id).h(26).px(10).gap(6).flex_none().items_center().rounded(7).cursor_pointer()
@@ -570,21 +625,21 @@ export default class MissionControlSessions extends View {
     let rows = [];
     if (this.picking) rows = this.picker(t, residents, tree);
     else if (this.tab === "residents") rows = this.residentRows(t, residents, tree);
-    else for (const entry of buckets[this.tab]) rows.push(this.row(t, entry, tree));
+    else rows = ruled(t, this.tab, buckets[this.tab], (entry) => this.row(t, entry, tree));
     if (tree && rows.length === 0) rows.push(note(t, TABS.find((tab) => tab.id === this.tab).empty));
     return v_flex()
       .id("root")
       .size_full()
       .min_h(0)
       .bg(t.surface)
-      .child(h_flex().flex_none().pr(12).items_center()
+      .child(h_flex().flex_none().px(12).pb(8).items_center()
         .child(div().flex_1())
-        .child(h_flex().gap(6)
-          .child(button(t, "new-resident", "New resident", false, (cx) => { this.picking = true; cx.notify(); }))
-          .child(button(t, "new-task", "New task", false, () => openNewTask()))))
+        .child(h_flex().gap(8)
+          .child(actionButton("new-resident", "New resident", "user.svg", (cx) => { this.picking = true; cx.notify(); }))
+          .child(actionButton("new-task", "New task", "plus.svg", () => openNewTask()))))
       .when(!tree, (el) => el.child(treeProblem(t, this.daemon, state)))
-      .when(Boolean(tree) && !this.picking, (el) => el.child(this.tabBar(t, counts, waiting)))
-      .child(v_flex().id("sessions-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows));
+      .child(v_flex().id("sessions-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows))
+      .when(Boolean(tree) && !this.picking, (el) => el.child(this.tabBar(t, counts, waiting)));
   }
 }
 `;

@@ -96,6 +96,9 @@ layout and a `daemon.json` naming this daemon are present.
 Three tabs, each with its count: **Running** (running work, plus what waits on you, is blocked or
 failed), **Backlog** (queued and shelved) and **Residents**. Ready work is finished and has no tab.
 Running shows an accent dot while something waits on you, and the panel opens on the tab you used last.
+The tab bar sits at the panel's foot, under the list. At the top, **New resident** (a person icon)
+and **New task** (a plus) are green buttons with white text, larger than the panel's other buttons.
+A hairline separates neighbouring rows in every list.
 
 A row leads with its harness's icon (Herdr's own `icons/claude.svg`, `codex.svg`, `gemini.svg` and
 `pi.svg`) with a state dot, then the title with one pill at the right, then one muted line:
@@ -127,8 +130,14 @@ The Residents tab lists the residents with a live run first (a `working`, `idle`
 the model and "next run in 12m"), then the ones available to run, each with a green **Run**. Run,
 and every row of the **New resident** list beside **New task**, call the dashboard's launch route
 (`POST /api/residents/profiles/:id/launch`), which launches the profile with its saved settings. The
-roster is the daemon's, read as `mctl resident ls` reads it. Run controls for a live run (run now,
-pause) are not in the panel yet.
+roster is the daemon's, read as `mctl resident ls` reads it.
+
+A running resident on a loop carries the dashboard resident card's loop controls, which call the
+dashboard's own routes (`POST /api/residents/runs/:runId/pause`, `/resume` and `/run-now`). Standing
+by between turns, it shows "next run in 4m" with **Pause** and **Run now**. Paused, it has no next
+run, so it shows **Resume** and **Run now**. Mid-turn, it shows **Pause** only. An on-call resident
+has no loop to control: a message wakes it, as on the dashboard. A roster without a run id or a mode
+(an older daemon's) shows no controls.
 
 ### The New task dialog
 

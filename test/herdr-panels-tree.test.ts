@@ -97,10 +97,15 @@ test("a task row carries its kind, agent and model, its run's stages and rounds,
 });
 
 test("residents come from the roster in its own order, and no roster is none", () => {
-  const roster = { profiles: [{ id: "r2", name: "Nova", agent: "claude", status: "running", nextWakeAt: 5 }, { id: "r1", name: "Ada", agent: "codex", model: "m", status: "sleeping" }] };
+  const roster = {
+    profiles: [
+      { id: "r2", name: "Nova", agent: "claude", status: "running", nextWakeAt: 5, runId: "run-9", mode: "loop" },
+      { id: "r1", name: "Ada", agent: "codex", model: "m", status: "sleeping" },
+    ],
+  };
   assert.deepEqual(helpers.buildTree(inboxOf(), [], roster, DASHBOARD).residents, [
-    { id: "r2", name: "Nova", agent: "claude", model: null, status: "running", nextWakeAt: 5 },
-    { id: "r1", name: "Ada", agent: "codex", model: "m", status: "sleeping", nextWakeAt: null },
+    { id: "r2", name: "Nova", agent: "claude", model: null, status: "running", nextWakeAt: 5, runId: "run-9", mode: "loop" },
+    { id: "r1", name: "Ada", agent: "codex", model: "m", status: "sleeping", nextWakeAt: null, runId: null, mode: "on-call" },
   ]);
   assert.deepEqual(helpers.buildTree(inboxOf(), [], null, DASHBOARD).residents, []);
 });

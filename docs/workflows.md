@@ -72,7 +72,7 @@ and `parameters` using the dashboard's existing request body schema:
 
 | Actions | Target | Additional parameters |
 | --- | --- | --- |
-| `grant-rounds` | `runId` | `rounds` |
+| `grant-rounds` | `runId` | `rounds`; with `headless-mode` on only the operator's pick runs it, see [Recovery from a session](#recovery-from-a-session-preview) |
 | `cancel`, `prepare-pr` | `runId` | None |
 | `recheck-inspector` | `runId` | Optional `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
 | `retry` | `runId` | Optional `nodeAttemptId` |
@@ -3107,7 +3107,20 @@ session with **Control other sessions**) is given `recoveryChoices`; a read-only
 without them.
 
 The session never invents a move: it can only run the request a choice carries. What each move
-does server-side, permissions and the set of moves are unchanged.
+does server-side and the set of moves are unchanged.
+
+**Repair round grants are the operator's (`headless-mode`).** With `headless-mode` on, the daemon
+refuses `grant-rounds` from `trigger_workflow_action` unless the operator chose that grant, whether
+the session owns the run or controls it through **Control other sessions**. The refusal (403,
+`grant_operator_only`) changes no budget and tells the agent to ask with `recoveryChoices.ask` or
+leave the run blocked for the operator's inbox. The grant runs only when an answered recovery
+question, answered by the operator and not by another session, picked the grant's label for the
+offer the run makes now, and the request is exactly the one the choice carries, count included. An
+answer to an earlier stop, or a different `rounds`, is refused; a retry of a grant the run already
+recorded still replays. This needs the recovery preview above, since without it no question names
+an offer. The dashboard, the inbox pane and confirmed chat grant as before, and every other action
+a session may run is unchanged. With `headless-mode` off, a session's grant behaves as it always
+did.
 
 ### Recovery from a headless client
 

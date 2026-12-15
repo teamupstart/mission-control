@@ -19,7 +19,7 @@ import type { WorkflowManagerOptions } from "../src/server/workflows/manager.ts"
 import type { WorkflowBinding, WorkflowCompletionPolicy, WorkflowInspectorGateState } from "../src/shared/workflow.ts";
 import type { LlmRunner } from "../src/shared/llm.ts";
 import { tempDir } from "./temp-root.mjs";
-import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-mcp-workflow-");
 const successfulActions = new Set<string>();
@@ -1318,4 +1318,90 @@ test("MCP retrieves complete normalized findings independently of a clipped raw 
  }while(cursor);
  assert.equal(text,body.toString());
  await f.call("read_workflow_command_output",{runId:other.run.id,attemptId:identity.attemptId,artifactId:findings.id},/Control other sessions/i);
+});
+
+test("with headless mode on, an agent cannot grant repair rounds; only the operator's pick in the current offer runs", async (t) => {
+  const f = await fixture(t);
+  const own = f.seed(f.caller.id);
+  const other = f.seed();
+  overrideFeatureFlag(t, HEADLESS_MODE_FLAG_ID, true);
+  const setRecovery = overrideFeatureFlag(t, WORKFLOW_SESSION_RECOVERY_FLAG_ID, false);
+  const rounds = (runId: string) => f.store.getRun(runId)?.maxRepairRounds;
+  const grant = (runId: string, parameters: Record<string, unknown>) =>
+    ({ request: { action: "grant-rounds", runId, parameters } });
+  const refused = /Only the operator can grant repair rounds.*request_input.*inbox/s;
+
+  // No operator choice behind it: refused, budget unchanged, and the agent is told how to ask.
+  await f.call("trigger_workflow_action", grant(own.run.id, { requestId: "self", rounds: 2 }), refused);
+  assert.equal(rounds(own.run.id), 1);
+  // The same refusal for a session controlling another session's run.
+  await f.call("trigger_workflow_action", grant(other.run.id, { requestId: "ctl", rounds: 2 }), refused);
+  assert.equal(rounds(other.run.id), 1);
+
+  // Even with the preview on, a grant nobody answered is refused.
+  setRecovery(true);
+  const choices = (await f.call("get_workflow_run", { runId: own.run.id })).recoveryChoices;
+  const offered = choices.choices.find((choice: { kind: string }) => choice.kind === "grant-rounds");
+  await f.call("trigger_workflow_action", { request: offered.request }, refused);
+  assert.equal(rounds(own.run.id), 1);
+
+  const decision = { id: "how", question: choices.ask.question, options: choices.ask.options
+    .map((option: { label: string; detail: string }, index: number) => ({ id: `o${index}`, label: option.label, detail: option.detail })) };
+  const optionId = (label: string) => decision.options.find((option: { label: string }) => option.label === label).id;
+  const ask = () => f.reviews.create(f.caller.id, "input", choices.ask.question, choices.ask.context, [decision],
+    { snoozable: true, waitMode: "message" });
+  const answer = (id: string, by: "human" | `session:${string}`, label: string) =>
+    f.reviews.resolve(id, "answer", label, by, [{ decisionId: "how", selected: [optionId(label)], other: null }]);
+
+  // An answer another agent gave, or one that chose to leave the run blocked, is not a grant.
+  answer(ask().id, `session:${other.run.id}`, offered.label);
+  await f.call("trigger_workflow_action", { request: offered.request }, refused);
+  assert.equal(rounds(own.run.id), 1);
+
+  // The operator answered, but picked another option (leave it blocked): not a grant.
+  answer(ask().id, "human", choices.ask.options.at(-1).label);
+  await f.call("trigger_workflow_action", { request: offered.request }, refused);
+  assert.equal(rounds(own.run.id), 1);
+
+  // The operator picked this grant: a different count is refused, the exact request runs once.
+  answer(ask().id, "human", offered.label);
+  await f.call("trigger_workflow_action", { request: { ...offered.request,
+    parameters: { ...offered.request.parameters, rounds: offered.request.parameters.rounds + 1 } } }, refused);
+  assert.equal(rounds(own.run.id), 1);
+  const first = await f.call("trigger_workflow_action", { request: offered.request });
+  assert.equal(first.idempotent, false);
+  assert.equal(rounds(own.run.id), 1 + offered.request.parameters.rounds);
+  // A lost-response retry replays; it is not a second grant.
+  assert.equal((await f.call("trigger_workflow_action", { request: offered.request })).idempotent, true);
+  assert.equal(f.store.listEvents(own.run.id).filter((event) => event.kind === "repair_rounds_granted").length, 1);
+
+  // The run stops again, at a new offer. The operator's earlier answer is bound to the old
+  // offer's key, so even the new offer's exact request (its own requestId and count) is refused.
+  const granted = 1 + offered.request.parameters.rounds;
+  for (let round = 3; round <= granted + 1; round++) {
+    const id = randomUUID();
+    f.store.createRepairSubmission({ id, runId: own.run.id, round, triggerSource: "manual", triggerKey: id,
+      context: {}, evidence: {}, now: Date.now() });
+  }
+  f.store.blockForRoundLimit(f.store.getRun(own.run.id)!);
+  const next = (await f.call("get_workflow_run", { runId: own.run.id })).recoveryChoices;
+  assert.notEqual(next.key, choices.key, "the run now makes a different offer");
+  const nextGrant = next.choices.find((choice: { kind: string }) => choice.kind === "grant-rounds");
+  assert.notEqual(nextGrant.request.parameters.requestId, offered.request.parameters.requestId);
+  await f.call("trigger_workflow_action", { request: nextGrant.request }, refused);
+  assert.equal(rounds(own.run.id), granted);
+  // Control: the operator answering the new offer is what lets that same request run.
+  const nextDecision = { id: "how", question: next.ask.question, options: next.ask.options
+    .map((option: { label: string; detail: string }, index: number) => ({ id: "n" + index, label: option.label, detail: option.detail })) };
+  const asked = f.reviews.create(f.caller.id, "input", next.ask.question, next.ask.context, [nextDecision],
+    { snoozable: true, waitMode: "message" });
+  f.reviews.resolve(asked.id, "answer", nextGrant.label, "human", [{ decisionId: "how",
+    selected: [nextDecision.options.find((option: { label: string }) => option.label === nextGrant.label)!.id], other: null }]);
+  assert.equal((await f.call("trigger_workflow_action", { request: nextGrant.request })).idempotent, false);
+  assert.equal(rounds(own.run.id), granted + nextGrant.request.parameters.rounds);
+
+  // Other agent actions on the run behave as before.
+  const cancelled = await f.call("trigger_workflow_action", { request: { action: "cancel", runId: own.run.id,
+    parameters: { requestId: "cancel-after" } } });
+  assert.equal(cancelled.run.status, "cancelled");
 });

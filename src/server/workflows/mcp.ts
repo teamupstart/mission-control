@@ -8,7 +8,7 @@ import {
   type WorkflowActionRequestSchema, workflowActionPath,
 } from "@shared/workflow-mcp.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
-import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { recoveryChoicesFor, recoveryOfferIsStale } from "@shared/workflow-recovery-moves.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { checkToken } from "../auth.ts";
@@ -18,6 +18,7 @@ import { noteKeyFor, type Registry } from "../registry.ts";
 import { sessionControlCaller } from "../session-control.ts";
 import type { WorkflowCommandManager } from "./commands.ts";
 import type { ReviewManager } from "../reviews.ts";
+import { GRANT_OPERATOR_ONLY_ERROR, operatorChoseGrant } from "./grant-authority.ts";
 import type { WorkflowManager } from "./manager.ts";
 import { decodeWorkflowRunCursor } from "./store.ts";
 
@@ -232,6 +233,22 @@ export function registerWorkflowMcpRoutes(
         manager.runRecordedRequest(request.runId, request.parameters.requestId))) {
         return c.json({ error: "Already handled: the run no longer offers this move. Read it again with get_workflow_run.",
           code: "recovery_offer_stale" }, 409);
+      }
+    }
+    // Repair rounds are the operator's to give, on a run the caller owns or controls alike. A
+    // session runs a grant only when the operator picked exactly it in a recovery question; a
+    // replay of a grant the run already recorded changes nothing, so it passes.
+    if (featureEnabled(HEADLESS_MODE_FLAG_ID) && request.action === "grant-rounds") {
+      const found = manager.run(request.runId);
+      const binding = manager.store.getBinding(manager.store.getRun(request.runId)?.bindingId ?? "");
+      const chosen = found.kind === "found" && featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)
+        && operatorChoseGrant(found.detail, request,
+          [...registry.reviewsFor(caller), ...(binding?.sessionId ? registry.reviewsFor(binding.sessionId) : [])]);
+      if (!chosen && !manager.runRecordedRequest(request.runId, request.parameters.requestId)) {
+        logEvent(caller, Date.now(), "workflow_mcp_action", {
+          controller: caller, action: request.action, delegated: !own, status: 403,
+        });
+        return c.json({ error: GRANT_OPERATOR_ONLY_ERROR, code: "grant_operator_only" }, 403);
       }
     }
     const response = await app.request(`http://localhost${workflowActionPath(request)}`, {

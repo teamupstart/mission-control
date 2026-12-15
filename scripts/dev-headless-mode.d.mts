@@ -1,7 +1,6 @@
 export const DEV_PORT: number;
 export const STATE_DIR_NAME: string;
 export const LOCK_DIR_NAME: string;
-export const HERDR_APP_LABEL: string;
 export const USAGE: string;
 
 export interface DevPaths {
@@ -25,11 +24,9 @@ export type AgentName = "claude";
 export const LAUNCHERS: Readonly<Record<AgentName, Launcher>>;
 export const DEFAULT_AGENT: AgentName;
 
-export function parseArgs(argv: string[], launchers?: Readonly<Record<string, Launcher>>): { fresh: boolean; herdrApp: boolean; help: boolean; agent: string; harnessArgs: string[] };
+export function parseArgs(argv: string[], launchers?: Readonly<Record<string, Launcher>>): { fresh: boolean; help: boolean; agent: string; harnessArgs: string[] };
 export function devPaths(repoRoot: string): DevPaths;
 export function stackEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;
-export interface HerdrAppStep { label: string; method: "PUT" | "POST"; path: string; body: unknown }
-export function herdrAppSteps(): HerdrAppStep[];
 export function setupEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;
 export function setupCommand(repoRoot: string): { command: string; args: string[] };
 export function claudeEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;

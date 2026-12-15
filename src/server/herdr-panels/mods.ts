@@ -1,5 +1,6 @@
 import { PANEL_MODS } from "./names.ts";
 import { HERDR_IMPORT, SHARED_JS } from "./source-shared.ts";
+import { ANSWER_JS } from "./source-answer.ts";
 import { INBOX_IMPORTS, INBOX_JS } from "./source-inbox.ts";
 import { NEW_TASK_IMPORTS, NEW_TASK_JS } from "./source-new-task.ts";
 import { SESSIONS_FILES, SESSIONS_IMPORTS, SESSIONS_JS } from "./source-sessions.ts";
@@ -11,8 +12,10 @@ import { STATUS_FILES, STATUS_IMPORTS, STATUS_JS } from "./source-status.ts";
  * arrive with the daemon they contact. A mod cannot import another, so each `main.js`
  * is its own imports, the shared helpers and its own body, joined here.
  *
- * The JavaScript never holds the daemon token. The mods use Herdr's `exec` for daemon requests
- * and Herdr's shared state (`SHARED` in `names.ts`) to keep the panels in sync.
+ * The mods are a client of the daemon as the dashboard is: they read its inbox and roster as `mctl`
+ * does, and everything the person does goes through the dashboard's own `/api` routes. The
+ * JavaScript never holds the daemon token. The mods use Herdr's `exec` for daemon requests and
+ * Herdr's shared state (`SHARED` in `names.ts`) to keep the panels in sync.
  */
 export interface PanelMod {
   name: string;
@@ -34,7 +37,7 @@ export function panelMods(): PanelMod[] {
       name: PANEL_MODS.inbox,
       // Focusable, so the Inbox's keys (digits, a, arrows) can be given the keyboard from outside.
       modJson: modJson("Mission Control Inbox", { focusable: true }),
-      main: compose("Mission Control's Inbox panel: every request that needs you, answered in place.", INBOX_IMPORTS, INBOX_JS),
+      main: compose("Mission Control's Inbox panel: every request that needs you, answered in place.", INBOX_IMPORTS, ANSWER_JS + INBOX_JS),
     },
     {
       name: PANEL_MODS.sessions,
@@ -51,7 +54,7 @@ export function panelMods(): PanelMod[] {
     {
       name: PANEL_MODS.newTask,
       modJson: modJson("Mission Control New task"),
-      main: compose("Mission Control's New task dialog: files a task through the selected daemon.", NEW_TASK_IMPORTS, NEW_TASK_JS),
+      main: compose("Mission Control's New task dialog: files a task as the dashboard's New task does.", NEW_TASK_IMPORTS, NEW_TASK_JS),
     },
   ];
 }

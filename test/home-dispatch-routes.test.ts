@@ -51,7 +51,7 @@ const EXTRAS_PATHS = [
 ];
 const EXTRAS_ROUTES = new Set(EXTRAS_PATHS);
 const concrete = (path: string) =>
-  path.replace(":id", "draft-1").replace(":reviewId", "review-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1").replace(":workerSessionId", "worker-1").replace(":name", "kinds").replace(":nonce", "0123456789abcdef0123");
+  path.replace(":id", "draft-1").replace(":runId", "run-1").replace(":action", "pause").replace(":taskId", "task-1").replace(":workerSessionId", "worker-1").replace(":name", "kinds").replace(":nonce", "0123456789abcdef0123");
 const call = (route: { method: string; path: string }, headers: Record<string, string>) =>
   app.request(concrete(route.path), { method: route.method, headers });
 
@@ -60,7 +60,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 45);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 39);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -103,13 +103,6 @@ const FILLED = new Set([
   "/dispatch/tasks/:taskId/intent-stop-asking",
   "/dispatch/tasks/:taskId/adopt-intent",
   "/dispatch/workflow-fixes",
-  // The Herdr app's panels: 404 while `headless-mode` is off, never 501.
-  "/dispatch/herdr/tree",
-  "/dispatch/herdr/answers",
-  "/dispatch/herdr/requests/:reviewId",
-  "/dispatch/herdr/sessions/:id/open",
-  "/dispatch/herdr/options",
-  "/dispatch/herdr/tasks",
 ]);
 
 test("flag on: every unfilled route is 501 with a token, 401 without one and 403 off loopback", async () => {
@@ -138,26 +131,6 @@ test("a flag change takes effect on the next request, in both directions, with n
   assert.equal((await call(route, authed)).status, 404);
 });
 
-
-test("the Herdr app routes follow headless mode alone, read on each request", async () => {
-  const herdr = HOME_DISPATCH_ROUTES.filter((r) => r.path.startsWith("/dispatch/herdr/"));
-  assert.equal(herdr.length, 6);
-
-  setFlag(false);
-  for (const route of herdr) {
-    const res = await call(route, authed);
-    assert.equal(res.status, 404, route.method + " " + route.path);
-    assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: "headless-mode" });
-  }
-
-  setFlag(true);
-  for (const route of herdr) {
-    // A route can still answer 404 for what it was asked about (no such request); it must not be the flag's.
-    const body = (await (await call(route, authed)).json().catch(() => ({}))) as { feature?: string };
-    assert.notEqual(body.feature, "headless-mode", route.method + " " + route.path);
-    assert.equal((await call(route, loopback)).status, 401, route.path + " still needs the token");
-  }
-});
 
 test("the pane extras routes and their capability follow headless mode alone", async () => {
   const capabilities = async () => ((await (await app.request("/api/health", { headers: loopback })).json()) as { capabilities: string[] }).capabilities;

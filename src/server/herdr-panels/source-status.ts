@@ -1,9 +1,10 @@
 import { PANEL_MODS } from "./names.ts";
+import { TREE_JS } from "./source-tree.ts";
 
 /**
  * The Status mod: the one poller. It sits in the layout's bottom bar (`STATUS_BAR_PX`), always
- * mounted, so it reads the selected daemon's tree and health and writes them to Herdr's shared state
- * for the Inbox and Sessions mods to draw. It also owns the Dock badge and the toast for each new
+ * mounted, so it reads the daemon's inbox, sessions and resident roster, builds the tree from them
+ * (`source-tree.ts`) and writes it to Herdr's shared state for the Inbox and Sessions mods to draw. It also owns the Dock badge and the toast for each new
  * request. Plain JavaScript in a raw string; no backticks and no template placeholders.
  *
  * The bar is drawn in the Claude band's language (src/modv2/hooks/banner.ts): the dashboard's mark,
@@ -28,8 +29,11 @@ export const STATUS_FILES: Readonly<Record<string, string>> = {
 /** Where the app finds the mark: a path under its home, as `image` takes it. */
 export const STATUS_LOGO_PATH = `mods/${PANEL_MODS.status}/${STATUS_LOGO}`;
 
-export const STATUS_JS = String.raw`
-const HEALTH_MS = 5000;
+export const STATUS_JS = TREE_JS + String.raw`
+// A reading every few seconds while the window shows, and now and then while it is hidden, so
+// the badge and the toasts still follow. The mod runtime has no stream to hold open.
+const POLL_MS = 3000;
+const HIDDEN_POLL_MS = 30000;
 const RETRY_BASE_MS = 3000;
 const RETRY_MAX_MS = 60000;
 
@@ -74,37 +78,30 @@ function foremanState(status) {
   return foreman.running ? "running" : "stopped";
 }
 
-function validTree(tree) {
-  return Number.isSafeInteger(tree.seq) && tree.seq >= 0 && Array.isArray(tree.needsYou) &&
-    Array.isArray(tree.groups) && (tree.residents === undefined || Array.isArray(tree.residents));
+// The health shared state for one reading of the inbox: up when it answered, down when the daemon
+// did not answer at all, and trouble, in words, when it answered but would not serve the panels.
+function healthFrom(daemon, got) {
+  const url = daemon ? daemon.url : "";
+  if (got.ok) return { daemonState: "up", foreman: foremanState(got.value), url: url, detail: null };
+  const down = got.reason === "unreachable" || got.reason === "no-run";
+  return { daemonState: down ? "down" : "trouble", foreman: "unknown", url: url, detail: troubleFor(got).title };
 }
 
-// The health shared state for one inbox reading.
-function healthFrom(daemonId, profile, got) {
-  const url = profile ? profile.url : "";
-  if (got.ok) return { daemon: daemonId, daemonState: "up", foreman: foremanState(got.value), url: url, detail: null };
-  const trouble = troubleFor(got.reason || got.error ? got : { reason: "unreachable", error: null });
-  return { daemon: daemonId, daemonState: "down", foreman: "unknown", url: url, detail: got.error || trouble.title };
-}
-
-// The health a switch starts from, until the new daemon has been read.
-function freshHealth(daemonId, profile) {
-  return { daemon: daemonId, daemonState: "unknown", foreman: "unknown", url: profile ? profile.url : "", detail: null };
-}
-
-// The bar's one word for how things are, in the Claude band's terms: healthy while the daemon
-// answers and its tree reads, degraded when it answers but the tree does not, unreachable when it
-// does not answer, connecting before either has said.
+// The bar's one word for how things are: healthy while the inbox and the sessions both read,
+// degraded when the daemon answers but one of them does not, attention when the daemon answers
+// but turns the panels away (a token, a flag, an older daemon), unreachable when it does not
+// answer, connecting before the first reading.
 function barHealth(health, treeOk) {
   const daemon = health ? health.daemonState : "unknown";
   if (daemon === "down") return "unreachable";
+  if (daemon === "trouble") return "attention";
   if (treeOk) return "healthy";
   return daemon === "up" ? "degraded" : "connecting";
 }
 
 // The bar's top edge: the theme's quiet border while all is well, amber or red only on trouble.
 function edgeColor(t, state) {
-  return { degraded: BRAND.amber, unreachable: BRAND.red }[state] || t.border;
+  return { degraded: BRAND.amber, attention: BRAND.amber, unreachable: BRAND.red }[state] || t.border;
 }
 
 // The two dots: name, the word beside it, and its tone (ok green, warn amber, bad red, off gray).
@@ -112,10 +109,10 @@ function edgeColor(t, state) {
 function healthDots(health, treeOk) {
   const state = barHealth(health, treeOk);
   const foreman = health ? health.foreman : "unknown";
-  const daemonTone = { healthy: "ok", degraded: "warn", unreachable: "bad" }[state] || "off";
+  const daemonTone = { healthy: "ok", degraded: "warn", attention: "warn", unreachable: "bad" }[state] || "off";
   const foremanTone = { running: "ok", stopped: "bad" }[foreman] || "off";
   return [
-    { id: "daemon", name: "Daemon", word: { healthy: "up", degraded: "degraded", unreachable: "down" }[state] || "unknown", tone: daemonTone },
+    { id: "daemon", name: "Daemon", word: { healthy: "up", degraded: "degraded", attention: "needs you", unreachable: "down" }[state] || "unknown", tone: daemonTone },
     { id: "foreman", name: "Foreman", word: { running: "running", stopped: "stopped", off: "off" }[foreman] || "unknown", tone: foremanTone },
   ];
 }
@@ -134,11 +131,11 @@ function statusCounts(status) {
 
 // The one line a clicked dot shows: the daemon's last error, why its tree cannot be read, or its
 // address; what Foreman's word means.
-function dotDetail(id, health, profile, treeTrouble) {
+function dotDetail(id, health, daemon, treeTrouble) {
   if (id === "daemon") {
     if (health && health.detail) return health.detail;
     if (treeTrouble) return treeTrouble.title;
-    return (health && health.url) || (profile && profile.url) || "No address yet.";
+    return (health && health.url) || (daemon && daemon.url) || "No address yet.";
   }
   const word = health ? health.foreman : "unknown";
   return {
@@ -148,11 +145,10 @@ function dotDetail(id, health, profile, treeTrouble) {
   }[word] || "Foreman's state isn't known yet.";
 }
 
-// The brand text: "Mission Control", ":7317" and the label for the pill.
-function barModel(profile) {
-  if (!profile) return { title: "Mission Control", port: "", label: "", tone: "neutral" };
-  const port = portOf(profile.url);
-  return { title: "Mission Control", port: port ? ":" + port : "", label: profile.label, tone: labelTone(profile.label) };
+// The brand text: "Mission Control" and its port.
+function barModel(daemon) {
+  const port = daemon ? portOf(daemon.url) : "";
+  return { title: "Mission Control", port: port ? ":" + port : "" };
 }
 
 // The command a toast click delivers to this mod: the review to open, in its name.
@@ -170,10 +166,7 @@ function parseCommand(command) {
 
 export default class MissionControlStatus extends View {
   init(_props, cx) {
-    this.profiles = [];
-    this.selected = null;
-    // A poll belongs to the generation that started it; a switch makes the old one's answers stale.
-    this.gen = 0;
+    this.daemon = null;
     this.known = null;
     this.health = null;
     this.counts = null;
@@ -182,14 +175,7 @@ export default class MissionControlStatus extends View {
     this.detail = null;
     this.lastAlerted = null;
     if (checking()) return;
-    cx.spawn(async (cx) => {
-      this.profiles = await loadProfiles();
-      const first = resolveDaemon(this.profiles, shared(KEYS.daemon));
-      this.selected = first ? first.id : null;
-      if (first && shared(KEYS.daemon) !== first.id) setShared(KEYS.daemon, first.id);
-      cx.notify();
-      this.start(cx);
-    });
+    cx.spawn((cx) => this.poll(cx));
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
@@ -199,74 +185,52 @@ export default class MissionControlStatus extends View {
     });
   }
 
-  profile() {
-    return this.profiles.find((p) => p.id === this.selected) || null;
-  }
-
-  // Poll the selected daemon, and only it: a new generation retires the previous polls.
-  start(cx) {
-    const gen = ++this.gen;
-    if (!this.selected) return;
-    cx.spawn((cx) => this.pollTree(cx, gen, this.selected));
-    cx.spawn((cx) => this.pollHealth(cx, gen, this.selected));
-  }
-
-  // The dev or prod toggle: the other daemon's panels, badge and toast from now on.
-  switchTo(cx, id) {
-    if (id === this.selected || !this.profiles.some((p) => p.id === id)) return;
-    this.selected = id;
-    this.known = null;
-    this.counts = null;
-    this.treeOk = false;
-    this.treeTrouble = null;
-    this.detail = null;
-    this.lastAlerted = null;
-    const profile = this.profile();
-    this.health = freshHealth(id, profile);
-    setShared(KEYS.daemon, id);
-    setShared(KEYS.tree, { daemon: id, tree: null, error: null, at: Date.now() });
-    setShared(KEYS.health, this.health);
-    setShared(KEYS.needs, 0);
-    setBadge(null);
-    cx.notify();
-    this.start(cx);
-  }
-
-  // Long-poll the tree: each answer waits for a change, and a failure retries with a growing wait.
-  async pollTree(cx, gen, id) {
-    let since = null;
+  // One loop: the daemon file, then the inbox, the sessions and the roster, then the tree. A
+  // failure waits longer each time; a reading that worked waits the visible or hidden beat.
+  async poll(cx) {
     let failures = 0;
-    while (this.gen === gen) {
-      const path = "/dispatch/herdr/tree" + (since === null ? "" : "?since=" + since);
-      const read = await daemonCall(this.profiles.find((p) => p.id === id) || null, path, TREE_TIMEOUT_MS);
-      const got = read.ok && !validTree(read.value) ? failedCall("unreadable") : read;
-      if (this.gen !== gen) return;
-      if (got.ok) {
-        failures = 0;
-        since = got.value.seq;
-        this.applyTree(id, got.value);
-        cx.notify();
-      } else {
-        failures += 1;
-        since = null;
-        // A tree that cannot be refreshed is not shown: its spinners would say it is still live.
-        this.treeOk = false;
-        this.treeTrouble = troubleFor(got);
-        setShared(KEYS.tree, { daemon: id, tree: null, error: troubleFor(got), at: Date.now() });
-        setShared(KEYS.needs, 0);
-        setBadge(null);
-        cx.notify();
-        await wait(cx, backoffMs(failures));
-      }
+    for (;;) {
+      this.daemon = await loadDaemon();
+      const got = await this.read();
+      failures = got ? 0 : failures + 1;
+      cx.notify();
+      const shown = window() && window().visible;
+      await wait(cx, failures > 0 ? backoffMs(failures) : shown ? POLL_MS : HIDDEN_POLL_MS);
     }
   }
 
-  applyTree(id, tree) {
+  // Reads the daemon once and publishes what it said; true when the tree could be built.
+  async read() {
+    const daemon = this.daemon;
+    const inbox = await daemonRead(daemon, "/dispatch/inbox?repo=%2A");
+    this.health = healthFrom(daemon, inbox);
+    this.counts = inbox.ok ? statusCounts(inbox.value) : null;
+    setShared(KEYS.health, this.health);
+    if (!inbox.ok) return this.lose(troubleFor(inbox));
+    const sessions = await operatorCall(daemon, "GET", "/api/sessions");
+    if (!sessions.ok || !Array.isArray(sessions.value)) return this.lose(troubleFor(sessions.ok ? failedCall("unreadable") : sessions));
+    // The roster is the Residents tab's alone: without it the other tabs still draw.
+    const roster = await daemonRead(daemon, "/dispatch/residents/profiles");
+    this.applyTree(buildTree(inbox.value, sessions.value, roster.ok ? roster.value : null, dashboardUrl(daemon)));
+    return true;
+  }
+
+  // A tree that cannot be refreshed is not shown: its spinners would say it is still live.
+  lose(trouble) {
+    this.treeOk = false;
+    this.treeTrouble = trouble;
+    setShared(KEYS.tree, { tree: null, error: trouble, at: Date.now() });
+    setShared(KEYS.needs, 0);
+    setBadge(null);
+    return false;
+  }
+
+  applyTree(tree) {
     this.treeOk = true;
     this.treeTrouble = null;
     const seen = newAlerts(this.known, tree.needsYou);
     this.known = seen.keys;
-    setShared(KEYS.tree, { daemon: id, tree: tree, error: null, at: Date.now() });
+    setShared(KEYS.tree, { tree: tree, error: null, at: Date.now() });
     setShared(KEYS.needs, tree.needsYou.length);
     setBadge(tree.needsYou.length > 0 ? String(tree.needsYou.length) : null);
     for (const need of seen.alerts) {
@@ -279,30 +243,6 @@ export default class MissionControlStatus extends View {
         action: { name: "mission-control-status." + openInboxCommand(reviewId || "") },
       });
       playSound("blocked");
-    }
-  }
-
-  // Health on a slow beat, and only while the window is shown. The profile list is read each
-  // time too, so a daemon registered while the app runs joins the toggle.
-  async pollHealth(cx, gen, id) {
-    while (this.gen === gen) {
-      if (window() && window().visible) {
-        const profiles = await loadProfiles();
-        if (this.gen !== gen) return;
-        if (JSON.stringify(profiles) !== JSON.stringify(this.profiles)) this.profiles = profiles;
-        const profile = this.profiles.find((p) => p.id === id) || null;
-        const got = await daemonCall(profile, "/dispatch/inbox?repo=%2A", CALL_TIMEOUT_MS);
-        if (got.ok && !got.value.foreman) {
-          const fallback = await daemonCall(profile, "/api/foreman/status", CALL_TIMEOUT_MS);
-          if (fallback.ok) got.value.foreman = fallback.value;
-        }
-        if (this.gen !== gen) return;
-        this.health = healthFrom(id, this.profiles.find((p) => p.id === id) || null, got);
-        this.counts = got.ok ? statusCounts(got.value) : null;
-        setShared(KEYS.health, this.health);
-        cx.notify();
-      }
-      await wait(cx, HEALTH_MS);
     }
   }
 
@@ -321,31 +261,12 @@ export default class MissionControlStatus extends View {
     run("layout.select", { stack: "panel-body", child: child });
   }
 
-  // The dev or prod toggle, the bar's only word for the environment while there are two daemons:
-  // the selected one is filled, amber for any daemon but prod, which is the quiet one.
-  segment(t, profile) {
-    return h_flex().id("daemon-toggle").flex_none().p(2).gap(2).rounded(7).border_1().border_color(t.border).children(
-      this.profiles.map((p) => {
-        const on = profile && p.id === profile.id;
-        const amber = labelTone(p.label) === "amber";
-        return h_flex().id("toggle-" + p.id).px(10).h(22).items_center().rounded(5).cursor_pointer().text_size(12)
-          .when(on && amber, (el) => el.bg(BRAND.amber).text_color("#141a24").font_semibold())
-          .when(on && !amber, (el) => el.bg(t.selected).text_color(t.foreground).font_semibold())
-          .when(!on, (el) => el.text_color(t.dim).hover((s) => s.bg(t.hover)))
-          .on_click((_e, cx) => this.switchTo(cx, p.id))
-          .child(p.label);
-      }),
-    );
-  }
-
-  // The mark, the name and the port; the daemon's label too when there is no toggle to say it.
-  brand(t, bar, toggled) {
+  // The mark, the name and the port.
+  brand(t, bar) {
     return h_flex().id("brand").flex_none().gap(8).items_center()
       .child(image(LOGO_PATH).size(16).flex_none())
       .child(div().font_semibold().text_color(t.foreground).child(bar.title))
-      .when(bar.port !== "", (el) => el.child(div().text_color(t.dim).child(bar.port)))
-      .when(!toggled && bar.label !== "", (el) => el.child(div().id("daemon-label").px(6).rounded(5).border_1()
-        .border_color(toneColor(t, bar.tone)).text_size(11).text_color(toneColor(t, bar.tone)).child(bar.label)));
+      .when(bar.port !== "", (el) => el.child(div().text_color(t.dim).child(bar.port)));
   }
 
   // "4 running · 1 needs you", each a way into its panel: Sessions for running, the Inbox for needs you.
@@ -376,9 +297,7 @@ export default class MissionControlStatus extends View {
 
   render(cx) {
     const t = theme();
-    const profile = this.profile();
-    const bar = barModel(profile);
-    const toggled = this.profiles.length > 1;
+    const bar = barModel(this.daemon);
     // Counts only while all is well, as the band draws them: a reading that is not healthy has none to trust.
     const counts = barHealth(this.health, this.treeOk) === "healthy" ? this.counts : null;
     return h_flex()
@@ -392,13 +311,12 @@ export default class MissionControlStatus extends View {
       .border_t(1)
       .border_color(edgeColor(t, barHealth(this.health, this.treeOk)))
       .text_size(12.5)
-      .child(this.brand(t, bar, toggled))
+      .child(this.brand(t, bar))
       .child(div().id("detail").flex_1().min_w(0).truncate().text_size(12).text_color(t.dim)
-        .child(this.detail ? dotDetail(this.detail, this.health, profile, this.treeTrouble) : ""))
+        .child(this.detail ? dotDetail(this.detail, this.health, this.daemon, this.treeTrouble) : ""))
       .when(counts !== null, (el) => el.child(this.countsRow(t, counts)))
       .child(h_flex().id("health").flex_none().gap(12).items_center()
-        .children(healthDots(this.health, this.treeOk).map((d) => this.healthDot(t, d))))
-      .when(toggled, (el) => el.child(this.segment(t, profile)));
+        .children(healthDots(this.health, this.treeOk).map((d) => this.healthDot(t, d))));
   }
 }
 `;

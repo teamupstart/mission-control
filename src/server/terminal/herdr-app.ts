@@ -1,4 +1,3 @@
-import { MC_SESSION_LABEL, type HerdrOpenResult } from "@shared/herdr-tree.ts";
 
 import type { TerminalInventory } from "./inventory.ts";
 import { binUnsupportedReason } from "./bin.ts";
@@ -151,39 +150,11 @@ export function bindHerdrAppPreviewGate(gate: () => boolean): void {
   previewGate = gate;
 }
 
-/** What `open` needs to show one session in a Herdr app terminal of its own. */
-export interface HerdrAppOpenSpec {
-  sessionId: string;
-  /** The space's name, which the person reads in the app's sidebar. */
-  name: string;
-  cwd: string;
-  /** What the new terminal runs to show the session, by absolute path. */
-  argv: readonly string[];
-}
-
-/** What the Herdr app adapter offers beyond the `Multiplexer` contract. */
-export interface HerdrAppOpener {
-  /**
-   * Show a session: focus the live terminal already labelled with it, or start one running
-   * `argv`. Labelled by the session, so a second click focuses the first terminal and never opens
-   * a second.
-   */
-  open(spec: HerdrAppOpenSpec): Promise<HerdrOpenResult>;
-}
-
 export function herdrAppMultiplexer(
   exec: TerminalExec = defaultExec,
   enabled: () => boolean = () => previewGate(),
   deps: Partial<HerdrAppClientDeps> = {},
 ): Multiplexer {
-  return createHerdrApp(exec, enabled, deps).mux;
-}
-
-export function createHerdrApp(
-  exec: TerminalExec = defaultExec,
-  enabled: () => boolean = () => previewGate(),
-  deps: Partial<HerdrAppClientDeps> = {},
-): { mux: Multiplexer; opener: HerdrAppOpener } {
   const bin: BinSpec = {
     id: "herdr-app",
     enabled,
@@ -393,29 +364,5 @@ export function createHerdrApp(
     },
   };
 
-  const opener: HerdrAppOpener = {
-    async open(spec) {
-      const blocked = unsupported();
-      if (blocked) return { ok: false, error: blocked.error ?? "The Herdr app is not supported here" };
-      const shown = await client.list({ [MC_SESSION_LABEL]: spec.sessionId });
-      if (!shown.ok) return { ok: false, error: shown.error };
-      const live = shown.value.find((terminal) => terminal.state === "live");
-      if (live) {
-        const focused = await client.command("agent.focus", { terminal: live.address });
-        return focused.ok ? { ok: true, opened: false, terminal: live.address } : { ok: false, error: focused.error };
-      }
-      const place = { space: newId("sp"), tab: newId("tb") };
-      const { result, address } = await launch(place, {
-        argv: spec.argv,
-        cwd: spec.cwd,
-        labels: { [MC_SESSION_LABEL]: spec.sessionId },
-      });
-      if (!result.ok || !address) return { ok: false, error: result.error ?? "The Herdr app did not start the terminal" };
-      await onceAdopted("space.rename", { id: place.space, name: spec.name });
-      await onceAdopted("agent.focus", { terminal: address });
-      return { ok: true, opened: true, terminal: address };
-    },
-  };
-
-  return { mux, opener };
+  return mux;
 }

@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
 
 import { TOKEN_PATH } from "../config.ts";
-import { ensureBoardKey } from "../home-dispatch/herdr-board-key.ts";
 import { installHerdrPanels, type HerdrPanelsInstall } from "./install.ts";
 import { panelMods } from "./mods.ts";
 import { defaultHomeDeps } from "./status.ts";
@@ -11,7 +10,6 @@ export function installHerdrPanelsHere(): HerdrPanelsInstall {
   return installHerdrPanels({
     ...defaultHomeDeps(),
     tokenFile: resolve(TOKEN_PATH),
-    boardKey: () => ensureBoardKey(),
     panelMods,
   });
 }

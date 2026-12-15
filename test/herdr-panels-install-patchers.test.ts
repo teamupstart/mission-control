@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { daemonEntry, parseDaemons, upsertDaemon } from "../src/server/herdr-panels/daemons.ts";
+import { daemonFile, daemonFileText } from "../src/server/herdr-panels/daemon.ts";
 import { KEYS_SECTION, patchKeys } from "../src/server/herdr-panels/keys-patch.ts";
 import { EARLIER_STATUS_BAR_PX, STATUS_BAR_PX, layoutIsPatched, patchLayout } from "../src/server/herdr-panels/layout-patch.ts";
 import { DEFAULT_CHORDS } from "../src/server/herdr-panels/names.ts";
@@ -259,22 +259,8 @@ test("keys: a second run adds nothing and returns the file untouched; a broken f
   assert.match(patchKeys("[]", DEFAULT_CHORDS).error ?? "", /not an object/);
 });
 
-test("daemons: prod when no label is set, the label otherwise, with this daemon's url, token file and key", () => {
-  const prod = daemonEntry({ MISSION_PORT: "7317" }, "/prod/token", "k1");
-  assert.deepEqual(prod, { id: "prod", label: "prod", title: "Mission Control", url: "http://127.0.0.1:7317", tokenFile: "/prod/token", key: "k1" });
-  const dev = daemonEntry({ MISSION_PORT: "7417", MISSION_HERDR_APP_LABEL: " Dev Stack " }, "/dev/token", "k2");
-  assert.deepEqual(dev, { id: "dev-stack", label: "dev-stack", title: "Mission Control (dev-stack)", url: "http://127.0.0.1:7417", tokenFile: "/dev/token", key: "k2" });
-});
-
-test("daemons: an upsert keeps the other entries, replaces its own and tolerates a damaged file", () => {
-  const prod = daemonEntry({ MISSION_PORT: "7317" }, "/prod/token", "k1");
-  const dev = daemonEntry({ MISSION_PORT: "7417", MISSION_HERDR_APP_LABEL: "dev" }, "/dev/token", "k2");
-  const one = upsertDaemon(null, prod);
-  const two = upsertDaemon(one, dev);
-  assert.deepEqual(parseDaemons(two), { version: 1, daemons: [prod, dev] });
-  const moved = upsertDaemon(two, { ...prod, tokenFile: "/new/token" });
-  assert.deepEqual(parseDaemons(moved).daemons.map((daemon) => [daemon.id, daemon.tokenFile]), [["prod", "/new/token"], ["dev", "/dev/token"]]);
-  assert.equal(upsertDaemon(moved, { ...prod, tokenFile: "/new/token" }), moved);
-  assert.deepEqual(parseDaemons(upsertDaemon("{ broken", prod)).daemons, [prod]);
-  assert.deepEqual(parseDaemons(JSON.stringify({ daemons: [{ id: 1 }, prod] })).daemons, [prod]);
+test("the daemon file names this daemon's loopback address and the token's path", () => {
+  assert.deepEqual(daemonFile({ MISSION_PORT: "7317" }, "/prod/token"), { version: 1, url: "http://127.0.0.1:7317", tokenFile: "/prod/token" });
+  assert.equal(daemonFile({ MISSION_PORT: "7417" }, "/t").url, "http://127.0.0.1:7417");
+  assert.equal(daemonFileText(daemonFile({ MISSION_PORT: "7317" }, "/t")), '{\n  "version": 1,\n  "url": "http://127.0.0.1:7317",\n  "tokenFile": "/t"\n}\n');
 });

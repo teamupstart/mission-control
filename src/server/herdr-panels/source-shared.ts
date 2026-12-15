@@ -13,155 +13,146 @@ export const HERDR_IMPORT =
   'import { exec, props, theme, notify, playSound, setBadge, run, focused, shared, setShared, appHome, readTextFile, window, openOverlay, closeOverlay, checking, nextCommand, home } from "herdr";';
 
 export const SHARED_JS = String.raw`
-// ---- Names the panels agree on (src/server/mux-presence/herdr-panels/names.ts)
+// ---- Names the panels agree on (src/server/herdr-panels/names.ts)
 
 const KEYS = {
-  daemon: "mission-control.daemon",
   tree: "mission-control.tree",
   health: "mission-control.health",
   needs: "mission-control.needs",
   focusRequest: "mission-control.focus-request",
 };
 const NEW_TASK_MOD = "mission-control-new-task";
-const DAEMONS_FILE = "mods/mission-control-panels/daemons.json";
+const DAEMON_FILE = "mods/mission-control-panels/daemon.json";
 
-// A tree read waits up to 50 s for a change; curl's limit sits above that.
-const TREE_TIMEOUT_MS = 70000;
 const CALL_TIMEOUT_MS = 30000;
 const ANSWER_TIMEOUT_MS = 20000;
 
 const wait = (cx, ms) => new Promise((resolve) => cx.timer.after(ms, () => resolve()));
 
-// ---- Daemon profiles: <app home>/mods/mission-control-panels/daemons.json
-
 const str = (value) => (typeof value === "string" ? value : "");
 
-// Keep earlier profiles visible so they can tell the operator to register again.
-function parseDaemons(source) {
+// ---- The daemon: <app home>/mods/mission-control-panels/daemon.json
+
+// The daemon the install named, or null: a loopback address and an absolute token path, nothing else.
+function parseDaemon(source) {
   let doc = null;
-  try { doc = JSON.parse(source); } catch (e) { return []; }
-  const list = doc && Array.isArray(doc.daemons) ? doc.daemons : [];
-  const out = [];
-  for (const d of list) {
-    if (!d || typeof d.id !== "string" || d.id === "") continue;
-    if (out.some((p) => p.id === d.id)) continue;
-    out.push({
-      id: d.id,
-      label: str(d.label) || d.id,
-      title: str(d.title) || "Mission Control",
-      url: str(d.url),
-      tokenFile: str(d.tokenFile),
-      key: str(d.key),
-    });
-  }
-  return out;
+  try { doc = JSON.parse(source); } catch (e) { return null; }
+  if (!doc || !/^http:\/\/127\.0\.0\.1:\d+$/.test(str(doc.url)) || !str(doc.tokenFile).startsWith("/")) return null;
+  return { url: doc.url, tokenFile: doc.tokenFile };
 }
 
-// The profile the panels follow: the selected id when it is there, else prod, else the first.
-function resolveDaemon(profiles, id) {
-  return profiles.find((p) => p.id === id) || profiles.find((p) => p.id === "prod") || profiles[0] || null;
-}
-
-// Reads the profiles; an absent or unreadable file is no profiles, which the panels say in words.
-async function loadProfiles() {
+// Reads the daemon file; an absent or unreadable one is no daemon, which the panels say in words.
+async function loadDaemon() {
   try {
-    const source = await readTextFile(appHome() + "/" + DAEMONS_FILE);
-    return source === null || source === undefined ? [] : parseDaemons(source);
+    const source = await readTextFile(appHome() + "/" + DAEMON_FILE);
+    return source === null || source === undefined ? null : parseDaemon(source);
   } catch (e) {
-    return [];
+    return null;
   }
 }
 
-// The port in a profile's url, or "".
+// The port in the daemon's url, or "".
 function portOf(url) {
   const m = /^[a-z][a-z0-9+.-]*:\/\/[^/:?#]+:(\d+)/i.exec(url || "");
   return m ? m[1] : "";
 }
 
-// prod is the one the person means by default, so it is the quiet one; any other label is amber.
-function labelTone(label) {
-  return label === "prod" ? "neutral" : "amber";
-}
+// The dashboard's address, which a request's link (a dashboard path) is opened against.
+const dashboardUrl = (daemon) => (daemon ? daemon.url + "/" : "http://127.0.0.1:7317/");
 
 // ---- Failures, as the person reads them
 
 // What went wrong, as the person reads it: what is the matter, then what to do. Keyed by the
 // transport failure, so the panel can give a short recovery message.
 const TROUBLE = {
-  "no-profile": ["Connect these panels to Mission Control.", "Run Setup in Mission Control again to register this daemon."],
+  "no-daemon": ["These panels aren't connected to Mission Control.", "Run Setup in Mission Control to add them again."],
   "no-run": ["The panels couldn't connect.", "Run Setup in Mission Control again."],
   unreachable: ["Mission Control isn't running.", "Open it and this panel fills in on its own."],
   token: ["Mission Control didn't accept the panels' connection.", "Run Setup in Mission Control again."],
   "preview-off": ["Headless mode is off.", "Turn it on in Mission Control's feature flags."],
-  "update-daemon": ["Update Mission Control to connect these panels.", "This daemon does not have the Herdr routes."],
+  "update-daemon": ["Update Mission Control to use this here.", "This Mission Control does not have what the panel asked for."],
   unreadable: ["These panels and Mission Control are out of step.", "Run Setup in Mission Control again."],
 };
 
-// The trouble to show for a failed read: a known reason in plain words, anything else as said.
+// The trouble to show for a failed call: a known reason in plain words, anything else as said.
 function troubleFor(got) {
   const known = TROUBLE[got.reason];
   if (known) return { title: known[0], detail: known[1] };
   return { title: "Mission Control can't be read right now.", detail: got.error || "It will try again in a moment." };
 }
 
-// The same, with the daemon it is about in front: two daemons can be running at once.
-function troubleLine(profile, trouble) {
-  return profile ? profile.label + ": " + trouble.title : trouble.title;
-}
-
-// ---- Daemon HTTP
-
-// Herdr's mod runtime provides exec. Pass the token through curl's stdin, outside argv and
-// the mod's JS. Disable curl config, redirects and proxies, and only contact loopback.
-const CURL_DAEMON = [
+// ---- Daemon HTTP: two doors, as the daemon keeps them
+//
+// Reads of the daemon's view models (/dispatch/inbox, /dispatch/residents/profiles) are a client's,
+// as mctl's and the Claude Code mod's are, and carry the token. Everything the person does is an
+// /api call with no token, as the dashboard's are: the daemon takes a loopback request without
+// the token as the operator, and one with it as an agent that cannot answer for them.
+//
+// Herdr's mod runtime provides exec. The token passes through curl's stdin, outside argv and the
+// mod's JS. curl config, redirects and proxies are off, and only loopback is contacted.
+const CURL_READ = [
   'LC_ALL=C; export LC_ALL',
   'IFS= read -r token < "$1" || [ -n "$token" ] || exit 78',
   'case "$token" in ""|*[![:print:]]*) exit 78 ;; esac',
   'shift',
   'printf "x-harness-token: %s\\n" "$token" | /usr/bin/curl --disable --silent --show-error --noproxy "*" --proto "=http" --header @- --header "x-harness-surface: cli" --write-out "\\n%{http_code}" "$@"',
 ].join("\n");
+const CURL_OPERATOR = [
+  'LC_ALL=C; export LC_ALL',
+  '/usr/bin/curl --disable --silent --show-error --noproxy "*" --proto "=http" --write-out "\\n%{http_code}" "$@"',
+].join("\n");
 
 function failedCall(reason, error) {
   return { ok: false, value: null, reason: reason, error: error || null };
 }
 
-async function daemonCall(profile, path, timeout, body) {
-  if (!profile || !profile.tokenFile.startsWith("/") || !/^http:\/\/127\.0\.0\.1:\d+$/.test(profile.url)) {
-    return failedCall("no-profile");
+// What one curl run answered. A 2xx without JSON is the dashboard page the daemon serves for a
+// path it does not know: a Mission Control too old for the call, not a broken one.
+function answerOf(r) {
+  if (r.code === 78) return failedCall("token");
+  if (r.code !== 0) return failedCall("unreachable");
+  const marker = r.stdout.lastIndexOf("\n");
+  const status = Number(r.stdout.slice(marker + 1));
+  let value = null;
+  try { value = JSON.parse(r.stdout.slice(0, marker)); } catch (e) { /* not JSON */ }
+  if (status === 401) return failedCall("token");
+  if (status === 404 && value && value.feature === "headless-mode") return failedCall("preview-off");
+  if (status === 404 && value === null) return failedCall("update-daemon");
+  if (status >= 200 && status < 300 && value !== null && typeof value === "object") {
+    return { ok: true, value: value, reason: null, error: null };
   }
-  const args = ["-c", CURL_DAEMON, "mission-control", profile.tokenFile, "--max-time", String(timeout / 1000)];
+  if (status >= 200 && status < 300) return failedCall("update-daemon");
+  return Object.assign(failedCall("other", value && typeof value.error === "string" ? value.error : null), { value: value });
+}
+
+async function curl(script, lead, daemon, method, path, timeout, body) {
+  if (!daemon) return failedCall("no-daemon");
+  const args = ["-c", script, "mission-control"].concat(lead, ["--max-time", String(timeout / 1000), "--request", method]);
   if (body !== undefined) args.push("--header", "content-type: application/json", "--data-binary", JSON.stringify(body));
-  args.push("--url", profile.url + path);
+  args.push("--url", daemon.url + path);
   try {
-    const r = await exec("/bin/sh", args, { timeout: timeout + 2000 });
-    if (r.code === 78) return failedCall("token");
-    if (r.code !== 0) return failedCall("unreachable");
-    const marker = r.stdout.lastIndexOf("\n");
-    const status = Number(r.stdout.slice(marker + 1));
-    let value = null;
-    try { value = JSON.parse(r.stdout.slice(0, marker)); } catch (e) { /* non-JSON response */ }
-    if (status === 401) return failedCall("token");
-    if (status === 404 && value && value.feature === "headless-mode") return failedCall("preview-off");
-    if (status === 404 && !value) return failedCall("update-daemon");
-    if (status >= 200 && status < 300 && value && typeof value === "object") {
-      return { ok: true, value: value, reason: null, error: null };
-    }
-    if (status >= 200 && status < 300) {
-      return failedCall(path.startsWith("/dispatch/herdr/") ? "update-daemon" : "unreadable");
-    }
-    return failedCall("other", value && typeof value.error === "string" ? value.error : null);
+    return answerOf(await exec("/bin/sh", args, { timeout: timeout + 2000 }));
   } catch (e) {
     return failedCall("no-run");
   }
 }
 
+// A read of a daemon view model, with the token.
+function daemonRead(daemon, path, timeout) {
+  return curl(CURL_READ, daemon ? [daemon.tokenFile] : [], daemon, "GET", path, timeout || CALL_TIMEOUT_MS);
+}
+
+// An operator call on /api, as the dashboard makes it: no token.
+function operatorCall(daemon, method, path, body, timeout) {
+  return curl(CURL_OPERATOR, [], daemon, method, path, timeout || CALL_TIMEOUT_MS, body);
+}
+
 // ---- Shared state
 
-// What the status mod last wrote for this daemon, or null: a tree written for the other daemon
-// is never shown under this one.
-function treeStateFor(id) {
+// What the status mod last wrote: the tree, or why there is none.
+function treeState() {
   const state = shared(KEYS.tree);
-  return state && typeof state === "object" && state.daemon === id ? state : null;
+  return state && typeof state === "object" ? state : null;
 }
 
 // ---- Small helpers
@@ -181,7 +172,7 @@ function homeFirst(list, rootOf, cwd) {
 
 // A dashboard path ("/?plan=...") against the dashboard's address; a full link as it is.
 function dashboardLink(tree, link) {
-  const base = (tree && tree.dashboardUrl) || "http://127.0.0.1:7317/";
+  const base = (tree && tree.dashboardUrl) || dashboardUrl(null);
   if (!link) return base;
   if (/^https?:/.test(link)) return link;
   return base.replace(/\/+$/, "") + "/" + link.replace(/^\/+/, "");
@@ -234,18 +225,18 @@ function note(t, message) {
   return div().px(16).py(4).whitespace_normal().text_size(12).text_color(t.dim).child(message);
 }
 
-// What a panel says when it has no tree: nothing yet, or the daemon's trouble in words.
-function treeProblem(t, profiles, profile, state) {
-  if (profiles.length === 0) {
+// What a panel says when it has no tree: not set up, the daemon's trouble in words, or nothing yet.
+function treeProblem(t, daemon, state) {
+  if (!daemon) {
     return v_flex().px(16).pb(6).gap(2)
       .child(div().text_size(12).text_color(t.blocked).child("Mission Control isn't set up for this Herdr."))
       .child(div().whitespace_normal().text_size(11.5).text_color(t.dim).child("Run Setup in Mission Control, then this panel fills in."));
   }
   if (state && state.error) {
     return v_flex().px(16).pb(6).gap(2)
-      .child(div().whitespace_normal().text_size(12).text_color(t.blocked).child(troubleLine(profile, state.error)))
+      .child(div().whitespace_normal().text_size(12).text_color(t.blocked).child(state.error.title))
       .child(div().whitespace_normal().text_size(11.5).text_color(t.dim).child(state.error.detail));
   }
-  return note(t, "Reading " + (profile ? profile.title : "Mission Control") + "…");
+  return note(t, "Reading Mission Control…");
 }
 `;

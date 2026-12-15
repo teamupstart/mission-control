@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { tempDir } from "./temp-root.mjs";
 import {
   DEFAULT_AGENT,
   DEV_PORT,
-  HERDR_APP_LABEL,
   LAUNCHERS,
   LOG_NAMES,
   DB_FILES,
@@ -24,7 +23,6 @@ import {
   claudeCommand,
   claudeEnv,
   devPaths,
-  herdrAppSteps,
   parseArgs,
   setupCommand,
   setupEnv,
@@ -38,10 +36,9 @@ const REPO = "/work/mission-control";
 const paths = devPaths(REPO);
 
 test("--fresh, --help and the agent flag are the script's; every other argument goes to the agent", () => {
-  assert.deepEqual(parseArgs([]), { fresh: false, herdrApp: false, help: false, agent: "claude", harnessArgs: [] });
+  assert.deepEqual(parseArgs([]), { fresh: false, help: false, agent: "claude", harnessArgs: [] });
   assert.deepEqual(parseArgs(["--claude", "--fresh", "--resume", "-p", "hi"]), {
     fresh: true,
-    herdrApp: false,
     help: false,
     agent: "claude",
     harnessArgs: ["--resume", "-p", "hi"],
@@ -77,7 +74,6 @@ test("an argument that only looks like an agent flag goes to the agent", () => {
 test("after a second --, every argument is the agent's, even the script's own flags", () => {
   assert.deepEqual(parseArgs(["--claude", "--", "--fresh", "--claude", "-p"]), {
     fresh: false,
-    herdrApp: false,
     help: false,
     agent: "claude",
     harnessArgs: ["--fresh", "--claude", "-p"],
@@ -230,7 +226,6 @@ test("every path the run writes through is guarded, because the guard and the lo
     const repo = tempDir("dev-registry-repo-");
     const home = join(repo, ".dev-state");
     mkdirSync(join(home, "logs"), { recursive: true });
-    mkdirSync(dirname(join(home, target)), { recursive: true });
     if (target !== "logs") symlinkSync(outside, join(home, target));
     else {
       rmSync(join(home, "logs"), { recursive: true });
@@ -357,27 +352,4 @@ test("the stack runs the real mctl setup, with the mod checked in place rather t
   assert.equal(env.MISSION_HOME, paths.stateHome);
   assert.equal(env.MISSION_MOD_PLUGIN_DIR, paths.pluginDir);
   assert.equal(env.CLAUDE_SETTINGS_PATH, paths.claudeSettings);
-});
-
-test("--herdr-app is the script's own flag, and is not passed to the agent", () => {
-  assert.equal(parseArgs(["--herdr-app"]).herdrApp, true);
-  assert.deepEqual(parseArgs(["--herdr-app", "--resume"]).harnessArgs, ["--resume"]);
-  assert.equal(parseArgs(["--claude", "--", "--herdr-app"]).herdrApp, false);
-});
-
-test("the dev daemon labels its Herdr profile without creating a checkout mctl", () => {
-  const env = stackEnv({}, DEV_PORT, paths);
-  assert.equal(env.MISSION_HERDR_APP_LABEL, HERDR_APP_LABEL);
-  assert.equal(env.MISSION_MCTL_BIN, undefined);
-  assert.equal(env.MISSION_PORT, String(DEV_PORT));
-  assert.equal(env.MISSION_HOME, paths.stateHome);
-});
-
-test("--herdr-app turns on the preview, routes Claude to the Herdr app, then installs the panels, in order", () => {
-  const steps = herdrAppSteps();
-  assert.deepEqual(steps.map((step) => step.path), ["/api/feature-flags", "/api/harnesses/config", "/api/setup/service"]);
-  assert.deepEqual(steps[0]?.body, { kind: "flag", id: "headless-mode", enabled: true });
-  assert.deepEqual(steps[1]?.body, { terminalBackend: { claude: "herdr-app" } });
-  assert.deepEqual(steps[2]?.body, { service: "herdr-app-layout" });
-  assert.ok(steps[2]?.label.includes(HERDR_APP_LABEL));
 });

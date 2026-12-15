@@ -51,8 +51,8 @@ test("every main.js parses as the ES module the app loads, so a helper declared 
 test("the mods carry the names the installer and the tab bar use", () => {
   const status = panelMods().find((m) => m.name === PANEL_MODS.status)!;
   for (const mod of panelMods()) {
-    assert.ok(mod.main.includes('"mission-control.daemon"'), mod.name);
-    assert.ok(mod.main.includes("mods/mission-control-panels/daemons.json"), mod.name);
+    assert.ok(mod.main.includes('"mission-control.tree"'), mod.name);
+    assert.ok(mod.main.includes('"mods/mission-control-panels/daemon.json"'), mod.name);
     assert.ok(mod.main.includes('"mission-control-new-task"'), mod.name);
   }
   // The Status mod runs the commands the tab bar's Inbox and Sessions buttons run.

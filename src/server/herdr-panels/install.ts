@@ -1,22 +1,19 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { daemonEntry, readDaemonsText, upsertDaemon } from "./daemons.ts";
+import { daemonFile, daemonFileText } from "./daemon.ts";
 import { KEYS_SECTION, patchKeys } from "./keys-patch.ts";
 import { patchLayout } from "./layout-patch.ts";
 import type { PanelMod } from "./mods.ts";
-import { DEFAULT_CHORDS, PANELS_LAYOUT, PANEL_MODS, daemonsPath } from "./names.ts";
+import { DEFAULT_CHORDS, OLD_BOARD, OLD_DAEMONS_FILE, PANELS_LAYOUT, PANEL_MODS, daemonPath } from "./names.ts";
 import { herdrAppHome } from "./status.ts";
 import { patchTabs } from "./tabs-patch.ts";
-import { missionControlNames } from "./labels.ts";
 
 /** What the installer needs from outside, so a test points it at a temp home with fakes. */
 export interface HerdrPanelsDeps {
   env: NodeJS.ProcessEnv;
   home: string;
   tokenFile: string;
-  /** The board key the panels answer with (`board-key.ts`), made the first time. */
-  boardKey(): string;
   /** The four panel mods' files (`mods.ts`). */
   panelMods(): readonly PanelMod[];
 }
@@ -26,7 +23,7 @@ export interface HerdrPanelsInstall {
   home: string;
   /** What is in place after this run, as paths under the Herdr app's home. */
   installed: string[];
-  /** What was left undone and why. A warning never undoes the mods and the daemon profile. */
+  /** What was left undone and why. A warning never undoes the mods and the daemon file. */
   warnings: string[];
 }
 
@@ -80,19 +77,18 @@ const message = (error: unknown): string => (error instanceof Error ? error.mess
  * The earlier build's sidebar layout, removed when it is that build's: it names this daemon's board
  * mod. Any other file of that name is the operator's and is left alone.
  */
-function removeOldLayout(home: string, env: NodeJS.ProcessEnv): void {
-  const names = missionControlNames(env);
-  const path = join(home, "layouts", `${names.layout}.json`);
+function removeOldLayout(home: string): void {
+  const path = join(home, "layouts", `${OLD_BOARD}.json`);
   try {
-    if (readFileSync(path, "utf8").includes(`"mod": "${names.mod}"`)) rmSync(path);
+    if (readFileSync(path, "utf8").includes(`"mod": "${OLD_BOARD}"`)) rmSync(path);
   } catch {
     /* none there */
   }
 }
 
 /** The earlier build's docked board mod, removed only when its first line says it is ours. */
-function removeOldBoard(home: string, env: NodeJS.ProcessEnv): boolean {
-  const folder = join(home, "mods", missionControlNames(env).mod);
+function removeOldBoard(home: string): boolean {
+  const folder = join(home, "mods", OLD_BOARD);
   const main = readText(join(folder, "main.js"));
   if (main === null || !main.startsWith(OLD_BOARD_MARK)) return false;
   rmSync(folder, { recursive: true, force: true });
@@ -177,31 +173,27 @@ function installKeys(home: string, installed: string[], warnings: string[]): voi
 }
 
 /**
- * Put Mission Control's panels into the Herdr app's home: the four panel mods, this daemon's profile
- * in `daemons.json`, a cloned tab bar with the Inbox and Sessions buttons, the `mission-control`
+ * Put Mission Control's panels into the Herdr app's home: the four panel mods, this daemon's address
+ * in `daemon.json`, a cloned tab bar with the Inbox and Sessions buttons, the `mission-control`
  * layout that uses them, and the chords. Everything is written whole and only when it changed, so
  * a rerun is silent.
  *
  * The person's own layouts, mods and keys are never touched beyond the keys section. When the
- * shipped layout or tab bar no longer has the shape the patch expects, the mods and the profile
+ * shipped layout or tab bar no longer has the shape the patch expects, the mods and the daemon file
  * are still installed, the clone and the layout are skipped, and `warnings` says which and why.
  */
 export function installHerdrPanels(deps: HerdrPanelsDeps): HerdrPanelsInstall {
   const home = herdrAppHome(deps);
   const failed = (why: string): HerdrPanelsInstall => ({ ok: false, home, installed: [], warnings: [why] });
-  let key: string;
-  try {
-    key = deps.boardKey();
-  } catch (error) {
-    return failed(`Could not make the panels' key: ${message(error)}`);
-  }
 
   const installed: string[] = [];
   const warnings: string[] = [];
   try {
-    // The profile first: a mod that starts reads it.
-    writeIfChanged(daemonsPath(home), upsertDaemon(readDaemonsText(home), daemonEntry(deps.env, deps.tokenFile, key)));
-    installed.push(`mods/${PANEL_MODS.data}/daemons.json`);
+    // The daemon file first: a mod that starts reads it. An earlier build's profile list goes, so
+    // nothing is left that names a second daemon.
+    writeIfChanged(daemonPath(home), daemonFileText(daemonFile(deps.env, deps.tokenFile)));
+    rmSync(join(home, "mods", PANEL_MODS.data, OLD_DAEMONS_FILE), { force: true });
+    installed.push(`mods/${PANEL_MODS.data}/daemon.json`);
     for (const mod of deps.panelMods()) {
       writeIfChanged(join(home, "mods", mod.name, "mod.json"), mod.modJson);
       writeIfChanged(join(home, "mods", mod.name, "main.js"), mod.main);
@@ -214,7 +206,7 @@ export function installHerdrPanels(deps: HerdrPanelsDeps): HerdrPanelsInstall {
 
   try {
     // The earlier layout had this name: it goes first, so the new one can take it.
-    removeOldLayout(home, deps.env);
+    removeOldLayout(home);
     const tabs = installTabs(home, installed);
     if (tabs) warnings.push(tabs);
     // The layout names the cloned tab bar, so it is made only when the clone is.
@@ -222,7 +214,7 @@ export function installHerdrPanels(deps: HerdrPanelsDeps): HerdrPanelsInstall {
     if (layout) warnings.push(layout);
     // The chords reach the cloned tab bar and apply while its layout shows: without them they would do nothing.
     if (!tabs && !layout) installKeys(home, installed, warnings);
-    removeOldBoard(home, deps.env);
+    removeOldBoard(home);
   } catch (error) {
     warnings.push(`the layout, tab bar and chords were not finished: ${message(error)}`);
   }

@@ -4,13 +4,17 @@ import type { PanelMod } from "../../src/server/herdr-panels/mods.ts";
  * Runs a generated panel mod's `main.js` with Herdr's modules stubbed, as the earlier board test did
  * runs the old board: the code under test is the text that ships. `exec` answers HTTP calls from a
  * function the test gives; `run`, `notify`, `setBadge` and the rest record what the mod asked for.
+ * Each request records its method and whether it carried the token: the panels read the daemon's
+ * view models with it and make every operator call on `/api` without it.
  */
 
 export type Reply = { code: number; stdout?: string; stderr?: string };
 export interface DaemonRequest {
   url: string;
   path: string;
-  tokenFile: string;
+  method: string;
+  /** The token file a read passed to curl, or null for an operator call, which carries no token. */
+  tokenFile: string | null;
   body?: Record<string, unknown>;
 }
 export type ExecHandler = (request: DaemonRequest) => Reply | Promise<Reply> | undefined;
@@ -37,8 +41,8 @@ export interface Field {
 export interface LoadOptions {
   exec?: ExecHandler;
   execCommand?: (file: string, args: string[]) => Promise<Reply>;
-  /** daemons.json text; absent means the file is missing. */
-  daemons?: string | null;
+  /** daemon.json text; absent means the default daemon, null means the file is missing. */
+  daemon?: string | null;
   shared?: Map<string, unknown>;
   cwd?: string | null;
   visible?: boolean;
@@ -59,12 +63,11 @@ export const settle = async (): Promise<void> => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 };
 
-/** One mctl profile, as daemons.json holds it. */
-export const profile = (id: string, over: Record<string, unknown> = {}) => ({
-  id, label: id, title: id === "prod" ? "Mission Control" : `Mission Control (${id})`,
-  url: id === "prod" ? "http://127.0.0.1:7317" : "http://127.0.0.1:7417", tokenFile: `/state/${id}/token`, key: `key-${id}`, ...over,
-});
-export const daemonsJson = (...profiles: Array<Record<string, unknown>>) => JSON.stringify({ version: 1, daemons: profiles });
+export const DAEMON_URL = "http://127.0.0.1:7317";
+export const TOKEN_FILE = "/state/mission/token";
+
+/** The daemon file the install writes. */
+export const daemonJson = (over: Record<string, unknown> = {}) => JSON.stringify({ version: 1, url: DAEMON_URL, tokenFile: TOKEN_FILE, ...over });
 
 export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
   const store = options.shared ?? new Map<string, unknown>();
@@ -133,7 +136,8 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
 
   const theme = new Proxy({}, { get: (_t, name) => `#${String(name)}` });
   const files = new Map<string, string>();
-  if (options.daemons !== undefined && options.daemons !== null) files.set(`${APP_HOME}/mods/mission-control-panels/daemons.json`, options.daemons);
+  const daemonText = options.daemon === undefined ? daemonJson() : options.daemon;
+  if (daemonText !== null) files.set(`${APP_HOME}/mods/mission-control-panels/daemon.json`, daemonText);
   const exec = async (file: string, args: string[]): Promise<Reply> => {
     const argv = [file, ...args];
     execs.push(argv);
@@ -141,10 +145,13 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
     if (file === "open") return { code: 0, stdout: "" };
     const url = new URL(args[args.indexOf("--url") + 1]!);
     const data = args.indexOf("--data-binary");
+    const method = args.indexOf("--request");
     const request: DaemonRequest = {
       url: url.origin,
       path: url.pathname + url.search,
-      tokenFile: args[3]!,
+      method: method === -1 ? "GET" : args[method + 1]!,
+      // A read's script takes the token file before curl's own arguments.
+      tokenFile: args[3] === "--max-time" ? null : args[3]!,
       ...(data === -1 ? {} : { body: JSON.parse(args[data + 1]!) }),
     };
     requests.push(request);
@@ -228,9 +235,44 @@ export const failed = (reason: string, error: string): Reply => {
   return { code: 0, stdout: JSON.stringify({ error }) + "\n409" };
 };
 
-/** A tree with the given needs and groups. */
-export const treeOf = (needsYou: unknown[] = [], groups: unknown[] = [], seq = 1, residents: unknown[] = [], canStartResidents = true) =>
-  ({ seq, needsYou, groups, residents, canStartResidents, dashboardUrl: "http://127.0.0.1:7317/" });
+/** One task of the daemon's `/dispatch/inbox` answer. */
+export const inboxItem = (over: Record<string, unknown> = {}) => ({
+  taskId: "t1", title: "Fix", state: "running", kind: "code", agent: "claude", model: null,
+  repoRoot: "/w/a", repoName: "a", changedAt: 100, pending: null, run: null, pr: null, ...over,
+});
+
+/** A question waiting on the operator, as the inbox's `pending` carries it. */
+export const pendingQuestion = (over: Record<string, unknown> = {}) => ({
+  kind: "question", reviewId: "rv1", question: "Which store?", options: ["Redis", "Postgres"], allowsText: true, revisionHash: null, link: null, ...over,
+});
+
+/** The daemon's `/dispatch/inbox?repo=*` answer: the items, the ids that need the operator, and its counts. */
+export const inboxOf = (items: unknown[] = [], needsYou: string[] = [], extra: Record<string, unknown> = {}) =>
+  ({ items, needsYou, global: { running: 1, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 1, ceiling: 20 } }, ...extra });
+
+/**
+ * Answers the Status poller's three reads: the inbox from a queue (an empty queue hangs, as a slow
+ * daemon does), the sessions and the roster from fixed answers.
+ */
+export function daemonRoutes(
+  routes: { inbox?: Array<Reply | Promise<Reply>>; sessions?: Reply; roster?: Reply; other?: ExecHandler },
+  calls: DaemonRequest[] = [],
+): ExecHandler {
+  return (request) => {
+    calls.push(request);
+    if (request.path === "/dispatch/inbox?repo=%2A") return routes.inbox?.shift();
+    if (request.path === "/api/sessions") return routes.sessions ?? json([]);
+    if (request.path === "/dispatch/residents/profiles") return routes.roster ?? json({ profiles: [] });
+    return routes.other?.(request);
+  };
+}
+
+/** A tree with the given needs and groups, as the Status mod writes it. */
+export const treeOf = (needsYou: unknown[] = [], groups: unknown[] = [], residents: unknown[] = []) =>
+  ({ needsYou, groups, residents, dashboardUrl: "http://127.0.0.1:7317/" });
+
+/** The shared state the Status mod writes for a tree. */
+export const treeState = (tree: unknown) => ({ tree, error: null, at: 1 });
 
 export const QUESTION = { reviewId: "rv1", kind: "question", question: "Which store?", options: ["Redis", "Postgres"], allowsText: true, revisionHash: null, summary: null };
 export const need = (over: Record<string, unknown> = {}) => ({

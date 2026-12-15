@@ -1,8 +1,8 @@
 /**
  * The Inbox mod: every request that needs the person, answered in the panel. It reads the tree
- * the Status mod keeps in Herdr's shared state for the selected daemon; it polls nothing itself
- * except that shared state, on a short timer, because a view can only create its text fields
- * outside render.
+ * the Status mod keeps in Herdr's shared state; it polls nothing itself except that shared state,
+ * on a short timer, because a view can only create its text fields outside render. Answers go
+ * through the dashboard's own door (`source-answer.ts`).
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
@@ -69,15 +69,6 @@ function keyAction(stroke, typing, need) {
   return null;
 }
 
-// The daemon answer carries the separate board key alongside the selected action.
-function answerBody(boardKey, need, action, fields) {
-  const answer = { taskId: need.taskId, reviewId: need.request.reviewId, action: action };
-  if (typeof fields.option === "string") answer.option = fields.option;
-  if (typeof fields.text === "string") answer.text = fields.text;
-  if (typeof fields.revision === "string") answer.revisionHash = fields.revision;
-  return { key: boardKey, answer: answer };
-}
-
 // The line under an open card that says which keys work on it.
 function keyHint(request) {
   if (!request) return "";
@@ -91,8 +82,7 @@ function keyHint(request) {
 export default class MissionControlInbox extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
-    this.profiles = [];
-    this.daemonSeen = undefined;
+    this.daemon = null;
     this.seenAt = null;
     this.ticks = 0;
     // The card the person opened, the text fields (and which hold the keyboard), and each card's state.
@@ -104,10 +94,7 @@ export default class MissionControlInbox extends View {
     this.errors = new Map();
     this.reads = new Map();
     if (checking()) return;
-    cx.spawn(async (cx) => {
-      this.profiles = await loadProfiles();
-      cx.notify();
-    });
+    this.reload(cx);
     cx.timer.every(SYNC_MS, (cx) => this.sync(cx));
     cx.spawn(async (cx) => {
       for (;;) {
@@ -118,14 +105,13 @@ export default class MissionControlInbox extends View {
     });
   }
 
-  profile() {
-    return resolveDaemon(this.profiles, shared(KEYS.daemon));
+  reload(cx) {
+    cx.spawn(async (cx) => { this.daemon = await loadDaemon(); cx.notify(); });
   }
 
-  // The selected daemon's requests, in the order drawn.
+  // The requests, in the order drawn.
   needs() {
-    const profile = this.profile();
-    const state = profile ? treeStateFor(profile.id) : null;
+    const state = treeState();
     if (!state || !state.tree) return [];
     const here = focused();
     return orderNeeds(state.tree.needsYou, here ? here.cwd : null);
@@ -135,17 +121,9 @@ export default class MissionControlInbox extends View {
   // a toast's request opened, what left the inbox forgotten.
   sync(cx) {
     this.ticks += 1;
-    const profile = this.profile();
-    const daemon = shared(KEYS.daemon);
-    if (daemon !== this.daemonSeen) {
-      this.daemonSeen = daemon;
-      this.prune(new Set());
-      this.open = null;
-      if (!profile || profile.id !== daemon) cx.spawn(async (cx) => { this.profiles = await loadProfiles(); cx.notify(); });
-    } else if (!profile && this.ticks % 12 === 0) {
-      cx.spawn(async (cx) => { this.profiles = await loadProfiles(); cx.notify(); });
-    }
-    const state = profile ? treeStateFor(profile.id) : null;
+    // A daemon file written while the app runs (Setup run again) is picked up within seconds.
+    if (!this.daemon && this.ticks % 12 === 0) this.reload(cx);
+    const state = treeState();
     const needs = this.needs();
     this.prune(new Set(needs.map(needKey)));
 
@@ -207,11 +185,10 @@ export default class MissionControlInbox extends View {
     const key = needKey(need);
     if (this.reads.has(key)) return;
     this.reads.set(key, { state: "loading" });
-    const profile = this.profile();
     cx.spawn(async (cx) => {
-      const got = await daemonCall(profile, "/dispatch/herdr/requests/" + encodeURIComponent(need.request.reviewId), CALL_TIMEOUT_MS);
-      if (got.ok && typeof got.value.text === "string") this.reads.set(key, { state: "ready", text: got.value.text });
-      else this.reads.set(key, { state: "error", error: got.error || troubleFor(got).title });
+      const got = await requestText(this.daemon, need);
+      if (got.ok) this.reads.set(key, { state: "ready", text: got.text });
+      else this.reads.set(key, { state: "error", error: got.error });
       cx.notify();
     });
   }
@@ -225,15 +202,13 @@ export default class MissionControlInbox extends View {
     cx.notify();
   }
 
-  // Send one answer with the install's key; the daemon settles it as the Claude Code
-  // pane's would. The card shows as answered at once and comes back with the daemon's words if
-  // the daemon refuses.
+  // Send one answer as the dashboard does. The card shows as answered at once and comes back
+  // with the daemon's words if the daemon refuses.
   answer(cx, need, action, fields) {
     const key = needKey(need);
     if (this.sending.has(key)) return;
-    const profile = this.profile();
-    if (!profile || !profile.key) {
-      this.errors.set(key, "These panels can't answer yet. Run Setup in Mission Control again.");
+    if (!this.daemon) {
+      this.errors.set(key, troubleFor(failedCall("no-daemon")).title);
       cx.notify();
       return;
     }
@@ -242,7 +217,8 @@ export default class MissionControlInbox extends View {
     this.answered.add(key);
     cx.notify();
     cx.spawn(async (cx) => {
-      const got = await daemonCall(profile, "/dispatch/herdr/answers", ANSWER_TIMEOUT_MS, answerBody(profile.key, need, action, fields));
+      const state = treeState();
+      const got = await settleRequest(this.daemon, state && state.tree, need, action, fields);
       this.sending.delete(key);
       if (!got.ok) {
         this.answered.delete(key);
@@ -380,8 +356,7 @@ export default class MissionControlInbox extends View {
 
   render(cx) {
     const t = theme();
-    const profile = this.profile();
-    const state = profile ? treeStateFor(profile.id) : null;
+    const state = treeState();
     const tree = state && state.tree ? state.tree : null;
     const needs = this.needs();
     const waiting = needs.filter((need) => !this.answered.has(needKey(need))).length;
@@ -393,7 +368,7 @@ export default class MissionControlInbox extends View {
       .track_focus(this.handle)
       .on_key_down((event, cx) => this.onKey(event, cx))
       .child(heading(t, "Inbox", tree ? waiting : null, waiting > 0 ? t.blocked : null))
-      .when(!tree, (el) => el.child(treeProblem(t, this.profiles, profile, state)))
+      .when(!tree, (el) => el.child(treeProblem(t, this.daemon, state)))
       .when(Boolean(tree) && needs.length === 0, (el) => el.child(note(t, "Nothing needs you.")))
       .child(v_flex().id("inbox-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(this.rows(t, needs)));
   }

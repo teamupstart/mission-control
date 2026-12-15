@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { panelMods } from "../src/server/herdr-panels/mods.ts";
 import { PANEL_MODS, SHARED } from "../src/server/herdr-panels/names.ts";
-import { daemonsJson, failed, json, loadPanel, profile, settle, treeOf, type ExecHandler } from "./helpers/herdr-panels-harness.ts";
+import { failed, json, loadPanel, settle, treeOf, treeState, type ExecHandler } from "./helpers/herdr-panels-harness.ts";
 
 const sessions = panelMods().find((m) => m.name === PANEL_MODS.sessions)!;
 
@@ -18,11 +18,10 @@ const group = (name: string, root: string | null, tasks: unknown[]) => ({ kind: 
 const resident = (id: string, over: Record<string, unknown> = {}) =>
   ({ id, name: `Resident ${id}`, agent: "codex", model: "GPT-5", status: "not-running", nextWakeAt: null, ...over });
 
-async function open(groups: unknown[], options: { exec?: ExecHandler; cwd?: string | null; shared?: Map<string, unknown>; residents?: unknown[]; canStartResidents?: boolean } = {}) {
+async function open(groups: unknown[], options: { exec?: ExecHandler; cwd?: string | null; shared?: Map<string, unknown>; residents?: unknown[] } = {}) {
   const shared = options.shared ?? new Map<string, unknown>();
-  shared.set(SHARED.daemon, "prod");
-  if (!shared.has(SHARED.tree)) shared.set(SHARED.tree, { daemon: "prod", tree: treeOf([], groups, 1, options.residents ?? [], options.canStartResidents ?? true), error: null, at: 1 });
-  const p = loadPanel(sessions, { daemons: daemonsJson(profile("prod")), shared, cwd: options.cwd ?? null, exec: options.exec });
+  if (!shared.has(SHARED.tree)) shared.set(SHARED.tree, treeState(treeOf([], groups, options.residents ?? [])));
+  const p = loadPanel(sessions, { shared, cwd: options.cwd ?? null, exec: options.exec });
   await settle();
   p.render();
   return p;
@@ -81,10 +80,10 @@ test("each harness has its Herdr icon, and one Herdr does not ship has none", ()
   assert.equal(helpers.iconOf("mystery"), "");
 });
 
-test("a click jumps to the Herdr terminal that runs the session, else asks mctl to open it, else the dashboard", () => {
+test("a click jumps to the Herdr terminal that runs the session, else asks the daemon to bring it forward, else the dashboard", () => {
   const { helpers } = loadPanel(sessions);
   assert.deepEqual(helpers.openTarget(task("x", "Running", "running", { sessions: [session("s1", { terminal: "t7" })] })), { kind: "focus", terminal: "t7" });
-  assert.deepEqual(helpers.openTarget(task("x", "Running", "running", { sessions: [session("gone", { openable: false }), session("s2")] })), { kind: "open", session: "s2" });
+  assert.deepEqual(helpers.openTarget(task("x", "Running", "running", { sessions: [session("gone", { openable: false }), session("s2")] })), { kind: "daemon", session: "s2" });
   assert.deepEqual(helpers.openTarget(task("x", "Running", "running", { sessions: [session("gone", { openable: false })] })), { kind: "dashboard" });
   assert.deepEqual(helpers.openTarget(task("x", "Running", "running")), { kind: "dashboard" });
 });
@@ -148,17 +147,17 @@ test("no dot on Running when nothing waits on the person", async () => {
   assert.equal(p.drawn.includes("tab-needs"), false);
 });
 
-test("clicking a row focuses its Herdr terminal; one with only an argv goes through the daemon open route; one with neither opens the dashboard", async () => {
+test("clicking a row focuses its Herdr terminal; one in another terminal asks the daemon to focus it; one with neither opens the dashboard", async () => {
   const p = await open([group("a", "/w/a", [
     task("t-term", "Running", "running", { sessions: [session("s1", { terminal: "t7" })] }),
     task("t-open", "Running", "running", { sessions: [session("s2")] }),
     task("t-none", "Running", "running", { sessions: [session("s3", { openable: false })] }),
-  ])], { exec: (argv) => (argv.path.endsWith("/open") ? json({ ok: true }) : undefined) });
+  ])], { exec: (argv) => (argv.path.endsWith("/focus") ? json({ ok: true }) : undefined) });
   p.handlers.get("task-t-term")!({}, p.cx);
   assert.deepEqual(p.ran, [["pane.focus", { terminal: "t7" }]]);
   p.handlers.get("task-t-open")!({}, p.cx);
   await settle();
-  assert.deepEqual(p.requests.filter((request) => request.path.endsWith("/open")), [{ url: "http://127.0.0.1:7317", path: "/dispatch/herdr/sessions/s2/open", tokenFile: "/state/prod/token", body: {} }]);
+  assert.deepEqual(p.requests, [{ url: "http://127.0.0.1:7317", path: "/api/sessions/s2/focus", method: "POST", tokenFile: null, body: {} }], "as the operator, with no token");
   p.handlers.get("task-t-none")!({}, p.cx);
   assert.deepEqual(p.execs.filter((argv) => argv[0] === "open"), [["open", "http://127.0.0.1:7317/"]]);
   assert.equal(p.ran.length, 1, "nothing else moves");
@@ -177,15 +176,12 @@ test("the New task button opens the same dialog as the tab bar's command", async
   assert.deepEqual(p.overlays, [{ mod: "mission-control-new-task", kind: "dialog", width: 580 }]);
 });
 
-test("a daemon that cannot be read says which one and what to do; another daemon's tree is not shown", async () => {
-  const down = await open([], { shared: new Map<string, unknown>([[SHARED.tree, { daemon: "prod", tree: null, error: { title: "Mission Control isn't running.", detail: "Open it." }, at: 1 }]]) });
-  assert.ok(down.texts().includes("prod: Mission Control isn't running."));
+test("a daemon that cannot be read says what to do, and a missing daemon file asks for Setup", async () => {
+  const down = await open([], { shared: new Map<string, unknown>([[SHARED.tree, { tree: null, error: { title: "Mission Control isn't running.", detail: "Open it." }, at: 1 }]]) });
+  assert.ok(down.texts().includes("Mission Control isn't running."));
   assert.equal(down.drawn.some((id) => id.startsWith("task-") || id.startsWith("tab-")), false);
 
-  const other = await open([], { shared: new Map<string, unknown>([[SHARED.tree, { daemon: "dev", tree: treeOf([], [group("a", "/w/a", [task("a1", "Running", "running")])]), error: null, at: 1 }]]) });
-  assert.equal(other.drawn.includes("task-a1"), false);
-
-  const unset = loadPanel(sessions, { daemons: null });
+  const unset = loadPanel(sessions, { daemon: null });
   await settle();
   unset.render();
   assert.ok(unset.texts().includes("Mission Control isn't set up for this Herdr."));
@@ -238,14 +234,14 @@ test("the Residents tab draws the running ones with their pill and next run, abo
   assert.equal(p.drawn.includes("run-a"), false, "a running resident has no Run");
 });
 
-test("Run launches a resident by its id through the daemon launch route, and says it started", async () => {
+test("Run launches a resident by its id on the dashboard's route, and says it started", async () => {
   const p = await open([], { residents: [resident("r-7", { name: "Tech Lead" })], exec: (argv) => (argv.path.endsWith("/launch") ? json({ state: "launched" }) : undefined) });
   p.handlers.get("tab-residents")!({}, p.cx);
   p.render();
   p.handlers.get("run-r-7")!({}, p.cx);
   await settle();
-  assert.deepEqual(p.requests.map((request) => request.path), ["/dispatch/residents/profiles/r-7/launch"]);
-  assert.equal(p.requests[0]!.body?.controlSessions, false);
+  assert.deepEqual(p.requests.map((request) => [request.method, request.path, request.tokenFile]), [["POST", "/api/residents/profiles/r-7/launch", null]]);
+  assert.match(String(p.requests[0]!.body?.requestId), /^herdr-/, "the launch carries a request id the daemon keys retries by");
   assert.equal(p.notified[0]!.title, "Started Tech Lead");
 });
 
@@ -257,16 +253,6 @@ test("a resident the daemon cannot start says why", async () => {
   await settle();
   assert.equal(p.notified[0]!.title, "Couldn't start Tech Lead");
   assert.match(String(p.notified[0]!.body), /archived/);
-});
-
-test("on an older daemon Run asks to update Mission Control and sends no launch request", async () => {
-  const p = await open([], { residents: [resident("r-7")], canStartResidents: false });
-  p.handlers.get("tab-residents")!({}, p.cx);
-  p.render();
-  p.handlers.get("run-r-7")!({}, p.cx);
-  await settle();
-  assert.equal(p.requests.some((request) => request.path.endsWith("/launch")), false);
-  assert.equal(p.notified[0]!.title, "Update Mission Control");
 });
 
 test("New resident lists the residents free to run, launches one on a click, and Back returns to the tab", async () => {
@@ -282,8 +268,7 @@ test("New resident lists the residents free to run, launches one on a click, and
 
   p.handlers.get("run-r-2")!({}, p.cx);
   await settle();
-  assert.deepEqual(p.requests.map((request) => request.path), ["/dispatch/residents/profiles/r-2/launch"]);
-  assert.equal(p.requests[0]!.body?.controlSessions, false);
+  assert.deepEqual(p.requests.map((request) => request.path), ["/api/residents/profiles/r-2/launch"]);
   p.render();
   assert.ok(p.drawn.includes("task-a1"), "after a launch the panel is back on its tab");
 

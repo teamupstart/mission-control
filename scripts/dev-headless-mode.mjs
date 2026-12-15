@@ -19,11 +19,6 @@ export const DEV_PORT = 7417;
 export const STATE_DIR_NAME = ".dev-state";
 /** The lock a run holds on its checkout, beside the scratch state so `--fresh` never deletes it. */
 export const LOCK_DIR_NAME = ".dev-state.lock";
-/**
- * `MISSION_HERDR_APP_LABEL` for the dev daemon: its Herdr app profile, title and space are `dev` and
- * "Mission Control (dev)". The panels' `daemons.json` lists it beside the installed app's `prod`, never over it.
- */
-export const HERDR_APP_LABEL = "dev";
 const HEALTH_TIMEOUT_MS = 90_000;
 const FOREMAN_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 5_000;
@@ -62,7 +57,7 @@ export const DEFAULT_AGENT = "claude";
 
 const agentFlags = () => Object.keys(LAUNCHERS).map((name) => `--${name}`).join(", ");
 
-export const USAGE = `Usage: npm run dev:headless-mode [-- [--<agent>] [--herdr-app] [--fresh] [agent arguments...] [-- agent arguments...]]
+export const USAGE = `Usage: npm run dev:headless-mode [-- [--<agent>] [--fresh] [agent arguments...] [-- agent arguments...]]
 
 Runs a Mission Control daemon on port ${DEV_PORT}, Foreman and the v2 mod's watch build, with
 their state in ${STATE_DIR_NAME}/ and their logs in ${STATE_DIR_NAME}/logs/, then opens the
@@ -70,9 +65,6 @@ selected agent in the directory you ran this from. Leaving the agent stops them.
 app is untouched.
 
   --<agent> The agent to open: ${agentFlags()}. Defaults to --${DEFAULT_AGENT}.
-  --herdr-app Also turn on Headless mode, send Claude workers to the Herdr app, and add this
-            stack's "Mission Control (${HERDR_APP_LABEL})" profile to the Herdr app's Mission Control panels.
-            Switch the app to its Mission Control layout, then pick ${HERDR_APP_LABEL} in the status bar.
   --fresh   Delete ${STATE_DIR_NAME}/ first and start from an empty fleet.
   --help    Show this.
 
@@ -94,7 +86,6 @@ export function parseArgs(argv, launchers = LAUNCHERS) {
   const harnessArgs = [];
   const agents = new Set();
   let fresh = false;
-  let herdrApp = false;
   let help = false;
   for (const [index, arg] of argv.entries()) {
     if (arg === "--") {
@@ -104,7 +95,6 @@ export function parseArgs(argv, launchers = LAUNCHERS) {
     const agent = agentForFlag(arg, launchers);
     if (agent) agents.add(agent);
     else if (arg === "--fresh") fresh = true;
-    else if (arg === "--herdr-app") herdrApp = true;
     else if (arg === "--help" || arg === "-h") help = true;
     else harnessArgs.push(arg);
   }
@@ -112,7 +102,7 @@ export function parseArgs(argv, launchers = LAUNCHERS) {
     throw new Error(`choose one agent; got ${[...agents].map((name) => `--${name}`).join(" and ")}`);
   }
   const [agent = DEFAULT_AGENT] = agents;
-  return { fresh, herdrApp, help, agent, harnessArgs };
+  return { fresh, help, agent, harnessArgs };
 }
 
 export function devPaths(repoRoot) {
@@ -155,21 +145,7 @@ export function stackEnv(base, port, paths) {
     MISSION_HOME: paths.stateHome,
     CLAUDE_SETTINGS_PATH: paths.claudeSettings,
     MISSION_MOD_PLUGIN_DIR: paths.pluginDir,
-    MISSION_HERDR_APP_LABEL: HERDR_APP_LABEL,
   };
-}
-
-/**
- * What --herdr-app asks of the running dev daemon, in order, through the routes the dashboard uses:
- * the preview, Claude workers in the Herdr app, then Setup's own panels install, which writes the
- * panel mods and layout and adds this stack's profile under the `dev` label.
- */
-export function herdrAppSteps() {
-  return [
-    { label: "turn on Headless mode", method: "PUT", path: "/api/feature-flags", body: { kind: "flag", id: "headless-mode", enabled: true } },
-    { label: "send Claude workers to the Herdr app", method: "PUT", path: "/api/harnesses/config", body: { terminalBackend: { claude: "herdr-app" } } },
-    { label: `add the Mission Control (${HERDR_APP_LABEL}) panels`, method: "POST", path: "/api/setup/service", body: { service: "herdr-app-layout" } },
-  ];
 }
 
 /**
@@ -472,38 +448,25 @@ export async function waitForModBuild(logFile, timeoutMs = MOD_BUILD_TIMEOUT_MS)
   return false;
 }
 
-async function sendJson(port, token, method, path, body) {
+async function putJson(port, token, path, body) {
   // One deadline covers the request and reading an error body, so a stalled daemon cannot hold startup.
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   try {
-    // Built apart from the call: `method` is PUT or POST, never GET, which the lint rule cannot see.
-    const init = { method, headers: { "x-harness-token": token, "content-type": "application/json" }, body: JSON.stringify(body), signal };
-    const res = await fetch(`http://127.0.0.1:${port}${path}`, init);
-    if (!res.ok) throw new Error(`${method} ${path} answered ${res.status}: ${await res.text()}`);
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method: "PUT",
+      headers: { "x-harness-token": token, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok) throw new Error(`PUT ${path} answered ${res.status}: ${await res.text()}`);
   } catch (error) {
-    if (signal.aborted) throw new Error(`${method} ${path} did not finish within ${REQUEST_TIMEOUT_MS / 1000}s`);
+    if (signal.aborted) throw new Error(`PUT ${path} did not finish within ${REQUEST_TIMEOUT_MS / 1000}s`);
     throw error;
   }
 }
 
-const putJson = (port, token, path, body) => sendJson(port, token, "PUT", path, body);
-
-/** --herdr-app's steps. A failed one is reported and the stack goes on, as `mctl setup`'s are. */
-async function setUpHerdrApp(port, token) {
-  let allDone = true;
-  for (const step of herdrAppSteps()) {
-    try {
-      await sendJson(port, token, step.method, step.path, step.body);
-    } catch (error) {
-      allDone = false;
-      say(`could not ${step.label}: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  return allDone;
-}
-
 async function main() {
-  const { fresh, herdrApp, help, agent, harnessArgs } = parseArgs(process.argv.slice(2));
+  const { fresh, help, agent, harnessArgs } = parseArgs(process.argv.slice(2));
   if (help) {
     console.log(USAGE);
     return 0;
@@ -572,12 +535,6 @@ async function main() {
   const setup = setupCommand(repoRoot);
   const ran = spawnSync(setup.command, setup.args, { cwd, env: setupEnv(process.env, port, paths), stdio: "inherit" });
   if (ran.status !== 0) say("mctl setup reported a failed step (above); the stack is still starting");
-  if (herdrApp) {
-    say("setting up the Herdr app");
-    if (await setUpHerdrApp(port, token)) {
-      say(`herdr    the "Mission Control (${HERDR_APP_LABEL})" profile is in the Herdr app's Mission Control panels; switch layouts (ctrl-shift-l) and pick ${HERDR_APP_LABEL} in the status bar`);
-    }
-  }
   // `enabled` is Foreman itself; `autoBacklog` is the autopilot that launches enabled backlog tasks,
   // and it ships off, so it is switched on here for the stack this script reports as autopilot on.
   await putJson(port, token, "/api/foreman/config", { enabled: true, autoBacklog: true });

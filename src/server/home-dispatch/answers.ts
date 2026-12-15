@@ -11,7 +11,6 @@ import {
   HOME_DISPATCH_CHAT_FIRST_SENT,
   HOME_DISPATCH_CHAT_FIRST_TEXT,
 } from "@shared/home-dispatch-inbox.ts";
-import { HERDR_BOARD_CALLER_ID } from "@shared/herdr-tree.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import type { PlanDecision, PlanDecisionAnswer, ReviewActor, ReviewItem, Task } from "@shared/types.ts";
 import { loadIntentProposal, openDb } from "../db.ts";
@@ -455,24 +454,3 @@ export const answersHandler: HomeDispatchHandler = (deps): Handler => async (c) 
   if ("refusal" in result) return c.json({ error: result.refusal.error }, result.refusal.status);
   return c.json(result.receipt);
 };
-
-/**
- * An answer from the Herdr app's Inbox panel (`POST /dispatch/herdr/answers`). The route has
- * already checked the board key; here the panels are a caller of their own, `herdr-board`, with a
- * home session's reach: the global inbox, and plan and review approvals, which `mctl` is refused.
- * Its actor is `home:herdr-board` or `home-approval:herdr-board`, and a retry returns its receipt
- * as a home session's does. It settles through the same `answer()` as the Claude Code pane.
- */
-export function answerAsBoard(
-  deps: HomeDispatchDeps,
-  request: Omit<HomeDispatchAnswerRequest, "sessionId" | "cwd" | "fromForm">,
-): { receipt: HomeDispatchReceipt } | { refusal: Refusal } {
-  const resolved: ResolvedCaller = {
-    caller: { surface: "home-session", sessionId: HERDR_BOARD_CALLER_ID, repoRoot: null },
-    sessionId: HERDR_BOARD_CALLER_ID,
-    allRepos: true,
-  };
-  const body = HomeDispatchAnswerRequestSchema.safeParse({ ...request, sessionId: HERDR_BOARD_CALLER_ID });
-  if (!body.success) return refuse(400, body.error.issues[0]?.message ?? "not an answer the panels can send");
-  return answer(deps, resolved, body.data);
-}

@@ -1,58 +1,106 @@
+import { AGENT_IDENTITY } from "@shared/agent.ts";
+import { AGENT_TYPES } from "@shared/types.ts";
+import { kindsInOrder, asksAfterWork } from "@shared/dispatch-options.ts";
+import { INHERITED_TASK_AGENT } from "@shared/kind-defaults.ts";
+import { BUILTIN_KIND_WORKFLOW_DEFAULTS, TASK_KIND_INFO, taskKindLaunchesHarness } from "@shared/task.ts";
+
 /**
- * The New task mod: a dialog that files a task through the selected daemon. Its choices come from
- * the same answer the Claude launcher reads: Kind, After work and Repo from
- * the question pages, flattened the way `chipFactsFrom` in src/modv2/hooks/launcher-routes.ts
- * flattens them, and Agent and Model from the answer's `agents`, each with its model catalog. The
- * picks follow the dashboard's New task dialog.
+ * The New task mod: a dialog that files a task with `POST /api/tasks`, as the dashboard's New task
+ * does. Its choices come from the dashboard's own routes: the repositories (`/api/repos`), each
+ * agent's model catalog (`/api/harnesses/models`) and defaults (`/api/harnesses/config`), and the
+ * published Workflows with each kind's default (`/api/workflows`, `/api/workflows/config`). The
+ * kinds, their order and which of them ask about After work are the launcher's, written in from
+ * `src/shared/dispatch-options.ts`. A field left at Default is left out of the request, so the
+ * daemon applies its own default, as it does for every surface.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
+
+const kinds = kindsInOrder(undefined);
+const TABLES_JS = [
+  `const OFFERED_KINDS = ${JSON.stringify(kinds.map((kind) => ({ value: kind, label: TASK_KIND_INFO[kind].label })))};`,
+  `const ASKS_AFTER_WORK = ${JSON.stringify(Object.fromEntries(kinds.map((kind) => [kind, asksAfterWork(kind)])))};`,
+  `const BUILTIN_AFTER_WORK = ${JSON.stringify(Object.fromEntries(kinds.filter(taskKindLaunchesHarness).map((kind) => [kind, BUILTIN_KIND_WORKFLOW_DEFAULTS[kind]])))};`,
+  `const AGENTS = ${JSON.stringify(AGENT_TYPES.map((agent) => ({ value: agent, label: AGENT_IDENTITY[agent].label })))};`,
+  `const INHERITED_AGENT = ${JSON.stringify(INHERITED_TASK_AGENT)};`,
+  "",
+].join("\n");
 
 export const NEW_TASK_IMPORTS =
   'import { View, div } from "gpui-kit";\nimport { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";';
 
-export const NEW_TASK_JS = String.raw`
+export const NEW_TASK_JS = TABLES_JS + String.raw`
 // ---- Pure decisions
 
-// The Model field's first choice: no pin, so the task runs on its agent's default at launch.
-const DEFAULT_MODEL = "default";
+// A field's first choice: no pin, so the daemon applies its own default.
+const DEFAULT_PICK = "default";
+const DEFAULT_MODEL = DEFAULT_PICK;
+// After work's "None": the task runs no Workflow after its work (workflowId null).
+const NO_AFTER_WORK = "none";
 
 const WHEN_OPTIONS = [
   { value: "now", label: "Start now" },
   { value: "backlog", label: "Save to backlog" },
 ];
 
-// The daemon labels a kind "ship: Deliver a change, ..." for a menu; a pill needs the word alone.
-const pillLabel = (option) => (option.label.indexOf(option.value + ": ") === 0 ? option.value : option.label);
+// What the dialog reads when it opens, each from the dashboard's own route.
+const SOURCES = {
+  repos: "/api/repos",
+  harnesses: "/api/harnesses/config",
+  models: "/api/harnesses/models",
+  workflows: "/api/workflows",
+  workflowConfig: "/api/workflows/config",
+};
 
-// One question's options across its pages, in the daemon's order, without the paging rows.
-function flattenOptions(response, id) {
-  const questions = response && Array.isArray(response.questions) ? response.questions : [];
-  return questions
-    .filter((question) => question.id === id)
-    .reduce((all, question) => all.concat(question.options), [])
-    .filter((option) => option.value !== "more" && option.value !== "other")
-    .map((option) => ({ value: option.value, label: pillLabel(option) }));
+const NO_FACTS = { kinds: [], afterWork: [], repos: [], repoHere: null, agents: [], kindAgent: null };
+
+const baseName = (path) => path.replace(/\/+$/, "").split("/").pop() || path;
+
+// The repository the person is in: the deepest listed one that holds the folder, or null.
+function repoHolding(repos, cwd) {
+  const holding = repos.filter((root) => within(cwd, root));
+  return holding.sort((a, b) => b.length - a.length)[0] || null;
 }
 
-const NO_FACTS = { kinds: [], afterWork: [], repos: [], agents: [], kindAgent: null };
+// A kind's After work: Default first (the daemon's choice, named when it can be), then None, then
+// every published Workflow. A kind with no diff to review asks nothing.
+function afterWorkOptions(kind, workflows, configured) {
+  if (!kind || !ASKS_AFTER_WORK[kind]) return [];
+  const published = (Array.isArray(workflows) ? workflows : []).filter((w) => w && !w.archivedAt && w.publishedVersion !== null && w.publishedVersion !== undefined);
+  const chosen = configured && Object.prototype.hasOwnProperty.call(configured, kind) ? configured[kind] : BUILTIN_AFTER_WORK[kind];
+  const named = published.find((w) => w.id === chosen);
+  const options = [{ value: DEFAULT_PICK, label: named ? "Default (" + named.name + ")" : "Default" }, { value: NO_AFTER_WORK, label: "None" }];
+  return options.concat(published.filter((w) => w.id !== chosen).map((w) => ({ value: w.id, label: w.name })));
+}
 
-// The question pages give Kind, After work and Repo. The agents come beside them, once a kind is
-// asked for: each with the model it runs by default and its catalog (the launcher chip's own list).
-function factsFrom(response) {
-  const agents = response && Array.isArray(response.agents) ? response.agents : [];
+// Each agent with its catalog and the model it runs when none is picked.
+function agentChoices(harnesses, models) {
+  const defaults = (harnesses && harnesses.defaultModel) || {};
+  return AGENTS.map((agent) => {
+    const catalog = models && models[agent.value] && Array.isArray(models[agent.value].choices) ? models[agent.value].choices : [];
+    const pinned = catalog.find((m) => m.id === defaults[agent.value]);
+    return {
+      value: agent.value,
+      label: agent.label,
+      defaultModel: pinned ? pinned.label : defaults[agent.value] || null,
+      models: catalog.map((m) => ({ value: m.id, label: m.label })),
+    };
+  });
+}
+
+// The dialog's facts for a kind, from what the routes answered. A repository the person is in
+// needs no question; elsewhere every known repository is offered.
+function factsFor(sources, kind, cwd) {
+  const repos = Array.isArray(sources.repos) ? sources.repos : [];
+  const here = repoHolding(repos, cwd);
+  const kindDefault = sources.harnesses && sources.harnesses.kindDefaults && sources.harnesses.kindDefaults[kind];
   return {
-    kinds: flattenOptions(response, "kind"),
-    afterWork: flattenOptions(response, "after-work"),
-    repos: flattenOptions(response, "repo"),
-    agents: agents,
-    kindAgent: (response && response.kindAgent) || null,
+    kinds: OFFERED_KINDS,
+    afterWork: afterWorkOptions(kind, sources.workflows, sources.workflowConfig && sources.workflowConfig.kindWorkflowDefaults),
+    repos: here ? [] : repos.map((root) => ({ value: root, label: baseName(root) })),
+    repoHere: here,
+    agents: agentChoices(sources.harnesses, sources.models),
+    kindAgent: (kindDefault && kindDefault.agent) || INHERITED_AGENT,
   };
-}
-
-// The facts after a new answer: the kind page only comes without a kind, so a later answer keeps
-// the kinds already known.
-function mergeFacts(previous, next) {
-  return Object.assign({}, next, { kinds: next.kinds.length > 0 ? next.kinds : previous.kinds });
 }
 
 // The agent the task runs on: the one picked, else the kind's own, else the first the daemon offers.
@@ -123,42 +171,32 @@ function shownPicks(form, facts) {
   };
 }
 
-// The agents and models come with the kind, so choosing an agent asks nothing more.
-function optionsBody(cwd, kind) {
-  const body = {};
-  if (cwd) body.cwd = cwd;
-  if (kind) body.kind = kind;
-  return body;
-}
-
-// The body the panel sends, or the sentence that says what is missing. What the person left
-// at its default is left out, so the daemon resolves it: only the agent, model and After work
-// the person picked are named.
-function buildBody(form, facts, cwd, words) {
+// The body the panel sends, or the sentence that says what is missing. What the person left at
+// Default is left out, so the daemon resolves it: only the agent, model and After work picked
+// are named.
+function buildBody(form, facts, words) {
   const typed = (words || "").trim();
   if (typed === "") return { error: "Describe the task first." };
   const shown = shownPicks(form, facts);
-  if (!shown.kind) return { error: "Mission Control hasn't said which kinds of task it can file yet." };
-  if (facts.repos.length > 0 && !shown.repo) return { error: "Pick the repository first." };
-  const body = { kind: shown.kind, words: typed, when: form.when };
-  if (facts.repos.length > 0) body.repo = shown.repo;
-  if (form.afterWork) body.workflowId = form.afterWork;
+  const repoRoot = facts.repoHere || shown.repo;
+  if (!repoRoot) return { error: "Pick the repository first." };
+  const body = { repoRoot: repoRoot, intent: typed, kind: shown.kind, backlog: form.when === "backlog" };
+  if (form.afterWork === NO_AFTER_WORK) body.workflowId = null;
+  else if (form.afterWork && form.afterWork !== DEFAULT_PICK) body.workflowId = form.afterWork;
   if (form.agent) body.agent = form.agent;
   if (form.model && form.model !== DEFAULT_MODEL) body.model = form.model;
-  if (cwd) body.cwd = cwd;
   return { body: body };
 }
 
 // What the daemon answered: filed, or the sentence to show. A known failure reads as its
 // sentence; the daemon's own refusal is shown in the daemon's words.
-function fileResult(got) {
-  if (got.ok && got.value.ok !== false) return { ok: true, started: got.value.started === true, error: null };
+function fileResult(got, when) {
+  if (got.ok) return { ok: true, started: when !== "backlog", error: null };
   if (TROUBLE[got.reason]) {
     const trouble = troubleFor(got);
     return { ok: false, started: false, error: trouble.title + " " + trouble.detail };
   }
-  const own = got.value && typeof got.value.error === "string" ? got.value.error : "";
-  return { ok: false, started: false, error: own || got.error || troubleFor(got).title };
+  return { ok: false, started: false, error: got.error || troubleFor(got).title };
 }
 
 // The first line of what the person wrote, short enough for a toast.
@@ -177,13 +215,13 @@ function receiptFor(result, when, words) {
 
 export default class MissionControlNewTask extends View {
   init(_props, cx) {
-    this.profiles = [];
+    this.daemon = null;
+    this.sources = null;
     this.facts = NO_FACTS;
     this.form = NO_PICKS;
     this.loading = true;
     this.filing = false;
     this.error = null;
-    this.seq = 0;
     const here = focused();
     this.cwd = (here && here.cwd) || home();
     this.words = TextareaState.new({ placeholder: "What should it do?", rows: 5 });
@@ -193,47 +231,44 @@ export default class MissionControlNewTask extends View {
     });
     if (checking()) return;
     this.words.focus();
-    cx.spawn(async (cx) => {
-      this.profiles = await loadProfiles();
-      await this.load(cx, null);
-      // The kind page comes first; the rest of the form follows the kind it opens on.
-      const shown = shownPicks(this.form, this.facts);
-      if (shown.kind) await this.load(cx, shown.kind);
-    });
+    cx.spawn((cx) => this.load(cx));
   }
 
-  profile() {
-    return resolveDaemon(this.profiles, shared(KEYS.daemon));
-  }
-
-  // Ask the daemon for a kind's choices. An answer that arrives after a newer question was asked
-  // is dropped.
-  async load(cx, kind) {
-    const seq = ++this.seq;
-    this.loading = true;
-    this.error = null;
-    cx.notify();
-    const got = await daemonCall(this.profile(), "/dispatch/herdr/options", CALL_TIMEOUT_MS, optionsBody(this.cwd, kind));
-    if (seq !== this.seq) return;
+  // Read every source once. The repositories and the agents are what the form cannot do without;
+  // a Workflow list that does not read leaves After work at the daemon's default.
+  async load(cx) {
+    this.daemon = await loadDaemon();
+    const names = Object.keys(SOURCES);
+    const got = await Promise.all(names.map((name) => operatorCall(this.daemon, "GET", SOURCES[name])));
+    const failed = got.find((answer, i) => !answer.ok && (names[i] === "repos" || names[i] === "harnesses"));
     this.loading = false;
-    if (got.ok) {
-      this.facts = mergeFacts(this.facts, factsFrom(got.value));
-      this.form = reconcilePicks(this.form, this.facts);
+    if (failed) {
+      this.error = fileResult(failed, "now").error;
     } else {
-      this.error = fileResult(got).error;
+      this.sources = {};
+      names.forEach((name, i) => { this.sources[name] = got[i].ok ? got[i].value : null; });
+      this.refresh();
     }
     cx.notify();
   }
 
+  // The facts for the kind now shown, with any pick they no longer offer dropped.
+  refresh() {
+    if (!this.sources) return;
+    const kind = this.form.kind || OFFERED_KINDS[0].value;
+    this.facts = factsFor(this.sources, kind, this.cwd);
+    this.form = reconcilePicks(this.form, this.facts);
+  }
+
   pick(cx, field, value) {
     this.form = applyPick(this.form, field, value, this.facts);
-    if (field === "kind") this.load(cx, value);
-    else cx.notify();
+    if (field === "kind") this.refresh();
+    cx.notify();
   }
 
   file(cx) {
     if (this.filing) return;
-    const built = buildBody(this.form, this.facts, this.cwd, this.words.value());
+    const built = buildBody(this.form, this.facts, this.words.value());
     if (built.error) {
       this.error = built.error;
       cx.notify();
@@ -243,10 +278,10 @@ export default class MissionControlNewTask extends View {
     this.error = null;
     cx.notify();
     const words = this.words.value();
-    const when = built.body.when;
+    const when = this.form.when;
     cx.spawn(async (cx) => {
-      const got = await daemonCall(this.profile(), "/dispatch/herdr/tasks", CALL_TIMEOUT_MS, built.body);
-      const result = fileResult(got);
+      const got = await operatorCall(this.daemon, "POST", "/api/tasks", built.body);
+      const result = fileResult(got, when);
       this.filing = false;
       if (result.ok) {
         notify({ title: receiptFor(result, when, words), level: "success" });
@@ -279,7 +314,6 @@ export default class MissionControlNewTask extends View {
     const t = theme();
     const facts = this.facts;
     const shown = shownPicks(this.form, facts);
-    const profile = this.profile();
     const fields = [];
     const agents = agentOptions(facts);
     const models = modelOptions(facts, shown.agent);
@@ -299,7 +333,7 @@ export default class MissionControlNewTask extends View {
       .text_color(t.foreground)
       .child(h_flex().items_baseline().gap(8)
         .child(div().text_size(14).font_semibold().child("New task"))
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child((profile ? profile.label + " · " : "") + this.cwd)))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(facts.repoHere ? baseName(facts.repoHere) : this.cwd)))
       .when(this.loading && facts.kinds.length === 0, (el) => el.child(note(t, "Reading the choices…")))
       .children(fields)
       .child(div().child(Textarea.new(this.words).h(110).px(8).py(6).rounded(7).border_1()

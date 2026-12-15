@@ -11,7 +11,7 @@ import { expectRowStatus, openSetupFamily, setupRow } from "../fixtures/setup-pa
 /**
  * The Herdr app installed, Mission Control's panels not yet added: the state right after the
  * operator turns the preview on. Setup offers the panels on the app's own row and writes the
- * mods, a `mission-control` layout, a cloned tab bar, the daemon's profile and the chords into the
+ * mods, a `mission-control` layout, a cloned tab bar, the daemon file and the chords into the
  * app's config folder (a disposable one here, seeded with what the app ships). Nothing is docked
  * or opened: the person switches layouts in the app when they want it.
  */
@@ -69,30 +69,34 @@ test("Setup adds the Mission Control panels to the Herdr app's home and the row 
   const keys = JSON.parse(readFileSync(path("keys.json"), "utf8")) as Record<string, Record<string, string>>;
   expect(keys["layout:mission-control"]).toEqual({ "cmd-alt-i": "mission-control-tabs.inbox" });
 
-  // The profile contains the daemon address and token-file path, never the raw daemon token.
-  const key = readFileSync(join(daemon.home, "herdr-board.key"), "utf8").trim();
-  expect(key).toMatch(/^[0-9a-f]{64}$/);
-  const text = readFileSync(path("mods", "mission-control-panels", "daemons.json"), "utf8");
-  expect(JSON.parse(text)).toMatchObject({
-    daemons: [{ id: "prod", label: "prod", url: daemon.baseURL, tokenFile: join(daemon.home, "token"), key }],
-  });
+  // The daemon file names the daemon's address and the token's path, never the token itself.
+  const text = readFileSync(path("mods", "mission-control-panels", "daemon.json"), "utf8");
+  expect(JSON.parse(text)).toEqual({ version: 1, url: daemon.baseURL, tokenFile: join(daemon.home, "token") });
   expect(text).not.toContain(readFileSync(join(daemon.home, "token"), "utf8").trim());
 
+  // The panels' own transport, run against this daemon: the view models with the token, the
+  // dashboard's routes without it, and a tree built from what they answer.
   const status = panelMods().find((mod) => mod.name === "mission-control-status")!;
   const execCommand = async (file: string, args: string[]) => {
     const { stdout, stderr } = await promisify(execFile)(file, args);
     return { code: 0, stdout, stderr };
   };
   const panel = loadPanel({ ...status, main: readFileSync(path("mods", status.name, "main.js"), "utf8") }, { execCommand });
-  const profile = JSON.parse(text).daemons[0];
-  const tree = await panel.helpers.daemonCall(profile, "/dispatch/herdr/tree", 10_000);
-  expect(tree).toMatchObject({ ok: true, value: { needsYou: [], groups: [] } });
-  const options = await panel.helpers.daemonCall(profile, "/dispatch/herdr/options", 10_000, { cwd: daemon.repo });
-  expect(options.ok).toBe(true);
-  const health = await panel.helpers.daemonCall(profile, "/dispatch/inbox?repo=%2A", 10_000);
-  expect(health).toMatchObject({ ok: true, value: { global: { running: 0 } } });
+  const target = panel.helpers.parseDaemon(text);
+  const inbox = await panel.helpers.daemonRead(target, "/dispatch/inbox?repo=%2A", 10_000);
+  expect(inbox).toMatchObject({ ok: true, value: { global: { running: 0 } } });
+  const sessions = await panel.helpers.operatorCall(target, "GET", "/api/sessions", undefined, 10_000);
+  expect(sessions.ok).toBe(true);
+  expect(Array.isArray(sessions.value)).toBe(true);
+  const roster = await panel.helpers.daemonRead(target, "/dispatch/residents/profiles", 10_000);
+  expect(roster.ok).toBe(true);
+  expect(panel.helpers.buildTree(inbox.value, sessions.value, roster.value, panel.helpers.dashboardUrl(target)))
+    .toMatchObject({ needsYou: [], dashboardUrl: daemon.baseURL + "/" });
+  const repos = await panel.helpers.operatorCall(target, "GET", "/api/repos", undefined, 10_000);
+  expect(repos.ok).toBe(true);
+
   const wrongToken = join(daemon.home, "wrong-herdr-token");
   writeFileSync(wrongToken, "wrong-token\n", { mode: 0o600 });
-  const refused = await panel.helpers.daemonCall({ ...profile, tokenFile: wrongToken }, "/dispatch/herdr/tree", 10_000);
+  const refused = await panel.helpers.daemonRead({ ...target, tokenFile: wrongToken }, "/dispatch/inbox?repo=%2A", 10_000);
   expect(refused).toMatchObject({ ok: false, reason: "token" });
 });

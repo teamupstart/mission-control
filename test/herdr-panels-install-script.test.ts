@@ -19,7 +19,7 @@ function shippedHome(): string {
   return home;
 }
 
-function run(appHome: string, missionHome: string, options: { port?: string; label?: string } = {}) {
+function run(appHome: string, missionHome: string, options: { port?: string } = {}) {
   return spawnSync(process.execPath, ["--import", "tsx", script], {
     encoding: "utf8",
     env: {
@@ -27,7 +27,6 @@ function run(appHome: string, missionHome: string, options: { port?: string; lab
       HERDR_APP_HOME: appHome,
       MISSION_HOME: missionHome,
       MISSION_PORT: options.port,
-      MISSION_HERDR_APP_LABEL: options.label,
       MISSION_MCTL_BIN: "/nonexistent/mctl",
     },
   });
@@ -41,7 +40,7 @@ test("npm run herdr:install adds the panels and layout to the Herdr app home it 
   assert.match(first.stdout, /layout\.switch/);
   assert.ok(existsSync(join(appHome, "layouts", "mission-control.json")));
   assert.ok(existsSync(join(appHome, "mods", "mission-control-inbox", "main.js")));
-  assert.match(readFileSync(join(missionHome, "herdr-board.key"), "utf8").trim(), /^[0-9a-f]{64}$/);
+  assert.equal(existsSync(join(missionHome, "herdr-board.key")), false, "the panels need no key of their own");
   assert.equal(readFileSync(join(appHome, "layouts", "main.json"), "utf8"), fixture("main.layout.json"), "the shipped layout is untouched");
 
   const again = run(appHome, missionHome);
@@ -57,20 +56,15 @@ test("a Herdr app home with no shipped layout still gets the mods, and the scrip
   assert.equal(existsSync(join(appHome, "layouts", "mission-control.json")), false);
 });
 
-test("Setup registers separate daemon addresses and token files without running mctl", () => {
+test("Setup names the daemon that ran it, by address and token path, without running mctl", () => {
   const appHome = shippedHome();
-  const prodHome = tempDir("herdr-install-prod-");
-  const devHome = tempDir("herdr-install-dev-");
-  const prod = run(appHome, prodHome, { port: "7317" });
-  assert.equal(prod.status, 0, prod.stderr);
-  const dev = run(appHome, devHome, { port: "7417", label: "dev" });
-  assert.equal(dev.status, 0, dev.stderr);
+  const missionHome = tempDir("herdr-install-prod-");
+  const daemonFile = join(appHome, "mods", "mission-control-panels", "daemon.json");
+  assert.equal(run(appHome, missionHome, { port: "7317" }).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(daemonFile, "utf8")), { version: 1, url: "http://127.0.0.1:7317", tokenFile: join(missionHome, "token") });
 
-  const { daemons } = JSON.parse(readFileSync(join(appHome, "mods", "mission-control-panels", "daemons.json"), "utf8")) as {
-    daemons: Array<{ id: string; url: string; tokenFile: string; mctl?: unknown }>;
-  };
-  assert.deepEqual(daemons.map(({ id, url, tokenFile, mctl }) => [id, url, tokenFile, mctl]), [
-    ["prod", "http://127.0.0.1:7317", join(prodHome, "token"), undefined],
-    ["dev", "http://127.0.0.1:7417", join(devHome, "token"), undefined],
-  ]);
+  // Setup run again from another daemon moves the panels to it: there is only ever one.
+  const other = tempDir("herdr-install-other-");
+  assert.equal(run(appHome, other, { port: "7417" }).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(daemonFile, "utf8")), { version: 1, url: "http://127.0.0.1:7417", tokenFile: join(other, "token") });
 });

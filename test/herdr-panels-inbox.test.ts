@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { panelMods } from "../src/server/herdr-panels/mods.ts";
 import { PANEL_MODS, SHARED } from "../src/server/herdr-panels/names.ts";
-import { asKind, daemonsJson, failed, json, loadPanel, need, profile, settle, treeOf, type ExecHandler, type Panel } from "./helpers/herdr-panels-harness.ts";
+import { asKind, failed, json, loadPanel, need, settle, treeOf, treeState, type DaemonRequest, type ExecHandler, type Panel } from "./helpers/herdr-panels-harness.ts";
 
 const inbox = panelMods().find((m) => m.name === PANEL_MODS.inbox)!;
 
@@ -11,18 +11,35 @@ const PLAN = asKind("plan", { reviewId: "rv-plan", question: "Review the plan" }
 const REVIEW = asKind("review", { reviewId: "rv-review" });
 const DASH = need({ taskId: "t-dash", link: "/?plan=p1", request: { ...asKind("dashboard").request, reviewId: "rv-dash", question: "Decide in the dashboard", summary: "Only the dashboard settles this." } });
 
-/** The Inbox over a tree the Status mod would have written for prod. */
-async function open(needs: unknown[], options: { exec?: ExecHandler; cwd?: string | null; groups?: unknown[]; daemon?: string; state?: Record<string, unknown> } = {}) {
-  const shared = new Map<string, unknown>([
-    [SHARED.daemon, options.daemon ?? "prod"],
-    [SHARED.tree, options.state ?? { daemon: "prod", tree: treeOf(needs, options.groups ?? []), error: null, at: 1 }],
-  ]);
-  const p = loadPanel(inbox, {
-    daemons: daemonsJson(profile("prod"), profile("dev")),
-    shared,
-    cwd: options.cwd ?? null,
-    exec: options.exec ?? ((argv) => (argv.path.startsWith("/dispatch/herdr/requests/") ? json({ title: "Plan", text: "# The plan\n\nDo it." }) : json({ id: "receipt-1" }))),
-  });
+/** The reviews `GET /api/reviews/:id` serves, as the dashboard reads them. */
+const REVIEWS: Record<string, Record<string, unknown>> = {
+  rv1: {
+    id: "rv1", status: "pending", kind: "input", body: "Which store?",
+    decisions: [{ id: "store", question: "Which store?", options: [{ id: "redis", label: "Redis" }, { id: "pg", label: "Postgres" }], allowOther: true }],
+  },
+  "rv-plan": {
+    id: "rv-plan", status: "pending", kind: "plan", body: "# The plan\n\nDo it.",
+    decisions: [{ id: "approve-final-bundle", question: "Approve the plan?", options: [{ id: "approve", label: "Approve" }, { id: "revise", label: "Needs revision" }], allowOther: false }],
+  },
+  "rv-review": { id: "rv-review", status: "pending", kind: "diff", body: "The diff", decisions: [] },
+};
+
+const REVIEW_PATH = /^\/api\/reviews\/([^/]+)$/;
+
+/** A daemon that serves the reviews above and accepts every resolve. */
+const daemon = (over: ExecHandler = () => undefined): ExecHandler => (request) => {
+  const mine = over(request);
+  if (mine) return mine;
+  const review = REVIEW_PATH.exec(request.path);
+  if (review && request.method === "GET") return json(REVIEWS[decodeURIComponent(review[1]!)] ?? {});
+  if (request.path.endsWith("/resolve")) return json({ ok: true });
+  return undefined;
+};
+
+/** The Inbox over a tree the Status mod would have written. */
+async function open(needs: unknown[], options: { exec?: ExecHandler; cwd?: string | null; state?: Record<string, unknown> } = {}) {
+  const shared = new Map<string, unknown>([[SHARED.tree, options.state ?? treeState(treeOf(needs))]]);
+  const p = loadPanel(inbox, { shared, cwd: options.cwd ?? null, exec: options.exec ?? daemon() });
   await settle();
   p.tick();
   await settle();
@@ -30,7 +47,8 @@ async function open(needs: unknown[], options: { exec?: ExecHandler; cwd?: strin
   return p;
 }
 
-const answers = (p: Panel) => p.requests.filter((request) => request.path === "/dispatch/herdr/answers").map((request) => request.body as { key: string; answer: Record<string, unknown> });
+const resolves = (p: Panel) => p.requests.filter((r) => r.path.endsWith("/resolve"));
+const bodies = (p: Panel) => resolves(p).map((r) => r.body);
 const key = (stroke: string) => ({ keystroke: stroke });
 const press = (p: Panel, stroke: string) => p.keyHandlers[0]!(key(stroke), p.cx);
 
@@ -84,32 +102,80 @@ test("a digit typed into the focused field is text, and the same digit answers o
   press(p, "a");
   press(p, "enter");
   await settle();
-  assert.deepEqual(answers(p), [], "typing never fires a shortcut");
+  assert.deepEqual(resolves(p), [], "typing never fires a shortcut");
   field.blur();
   press(p, "1");
   await settle();
-  assert.deepEqual(answers(p), [{ key: "key-prod", answer: { taskId: "t1", reviewId: "rv1", action: "answer", option: "Redis" } }]);
+  assert.equal(resolves(p).length, 1);
 });
 
-test("each request kind answers via the daemon with the install's key and what that kind settles", async () => {
-  const expected = (answer: Record<string, string>) => ({ key: "key-prod", answer: { taskId: "t1", ...answer } });
+test("an answer reads the review and resolves it on /api as the operator, with no token", async () => {
+  const p = await open([need()]);
+  press(p, "1");
+  await settle();
+  const calls = p.requests.filter((r) => r.path.startsWith("/api/reviews/"));
+  assert.deepEqual(calls.map((r: DaemonRequest) => [r.method, r.path, r.tokenFile]), [
+    ["GET", "/api/reviews/rv1", null],
+    ["POST", "/api/reviews/rv1/resolve", null],
+  ]);
+});
+
+test("each request kind resolves with the body the dashboard's forms send", async () => {
   const sent = async (row: unknown, act: (p: Panel, f: { text: string; submit(): void } | undefined) => void) => {
     const p = await open([row]);
     act(p, p.fields[0]);
     await settle();
-    return answers(p)[0];
+    return bodies(p)[0];
   };
-  assert.deepEqual(await sent(need(), (p) => press(p, "2")), expected({ reviewId: "rv1", action: "answer", option: "Postgres" }));
-  assert.deepEqual(await sent(need(), (_p, f) => { f!.text = "  Use SQLite  "; f!.submit(); }), expected({ reviewId: "rv1", action: "answer", text: "Use SQLite" }), "Enter in the field sends it trimmed");
-  assert.deepEqual(await sent(PLAN, (p) => press(p, "a")), expected({ reviewId: "rv-plan", action: "approve_plan", revisionHash: "h1" }));
-  assert.deepEqual(await sent(PLAN, (_p, f) => { f!.text = "Split phase 2"; f!.submit(); }), expected({ reviewId: "rv-plan", action: "request_changes", text: "Split phase 2" }));
-  assert.deepEqual(await sent(REVIEW, (p) => press(p, "a")), expected({ reviewId: "rv-review", action: "approve_review", revisionHash: "h1" }));
-  assert.deepEqual(await sent(REVIEW, (_p, f) => { f!.text = "Missing a test"; f!.submit(); }), expected({ reviewId: "rv-review", action: "reject_review", text: "Missing a test" }));
+  assert.deepEqual(await sent(need(), (p) => press(p, "2")), {
+    action: "answer", by: "human",
+    response: "Answered:\n\n• Which store?\n  → Postgres",
+    selections: [{ decisionId: "store", selected: ["pg"], other: null }],
+  });
+  assert.deepEqual(await sent(need(), (_p, f) => { f!.text = "  Use SQLite  "; f!.submit(); }), {
+    action: "answer", by: "human",
+    response: "Answered:\n\n• Which store?\n  Other: Use SQLite",
+    selections: [{ decisionId: "store", selected: [], other: "Use SQLite" }],
+  }, "Enter in the field sends it trimmed, as the question's own answer");
+  assert.deepEqual(await sent(PLAN, (p) => press(p, "a")), {
+    action: "answer", by: "human",
+    response: "Plan decisions submitted:\n\n• Approve the plan?\n  → Approve",
+    selections: [{ decisionId: "approve-final-bundle", selected: ["approve"], other: null }],
+  });
+  assert.deepEqual(await sent(PLAN, (_p, f) => { f!.text = "Split phase 2"; f!.submit(); }), {
+    action: "answer", by: "human",
+    response: "Plan decisions submitted:\n\n• Approve the plan?\n  → Needs revision\n  Note: Split phase 2",
+    selections: [{ decisionId: "approve-final-bundle", selected: ["revise"], other: null, note: "Split phase 2" }],
+  });
+  assert.deepEqual(await sent(REVIEW, (p) => press(p, "a")), { action: "approve", response: null, by: "human" });
+  assert.deepEqual(await sent(REVIEW, (_p, f) => { f!.text = "Missing a test"; f!.submit(); }), { action: "reject", response: "Missing a test", by: "human" });
   assert.equal(await sent(need(), (_p, f) => f!.submit()), undefined, "an empty field sends nothing");
 });
 
+test("an approval of a revision the daemon has since replaced is not sent", async () => {
+  const p = await open([PLAN]);
+  // The plan was revised after the card was drawn: the inbox now names another revision.
+  p.store.set(SHARED.tree, treeState(treeOf([asKind("plan", { reviewId: "rv-plan", revisionHash: "h2" })])));
+  p.handlers.get("approve-t1:r1")!({}, p.cx);
+  await settle();
+  assert.deepEqual(resolves(p), []);
+  p.render();
+  assert.ok(p.texts().includes("This changed since you read it. Read the new revision before approving."));
+});
+
+test("a request answered elsewhere is not answered again", async () => {
+  const answered = (r: DaemonRequest) => (r.path === "/api/reviews/rv1" ? json({ ...REVIEWS.rv1, status: "answered" }) : undefined);
+  const p = await open([need()], { exec: daemon(answered) });
+  press(p, "1");
+  await settle();
+  assert.deepEqual(resolves(p), []);
+  p.render();
+  assert.ok(p.texts().includes("This request was already answered."));
+});
+
 test("an answer shows as answered at once, and a refusal brings the card back with the daemon's words", async () => {
-  const p = await open([need(), need({ taskId: "t2" })], { exec: (argv) => (argv.path === "/dispatch/herdr/answers" ? failed("other", "This plan changed since you read it.") : undefined) });
+  const refuse = (r: DaemonRequest) => (r.path.endsWith("/resolve") ? failed("other", "This plan changed since you read it.") : undefined);
+  const p = await open([need(), need({ taskId: "t2" })], { exec: daemon(refuse) });
   press(p, "1");
   p.render();
   assert.ok(p.drawn.includes("answered-t1:r1"), "answered before the daemon says so");
@@ -128,20 +194,16 @@ test("an answer shows as answered at once, and a refusal brings the card back wi
   assert.ok(ok.texts().includes("Answered · Fix"));
 });
 
-test("an install with no board key says so rather than sending", async () => {
-  const p = loadPanel(inbox, {
-    daemons: daemonsJson(profile("prod", { key: "" })),
-    shared: new Map<string, unknown>([[SHARED.daemon, "prod"], [SHARED.tree, { daemon: "prod", tree: treeOf([need()]), error: null, at: 1 }]]),
-    exec: () => json({}),
-  });
+test("without a daemon file the panel says Setup has not run rather than sending", async () => {
+  const p = loadPanel(inbox, { daemon: null, shared: new Map<string, unknown>([[SHARED.tree, treeState(treeOf([need()]))]]), exec: () => json({}) });
   await settle();
   p.tick();
   p.render();
   press(p, "1");
   await settle();
-  assert.deepEqual(answers(p), []);
+  assert.deepEqual(p.requests, []);
   p.render();
-  assert.ok(p.texts().some((line) => /Run Setup in Mission Control again/.test(line)));
+  assert.ok(p.texts().includes("These panels aren't connected to Mission Control."));
 });
 
 test("the first card is open and the rest are one line; a click opens another; arrows move", async () => {
@@ -174,6 +236,8 @@ test("the focused space's repository leads, and its first request is the open ca
   assert.ok(p.drawn.includes("opt-near:r1-0"));
 });
 
+const QUESTION_2 = { reviewId: "x", kind: "question", question: "Which?", options: ["A", "B"], allowsText: false, revisionHash: null, summary: null };
+
 test("a toast's request opens first, once, and the request is cleared", async () => {
   const p = await open([need(), need({ taskId: "t2", request: { ...QUESTION_2, reviewId: "rv2" } })]);
   p.store.set(SHARED.focusRequest, "rv2");
@@ -182,22 +246,34 @@ test("a toast's request opens first, once, and the request is cleared", async ()
   assert.ok(p.drawn.includes("opt-t2:r1-0"));
   assert.equal(p.store.get(SHARED.focusRequest), null);
 });
-const QUESTION_2 = { reviewId: "x", kind: "question", question: "Which?", options: ["A", "B"], allowsText: false, revisionHash: null, summary: null };
 
-test("a plan is fetched and read as Markdown, with Approve and a field for the changes", async () => {
+test("a plan reads as the review's body, with Approve and a field for the changes", async () => {
   const p = await open([PLAN]);
-  assert.deepEqual(p.requests.filter((request) => request.path.startsWith("/dispatch/herdr/requests/")).map((request) => request.path), ["/dispatch/herdr/requests/rv-plan"]);
+  assert.deepEqual(p.requests.map((r) => [r.method, r.path]), [["GET", "/api/reviews/rv-plan"]]);
   assert.ok(p.trace.some(([name, arg]) => name === "markdown" && arg === "# The plan\n\nDo it."));
   assert.ok(p.drawn.includes("approve-t1:r1"));
   assert.ok(p.drawn.includes("send-t1:r1"));
   assert.equal(p.fields[0]!.placeholder, "What should change?");
   p.handlers.get("approve-t1:r1")!({}, p.cx);
   await settle();
-  assert.equal(answers(p)[0]!.answer.action, "approve_plan");
+  assert.equal((bodies(p)[0] as { selections: Array<{ selected: string[] }> }).selections[0]!.selected[0], "approve");
 });
 
-test("a plan that cannot be fetched shows why, and a request only the dashboard settles opens the dashboard", async () => {
-  const bad = await open([PLAN], { exec: (argv) => (argv.path.startsWith("/dispatch/herdr/requests/") ? failed("other", "That request is gone.") : undefined) });
+test("a managed plan reads as its Markdown files, plan.md first", async () => {
+  const files = (r: DaemonRequest) => {
+    if (r.path === "/api/plans/p1/2") return json({ manifest: { files: [{ name: "notes.md" }, { name: "plan.md" }, { name: "diagram.png" }] } });
+    if (r.path === "/api/plans/p1/2/files/plan.md") return { code: 0, stdout: "# Plan\n\n200" };
+    if (r.path === "/api/plans/p1/2/files/notes.md") return { code: 0, stdout: "# Notes\n200" };
+    return undefined;
+  };
+  const p = await open([{ ...PLAN, link: "/?plan=p1&revision=2" }], { exec: daemon(files) });
+  assert.ok(p.trace.some(([name, arg]) => name === "markdown" && arg === "# Plan\n\n# Notes"));
+  assert.equal(p.requests.every((r) => r.tokenFile === null), true, "plan reads are the operator's, as the dashboard's are");
+});
+
+test("a plan that cannot be read shows why, and a request only the dashboard settles opens the dashboard", async () => {
+  const gone = (r: DaemonRequest) => (r.path === "/api/reviews/rv-plan" ? failed("other", "That request is gone.") : undefined);
+  const bad = await open([PLAN], { exec: daemon(gone) });
   assert.ok(bad.texts().includes("That request is gone."));
 
   const p = await open([DASH]);
@@ -210,26 +286,20 @@ test("a plan that cannot be fetched shows why, and a request only the dashboard 
   assert.ok(noRequest.drawn.includes("dash-t-x:r1"), "a row with no request still leads to the dashboard");
 });
 
-test("nothing waiting says so, and a daemon that cannot be read says which one and what to do", async () => {
+test("nothing waiting says so, and a daemon that cannot be read says what to do", async () => {
   const empty = await open([]);
   assert.ok(empty.texts().includes("Nothing needs you."));
 
-  const down = await open([], { state: { daemon: "prod", tree: null, error: { title: "Mission Control isn't running.", detail: "Open it and this panel fills in on its own." }, at: 2 } });
-  assert.ok(down.texts().includes("prod: Mission Control isn't running."));
+  const down = await open([], { state: { tree: null, error: { title: "Mission Control isn't running.", detail: "Open it and this panel fills in on its own." }, at: 2 } });
+  assert.ok(down.texts().includes("Mission Control isn't running."));
   assert.ok(down.texts().includes("Open it and this panel fills in on its own."));
   assert.equal(down.texts().includes("Nothing needs you."), false);
-});
-
-test("only the selected daemon's tree is shown", async () => {
-  const p = await open([need()], { daemon: "dev" });
-  assert.equal(p.drawn.some((id) => id.startsWith("need-")), false, "a tree written for prod is not shown under dev");
-  assert.equal(p.texts().includes("Nothing needs you."), false, "and no empty claim is made either");
 });
 
 test("a card that leaves the inbox gives up its field", async () => {
   const p = await open([need()]);
   const field = p.fields[0]!;
-  p.store.set(SHARED.tree, { daemon: "prod", tree: treeOf([]), error: null, at: 2 });
+  p.store.set(SHARED.tree, { tree: treeOf([]), error: null, at: 2 });
   p.tick();
   assert.equal(field.released, true);
 });
@@ -240,7 +310,7 @@ test("Enter outside the field sends what was typed in it", async () => {
   field.text = "Use SQLite";
   press(p, "enter");
   await settle();
-  assert.equal(answers(p)[0]!.answer.text, "Use SQLite");
+  assert.equal((bodies(p)[0] as { selections: Array<{ other: string }> }).selections[0]!.other, "Use SQLite");
 });
 
 test("the focus command gives the panel the keyboard", async () => {

@@ -1,13 +1,14 @@
 /**
- * The Sessions mod: the selected daemon's work in three tabs (Running, Backlog, Residents), read
+ * The Sessions mod: Mission Control's work in three tabs (Running, Backlog, Residents), read
  * from the tree the Status mod keeps in Herdr's shared state. A row leads with its harness icon and
  * a state dot, then the title and a state pill, then one muted line of facts. A click there jumps to
- * the task's terminal, or opens the dashboard when the task has none. Under it, one line per pull
+ * the task's terminal (a Herdr app terminal directly, any other through the daemon's focus route),
+ * or opens the dashboard when the task has none. Under it, one line per pull
  * request the task opened (a click opens it in the browser), then its after-work run: a folded
  * summary that unfolds into the round meter and a vertical pipeline of stages, each of which peeks
  * at its steps on hover and pins them on a press. The Residents tab lists the running residents
- * (with their next run) above the ones available to run, each with a green Run that calls
- * the resident launch route.
+ * (with their next run) above the ones available to run, each with a green Run that calls the
+ * dashboard's resident launch route.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
@@ -65,14 +66,15 @@ function bucketTasks(groups, cwd) {
 const AGENT_ICONS = { claude: "icons/claude.svg", codex: "icons/codex.svg", gemini: "icons/gemini.svg", pi: "icons/pi.svg" };
 const iconOf = (agent) => AGENT_ICONS[agent] || "";
 
-// The daemon makes resident launch requests idempotent. Reuse the id while it is starting.
-async function launchResident(cx, profile, id) {
-  const path = "/dispatch/residents/profiles/" + encodeURIComponent(id) + "/launch";
-  const body = { requestId: "herdr-" + Date.now() + "-" + Math.random().toString(36).slice(2), controlSessions: false };
+// The daemon makes resident launch requests idempotent. Reuse the id while it is starting. The
+// run starts in the profile's own repository, as the dashboard's Run does.
+async function launchResident(cx, daemon, id) {
+  const path = "/api/residents/profiles/" + encodeURIComponent(id) + "/launch";
+  const body = { requestId: "herdr-" + Date.now() + "-" + Math.random().toString(36).slice(2) };
   const until = Date.now() + CALL_TIMEOUT_MS;
   let left = CALL_TIMEOUT_MS;
   while (left > 0) {
-    const got = await daemonCall(profile, path, left, body);
+    const got = await operatorCall(daemon, "POST", path, body, left);
     if (!got.ok) {
       return got.reason === "unreachable" ? failedCall(got.reason, "The daemon did not confirm the launch.") : got;
     }
@@ -86,13 +88,13 @@ async function launchResident(cx, profile, id) {
   return failedCall("other", "The resident is still starting.");
 }
 
-// What a click on a row does: focus the Herdr terminal that runs a session, else ask the daemon to open
-// it, else open the dashboard (an older daemon cannot show the session, and an ended one has none).
+// What a click on a row does: focus the Herdr app terminal that runs a session, else ask the daemon
+// to bring its terminal forward, else open the dashboard (an Agent SDK session has no terminal).
 function openTarget(task) {
   const session = task.sessions.find((s) => s.openable);
   if (!session) return { kind: "dashboard" };
   if (session.terminal) return { kind: "focus", terminal: session.terminal };
-  return { kind: "open", session: session.id };
+  return { kind: "daemon", session: session.id };
 }
 
 // How long, in the largest whole unit: "now", "5m", "3h", "2d".
@@ -269,7 +271,7 @@ const overlayShows = (state, key) => state.pinned === key || state.peek === key;
 
 export default class MissionControlSessions extends View {
   init(_props, cx) {
-    this.profiles = [];
+    this.daemon = null;
     this.tab = tabFromStorage(localStorage.getItem("tab"));
     // The "launch a resident" list that New resident opens in place of the tab's rows.
     this.picking = false;
@@ -277,13 +279,9 @@ export default class MissionControlSessions extends View {
     this.overlay = { peek: null, pinned: null };
     if (checking()) return;
     cx.spawn(async (cx) => {
-      this.profiles = await loadProfiles();
+      this.daemon = await loadDaemon();
       cx.notify();
     });
-  }
-
-  profile() {
-    return resolveDaemon(this.profiles, shared(KEYS.daemon));
   }
 
   choose(cx, id) {
@@ -293,15 +291,11 @@ export default class MissionControlSessions extends View {
   }
 
   // Launches a resident with its saved settings through the daemon, by profile id.
-  startResident(cx, resident, tree) {
-    if (tree && tree.canStartResidents === false) {
-      notify({ title: "Update Mission Control", body: "This Mission Control is too old to launch a resident from here.", level: "warning" });
-      return;
-    }
+  startResident(cx, resident) {
     this.picking = false;
     cx.notify();
     cx.spawn(async (cx) => {
-      const got = await launchResident(cx, this.profile(), resident.id);
+      const got = await launchResident(cx, this.daemon, resident.id);
       if (got.ok) notify({ title: "Started " + resident.name, body: "It appears under Running in a moment.", level: "info" });
       else notify({ title: "Couldn't start " + resident.name, body: got.error || troubleFor(got).title, level: "warning" });
     });
@@ -318,7 +312,7 @@ export default class MissionControlSessions extends View {
       return;
     }
     cx.spawn(async (cx) => {
-      const got = await daemonCall(this.profile(), "/dispatch/herdr/sessions/" + encodeURIComponent(target.session) + "/open", CALL_TIMEOUT_MS, {});
+      const got = await operatorCall(this.daemon, "POST", "/api/sessions/" + encodeURIComponent(target.session) + "/focus", {});
       if (!got.ok) notify({ title: "Couldn't open the session", body: got.error || troubleFor(got).title, level: "warning" });
     });
   }
@@ -498,8 +492,7 @@ export default class MissionControlSessions extends View {
   }
 
   // A resident free to run: the same row, with a green Run that launches it with its saved settings.
-  availableRow(t, resident, tree) {
-    const canStart = !(tree && tree.canStartResidents === false);
+  availableRow(t, resident) {
     return h_flex().id("available-" + resident.id).pr(8).py(6).gap(8).flex_none().items_center()
       .child(div().w(3).h(30).flex_none())
       .child(this.badge(t, "a-" + resident.id, resident.agent, t.idle || t.dim))
@@ -507,9 +500,9 @@ export default class MissionControlSessions extends View {
         .child(div().truncate().text_size(13).font_medium().text_color(t.foreground).child(resident.name))
         .child(div().truncate().text_size(11.5).text_color(t.dim).child(residentFacts(resident, Date.now()))))
       .child(h_flex().id("run-" + resident.id).h(24).px(10).flex_none().items_center().rounded(6).cursor_pointer()
-        .text_size(12).font_medium().bg(t.done).text_color(t.background).opacity(canStart ? 1 : 0.45)
+        .text_size(12).font_medium().bg(t.done).text_color(t.background)
         .hover((st) => st.opacity(0.88))
-        .on_click((_e, cx) => this.startResident(cx, resident, tree))
+        .on_click((_e, cx) => this.startResident(cx, resident))
         .child("Run"));
   }
 
@@ -530,7 +523,7 @@ export default class MissionControlSessions extends View {
     }
     if (segments.available.length > 0) {
       rows.push(this.segment(t, "available", "Available to run", segments.available.length));
-      for (const resident of segments.available) rows.push(this.availableRow(t, resident, tree));
+      for (const resident of segments.available) rows.push(this.availableRow(t, resident));
     }
     return rows;
   }
@@ -544,7 +537,7 @@ export default class MissionControlSessions extends View {
         .child(button(t, "picker-back", "Back", false, (cx) => { this.picking = false; cx.notify(); })),
     ];
     if (available.length === 0) rows.push(note(t, "Every resident is already running."));
-    for (const resident of available) rows.push(this.availableRow(t, resident, tree));
+    for (const resident of available) rows.push(this.availableRow(t, resident));
     return rows;
   }
 
@@ -567,8 +560,7 @@ export default class MissionControlSessions extends View {
 
   render(cx) {
     const t = theme();
-    const profile = this.profile();
-    const state = profile ? treeStateFor(profile.id) : null;
+    const state = treeState();
     const tree = state && state.tree ? state.tree : null;
     const here = focused();
     const buckets = tree ? bucketTasks(tree.groups, here ? here.cwd : null) : { running: [], backlog: [] };
@@ -590,7 +582,7 @@ export default class MissionControlSessions extends View {
         .child(h_flex().gap(6)
           .child(button(t, "new-resident", "New resident", false, (cx) => { this.picking = true; cx.notify(); }))
           .child(button(t, "new-task", "New task", false, () => openNewTask()))))
-      .when(!tree, (el) => el.child(treeProblem(t, this.profiles, profile, state)))
+      .when(!tree, (el) => el.child(treeProblem(t, this.daemon, state)))
       .when(Boolean(tree) && !this.picking, (el) => el.child(this.tabBar(t, counts, waiting)))
       .child(v_flex().id("sessions-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows));
   }

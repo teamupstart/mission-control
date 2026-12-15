@@ -1,4 +1,4 @@
-import { LAUNCHER_AGENTS, agentLabel, launcherModels, resolveNamedModel } from "@shared/launcher-choices.ts";
+import { LAUNCHER_AGENTS, agentLabel, resolveNamedModel } from "@shared/launcher-choices.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { harnessUnavailableWhy } from "@shared/harness-capabilities.ts";
 import type { HomeDispatchAgentChoice } from "@shared/home-dispatch.ts";
@@ -30,7 +30,6 @@ export async function runnableLauncherAgents(kind: TaskKind): Promise<HomeDispat
     value: agent,
     label: agentLabel(agent),
     defaultModel: modelLabel(resolveDispatchModel(agent, null, null, kind)),
-    models: launcherModels(agent),
   }));
 }
 

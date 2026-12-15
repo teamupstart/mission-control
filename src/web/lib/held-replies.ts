@@ -1,4 +1,9 @@
-import type { CallHoldList } from "@shared/voice-call-holds.ts";
+import type { CallHoldList, CallHoldSummary } from "@shared/voice-call-holds.ts";
+
+/** A quiet call still shows the banner. Read lines stay available until the next call. */
+export function showHeldReplies(summary?: CallHoldSummary): summary is CallHoldSummary {
+  return !!summary && (summary.active || summary.total > 0);
+}
 
 /**
  * Which held list the panel shows when another arrives: a read of the list, or an action's answer.

@@ -488,8 +488,8 @@ export function App(): React.JSX.Element {
     latestSessionTransfer,
   } = useEventStream();
   // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
-  // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox joins questions against
-  // `streamSessions`, which also feeds the Residents page and Copilot's console.
+  // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox uses `streamSessions`
+  // to join questions and find live reply targets, including Copilot.
   // The mark is the task's own (`Task.systemResident`), so it outlives the run.
   const systemResidentTaskIds = useMemo(
     () => new Set(streamTasks.filter((task) => task.systemResident).map((task) => task.id)),
@@ -802,7 +802,7 @@ export function App(): React.JSX.Element {
       return refused;
     };
     return {
-      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, sessions, residentRuns),
+      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, streamSessions, residentRuns),
       onReply: async (reply: VoiceReplyItem, text: string) =>
         sent(reply, text, result(await api.replyToVoiceReply(reply.id, text), "Could not send the reply")),
       onFollowUp: async (reply: VoiceReplyItem, text: string) =>
@@ -819,7 +819,7 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
     };
-  }, [playingReplyJob, voice, sessions, residentRuns]);
+  }, [playingReplyJob, voice, streamSessions, residentRuns]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
@@ -827,7 +827,7 @@ export function App(): React.JSX.Element {
     ...reportEntryControls,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
     // its agent exits or a resident is relaunched.
-    targetFor: (report) => replyTarget(report, sessions, residentRuns),
+    targetFor: (report) => replyTarget(report, streamSessions, residentRuns),
     onReply: async (report, text) => {
       const result = await api.replyToReport(report.id, text);
       if (!result.ok) return result.error ?? "Could not send the reply";
@@ -882,7 +882,7 @@ export function App(): React.JSX.Element {
       setInbox(null);
       navigate({ page: "scouts", archiveKey: report.publishedArchiveKey });
     },
-  }), [reportEntryControls, sessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
+  }), [reportEntryControls, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Which half of the Console holds the keyboard: the rail selector, or the open
   // conversation reader. Tab hands it right, Shift+Tab (and Escape) hands it back. It

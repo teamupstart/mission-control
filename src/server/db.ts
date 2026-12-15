@@ -510,9 +510,12 @@ let checkpointer: WalCheckpointer | undefined;
 // 150: bind evidence replacements to staging ids and preserve proof identity and scope
 //      on reservations even after the owning session changes its tray.
 // 151: keep the original work identity of queued Push-to-talk conversation messages.
-// 152: `task_source_delete_closes`, a new empty table recording checkpointed interactive source
+// 152: `workflow_runs.ended_reason`, nullable: why a run was ended by something other than its own
+//      result. Only `replaced` is written (a rebind cancelled it). Runs that ended before this
+//      column existed stay NULL, and no reason is ever inferred for them.
+// 153: `task_source_delete_closes`, a new empty table recording checkpointed interactive source
 //      closures during backlog task deletion.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 152;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 153;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1886,7 +1889,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       intent_json           TEXT,
       run_criteria_json     TEXT,
       intent_provenance_json TEXT,
-      resumption_failure_json TEXT
+      resumption_failure_json TEXT,
+      ended_reason          TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
@@ -5177,6 +5181,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_runs", "evidence_pruned_at", "INTEGER");
   addColumn(d, "workflow_runs", "publication_handoff_generation", "INTEGER");
   addColumn(d, "workflow_runs", "publication_ci_generation", "INTEGER");
+  addColumn(d, "workflow_runs", "ended_reason", "TEXT");
   addColumn(d, "workflow_delivery_turns", "discarded_at", "INTEGER");
   d.exec("CREATE INDEX IF NOT EXISTS idx_workflow_discarded_turns ON workflow_delivery_turns(discarded_at) WHERE discarded_at IS NOT NULL");
   addColumn(d, "workflow_deliveries", "payload_pruned_at", "INTEGER");

@@ -41,6 +41,8 @@ Bare `mctl ls` lists every live session: sessions that work a task, residents, a
 
 `-o wide` adds RUNTIME (`terminal` or `sdk`), EFFORT, COST, CONTEXT (share of the context window used), STARTED (local time) and REPO PATH (the full path, last). When the terminal is too narrow to show those values, `-o wide` leaves the extra columns out, rightmost first, and says so on stderr, rather than cutting every value to an ellipsis; `--json` always carries every field.
 
+EFFORT shows the value reported by the agent. Until the agent reports it, a task-backed session shows the launch effort stored on its task. If neither value is available, the wide table shows `-` and JSON omits `effort`.
+
 ### Order
 
 Rows that need you come first, then working rows, then the rest. Each group is ordered by most recent activity. The same order is in `--json`.

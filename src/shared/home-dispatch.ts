@@ -416,6 +416,18 @@ export const HomeDispatchInboxItemSchema = z.object({
       state: z.enum(["passed", "running", "failed", "pending"]),
     })),
     blockedReason: z.string().nullable(),
+    /**
+     * The run's repair rounds, counted as the dashboard counts them. Present only while headless mode
+     * is on. The pane draws these and does no round arithmetic of its own. `actionable` is true when
+     * the budget is spent and the card has a fix the operator can run.
+     */
+    rounds: z.object({
+      used: Count,
+      allowed: Count,
+      left: Count,
+      spent: z.boolean(),
+      actionable: z.boolean(),
+    }).optional(),
     reviewers: z.array(HomeDispatchReviewerSchema),
     /**
      * The run's id and the fixes it offers, present only while headless mode is on and the run is
@@ -423,6 +435,32 @@ export const HomeDispatchInboxItemSchema = z.object({
      */
     runId: Text.optional(),
     fixes: z.array(HomeDispatchFixSchema).optional(),
+  }).optional(),
+  /**
+   * The workflow bound to the task now, while it has no run of its own yet (headless mode only). It
+   * is what the card describes in place of `run`, and it is not something the operator owes.
+   */
+  workflow: z.object({
+    workflowId: Text,
+    slug: z.string(),
+    version: Count,
+    state: z.literal("waiting"),
+  }).optional(),
+  /**
+   * What became of the workflow this task had before its current one: one level, only while the
+   * current workflow waits or runs and the task is unfinished (headless mode only). `outcome` is
+   * `replaced` only for a run a rebind cancelled; a run that ended before that was recorded keeps its
+   * plain status. `checks` are the run's final check results.
+   */
+  history: z.object({
+    slug: z.string(),
+    version: Count,
+    outcome: z.enum(["completed", "failed", "cancelled", "replaced"]),
+    round: Count.nullable(),
+    checks: z.array(z.object({
+      name: z.string(),
+      state: z.enum(["passed", "running", "failed", "pending"]),
+    })),
   }).optional(),
   pending: z.object({
     reviewId: Text,

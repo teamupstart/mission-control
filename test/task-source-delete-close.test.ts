@@ -2057,7 +2057,7 @@ test("in-flight hold blocks autopilot, delete, bulk-delete, and dismiss; crash r
   assert.equal(getTaskSourceDeleteClose(crashedTask.id)?.status, "unknown", "rolled-back deleteTask keeps recovery row");
 
   // 7. Schema version advanced for task_source_delete_closes table.
-  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 152);
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 153);
 });
 
 test("backlogTaskNotice prioritizes source-close recovery over launch error while keeping error visible", () => {

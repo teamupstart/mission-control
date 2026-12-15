@@ -41,6 +41,8 @@ const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
   workflows: {
     runs: () => fakeRuns,
+    bindingSummaries: () => [],
+    runEndedReason: () => null,
     run: (id: string) => (fakeDetails.has(id) ? { kind: "found", detail: fakeDetails.get(id) } : { kind: "missing" }),
     localPlanPublication: () => null,
   } as never,
@@ -864,7 +866,7 @@ test("reviewer failure classes, and check rows from the run's non-reviewer nodes
 
 test("the global block counts a task with several pending requests as one waiting task", async () => {
   const h = await homeIn("global-many");
-  const deps = { registry, workflows: { runs: () => [] } as never };
+  const deps = { registry, workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null } as never };
   const globalNow = () => globalOf(buildInbox(deps, { caller: { surface: "cli", repoRoot: null }, sessionId: null, allRepos: true }));
   const waitingBefore = globalNow().waiting;
   const now = Date.now();

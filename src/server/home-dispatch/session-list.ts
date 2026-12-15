@@ -45,6 +45,8 @@ export function sessionRowState(session: Pick<Session, "state" | "managedEpisode
 export interface SessionRowInputs {
   /** The profile name of the resident run behind a task id, when there is one. */
   residentName: (taskId: string) => string | null;
+  /** The effort stored on the session's task, if it has one. */
+  taskEffort?: Task["effort"];
   /** Ids of sessions holding an open attention-inbox item. */
   needsYou: ReadonlySet<string>;
   /** Whether the `managed-session-completion` flag is on, which the end commands' eligibility reads. */
@@ -77,7 +79,7 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
   const repoRoot = (task && !taskHasRepository(task) ? null : session.repoRoot ?? session.gitRoot) ?? null;
   const repoName = repoNameOf(repoRoot);
   const taskLabel = kind === "resident" ? residentName ?? task?.title ?? null : kind === "task" ? task?.title ?? null : null;
-  const effort = session.meta?.thinkingLevel ?? session.meta?.nativeEffort ?? null;
+  const effort = session.meta?.thinkingLevel ?? session.meta?.nativeEffort ?? inputs.taskEffort;
   const costUsd = session.cost?.costUsd ?? null;
   const contextPct = session.meta?.contextPct ?? null;
   const lastActivityAt = session.lastActivity ?? session.lastSeen;
@@ -239,7 +241,10 @@ function allRows(registry: HomeDispatchDeps["registry"]): SessionRow[] {
   };
   const needsYou = registry.sessionsNeedingYou();
   const managedCompletion = featureEnabled("managed-session-completion");
-  return registry.sessionList().map((session) => sessionRow(session, { residentName, needsYou, managedCompletion }));
+  return registry.sessionList().map((session) => {
+    const taskEffort = session.task ? registry.getTask(session.task.id)?.effort ?? null : null;
+    return sessionRow(session, { residentName, taskEffort, needsYou, managedCompletion });
+  });
 }
 
 /** Tasks that have no session yet, as rows, for a command that names a task. */

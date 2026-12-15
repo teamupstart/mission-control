@@ -85,6 +85,7 @@ interface World {
 function build(world: World): Hono {
   const registry = {
     getSession: (id: string) => world.sessions.find((s) => s.id === id),
+    getTask: (id: string) => world.tasks.find((task) => task.id === id),
     sessionList: () => world.sessions,
     sessionsNeedingYou: () => new Set(),
     listTasks: () => world.tasks,

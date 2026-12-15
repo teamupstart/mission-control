@@ -141,7 +141,7 @@ test("a filed plan form is a gate: amber and counted while its agent still works
   await expect(wait).toContainText("Waiting on your decisions");
   await expect(wait).toContainText(/filed (just now|\d+s ago)/);
   await expect(wait).not.toContainText("Still working");
-  await expect(inbox.getByRole("button", { name: "Remind me later…" })).toBeVisible();
+  await expect(inbox.getByRole("button", { name: "Remind me later", exact: true })).toBeVisible();
   await expect(inbox.getByRole("button", { name: "Dismiss", exact: true })).toBeVisible();
   const submit = inbox.getByRole("button", { name: /^Submit/ });
 

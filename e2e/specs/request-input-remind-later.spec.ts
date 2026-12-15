@@ -115,7 +115,7 @@ test("Remind me later releases the agent, parks the question in the inbox and co
 
   // Snoozed from the attention inbox, the queue an operator drains across sessions.
   const inbox = await openInbox(dashboard, "to answer");
-  await inbox.getByRole("button", { name: "Remind me later…" }).click();
+  await inbox.getByRole("button", { name: "Remind me later", exact: true }).click();
   const sheet = inbox.getByRole("group", { name: "Remind me later" });
   await expect(sheet).toBeVisible();
   await sheet.getByRole("radio", { name: "2 hours" }).check();
@@ -208,16 +208,16 @@ test("an open-ended question can be held, and a card request_input did not raise
   const dialog = await openReview(dashboard);
   const plainCard = dialog.locator("section.review", { hasText: "Confirm the public issue text" });
   const openCard = dialog.locator("section.review", { hasText: "What should the release notes call this?" });
-  await expect(plainCard.getByRole("button", { name: "Remind me later…" })).toHaveCount(0);
+  await expect(plainCard.getByRole("button", { name: "Remind me later", exact: true })).toHaveCount(0);
 
   await openCard.getByPlaceholder("Your answer…").fill("half a thought");
-  await openCard.getByRole("button", { name: "Remind me later…" }).click();
+  await openCard.getByRole("button", { name: "Remind me later", exact: true }).click();
   const sheet = openCard.getByRole("group", { name: "Remind me later" });
   await capture(dialog, "modal-sheet", dashboard);
   // Back returns to the answer form with what was typed; reopening works as before.
   await sheet.getByRole("button", { name: "Back" }).click();
   await expect(openCard.getByPlaceholder("Your answer…")).toHaveValue("half a thought");
-  await openCard.getByRole("button", { name: "Remind me later…" }).click();
+  await openCard.getByRole("button", { name: "Remind me later", exact: true }).click();
   // No options to carry on with: best judgment or hold.
   await expect(sheet.getByRole("radio", { name: /^Go with/ })).toHaveCount(0);
   await sheet.getByRole("radio", { name: "15 minutes" }).check();

@@ -61,9 +61,15 @@ export function RemindLaterButton({
 }): React.JSX.Element {
   return (
     <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.remindLater : QUESTION_ACTION_COPY[wait].remindLater}>
-      <button type="button" className="btn btn-later" disabled={disabled} onClick={onClick}>
+      <button
+        type="button"
+        className="btn btn-later"
+        aria-label="Remind me later"
+        disabled={disabled}
+        onClick={onClick}
+      >
         <ClockGlyph />
-        Remind me later…
+        Remind
       </button>
     </Tooltip>
   );

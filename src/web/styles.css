@@ -8813,6 +8813,8 @@ a.btn {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  container-type: inline-size;
+  container-name: decisions;
 }
 .decision {
   border: 1px solid var(--border-soft);
@@ -8895,8 +8897,26 @@ a.btn {
 }
 .decisions-actions {
   display: flex;
-  justify-content: space-between;
-  gap: 9px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 9px;
+}
+/* Every footer button keeps one line and its own width so a crowded final-bundle footer never
+   squeezes buttons into two-line blocks. When Remind is absent, Dismiss carries the left push
+   so wrapped right-side actions still stay right-aligned. */
+.decisions-actions > .btn,
+.decisions-actions > .tt-anchor {
+  flex: none;
+  white-space: nowrap;
+}
+.decisions-actions > .btn-ghost,
+.decisions-actions > .tt-anchor > .btn-ghost {
+  padding-inline: 8px;
+}
+.decisions-actions:not(:has(> .btn-later, > .tt-anchor > .btn-later)) > .btn-ghost,
+.decisions-actions:not(:has(> .btn-later, > .tt-anchor > .btn-later)) > .tt-anchor:has(> .btn-ghost) {
+  margin-right: auto;
 }
 /* "Chat about it": the way out of a question into the conversation. Blue, the human's
    voice in a transcript, and drawn apart from the agent's options (dashed, muted, after a
@@ -8948,10 +8968,19 @@ a.btn {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   margin-left: auto;
   color: var(--muted);
   font-size: 12px;
   cursor: pointer;
+}
+.decisions-standing-approval input {
+  flex: none;
+  margin: 0;
+}
+.decisions-actions > .decisions-standing-approval {
+  gap: 5px;
+  font-size: 11.5px;
 }
 
 /* ---- "Remind me later" on a request_input question or a filed plan form ----
@@ -8968,7 +8997,9 @@ a.btn {
 .btn-later {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding-inline: 9px;
+  white-space: nowrap;
 }
 .decisions-actions > .btn-later,
 .decisions-actions > .tt-anchor:has(> .btn-later) {
@@ -8978,6 +9009,16 @@ a.btn {
 .decisions-actions > .tt-anchor:has(> .btn-later) ~ .decisions-standing-approval,
 .decisions-actions > .btn-later ~ .decisions-standing-approval {
   margin-left: 0;
+}
+/* Narrow panes (such as the split inbox just above 800px) cannot fit the full five-control
+   final-bundle row on one line: lift the standing-approval checkbox to its own full-width row
+   above the buttons so its text stays readable and the buttons remain single-line and in bounds. */
+@container decisions (max-width: 640px) {
+  .decisions-actions > .decisions-standing-approval {
+    order: -1;
+    flex: 1 0 100%;
+    margin-left: 0;
+  }
 }
 .btn-snooze {
   display: inline-flex;

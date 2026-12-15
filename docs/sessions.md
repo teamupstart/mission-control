@@ -3631,8 +3631,9 @@ publishes nothing and returns `outcome=cancelled reason=chat published=false`.
 
 #### Remind me later
 
-Every question an agent asks through the `request_input` tool has a **Remind me later…** button
-beside **Dismiss**, on its card in the review modal and in the attention inbox. Use it when you
+Every question an agent asks through the `request_input` tool has a **Remind** button (with a
+clock icon, labelled "Remind me later") beside **Dismiss**, on its card in the review modal and in
+the attention inbox. Use it when you
 cannot decide yet but do not want the agent to stop. The button opens a short sheet in place of
 the answer form with two choices:
 
@@ -3856,7 +3857,7 @@ as a message.
 
 ##### Remind me later on a filed plan
 
-A filed plan form has **Remind me later…** beside **Dismiss**, on its card in the review modal and in the attention
+A filed plan form has **Remind** (with a clock icon, labelled "Remind me later") beside **Dismiss**, on its card in the review modal and in the attention
 inbox, as a question does. Use it for a plan you cannot decide yet. It defers when you are asked,
 never the gate.
 
@@ -3903,7 +3904,7 @@ never the gate.
   Its agent is blocked in that call, and returning the call would end the form's completion hold,
   while a session no message can reach could never hear the answer. The planning sessions of plan
   workflows such as Plan Validation file their managed final bundle with `request_plan_decisions`,
-  so the same rule applies to them: filed, the form offers **Remind me later…** beside **Dismiss**
+  so the same rule applies to them: filed, the form offers **Remind** beside **Dismiss**
   and **Approve all future bundles for this task** beside **Submit**; waiting in a call, it does
   not.
 

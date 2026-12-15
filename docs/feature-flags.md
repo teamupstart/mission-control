@@ -7,17 +7,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback-preview) (`resident-model-fallback`),
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
-[Voice addressing](voice.md) (`voice`),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
-[Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
-[Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
-[Voice card fill without a name](voice.md#card-fill-without-a-name-preview) (`voice-card-fill`) and
-[Voice custom words](voice.md#custom-words-preview) (`voice-custom-words`) and
-[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
-[Voice replies in the inbox](voice.md#replies-in-the-inbox-preview) (`voice-inbox-replies`) and
-[Speaker overlay](voice.md#speaker-overlay-preview) (`voice-speaker-overlay`) and
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
-[Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
 [Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
@@ -28,6 +19,16 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`),
 [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state) (`lease-owned-slot-state`) and
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
+The voice flags [Voice addressing](voice.md) (`voice`),
+[Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
+[Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`),
+[Voice card fill without a name](voice.md#card-fill-without-a-name-preview) (`voice-card-fill`),
+[Voice custom words](voice.md#custom-words-preview) (`voice-custom-words`),
+[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`),
+[Voice replies in the inbox](voice.md#replies-in-the-inbox-preview) (`voice-inbox-replies`),
+[Speaker overlay](voice.md#speaker-overlay-preview) (`voice-speaker-overlay`) and
+[Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) are on by default.
+See [Voice is on by default](#voice-is-on-by-default) for what that does and does not start.
 The inbox flags [Inbox in the title bar](attention-and-alerts.md#inbox-in-the-title-bar) (`inbox-title-bar`),
 [Inbox file previews](attention-and-alerts.md) (`inbox-file-previews`) and
 [Did not start in the inbox](attention-and-alerts.md#did-not-start) (`inbox-launch-failures`) are on by default.
@@ -420,6 +421,59 @@ preview flag of its own. It is a tour of voice and has nothing to show without i
 routable and startable exactly while `voice` is on, and its practice agents can always be stopped.
 This exception does not change the rule for any other feature.
 
+### Voice is on by default
+
+In December 2026 the operator moved nine voice previews to `default-on`: Voice addressing
+(`voice`), Voice first-preview hold, Voice prefix recovery, Voice card fill without a name,
+Voice custom words, Spoken inbox announcements (`voice-spoken-replies`), Voice replies in the
+inbox, Speaker overlay and Spoken answer length. Voice form fill (`voice-form-fill`) stays an
+[opt-in](#opt-in-flags) preview, because it is the operator's consent to send speech and
+Dispatch draft fields to model providers. Each flag keeps its switch under **Settings > Feature
+flags > Advanced**, and each still needs the flags it names: the eight others need Voice
+addressing, and Replies, Speaker overlay and Spoken answer length also need Spoken inbox
+announcements.
+
+On upgrade, an installation that never chose a voice flag gets it. An explicit off stays off,
+including after Alpha updates switches on Enable all. **Enable all > Turn them on too** clears
+explicit offs, as it does for every flag. Turning Enable all off changes no default-on flag.
+
+The flag only makes voice available. It never listens, asks for a permission, downloads, or
+speaks by itself:
+
+- **An untouched installation** sees **Settings > Voice**, the **Voice** family in
+  **Settings > Setup**, and the voice state in the status line, which reads **Not listening**
+  with **Open Setup**. The speech model reads **Missing** until the operator presses
+  **Download**. Nothing downloads at startup: the recognizer and the Mission Control voices are
+  fetched only from that button or from choosing a voice.
+- **The microphone.** Only the macOS desktop app starts a listener. It needs the verified speech
+  model and granted microphone permission (`src/main/voice-state.ts`). It asks macOS for the
+  microphone only once the model has verified. The daemon never launches a listener.
+- **Speaking.** Announcements and direct answers play only through a running listener in a
+  downloaded Mission Control voice. Routing questions and samples follow a spoken capture or
+  **Play sample**. **Speak replies aloud** (`speech.playback`) and the `spokenReplies.*`
+  defaults are unchanged. A message you send an agent carries the `spoken_reply` request line only
+  while a session voice could speak the answer (see
+  [Direct spoken answers](voice.md#direct-spoken-answers-preview)), so an installation without a
+  listener and downloaded voices adds nothing to what its agents receive.
+- **Model routing requires an explicit choice.** The shipped default and Enable all leave
+  ambiguous speech for the operator to resolve. Only an explicit `voice: true` override
+  allows key providers and the signed-in Codex job to receive text. Switching Voice addressing
+  on or choosing [Allow model routing](voice.md#the-model-step) saves that choice.
+- **Names change for everyone.** A task launched without a call sign is given an
+  [automatic call sign](voice.md#automatic-call-signs) when one is free, and while `voice` is on that call sign names
+  the agent in the inbox, on cards, in alerts and report notifications ("Juniper's back: …"), in the
+  Away digest and as a report's author, ahead of the task's title. The operator accepted this on
+  every installation. Switching Voice addressing off returns those places to the task's title.
+- **A long-time user who never used voice** sees the same as an untouched installation the
+  first time they open Settings. Someone who once downloaded the model and allowed the
+  microphone, for example through Enable all, and later turned Enable all off without touching
+  the Voice switch, has no stored choice. That installation listens again in its saved
+  listening mode (Always-on unless changed) once the desktop app reconnects. The menu-bar
+  microphone and the mode line show it. Mute, Push-to-talk or the Voice switch stop it.
+- **Linux, other platforms, the browser and headless daemons** never start a listener. Settings
+  > Voice reads **Not listening** with its reasons, and Setup's voice rows are optional, so no
+  banner or error appears.
+
 A session reaches settings through MCP only after the operator turns on **Allow sessions to
 access Mission Control settings** in **Settings > Trust** in the desktop app. Trust starts off
 when there is no saved choice.
@@ -458,9 +512,16 @@ authority require an operator. Each new feature flag declares its session policy
 | `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
 | `workflow-persona-model-fallback` | default-on | Continue a workflow Persona review on Codex after Claude account usage exhaustion, including eligible blocked submissions | [Workflows](workflows.md) |
 | `resident-model-fallback` | preview | The fallback harness, model and effort in the resident profile editor, the launch-time move to the fallback when the primary harness is missing or signed out, and the mid-run move when the primary reports usage exhaustion. Off, a stored fallback is kept but ignored at launch and turn end; a run already on its fallback keeps its chip and still returns to its primary | [Residents](residents.md#model-fallback-preview) |
-| `voice` | preview | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, the Setup panel's Voice family, and [voice practice](voice.md#voice-practice) (`#/voice/practice`, its tour rows and its start route; its stop route stays open). A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
+| `voice` | default-on | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, the Setup panel's Voice family, and [voice practice](voice.md#voice-practice) (`#/voice/practice`, its tour rows and its start route; its stop route stays open). A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
 | `voice-local-holds` | default-on | The macOS desktop sends dedicated Push-to-talk edges to its native listener over stdin. The daemon checks the completed hold against its current capture grant. | [Voice addressing](voice.md#direct-push-to-talk) |
-| `voice-first-preview-hold` | preview | The `firstPreviewVoicedMs` field of the Always-on listener directive, which makes the macOS listener hold a phrase's first live words, in the transcript overlay and a focused editor's dictation preview, until it holds 300 ms of voiced audio. Final decoding, routing, delivery, Push-to-talk and the overlay's expiry are unchanged. Turning it off or on is a live directive edit that keeps the open microphone | [Voice addressing](voice.md#first-preview-hold-preview) |
+| `voice-first-preview-hold` | default-on | The `firstPreviewVoicedMs` field of the Always-on listener directive, which makes the macOS listener hold a phrase's first live words, in the transcript overlay and a focused editor's dictation preview, until it holds 300 ms of voiced audio. Final decoding, routing, delivery, Push-to-talk and the overlay's expiry are unchanged. Turning it off or on is a live directive edit that keeps the open microphone | [Voice addressing](voice.md#first-preview-hold-preview) |
+| `voice-prefix-recovery` | default-on | Looking for a call sign in the first five words of a capture, the **Who is this for?** question for a near miss, and the recipient picker for a Push-to-talk hold with no name. Off, only the opening word can name the recipient | [Prefix recovery](voice.md#prefix-recovery-preview) |
+| `voice-card-fill` | default-on | Filling the focused inbox question or plan card from speech without a call sign, and "submit" for a focused plan. Off, an unnamed capture routes as before | [Card fill without a name](voice.md#card-fill-without-a-name-preview) |
+| `voice-custom-words` | default-on | The **Custom words** group in Settings > Voice > Names & routing, and the replacements in dictation, routed messages, the live preview and the listener's vocabulary. Off, the group is hidden and nothing is replaced; a saved list is kept | [Custom words](voice.md#custom-words-preview) |
+| `voice-spoken-replies` | default-on | Direct spoken answers and spoken inbox announcements, the speaker routes (`/api/voice/speakers`), the session toolbar's speaker menu, the resident editor's voice and the spoken-reply rows in Settings > Voice > Spoken replies. Needs `voice`. Nothing plays until a listener runs with a downloaded Mission Control voice and **Speak replies aloud** is on | [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) |
+| `voice-inbox-replies` | default-on | The inbox's **Replies** section, the stored written replies and their retention, and the **Replies in the inbox** group in Spoken replies. Needs `voice` and `voice-spoken-replies` | [Replies in the inbox](voice.md#replies-in-the-inbox-preview) |
+| `voice-speaker-overlay` | default-on | The speaker pill below the title bar while a session or resident speaks, and its Speaker overlay and Live captions rows. Needs `voice` and `voice-spoken-replies` | [Speaker overlay](voice.md#speaker-overlay-preview) |
+| `voice-answer-length` | default-on | The Brief, Detailed and Extended answer lengths, "in detail" for one message, and sentence-by-sentence playback that the talk key stops. Needs `voice` and `voice-spoken-replies` | [Spoken answer length](voice.md#spoken-answer-length-preview) |
 | `editable-intent` | preview | The session detail's **Intent** tab and its Shift+I key, the Goal line as a link to it, the Foreman drawer's short intent summary, `GET` and `PUT /api/sessions/:id/intent`, `mctl`'s `GET` and `POST /dispatch/tasks/:taskId/intent` (also behind `headless-mode`), the intent notice an edit or revert sends, and an operator's **Accept intent as is** recording the operator-confirmed version. Off, the tab, key and routes are gone, the drawer and Goal line are as they were, and accept records nothing new. Not gated: the schema 127 migration, the change log written for every objective change, and `intentEditedAt` on a task whose prompt is edited. Also gates [intent cards](sessions.md#intent-cards-preview): a judged session's `replace` or `unclear` message files a card instead of moving the intent, and the card's hold on completion, manual submission and Foreman's claim; the session tools `get_intent` and `propose_intent_change` (listed always, refusing with the flag off), their pre-approval and launch guidance at launch; the stop-asking checkbox, `PUT /api/tasks/:id/intent-stop-asking` and the Intent tab's switch, pip and card banner; and `mctl`'s card answer and `POST /dispatch/tasks/:taskId/intent-stop-asking`. Off, no card is filed, an open card holds nothing and cannot be accepted, and dismissing it closes it with no change. Not gated: the schema 131 migration. Also gates [run adoption](workflows.md#a-run-adopts-an-approved-intent): a clicked intent change applied to every live run of the conversation, `POST /api/workflow-runs/:id/adopt-intent`, `mctl`'s `POST /dispatch/tasks/:taskId/adopt-intent` (also behind `headless-mode`), **Apply to this run**, and the run's Intent pane showing the intent version a run reviews, whether it is behind, and the version each round was judged against. Off, no adoption is written, the routes answer 404 and the run's Intent pane shows none of that, while adoptions already written stay in force and stay listed. Not gated: the schema 132 migration. Also gates [Foreman's mismatch card](foreman.md#editable-intent-mismatch-preview): the verify prompt's intent review and operator-confirmed line, the Foreman-only `GET` and `POST /api/sessions/:id/intent/mismatch`, the draft call, and the gaps notice a Keep sends. Off, the verify prompt and Foreman's behaviour are as they were. Also gates phase 5: carry-over (a task's next conversation starts from its last applied intent unless its saved prompt was edited more recently) and Settings > Foreman's **Intent changes** list with `GET /api/intent-changes`; off, a new conversation seeds from its first instruction and the list and route are gone. | [The Intent tab (preview)](sessions.md#the-intent-tab-preview) |
 | `gemini-integration` | preview | Exposes Gemini on Google's Antigravity CLI across Setup (`agy-cli` and `agy-auth` for the Antigravity CLI's install, version and sign-in, plus `agy-mcp-trust` under Agent extensions to allow `mcp(mission-control/*)` in `~/.gemini/antigravity-cli/settings.json`), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new Gemini sessions on `agy acp --disable-telemetry`, its only runtime. On, it also offers Gemini as an Ensemble candidate and as a Resident harness (with agy's `mcp_config.json` servers in the Resident catalog), and delivers enabled skills to sessions, with optional global links in `~/.gemini/skills`. Nothing is registered machine-wide: each session receives Mission Control's MCP server at launch. Off, Gemini is hidden from new-selection controls, `agy-mcp-trust` is hidden and refused with 404, Gemini is refused at dispatch and refused when a Resident profile is saved or launched while stored choices remain retained and readable, and Mission Control's skill links are taken back out of `~/.gemini/skills` | [Configuration](configuration.md) |
 
@@ -517,7 +578,10 @@ filter, a row's Diff, a revert from the list and **Open** landing on the session
 running every judge again, and a change with no click shown behind on both tabs until
 **Apply to this run**.
 `e2e/specs/voice-flag-and-settings.spec.ts` checks the `voice` row, its Settings category and Setup
-family, and the voice state reaching the mode line. `e2e/specs/voice-call-sign.spec.ts` and
+family, and the voice state reaching the mode line. `e2e/specs/voice-default-on.spec.ts` checks an
+untouched install: the nine voice flags on under Advanced and Voice form fill off, Settings > Voice
+reading **Not listening**, the spoken-reply settings, the speech model waiting for **Download**,
+nothing downloaded, an explicit off that hides voice, and the voice What's new card. `e2e/specs/voice-call-sign.spec.ts` and
 `e2e/specs/voice-reference-name.spec.ts` check that the Call sign and Reference name fields appear
 with the flag and that the roster lists what they set.
 

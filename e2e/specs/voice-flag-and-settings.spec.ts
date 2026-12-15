@@ -10,6 +10,7 @@ import { beListener, enableVoice, say, sendHello, voiceToken, type Listener } fr
 import { formTurns, offered, releaseTurn } from "../fixtures/voice-form.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openFeatureFlagsAdvanced, setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // Voice addressing's first phase, end to end against the shipped registry: the flag row toggles,
 // the Voice category appears with it in every open window, a cancel window change persists across
@@ -261,8 +262,17 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
   test.setTimeout(120_000);
   let listener: Listener | null = null;
   try {
-    await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+    // Start with Voice enabled. voice-default-on.spec.ts covers an untouched installation.
+    await setFeatureFlag(daemon.baseURL, "voice", true);
+    await openFeatureFlagsAdvanced(page, daemon.baseURL);
     await expect(page.locator('[data-anchor="feature-flags/voice"]')).toContainText("Voice addressing");
+    await expect(flagToggle(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(voiceTab(page)).toBeVisible();
+    expect((await fetch(`${daemon.baseURL}/api/voice/config`)).status, "the voice API is open while the flag is on").toBe(200);
+
+    // The operator switches it off, an explicit choice that hides voice everywhere.
+    await flagToggle(page).click();
+    await expect(flagToggle(page)).toHaveAccessibleName("Voice addressing: off");
     await expect(flagToggle(page)).toHaveAttribute("aria-pressed", "false");
     await expect(rail(page).getByRole("tab", { name: "Feature flags" })).toBeVisible();
     await expect(voiceTab(page)).toHaveCount(0);
@@ -353,7 +363,7 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await expect(setupRow(peer, "dependency-voice-model")).toBeVisible();
     await peer.route("**/api/setup/checks*", () => { /* held: never answered */ });
     peerNavigations = 0;
-    await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+    await openFeatureFlagsAdvanced(page, daemon.baseURL);
     await flagToggle(page).click();
     await expect(flagToggle(page)).toHaveAccessibleName("Voice addressing: off");
     await expect(peer.locator("#setup-family-voice")).toHaveCount(0);
@@ -492,7 +502,8 @@ test("Voice form fill needs explicit opt-in and stops an in-flight turn on a liv
   await page.goto(daemon.baseURL + "/#/settings/feature-flags");
   const master = page.getByRole("checkbox", { name: /Enable all feature flags/ });
   await master.click();
-  // Fixture daemons start with Copilot and Achievements switched off, so Enable all asks first.
+  // Fixture daemons start with Copilot and Achievements switched off, and `enableVoice` switched
+  // prefix recovery and card fill off, so Enable all asks first.
   await page.getByRole("dialog", { name: "Enable all feature flags" }).getByRole("button", { name: "Keep them off" }).click();
   await expect(master).toBeEnabled();
   await expect(master).toBeChecked();

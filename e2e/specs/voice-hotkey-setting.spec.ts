@@ -12,6 +12,10 @@ test.use({ daemonEnv: fixtureSupervisorEnv });
 
 test("Voice settings records a chord, explains refusal, and follows call and key reports", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
+  // A sample plays during a detected call below. Spoken inbox announcements is on by default, and its
+  // Hold spoken replies during calls would keep that sample silent, so this test switches it off.
+  const announcementsOff = await page.request.put(daemon.baseURL + "/api/feature-flags", { data: { kind: "flag", id: "voice-spoken-replies", enabled: false } });
+  expect(announcementsOff.ok()).toBe(true);
   const listener = await beSpeaker(daemon, { holdPlayback: true });
   try {
     await page.goto(daemon.baseURL + "/#/settings/voice");

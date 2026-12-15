@@ -546,12 +546,11 @@ may have announced the tour meanwhile.
 It can only make a tour owed again, never mark one as seen, and a different browser does not
 see it.
 
-A tour whose entry needs a preview is offered only while that preview is on: **Practice voice**
-needs voice (`availableTourEntries` in `src/web/tour/entries.ts`), and the picker, the palette and
-Settings all list it from that one rule. Its announcement stays owed while voice is off, so the
-first picker opening with voice on makes it. The automatic opening also waits for the event
-stream's first snapshot, which carries the flags: deciding before it would read such a tour as
-unavailable and settle without announcing it.
+**Practice voice** appears in the picker, palette and Settings only when Voice is on
+(`availableTourEntries` in `src/web/tour/entries.ts`). While Voice is off, the announcement
+stays due until the first picker opening with Voice on. When a pending announcement depends on
+a feature flag, the startup picker waits for the first event stream snapshot. This lets it
+honor saved choices before it features a tour or records any announcements as seen.
 
 **Dismiss**, the close button, Escape, or the backdrop closes the picker for the current
 document. Refocusing, navigating, or reconnecting does not reopen it. **Browse tours** in
@@ -1534,7 +1533,7 @@ in Board and Console.
 **Settings → Display → Board card → Call sign** chooses how a session card shows the name voice
 answers to while Always-on is listening or the Push-to-talk shortcut is held: **Subtitle line** (the default), **Trailing badge**,
 **Leading chip**, **Edge tab** or **Off**. The card keeps the session's title in every style. It is
-offered while the Voice addressing preview is on, and a second preview card redraws as you pick.
+offered while the Voice addressing flag is on, and a second preview card redraws as you pick.
 See [Call signs on cards](voice.md#call-signs-on-cards). The attention inbox does not follow this
 choice: its rows and headers name the session and draw the call sign beside it in one fixed
 layout, described in [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).

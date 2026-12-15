@@ -99,11 +99,11 @@ test("an uninterrupted download makes the chosen voice ready without another cli
     await group.getByRole("link", { name: "What it restricts" }).focus();
     await expect(page.locator(".tooltip").filter({ hasText: "Read the model licence and its use restrictions" })).toBeVisible();
     await capture(group, "licence-tooltip");
-    await group.getByRole("combobox").selectOption({ label: "F4" });
+    await group.getByRole("combobox", { name: "Voice", exact: true }).selectOption({ label: "F4" });
     await expect(group.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "49");
     models.release();
     await expect(group.getByRole("status")).toHaveText("Mission Control voice F4 will speak.");
-    await expect(group.getByRole("combobox").locator("option:checked")).toHaveText("F4");
+    await expect(group.getByRole("combobox", { name: "Voice", exact: true }).locator("option:checked")).toHaveText("F4");
     await expect(group.getByRole("button", { name: /^Download/ })).toHaveCount(0);
   } finally { await speaker.exit(); }
 });
@@ -155,7 +155,7 @@ test("a Linux player omits the Mac group and keeps a restored missing system voi
     expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { speech: { voice: { engine: "system", id: "Ava" } } } })).ok()).toBe(true);
     await page.reload();
     await openVoiceTab(page, "Spoken replies");
-    await expect(group.getByRole("combobox").locator("option:checked")).toHaveText("Ava, not available");
+    await expect(group.getByRole("combobox", { name: "Voice", exact: true }).locator("option:checked")).toHaveText("Ava, not available");
     await expect(group.locator("optgroup[label=\"This Mac's voices\"]")).toHaveCount(0);
     await expect(group.getByRole("status")).toContainText("System Settings > Accessibility > Read & Speak");
     await expect(group.getByRole("button", { name: "Play sample" })).toBeDisabled();
@@ -171,7 +171,7 @@ test("a listener without playback keeps questions on screen even with F4 downloa
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     const group = page.getByRole("region", { name: "Spoken replies" });
     const play = group.getByRole("button", { name: "Play sample" });
-    const picker = group.getByRole("combobox");
+    const picker = group.getByRole("combobox", { name: "Voice", exact: true });
     await picker.selectOption({ label: "F4" });
     await expect(picker.locator("option:checked")).toHaveText("F4");
     await expect(group.getByText("Mission Control voices are not downloaded.")).toHaveCount(0);
@@ -208,8 +208,8 @@ test("Speak replies aloud stops a playing sample, keeps samples off until turned
     await expect(play).toBeDisabled();
     await expect(status).toHaveText("Spoken replies are off. Questions appear on screen. Turn on Speak replies aloud to hear them.");
     await expect(play).toHaveAccessibleDescription(/Spoken replies are off/);
-    await expect(group.getByRole("combobox"), "the voice can still be chosen while spoken replies are off").toBeEnabled();
-    await expect(group.getByRole("combobox").locator("option:checked")).toHaveText("Automatic: Fixture");
+    await expect(group.getByRole("combobox", { name: "Voice", exact: true }), "the voice can still be chosen while spoken replies are off").toBeEnabled();
+    await expect(group.getByRole("combobox", { name: "Voice", exact: true }).locator("option:checked")).toHaveText("Automatic: Fixture");
     await capture(group, "spoken-replies-off");
 
     await page.reload();
@@ -230,7 +230,7 @@ test("Play sample waits for the speech speed save and sends the saved speed to t
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     const group = page.getByRole("region", { name: "Spoken replies" });
-    const select = group.getByRole("combobox");
+    const select = group.getByRole("combobox", { name: "Voice", exact: true });
     const play = group.getByRole("button", { name: "Play sample" });
     await select.selectOption({ label: "Fixture (Enhanced)" });
     await group.getByRole("button", { name: /^Download/ }).click();
@@ -402,7 +402,7 @@ test("a refused voice save restores the standard Mac voice; a refused download k
   try {
     await openVoiceTab(page, "Spoken replies", daemon.baseURL);
     const group = page.getByRole("region", { name: "Spoken replies" });
-    const select = group.getByRole("combobox");
+    const select = group.getByRole("combobox", { name: "Voice", exact: true });
     const saved = async () => (await (await page.request.get(daemon.baseURL + "/api/voice/config")).json()).config.speech.voice;
     await select.selectOption({ label: "Samantha (Standard)" });
     await expect.poll(saved).toEqual({ engine: "system", id: "samantha" });
@@ -480,7 +480,7 @@ test("Stop interrupts a playing sample while the audition response is stalled", 
     await expect.poll(() => speaker.playing).toBe(true);
     const stop = group.getByRole("button", { name: "Stop" });
     await expect(stop).toBeEnabled({ timeout: 1500 });
-    await expect(group.getByRole("combobox")).toBeDisabled();
+    await expect(group.getByRole("combobox", { name: "Voice", exact: true })).toBeDisabled();
     await capture(group, "stop-pending-audition");
     const stopped = page.waitForRequest(request => request.url().endsWith("/api/voice/speech/stop"));
     await stop.click();
@@ -500,7 +500,7 @@ test("a stalled download request releases the picker and can be retried", async 
     const download = group.getByRole("button", { name: /^Download/ });
     await page.route("**/api/voice/speech/model/download", () => {}, { times: 1 });
     await download.click();
-    await expect(group.getByRole("combobox")).toBeDisabled();
+    await expect(group.getByRole("combobox", { name: "Voice", exact: true })).toBeDisabled();
     await expect(download).toBeEnabled({ timeout: 9000 });
     await expect(group.getByRole("alert")).toBeVisible();
     await download.click();
@@ -515,7 +515,7 @@ test("a refused cancellation keeps the F4 download in progress and allows Cancel
   const group = page.getByRole("region", { name: "Spoken replies" });
   const progress = group.getByRole("progressbar");
   const cancel = group.getByRole("button", { name: "Cancel" });
-  await group.getByRole("combobox").selectOption({ label: "F4" });
+  await group.getByRole("combobox", { name: "Voice", exact: true }).selectOption({ label: "F4" });
   await expect(progress).toHaveAttribute("aria-valuenow", "49");
 
   await page.route("**/api/voice/speech/model/download", route => {
@@ -526,7 +526,7 @@ test("a refused cancellation keeps the F4 download in progress and allows Cancel
   await expect(group.getByRole("alert")).toHaveText("Cancellation refused");
   await expect(progress).toBeVisible();
   await expect(progress).toHaveAttribute("aria-valuenow", "49");
-  await expect(group.getByRole("combobox").locator("option:checked")).toHaveText("F4, not available");
+  await expect(group.getByRole("combobox", { name: "Voice", exact: true }).locator("option:checked")).toHaveText("F4, not available");
   await expect(cancel).toBeEnabled();
   await capture(group, "cancel-refused");
 

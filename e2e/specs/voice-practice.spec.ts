@@ -9,7 +9,7 @@ import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { SKINS, textContrast } from "../fixtures/text-contrast.ts";
 import { holdToTalk, setupCards } from "../fixtures/voice-cards.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openVoiceTab } from "../fixtures/voice-settings.ts";
 import { beListener, enableVoice, sayAccepted, startSpeech } from "../fixtures/voice.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -322,7 +322,8 @@ async function expectLongRowWraps(page: Page, text: string, detail: string): Pro
   const row = table.getByRole("row").filter({ hasText: "then-look-at-this-very-long-unbroken-token" });
   await expect(row).toBeVisible();
   const cells = row.getByRole("cell");
-  await expect(cells.nth(1)).toHaveText(text);
+  // Settings > Voice adds the Fix a word button custom words (on by default) offers on a spoken row.
+  await expect(cells.nth(1)).toHaveAccessibleName(heardCellName(text));
   await expect(cells.nth(4)).toContainText(detail.trim());
   for (let at = 0; at < 5; at += 1) {
     const [scroll, client] = await cells.nth(at).evaluate((cell) => [cell.scrollWidth, cell.clientWidth]);

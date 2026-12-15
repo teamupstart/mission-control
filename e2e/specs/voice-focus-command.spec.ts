@@ -18,6 +18,7 @@ import {
   type FocusCase, type FocusOutcome,
 } from "../../test/fixtures/voice-focus-corpus.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // "focus Steve" ("switch to Steve", "swap to Steve"): open that agent's conversation and put the caret at the end of its message box,
 // from anywhere in the dashboard, sending nothing (docs/voice.md, "Focus a session by voice").
@@ -86,6 +87,8 @@ async function noMessagesSent(page: Page, daemon: DaemonHandle, before: Map<Sess
 }
 
 test("with voice off, focus Steve changes nothing", async ({ dashboard: page, daemon }) => {
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   const response = await fetch(daemon.baseURL + "/api/voice/focus-requests/none/claim", { method: "POST" });
   expect(response.status).toBe(404);
   await expect(page.locator(".voice-card")).toHaveCount(0);

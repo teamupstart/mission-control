@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { LlmRunnerId } from "@shared/llm.ts";
 import type { AgentType } from "@shared/types.ts";
-import type { VoiceConfig } from "@shared/voice.ts";
+import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import {
   acceptVoiceAnswer,
   effectiveDecisionProvider,
@@ -16,6 +16,7 @@ import {
   type VoiceQuestion,
   type VoiceQuestionAnswer,
 } from "@shared/voice-decide.ts";
+import { getFeatureFlagsConfig } from "../feature-flags/index.ts";
 import { llmJobRunner } from "../llm/config.ts";
 import { runJobStructured } from "../llm/jobs.ts";
 import { createLimiter, parseModelReply } from "../llm/structured.ts";
@@ -55,6 +56,11 @@ export interface VoiceDecider {
 
 export { VOICE_ROUTING_JOB_RUNGS };
 
+/** Neither the shipped default nor Enable all records the operator's consent to send speech. */
+export function voiceModelRoutingAllowed(): boolean {
+  return getFeatureFlagsConfig().overrides[VOICE_FLAG] === true;
+}
+
 /** The provider the job runs on for these agents: theirs when they share one, else the job's. */
 export function voiceRoutingRunner(agents: readonly AgentType[], jobRunner: LlmRunnerId): LlmRunnerId {
   // oxlint-disable-next-line repository/agent-comparison -- The decision service preserves provider selection for a homogeneous roster.
@@ -67,7 +73,7 @@ export function voiceRoutingRunner(agents: readonly AgentType[], jobRunner: LlmR
 /** What the job is handed: the provider it runs on, and the time left in the step. */
 export type VoiceRoutingJob = (
   questions: readonly VoiceQuestion[],
-  run: { runner: LlmRunnerId; timeoutMs: number; signal?: AbortSignal },
+  run: { runner: LlmRunnerId; timeoutMs: number; signal?: AbortSignal; routingAllowed?: () => boolean },
 ) => Promise<RawVoiceAnswers>;
 
 /** The job's whole reply. Choices are free strings here; membership is checked after mapping. */
@@ -77,6 +83,9 @@ const VoiceRoutingReplySchema = z.object({
 
 /** One call that needs a slot waits for it inside the step's deadline, never outside it. */
 const jobLimit = createLimiter(2);
+class RoutingDisabled extends Error {
+  constructor() { super("Voice model routing is off."); }
+}
 
 /**
  * The job as the daemon runs it: one attempt, thinking off, schema enforced by the provider.
@@ -87,6 +96,8 @@ export const runVoiceRoutingJob: VoiceRoutingJob = (questions, run) => {
   const until = performance.now() + run.timeoutMs;
   return jobLimit(() => {
     run.signal?.throwIfAborted();
+    // A queued request can outlive the operator's opt-in.
+    if (run.routingAllowed?.() === false) throw new RoutingDisabled();
     return runVoiceRoutingJobNow(questions, run.runner, until - performance.now(), run.signal);
   });
 };
@@ -120,6 +131,7 @@ async function runVoiceRoutingJobNow(
 }
 
 export interface VoiceDeciderDeps {
+  routingAllowed(): boolean;
   config(): Pick<VoiceConfig, "decisionProvider">;
   savedKeys(): Partial<Record<VoiceKeyProvider, string>>;
   env(): NodeJS.ProcessEnv;
@@ -195,6 +207,8 @@ export function createVoiceDecider(deps: VoiceDeciderDeps): VoiceDecider {
   return {
     async ask(questions, options = { agents: [] }) {
       if (questions.length === 0) return { rung: "none", answers: [], detail: "no questions" };
+      const manual = () => ({ rung: "none" as const, answers: voiceAnswersUnsure(questions), detail: "model routing is off" });
+      if (!deps.routingAllowed()) return manual();
       const startedAt = Math.min(options.startedAt ?? Infinity, now());
       const deadline = startedAt + (deps.deadlineMs ?? VOICE_MODEL_STAGE_DEADLINE_MS);
       const notes: string[] = [];
@@ -209,18 +223,23 @@ export function createVoiceDecider(deps: VoiceDeciderDeps): VoiceDecider {
         const providerDeadline = Math.min(deadline, startedAt + (deps.providerTimeoutMs ?? VOICE_DECISION_PROVIDER_TIMEOUT_MS));
         try {
           const raw = await withinVoiceDeadline(
-            requestSignal => deps.providers[provider].ask(questions, { key, signal: requestSignal, fetch: deps.fetch }),
+            requestSignal => {
+              if (!deps.routingAllowed()) throw new RoutingDisabled();
+              return deps.providers[provider].ask(questions, { key, signal: requestSignal, fetch: deps.fetch });
+            },
             providerDeadline,
             now,
             { signal },
           );
           return { rung: provider, answers: accept(questions, raw, VOICE_CONFIDENCE_FLOOR), detail: `${label} answered` };
         } catch (error) {
+          if (error instanceof RoutingDisabled) return manual();
           notes.push(`${label} ${describe(error)}`);
         }
       }
 
       if (signal?.aborted) return { rung: "none", answers: voiceAnswersUnsure(questions), detail: "cancelled" };
+      if (!deps.routingAllowed()) return manual();
       const runner = voiceRoutingRunner(options.agents, deps.jobRunner());
       const rung = rungs[runner];
       if (!rung.enabled) {
@@ -230,11 +249,12 @@ export function createVoiceDecider(deps: VoiceDeciderDeps): VoiceDecider {
       }
       try {
         const raw = await withinVoiceDeadline(jobSignal => deps.job(questions, {
-          runner, timeoutMs: Math.max(0, Math.floor(deadline - now())), signal: jobSignal,
+          runner, timeoutMs: Math.max(0, Math.floor(deadline - now())), signal: jobSignal, routingAllowed: deps.routingAllowed,
         }), deadline, now, { signal });
         notes.push(`job on ${runner} answered`);
         return { rung: "job", answers: accept(questions, raw, rung.floor), detail: notes.join("; ") };
       } catch (error) {
+        if (error instanceof RoutingDisabled) return manual();
         notes.push(`job on ${runner} ${error instanceof Expired ? "timed out" : "failed"}`);
         return { rung: "none", answers: voiceAnswersUnsure(questions), detail: notes.join("; "), failed: true };
       }
@@ -245,6 +265,7 @@ export function createVoiceDecider(deps: VoiceDeciderDeps): VoiceDecider {
 /** The real rungs: the saved keys, the daemon's environment, both providers and the job. */
 export function defaultVoiceDecider(): VoiceDecider {
   return createVoiceDecider({
+    routingAllowed: voiceModelRoutingAllowed,
     config: () => getVoiceConfig(),
     savedKeys: () => savedDecisionKeys() ?? {},
     env: () => process.env,

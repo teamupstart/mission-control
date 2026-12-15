@@ -24,6 +24,11 @@ const {
   markPendingTurnUncertain,
 } = await import("../src/server/db.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+// Every case here that turns spoken replies on has a session voice able to speak, the only time an
+// operator turn carries its request line (`operatorRequestsMarked`). The case without one says so.
+const { voiceStateStore } = await import("../src/server/voice/state.ts");
+let spokenAnswersUnavailable: string | null = null;
+voiceStateStore.spokenAnswersUnavailable = () => spokenAnswersUnavailable;
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -2004,8 +2009,11 @@ for (const bindFirst of [false, true]) {
   test(`a pre-binding SDK send keeps its receipt through PID restore (binding ${bindFirst ? "before" : "after"} confirmation)`, async t => {
     const { closeDb, openDb } = await import("../src/server/db.ts");
     const { stageWrittenReply, scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
-    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
-    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
+    // A spoken answer needs Voice addressing as well as spoken replies.
+    for (const flag of ["voice", "voice-spoken-replies"] as const) {
+      applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: false }));
+    }
     const registry = new Registry();
     const id = "sdk:pre-bind-" + bindFirst;
     const native = "conversation-" + bindFirst;
@@ -4881,4 +4889,22 @@ test("a preface the daemon owes is put ahead of the operator's words at claim, a
   assert.equal(f.calls[1], "And the docs?", "a turn with nothing owed goes out as written");
   assert.equal(prefaced.length, 2, "asked once per claimed turn");
   f.manager.stop();
+});
+
+test("with spoken replies on but no voice able to speak, an operator turn is delivered with the operator's words alone", async t => {
+  const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  spokenAnswersUnavailable = "Mission Control voices are not downloaded.";
+  t.after(() => { spokenAnswersUnavailable = null; });
+  const f = sdkFixture("no-voice-to-speak", async () => "started");
+  t.after(() => f.manager.stop());
+  idle(f.registry, f.id);
+  const turn = f.manager.submit(f.id, "check the build", true);
+  assert.ok(turn.pendingTurn);
+  await until(() => f.calls.length > 0, "delivery of the typed turn");
+  assert.equal(f.calls.at(-1), "check the build", "no request line and no spoken_reply ask");
+  assert.equal(parseRequestLine(f.calls.at(-1)!), null);
 });

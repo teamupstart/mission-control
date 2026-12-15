@@ -13,3 +13,12 @@ export async function openVoiceTab(page: Page, name: VoiceSettingsTab, baseURL?:
   await tab.click();
   await expect(tab).toHaveAttribute("aria-selected", "true");
 }
+
+/**
+ * The accessible name of a Recently heard row's Heard cell: the words heard, then the Fix a word
+ * button that Voice custom words (on by default) adds to every spoken row. A typed row, or one read
+ * with custom words switched off, has the words alone.
+ */
+export function heardCellName(text: string): RegExp {
+  return new RegExp("^" + text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "( Fix a word)?$");
+}

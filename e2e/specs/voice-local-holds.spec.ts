@@ -4,7 +4,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { captureCard, holdToTalk, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { beListener, beVoiceShortcut, enableVoice, listenerDirective, say, submitDirectHold } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 test("Push-to-talk arms the desktop listener by default and honors an explicit opt-out", async ({ daemon, dashboard: page }) => {
   await enableVoice(daemon);
@@ -124,7 +124,7 @@ test("a push-to-talk hold of only one or two fillers is ignored like Always-on, 
     await openVoiceTab(page, "Recently heard", daemon.baseURL);
     const history = page.getByRole("region", { name: "Recently heard" });
     for (const text of FILLER_ONLY_HOLDS) {
-      const row = history.getByRole("row").filter({ has: page.getByText(text, { exact: true }) });
+      const row = history.getByRole("row").filter({ has: page.getByRole("cell", { name: heardCellName(text) }) });
       await expect(row).toHaveCount(1);
       await expect(row).toContainText("no opening name");
       await expect(row).toContainText("Not routed");

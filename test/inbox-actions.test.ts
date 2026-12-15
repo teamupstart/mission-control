@@ -28,6 +28,7 @@ import {
 } from "../src/shared/inbox.ts";
 import type { ReviewItem } from "../src/shared/types.ts";
 import { ResidentNamesContext, VoiceHintsContext } from "../src/web/lib/agent-names.ts";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { AgentNameWithCallSign, InboxActionButton, SpokenHint } from "../src/web/components/AgentName.tsx";
 import { VoiceAnswersContext } from "../src/web/lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../src/web/lib/voice-roster.ts";
@@ -187,7 +188,11 @@ const withOptions: ReviewItem = {
   decisions: [{ id: "q", question: question.title, options: [{ id: "o0", label: "biome" }, { id: "o1", label: "eslint" }] }],
 };
 
-function card(review: ReviewItem, flags: { voice?: boolean; resident?: boolean; namesAsker?: boolean } = {}): string {
+/**
+ * The question card. Voice card fill is on by default and drops the call sign from the hints; these
+ * tests are about the named hints, so the card renders with it switched off unless `cardFill` is set.
+ */
+function card(review: ReviewItem, flags: { voice?: boolean; resident?: boolean; namesAsker?: boolean; cardFill?: boolean } = {}): string {
   const session = mkSession({ id: "s1", name: "lint-session", task: mkTaskSummary({ id: "t1", title: "Add a linter" }) });
   const runs = flags.resident
     ? [{ taskId: "t1", settings: { identity: { name: "Linter watcher" }, board: { colorId: "violet" } } }]
@@ -197,8 +202,9 @@ function card(review: ReviewItem, flags: { voice?: boolean; resident?: boolean; 
   const questionCard = createElement(VoiceRosterContext.Provider, { value: roster },
     createElement(VoiceAnswersContext.Provider, { value: flags.voice ? { answers: new Map() } : null }, createElement(ReviewCard, { review, session, namesAsker: flags.namesAsker })));
   return renderToStaticMarkup(
-    createElement(ResidentNamesContext.Provider, { value: runs },
-      voice(flags.voice ?? false, questionCard)),
+    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides: { "voice-card-fill": flags.cardFill ?? false } } },
+      createElement(ResidentNamesContext.Provider, { value: runs },
+        voice(flags.voice ?? false, questionCard))),
   );
 }
 
@@ -226,6 +232,8 @@ test("a question card's spoken hints address the agent, and stay hidden until vo
   for (const review of [question, withOptions]) assert.doesNotMatch(card(review), /vh-foot|av-key/);
   const open = card(question, { voice: true, resident: true });
   assert.match(open, /Say <q>Linter watcher, my answer is …<\/q> to answer in your own words/);
+  assert.doesNotMatch(card(question, { voice: true, resident: true, cardFill: true }), /Linter watcher, my answer is/,
+    "with card fill on, as it is by default, the hint drops the call sign");
   const options = card(withOptions, { voice: true, resident: true });
   assert.match(options, /Say <q>Linter watcher, option B<\/q> to select an option/);
   assert.doesNotMatch(options, /in your own words/);

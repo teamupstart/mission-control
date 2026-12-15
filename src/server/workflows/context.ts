@@ -1169,43 +1169,77 @@ function summarySupportedByKeptRejections(
 const CONSEQUENCE_CONNECTIVE = /^(?:so|therefore|thus|hence|consequently|meaning|which|that)\b/i;
 
 const GENERIC_SUMMARY_LEAD_IN = /^(?:pull request draft|pr draft|draft|preflight)\s+(?:needs changes|failed|has issues|requires updates|cannot pass)$/i;
+const REJECTION_ACTION_VERB = /\b(?:remove|drop|delete|omit|exclude|strip|revert|undo|rollback)\b/i;
 
-function extractRequirementWords(text: string): Set<string> {
-  const normalized = text
+function normalizedOrderedPhrase(text: string): string {
+  return text
     .toLowerCase()
     .replace(/['’]/g, "")
-    .replace(/[^a-z0-9]+/g, " ");
-  const words = new Set<string>();
-  for (const word of normalized.split(/\s+/)) {
-    if (!word) continue;
-    if (TOPIC_STOPWORDS.has(word)) continue;
-    // Keep short alphanumeric identifiers (e.g. v1, v2, 1, 2) so versioned requirements stay distinct.
-    if (word.length >= 3 || /\d/.test(word)) {
-      words.add(word);
-    }
-  }
-  return words;
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word && word !== "the" && word !== "a" && word !== "an" && word !== "section" && word !== "field")
+    .join(" ");
+}
+
+function phraseContainsContiguous(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  if (haystack === needle) return true;
+  if (needle.split(" ").length < 2) return false;
+  return ` ${haystack} `.includes(` ${needle} `);
+}
+
+function identifierTokens(phrase: string): string[] {
+  return [...new Set(phrase.split(" ").filter((word) => /\d/.test(word)))].sort();
 }
 
 function deterministicSummaryClauseCoveredByKept(
   clauseItem: PullRequestDraftFinding,
   kept: readonly PullRequestDraftFinding[],
 ): boolean {
-  const clauseWords = extractRequirementWords(clauseItem.detail);
-  if (clauseWords.size === 0) return false;
-  const clauseIdentifiers = [...clauseWords].filter((word) => /\d/.test(word));
+  const clausePhrase = normalizedOrderedPhrase(clauseItem.detail);
+  if (!clausePhrase) return false;
+  const clauseIds = identifierTokens(clausePhrase);
   return kept.some((existing) => {
-    const existingWords = extractRequirementWords(`${existing.title}\n${existing.detail}\n${existing.requiredAction}`);
-    for (const word of clauseWords) {
-      if (!existingWords.has(word)) return false;
+    const existingIds = identifierTokens(
+      normalizedOrderedPhrase(`${existing.title} ${existing.detail} ${existing.requiredAction}`),
+    );
+    if (clauseIds.length !== existingIds.length || clauseIds.some((id, i) => id !== existingIds[i])) {
+      return false;
     }
-    const existingIdentifiers = [...existingWords].filter((word) => /\d/.test(word));
-    // Never suppress a clause when either side carries a version/number qualifier the other lacks.
-    if (clauseIdentifiers.length !== existingIdentifiers.length) return false;
-    for (const id of existingIdentifiers) {
-      if (!clauseWords.has(id)) return false;
+    const existingTitle = normalizedOrderedPhrase(existing.title);
+    const existingDetail = normalizedOrderedPhrase(existing.detail);
+    const existingAction = normalizedOrderedPhrase(existing.requiredAction);
+    return (
+      phraseContainsContiguous(clausePhrase, existingTitle)
+      || phraseContainsContiguous(clausePhrase, existingDetail)
+      || phraseContainsContiguous(clausePhrase, existingAction)
+    );
+  });
+}
+
+function clauseRestatesDiscardedRejection(
+  clause: string,
+  discardedFindings: readonly PullRequestDraftFinding[],
+): boolean {
+  if (discardedFindings.length === 0) return false;
+  const clausePhrase = normalizedOrderedPhrase(clause);
+  const clauseTokens = extractTopicTokens(clause);
+  const isRemovalAction = REJECTION_ACTION_VERB.test(clause);
+  return discardedFindings.some((finding) => {
+    if (clausePhrase && (
+      normalizedOrderedPhrase(finding.title) === clausePhrase
+      || normalizedOrderedPhrase(finding.detail) === clausePhrase
+      || normalizedOrderedPhrase(finding.requiredAction) === clausePhrase
+    )) {
+      return true;
     }
-    return true;
+    if (!isRemovalAction || clauseTokens.size === 0) return false;
+    const findingTokens = extractTopicTokens(`${finding.title}\n${finding.detail}\n${finding.requiredAction}`);
+    for (const token of clauseTokens) {
+      if (findingTokens.has(token)) return true;
+    }
+    return false;
   });
 }
 
@@ -1213,7 +1247,7 @@ function deterministicSummaryClauseCoveredByKept(
  * Extract independent non-rejection actionable requirements from a `needs_changes` summary
  * whenever attribution enforcement will replace the summary, so filtering unsupported
  * operator-rejection claims never silently waives unrelated mandatory draft requirements
- * (e.g. a missing Migration Note).
+ * (e.g. a missing Migration Note or an accessibility screenshot for the same subject).
  */
 function extractIndependentSummaryRequirements(
   summary: string,
@@ -1224,22 +1258,23 @@ function extractIndependentSummaryRequirements(
     .flatMap((sentence) => {
       const trimmed = sentence.trim();
       if (!trimmed) return [];
-      if (!textClaimsOperatorRejection(trimmed)) return [trimmed];
+      if (!textClaimsOperatorRejection(trimmed)) {
+        if (!REJECTION_ACTION_VERB.test(trimmed)) return [trimmed];
+        return trimmed
+          .split(/\s*;\s*|\s*,\s*(?:and|but|while|however|also)\s+/i)
+          .map((part) => part.trim())
+          .filter(Boolean);
+      }
       return trimmed
         .split(/\s*;\s*|\s*,\s*(?:and|but|while|however|also)\s+|\s+(?:and|but|while)\s+/i)
         .map((part) => part.trim())
         .filter(Boolean);
     });
-  const rejectionTokens = new Set<string>();
+  const summaryRejectionTokens = new Set<string>();
   for (const clause of clauses) {
     if (!textClaimsOperatorRejection(clause)) continue;
     for (const token of extractTopicTokens(clause)) {
-      rejectionTokens.add(token);
-    }
-  }
-  for (const discardedFinding of discardedFindings) {
-    for (const token of extractTopicTokens(`${discardedFinding.title}\n${discardedFinding.detail}\n${discardedFinding.requiredAction}`)) {
-      rejectionTokens.add(token);
+      summaryRejectionTokens.add(token);
     }
   }
   const independent: PullRequestDraftFinding[] = [];
@@ -1250,14 +1285,17 @@ function extractIndependentSummaryRequirements(
     if (!cleaned || textClaimsOperatorRejection(cleaned) || GENERIC_SUMMARY_LEAD_IN.test(cleaned)) continue;
     const tokens = extractTopicTokens(cleaned);
     if (tokens.size === 0) continue;
-    let overlapsRejection = false;
-    for (const token of tokens) {
-      if (rejectionTokens.has(token)) {
-        overlapsRejection = true;
-        break;
+    if (clauseRestatesDiscardedRejection(cleaned, discardedFindings)) continue;
+    if (summaryRejectionTokens.size > 0 && REJECTION_ACTION_VERB.test(cleaned)) {
+      let overlapsSummaryRejection = false;
+      for (const token of tokens) {
+        if (summaryRejectionTokens.has(token)) {
+          overlapsSummaryRejection = true;
+          break;
+        }
       }
+      if (overlapsSummaryRejection) continue;
     }
-    if (overlapsRejection) continue;
     const sentence = cleaned.endsWith(".") ? cleaned : `${cleaned}.`;
     const title = cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
     independent.push({
@@ -1425,6 +1463,7 @@ export function enforcePullRequestDraftAttribution(
       summarySupported = summarySupportedByKeptRejections(assessment.summary, keptRejectionDecisions);
     }
   }
+  const discardedFindings = [...discarded];
   if (!summarySupported && discarded.length === 0) {
     discarded.push({
       title: "Unsupported operator-rejection summary",
@@ -1436,7 +1475,7 @@ export function enforcePullRequestDraftAttribution(
   if (!summarySupported || discarded.length > 0) {
     const summaryIndependent = audit
       ? audit.summaryIndependentRequirements.filter((item) => !findingClaimsOperatorRejection(item))
-      : extractIndependentSummaryRequirements(assessment.summary, discarded);
+      : extractIndependentSummaryRequirements(assessment.summary, discardedFindings);
     const requirementKey = (item: Pick<PullRequestDraftFinding, "title" | "detail" | "requiredAction">) =>
       JSON.stringify([
         item.title.trim().toLowerCase(),

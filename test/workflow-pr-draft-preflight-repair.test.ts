@@ -2575,6 +2575,84 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
   assert.equal(distinctVersionedRequirements.findings?.length, 2);
   assert.ok(distinctVersionedRequirements.findings?.some((f) => /v1/.test(f.title)));
   assert.ok(distinctVersionedRequirements.findings?.some((f) => /v2/.test(f.title)));
+
+  // Deterministic (no-audit) path: v1 vs v2 compatibility tests AND directional requirements using
+  // the same words (SQLite->PostgreSQL vs PostgreSQL->SQLite) both survive summary rebuilding.
+  const noAuditVersioned = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Add v2 compatibility test.",
+    findings: [
+      {
+        title: "Add v1 compatibility test",
+        detail: "Add v1 compatibility test.",
+        requiredAction: "Add v1 compatibility test.",
+      },
+      {
+        title: "Remove What's New card",
+        detail: "Operator skipped the What's New card.",
+        requiredAction: "Remove the What's New card.",
+        claimsOperatorRejection: true,
+      },
+    ],
+  }, []);
+  assert.equal(noAuditVersioned.verdict, "needs_changes");
+  assert.equal(noAuditVersioned.findings?.length, 2);
+  assert.ok(noAuditVersioned.findings?.some((f) => /v1/.test(f.detail)));
+  assert.ok(noAuditVersioned.findings?.some((f) => /v2/.test(f.detail)));
+
+  const noAuditDirectional = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Test migration from PostgreSQL to SQLite.",
+    findings: [
+      {
+        title: "Test migration from SQLite to PostgreSQL",
+        detail: "Test migration from SQLite to PostgreSQL.",
+        requiredAction: "Test migration from SQLite to PostgreSQL.",
+      },
+      {
+        title: "Remove What's New card",
+        detail: "Operator skipped the What's New card.",
+        requiredAction: "Remove the What's New card.",
+        claimsOperatorRejection: true,
+      },
+    ],
+  }, []);
+  assert.equal(noAuditDirectional.verdict, "needs_changes");
+  assert.equal(noAuditDirectional.findings?.length, 2);
+  assert.ok(noAuditDirectional.findings?.some((f) => /SQLite to PostgreSQL/i.test(f.detail)));
+  assert.ok(noAuditDirectional.findings?.some((f) => /PostgreSQL to SQLite/i.test(f.detail)));
+
+  // Shared subject with a discarded rejection (e.g. accessibility screenshot for the What's New card)
+  // must NOT be waived while exact restatements of the rejected removal action are still removed.
+  const sharedSubjectKept = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Attach an accessibility screenshot for the What's New card.",
+    findings: [{
+      title: "Remove What's New card",
+      detail: "Operator skipped the What's New card.",
+      requiredAction: "Remove the What's New card.",
+      claimsOperatorRejection: true,
+    }],
+  }, []);
+  assert.equal(sharedSubjectKept.verdict, "needs_changes");
+  assert.equal(sharedSubjectKept.findings?.length, 1);
+  assert.match(sharedSubjectKept.findings?.[0]?.detail ?? "", /accessibility screenshot/i);
+
+  // Synthetic "Unsupported operator-rejection summary" entry added when no structured finding was
+  // discarded must NOT suppress independent mandatory requirements in that summary.
+  const noDiscardedFindingSummaryReq = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Operator skipped the What's New card, and the Migration Note is missing.",
+    findings: [{
+      title: "Missing test command",
+      detail: "Verification section is blank.",
+      requiredAction: "Add the focused test command.",
+    }],
+  }, []);
+  assert.equal(noDiscardedFindingSummaryReq.verdict, "needs_changes");
+  assert.equal(noDiscardedFindingSummaryReq.findings?.length, 2);
+  assert.ok(noDiscardedFindingSummaryReq.findings?.some((f) => /Migration Note/i.test(f.detail)));
+  assert.equal(noDiscardedFindingSummaryReq.discardedUnsupportedFindings?.length, 1);
 });
 
 test("schema 148 upgrade backfills active running task ownership for pre-upgrade reviews and Foreman episodes", () => {

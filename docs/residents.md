@@ -112,9 +112,11 @@ editable, archivable, and never touched by an upgrade. Every saved profile also 
 **Duplicate**.
 
 With **Resident model fallback** on, as it is by default, Sidekick, Agent Shepherd,
-Bug Fix Inspector, and [Copilot](copilot.md#model-fallback) switch to **GPT-6.1 Terra on Codex at
-extra-high effort** when Claude reports an account usage or spend limit during a turn. The
-fallback requires Codex. Sidekick, Agent Shepherd, and Bug Fix Inspector require Claude Code
+Bug Fix Inspector, and [Copilot](copilot.md#model-fallback) can switch to **GPT-6.1 Terra on Codex
+at extra-high effort** when Claude reports an account usage or spend limit during a turn. The move
+happens only when Codex is installed and signed in and stays within the loop's caps; otherwise the
+run stays on Claude and shows "Fallback blocked", as [Model fallback](#model-fallback) describes.
+Sidekick, Agent Shepherd, and Bug Fix Inspector require Claude Code
 for their initial launch.
 
 Sidekick, Agent Shepherd and Copilot default to [all native sources](#all-native-sources)

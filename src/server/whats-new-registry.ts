@@ -6,11 +6,19 @@ import {
   TRUSTED_FOLDERS_FLAG_ID,
   WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
-import { VOICE_FLAG, VOICE_FORM_FILL_FLAG } from "@shared/voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FLAG, VOICE_FORM_FILL_FLAG } from "@shared/voice.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
 export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
+  {
+    id: "voice-conversation-lets-talk",
+    introducedIn: "2.6.0",
+    featureFlag: VOICE_CONVERSATION_FLAG,
+    illustration: "voice",
+    title: "Start or switch conversations by name",
+    body: "Hold your Push-to-talk shortcut, say “Sidekick, let’s talk” and release. Voice skips leading fillers like “um” and “hmm” and connects you without sending the command as a message.",
+  },
   {
     id: "workflow-judge-repair-limits-preview",
     introducedIn: "2.6.0",

@@ -54,6 +54,22 @@ export interface WorktreesState {
 /** What a configuration save came to: saved, or refused with the daemon's reason. */
 export type WorktreeSaveResult = { ok: true } | { ok: false; error: string };
 
+/**
+ * Editable day-count draft synchronized with its saved value.
+ *
+ * Resets only when `savedDays` changes, so ordinary refreshes preserve unsaved edits without
+ * remounting sibling sections via numeric React keys.
+ */
+export function useSavedDaysDraft(savedDays: number): [string, (next: string) => void] {
+  const [prevSavedDays, setPrevSavedDays] = useState(savedDays);
+  const [draft, setDraft] = useState(() => String(savedDays));
+  if (savedDays !== prevSavedDays) {
+    setPrevSavedDays(savedDays);
+    setDraft(String(savedDays));
+  }
+  return [draft, setDraft];
+}
+
 /** An accepted Execute, shown until an inventory read that began after it lands. */
 interface SubmittedOperation {
   view: WorktreeOperationView;

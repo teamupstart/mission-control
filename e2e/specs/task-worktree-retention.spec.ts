@@ -419,3 +419,115 @@ test("a retention window under seven days can be saved and is read back", async 
     await retention.screenshot({ path: join(EVIDENCE, "retention-3-days.png"), animations: "disabled" });
   }
 });
+
+test("matching day counts across retention, recovery diffs, and automatic cleanup render each section once across re-renders", async ({ dashboard, daemon }) => {
+  for (const id of ["automatic-worktree-cleanup", "managed-session-completion"]) {
+    expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+      data: { kind: "flag", id, enabled: true },
+    })).ok()).toBe(true);
+  }
+
+  await dashboard.setViewportSize({ width: 1280, height: 1400 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+
+  const retention = dashboard.getByRole("region", { name: "Task worktree retention" });
+  const recovery = dashboard.getByRole("region", { name: "Recovery diffs" });
+  const cleanup = dashboard.getByRole("region", { name: "Automatic cleanup" });
+
+  await expect(retention).toHaveCount(1);
+  await expect(recovery).toHaveCount(1);
+  await expect(cleanup).toHaveCount(1);
+
+  const retentionInput = retention.getByRole("spinbutton", { name: "Retention window (days)" });
+  const recoveryInput = recovery.getByRole("spinbutton", { name: "Recovery diff retention (days)" });
+  const holdInput = cleanup.getByRole("spinbutton", { name: "Keep removed leftovers (days)" });
+
+  await expect(retentionInput).toHaveValue("7");
+  await expect(recoveryInput).toHaveValue("14");
+  await expect(holdInput).toHaveValue("3");
+
+  // Match Automatic cleanup's 3-day default on both retention windows, then trigger several
+  // re-renders through ordinary refreshes. Colliding numeric keys on sibling sections caused
+  // React to orphan and re-insert earlier sections on every render.
+  await retentionInput.fill("3");
+  const savedRetention = dashboard.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("/worktrees/config"));
+  await retention.getByRole("button", { name: "Save retention" }).click();
+  expect((await savedRetention).ok()).toBe(true);
+
+  await recoveryInput.fill("3");
+  const savedRecovery = dashboard.waitForResponse((r) => r.request().method() === "PUT" && r.url().includes("/worktrees/config"));
+  await recovery.getByRole("button", { name: "Save recovery retention" }).click();
+  expect((await savedRecovery).ok()).toBe(true);
+
+  const refreshButton = dashboard.getByRole("button", { name: "Refresh", exact: true });
+  for (let i = 0; i < 4; i += 1) {
+    const refreshed = dashboard.waitForResponse((r) =>
+      r.request().method() === "GET" && new URL(r.url()).pathname === "/api/worktrees");
+    await refreshButton.click();
+    expect((await refreshed).ok()).toBe(true);
+  }
+
+  await expect(retention).toHaveCount(1);
+  await expect(recovery).toHaveCount(1);
+  await expect(cleanup).toHaveCount(1);
+  await expect(retentionInput).toHaveValue("3");
+  await expect(recoveryInput).toHaveValue("3");
+  await expect(holdInput).toHaveValue("3");
+
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await dashboard.mouse.move(0, 0);
+    await retention.scrollIntoViewIfNeeded();
+    await dashboard.screenshot({ path: join(EVIDENCE, "retention-no-duplicate.png"), animations: "disabled" });
+  }
+
+  // Unsaved edits must survive a refresh when the saved server values have not changed.
+  await retentionInput.fill("11");
+  await recoveryInput.fill("22");
+  await holdInput.fill("9");
+  const unchangedRefresh = dashboard.waitForResponse((r) =>
+    r.request().method() === "GET" && new URL(r.url()).pathname === "/api/worktrees");
+  await refreshButton.click();
+  expect((await unchangedRefresh).ok()).toBe(true);
+
+  await expect(retention).toHaveCount(1);
+  await expect(recovery).toHaveCount(1);
+  await expect(cleanup).toHaveCount(1);
+  await expect(retentionInput).toHaveValue("11");
+  await expect(recoveryInput).toHaveValue("22");
+  await expect(holdInput).toHaveValue("9");
+
+  // External updates to another shared day count still sync every draft input cleanly without
+  // duplicating any sibling section.
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/worktrees/config`, {
+    data: { taskRetentionDays: 5, recoveryDiffRetentionDays: 5, automaticCleanup: { holdDays: 5 } },
+  })).ok()).toBe(true);
+  const synced = dashboard.waitForResponse((r) =>
+    r.request().method() === "GET" && new URL(r.url()).pathname === "/api/worktrees");
+  await refreshButton.click();
+  expect((await synced).ok()).toBe(true);
+
+  await expect(retention).toHaveCount(1);
+  await expect(recovery).toHaveCount(1);
+  await expect(cleanup).toHaveCount(1);
+  await expect(retentionInput).toHaveValue("5");
+  await expect(recoveryInput).toHaveValue("5");
+  await expect(holdInput).toHaveValue("5");
+
+  // With only Automatic cleanup enabled (the exact two-section layout where matching 3-day
+  // values collide), Task worktree retention still stays rendered once across refreshes.
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "managed-session-completion", enabled: false },
+  })).ok()).toBe(true);
+  await expect(recovery).toHaveCount(0);
+  for (let i = 0; i < 3; i += 1) {
+    const refreshed = dashboard.waitForResponse((r) =>
+      r.request().method() === "GET" && new URL(r.url()).pathname === "/api/worktrees");
+    await refreshButton.click();
+    expect((await refreshed).ok()).toBe(true);
+  }
+  await expect(retention).toHaveCount(1);
+  await expect(cleanup).toHaveCount(1);
+  await expect(retentionInput).toHaveValue("5");
+  await expect(holdInput).toHaveValue("5");
+});

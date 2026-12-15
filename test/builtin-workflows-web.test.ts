@@ -175,7 +175,10 @@ test("a built-in's settings rail leaves only the repair rounds editable", async 
   }));
 
   const html = render(shipped);
-  const inputs = [...html.matchAll(/<(input|select|textarea)\b[^>]*>/g)].map((match) => match[0]);
+  // Radio buttons inherit disabled from their fieldset.
+  assert.match(html, /<fieldset [^>]*disabled=""><legend>Evidence preflight<\/legend>/);
+  const enabledGroups = html.replace(/<fieldset [^>]*disabled="">.*?<\/fieldset>/gs, "");
+  const inputs = [...enabledGroups.matchAll(/<(input|select|textarea)\b[^>]*>/g)].map((match) => match[0]);
   const live = inputs.filter((tag) => !/\bdisabled=""/.test(tag));
   assert.equal(live.length, 4, "only the two budgets and exhaustion choices are editable");
   assert.match(live[0]!, new RegExp(`type="number"[^>]*value="${shipped.bindingDefaults.maxRepairRounds}"`));
@@ -204,7 +207,7 @@ test("a built-in's settings rail leaves only the repair rounds editable", async 
     roundLimit: { ...roundLimit, saving: true },
   }));
   assert.match(inFlight, /Saving…/);
-  assert.match(inFlight, /<fieldset class="workflow-judge-exhaustion" disabled="">/);
+  assert.match(inFlight, /<fieldset [^>]*disabled=""><legend>When a judge reaches its limit<\/legend>/);
   assert.equal(
     [...inFlight.matchAll(/<(input|select|textarea|button)\b[^>]*>/g)]
       .filter((match) => !/\bdisabled=""|type="radio"/.test(match[0])).length,

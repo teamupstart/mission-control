@@ -7,6 +7,8 @@ import type { Registry } from "../registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import type { ReplyFiling } from "../voice-replies.ts";
 import { resolveSpeaker } from "./announcements.ts";
+import type { VoiceConversationCoordinator } from "./conversation.ts";
+import { conversationBlock } from "./conversation-answer.ts";
 import { getVoiceConfig } from "./config.ts";
 import { answerLengthEnabled, spokenFinalEligibility } from "./direct-answer-policy.ts";
 import { recordWorkStart, takeWrittenAnswer, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
@@ -52,7 +54,7 @@ export function admitWorkStart(registry: Registry, sessionId: string, identity: 
   const session = registry.getSession(sessionId);
   const receipt = session && recordWorkStart(session, identity, requestId);
   if (receipt === "pending") return "pending";
-  if (receipt && receipt !== "duplicate") enqueue(registry, sessionId, requestId, receipt, Date.now(), "start", "update",
+  if (receipt && receipt !== "duplicate" && !receipt.conversation) enqueue(registry, sessionId, requestId, receipt, Date.now(), "start", "update",
     settings => settings.workStarted ? "I’m on it." : null);
   return !!receipt;
 }
@@ -77,10 +79,21 @@ export interface WrittenAnswerReplies {
  * carry the whole reply is followed by "More is in your inbox.". With it off every line is unchanged.
  */
 export function admitWrittenAnswer(registry: Registry, sessionId: string, requestId: string, evidence: WrittenFinalEvidence,
-  final: WrittenFinal, replies?: WrittenAnswerReplies): void {
+  final: WrittenFinal, replies?: WrittenAnswerReplies, conversation?: () => Pick<VoiceConversationCoordinator, "final"> | undefined): void {
   const row = verifiedAnswerDelivery(sessionId, requestId);
   const { line, spokenAnswer } = takeWrittenAnswer(requestId);
   if (!row) return;
+  // A conversation grant never falls through to ordinary playback, including after restart.
+  if (row.answer_policy === "conversation") {
+    const call = conversation?.();
+    const verified = row.staged_at !== null && Date.now() - row.staged_at < ANNOUNCEMENT_FRESH_MS &&
+      evidence !== "turn-only" && evidence !== "unstaged-single-input";
+    // Covers attests only the words actually offered for playback.
+    const summary = verified && call ? conversationBlock(final.text) : null;
+    const filing = replies?.confirm(sessionId, requestId, final, evidence, summary ?? "", null) ?? null;
+    if (!call) return filing?.file();
+    return call.final(sessionId, requestId, row.caller_identity, verified ? final.text : null, filing, row.staged_at ?? undefined);
+  }
   const filing = replies?.confirm(sessionId, requestId, final, evidence, line, spokenAnswer) ?? null;
   let admitted = false;
   // An ordinary single-input final settles the written reply and supersedes a queued start.

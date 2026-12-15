@@ -68,7 +68,7 @@ export function registerSpeakerRoutes(
     if (!known(sourceKey)) return c.json({ error: "unknown_speaker" }, 404);
     speakers.setMuted(sourceKey, muted);
     // Stop what this source is saying and drop what it has waiting.
-    store.speech.revalidate();
+    store.publish();
     return c.json({ sourceKey, muted: speakers.muted(sourceKey) });
   });
 }

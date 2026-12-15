@@ -4,6 +4,9 @@ import { askAloudPossible, focusLinePossible, resolveSpeechVoice, type VoiceSpee
 import { boundedSpokenLine, speakerCallSign, SPEAKER_OVERLAY_FLAGS, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VoiceSpeechManager, type AnnouncementJob, type VoiceSynthesizer } from "./speech.ts";
 import { CallHoldQueue, databaseCallHoldStore, memoryCallHoldStore, type CallHoldStore, type HeldLinePlayer } from "./call-holds.ts";
+import { VoiceConversationCoordinator, type ConversationPorts } from "./conversation.ts";
+import { listenerBlock } from "./conversation-listener.ts";
+import { VOICE_CONVERSATION_FLAG } from "@shared/voice.ts";
 import { speakerStore } from "./speakers.ts";
 import { TranscriptPreview } from "./transcript.ts";
 import { FormCaptures, type FormCaptureSubscriber, type FormDeadlineResult } from "./form-capture.ts";
@@ -254,6 +257,23 @@ export class VoiceStateStore {
     }
   }
 
+  conversation?: VoiceConversationCoordinator;
+
+  conversationListener() {
+    const listener = this.liveHello();
+    return listener?.ownerId && listener.speechInstance ? JSON.stringify([listener.ownerId, listener.speechInstance]) : null;
+  }
+
+  connectConversation(ports: Pick<ConversationPorts, "registry" | "operatorName" | "submit" | "retract">) {
+    // Route construction only wires ports. Listener and shortcut reports publish availability.
+    this.conversation?.dispose();
+    this.conversation = new VoiceConversationCoordinator({
+      ...ports, state: () => this.state(), listener: () => this.conversationListener(),
+      unavailable: id => this.replyPlayUnavailable(id), hostNowUs: () => this.hostNowUs(),
+      publish: () => this.publish(), speech: () => this.speech,
+    });
+  }
+
   get speech(): VoiceSpeechManager {
     return this.manager ??= new VoiceSpeechManager({
       directory: this.speechDirectory,
@@ -261,6 +281,7 @@ export class VoiceStateStore {
       synthesizer: this.deps.speechBackend?.synthesizer,
       speechSpeed: () => 1 + this.deps.config().speech.speedIncrease / 100,
       claims: this.deps.announcementClaims,
+      conversation: () => this.conversation?.current?.generation,
       // Holding the talk key defers an announcement; release (the next publish) starts it.
       holdAnnouncements: () => this.state().mode === "push-to-talk",
       // Any spoken line waits while the listener still holds dictation it has not posted, and in
@@ -272,7 +293,7 @@ export class VoiceStateStore {
       },
       // "Always say the agent's call sign": the name the roster knows the speaker by, or nothing.
       callSign: speaker => this.deps.config().spokenReplies.sayCallSign ? speakerCallSign(speaker, this.rosterSource?.() ?? []) : null,
-      divert: announcement => this.holdingForCall() && this.holdLine(announcement),
+      divert: announcement => !announcement.conversation && this.holdingForCall() && this.holdLine(announcement),
       target: (purpose, voice) => {
         // A call holds every spoken line, Mission Control's own included: nothing plays until it ends.
         if (this.holdingForCall()) return null;
@@ -1128,7 +1149,7 @@ export class VoiceStateStore {
     } else if (preview?.phase && (!config.showTranscript || (preview.expiresAt && now >= preview.expiresAt))) {
       preview.hide();
     }
-    return {
+    const state: VoiceState = {
       ...(this.preview?.phase && { transcript: { style: config.transcriptStyle, corner: config.transcriptCorner,
         phase: this.preview.phase, text: transcriptTail(this.preview.text, config.transcriptWords) } }),
       ...(holdLimitMs !== undefined && { holdLimitMs }),
@@ -1161,6 +1182,14 @@ export class VoiceStateStore {
       model: this.deps.model?.() ?? { ...VOICE_MODEL_STATE_NONE },
       roster: [...(this.rosterSource?.() ?? [])],
     };
+    if (this.conversation && this.deps.enabled(VOICE_CONVERSATION_FLAG)) {
+      const unavailable = !this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) ? "Turn on Spoken inbox announcements."
+        : !config.speech.playback ? "Turn on Speak replies aloud."
+        : listenerBlock(state, this.conversationListener(), this.callDetected()) ??
+          speechListenerBlock(hello, supervised, false)?.reason ?? null;
+      state.conversation = this.conversation.projection(unavailable);
+    }
+    return state;
   }
 
   routingState() {
@@ -1237,6 +1266,7 @@ export class VoiceStateStore {
     if (ownerId && ownerId !== id && !takesOver) {
       return { ok: false, error: "listener_in_use", reason: "Another voice listener is active.", protocol };
     }
+    if (this.hello && !this.liveHello()) this.conversation?.retire();
     // Observe a missed listener lapse before renewal can reuse the desktop's held key.
     if (this.hello && !live) this.directive();
     // A denied helper exits immediately. Keep its permission reading but release its capture.
@@ -1327,6 +1357,8 @@ export class VoiceStateStore {
 
   /** Recompute and tell every subscriber, then arm the timer for the next lapse. */
   publish(): VoiceState {
+    // stopAll can publish synchronously. A switch publishes only the new owner.
+    if (this.conversation?.changing) return this.state();
     // Nested publications (the speech manager's) run at once, as they always have. Only a held-list
     // change that lands mid-publication waits for it to end (`callHolds.changed`).
     if (this.publishing) return this.publishOnce();
@@ -1350,6 +1382,9 @@ export class VoiceStateStore {
     // Held lines store spoken words, and only Voice with the preview on can show or clear them.
     // Without either, they are deleted: at daemon start, when a flag turns off, or once the preview is retired.
     if (!enabled || !this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG)) this.callHolds.discardIfAny();
+    this.conversation?.availability(enabled && this.deps.enabled(VOICE_CONVERSATION_FLAG) &&
+      this.state().conversation?.unavailable === null);
+    this.conversation?.revalidate();
     this.manager?.setEnabled(enabled);
     const config = enabled ? this.deps.config() : undefined;
     const automatic = config?.listeningMode === "always-on";
@@ -1385,7 +1420,9 @@ export class VoiceStateStore {
       this.manager?.stopAll("confirmation");
       // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
       const press = this.report?.keyChangedHostUs;
+      const job = this.manager?.live?.id;
       if (press != null && this.interruptedPress?.press !== press && this.manager?.interruptForPress()) {
+        if (job) this.conversation?.input.interrupt(press, job);
         this.interruptedPress = { session: this.pushToTalkSession, press };
         console.warn(`[voice] talk key interrupted a spoken reply pressUs=${press}`);
       }
@@ -1530,6 +1567,8 @@ export class VoiceStateStore {
   /** Drop every reading and timer. For a test's teardown and the daemon's shutdown. */
   reset(): void {
     this.formCaptures.reset();
+    this.conversation?.dispose();
+    this.conversation = undefined;
     for (const check of this.onsetChecks.values()) check.finish(false);
     this.preview = undefined;
     this.recorder = undefined;

@@ -120,7 +120,10 @@ export function voiceCardDeadline(card: { deadline: number | null } & LocalDeadl
 
 /** Both confirmation surfaces display at most the configured cancel window. */
 export function voiceCountdownSeconds(remainingMs: number, windowMs?: number): number {
-  return Math.ceil(Math.max(0, Math.min(remainingMs, windowMs ?? remainingMs)) / 1000);
+  const clamped = Math.max(0, Math.min(remainingMs, windowMs ?? remainingMs));
+  if (clamped === 0) return 0;
+  const whole = Math.ceil(clamped / 1000);
+  return windowMs === undefined ? whole : Math.min(whole, windowMs / 1000);
 }
 
 /** Release the buttons early enough to retry without withdrawing an in-transit request. */

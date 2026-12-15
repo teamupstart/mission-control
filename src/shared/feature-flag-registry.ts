@@ -1,6 +1,6 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
@@ -494,6 +494,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+  {
+    id: VOICE_CONVERSATION_FLAG,
+    label: "Push-to-talk conversations",
+    description: "Say “talk to” and a call sign or use Conversation on a session. Released holds go straight to that session, even in a text field. Requires Push-to-talk, Voice addressing, Spoken inbox announcements and playback. Answer questions in the inbox.",
+    stage: "preview",
+    sessionSetting: "Controls whether the operator can route microphone input directly to one running session.",
+    keywords: ["voice", "conversation", "push-to-talk", "spoken", "talk to", "microphone"],
   },
   {
     id: VOICE_INBOX_REPLIES_FLAG,

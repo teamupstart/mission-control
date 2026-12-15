@@ -2234,6 +2234,10 @@ shipped default: the Inbox mark, <kbd>i</kbd>, Settings > Inbox, the three rows 
 live off, and an upgraded install keeping reports out of the inbox. The seed is stored before the
 first page loads, so it holds for the `dashboard` fixture, a raw `page` and a desktop window
 alike; it applies only to a fresh database, so a spec that rewrites the stored flags replaces it.
+Until the stream's first message arrives the dashboard resolves each flag from its registry stage,
+so it first draws the default-on Inbox mark and then the title bar without it. The `dashboard`
+fixture waits for the mark to go (`waitForSeededFlags`) before a spec runs, and a spec that
+reloads the page and clicks at once calls it too: on a slow runner a click in that redraw is lost.
 When the flags are retired, the pin goes and those specs move to the Inbox mark.
 
 `startDaemon()` then verifies two things before any test runs, because the whole isolation

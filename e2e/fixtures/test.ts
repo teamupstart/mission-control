@@ -12,6 +12,19 @@ export const LEGACY_INBOX_FLAGS = ["inbox-title-bar", "inbox-file-previews", "in
  * A seed is stored once, when the fresh database is made, as an operator's off is; an id a
  * substituted registry does not declare is kept and enables nothing.
  */
+/**
+ * Wait until the dashboard has applied the daemon's flag snapshot, on a daemon whose seed switched
+ * `inbox-title-bar` off (the `legacyInbox` default).
+ *
+ * Until the stream's first message arrives the dashboard resolves every flag from its registry
+ * stage, so it first draws the default-on Inbox mark and then redraws the title bar without it.
+ * A click in between can land on a control that is replaced under it, which on a slow runner
+ * loses the click. The mark leaving is the visible proof that the stored offs are in force.
+ */
+export async function waitForSeededFlags(page: Page): Promise<void> {
+  await expect(page.getByRole("button", { name: /^Inbox, / })).toHaveCount(0);
+}
+
 function fixtureFlagSeed(shippedFlagDefaults: boolean, legacyInbox: boolean): string {
   if (shippedFlagDefaults) return "";
   const seed = JSON.parse(FIXTURE_FEATURE_FLAGS_SEED) as { overrides: Record<string, boolean> };
@@ -190,7 +203,7 @@ export const test = base.extend<{
    * next load; the cache write is what the FIRST PAINT reads, synchronously, before that
    * fetch has landed - and the first paint is early enough for a modal to be opened in it.
    */
-  dashboard: async ({ page, daemon }, provide) => {
+  dashboard: async ({ page, daemon, daemonEnv, shippedFlagDefaults, legacyInbox }, provide) => {
     // Off by default, so an ordinary suite pays nothing for it, and started before the first
     // navigation because V8 counts calls only in functions it compiled with counters in them.
     const stopCoverage = process.env.MC_COVERAGE ? await startBrowserCoverage(page) : null;
@@ -238,6 +251,10 @@ export const test = base.extend<{
       // whatever agents the machine is running, and a rail row whose title merely mentions
       // "dispatch" would otherwise make this ready check a strict-mode violation.
       await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+      // Only when the fixture's own seed is in force: a spec that brings its own seed decides.
+      if (legacyInbox && !shippedFlagDefaults && daemonEnv.MISSION_FEATURE_FLAGS_SEED === undefined) {
+        await waitForSeededFlags(page);
+      }
       await provide(page);
     } finally {
       if (stopCoverage) await stopCoverage();

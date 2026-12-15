@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
 
-import { expect, test } from "../fixtures/test.ts";
+import { expect, test, waitForSeededFlags } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { daemonApi } from "../fixtures/copilot.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -724,9 +724,13 @@ test.describe("the trusted folder rows", () => {
     await dashboard.setViewportSize({ width: 1440, height: 900 });
     await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
     await dashboard.reload();
+    await waitForSeededFlags(dashboard);
     const { table } = panes(dashboard);
     const grantForeman = table.getByRole("button", { name: new RegExp(`^Grant: Foreman sends live for ${daemon.repo}/?$`) });
-    await expect(grantForeman).toHaveCount(1);
+    // Settled, not merely drawn: while the folders are still being read the grant controls are
+    // paused and the two spellings can show as separate rows, so wait for the one merged row
+    // to take a grant before pressing it.
+    await expect.poll(async () => await grantForeman.count() === 1 && await grantForeman.isEnabled()).toBe(true);
 
     await grantForeman.click();
     await expect.poll(async () => (await allowlist(daemon.baseURL, "foreman")).map((p) => p.replace(/\/$/, ""))).toEqual([folder, daemon.repo]);

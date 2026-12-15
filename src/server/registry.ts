@@ -9057,7 +9057,19 @@ export class Registry extends EventEmitter {
   }
 
   private publishReview(review: ReviewItem): void {
-    if (review.status !== "pending") this.voiceRouter?.reviewSettled(review.id);
+    // Keep the question visible until its session stops counting it. Otherwise a window
+    // rendering between events substitutes a "Waiting on you" row for the last answer
+    // and the inbox moves to that row instead of closing. Filing uses the reverse order.
+    if (review.status !== "pending") {
+      this.voiceRouter?.reviewSettled(review.id);
+      try {
+        this.refreshPendingCount(review.sessionId);
+      } finally {
+        // A synchronous session subscriber may already have published a newer revision.
+        if (this.reviews.get(review.id) === review) this.emitEvent({ type: "review_upsert", review });
+      }
+      return;
+    }
     try {
       this.emitEvent({ type: "review_upsert", review });
     } finally {
@@ -9067,7 +9079,7 @@ export class Registry extends EventEmitter {
     // is asking now, so the wait ends and the question reads as what it is.
     // Never able to stop the question being published: a failed clear is logged, and the wait is
     // left to its own deadline.
-    if (review.kind === "input" && review.status === "pending" && review.sessionId) {
+    if (review.kind === "input" && review.sessionId) {
       try {
         this.clearAwaiting(review.sessionId, "input");
       } catch (err) {

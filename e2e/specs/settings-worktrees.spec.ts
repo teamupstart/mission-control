@@ -29,6 +29,13 @@ async function shoot(page: Page, name: string, fullPage = false): Promise<void> 
   console.log(`CAPTURED e2e/.artifacts/settings-worktrees/${name}.png`);
 }
 
+async function useLegacySlotState(page: Page, baseURL: string): Promise<void> {
+  const flag = await page.request.put(`${baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "lease-owned-slot-state", enabled: false },
+  });
+  expect(flag.ok()).toBe(true);
+}
+
 test("Cmd+Enter executes safe prune and refuses a blocked worktree preview", async ({ dashboard, daemon }) => {
   const executions: unknown[] = [];
   dashboard.on("request", (request) => {
@@ -1249,20 +1256,9 @@ process.exit(result.status ?? 1);
 });
 
 
-/**
- * Quarantines that wait for an operator's Reconcile, Recover or Destroy, with the sweep's
- * evidence: `lease-owned-slot-state` is default-on and rebuilds a lease-free quarantine by
- * itself, so these tests are an operator's explicit off.
- */
-async function operatorQuarantines(dashboard: Page, daemon: { baseURL: string }): Promise<void> {
-  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "lease-owned-slot-state", enabled: false },
-  })).ok()).toBe(true);
-}
-
 test("Settings shows when each slot was quarantined and which ones Reconcile can bring back", async ({ dashboard, daemon }) => {
   test.setTimeout(120_000);
-  await operatorQuarantines(dashboard, daemon);
+  await useLegacySlotState(dashboard, daemon.baseURL);
   const acquire = async (label: string) => {
     const response = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
       data: { repositoryPath: daemon.repo, label },
@@ -1383,7 +1379,7 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
 });
 
 test("Recover previews state quarantine checks, preserves warm files and blocks dirty slots", async ({ dashboard, daemon }) => {
-  await operatorQuarantines(dashboard, daemon);
+  await useLegacySlotState(dashboard, daemon.baseURL);
   const leases: Array<{ path: string; leaseId: string }> = [];
   for (const label of ["safe operator recovery", "dirty operator recovery"]) {
     const response = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
@@ -1450,7 +1446,7 @@ test("Recover previews state quarantine checks, preserves warm files and blocks 
 
 
 test("Destroy removes a stale task lease from a quarantined slot", async ({ dashboard, daemon }) => {
-  await operatorQuarantines(dashboard, daemon);
+  await useLegacySlotState(dashboard, daemon.baseURL);
   const acquired = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
     data: { repositoryPath: daemon.repo, label: "stale reservation" },
   });

@@ -63,7 +63,7 @@ export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as 
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
- * The one owner of the Lease-owned slot state flag's id, on by default. While it is on, a native pool slot
+ * Lease-owned slot state is on by default. While it is on, a native pool slot
  * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
  * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
  * and it takes precedence over `pooled-ignored-sweep` for native slots.

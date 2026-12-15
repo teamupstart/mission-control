@@ -162,6 +162,32 @@ function pick(s: { pendingReviews: number; openQuestions: number }) {
   return { pendingReviews: s.pendingReviews, openQuestions: s.openQuestions };
 }
 
+test("the inbox never receives an answered review while its session still counts the question", () => {
+  for (const waitMode of ["message", undefined] as const) {
+    const registry = new Registry();
+    const d = mkDiscovered();
+    registry.applyDiscovery([d]);
+    const question: ReviewItem = {
+      id: "linter", sessionId: d.syntheticId, kind: "input", title: "Linter?", body: "Linter?",
+      status: "pending", response: null, createdAt: 1, resolvedAt: null, snoozable: true, waitMode,
+    };
+    registry.upsertReview(question);
+    // Model a window that renders each event separately, even within one daemon tick.
+    let counts = pick(registry.getSession(d.syntheticId)!);
+    assert.equal(counts.pendingReviews + counts.openQuestions, 1);
+    const atAnswer: typeof counts[] = [];
+    const unsubscribe = registry.subscribe(event => {
+      if (event.type === "session_upsert" && event.session.id === d.syntheticId) counts = pick(event.session);
+      if (event.type === "review_upsert" && event.review.id === question.id && event.review.status === "answered") {
+        atAnswer.push(counts);
+      }
+    });
+    registry.upsertReview({ ...question, status: "answered", response: "eslint", resolvedAt: 2 });
+    unsubscribe();
+    assert.deepEqual(atAnswer, [{ pendingReviews: 0, openQuestions: 0 }]);
+  }
+});
+
 test("a later, similar question never withdraws a message-mode one, while a message-mode retry still withdraws a timed-out call", () => {
   const { registry, reviews } = fleet();
   const d = mkDiscovered();

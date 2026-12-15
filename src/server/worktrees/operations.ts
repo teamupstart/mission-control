@@ -1237,7 +1237,7 @@ export class WorktreeOperationsService {
       affected.push({ provider: "mission", id: slot.id, path: slot.path, owner: null, version: slot.version,
         safetyRevision: digest({ id: slot.id, version: slot.version, state: slot.state, lease: slot.activeLeaseId, layer }),
         diskBytes: null });
-      consequences.push(`Removes the prepared layer (${layer.join(", ") || "none"}). The slot's next lease runs its setup and dependency claim again and records a new layer.`);
+      consequences.push(`Clears the prepared layer (${layer.join(", ") || "none"}) and keeps saved preservation paths. The slot's next lease runs its setup and dependency claim again and records a new layer.`);
       return this.finish(request, observed.inventory.revision, affected, risks, blockers, consequences);
     }
 
@@ -1835,7 +1835,7 @@ export class WorktreeOperationsService {
     switch (action) {
       case "recover": return "Quarantined worktree recovered to warm capacity.";
       case "return": return "Worktree returned to warm capacity.";
-      case "rebuildLayer": return "Prepared layer removed; the slot's next lease reinstalls it.";
+      case "rebuildLayer": return "Prepared layer cleared. Saved preservation paths are kept and the next lease reinstalls the layer.";
       case "prune": return "Safe candidate set pruned.";
       case "reconcile": return "Pool re-observed; uncertainty remains quarantined.";
       case "destroy": return "Fixed worktree target destroyed.";

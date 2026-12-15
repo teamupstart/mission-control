@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, test } from "node:test";
-import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
+import { afterEach, test } from "node:test";
 import {
   WorktreeClaimSchema,
   WorktreesConfigPatchSchema,
@@ -10,6 +9,7 @@ import {
   type WorktreeClaim,
 } from "../src/shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
 import {
   getWorktreesConfig,
@@ -42,15 +42,9 @@ import {
 } from "../src/server/settings-backups/config-registry.ts";
 import { WORKTREE_POOL_MARKER } from "../src/server/worktrees/marker.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
-
-// The sweep and legacy paths these tests cover run on native slots only while
-// `lease-owned-slot-state` is off. The flag is default-on, so that is an explicit off here;
-// lease-owned slots are covered by worktree-lease-owned-slots.test.ts.
-beforeEach(() => {
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: false }).ok, true);
-});
 
 // The dependency claim, end to end through the real manager, real Git and real child
 // processes. Steps are small `node -e` programs, so a claim's environment, output, timeout and
@@ -556,7 +550,9 @@ test("a lease that does not ask for the claim does not run it", async () => {
 
 // ---- failure and proof ----
 
-test("a failing step hands the slot over with a warning and clears the fingerprint", async () => {
+test("a failing step hands the slot over with a warning and clears the fingerprint", async (t) => {
+  // This fixture counts retries using a log the sweep preserves between leases.
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const fixture = repository("mission-claim-failure-");
   const claim = claimOf({
     steps: [

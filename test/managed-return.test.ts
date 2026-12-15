@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test, { beforeEach } from "node:test";
+import test from "node:test";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -32,16 +32,10 @@ import type { TaskManager } from "../src/server/tasks.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import { episodeHistory, ownedCheckoutCurrent, RECENT_CLOSED_EPISODE_LIMIT } from "../src/server/managed-episodes.ts";
 import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
-import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { ignoredSweepMode } from "../src/server/worktrees/native-lease-return.ts";
 import { dirtyEverything, endedEpisode, git, isolatedReader, recoveryRepo, snapshot } from "./helpers/recovery-fixture.ts";
-
-// The sweep and legacy paths these tests cover run on native slots only while
-// `lease-owned-slot-state` is off. The flag is default-on, so that is an explicit off here;
-// lease-owned slots are covered by worktree-lease-owned-slots.test.ts.
-beforeEach(() => {
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: false }).ok, true);
-});
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 
 /**
  * Phase 3 guarded return. The coordinator logic is exercised with a test exclusion adapter that
@@ -2375,9 +2369,6 @@ test("a native return publishes availability and its release receipt together an
 
 test("with lease-owned slot state on, exclusion that lapses after the reset keeps the lease output and holds the return", async () => {
   isolate();
-  // Lease-owned slot state is default-on; this file's beforeEach switches it off for the sweep
-  // paths, so this test switches it back on. The next test's beforeEach switches it off again.
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: true }).ok, true);
   const exclusion = testExclusion();
   // The reset itself succeeds, then exclusion lapses before the lease output would be deleted.
   class LapsingGit extends CountingGit {
@@ -2425,8 +2416,10 @@ test("a receipt that cannot be written rolls back the slot's availability with i
   assert.equal(obligation(n.episode.episodeId).return_state, "returned");
 });
 
-test("a native return interrupted mid-reset is held at replay: no cleanup after exclusion lapsed, the original item restores while valid, and expiry keeps the hold", async () => {
+test("a native return interrupted mid-reset is held at replay: no cleanup after exclusion lapsed, the original item restores while valid, and expiry keeps the hold", async (t) => {
   isolate();
+  // The selective reset records a sweep inventory before cleaning.
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const n = await nativeEpisode("native-partial", { dirty: true });
   const tracked = join(n.lease.path, "tracked.txt");
   const original = snapshot(n.lease.path);

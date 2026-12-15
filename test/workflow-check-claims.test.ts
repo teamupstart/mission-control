@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, test, type TestContext } from "node:test";
+import { afterEach, before, test, type TestContext } from "node:test";
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
 import type {
   PersonaExecutionView,
@@ -17,6 +17,7 @@ import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/sha
 import { openDb } from "../src/server/db.ts";
 import { CHECK_WORKTREES_DIR } from "../src/server/config.ts";
 import { verifyPinnedBase } from "../src/server/dispatcher.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { Registry } from "../src/server/registry.ts";
 import {
   CheckDependencyClaimError,
@@ -53,7 +54,6 @@ import { inspectPooledCheckInputs } from "../src/server/worktrees/check-inputs.t
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
-import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { stallCheckWalk, stalledCheckWalkUrl } from "./helpers/stalled-check-walk.ts";
@@ -68,10 +68,8 @@ import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 const db = openDb();
 const leaseRows = new CheckLeaseStore(db);
 
-// Unless a test says otherwise, checks here run on the sweep and legacy paths, which apply with
-// `lease-owned-slot-state` off. The flag is default-on, so that is an explicit off; the tests of
-// lease-owned slots switch it on themselves.
-beforeEach(() => {
+// Keep the pre-promotion claim, sweep and legacy Go scan fixtures on their original path.
+before(() => {
   assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
 });
 
@@ -1411,8 +1409,6 @@ async function releaseGoFixtures(
   return leases;
 }
 
-// Two real checks race in real Git checkouts: 4 to 8 s on an idle machine, so 10 s timed out under
-// load. The bound is only there to fail a deadlock rather than hang.
 test("simultaneous matching findings quarantine only one slot in a pool", { timeout: 30_000 }, async (t) => {
   overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const repo = repository("mission-check-contamination-concurrent-");
@@ -1690,7 +1686,6 @@ const REINSTALLING_CHECK = [process.execPath, "-e", `
 `];
 
 function reinstallingCheck(t: TestContext, leaseOwned: boolean) {
-  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, leaseOwned);
   const { origin, clone } = repository(`mission-check-reinstall-${leaseOwned ? "on" : "off"}-`);
   writeFileSync(join(origin, ".gitignore"), "deps/\nnode_modules/\n.yarn/\n");

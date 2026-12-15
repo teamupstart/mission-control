@@ -411,7 +411,7 @@ function SlotCard({
           </Tooltip>
         )}
         {!pending && leaseOwned && slot.actions.includes("rebuildLayer") && (
-          <Tooltip label="Preview removing this slot's prepared layer so its next lease runs setup and the dependency claim again">
+          <Tooltip label="Preview clearing this slot's prepared layer while keeping saved preservation paths">
             <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "rebuildLayer", slotId: slot.id }, event.currentTarget)}>
               Rebuild layer
             </button>
@@ -459,8 +459,8 @@ function PoolRow({
   onAction: (request: WorktreeActionRequest, trigger: HTMLButtonElement) => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState(repo.status !== "ready");
+  const leaseOwned = useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID);
   const sweepEnabled = useFeatureFlag(POOLED_SWEEP_FLAG_ID);
-  const leaseOwnedSlots = useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID);
   const returnCleanupPending = repo.slots.some(slot => slot.returnCleanupPending);
   const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
   const [paths, setPaths] = useState(savedPaths);
@@ -544,12 +544,12 @@ function PoolRow({
           <Tooltip label="Remove this repository's overrides, including its preserved paths and setup argv">
             <button className="btn btn-ghost" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use global defaults</button>
           </Tooltip>
-          {(leaseOwnedSlots || sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
-            <legend>Ignored file sweep</legend>
+          {(leaseOwned || sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
+            <legend>{leaseOwned ? "Prepared layer" : "Ignored file sweep"}</legend>
             <p className="settings-hint">
-              {leaseOwnedSlots
-                ? <>Lease-owned slot state is on: a slot keeps only its prepared layer between leases. A path listed here is kept only if it exists once the setup argv and the dependency claim have run; anything a lease writes there later, such as a build cache, is deleted when the lease returns.</>
-                : <>When a slot is not leased, other ignored output moves to the pool&rsquo;s evidence folder and the setup argv runs again at the slot&rsquo;s next lease. List paths here only to keep tools warm across resets.</>}
+              {leaseOwned
+                ? "Save paths to keep in the prepared layer. Env files copied from the main checkout leave with the lease, even when a rule matches. Other ignored files outside the layer are deleted when a lease returns."
+                : "When a slot is not leased, other ignored output moves to the pool’s evidence folder and the setup argv runs again at the slot’s next lease. List paths here only to keep tools warm across resets."}
             </p>
             <label>Preserved dependency paths (one glob per line)
               <textarea className="field-input" value={paths} onChange={(event) => setPaths(event.target.value)} />
@@ -561,7 +561,7 @@ function PoolRow({
             </Tooltip>
           </fieldset>}
           <fieldset className="wt-argv">
-            <legend>Setup argv for new and swept slots</legend>
+            <legend>{leaseOwned ? "Setup argv for new slots and layer rebuilds" : "Setup argv for new and swept slots"}</legend>
             {setup.map((arg, index) => (
               <div className="wt-argv-row" key={index}>
                 <label htmlFor={`wt-setup-${repo.id}-${index}`}>Argument {index + 1}</label>
@@ -580,7 +580,7 @@ function PoolRow({
               <Tooltip label="Add one setup command argument">
                 <button type="button" className="btn btn-ghost" disabled={setup.length >= 32} onClick={() => setSetup((current) => [...current, ""])}>Add argument</button>
               </Tooltip>
-              <Tooltip label="Save this exact setup argument vector for new slots and slots whose setup output was swept">
+              <Tooltip label={leaseOwned ? "Save this exact setup argument vector for the prepared layer" : "Save this exact setup argument vector for new slots and slots whose setup output was swept"}>
                 <button type="button" className="btn btn-secondary" disabled={setup.some((arg) => !arg)} onClick={() => void updateConfig(repoPatch({ setupArgv: setup.length ? setup : null }))}>Save argv</button>
               </Tooltip>
             </div>

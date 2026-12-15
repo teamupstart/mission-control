@@ -235,11 +235,13 @@ test("a question card's spoken hints address the agent, and stay hidden until vo
   assert.doesNotMatch(card(question, { voice: true, resident: true, cardFill: true }), /Linter watcher, my answer is/,
     "with card fill on, as it is by default, the hint drops the call sign");
   const options = card(withOptions, { voice: true, resident: true });
-  assert.match(options, /Say <q>Linter watcher, option B<\/q> to select an option/);
-  assert.doesNotMatch(options, /in your own words/);
+  assert.match(options, /Say <q>Linter watcher, pick A<\/q> or <q>Linter watcher, select A<\/q>/);
+  assert.doesNotMatch(options, /in your own words|dictate your answer/);
   const other = { ...withOptions, decisions: withOptions.decisions!.map(d => ({ ...d, allowOther: true })) };
-  assert.match(card(other, { voice: true, resident: true }), /option B<\/q> to answer, or <q>Linter watcher, my answer is …/);
-  assert.match(card(withOptions, { voice: true }), /with this card open, say <q>reply, option A<\/q>/);
+  const withOther = card(other, { voice: true, resident: true });
+  assert.match(withOther, /<q>Linter watcher, select A<\/q>\. Focus the Other field to dictate your answer\./);
+  assert.doesNotMatch(card(other), /dictate your answer/);
+  assert.match(card(withOptions, { voice: true }), /With this card open, say <q>reply, pick A<\/q> or <q>reply, select A<\/q>/);
 });
 
 // ---- card files: every control is a declared action ----

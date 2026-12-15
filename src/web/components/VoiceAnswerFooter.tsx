@@ -7,60 +7,85 @@ import { useNow } from "../useNow.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { VoiceIcon } from "./VoiceCardView.tsx";
 
+/** Keep examples below the actions so choices come first and commands need no extra click. */
 export function CardVoiceFoot({ children }: { children: React.ReactNode }) {
   return <div className="vh-foot"><VoiceIcon name="mic" /><span>{children}</span></div>;
 }
 
-/** With the `voice-card-fill` preview, phrases drop the call sign: a name starts a message instead. */
-function spokenExample(address: HintName, template: string, unnamed: boolean) {
-  return hintExample(unnamed ? "" : address, unnamed ? template.replace("{name}, ", "") : template);
+/** A call sign starts a message in unnamed mode. */
+function spokenExample(address: HintName, command: string, unnamed: boolean) {
+  return unnamed ? hintExample("", command) : hintExample(address, "{name}, " + command);
 }
 
-const CALL_SIGN_NOTE = " Starting with a call sign sends a message instead.";
+const CALL_SIGN_NOTE = " A call sign starts a message.";
 
-export function QuestionVoiceHint({ name, decision, unnamed = false }: { name?: HintName; decision?: PlanDecision; unnamed?: boolean }) {
-  const count = decision?.options.length ?? 0;
-  const addressed = name ?? "reply";
-  const example = count > 1 && name ? "B" : "A";
-  if (unnamed) {
-    const option = hintExample("", `option ${count > 1 ? "B" : "A"}`);
-    // A decision without allowOther takes no written answer, as matchAnswer reads it.
-    const choiceOnly = !!decision && !decision.allowOther;
-    const pick = count > 0 && <>{option}{choiceOnly ? "" : " or "}</>;
-    return <CardVoiceFoot>Say {pick}{choiceOnly ? " to select an option." : "your answer in your own words."}{CALL_SIGN_NOTE}</CardVoiceFoot>;
+/** Badge lists have no choice verb. A radio (or a single checkbox) can only take one letter. */
+function supportsMultiple(decision: PlanDecision) {
+  return decision.multiSelect && decision.options.length > 1;
+}
+
+function checkboxExample(decision: PlanDecision) {
+  const last = Math.min(2, decision.options.length - 1);
+  const labels = decision.options[0]!.label + " and " + decision.options[last]!.label;
+  return {
+    letters: "A " + optionLetter(last),
+    choices: labels.length <= 40 ? labels : "options A and " + optionLetter(last),
+  };
+}
+
+export function QuestionVoiceHint({ name, decision, mode }: {
+  name?: HintName; decision?: PlanDecision; mode: "named" | "unnamed" | "practice";
+}) {
+  const unnamed = mode !== "named";
+  const address = name ?? "reply";
+  const prefix = unnamed || name ? "Say " : "No spoken name. With this card open, say ";
+  const say = (command: string) => spokenExample(address, command, unnamed);
+  if (!decision) {
+    // Free-text questions have no option matcher or letter badges.
+    if (unnamed) return <CardVoiceFoot>Say your answer in your own words.{CALL_SIGN_NOTE}</CardVoiceFoot>;
+    return <CardVoiceFoot>{prefix}{say(name ? "my answer is …" : "…")} to answer in your own words.</CardVoiceFoot>;
   }
-  const prefix = name ? "Say " : "No spoken name: with this card open, say ";
-  const option = hintExample(addressed, `{name}, option ${example}`);
-  if (decision && !decision.allowOther) return <CardVoiceFoot>{prefix}{option} to select an option.</CardVoiceFoot>;
-  return <CardVoiceFoot>
-    {prefix}{count > 0 && <>{option}{name ? " to answer, or " : " or "}</>}
-    {hintExample(addressed, name ? "{name}, my answer is …" : "{name}, …")}{name ? " to answer in your own words." : "."}
-  </CardVoiceFoot>;
+  if (!decision.options.length) return null;
+  // Dictating into the focused field bypasses option matching.
+  const other = decision.allowOther && " Focus the Other field to dictate your answer.";
+  if (mode === "practice" && decision.options.length > 1) return <CardVoiceFoot>Say {say("option B")}.{other}</CardVoiceFoot>;
+  const multi = supportsMultiple(decision) && checkboxExample(decision);
+  // A named list needs the explicit answer opener to reach the question instead of the agent.
+  const choice = multi
+    ? <>{say(name && !unnamed ? "my answer is " + multi.letters : multi.letters)} to choose {multi.choices}</>
+    : <>{say("pick A")} or {say("select A")}</>;
+  return <CardVoiceFoot>{prefix}{choice}.{unnamed && CALL_SIGN_NOTE}{other}</CardVoiceFoot>;
 }
 
 export function PlanVoiceHint({ address, decisions, answered, missing, refused, unnamed = false }: {
   address: HintName; decisions: PlanDecision[]; answered: number; missing: number; refused: boolean; unnamed?: boolean;
 }) {
-  const say = (template: string) => spokenExample(address, template, unnamed);
-  const submit = say("{name}, submit");
-  const phrase = (index: number, letter: string) => "{name}, " + spokenOrdinal(index + 1) + " one " + letter;
-  let hint;
+  const say = (command: string) => spokenExample(address, command, unnamed);
+  const submit = say("submit");
+  const phrase = (index: number, letters: string) => spokenOrdinal(index + 1) + " " + letters;
+  if (!decisions.length || decisions.some(d => !d.options.length)) return null;
   if (missing < 0) {
-    hint = <>All {answered === 3 ? "three" : answered} answered. Say {submit}, or click Submit.</>;
-  } else if (refused) {
-    hint = <>Say {say(phrase(missing, "A"))}{decisions[missing]!.options.length > 1 &&
-      <> or {say(phrase(missing, "B"))}</>}, then {submit}.</>;
-  } else if (answered > 0) {
-    hint = <>Filled in, not sent. Say {say(phrase(missing, "A"))} for the {answered === decisions.length - 1 ? "last" : "next"} one.</>;
-  } else {
-    const options = decisions[0]!.options.length;
-    // A checkbox example names two options that exist: "A C" from three options up, "A B" with two.
-    const letters = options < 2 ? "A" : !decisions[0]!.multiSelect ? "B" : options > 2 ? "A C" : "A B";
-    const first = phrase(0, letters);
-    hint = <>Say {say(first + (decisions.length > 1 ? ", second one A" : ""))}{unnamed && ", or answer in your own words,"} to fill it in.
-      Nothing is sent until you say {submit}.{unnamed && CALL_SIGN_NOTE}</>;
+    return <CardVoiceFoot>All {answered === 3 ? "three" : answered} answered. Say {submit}, or click Submit.</CardVoiceFoot>;
   }
-  return <CardVoiceFoot>{hint}</CardVoiceFoot>;
+  if (refused || answered > 0) {
+    const next = decisions[missing]!;
+    const multi = supportsMultiple(next) && checkboxExample(next);
+    return <CardVoiceFoot>{refused ? "Answer the missing decision. " : "Draft only. "}
+      Say {say(phrase(missing, "A"))}{multi && <> or {say(phrase(missing, multi.letters))}</>}.
+      {answered === decisions.length - 1 && <> Then say {submit}.</>}
+    </CardVoiceFoot>;
+  }
+  // Use the visible ordinals and cap each sample letter at the last badge on that row.
+  const sample = [0, 2, 1]; // first A, second C, third B
+  const example = decisions.slice(0, sample.length).map((d, i) =>
+    phrase(i, optionLetter(Math.min(sample[i]!, d.options.length - 1)))).join(", ");
+  const index = decisions.findIndex(supportsMultiple);
+  const multi = index >= 0 && checkboxExample(decisions[index]!);
+  return <CardVoiceFoot>
+    Say {say(example)}.
+    {multi && <><br />For {multi.choices}, say {say(phrase(index, multi.letters))}.</>}
+    {unnamed && CALL_SIGN_NOTE}
+  </CardVoiceFoot>;
 }
 
 const monotonicNow = () => performance.now();

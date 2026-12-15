@@ -1,18 +1,18 @@
 import { constants } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, realpath, unlink } from "node:fs/promises";
-import { basename, join, sep } from "node:path";
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, realpath, rename, unlink } from "node:fs/promises";
+import { dirname, join, sep } from "node:path";
+import { removeTree } from "../util/remove-tree.ts";
+import { listIgnoredTopLevel } from "./lease-output.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 
 /**
- * Lease-owned slot state (preview): every native lease starts with the main checkout's current
- * Git-ignored env files, with nothing to configure.
+ * Lease-owned slot state: native leases copy the main checkout's current Git-ignored env files.
  *
  * The copies are placed after the slot's last lease output is deleted and before the slot's
  * `before` listing, so a copy outside the prepared layer is lease output by the layer's own diff
- * rule: it never enters the layer, and the lease's return deletes it. A copy at or inside a
- * layer path replaces the slot's file there, because the main checkout's file always wins at its
- * paths; the return removes it again (`removeEnvCopies`), and the layer is never recorded with
- * it. No lease therefore inherits another lease's env file.
+ * rule: it never enters the layer. At or inside a layer path, a copy can replace a file that
+ * a saved preservation rule does not cover. Return removes copied files before matching
+ * preservation paths, including copies inside prepared directories.
  *
  * File contents are never read into the daemon and never logged; only relative paths are.
  */
@@ -36,19 +36,26 @@ export interface EnvProvisionResult {
 }
 
 export interface EnvProvisionOptions {
-  /**
-   * The slot's prepared layer. A main checkout env file at or inside a layer path replaces the
-   * file the slot holds there, which setup, a claim or an earlier copy left; anywhere else, a
-   * path the slot already holds is its commit's and is skipped.
-   */
+  /** Prepared layer paths in which an existing env file is eligible for replacement. */
   layer?: readonly string[];
+  /** Paths matched by saved preservation rules. Existing files at or inside them stay in place. */
+  preservedPaths?: readonly string[];
   /** The main checkout's env files, already listed by `mainCheckoutEnvFiles`. */
   candidates?: readonly string[];
+  /** Record the completed copies and the next destination before publishing it. */
+  beforeCopy?: (paths: readonly string[]) => void;
 }
 
 /** `.env` or `.env.<anything>`, matched on the basename at any depth. */
 export function isEnvFileName(name: string): boolean {
   return name === ".env" || name.startsWith(".env.");
+}
+
+/** A persisted env copy can only name an env file inside the checkout. */
+export function isLeaseEnvPath(path: string): boolean {
+  const parts = path.split("/");
+  return !path.includes("\0") && parts.every(part => part && part !== "." && part !== "..") &&
+    isEnvFileName(parts.at(-1)!);
 }
 
 function bounded(value: string): string {
@@ -99,7 +106,7 @@ async function ignoredEnvFiles(mainCheckout: string): Promise<string[]> {
     throw new Error(`git ls-files could not list the main checkout's ignored files: ${result.stderr.slice(0, 256)}`);
   }
   return result.stdout.split("\0")
-    .filter((entry) => entry && !entry.endsWith("/") && !entry.includes("�") && isEnvFileName(basename(entry)))
+    .filter((entry) => !entry.includes("�") && isLeaseEnvPath(entry))
     .sort();
 }
 
@@ -129,19 +136,34 @@ async function copyableSource(mainCheckout: string, mainReal: string, relative: 
   return resolved.startsWith(mainReal + sep) ? info : null;
 }
 
-/**
- * The main checkout's env files among `candidates` that a lease would copy, judged on the main
- * checkout's side alone. For a return that lost its record of what was copied. Never throws.
- */
-export async function copyableEnvFiles(mainCheckout: string, candidates: readonly string[]): Promise<string[]> {
-  try {
-    const mainReal = await realpath(mainCheckout);
-    const copyable: string[] = [];
-    for (const relative of candidates) if (await copyableSource(mainCheckout, mainReal, relative).catch(() => null)) copyable.push(relative);
-    return copyable;
-  } catch {
-    return [];
+/** Look for legacy env files without treating dependency examples as lease configuration. */
+export async function hasUnrecordedEnvFiles(slot: string, mainCheckout: string): Promise<boolean> {
+  const result = await isolatedGit(["ls-files", "--others", "-z", "--", ":(glob)**/.env", ":(glob)**/.env.*"], slot);
+  if (!answered(result) || result.stderr || result.stdout.includes("�") ||
+      (result.stdout && !result.stdout.endsWith("\0"))) {
+    throw new Error("Git could not verify the slot's untracked env files");
   }
+  const paths = result.stdout.split("\0").filter(Boolean);
+  if (paths.length === 0) return false;
+  if (paths.some(path => !path.endsWith("/.env.example"))) return true;
+  // A path the older producer could have copied needs review even inside an ignored directory.
+  const candidates = new Set(await mainCheckoutEnvFiles(mainCheckout));
+  if (paths.some(path => candidates.has(path))) return true;
+
+  // Git can collapse a directory whose files are all ignored even if the directory itself
+  // is not ignored. Check the enclosing directory once, so an ordinary project directory's
+  // env example still needs review and a whole dependency tree needs only one Git check.
+  const ignored = new Set(await listIgnoredTopLevel(slot));
+  const verifiedDirectories = new Set<string>();
+  for (const path of paths) {
+    let directory = dirname(path);
+    while (directory !== "." && !ignored.has(directory)) directory = dirname(directory);
+    if (!verifiedDirectories.has(directory)) {
+      if (directory === "." || !(await slotIgnores(slot, `${directory}/`))) return true;
+      verifiedDirectories.add(directory);
+    }
+  }
+  return false;
 }
 
 /**
@@ -167,7 +189,7 @@ async function ignoredNewDirectory(slot: string, relative: string): Promise<stri
  * Make the slot directory that will hold `relative`. Every parent that already exists must be a
  * real directory that resolves inside the slot; a missing one is created, one level at a time.
  */
-async function slotParent(slot: string, slotReal: string, relative: string): Promise<void> {
+async function slotParent(slot: string, slotReal: string, relative: string, device: number): Promise<void> {
   const segments = relative.split("/").slice(0, -1);
   for (let depth = 1; depth <= segments.length; depth++) {
     const parent = join(slot, ...segments.slice(0, depth));
@@ -179,6 +201,7 @@ async function slotParent(slot: string, slotReal: string, relative: string): Pro
     if (info.isSymbolicLink() || !info.isDirectory()) {
       throw new Error(`${segments.slice(0, depth).join("/")} in the slot is not a real directory`);
     }
+    if (info.dev !== device) throw new Error("another volume is mounted on the path to the env file");
     const resolved = await realpath(parent);
     if (resolved !== slotReal && !resolved.startsWith(slotReal + sep)) {
       throw new Error(`${segments.slice(0, depth).join("/")} in the slot resolves outside the slot`);
@@ -193,81 +216,93 @@ async function slotParent(slot: string, slotReal: string, relative: string): Pro
  * - Selected: ignored files whose basename is `.env` or starts with `.env.`, at any depth,
  *   never inside an ignored directory.
  * - Skipped: a symbolic link or anything else that is not a regular file, a file over 1 MiB,
- *   one the slot's commit does not ignore, and a destination outside the layer that already
- *   exists, which the slot's commit tracks.
- * - At or inside a `layer` path, the file the slot holds is replaced.
- * - Copied with `COPYFILE_EXCL`, then given the source's mode.
+ *   one the slot's commit does not ignore, and an existing destination outside the prepared layer
+ *   or covered by a preservation rule.
+ * - Staged privately with the source's mode, then published atomically on the slot's volume.
  *
- * Never throws. A file that could not be copied is reported in `failed` and skipped.
+ * Individual copy failures are reported and skipped. An unremovable staging directory fails the
+ * reservation, so the slot cannot be leased with partial copies inside it.
  */
 export async function provisionEnvFiles(mainCheckout: string, slot: string, options: EnvProvisionOptions = {}): Promise<EnvProvisionResult> {
   const layer = options.layer ?? [];
+  const preservedPaths = options.preservedPaths ?? [];
   const copied: string[] = [];
   const failed: EnvProvisionFailure[] = [];
   let candidates: string[];
   let slotReal: string;
   let mainReal: string;
+  let device: number;
   try {
     candidates = options.candidates ? [...options.candidates] : await mainCheckoutEnvFiles(mainCheckout);
     if (!candidates.length) return { copied, failed };
     mainReal = await realpath(mainCheckout);
     slotReal = await realpath(slot);
+    const slotInfo = await lstat(slot);
+    if (!slotInfo.isDirectory()) throw new Error("the slot is not a real directory");
+    device = slotInfo.dev;
   } catch (error) {
     return { copied, failed: [{ path: ".", reason: message(error) }] };
   }
-  for (const relative of candidates) {
-    const source = join(mainCheckout, relative);
-    const destination = join(slot, relative);
-    try {
-      const info = await copyableSource(mainCheckout, mainReal, relative);
-      if (!info) continue;
-      if (!(await slotIgnores(slot, relative))) continue;
-      const hidden = await ignoredNewDirectory(slot, relative);
-      if (hidden) {
-        failed.push({ path: relative, reason: `copying it would create ${hidden}/, which the slot ignores whole, so setup and claim output inside it could not be told apart from the copy` });
-        continue;
+  let staging: string | undefined;
+  try {
+    for (const [index, relative] of candidates.entries()) {
+      const source = join(mainCheckout, relative);
+      const destination = join(slot, relative);
+      try {
+        const info = await copyableSource(mainCheckout, mainReal, relative);
+        if (!info || !(await slotIgnores(slot, relative))) continue;
+        const hidden = await ignoredNewDirectory(slot, relative);
+        if (hidden) {
+          failed.push({ path: relative, reason: `copying it would create ${hidden}/, which the slot ignores whole, so setup and claim output inside it could not be told apart from the copy` });
+          continue;
+        }
+        await slotParent(slot, slotReal, relative, device);
+        const present = await lstatOrNull(destination);
+        if (present?.isDirectory() || (present && (preservedPaths.some((path) => within(relative, path)) ||
+            !layer.some((path) => within(relative, path))))) continue;
+        if (present && present.dev !== device) throw new Error("another volume is mounted at the env file");
+
+        staging ??= await mkdtemp(join(slot, ".mission-env-copy-"));
+        const staged = join(staging, String(index));
+        await copyFile(source, staged, constants.COPYFILE_EXCL);
+        await chmod(staged, info.mode & 0o7777);
+        options.beforeCopy?.([...copied, relative]);
+        if (present) await rename(staged, destination);
+        else await link(staged, destination);
+        copied.push(relative);
+      } catch (error) {
+        failed.push({ path: relative, reason: message(error) });
       }
-      await slotParent(slot, slotReal, relative);
-      const present = await lstatOrNull(destination);
-      if (present) {
-        // Outside the layer, the slot's commit has it: not the main checkout's to give. Inside
-        // it, setup, a claim or an earlier copy left it, and the main checkout's file wins.
-        if (!layer.some((path) => within(relative, path)) || present.isDirectory()) continue;
-        await unlink(destination);
-      }
-      await copyFile(source, destination, constants.COPYFILE_EXCL);
-      await chmod(destination, info.mode & 0o7777);
-      copied.push(relative);
-    } catch (error) {
-      failed.push({ path: relative, reason: message(error) });
     }
+  } finally {
+    if (staging) await removeTree(staging);
   }
   return { copied, failed };
 }
 
 /**
- * Remove the env files at `paths` that lie at or inside a `layer` path, so a copy placed there
- * never outlives its lease; the lease output deletion removes every other copy. A file the
- * slot's commit tracks is never removed. `paths` are the copies this lease made or, when that
- * record was lost, the main checkout's env files a lease would copy. Each directory on the way must be a
- * real directory inside the slot; only a file or a symbolic link is removed, never followed.
- * Never throws.
+ * Find the untracked copies that remain in the slot and, in delete mode, remove them. `paths`
+ * are the copies this lease recorded. Checked-in files and directories are left in place.
+ * Each parent must be a real directory inside the slot. Symbolic links are never followed.
  */
-export async function removeEnvCopies(slot: string, layer: readonly string[], paths: readonly string[]): Promise<{
-  removed: string[];
+export async function cleanupEnvCopies(slot: string, paths: readonly string[], mode: "delete" | "observe"): Promise<{
+  copies: string[];
   failed: EnvProvisionFailure[];
 }> {
-  const removed: string[] = [];
+  const copies: string[] = [];
   const failed: EnvProvisionFailure[] = [];
-  const inLayer = [...new Set(paths)].filter((relative) => layer.some((path) => within(relative, path))).sort();
-  if (!inLayer.length) return { removed, failed };
+  if (!paths.length) return { copies, failed };
   let slotReal: string;
+  let device: number;
   try {
     slotReal = await realpath(slot);
+    const info = await lstat(slot);
+    if (!info.isDirectory()) throw new Error("the slot is not a real directory");
+    device = info.dev;
   } catch (error) {
-    return { removed, failed: [{ path: ".", reason: message(error) }] };
+    return { copies, failed: [{ path: ".", reason: message(error) }] };
   }
-  for (const relative of inLayer) {
+  for (const relative of [...new Set(paths)].sort()) {
     try {
       const segments = relative.split("/");
       let reachable = true;
@@ -279,6 +314,7 @@ export async function removeEnvCopies(slot: string, layer: readonly string[], pa
           break;
         }
         if (info.isSymbolicLink() || !info.isDirectory()) throw new Error(`${segments.slice(0, depth).join("/")} in the slot is not a real directory`);
+        if (info.dev !== device) throw new Error("another volume is mounted on the path to the env file");
         const resolved = await realpath(parent);
         if (resolved !== slotReal && !resolved.startsWith(slotReal + sep)) {
           throw new Error(`${segments.slice(0, depth).join("/")} in the slot resolves outside the slot`);
@@ -287,13 +323,19 @@ export async function removeEnvCopies(slot: string, layer: readonly string[], pa
       if (!reachable) continue;
       const info = await lstatOrNull(join(slot, relative));
       if (!info || info.isDirectory()) continue;
-      // A file the slot's commit tracks now, as one can after the return's reset, is not a copy.
-      if (!(await slotIgnores(slot, relative))) continue;
-      await unlink(join(slot, relative));
-      removed.push(relative);
+      // The reset can change the path's ignore rule. Only a still-untracked destination can
+      // be a copy, even if Git no longer ignores it.
+      const untracked = await isolatedGit(["ls-files", "--others", "-z", "--", `:(literal)${relative}`], slot);
+      if (!answered(untracked) || untracked.stderr || (untracked.stdout && untracked.stdout !== `${relative}\0`)) {
+        throw new Error("Git could not verify that the env copy path is untracked");
+      }
+      if (!untracked.stdout) continue;
+      if (info.dev !== device) throw new Error("another volume is mounted at the env file");
+      if (mode === "delete") await unlink(join(slot, relative));
+      copies.push(relative);
     } catch (error) {
       failed.push({ path: relative, reason: message(error) });
     }
   }
-  return { removed, failed };
+  return { copies, failed };
 }

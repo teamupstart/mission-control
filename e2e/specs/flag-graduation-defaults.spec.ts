@@ -196,11 +196,12 @@ test("Settings > Worktrees lists leftover checkouts without switching the flag o
   const pool = page.locator(".wt-pool", { hasText: "demo-repo" });
   const disclosure = pool.getByRole("button", { name: /demo-repo/ });
   if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
-  const sweep = pool.getByRole("group", { name: "Ignored file sweep" });
-  await expect(sweep).toContainText("Lease-owned slot state is on: a slot keeps only its prepared layer between leases.");
-  await expect(sweep).toContainText("anything a lease writes there later, such as a build cache, is deleted when the lease returns.");
-  await shoot(sweep, "06-preserved-paths-hint");
+  const layer = pool.getByRole("group", { name: "Prepared layer", exact: true });
+  await expect(layer).toContainText("Save paths to keep in the prepared layer.");
+  await expect(layer).toContainText("Env files copied from the main checkout leave with the lease, even when a rule matches.");
+  await shoot(layer, "06-preserved-paths-hint");
   await setFlag(daemon, "lease-owned-slot-state", false);
+  await expect(layer).toHaveCount(0);
+  const sweep = pool.getByRole("group", { name: "Ignored file sweep" });
   await expect(sweep).toContainText("other ignored output moves to the pool’s evidence folder");
-  await expect(sweep).not.toContainText("Lease-owned slot state is on");
 });

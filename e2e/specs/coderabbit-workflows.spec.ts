@@ -66,8 +66,7 @@ test.describe("pooled CodeRabbit cleanup", () => {
 
  test("reclaims a hand-back after a 30-second network probe timeout", async ({ dashboard, daemon }) => {
   test.setTimeout(240_000);
-  // The run waits at check_cleanup_unresolved only on the sweep path: with
-  // `lease-owned-slot-state` on (the default) a proved run keeps its verdict instead.
+  // Exercise the legacy behavior that withholds a proved result until cleanup completes.
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "lease-owned-slot-state", enabled: false }, "PUT");
   yaml(daemon, "reviews: {}");
   writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ mode: "findings", findingsOnFirstReview: true }));

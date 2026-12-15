@@ -57,6 +57,7 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { overrideConductorIntegrationForTests } = await import("../src/server/pipelines/availability.ts");
 overrideConductorIntegrationForTests(true);
 const { closeDb, openDb } = await import("../src/server/db.ts");
+const { RELEASED_CARDS } = await import("../src/server/whats-new-release.ts");
 const { reconcileSkills } = await import("../src/server/skills/config.ts");
 const { stubRun } = await import("../src/server/util/exec.ts");
 
@@ -224,6 +225,15 @@ async function bodyContent(key: string, res: Response): Promise<string> {
   if (text === null) {
     await res.body?.cancel().catch(() => undefined);
     return "stream";
+  }
+  if (key === "GET /api/ui/config" && res.ok) {
+    // Fresh installs have seen every card shipped with this version, even behind a flag.
+    // Check that history exactly, then compare the stable preferences with the fixture.
+    const view = JSON.parse(text);
+    const { whatsNewSeen, ...config } = view.config;
+    const released = RELEASED_CARDS.map(card => card.id);
+    assert.deepEqual(whatsNewSeen, released.length ? released : undefined);
+    return JSON.stringify(normalize({ ...view, config }));
   }
   return content(key, text);
 }

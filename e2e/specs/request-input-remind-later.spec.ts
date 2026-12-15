@@ -195,7 +195,7 @@ test("Remind me later releases the agent, parks the question in the inbox and co
   // The answer settles it; the agent hears it as a message, since its call already returned.
   await again.getByRole("radio", { name: /eslint/ }).check();
   await again.getByRole("button", { name: /^Submit/ }).click();
-  await expect(again.getByText("Nothing to answer")).toBeVisible();
+  await expect(again).toBeHidden();
   expect(await agentWait(daemon, id)).toMatchObject({ status: "answered" });
 });
 

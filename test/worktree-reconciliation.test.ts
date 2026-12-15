@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { afterEach, beforeEach, test } from "node:test";
-import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
-import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { afterEach, test } from "node:test";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import {
   WorktreeManager,
   type NativeWorktreeLease,
@@ -15,13 +15,6 @@ import { run, type RunResult } from "../src/server/util/exec.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
-
-// The sweep and legacy paths these tests cover run on native slots only while
-// `lease-owned-slot-state` is off. The flag is default-on, so that is an explicit off here;
-// lease-owned slots are covered by worktree-lease-owned-slots.test.ts.
-beforeEach(() => {
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: false }).ok, true);
-});
 
 const db = openDb();
 
@@ -154,6 +147,7 @@ test("startup quarantines stale leases and interrupted provisioning but defers u
 
 test("with the sweep off, startup completes a proven return despite a stale domain reference", async (t) => {
   overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
   const repository = repo("mission-reconcile-returning-");
   const referenced = new Set<string>();
   const manager = harness({

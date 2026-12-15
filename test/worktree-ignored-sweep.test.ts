@@ -3,11 +3,11 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
-import test, { afterEach, beforeEach, type TestContext } from "node:test";
+import test, { afterEach, before, type TestContext } from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { deleteAppConfig, openDb } from "../src/server/db.ts";
 import { applyFeatureFlagIntent, reloadFeatureFlags } from "../src/server/feature-flags/index.ts";
-import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "../src/shared/protocol.ts";
 import { run } from "../src/server/util/exec.ts";
 import { CheckLeaseManager } from "../src/server/workflows/check-lease.ts";
@@ -24,11 +24,8 @@ import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
-// The sweep and legacy paths these tests cover run on native slots only while
-// `lease-owned-slot-state` is off. The flag is default-on, so that is an explicit off here;
-// lease-owned slots are covered by worktree-lease-owned-slots.test.ts.
-beforeEach(() => {
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: false }).ok, true);
+before(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
 });
 
 afterEach(() => {
@@ -113,9 +110,7 @@ test("links between sweep candidates still resolve after both reach the same evi
   assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
 });
 
-test("by default, return and check acquire preserve dependencies and sweep ignored output by rename", async (t) => {
-  // No choice stored for the sweep itself: its default-on stage decides. (The file's beforeEach
-  // stores an explicit off for lease-owned slot state, which would otherwise take its place.)
+test("with lease-owned state off, the sweep defaults to preserving dependencies and moving other ignored output", async (t) => {
   assert.equal(Object.hasOwn(reloadFeatureFlags().overrides, POOLED_SWEEP_FLAG_ID), false);
   const legacy = t.mock.fn(async () => ({ ok: true } as const));
   const { path, manager, lease, acquire } = await fixture(undefined, { inspectCheckInputs: legacy });

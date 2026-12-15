@@ -11,8 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, test } from "node:test";
-import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
+import { afterEach, test } from "node:test";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import type { WorktreeProvider } from "../src/shared/types.ts";
 import {
   WorktreesConfigPatchSchema,
@@ -44,15 +44,9 @@ import {
   CheckLeaseManager,
   CheckLeaseStore,
 } from "../src/server/workflows/check-lease.ts";
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
-
-// The sweep and legacy paths these tests cover run on native slots only while
-// `lease-owned-slot-state` is off. The flag is default-on, so that is an explicit off here;
-// lease-owned slots are covered by worktree-lease-owned-slots.test.ts.
-beforeEach(() => {
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: false }).ok, true);
-});
 
 const db = openDb();
 
@@ -874,7 +868,8 @@ test("an exact active lease can be released after a transient observation quaran
   assert.equal(m.store.slot(held.slotId)?.state, "available");
 });
 
-test("reset removes nonignored work while preserving ignored warm caches", async () => {
+test("the sweep removes nonignored work while preserving ignored warm caches", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const { origin, clone } = mkOriginAndClone("mission-native-reset-");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
   writeFileSync(join(origin, "package.json"), "{}\n");
@@ -1251,7 +1246,8 @@ test("a reused slot attached to the previous occupant's branch is leased detache
   assert.equal(gitIn(clone, "rev-parse", "codex/settings-status-hermetic-path"), branchSha);
 });
 
-test("a warm slot left attached by an older build is repaired on its next acquisition", async () => {
+test("a warm slot left attached by an older build is repaired on its next acquisition", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const { origin, clone } = mkOriginAndClone("mission-native-legacy-attached-");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
   writeFileSync(join(origin, "package.json"), "{}\n");

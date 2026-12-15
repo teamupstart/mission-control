@@ -1,5 +1,7 @@
 import type {
   HomeDispatchAnswerRequest,
+  HomeDispatchFixRequest,
+  HomeDispatchFixResult,
   HomeDispatchInbox,
   HomeDispatchLaunchContext,
   HomeDispatchReceipt,
@@ -24,6 +26,7 @@ import {
   type ResidentAction,
 } from "./inbox-model.ts";
 import { answersToSend, canSubmit, formOf, isAnswered, unappliedRewrite, type FormAnswer, type FormTarget } from "./inbox-form.ts";
+import { FIX_STALE_TEXT, fixDoneText, grantCount, offeredFix, type FixTarget } from "./inbox-fixes.ts";
 import type { LaunchCardState } from "./inbox-launch.ts";
 import { isLaunchTurn } from "./inbox-transcript.ts";
 import type { AnswerTarget, ChatSnapshot, FollowTarget, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
@@ -58,6 +61,8 @@ export interface InboxControllerDeps {
   answer: (request: InboxAnswerRequest) => Promise<DaemonResult<HomeDispatchReceipt>>;
   /** `POST /dispatch/residents/{runId}/{action}`: run now, pause or resume. The pane adds the calling session. */
   residentAction: (runId: string, action: ResidentAction) => Promise<DaemonResult<unknown>>;
+  /** `POST /dispatch/workflow-fixes`: one fix a blocked run offered. The pane adds the calling session. */
+  fix: (request: Omit<HomeDispatchFixRequest, "sessionId" | "cwd">) => Promise<DaemonResult<HomeDispatchFixResult>>;
   after: (ms: number, fn: () => void) => { cancel: () => void };
   /** The engine's clock, read once per list read so "waited 12m" is measured from what was read. */
   now: () => Promise<number>;
@@ -115,6 +120,18 @@ export interface InboxController {
   formDismiss: (form: FormTarget) => Promise<void>;
   /** Runs, pauses or resumes a resident, when its state as last read still allows the action. */
   residentAction: (run: ResidentTarget, action: ResidentAction) => Promise<void>;
+  /** Raises or lowers a grant's rounds by one, inside the range the daemon offered. */
+  fixCount: (fix: FixTarget, delta: 1 | -1) => void;
+  /** Runs a fix the inbox offered, or opens its confirmation first when it has one. */
+  fixAsk: (fix: FixTarget) => Promise<void>;
+  /** Closes the open confirmation without sending anything. */
+  fixCancel: () => void;
+  /** What was typed for the open confirmation's phrase. */
+  setFixPhrase: (text: string) => void;
+  /** Sends a fix. One that asks for a phrase is sent only when exactly that phrase was typed. */
+  fixRun: (fix: FixTarget, phrase: string | null) => Promise<void>;
+  /** Closes the notice on screen, as a click on it or its Dismiss button does. */
+  dismissNotice: () => void;
   /**
    * Whether the Headless mode flag is on, as a registration just answered. The pane numbers its cards
    * and orders Running by launch only while it is. Each list read also carries the flag, so turning it
@@ -209,6 +226,13 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   const forms = new Map<string, MutableProgress>();
   /** The resident (`runId`) whose action is on its way. One at a time, as v1's pane sends them. */
   let acting: string | null = null;
+  /** The rounds the person chose for each grant (`requestId`); a grant with none uses the daemon's suggestion. */
+  const fixCounts = new Map<string, number>();
+  /** The fix (`requestId`) whose confirmation is open, and what was typed for its phrase. One at a time. */
+  let fixConfirming: string | null = null;
+  let fixPhrase = "";
+  /** The fix (`requestId`) on its way. One at a time, as v1's pane sends them. */
+  let fixRunning: string | null = null;
   /** The Headless mode flag as the last registration answered it. */
   let shortcuts = false;
   let chords: ReadonlyMap<string, string> = new Map();
@@ -262,6 +286,13 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     const live = new Map(listed.flatMap((pending) => (pending.form ? [[pending.reviewId, pending.form.revisionHash] as const] : [])));
     for (const [reviewId, progress] of forms) if (live.get(reviewId) !== progress.revisionHash) forms.delete(reviewId);
     if (changing !== null && !keys.has(changing)) changing = null;
+    // A fix the daemon stopped offering (the run moved on) takes its chosen count and open confirmation with it.
+    const offered = new Set(inbox.items.flatMap((item) => (item.run?.fixes ?? []).flatMap((fix) => (fix.requestId ? [fix.requestId] : []))));
+    for (const requestId of fixCounts.keys()) if (!offered.has(requestId)) fixCounts.delete(requestId);
+    if (fixConfirming !== null && !offered.has(fixConfirming)) {
+      fixConfirming = null;
+      fixPhrase = "";
+    }
   }
 
   const waitingItem = (ask: AnswerTarget) => sections?.needsYou.find((candidate) => candidate.taskId === ask.taskId && candidate.pending?.reviewId === ask.reviewId);
@@ -426,6 +457,79 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     return true;
   }
 
+  const itemOf = (taskId: string) => sections?.items.find((candidate) => candidate.taskId === taskId);
+
+  /** The fix the person pressed is no longer one the latest read offers: say so, read again, send nothing. */
+  function fixGone(taskId: string): void {
+    fixConfirming = null;
+    fixPhrase = "";
+    notice = { tone: "error", text: "That fix is no longer on offer for this run. The card is read again. Nothing was sent.", dismissible: true, taskId };
+    listLoop.now();
+    deps.redraw();
+  }
+
+  /** The list read now and awaited, so the card a fix changed shows its new state when the call returns. */
+  async function readNow(): Promise<void> {
+    try {
+      await readList();
+    } catch (error) {
+      deps.log(`mission-controller inbox: a read after a fix failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /**
+   * Sends one fix the inbox offered. The daemon decides everything: which fixes a run has, which
+   * counts are valid, whether the offer is still current. This only checks what the pane can know
+   * without deciding it: that the fix is still on the list it read, and that a phrase it was told to
+   * collect was typed. One fix in flight at a time, so a second press is not a second fix.
+   */
+  async function runFix(target: FixTarget, phrase: string): Promise<void> {
+    if (fixRunning !== null) return;
+    const item = itemOf(target.taskId);
+    const fix = offeredFix(item, target);
+    if (!item || !fix) return fixGone(target.taskId);
+    const required = fix.confirmation?.requirePhrase;
+    if (required !== undefined && phrase !== required) {
+      notice = { tone: "error", text: `Type the phrase "${plain(required)}" exactly to confirm. Nothing was sent.`, dismissible: true, taskId: target.taskId };
+      return deps.redraw();
+    }
+    const rounds = fix.grant ? grantCount(fix, fixCounts.get(target.requestId)) : undefined;
+    fixRunning = target.requestId;
+    notice = null;
+    deps.redraw();
+    try {
+      const result = await deps.fix({
+        taskId: target.taskId,
+        runId: target.runId,
+        fixId: target.fixId,
+        requestId: target.requestId,
+        ...(rounds !== undefined ? { rounds } : {}),
+        ...(required !== undefined ? { confirmPhrase: phrase } : {}),
+      });
+      fixConfirming = null;
+      fixPhrase = "";
+      if (result.kind === "ok") {
+        fixCounts.delete(target.requestId);
+        notice = { tone: "ok", text: fixDoneText(item.title, fix, result.value), dismissible: true, taskId: target.taskId };
+        await readNow();
+      } else if (result.kind === "error" && result.code === "stale") {
+        // The run was fixed elsewhere first: nothing was granted, and the card is read again to say where it stands.
+        notice = { tone: "error", text: FIX_STALE_TEXT, dismissible: true, taskId: target.taskId };
+        await readNow();
+      } else {
+        const text = result.kind === "error"
+          ? (result.message ? plain(result.message) : `Mission Control refused it (status ${result.status}). Nothing was sent.`)
+          : refusalText(result, read?.inbox.items.map((candidate) => candidate.taskId) ?? []);
+        notice = { tone: "error", text, dismissible: true, taskId: target.taskId };
+        // An offer that moved on is read again, so what shows is what the daemon offers now.
+        if (result.kind === "error" && (result.status === 409 || result.status === 404)) await readNow();
+      }
+    } finally {
+      fixRunning = null;
+      deps.redraw();
+    }
+  }
+
   function leaveChat(): void {
     if (chat) drafts.set(chat.taskId, chat.draft);
     chat = null;
@@ -447,6 +551,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       changeDrafts: new Map(changeDrafts),
       forms: new Map(forms),
       acting,
+      fixes: { counts: new Map(fixCounts), confirming: fixConfirming, phrase: fixPhrase, running: fixRunning },
       shortcuts: shortcuts ? { chords, sheet } : null,
     }),
     selectTab: (next) => {
@@ -679,6 +784,42 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         acting = null;
         deps.redraw();
       }
+    },
+    fixCount: (target, delta) => {
+      if (fixRunning !== null) return;
+      const fix = offeredFix(itemOf(target.taskId), target);
+      if (!fix) return fixGone(target.taskId);
+      // `grantCount` keeps the count inside the range the daemon offered, so it never leaves 1 to max.
+      fixCounts.set(target.requestId, grantCount(fix, grantCount(fix, fixCounts.get(target.requestId)) + delta));
+      deps.redraw();
+    },
+    fixAsk: async (target) => {
+      if (fixRunning !== null) return;
+      const fix = offeredFix(itemOf(target.taskId), target);
+      if (!fix) return fixGone(target.taskId);
+      // A fix with a confirmation asks before it sends; backing out (`fixCancel`) sends nothing.
+      if (fix.confirmation) {
+        fixConfirming = target.requestId;
+        fixPhrase = "";
+        notice = null;
+        return deps.redraw();
+      }
+      await runFix(target, "");
+    },
+    fixCancel: () => {
+      fixConfirming = null;
+      fixPhrase = "";
+      deps.redraw();
+    },
+    setFixPhrase: (text) => {
+      // No redraw, as with the composer: the field already shows what was typed.
+      fixPhrase = text;
+    },
+    // The button passes none: what was typed lives here, because typing does not redraw the button.
+    fixRun: (target, phrase) => runFix(target, phrase ?? fixPhrase),
+    dismissNotice: () => {
+      notice = null;
+      deps.redraw();
     },
     setShortcuts: (on) => {
       if (!applyShortcuts(on)) return;

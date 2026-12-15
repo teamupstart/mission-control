@@ -10,7 +10,10 @@ import {
   type HomeDispatchTranscript,
   HomeDispatchReceiptSchema,
   HomeSessionRegistrationAnswerSchema,
+  HomeDispatchFixResultSchema,
   type HomeDispatchAnswerRequest,
+  type HomeDispatchFixRequest,
+  type HomeDispatchFixResult,
   type HomeDispatchInbox,
   type HomeDispatchReceipt,
   type HomeSessionRegistration,
@@ -35,6 +38,7 @@ export const SESSIONS_PATH = "/dispatch/sessions";
 export const INBOX_PATH = "/dispatch/inbox";
 export const ANSWERS_PATH = "/dispatch/answers";
 export const RESIDENTS_PATH = "/dispatch/residents";
+export const WORKFLOW_FIXES_PATH = "/dispatch/workflow-fixes";
 export const taskPath = (taskId: string, tail: "transcript" | "send" | "launch-context"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
 
 export type DaemonResult<T> =
@@ -45,8 +49,11 @@ export type DaemonResult<T> =
   | { kind: "down" }
   /** The token was refused; the person's token file changed or is unreadable. */
   | { kind: "unauthorized" }
-  /** Any other reply, including one this build cannot read. `message` is the daemon's own `error` text when it sent one. */
-  | { kind: "error"; status: number; message?: string };
+  /**
+   * Any other reply, including one this build cannot read. `message` is the daemon's own `error` text
+   * when it sent one, and `code` its machine-readable reason (a workflow fix's `stale`, for one).
+   */
+  | { kind: "error"; status: number; message?: string; code?: string };
 
 /** What `GET /api/health` says about the flag: the capability is listed only while it is on. */
 export async function checkHealth(host: Fetcher): Promise<DaemonResult<null>> {
@@ -79,19 +86,22 @@ export function isFlagOffAnswer(status: number, body: unknown): boolean {
 }
 
 /** The daemon's refusal text (`{ error }`), so a stale plan or a settled question can be told to the person. */
-function refusalMessage(text: string): { message?: string; featureOff?: true } {
+function refusalMessage(text: string): { message?: string; code?: string; featureOff?: true } {
   try {
-    const body = JSON.parse(text) as { error?: unknown; feature?: unknown };
+    const body = JSON.parse(text) as { error?: unknown; code?: unknown; feature?: unknown };
     if (body.feature !== undefined) return { featureOff: true };
-    return typeof body.error === "string" && body.error ? { message: body.error } : {};
+    return {
+      ...(typeof body.error === "string" && body.error ? { message: body.error } : {}),
+      ...(typeof body.code === "string" && body.code ? { code: body.code } : {}),
+    };
   } catch {
     return {};
   }
 }
 
-function messageOf(text: string): { message?: string } {
-  const { message } = refusalMessage(text);
-  return message ? { message } : {};
+function messageOf(text: string): { message?: string; code?: string } {
+  const { message, code } = refusalMessage(text);
+  return { ...(message ? { message } : {}), ...(code ? { code } : {}) };
 }
 
 async function call<T>(
@@ -167,6 +177,14 @@ export function fetchResidents(host: Fetcher, query: { repoRoot: string | null; 
 /** `POST /dispatch/residents/{runId}/{run-now|pause|resume}`. */
 export function postResidentAction(host: Fetcher, runId: string, action: string, caller: { sessionId: string; cwd: string }): Promise<DaemonResult<unknown>> {
   return call(host, `${RESIDENTS_PATH}/${encodeURIComponent(runId)}/${encodeURIComponent(action)}`, { method: "POST", body: caller }, (v) => v);
+}
+
+/** `POST /dispatch/workflow-fixes`: runs one fix a blocked run's inbox item offered. The daemon decides everything; a refusal carries its `code`. */
+export function postWorkflowFix(host: Fetcher, body: HomeDispatchFixRequest): Promise<DaemonResult<HomeDispatchFixResult>> {
+  return call(host, WORKFLOW_FIXES_PATH, { method: "POST", body }, (v) => {
+    const parsed = HomeDispatchFixResultSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
 }
 
 /** `GET /dispatch/tasks/{taskId}/transcript?session=&since=` (7.23): what the chat view reads. */

@@ -554,3 +554,55 @@ test("/mission-dispatch inbox and check open the pane with the keyboard on it, a
   expect(shown.text ?? "").toMatch(/inbox shown/);
   expect(opened.at(-1)?.focus).toBeUndefined();
 });
+
+test("a blocked run's grant is counted, confirmed and run in place, through POST /dispatch/workflow-fixes", async ($, on) => {
+  const asked: string[] = [];
+  const posted: unknown[] = [];
+  const opened: unknown[] = [];
+  const fix = {
+    id: "grant-rounds",
+    role: "primary",
+    label: "Grant 2 more rounds",
+    explanation: "This run used every repair round its budget allowed, so it stopped.",
+    confirmation: { title: "Grant 2 more repair rounds", body: "Granting 2 more lets the review carry on.", confirmLabel: "Grant the rounds", confirmHint: "Raises this run's budget only" },
+    runnable: true,
+    requestId: "recovery-run-1:review:3-grant-rounds",
+    grant: { suggested: 2, min: 1, max: 5 },
+  };
+  const run = { workflowId: "w", slug: "general-review", version: 1, status: "blocked", phase: "review", step: 3, of: 3, checks: [], blockedReason: "no repair rounds left", reviewers: [], runId: "run-1", fixes: [fix] };
+  const blockedInbox = { ...INBOX, items: INBOX.items.map((row) => (row.taskId === "ask" ? { ...row, state: "blocked", pending: undefined, run } : row)) };
+  const clock = world(on, asked, opened, (e) => {
+    if (e.url.includes("/dispatch/workflow-fixes")) {
+      const body = JSON.parse(e.init.body);
+      posted.push(body);
+      return { ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: body.rounds, status: "running", phase: "review" };
+    }
+    return e.url.includes("/dispatch/inbox") ? (posted.length === 0 ? blockedInbox : INBOX) : answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount(pane(surface));
+    await ui.press({ key: "tab:needs-you" });
+    expect(await ui.find({ type: "Text", text: /Grant 2 more rounds/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Rounds to add: 2/ })).toBeDefined();
+    await ui.unmount();
+  }
+
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:needs-you" });
+  await ui.press({ key: "fix-more:ask:grant-rounds" });
+  await ui.press({ key: "fix:ask:grant-rounds" });
+  await clock.settle();
+  // Asking opens the confirmation and sends nothing.
+  expect(posted).toEqual([]);
+  await ui.press({ key: "fix-confirm:ask:grant-rounds" });
+  await clock.settle();
+  expect(posted).toEqual([{ taskId: "ask", runId: "run-1", fixId: "grant-rounds", requestId: "recovery-run-1:review:3-grant-rounds", rounds: 3, sessionId: "s1", cwd: "/repo" }]);
+  expect(await ui.find({ type: "Text", text: /Added 3 rounds to "auth-docs"/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Grant 2 more rounds/ })).toBeUndefined();
+  await ui.unmount();
+});

@@ -100,7 +100,7 @@ the topic, or a rule in the maintainers' own words anywhere in the file that set
 topic. Map the maintainers' words to a topic only when the match is plain; when in doubt,
 the topic is open, and the card for it quotes their line in its `context`.
 
-In a repository with one package, the root `AGENTS.md` is the package file.
+The root `AGENTS.md` is the package file of the root package: in a repository with one package, and in one whose root holds code beside its member packages.
 
 ## The Patterns section
 

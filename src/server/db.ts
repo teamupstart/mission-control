@@ -496,7 +496,9 @@ let checkpointer: WalCheckpointer | undefined;
 //      with a one-time backfill for currently running tasks so active runs retain pre-upgrade decisions.
 // 149: `worktree_slots.lease_env_copies`, the copied paths for a native lease. Existing slots
 //      have no record, so a pre-upgrade lease's env file ownership remains unknown.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 149;
+// 150: bind evidence replacements to staging ids and preserve proof identity and scope
+//      on reservations even after the owning session changes its tray.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 150;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2056,6 +2058,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       id                    TEXT PRIMARY KEY,
       note_key              TEXT NOT NULL,
       client_item_id        TEXT NOT NULL,
+      replaces_staging_id   TEXT,
       source_kind           TEXT NOT NULL,
       evidence_kind         TEXT NOT NULL DEFAULT 'image',
       source_root           TEXT NOT NULL,
@@ -2117,6 +2120,9 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS workflow_evidence_reservations (
       staging_id            TEXT NOT NULL,
       submission_id         TEXT NOT NULL,
+      client_item_id        TEXT,
+      repository_scope      TEXT,
+      source_root           TEXT,
       ordinal               INTEGER NOT NULL,
       created_at            INTEGER NOT NULL,
       PRIMARY KEY(staging_id, submission_id),
@@ -5289,6 +5295,17 @@ function migrate(d: DatabaseSync): void {
   // Evidence belongs to the resolved human-intent episode current at registration.
   // NULL preserves legacy rows and unresolved intent without inventing provenance.
   addColumn(d, "workflow_evidence_staging", "episode_key", "TEXT");
+  // Only explicit agent replacements may move failed proof to another path.
+  addColumn(d, "workflow_evidence_staging", "replaces_staging_id", "TEXT");
+  for (const column of ["client_item_id", "repository_scope", "source_root"]) {
+    addColumn(d, "workflow_evidence_reservations", column, "TEXT");
+  }
+  // A missing legacy registration cannot be inferred from a filename or digest.
+  if (databaseSchemaVersion(d) < 150) {
+    d.exec(`UPDATE workflow_evidence_reservations AS r
+      SET client_item_id = s.client_item_id, repository_scope = s.repository_scope, source_root = s.source_root
+      FROM workflow_evidence_staging AS s WHERE s.id = r.staging_id AND r.client_item_id IS NULL`);
+  }
   // Evidence carried into a later submission instead of re-collected. Three columns rather
   // than one flag because a Persona judging staleness needs to know WHEN the bytes were
   // captured and against WHICH tree, not merely that they were not captured here. NULL on
@@ -7897,17 +7914,18 @@ export function updateReviewStatus(
   resolvedBy: ReviewActor | null = null,
   /** Why the daemon closed it unanswered, written in the same statement as the settle. */
   closedReason: ReviewClosedReason | null = null,
-  workflowDecisionVerified = false,
+  workflowDecisionVerified: boolean | "recovery" = false,
 ): void {
   openDb()
     .prepare(
       `UPDATE reviews
           SET status = ?, response = ?, resolved_at = ?, selections = ?, resolved_by = ?, closed_reason = ?,
-              workflow_decision_verified = ?
+              workflow_decision_verified = ?,
+              workflow_decision_eligible = CASE WHEN ? THEN 0 ELSE workflow_decision_eligible END
         WHERE id = ?`,
     )
     .run(status, response, resolvedAt, jsonArrayColumn(selections), resolvedBy, closedReason,
-      Number(workflowDecisionVerified), id);
+      Number(Boolean(workflowDecisionVerified)), Number(workflowDecisionVerified === "recovery"), id);
 }
 
 /**

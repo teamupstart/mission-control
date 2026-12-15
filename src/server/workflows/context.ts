@@ -2013,7 +2013,7 @@ interface CaptureChecks<T> {
   guardCheckout(captured: T): Promise<CaptureCheckoutGuard | undefined>;
   confirmCut(captured: T, guard?: CaptureCheckoutGuard): Promise<string | false>;
   transcriptChanged(captured: T): Promise<string | false>;
-  rejected(changedInput: string): void;
+  rejected(changedInput: string, repositoryChange?: boolean): void;
   /** Runs synchronously after the final await, immediately before accepting a candidate. */
   finalChange(captured: T): string | false | typeof verifyPrefix;
 }
@@ -2079,7 +2079,7 @@ export async function captureStableWorkflowContext<T, C extends { readonly bound
       }
     } catch (error) {
       if (error instanceof CaptureInputChanged) checks?.rejected(error.message);
-      else if (error instanceof RepositoryCaptureChanged) checks?.rejected("repository inputs during sealing");
+      else if (error instanceof RepositoryCaptureChanged) checks?.rejected(error.input + " during repository capture", true);
       else throw error;
     }
   }

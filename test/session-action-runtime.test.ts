@@ -14,7 +14,7 @@
  * no hand-written row: a test that has to fabricate state is a test proving the state is
  * unreachable in production.
  */
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,6 +24,10 @@ import {
   home,
   sessionMessages,
   WorkflowStore,
+  buildApp,
+  QueueManager,
+  ReviewManager,
+  TaskManager,
   getForemanConfig,
   WorkflowContextSnapshotSchema,
   SETTLED,
@@ -1471,6 +1475,83 @@ test("an uncertain write at shutdown stays uncertain: never resent, never offere
   } finally {
     await h.stop();
   }
+});
+
+async function verifySessionActionRetryAnswer(t: TestContext, h: Harness, runId: string,
+  phase: "delivery_refused" | "session_action_blocked") {
+  const { WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
+  const { recoveryChoicesFor, sessionActionRedeliveryOffered } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { requestInputReview } = await import("../src/shared/request-input.ts");
+  const { formatResponse, decisionLead } = await import("../src/shared/review-item.ts");
+  const { loadReview } = await import("../src/server/db.ts");
+  const enabled = featureEnabled(WORKFLOW_DECISION_RECORDING_FLAG);
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_DECISION_RECORDING_FLAG, enabled: true });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_DECISION_RECORDING_FLAG, enabled }));
+  assert.ok(featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID));
+  const found = h.manager.run(runId);
+  assert.equal(found.kind, "found");
+  assert.equal(found.detail.run.currentPhase, phase);
+  assert.equal(sessionActionRedeliveryOffered(found.detail), phase === "delivery_refused");
+  const offer = recoveryChoicesFor(found.detail);
+  assert.ok(offer?.ask);
+  const retry = offer.choices[0]!;
+  assert.equal(retry.mode, "session");
+  assert.equal(retry.kind, "retry");
+  assert.equal(retry.label, phase === "delivery_refused" ? "Send the action again" : "Check the action again");
+  const reviews = new ReviewManager(h.registry);
+  const app = buildApp({ registry: h.registry, reviews, tasks: new TaskManager(h.registry),
+    queues: new QueueManager(h.registry), workflows: h.manager, authorizeWorkflowDecision: async () => true });
+  const form = requestInputReview(offer.ask);
+  const review = reviews.create(h.sessionId, "input", form.title, form.body, form.decisions!,
+    { workflowDecisionEligible: true, snoozable: true });
+  const decision = form.decisions![0]!;
+  const option = decision.options.find(item => item.label === retry.label)!;
+  const selections = [{ decisionId: decision.id, selected: [option.id], other: null }];
+  const response = formatResponse(form.decisions!, selections, decisionLead("input"));
+  const resolved = await app.request(`/api/reviews/${review.id}/resolve`, {
+    method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ action: "answer", by: "human", selections, response,
+      workflowDecisionRequestId: "f2345678-1234-4234-8234-123456789abc" }),
+  });
+  assert.equal(resolved.status, 200);
+  const saved = loadReview(review.id)!;
+  assert.equal(saved.response, response);
+  assert.equal(saved.workflowDecisionVerified, true);
+  assert.equal(saved.workflowDecisionEligible, true);
+  assert.equal(h.store.getRun(runId)?.currentPhase, phase);
+  return retry.request.parameters.requestId;
+}
+
+test("an exact verified Send the action again answer stays decision-eligible on a refused session action", async t => {
+  const h = await harness("refused-retry-answer", { refuseInject: true });
+  t.after(() => h.stop());
+  // Before the action sweep, only the redelivery offer distinguishes this
+  // exact retry from an operational answer. The phase guard cannot help.
+  t.mock.method(h.manager, "sweepSessionActions", async () => {});
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some(item => item.state === "refused"), "no refusal");
+  await verifySessionActionRetryAnswer(t, h, runId, "delivery_refused");
+  assert.deepEqual(h.injected, []);
+});
+
+test("an exact verified Check the action again answer stays decision-eligible at session_action_blocked without redelivery", async t => {
+  const h = await harness("lost-retry-answer", { sessionActionSessionGraceMs: 1_000 });
+  t.after(() => h.stop());
+  const runId = await runToAction(h);
+  await waitFor(() => h.store.listDeliveries(runId).some(item => item.state === "delivered"), "no action packet");
+  h.reportWorking();
+  h.registry.applyDiscovery([]);
+  const away = Date.now();
+  await h.manager.sweepSessionActions(away);
+  await h.manager.sweepSessionActions(away + 2_000);
+  // Restore the session before the discovery listener can automatically recheck it.
+  await h.manager.stop();
+  h.registry.applyDiscovery([discovered(h.sessionId)]);
+  const requestId = await verifySessionActionRetryAnswer(t, h, runId, "session_action_blocked");
+  assert.ok(h.manager.retry(runId, { requestId }).ok);
+  assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+  assert.equal(h.injected.length, 1);
 });
 
 test("Retry re-arms an action blocked on a refused packet and sends it once, without a round", async () => {

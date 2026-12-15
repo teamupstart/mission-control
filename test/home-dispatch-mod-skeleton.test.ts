@@ -166,6 +166,7 @@ test("the v2 mod builds on its own, under the size Claude Code will load, and is
   const { MODV2_BUNDLE_MAX_BYTES, buildModV2 } = await import("../scripts/build-modv2.ts");
   assert.ok(MODV2_BUNDLE_MAX_BYTES < 1024 * 1024, "the guard leaves room under the engine's cap");
   const out = tempDir("mission-modv2-build-");
+  let standaloneTypes: string;
   try {
     const pluginDir = join(out, "mission-controller");
     // The build itself refuses a bundle over the guard; this states it rather than relying on that.
@@ -185,6 +186,8 @@ test("the v2 mod builds on its own, under the size Claude Code will load, and is
     assert.equal((JSON.parse(readFileSync(join(pluginDir, "hooks", "mod-calls.json"), "utf8")) as { checked: boolean }).checked, true);
     assert.ok(existsSync(join(pluginDir, "hooks", "pulse-dot.js")));
     assert.ok(existsSync(join(pluginDir, "hooks", "working-glyph.js")));
+    standaloneTypes = readFileSync(join(pluginDir, manifest.types), "utf8");
+    assert.deepEqual(contract.ambientExternalModules, ["claude-code"]);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
@@ -195,6 +198,7 @@ test("the v2 mod builds on its own, under the size Claude Code will load, and is
     const market = JSON.parse(readFileSync(join(shipped, ".claude-plugin", "marketplace.json"), "utf8")) as { plugins: { name: string }[] };
     assert.deepEqual(market.plugins.map((p) => p.name), ["mission-controller"]);
     assert.equal(existsSync(join(shipped, "mission-controller")), true);
+    assert.equal(readFileSync(join(shipped, "mission-controller", "types", "index.d.ts"), "utf8"), standaloneTypes);
     assert.equal(existsSync(join(shipped, "mission-control")), false, "v1 is not built into the marketplace");
   } finally {
     rmSync(shipped, { recursive: true, force: true });

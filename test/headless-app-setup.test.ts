@@ -1595,12 +1595,23 @@ test("the app runs the skills step through the single-step route, and the retro-
     const ran = await (await post({ id: "skills" })).json() as { ok: boolean; line: { id: string; status: string; message: string } };
     assert.equal(ran.ok, true);
     assert.equal(ran.line.id, "skills");
-    assert.match(ran.line.message, /turned on Skills and the retro skill; Skills also switched on grill/);
+    assert.match(ran.line.message, /turned on Skills and the retro skill; the master switch now delivers grill/);
 
     const after = await read();
     assert.equal(after.rows.find((r) => r.id === "retro-skill")!.state, "ok");
     // The sub-menu draws only its six lines, so the row adds nothing to what the dashboard shows.
     assert.deepEqual(after.display.rows.map((r) => r.id), (await headlessReadiness(m.deps)).display.rows.map((r) => r.id));
     assert.ok(!after.display.rows.some((r) => r.id.includes("retro")));
+  } finally { await m.cleanup(); }
+});
+
+test("a catalog without the retro skill keeps the update guidance and offers no setup step", async () => {
+  const m = await machine("2.2.0", { enabled: true, rows: { grill: true } });
+  try {
+    const readiness = await headlessReadiness(m.deps);
+    const row = readiness.rows.find((r) => r.id === "retro-skill")!;
+    assert.equal(row.state, "missing");
+    assert.equal(row.fix.kind, "manual");
+    assert.match(row.fix.kind === "manual" ? row.fix.text : "", /Update Mission Control/);
   } finally { await m.cleanup(); }
 });

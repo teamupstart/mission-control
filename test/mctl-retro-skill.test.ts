@@ -45,7 +45,7 @@ test("setup turns on Skills and the retro skill and names the other skills Skill
   const result = await skillsStep.run({ live: false, deps: depsFor(daemon) });
   assert.equal(result.status, "ok");
   assert.match(result.message, /turned on Skills and the retro skill/);
-  assert.match(result.message, /also switched on grill, mockups/);
+  assert.match(result.message, /delivers grill, mockups too, which were already marked on/);
   assert.doesNotMatch(result.message, /html/);
   assert.equal(daemon.state.enabled, true);
   assert.equal(daemon.state.rows.retro, true);
@@ -70,7 +70,7 @@ test("with Skills already on, only the retro row is written and no other skill i
   const daemon = fakeDaemon({ enabled: true, rows: { retro: false, grill: true } });
   const result = await skillsStep.run({ live: false, deps: depsFor(daemon) });
   assert.equal(result.status, "ok");
-  assert.doesNotMatch(result.message, /also switched on/);
+  assert.doesNotMatch(result.message, /master switch now delivers/);
   assert.deepEqual(daemon.calls.find((call) => call.method === "PUT")!.body, { skills: { retro: true } });
 });
 
@@ -116,4 +116,13 @@ test("the retro-skill check is in doctor's list, and fails rather than throws wh
   assert.match(check.message, /^cannot be checked/);
   const names = (await runChecks({ ...deps, env: { ...deps.env, MISSION_MOD_PLUGIN_DIR: "/nonexistent" }, devPluginDir: "/nonexistent" })).map((c) => c.name);
   assert.ok(names.includes("retro-skill"));
+});
+
+test("doctor tells a skills endpoint error from a daemon that does not answer, and does not send the operator to the daemon check", async () => {
+  const daemon = fakeDaemon({ enabled: true, rows: { retro: true } }, { status: 500 });
+  const check = await skillsStep.checkRetroSkill(depsFor(daemon));
+  assert.equal(check.status, "fail");
+  assert.match(check.message, /answered the skills list with an error/);
+  assert.doesNotMatch(check.fix ?? "", /daemon check/);
+  assert.match(check.fix ?? "", /Restart Mission Control/);
 });

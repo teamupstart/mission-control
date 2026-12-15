@@ -138,7 +138,7 @@ function checkRow(check: DoctorCheck): HeadlessReadinessRow {
   if (state === "ok") return { id: check.name, label, state, detail: oneLine(check.message), fix: { kind: "none" } };
   // A check that could not run says to fix another one first; running the mod step would not help.
   const blocked = check.message.startsWith("cannot be checked");
-  const fixStep = check.name.startsWith("mod-") ? "mod" : check.name === "retro-skill" ? "skills" : null;
+  const fixStep = check.name.startsWith("mod-") ? "mod" : check.name === "retro-skill" && check.fix === "Run `mctl setup`." ? "skills" : null;
   const fix: HeadlessReadinessRow["fix"] = fixStep && !blocked
     ? { kind: "step", step: fixStep }
     : check.fix ? { kind: "manual", text: check.fix } : { kind: "none" };

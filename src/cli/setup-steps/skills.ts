@@ -14,6 +14,9 @@ const TIMEOUT_MS = 5000;
 const call = (deps: SetupDeps, method: "GET" | "PUT", path: string, body?: unknown) =>
   daemonCall({ env: { ...deps.env, MISSION_HOME: deps.stateDir }, fetch: deps.fetch, path, method, body, timeoutMs: TIMEOUT_MS });
 
+/** The daemon answered a skills route with an error, as opposed to not answering at all. */
+class SkillsEndpointError extends Error {}
+
 /** What the skills panel reads, narrowed to what setup and doctor look at. */
 interface SkillsRead {
   enabled: boolean;
@@ -24,7 +27,7 @@ async function readView(deps: SetupDeps, method: "GET" | "PUT" = "GET", body?: u
   const response = await call(deps, method, method === "GET" ? "/api/skills" : "/api/skills/config", body);
   if (!response.ok) {
     const detail = await response.json().then((json) => (json as { error?: unknown } | null)?.error, () => undefined);
-    throw new Error(typeof detail === "string" && detail ? detail : `HTTP ${response.status}`);
+    throw new SkillsEndpointError(typeof detail === "string" && detail ? detail : `HTTP ${response.status}`);
   }
   const view = (await response.json()) as Partial<SkillsView> | null;
   if (!view || typeof view.enabled !== "boolean" || !Array.isArray(view.skills)) throw new Error("the daemon returned no skills list");
@@ -48,11 +51,13 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
     const before = await readView(deps);
     if (retroOn(before)) return { id, status: "ok", message: "Skills and the retro skill are already on" };
     if (!retroRow(before)) return { id, status: "failed", message: "this build's skill catalog has no retro skill, so a retro cannot run" };
+    // Rows already marked on, which the master switch now delivers. The read cannot tell a catalog default
+    // from a skill the operator turned on, so the report says "already marked on", not "on by default".
     const alsoOn = before.enabled ? [] : before.skills.filter((skill) => skill.id !== RETRO_SKILL && skill.enabled).map((skill) => skill.id);
     const after = await readView(deps, "PUT", before.enabled ? { skills: { [RETRO_SKILL]: true } } : { enabled: true, skills: { [RETRO_SKILL]: true } });
     if (!retroOn(after)) return { id, status: "failed", message: "the daemon did not apply the retro skill change" };
     const turned = before.enabled ? "turned on the retro skill" : "turned on Skills and the retro skill";
-    const others = alsoOn.length > 0 ? `; Skills also switched on ${alsoOn.join(", ")}, which are on by default and keep their own settings` : "";
+    const others = alsoOn.length > 0 ? `; the master switch now delivers ${alsoOn.join(", ")} too, which were already marked on and keep their own settings` : "";
     return { id, status: "ok", message: turned + others + "; a session started before this needs a new session to load the retro skill" };
   } catch (error) {
     return { id, status: "failed", message: `could not turn on the retro skill: ${error instanceof Error ? error.message : String(error)}` };
@@ -68,6 +73,9 @@ export async function checkRetroSkill(deps: SetupDeps): Promise<DoctorCheck> {
     if (!retroRow(view)) return { name: "retro-skill", status: "fail", message: "this build's skill catalog has no retro skill", fix: "Update Mission Control, then run `mctl setup`." };
     return { name: "retro-skill", status: "fail", message: view.enabled ? "the retro skill is off, so a retro is refused" : "Skills are off, so the retro skill is not delivered and a retro is refused", fix };
   } catch (error) {
+    if (error instanceof SkillsEndpointError) {
+      return { name: "retro-skill", status: "fail", message: `the daemon answered the skills list with an error (${error.message}), so the retro skill cannot be read`, fix: "Restart Mission Control, then run `mctl doctor` again; if it repeats, update Mission Control." };
+    }
     return { name: "retro-skill", status: "fail", message: `cannot be checked until the daemon answers (${error instanceof Error ? error.message : String(error)})`, fix: "Fix the daemon check first, then run `mctl doctor` again." };
   }
 }

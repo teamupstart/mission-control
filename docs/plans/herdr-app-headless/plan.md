@@ -5,6 +5,33 @@ This replaces two unmerged branches, `feat/herdr-headless` (80 commits, 282 behi
 cleanly) and `feat/herdr-panels` (stacked on it). Neither was pushed. Use them as a reference only:
 read their code with `git show <branch>:<path>`, port what still fits, and do not merge either.
 
+## Revision: the panels are a thin client of the installed daemon
+
+Decided after the first build, when the panels showed the installed daemon as degraded: that
+daemon has no `/dispatch/herdr/*` routes, so the tree read failed while the daemon was up. The
+panels are now a client of the daemon as the dashboard and the Claude Code mod are, and the daemon
+is the one source of truth. This supersedes items 3 to 7 and 10 below, the Daemons row and the
+`mctl` constraint.
+
+- **One daemon.** Setup writes `mods/mission-control-panels/daemon.json` (`{version: 1, url,
+  tokenFile}`) for the daemon that ran it. There is no labelled install, no prod and dev toggle, and
+  no `npm run dev:headless-mode -- --herdr-app`. An earlier build's `daemons.json` is removed.
+- **No routes of their own.** `/dispatch/herdr/*`, `HerdrTreeSchema`, the board key and
+  `mctl herdr` are gone. The panels work against a daemon that predates them.
+- **Reads.** The Status mod polls `GET /dispatch/inbox?repo=*` and `GET /dispatch/residents/profiles`
+  with the token, and `GET /api/sessions` without it, and builds the tree in the mod
+  (`source-tree.ts`). Needs you is the inbox's own list, so the panel, the badge and the banner
+  cannot disagree.
+- **Actions.** Every write is an `/api` call with no token, which the daemon takes as the
+  operator's: `POST /api/reviews/:id/resolve` with the dashboard's body (the mod carries a copy of
+  `formatResponse`, pinned by a parity test, and checks the revision before an approval),
+  `POST /api/sessions/:id/focus`, `POST /api/residents/profiles/:id/launch` and `POST /api/tasks`.
+- **New task** offers Agent, Model and After work from `/api/harnesses/config`,
+  `/api/harnesses/models`, `/api/workflows` and `/api/workflows/config`. The kind tables are
+  generated into the mod from the TypeScript sources.
+
+[docs/herdr-app.md](../../herdr-app.md) lists every route the panels call.
+
 ## Goal
 
 An operator who works in the Herdr app (`herdr-app`, whose terminals run in herdr-core, `hc`) runs

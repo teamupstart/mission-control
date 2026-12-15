@@ -6,14 +6,18 @@ from a Sessions panel, tasks are filed from a dialog, and the daemon and Foreman
 in view. Mission Control stays the one place decisions are made and the Herdr app is the surface.
 
 It has no flag of its own: it ships with **Headless mode** (`headless-mode`, a preview that is off by
-default; see [Feature flags](feature-flags.md)). With Headless mode off, every route below answers 404,
-the Herdr app is not offered as a terminal, and Setup draws no panels row.
+default; see [Feature flags](feature-flags.md)). With Headless mode off, the inbox the panels read
+answers 404, the Herdr app is not offered as a terminal, and Setup draws no panels row.
+
+The panels are a client of the installed daemon, as the dashboard and the Claude Code mod are. The
+daemon is the source of truth and decides every state, default and refusal; the panels read what it
+serves and send what the person did. They have no routes of their own.
 
 ## Who does what
 
 | Job | Owner |
 |---|---|
-| Decisions: questions, approvals by revision hash, receipts | The Inbox panel, the Claude Code pane and the dashboard, all through the same `POST /dispatch/answers` settlement |
+| Decisions: questions, approvals by revision hash, receipts | The Inbox panel and the dashboard, both through `POST /api/reviews/:id/resolve`, and the Claude Code pane through `POST /dispatch/answers` |
 | Overview and navigation: what exists, what needs me, go there | The Sessions panel |
 | Fidelity | A real terminal in the Herdr app |
 
@@ -34,10 +38,10 @@ Terminals family only while Headless mode is on.
 
 Setup's **Herdr app** service (`herdr-app-layout`, button **Add the Mission Control panels**)
 writes the panels into the Herdr app's home, `HERDR_APP_HOME` or `~/.config/herdr-app`. From a
-checkout, `npm run herdr:install` does the same install without the dashboard or a daemon; it also
-writes the board key into the state home (`MISSION_HOME`). Point both variables at scratch folders
-to try it without touching the real ones. Re-register any profile created by an earlier CLI-based
-integration. Setup can register a profile before its daemon starts.
+checkout, `npm run herdr:install` does the same install without the dashboard or a daemon. It names
+the daemon that `MISSION_PORT` and `MISSION_HOME` resolve to, so point `HERDR_APP_HOME` at a scratch
+folder to try it without touching the real one. Setup can name a daemon before it starts. Setup run
+from another daemon moves the panels to that one: there is only ever one.
 
 Setup writes these files:
 
@@ -46,7 +50,7 @@ Setup writes these files:
 | `layouts/mission-control.json` | A copy of the shipped `main` layout with the Inbox and Sessions panels added |
 | `mods/mission-control-tabs` | A copy of the shipped `sheet-tabs` bar with Inbox, Sessions and New task buttons |
 | `mods/mission-control-inbox`, `-sessions`, `-new-task`, `-status` | The panels and the status bar |
-| `mods/mission-control-panels/daemons.json` | The daemons the panels can read, one entry per install |
+| `mods/mission-control-panels/daemon.json` | The daemon the panels call: its loopback address and the path of its token file |
 | `keys.json`, section `layout:mission-control` | Chords `cmd-alt-i` (Inbox), `cmd-alt-s` (Sessions) and `cmd-alt-n` (New task) |
 
 Switch to the layout in the app (`layout.switch`, `ctrl-shift-l`). Nothing here replaces a shipped
@@ -59,25 +63,33 @@ install writes each file whole and only when it changed, so running it again is 
 The status bar along the bottom is drawn in the Claude band's language (`src/modv2/hooks/banner.ts`):
 the dashboard's mark, **Mission Control** and the port, then `N running · N needs you`, then a
 Daemon and a Foreman dot that breathe green while all is well. A dot in trouble is still and says
-why ("Daemon down", "Foreman stopped"), and the bar's top edge turns amber while the daemon answers
-but its tree cannot be read and red while the daemon does not answer. "running" opens Sessions and
-"needs you" opens the Inbox; needs you counts tasks, so a task with two questions is one. With two
-daemons registered, the prod and dev toggle on the right is the only word for the environment, and
-the selected one is filled (amber for dev). A click on a dot shows its detail on one line.
+why ("Daemon down", "Foreman stopped"). The bar's top edge turns amber while the daemon answers
+but its sessions cannot be read ("degraded") or it turns the panels away ("needs you": a token, the
+flag, or a daemon too old for them, which reads "Update Mission Control to use this here."), and
+red while the daemon does not answer. "running" opens Sessions and "needs you" opens the Inbox;
+needs you counts tasks, so a task with two questions is one. A click on a dot shows its detail on
+one line.
 
 The bar is `STATUS_BAR_PX` tall (36 px). A `mission-control` layout an earlier build made holds it at
 an earlier height (`EARLIER_STATUS_BAR_PX`); Setup changes only that height and keeps the rest of
 the person's arrangement, and the doctor reports the old height until it does. A height the person
 chose themselves is left alone.
 
-The panels call the daemon's loopback HTTP API through Herdr's `exec`. The profile records
-where the token file lives, and the HTTP client reads the current token for each call. The
-panels share state through the app's `shared()` and `setShared()` under the keys
-`mission-control.daemon`, `.tree`, `.health`, `.needs` and `.focus-request`. Inbox decisions
-also send the board key from `daemons.json`, which the daemon checks against `herdr-board.key`.
+The panels call the daemon's loopback HTTP API with `curl` through Herdr's `exec`, through the two
+doors the daemon keeps. Reads of its view models (`/dispatch/inbox`, `/dispatch/residents/profiles`)
+carry the token, read from the file `daemon.json` names on each call and passed on curl's stdin, as
+`mctl` and the Claude Code mod read them. Everything the person does is an `/api` call with no
+token, as the dashboard's are: the daemon takes a loopback request without the token as the
+operator, and one with it as an agent that cannot answer for them.
+
+The Status mod is the one poller. Every few seconds while the window shows, and every 30 seconds
+while it is hidden, it reads the inbox, the dashboard's sessions and the resident roster, builds the
+tree from them (`src/server/herdr-panels/source-tree.ts`) and shares it. The panels share state
+through the app's `shared()` and `setShared()` under the keys `mission-control.tree`, `.health`,
+`.needs` and `.focus-request`.
 
 Setup reports the row as installed only when all five mods, the patched tab bar, the patched
-layout and this daemon's profile with a token-file path are present.
+layout and a `daemon.json` naming this daemon are present.
 
 ### The Sessions panel
 
@@ -89,9 +101,9 @@ A row leads with its harness's icon (Herdr's own `icons/claude.svg`, `codex.svg`
 `pi.svg`) with a state dot, then the title with one pill at the right, then one muted line:
 repository, branch, time running and cost. The pill is `working` or `idle` while a task runs, and
 `needs you`, `blocked` or `failed` in its place when the person owes it attention. A click on the
-title or that line focuses the task's Herdr terminal, or asks the daemon to open it. A task
-with no session to show, such as every task on a daemon older than the Herdr routes, opens the
-dashboard.
+title or that line focuses the task's Herdr app terminal itself, or asks the daemon to bring another
+terminal forward (`POST /api/sessions/:id/focus`, the dashboard's own). A task with no session to
+show, such as an Agent SDK session, opens the dashboard.
 
 Under that, the row lists every pull request the task opened, the primary repository's first, then
 each attached repository's. A line has the state's mark (open, merged or closed, GitHub's shapes and
@@ -113,48 +125,52 @@ its status, and the reason when it was skipped. Steps are the dashboard ladder's
 
 The Residents tab lists the residents with a live run first (a `working`, `idle` or `paused` pill,
 the model and "next run in 12m"), then the ones available to run, each with a green **Run**. Run,
-and every row of the **New resident** list beside **New task**, call the daemon's resident launch route,
-which launches the profile with its saved settings. The roster comes from the tree, which reads it
-as `mctl resident ls` does. Run controls for a live run (run now, pause) are not in the panel yet.
+and every row of the **New resident** list beside **New task**, call the dashboard's launch route
+(`POST /api/residents/profiles/:id/launch`), which launches the profile with its saved settings. The
+roster is the daemon's, read as `mctl resident ls` reads it. Run controls for a live run (run now,
+pause) are not in the panel yet.
 
 ### The New task dialog
 
 **New task** in the tab bar, the Sessions panel or `cmd-alt-n` opens a dialog with the dashboard's
 choices: **Kind**, **Repo** (only outside a repository), **Agent**, **Model**, **After work** and
-**When** (**Start now** or **Save to backlog**). The agents are the ones that can run the kind on
-this machine, the kind's own first. Each agent's Model list is its shipped catalog, led by **Default
-(Opus 5.5)**, which names the model an unpinned task gets. As on the dashboard, a new agent starts the
-Model again from Default and picking a model pins the agent it belongs to. A new kind resets After
-work but keeps an agent and model the kind can still run. What is left at its default is not sent,
-so the daemon resolves it when the task is filed. Effort is not offered here; it stays on the
-dashboard. A daemon that does not list the models draws no Model field.
+**When** (**Start now** or **Save to backlog**), and files the task with `POST /api/tasks`, as the
+dashboard's New task does. It reads its choices once, from the dashboard's own routes: the
+repositories (`/api/repos`), each agent's default model and each kind's default agent
+(`/api/harnesses/config`), the model catalogs (`/api/harnesses/models`) and the published Workflows
+with each kind's configured one (`/api/workflows`, `/api/workflows/config`). The kinds, their order
+and which of them ask about After work are written into the mod from `src/shared/dispatch-options.ts`.
 
-### Labelled installs
+The agent on show is the kind's own default. Each agent's Model list is its catalog, led by
+**Default (Opus 5.5)**, which names the model an unpinned task gets. After work leads with
+**Default (Workflow name)**, the kind's configured Workflow, then **None** and every other published
+Workflow. As on the dashboard, a new agent starts the Model again from Default and picking a model
+pins the agent it belongs to. A new kind resets After work but keeps an agent and model the kind can
+still run. What is left at its default is not sent, so the daemon resolves it when the task is
+filed. Effort is not offered here; it stays on the dashboard. An agent with no catalog draws no
+Model field.
 
-`MISSION_HERDR_APP_LABEL` gives an install its own names, layout and `daemons.json` entry, so two
-daemons can share one Herdr app. An unlabelled install is `prod`. The dev stack uses `dev`:
-`npm run dev:headless-mode -- --herdr-app` turns on Headless mode, sends Claude workers to the Herdr
-app and adds "Mission Control (dev)" beside `prod`; pick it in the status bar. Each profile
-uses its own daemon address and token file.
+## What the panels call
 
-## Daemon routes
+| Route | Token | Who | Purpose |
+|---|---|---|---|
+| `GET /dispatch/inbox?repo=%2A` | yes | Status | Every task's state, what needs you, the counts and Foreman |
+| `GET /dispatch/residents/profiles` | yes | Status | The resident roster |
+| `GET /api/sessions` | no | Status | Each task's live sessions and where their terminals are |
+| `GET /api/reviews/:id` | no | Inbox | A request's decisions before it is answered, and its body for Read |
+| `POST /api/reviews/:id/resolve` | no | Inbox | Answer, approve or send back a request, with the dashboard's body |
+| `GET /api/plans/:id/:revision`, `.../files/:file` | no | Inbox | A managed plan's Markdown for Read |
+| `POST /api/sessions/:id/focus` | no | Sessions | Bring a session's terminal forward |
+| `POST /api/residents/profiles/:id/launch` | no | Sessions | Launch a resident |
+| `GET /api/repos`, `/api/harnesses/config`, `/api/harnesses/models`, `/api/workflows`, `/api/workflows/config` | no | New task | The dialog's choices |
+| `POST /api/tasks` | no | New task | File the task, started or to the backlog |
 
-The dispatch routes require Headless mode and the daemon token.
-
-| Route | Purpose |
-|---|---|
-| `GET /dispatch/herdr/tree` | Needs you and sessions by group. `?since=<seq>` long-polls up to 50 seconds |
-| `POST /dispatch/herdr/answers` | Settle a request as the board caller |
-| `GET /dispatch/herdr/requests/:reviewId` | Full text of one request |
-| `POST /dispatch/herdr/sessions/:id/open` | Show a session's terminal in the app |
-| `POST /dispatch/herdr/options` | Repositories, workflows, agents and models for New task |
-| `POST /dispatch/herdr/tasks` | File a task without a home session |
-| `GET /dispatch/inbox?repo=%2A` | Global counts and Foreman status |
-| `POST /dispatch/residents/profiles/:id/launch` | Launch a resident and read the same launch until it settles |
-
-Filing uses the same checks as a home-dispatched draft. Terminal access sits behind
-`herdr-panels/terminals.ts`. If the selected daemon predates the Herdr routes, the panels
-ask you to update that daemon.
+An answer is worded and shaped as the dashboard's forms word and shape it (`ReviewAnswer.tsx`,
+`PlanDecisions.tsx`): the mod carries `formatResponse` from `src/shared/review-item.ts` in plain
+JavaScript, and `test/herdr-panels-answer.test.ts` holds the two to the same output. Before an
+approval is sent, the panel checks that the inbox still names the revision the person read and
+that the review is still pending. A newer revision supersedes the older review, so the daemon
+refuses an answer to it.
 
 ## Claude sessions inside the app
 

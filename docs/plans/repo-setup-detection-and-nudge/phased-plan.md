@@ -8,6 +8,7 @@ The implementation index for [the repository setup plan](plan.md). Each phase is
 | 2. Setup task | 2 | [phase-2-setup-task.md](phase-2-setup-task.md) | Jordan | 2026-12-18 | Phase 1 | Phase 1 |
 | 3. Dashboard nudge | 3b | [phase-3-dashboard-nudge.md](phase-3-dashboard-nudge.md) | Jordan | 2026-12-22 | Phase 1 | Phase 2 |
 | 4. CLI nudge | 4 | [phase-4-cli-nudge.md](phase-4-cli-nudge.md) | Ife | 2026-12-23 | Phase 1 | Phase 2 |
+| 5. Facts verified-at key | 5 (Q1) | Written when scheduled (plan 6.5) | Deepak | Q1 | Phase 1 | Phase 1 |
 
 ## 1. Source and decisions
 
@@ -28,7 +29,7 @@ Read on `main` at `97de065a5`. Each finding is the reason for a choice in a phas
 | Home dispatch's `fileTask` is private, and `createTaskFromDispatch` repeats it | Phase 2 extracts one shared helper |
 | Shared code cannot render a skill invocation | Phase 2's `repoSetupTaskIntent` takes the rendered invocation from the server |
 | Receipt wording is needed by both surfaces and both routes | Phase 1 owns `repoSetupReceipt`; no later phase writes its own wording |
-| Plan Validation repair rounds 1 to 36 (revisions 4 to 28 and 30 to 42), and Inspector round 1 on #2283 with D9 (revision 43) | Each phase file's audit record names the steps they changed; those steps are the current text. |
+| Plan Validation repair rounds 1 to 36 (revisions 4 to 28 and 30 to 42), Inspector round 1 on #2283 with D9 (revision 43), and the 2026-12-15 standup with D10 to D12 (revision 44) | Each phase file's audit record names the parts they changed; the text is current. |
 
 ## 3. Size and phase count
 
@@ -91,7 +92,7 @@ Each phase runs its focused tests and the gates its file names. CI runs the full
 
 **When and where.** The cross-surface pass needs both surfaces, and phases 3 and 4 merge in either order. It runs on the branch of whichever of them merges second, rebased onto `main` with phases 1, 2 and the other surface merged, before that pull request merges. It is a merge gate for that pull request and is recorded in it.
 
-**Prerequisites.** The `repo-setup` flag on; `mctl setup` done, with the v2 mod installed; the setup skill from FR-03 phase 1 in the catalog and enabled (if FR-03 phase 1 has not merged yet, step 1 stops at the skill gate's refusal, which is recorded, and step 1 is rerun once it merges); three scratch git checkouts with a commit and no `AGENTS.md`, so each check starts with the nudge showing on both surfaces; and repository A with a GitHub `origin` the tester may open a draft pull request on.
+**Prerequisites.** The `repo-setup` flag on; `mctl setup` done, with the v2 mod installed; the setup skill (#2170) enabled; three scratch git checkouts with a commit and no `AGENTS.md`, so each check starts with the nudge showing on both surfaces; and repository A with a GitHub `origin` the tester may open a draft pull request on.
 
 1. **Filing, repository A.** Start a Claude Code session in A and send no prompt, so its row stays drawn; then open a new-task form for A, which shows the note. Press Start in the dashboard first: it files one setup task, and that form keeps its receipt. Then press Start on the row already drawn, which phase 4 keeps until the first prompt or an answered choice: its toast shows the `existing` receipt naming the same task, and nothing more is filed. The CLI cannot go first: its Start would hide every open note (`task-open`). While the task is open, a new form shows no note and a new session draws no row. The task opens a draft pull request carrying the marker.
 2. **Dismissal, repository B.** With the note and the row both showing, Not now in the CLI hides the note in the open dashboard form at once (it refetches on `repo_setup_changed`), and a new Claude Code session in B draws no row. The 7-day expiry itself is phase 1's faked-clock test.
@@ -101,7 +102,7 @@ Each phase runs its focused tests and the gates its file names. CI runs the full
 ## 7. Final audit
 
 - Every requirement in plan section 3 has exactly one owner: R1, R2, R4, R5, R11 and R12 in phase 1; R6, R7 and R8 in phase 2; R3 across phases 1 (copy and state), 3 and 4 (surfaces); R9 in phase 4 and section 5 of the plan; R10 in this index and plan section 7.
-- Each submitted decision is applied: D1 in phase 1 (routes and registration); D2 in phases 3 and 4 (no per-window memory, and one row life per process); D3 in phase 4; D4 and D5 in section 4; D6 in phase 1 (`facts-stale` declared, never produced); D7 is this index; D8 in phase 2 (steps 2 and 5).
+- Each submitted decision is applied: D1 in phase 1 (routes and registration); D2 in phases 3 and 4 (no per-window memory, and one row life per process); D3 in phase 4; D4 and D5 in section 4; D6, D10 and D11 in phase 1 (facts reasons declared, never produced) and phase 5; D7 is this index; D8 in phase 2 (steps 2 and 5); D9 in phases 1 to 3; D12 in phase 4.
 - Every consumer follows its producer: phases 2, 3 and 4 start after phase 1 and read only its shapes, and phases 3 and 4 merge after phase 2.
 - Phases 3 and 4 merge in either order, because they share no file.
 - The final state matches the plan with no undocumented cleanup.

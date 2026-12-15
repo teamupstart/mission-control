@@ -15,14 +15,14 @@ The `repository-files` gatherer gains an entry point that answers, for any repos
 
 In scope: steps 1 to 12 below.
 
-Not here: filing the setup task and the `start` choice (phase 2), any dashboard component (phase 3), any `src/modv2/` file (phase 4), any change to the gatherer's shaping behavior (`callRepositoryFiles`, its options and its reply), and producing `facts-stale` (declared only, D6).
+Not here: filing the setup task and the `start` choice (phase 2), any dashboard component (phase 3), any `src/modv2/` file (phase 4), any change to the gatherer's shaping behavior (`callRepositoryFiles`, its options and its reply), and producing any facts reason (declared only; the override's check, D10, D11).
 
 ## 4. Repository findings and inherited contracts
 
 - `insideWorkTree()` (`src/server/repos.ts`) answers `worktree`, `not-worktree` or `unknown`; `resolveRepoRoot` counts a bare repository, so use `insideWorkTree`. `mainRepoRoot` is in `src/server/util/git.ts`.
 - `sourceRef()` (`src/server/diff.ts`) resolves the default ref locally with no network; plan 4.1 step 2 says what the check reads when it returns null.
 - `gitTreeEntries` and `gitBlobPrefix` (`src/server/standards.ts`) are module-private; move them to `src/server/util/git-tree.ts` rather than copy them.
-- The gatherer module (`src/server/shaping/builtin/repository-files.ts`) owns `parseFacts`, `REPOSITORY_FACTS_MAX_BYTES` and the skip vocabulary. The setup check is added to this module so it uses them directly. Its existing tests are in `test/shaping-builtin-repository-files.test.ts`.
+- The gatherer module (`src/server/shaping/builtin/repository-files.ts`) owns `parseFacts`, `REPOSITORY_FACTS_MAX_BYTES` and the skip vocabulary. The setup check is added to this module, and the override's facts check will use them (D11). Its existing tests are in `test/shaping-builtin-repository-files.test.ts`.
 - `registerSessionHandler` (`src/server/home-dispatch/sessions.ts`) builds the answer from additive optional blocks (`trust`, `global`). The v2 launcher waits about 1.5 s for this answer (`MENU_WAIT_MS`), so the check here must never delay it noticeably.
 - A `/dispatch` route needs an entry in `HOME_DISPATCH_ROUTES` (`src/shared/home-dispatch.ts`), a delegating registration in `src/server/home-dispatch/routes.ts`, the repository from `requireHomeSession`, and updates to `test/home-dispatch-routes.test.ts` (route count), `test/fixtures/route-surface.json` (regenerate with `MISSION_UPDATE_ROUTE_SURFACE=1`) and `test/home-dispatch-schema-table.test.ts`. A flag id containing `headless` or `dispatch` fails the route test.
 - `ServerEvent` (`src/shared/types.ts`) is handled exhaustively in `src/web/useEventStream.ts`; a new event also needs a `LINE_INPUT_EVENTS` decision (`src/server/registry.ts`, `docs/agent-guides/change-contracts.md`).
@@ -37,7 +37,7 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
    - `repoSetupCopy({ repoName, reasons })` returns `{ line, start, later, laterHint, never }` with the plan 4.7 wording and inputs, `line` at most 72 columns.
    - `repoSetupReceipt(...)` returns one receipt sentence for each outcome and refusal (filed, existing, later, never, reset, not-applicable, set-up, open-pr, no-commits, unavailable); a receipt names the hold when a filed task was left in the backlog. The `reset` receipt confirms the cleared choices and never promises the note.
    - Add `repoSetup: RepoSetupRegistrationBlockSchema.optional()` to the registration answer schema in `src/shared/home-dispatch.ts`. Copy follows plan 4.7.
-3. **Check, in the gatherer.** Add `checkRepositorySetup(repoRoot, { signal })` to `src/server/shaping/builtin/repository-files.ts` beside `callRepositoryFiles`, exactly as plan 4.1. It resolves `baseOid` once and gives every `ls-tree` that commit and every `cat-file` a blob id that listing returned, so a cached answer is that commit's. It uses the module's `parseFacts` and `REPOSITORY_FACTS_MAX_BYTES` and the tree helpers moved to `src/server/util/git-tree.ts`. Cache the file result by `(root, baseOid)`, at most 256 entries; `ref` comes from each read's `sourceRef`, never the cache. Every git call has a deadline and honors the signal. `callRepositoryFiles`, the gatherer's options and its reply stay as they are.
+3. **Check, in the gatherer.** Add `checkRepositorySetup(repoRoot, { signal })` to `src/server/shaping/builtin/repository-files.ts` beside `callRepositoryFiles`, exactly as plan 4.1. It resolves `baseOid` once and gives every `ls-tree` that commit and every `cat-file` a blob id that listing returned, so a cached answer is that commit's. It reads no facts file (D11) and uses the tree helpers moved to `src/server/util/git-tree.ts`. Cache the file result by `(root, baseOid)`, at most 256 entries; `ref` comes from each read's `sourceRef`, never the cache. Every git call has a deadline and honors the signal. `callRepositoryFiles`, the gatherer's options and its reply stay as they are.
 4. **Migration.** Create `repo_setup_prompts` and the append-only `repo_setup_tasks` and `repo_setup_prs` (plan 4.2) beside their upgrade path at the next schema number, and bump `CURRENT_DATABASE_SCHEMA_VERSION`.
 5. **State and view.** `src/server/repo-setup/state.ts`: read and write the row (key `mainRepoRoot`), and call the gatherer's `checkRepositorySetup` and fold its answer plus the row into `RepoSetupView` with `show` and `hiddenBecause` in the plan's order. Add `isRepoSetupTask(taskId)` and the local record reader `openPreviousSetupRun(repoRoot, { launching? })` to `state.ts`, and the candidates' reader `unmergedPrUrlsForTask(taskId)` to `src/server/db.ts`, with `deleteTask`'s copy into `repo_setup_prs`, exactly as plan 4.2 defines them. The view hides with `task-open` only on an `openTask`, which is `prompt.setupTask`. Phase 2's `findPreviousSetupRun` and its Pull Request stage check read the record only through these functions, and phase 2 writes `repo_setup_tasks`.
 6. **Routes.** In `src/server/routes.ts`, behind `requireFeature(REPO_SETUP_FLAG_ID)`, parse every body and query through `parseBody` and the shared schemas. Each write emits `repo_setup_changed { repoRoot }`.
@@ -55,17 +55,17 @@ Not here: filing the setup task and the `start` choice (phase 2), any dashboard 
 
 - Additive only. An older v2 mod ignores the new optional block; an older daemon omits it. The route table grows by one entry.
 - The migration creates three empty tables; downgrade leaves them unread.
-- `facts-stale` is in the tuple but never produced (D6).
+- The three facts reasons are in the tuple but never produced (D11).
 - The gatherer's shaping behavior and the standards reader do not change; moving the tree helpers is a refactor.
 
 ## 7. Tests and verification
 
 - `test/shaping-builtin-repository-files-setup-check.test.ts`, in `tempDir` repositories built with `git init` and commits:
   - each reason on its own;
-  - an invalid facts file, a valid one and a complete repository;
+  - a facts file, valid, invalid or absent, never changes the answer (D11); a complete repository;
   - a file only on a feature branch, and an uncommitted file;
   - a plain directory, a bare repository and an unanswered git (injected runner), all `not-applicable`;
-  - a repository with no commits (`needed`, every presence reason, null `ref` and `baseOid`), and one whose only branch is `trunk` with no remote, read at `HEAD`: `set-up` when that commit holds all three files, `needed` when it lacks one;
+  - a repository with no commits (`needed`, every presence reason, null `ref` and `baseOid`), and one whose only branch is `trunk` with no remote, read at `HEAD`: `set-up` when that commit holds both files, `needed` when it lacks one;
   - an `AGENTS.md` symlink to a committed `CLAUDE.md` (counts, through the second `ls-tree`), one whose target is missing, absolute, outside or a link (refused), and a symlinked memory index (refused);
   - setup files at their nested paths, found by one `ls-tree` without `-r`;
   - a cache hit after the selected ref changes at the same commit (`refs/remotes/origin/main` added at `main`'s commit): `ref` is `origin/main`, with the same `baseOid` and state and no second `ls-tree`;
@@ -92,5 +92,4 @@ All exit criteria in plan section 6.1, plus: the contract commit is separate and
 
 ## 10. Cross-phase audit record
 
-- 2026-12-14, D9 (Inspector, #2283): the refusal shape has no `task`, and no receipt names a refused launch (step 2).
-- 2026-12-13, Plan Validation repair rounds 1 to 10, 14 to 16, 24 to 28 and 30 to 32, each recorded in `phased-plan.md` section 2: they changed sections 4, 6 and 9 and steps 2 (contract), 3 (check), 4 (migration), 5 (state and readers), 6 (routes), 9 (home route) and 12 (docs), and the tests in section 7. The steps above are the current text.
+- 2026-12-13 to 12-15: Plan Validation rounds, Inspector round 1 on #2283, D9 and D11 changed sections 3, 4, 6, 7 and 9 and steps 2 to 6, 9 and 12. `phased-plan.md` section 2 lists each round. The text above is current.

@@ -76,9 +76,9 @@ The engine and unit tests above pass. The allowed-call scan, the smoke check and
 
 ## 9. Downstream handoff
 
-The last phase. Default-on and retirement of the `repo-setup` flag are later pull requests (`docs/feature-flags.md`). A staleness reason (`facts-stale`, D6) needs no change here: the row draws whatever reasons the block carries.
+The last phase. Default-on and retirement of the `repo-setup` flag are later pull requests (`docs/feature-flags.md`). A facts reason from the override (D10, D11) needs no change here: the row draws whatever reasons the block carries.
 
 ## 10. Cross-phase audit record
 
-- 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3); phases 1 and 2 add only daemon and shared code and test fakes.
-- 2026-12-13, Plan Validation repair rounds 4, 7, 9, 13, 16 to 19, 22, 23 and 30, each recorded in `phased-plan.md` section 2: they changed section 4, step 6 (docs), the engine tests and the by-hand check in section 7. The steps above are the current text.
+- 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3, D12); phases 1 and 2 add only daemon and shared code and test fakes.
+- 2026-12-13 to 12-15: Plan Validation rounds and D11 changed sections 4, 7 and 9 and step 6. `phased-plan.md` section 2 lists each round. The text above is current.

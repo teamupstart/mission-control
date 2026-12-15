@@ -61,7 +61,7 @@ Browser only. It consumes phase 1's routes and event and phase 2's `start`, and 
   - Never hides it, it appears in Settings > Dispatch, and Ask again brings the note back;
   - Start files a second task (visible on the board) while the person's own task submits unchanged, and the row shows the shared receipt;
   - with the operator's launch hold on, Start shows the receipt naming the hold, with an Open link to the task left in the backlog;
-  - once the note shows, the spec commits the three setup files to the fixture's default branch (a commit emits no event, so the note stays); Start then gets 409 `set-up`, whose linkless receipt hides on click; a receipt with an Open link stays on click, and the link opens the task;
+  - once the note shows, the spec commits the two setup files to the fixture's default branch (a commit emits no event, so the note stays); Start then gets 409 `set-up`, whose linkless receipt hides on click; a receipt with an Open link stays on click, and the link opens the task;
   - after the first form's Start, a second form whose reread is held back (`page.route`) still shows the note, and its Start shows the `existing` receipt with an Open link to the first task;
   - with the fake `gh` listing a setup pull request at filing, Start shows the 409 `open-pr` receipt with its pull request link only;
   - with none at filing and one at launch, Start shows the `filed` receipt with the task's Open link, and the task's card then shows the failure with the pull request link;
@@ -83,6 +83,5 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 
 ## 10. Cross-phase audit record
 
-- 2026-12-14, D9 (Inspector, #2283): a refused launch keeps the `filed` receipt (step 3, section 7).
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13, Plan Validation repair rounds 5 to 7, 10 to 13, 15 to 17, 20, 23 and 29, each recorded in `phased-plan.md` section 2: they changed section 4, steps 3 (receipts and their dismissal) and 7 (docs), the spec cases and commands in section 7, and section 8. The steps above are the current text.
+- 2026-12-13 to 12-15: Plan Validation rounds, D9 and D11 changed section 4, steps 3 and 7, and sections 7 and 8. `phased-plan.md` section 2 lists each round. The text above is current.

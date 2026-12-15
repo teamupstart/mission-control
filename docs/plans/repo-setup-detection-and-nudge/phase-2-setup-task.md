@@ -9,7 +9,7 @@ One click, from the dashboard or a Claude Code session, files exactly one separa
 ## 2. Entry criteria and dependencies
 
 - Phase 1 has merged: the `repo-setup` flag, `src/shared/repo-setup.ts`, `repo_setup_prompts`, `repo_setup_tasks` and `repo_setup_prs` with `deleteTask`'s copy into it, both routes with `start` answering 503, and the receipts.
-- The setup skill itself (Deepak's phase 1 of FR-03, target 2026-12-17) is not a merge prerequisite. Until it is in the catalog, the skill gate refuses with its fix. The end-to-end check with the real skill (section 7) runs once it has merged.
+- The setup skill itself (FR-03 phase 1) merged on 2026-12-11 as #2170, so the skill gate passes once Skills and the skill are enabled.
 
 ## 3. Scope and non-goals
 
@@ -65,11 +65,10 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
   - Two Starts for one repository at the same time, one through `POST /api/repos/setup` and one through `POST /dispatch/repo-setup`, with a slow fake `gh`, file exactly one task; the later answer is `existing` with that task's id.
   - The same overlap where the first launch recheck cannot reach GitHub: the later Start answers `existing` while the first task is open; once it has failed, a Start answers 503 while the fake `gh` still fails and files a new task once it answers.
   - A Start's own launch takes the lock after the filer releases it, so Start never waits on it; a requeue issued while that launch provisions (a slow fake provider) completes at once.
-  - The same overlap where the first launch recheck finds another open setup task (the launch-time `existing` hook): the first task ends `failed`, and the later Start answers `existing` with an open setup task and files nothing.
   - With a `ship` default whose workflow has no Pull Request action, or no default, the filed task's `workflowId` is the built-in No-Mistakes Review; with a default that has one, the default is used.
   - One table of fake pull request lists (`test/fixtures/repo-setup-pr-lists.ts`) runs through both `findPreviousSetupRun` and `repoSetupPrCheckCommand()`, which must agree on every row: a recorded URL, the marker, the setup branch prefix, and, each alone on an unmarked pull request on another branch, a root and a nested `AGENTS.md`, a nested `CLAUDE.md`, `.agents/repo-facts.json` and a file under `.agents/memory/` (409 with its URL, nothing filed; the command prints only that URL); an unrelated pull request (no match, nothing printed); 1000 with no match (`list-cut`); 1000 holding a match. The fake worker stops with `report_blocker` on a URL, `list-cut` or a `gh` failure, and runs the skill on the unrelated row.
-  - A repository with no commit answers 409 `no-commits` and files nothing; a `trunk`-only repository with commits never does. With a github.com `origin` and no fetched remote refs, Start files when its `HEAD` lacks a setup file and answers 409 `set-up` when it holds all three; with no `origin` it is still `needed` at `HEAD`, and Start answers 503 as below.
-  - Precedence: a repository whose checked ref holds all three files while a setup task is still open answers 409 `set-up`, not `existing`, on both routes.
+  - A repository with no commit answers 409 `no-commits` and files nothing; a `trunk`-only repository with commits never does. With a github.com `origin` and no fetched remote refs, Start files when its `HEAD` lacks a setup file and answers 409 `set-up` when it holds both; with no `origin` it is still `needed` at `HEAD`, and Start answers 503 as below.
+  - Precedence: a repository whose checked ref holds both files while a setup task is still open answers 409 `set-up`, not `existing`, on both routes.
   - With steps 1 and 2 passing, an open setup task whose recorded pull request was closed unmerged answers 200 `existing` with that task; once cancelled, the rules below apply.
   - Requeuing an older failed setup task while another is open returns it to the backlog; dispatching it fails it with `existing`, so no second setup task launches.
   - Requeue overlapping a Start, or a backlog launch or retry: a requeue issued while either waits on a slow fake `gh` completes only after that filing or launch decision, and the requeued task fails with `existing` when dispatched; a requeue that takes the lock first makes the Start answer `existing` with it (filing nothing) or the launch fail with `existing`.
@@ -84,7 +83,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
   - A candidate recorded between filing and launch (the Start held by the launch hold) is in the launch recheck's lookup and the turn-one block; one matched only by URL, closed at the recheck and open at the fake worker's first step, makes the worker call `report_blocker` with its URL and edit nothing.
   - A GitHub `origin` that dispatch cannot fetch for its base leaves the filed task `failed` with the reason and no worktree; both routes answered 200 `filed`.
   - With the launch hold on, Start files the task, leaves it in the backlog and answers 200 `filed` with a receipt naming the hold.
-  - A previous run's pull request that opens between filing and launch (the fake `gh` answers differently on its second call) leaves the task `failed` with that URL on its card; Start answered 200 `filed`, and the failure emits `repo_setup_changed`.
+  - A previous run's pull request that opens between filing and launch (the fake `gh` answers differently on its second call) fails the task with that URL on its card; Start answered 200 `filed`.
 - `test/repo-setup-task-events.test.ts`: a setup task's status change, and its removal (found by its row after the task is gone), emit `repo_setup_changed` for its repository, also after its label was removed; a non-setup task, or an upsert with no status change, emits nothing.
 - `test/repo-setup-routes.test.ts` gains a launch-time `existing` case on both routes: a test hook files another open setup task after the Start's filing and before its launch recheck, so the new task ends `failed` with `existing` on its card, and Start answers 200 `filed` with the new task's id.
 - `test/repo-setup-routes.test.ts` gains `start` on both routes, including a directory that stopped being a git checkout (409 `not-applicable`) and a git failure in the check (503 `unavailable`), each with its receipt.
@@ -100,7 +99,7 @@ Not here: any dashboard component (phase 3), any `src/modv2/` file (phase 4), th
   - when `ls-remote` cannot reach origin, the stage fails with the could-not-confirm reason and no push is asked for;
   - with `origin` changed after launch to none, or to one not on GitHub, the stage fails with "Agent setup opens its draft pull request on GitHub only; the changes are on the task branch" before any push, the branch keeps the changes, and nothing is pushed.
 - Foreman's empty-diff path completes a setup task that changed nothing, with no pull request.
-- After FR-03 phase 1 merges: one by-hand run on a scratch repository with a GitHub `origin` and the real skill, flag on, through the dashboard route. Record the result in the pull request; it is not a merge gate if FR-03 phase 1 is late.
+- One by-hand run on a scratch repository with a GitHub `origin` and the real skill (#2170), flag on, through the dashboard route, recorded in the pull request.
 - Commands: each new or changed test file with `node --test --import ./test/setup-state.mjs --import tsx <file>`, then `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build` and `npm run smoke`. No UI changes, so no Playwright spec. CI runs the full suites.
 
 ## 8. Merge and exit criteria
@@ -115,6 +114,4 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
 
 ## 10. Cross-phase audit record
 
-- 2026-12-13, Plan Validation repair rounds 1 to 28, 30 to 34 and 36, each recorded in `phased-plan.md` section 2: they changed sections 1, 4 and 6, steps 1 to 9 (lookup, filer and its lock, stage checks, launch recheck, status events, core hooks, docs), the tests in section 7 and the handoff in section 9. The steps above are the current text.
-- 2026-12-14, Inspector round 1 on #2283 and D9: steps 1, 3, 5, 6 and 8, section 7 and section 9.
-- 2026-12-14, decision D8 (review `6598bdda-1000-4849-bf92-de06fdae6d7a`): v1 is GitHub only; the refusal in steps 2 and 5 is that decision.
+- 2026-12-13 to 12-15: Plan Validation rounds, Inspector round 1 on #2283, D8 (review `6598bdda-1000-4849-bf92-de06fdae6d7a`), D9 and D11 changed sections 1, 2, 4, 6, 7 and 9 and steps 1 to 9. `phased-plan.md` section 2 lists each round. The text above is current.

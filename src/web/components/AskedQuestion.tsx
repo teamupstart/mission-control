@@ -1,6 +1,8 @@
+import { useContext } from "react";
 import { isFiledGate } from "@shared/async-input.ts";
+import { isReviewDismissed } from "@shared/inbox/index.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
-import { questionOutcome, questionStatusLine, useQuestionAgent } from "../lib/async-questions.ts";
+import { AttentionDismissalsContext, questionOutcome, questionStatusLine, useQuestionAgent } from "../lib/async-questions.ts";
 import { inputBody } from "../lib/reviews.ts";
 import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { QuestionBody } from "./QuestionBody.tsx";
@@ -34,7 +36,10 @@ export function AskedQuestionCard({
    */
   onAnswer?: (reviewId: string) => void;
 }): React.JSX.Element {
-  const outcome = questionOutcome(review);
+  const dismissed = useContext(AttentionDismissalsContext);
+  const dismissalsUnknown = review.status === "pending" && dismissed === null;
+  const hiddenInInbox = review.status === "pending" && isReviewDismissed(review, dismissed);
+  const outcome = questionOutcome(review, { dismissedFromInbox: hiddenInInbox, dismissalsUnknown });
   const agent = useQuestionAgent(session);
   const status = outcome.state === "open" ? questionStatusLine(review, agent) : null;
   const plan = isFiledGate(review);

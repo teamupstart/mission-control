@@ -4685,6 +4685,7 @@ export class WorkflowManager {
         && task.branch === ci.branch && task.repoRoot === binding.sessionRepoRoot && task.worktreePath === binding.sessionCwd
         && s.state === "idle" && !isPaused(s) && s.lastActivity === session.lastActivity && !s.queue?.openCount && !hasBlocker(s) && !isAwaiting(s)
         && reportBucket(s) !== "needs-you"
+        && !this.registry.completionHeldByQuestion(s)
         && s.workCycle?.generation === session.workCycle?.generation && s.gitBranch === ci.branch && s.cwd === binding.sessionCwd
         && owner?.id === binding.id && owner.deliveryMode === "live" && owner.triggerMode === "foreman_complete"
         && owner.sessionId === sessionId && owner.workflowVersionId === run.workflowVersionId
@@ -8513,8 +8514,9 @@ export class WorkflowManager {
       state = { ...state, wait: "working", pickedUpAt };
     }
     // A session parked on a question reads as idle and is the last thing that should be
-    // treated as a finished turn - it has not started, it is stuck on a human.
-    if (reportBucket(session, sessions) === "needs-you") {
+    // treated as a finished turn - it has not started, it is stuck on a human. Also check
+    // `completionHeldByQuestion` so dismissing a question in the Inbox never advances a workflow.
+    if (reportBucket(session, sessions) === "needs-you" || this.registry.completionHeldByQuestion(session)) {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
@@ -8568,7 +8570,7 @@ export class WorkflowManager {
       || !currentSession || currentSession.lastActivity !== session.lastActivity
       || currentSession.state !== session.state || noteKeyFor(currentSession) !== anchor.noteKey) return;
     // Discovery dialogs and pending reviews can change without lifecycle activity.
-    if (reportBucket(currentSession, this.registry.sessionList()) === "needs-you") {
+    if (reportBucket(currentSession, this.registry.sessionList()) === "needs-you" || this.registry.completionHeldByQuestion(currentSession)) {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }

@@ -509,10 +509,13 @@ shortcut for its reply.
 
 Most rows have a **Dismiss** button. Session control requests stay visible until answered or withdrawn,
 and reports have **Mark read**. **Dismiss** takes the row out of the inbox and out of the
-**to answer** count without resolving anything: no answer is sent, the agent keeps waiting, a
-halted pipeline stays halted, and the session keeps its colour on the board. Use it for something
-you have read and cannot or will not act on from here, such as a Pipeline lifecycle problem the
-provider has to clear.
+**to answer** count without resolving anything: no answer is sent, the agent keeps waiting, and a
+halted pipeline stays halted. For an agent question, dismissing it in the inbox also clears that
+question's actionable attention indicator and count on its session card and session page without
+answering, approving, restarting any workflow, or hiding a separate blocked workflow or independent
+open question. For other rows (such as a hook-blocked session or a halted pipeline), the session
+keeps its colour on the board. Use it for something you have read and cannot or will not act on
+from here, such as a Pipeline lifecycle problem the provider has to clear.
 
 The daemon keeps the dismissal, so the row stays gone after a reload, in every open window and
 across a restart. After a reload the inbox and its **to answer** count wait until the dashboard
@@ -531,9 +534,11 @@ back only when it reports something new, and what counts as new depends on the r
 | Stuck finalizations | the finalization stops on a different error |
 
 A question's own **Dismiss**, on its card, is a different button: it resolves the question and
-tells the agent it was dismissed. The row's **Dismiss** only hides the questions, however many
-the row holds. A row of more than 5,000 questions goes to the daemon in several requests; if one
-is refused, only its questions come back, with the reason, and **Dismiss** sends them again.
+tells the agent it was dismissed. The row's **Dismiss** hides the questions from the inbox and
+clears their actionable attention indicator on the session card and session page without sending an
+answer, approving anything, or unblocking a workflow. A row of more than 5,000 questions goes to
+the daemon in several requests; if one is refused, only its questions come back, with the reason,
+and **Dismiss** sends them again.
 A dismissed row leaves **to answer** while the session it names may still be blocked, so after
 a dismissal **need you** can read higher than **to answer**, which without one it never does.
 The two count different things - **need you** counts sessions, **to answer** counts each thing the

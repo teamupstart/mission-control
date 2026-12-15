@@ -608,7 +608,7 @@ export function legacyStallDismissalUpgrade(stall: ObservedStall, stored: Readon
 }
 
 /** A question's own dismissal key, separate from its session's row so each is dismissed alone. */
-function reviewDismissalId(reviewId: string): string {
+export function reviewDismissalId(reviewId: string): string {
   return `review:${reviewId}`;
 }
 
@@ -620,9 +620,21 @@ const QUESTION_OCCURRENCE = "";
  * asked for that reminder, so a question they had hidden from the inbox shows again when it
  * returns - and again on each later return, which is a new reminder each time.
  */
-function questionOccurrence(review: ReviewItem): string {
+export function questionOccurrence(review: Pick<ReviewItem, "snooze">): string {
   const reminded = review.snooze?.remindedAt;
   return reminded == null ? QUESTION_OCCURRENCE : occurrenceOf("reminder", String(reminded));
+}
+
+/**
+ * Whether a pending question is currently dismissed at its active occurrence. Shared by the Inbox
+ * fold, the daemon's session counts, and the session page so every surface agrees on which
+ * questions still require operator attention and which are reopened by a later reminder.
+ */
+export function isReviewDismissed(
+  review: Pick<ReviewItem, "id" | "snooze">,
+  dismissed: ReadonlyMap<string, string> | null | undefined,
+): boolean {
+  return !!dismissed && dismissed.get(reviewDismissalId(review.id)) === questionOccurrence(review);
 }
 
 /**
@@ -725,7 +737,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   for (const review of input.reviews) {
     const session = sessionById.get(review.sessionId);
     if (!session || isSettling(session)) continue;
-    if (dismissed.get(reviewDismissalId(review.id)) === questionOccurrence(review)) {
+    if (isReviewDismissed(review, dismissed)) {
       represented.add(session.id);
       continue;
     }

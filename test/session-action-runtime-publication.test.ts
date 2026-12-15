@@ -1016,6 +1016,89 @@ for (const prompt of ["pane", "review"] as const) for (const outcome of ["comple
   });
 }
 
+test("an Inbox-dismissed pending question keeps a session action waiting on needs_operator before and during proof recheck", async () => {
+  const { dismissAttentionItems } = await import("../src/server/attention-dismissals.ts");
+  const { questionOccurrence, reviewDismissalId } = await import("../src/shared/inbox/index.ts");
+  const { reportBucket } = await import("../src/shared/session.ts");
+  let hold: { started: () => void; released: Promise<void> } | null = null;
+  let release: (() => void) | undefined;
+  let pending: Promise<void> | undefined;
+  let probeCalls = 0;
+  const h = await harness("proof-prompt-dismissed-question", {
+    pullRequest: true,
+    readUnchangedRepository: async () => {
+      probeCalls += 1;
+      if (hold) { hold.started(); await hold.released; }
+      return null;
+    },
+  });
+  const asked = (id: string) => ({
+    id,
+    sessionId: h.sessionId,
+    kind: "input" as const,
+    title: "Confirm PR base?",
+    body: "Confirm PR base?",
+    status: "pending" as const,
+    response: null,
+    snoozable: true,
+    waitMode: "message" as const,
+    snooze: null,
+    createdAt: 1,
+    resolvedAt: null,
+  });
+  const dismissInInbox = (review: ReturnType<typeof asked>) => {
+    h.registry.upsertReview(review);
+    assert.equal(h.registry.getSession(h.sessionId)?.openQuestions, 1);
+    assert.equal(
+      dismissAttentionItems([{ itemId: reviewDismissalId(review.id), occurrence: questionOccurrence(review), basis: 0 }], Date.now()).stored,
+      true,
+    );
+    h.registry.emitAttentionDismissalsChanged();
+    assert.equal(h.registry.getSession(h.sessionId)?.openQuestions, 0);
+    assert.equal(reportBucket(h.registry.getSession(h.sessionId)!), "idle");
+  };
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "action not sent");
+    h.runActionTurn();
+    h.adoptPr();
+    const first = SETTLED();
+    const attemptId = waitingAttempt(h, runId)!.id;
+
+    // (1) Dismissed pending question present before observeSessionAction checks the session.
+    const q1 = asked(`dismissed-before-${h.sessionId}`);
+    dismissInInbox(q1);
+    probeCalls = 0;
+    await h.manager.sweepSessionActions(first);
+    assert.equal(probeCalls, 0, "pre-probe guard must return before invoking the repository probe");
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+    assert.equal(h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.wait, "needs_operator");
+    assert.equal(h.store.listSubmissions(runId).length, 1);
+
+    // (2) Dismissed pending question arrives while the async proof read is in flight (final recheck).
+    h.registry.upsertReview({ ...q1, status: "answered", response: "main", resolvedAt: 2, resolvedBy: "human" });
+    const q2 = asked(`dismissed-mid-${h.sessionId}`);
+    let started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    hold = { started, released: new Promise<void>(resolve => { release = resolve; }) };
+    pending = h.manager.sweepSessionActions(first + 60_000);
+    await reading;
+    dismissInInbox(q2);
+    release!();
+    await pending;
+    assert.equal(probeCalls, 1, "second sweep entered the repository probe and was caught by the post-probe recheck");
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+    assert.equal(h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.wait, "needs_operator");
+    assert.equal(h.store.listSubmissions(runId).length, 1, "no continuation can capture while dismissed question is pending");
+
+    // Answering the question lifts the hold and lets publication complete.
+    hold = null;
+    h.registry.upsertReview({ ...q2, status: "answered", response: "main", resolvedAt: 3, resolvedBy: "human" });
+    await h.manager.sweepSessionActions(first + 60_001);
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "answering the question should allow publication to complete");
+  } finally { release?.(); await pending; await h.stop(); }
+});
+
 // ---- a pull request that merged before its publication reached the Inspector gate ------------
 //
 // Observed live: the author's pull request merged while the workflow's Pull Request action was

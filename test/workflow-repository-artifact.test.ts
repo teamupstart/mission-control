@@ -822,6 +822,23 @@ test("concurrent and sealed candidates retain their storage reservations until c
   }
 });
 
+test("cancellation at the manifest write does not diagnose a snapshot store failure", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const controller = new AbortController();
+  const reason = new Error("cancel capture");
+  const write = storage.write.bind(storage);
+  t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+    if (basename(args[1]) === "manifest.tmp") controller.abort(reason);
+    await write(...args);
+  });
+  await assert.rejects(f.service.prepare({ checkout: f.checkout, sourceBase: null }, controller.signal),
+    (error: unknown) => error instanceof Error && error.cause === reason && error.message === "Repository artifact unavailable");
+  assert.equal(controller.signal.aborted, true);
+  await f.service.settled();
+  assert.deepEqual(readdirSync(join(f.root, "pending")), []);
+});
+
 test("first capture reports a startup reconciliation failure and retries before sealing", async (t) => {
   const f = fixture(t);
   const warnings = t.mock.method(console, "warn", () => {});

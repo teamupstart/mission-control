@@ -12,10 +12,13 @@ export class RepositorySnapshotWriteError extends Error {
   }
 }
 
-export async function snapshotWrite<T>(write: () => Promise<T>) {
+export async function snapshotWrite<T>(write: () => Promise<T>, signal?: AbortSignal) {
   try {
     return await write();
   } catch (error) {
+    // throwIfAborted throws the caller's reason verbatim. Node's writeFile
+    // can instead reject with AbortError. A concurrent EIO is still a write failure.
+    if ((signal?.aborted && error === signal.reason) || (error instanceof Error && error.name === "AbortError")) throw error;
     throw new RepositorySnapshotWriteError(error);
   }
 }

@@ -135,13 +135,18 @@ async function assertSameDirectory(path: string, role: string, before: BigIntSta
 // Directory self events deliberately exclude child names. Keep a separate
 // continuity check for the inputs a lock could actually replace, including
 // an index moved away and restored between two semantic comparisons.
-async function adminInputs(admin: string) {
-  return Promise.all(["index", "HEAD", "gitdir", "commondir", "config", "config.worktree", "shallow"].map(async name => {
-    const stat = await lstat(join(admin, name), { bigint: true }).catch(error => {
+async function adminInputs({ admin, common }: CheckoutDirectories) {
+  const inputs = ["index", "HEAD", "gitdir", "commondir", "config", "config.worktree", "shallow"]
+    .map(name => ({ name, directory: admin }));
+  if (common !== admin) inputs.push({ name: "config", directory: common });
+  return Promise.all(inputs.map(async ({ name, directory }) => {
+    const path = join(directory, name);
+    const stat = await lstat(path, { bigint: true }).catch(error => {
       if (error.code !== "ENOENT") throw error;
       return null;
     });
-    return { name, file: stat?.isFile(), inode: stat && [stat.dev, stat.ino].join(":"), ctime: stat?.ctimeNs };
+    const label = (directory === admin ? "Git admin " : "shared Git ") + name;
+    return { name, label, file: stat?.isFile(), inode: stat && [stat.dev, stat.ino].join(":"), ctime: stat?.ctimeNs };
   }));
 }
 
@@ -155,7 +160,7 @@ function checkAdminInputs(before: AdminInputs, after: AdminInputs, allowRefresh:
     if (entry.inode === current.inode && entry.ctime === current.ctime) continue;
     if (allowRefresh && entry.name === "index" && entry.file && current.file && entry.inode !== current.inode) {
       replaced = true;
-    } else throw new RepositoryCaptureChanged("Git admin " + entry.name);
+    } else throw new RepositoryCaptureChanged(entry.label);
   }
   return replaced;
 }
@@ -201,7 +206,7 @@ export async function withCheckoutSample<T>(executable: string, cwd: string, sig
         throw error;
       }
     }
-    inputs = await adminInputs(admin);
+    inputs = await adminInputs(directories);
     await verifyOwner(executable, directories, signal);
     const identities = [...held.values()].map(entry => directoryIdentity(entry.stat));
     const readMetadata = () => sample(executable, directories, identities, signal, limits);
@@ -210,11 +215,11 @@ export async function withCheckoutSample<T>(executable: string, cwd: string, sig
     // Git can also atomically rewrite the index while refreshing its stat
     // cache. Accept one replacement only after comparing all parsed inputs
     // under a stable replacement. A restored inode or a second change fails.
-    const after = await adminInputs(admin);
+    const after = await adminInputs(directories);
     if (checkAdminInputs(inputs, after, true)) {
       inputs = after;
       assertSameMetadata(state, await readMetadata());
-      checkAdminInputs(inputs, await adminInputs(admin), false);
+      checkAdminInputs(inputs, await adminInputs(directories), false);
     }
     return result;
   };
@@ -226,7 +231,7 @@ export async function withCheckoutSample<T>(executable: string, cwd: string, sig
       // Directory watches deliberately ignore child entries. A failed Git read
       // may be the only opportunity to detect a swap of the index or HEAD.
       if (inputs && !(error instanceof RepositoryCaptureChanged)) {
-        checkAdminInputs(inputs, await adminInputs(admin), false);
+        checkAdminInputs(inputs, await adminInputs(directories), false);
       }
     } catch (change) {
       // A checkout change can explain an interrupted read. It cannot explain

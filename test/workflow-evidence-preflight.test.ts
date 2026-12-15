@@ -2767,6 +2767,30 @@ test("removing and reusing the failed client id cannot redirect a linked replace
   }
 });
 
+test("two explicit replacements for one failed registration block until one is withdrawn", async t => {
+  const id = "capture-ambiguous-replacements";
+  const h = await captureFailureHarness(t, id, { failure: "missing" });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  const parent = h.store.latestSubmission(h.run.id)!;
+  for (const name of ["first", "second"]) {
+    const path = join(h.path, "..", name + ".txt");
+    writeFileSync(path, name);
+    await h.register(name, undefined, path, "original-handoff");
+  }
+  h.registry.getSession(id)!.state = "idle";
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  assert.equal(h.store.getRun(h.run.id)?.status, "blocked");
+  assert.equal(h.store.listSubmissions(h.run.id).length, 1);
+  assert.equal(h.store.listAttempts(parent.id).length, 0);
+  h.store.removeWorkflowEvidence(h.binding.noteKey, "second");
+  await h.manager.sweepResumptions(Date.now() + 120_000);
+  await waitFor(() => h.store.getRun(h.run.id)?.status === "completed", "single replacement did not advance");
+  assert.equal(h.store.listSubmissions(h.run.id).length, 2);
+  const child = h.store.latestSubmission(h.run.id)!;
+  assert.equal(child.round, parent.round);
+  assert.deepEqual(h.store.listSubmissionTextArtifacts(child.id).map(item => item.content), ["first"]);
+});
+
 test("a new-path candidate cannot also cover a sibling on that path", async t => {
   const id = "capture-distinct-new-path";
   const h = await captureFailureHarness(t, id, { sharedPath: "other" });
@@ -2784,7 +2808,7 @@ test("a new-path candidate cannot also cover a sibling on that path", async t =>
     ["other-first", "other-new", "other-second", "retained-image"]);
 });
 
-for (const change of ["removed", "rewritten"]) {
+for (const change of ["removed", "rewritten", "restaged"]) {
   test(`a frozen sibling survives a ${change} tray row and reaches same-round review with its original bytes`, async t => {
     const { readSubmissionImageBody } = await import("../src/server/workflows/images.ts");
     const id = "capture-frozen-" + change;
@@ -2793,6 +2817,8 @@ for (const change of ["removed", "rewritten"]) {
     const parent = h.store.latestSubmission(h.run.id)!;
     const [original] = h.store.listSubmissionImages(parent.id);
     assert.ok(original);
+    const identities = h.store.submissionFrozenEvidenceIdentities(parent.id);
+    assert.deepEqual(identities, [{ clientItemId: "retained-image", evidenceId: original.id, repositoryScope: "all" }]);
     const source = join(h.path, "..", "retained.png");
     const bytes = readFileSync(source);
     const stage = (path: string) => h.manager.stageAgentEvidence(id, { images: [{
@@ -2803,7 +2829,7 @@ for (const change of ["removed", "rewritten"]) {
     const next = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
     if (change === "removed") {
       h.store.removeWorkflowEvidence(h.binding.noteKey, "retained-image");
-    } else {
+    } else if (change === "rewritten") {
       const gif = join(h.path, "..", "later.gif");
       writeFileSync(gif, next);
       await stage(gif);
@@ -2826,13 +2852,18 @@ for (const change of ["removed", "rewritten"]) {
     assert.equal(carried?.sha256, original.sha256);
     assert.deepEqual(readSubmissionImageBody(h.store, h.run.id, carried!.id).data, bytes);
     assert.deepEqual(h.store.listSubmissionImages(parent.id), [original]);
+    assert.deepEqual(h.store.submissionFrozenEvidenceIdentities(parent.id), identities);
     assert.deepEqual(readSubmissionImageBody(h.store, h.run.id, original.id).data, bytes);
+    const current = h.store.submissionFrozenEvidenceIdentities(child.id).filter(item => item.clientItemId === "retained-image");
+    assert.equal(current.length, 1);
+    assert.equal(current[0]!.evidenceId, change === "rewritten" ? images.find(image => !image.inheritedFrom)!.id : carried!.id);
     if (change === "rewritten") {
       const fresh = images.find(image => !image.inheritedFrom)!;
       assert.deepEqual(readSubmissionImageBody(h.store, h.run.id, fresh.id).data, next);
     }
   });
 
+  if (change === "restaged") continue;
   test(`a restaged sibling ${change} from the tray cannot silently satisfy its parent reservation`, async t => {
     const id = "capture-restaged-" + change;
     const h = await captureFailureHarness(t, id, { sharedPath: "failed" });
@@ -2850,6 +2881,33 @@ for (const change of ["removed", "rewritten"]) {
     assert.equal(h.store.listSubmissions(h.run.id).length, 1);
   });
 }
+
+test("repair refuses an unavailable frozen body when its restaged source also changed", async t => {
+  const { resolveEvidenceStoragePath } = await import("../src/server/workflows/images.ts");
+  const id = "capture-missing-frozen-body";
+  const h = await captureFailureHarness(t, id, { failure: "missing" });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  const parent = h.store.latestSubmission(h.run.id)!;
+  const [original] = h.store.submissionImageStorageRecords(parent.id);
+  const path = join(h.path, "..", "retained.png");
+  await h.manager.stageAgentEvidence(id, { images: [{
+    kind: "agent", clientItemId: "retained-image", path: relative(repositoryRoot, path),
+    caption: original!.caption, repositoryScope: "all",
+  }] });
+  const body = resolveEvidenceStoragePath(original!.storageRelativePath);
+  renameSync(body, body + ".held");
+  t.after(() => renameSync(body + ".held", body));
+  writeFileSync(path, "no longer an image");
+  writeFileSync(h.path, "Repaired handoff\n");
+  await h.register("replacement");
+  h.registry.getSession(id)!.state = "idle";
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  const child = h.store.latestSubmission(h.run.id)!;
+  assert.equal(child.parentSubmissionId, parent.id);
+  assert.equal(h.store.evidencePreparationFailure(child.id)?.itemClientId, "retained-image");
+  assert.equal(h.store.listAttempts(child.id).length, 0);
+  assert.deepEqual(h.store.listSubmissionImages(child.id), []);
+});
 
 test("a session must preserve unfrozen command proof when repairing a failed file", async t => {
   const id = "capture-preserve-command";

@@ -181,7 +181,7 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     const id = hash(bytes);
     if (expected && expected !== id) unavailable();
     if (!table.has(id)) {
-      await snapshotWrite(() => storage.write(pending, join(output, id), bytes, "required", signal));
+      await snapshotWrite(() => storage.write(pending, join(output, id), bytes, "required", signal), signal);
       table.set(id, { id, type, mode: 0o400, size: body.length, sha256: sha256(bytes) });
       if (type === "blob" && (body.includes(0) || !isUtf8(body))) binary.add(id);
     }
@@ -538,7 +538,7 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     await snapshotWrite(async () => {
       await storage.write(pending, stagedManifest, json, "additional", signal);
       await renameNoReplaceAsync(stagedManifest, join(output, "manifest.json"));
-    });
+    }, signal);
     return { digest, boundary: checkoutBoundary(state, worktree) };
   } finally {
     reader.close();

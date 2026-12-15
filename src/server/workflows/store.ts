@@ -3082,6 +3082,7 @@ export function frozenEvidenceId(
 export interface WorkflowSubmissionImageWrite {
   id: string;
   stagingId: string;
+  inheritedFrom?: WorkflowEvidenceInheritance | null;
   ordinal: number;
   displayName: string;
   caption: string;
@@ -7353,6 +7354,27 @@ export class WorkflowStore {
     });
   }
 
+  /** Only an automatic repair can reuse its immediate parent's exact frozen registration. */
+  retainedRepairImage(submissionId: string, item: WorkflowReservedEvidence) {
+    const row = this.db.prepare(`SELECT i.*, p.round AS parent_round, p.repository_fingerprint AS parent_fingerprint
+      FROM workflow_submissions c
+      JOIN workflow_submissions p ON p.id = c.parent_submission_id AND p.run_id = c.run_id AND p.round = c.round
+      JOIN workflow_submission_images i ON i.submission_id = p.id
+      WHERE c.id = ? AND c.refinement_reason = 'evidence_capture_repair'
+        AND i.staging_id = ? AND i.availability = 'retained' AND i.repository_scope = ?
+        AND i.sha256 = ? AND i.bytes = ? AND i.mime_type = ?`)
+      .get(submissionId, item.id, item.repositoryScope, item.sha256, item.bytes, item.mimeType);
+    if (!row) return null;
+    const image = parseWorkflowSubmissionImageRow(row);
+    return {
+      path: image.storage_relative_path,
+      inheritedFrom: inheritanceFromRow(image) ?? {
+        submissionId: image.submission_id, round: Number(row.parent_round),
+        repositoryFingerprint: typeof row.parent_fingerprint === "string" ? row.parent_fingerprint : null,
+      },
+    };
+  }
+
   finalizeSubmissionImages(
     submissionId: string,
     images: readonly WorkflowSubmissionImageWrite[],
@@ -7364,8 +7386,8 @@ export class WorkflowStore {
         `INSERT INTO workflow_submission_images (
            id, submission_id, staging_id, ordinal, display_name, caption,
            repository_scope, mime_type, bytes, sha256, storage_relative_path,
-           availability, pruned_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'retained', NULL, ?)`,
+           availability, pruned_at, inherited_from_submission_id, origin_round, origin_repository_fingerprint, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'retained', NULL, ?, ?, ?, ?)`,
       );
       /*
        * A body this submission is about to reference must not stay queued for deletion.
@@ -7395,6 +7417,9 @@ export class WorkflowStore {
           image.bytes,
           image.sha256,
           image.storageRelativePath,
+          image.inheritedFrom?.submissionId ?? null,
+          image.inheritedFrom?.round ?? null,
+          image.inheritedFrom?.repositoryFingerprint ?? null,
           image.createdAt,
         );
       }
@@ -7706,8 +7731,9 @@ export class WorkflowStore {
     );
     const reserve = this.db.prepare(
       `INSERT OR IGNORE INTO workflow_evidence_reservations
-         (staging_id, submission_id, ordinal, created_at)
-       VALUES (?, ?, ?, ?)`,
+         (staging_id, submission_id, ordinal, created_at, client_item_id, repository_scope, source_root)
+       SELECT staging_id, ?, ?, ?, client_item_id, repository_scope, source_root
+         FROM workflow_evidence_reservations WHERE submission_id = ? AND staging_id = ?`,
     );
     const cancelCleanup = this.db.prepare(
       `DELETE FROM workflow_image_cleanup WHERE storage_relative_path = ?`,
@@ -7750,7 +7776,7 @@ export class WorkflowStore {
         row.origin_repository_fingerprint ?? source.repositoryFingerprint ?? null,
         input.now,
       );
-      reserve.run(row.staging_id, input.submissionId, ordinal, input.now);
+      reserve.run(input.submissionId, ordinal, input.now, input.sourceSubmissionId, row.staging_id);
       carriedStagingIds.add(row.staging_id);
       ordinal += 1;
       carried += 1;
@@ -7783,7 +7809,7 @@ export class WorkflowStore {
         row.origin_repository_fingerprint ?? source.repositoryFingerprint ?? null,
         input.now,
       );
-      reserve.run(row.staging_id, input.submissionId, ordinal, input.now);
+      reserve.run(input.submissionId, ordinal, input.now, input.sourceSubmissionId, row.staging_id);
       carriedStagingIds.add(row.staging_id);
       ordinal += 1;
       carried += 1;
@@ -7909,14 +7935,14 @@ export class WorkflowStore {
     repositoryScope: WorkflowEvidenceRepositoryScope;
   }> {
     const rows = this.db.prepare(
-      `SELECT s.client_item_id, s.repository_scope, i.id AS image_id, t.citation_id AS artifact_id
+      `SELECT r.client_item_id, COALESCE(i.repository_scope, t.repository_scope) AS repository_scope,
+              i.id AS image_id, t.citation_id AS artifact_id
          FROM workflow_evidence_reservations r
-         JOIN workflow_evidence_staging s ON s.id = r.staging_id
          LEFT JOIN workflow_submission_images i
            ON i.submission_id = r.submission_id AND i.staging_id = r.staging_id
          LEFT JOIN workflow_submission_text_artifacts t
            ON t.submission_id = r.submission_id AND t.staging_id = r.staging_id
-        WHERE r.submission_id = ?
+        WHERE r.submission_id = ? AND r.client_item_id IS NOT NULL
         ORDER BY r.ordinal ASC`,
     ).all(submissionId) as Array<{
       client_item_id: string;
@@ -7924,13 +7950,18 @@ export class WorkflowStore {
       image_id: string | null;
       artifact_id: string | null;
     }>;
+    // Own captures precede inherited rows. A reused public id names the fresh
+    // capture here while the original submission still resolves its own bytes.
+    const seen = new Set<string>();
     return rows.flatMap((row) => {
       const evidenceId = row.image_id ?? row.artifact_id;
-      return evidenceId ? [{
+      if (!evidenceId || seen.has(row.client_item_id)) return [];
+      seen.add(row.client_item_id);
+      return [{
         clientItemId: row.client_item_id,
         evidenceId,
         repositoryScope: WorkflowEvidenceRepositoryScopeSchema.parse(row.repository_scope),
-      }] : [];
+      }];
     });
   }
 
@@ -12684,6 +12715,7 @@ export class WorkflowStore {
         AND s.source_kind = 'agent' AND p.source_kind = 'agent'
         AND s.evidence_kind = p.evidence_kind AND s.source_root = p.source_root AND s.repository_scope = p.repository_scope
       WHERE NOT EXISTS (SELECT 1 FROM unfrozen WHERE registration_id IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM fresh linked WHERE linked.replaces_staging_id = p.id AND linked.id <> s.id)
         AND (s.id = p.id OR (s.id IN (SELECT id FROM fresh) AND (
           s.replaces_staging_id = p.id OR (s.replaces_staging_id IS NULL AND s.source_locator = p.source_locator)
         )))
@@ -14744,8 +14776,8 @@ export class WorkflowStore {
     }
     const reserve = this.db.prepare(
       `INSERT OR IGNORE INTO workflow_evidence_reservations
-         (staging_id, submission_id, ordinal, created_at)
-       VALUES (?, ?, ?, ?)`,
+         (staging_id, submission_id, ordinal, created_at, client_item_id, repository_scope, source_root)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
     const mark = this.db.prepare(
       `UPDATE workflow_evidence_staging
@@ -14760,7 +14792,7 @@ export class WorkflowStore {
       if (marked && Number(marked.changes) !== 1) {
         throw new Error(`Workflow evidence item ${row.client_item_id} was reserved concurrently`);
       }
-      reserve.run(row.id, submissionId, ordinal, now);
+      reserve.run(row.id, submissionId, ordinal, now, row.client_item_id, row.repository_scope, row.source_root);
     });
     const applicableItems = new Map(rows.map((row) => [row.client_item_id, {
       repositoryScope: row.repository_scope,
@@ -14887,10 +14919,10 @@ export class WorkflowStore {
        */
       const applicableItems = new Map(
         (this.db.prepare(
-          `SELECT s.client_item_id, s.repository_scope, s.source_root
-             FROM workflow_evidence_reservations r
-             JOIN workflow_evidence_staging s ON s.id = r.staging_id
-            WHERE r.submission_id = ?`,
+          `SELECT client_item_id, repository_scope, source_root
+             FROM workflow_evidence_reservations
+            WHERE submission_id = ? AND client_item_id IS NOT NULL
+            ORDER BY ordinal DESC`,
         ).all(input.submissionId) as Array<{
           client_item_id: string;
           repository_scope: string;

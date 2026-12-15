@@ -1979,10 +1979,11 @@ several ids refer to the same file. Restage valid proof, including command outpu
 original id. Each changed file registration needs its own new id at the same path with the
 same proof kind and repository scope. Unfrozen operator images require the dashboard. Already
 frozen proof carries forward by reservation even if its tray entry was later removed or
-rewritten. A rewrite has a distinct internal identity so the new capture cannot displace
-the original bytes. If the original registration of an unfrozen item is missing or has
-changed, automatic repair stays blocked. The failed submission and its reservations remain
-in history.
+rewritten. An exact restage of a frozen screenshot reuses its verified parent bytes in
+the same-round repair. A rewrite gets a distinct identity and requires fresh capture.
+The original submission keeps its client id and scope. If the original registration of
+an unfrozen item is missing or has changed, automatic repair stays blocked. The failed
+submission and its reservations remain in history.
 
 After confirmed delivery and a settled compatible session, a complete batch permits an atomic
 `evidence_capture_repair` child in the same round. Restaging a different parent item alone
@@ -1990,8 +1991,10 @@ cannot replace missing proof. Unrelated registrations do not spend repair attemp
 Only the failed item may move to a new path. Set `replacesClientItemId` on the new image or
 text artifact to the failed item's original `clientItemId`. The daemon resolves that id
 within the session and checks the original kind, checkout and repository scope. Restaging a
-different item cannot link the replacement. If the tool lacks this field, regenerate the
-failed source at its original path and register its final bytes under a new item id.
+different item cannot link the replacement. If two fresh items explicitly replace the
+same failed item, automatic repair waits until only one remains. If the tool lacks this
+field, regenerate the failed source at its original path and register its final bytes
+under a new item id.
 There are at most three automatic capture-repair children per round. The 15-minute idle allowance
 starts at the first eligible sweep after confirmed delivery, persists across restart, and resets
 when the session works or awaits permission. Without relevant evidence progress during that idle

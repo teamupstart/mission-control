@@ -191,7 +191,8 @@ A status poll can create and release `index.lock` without changing the submitted
 If Git replaces the index during a stat refresh, capture compares all parsed metadata once
 more and requires the replacement to stay stable. A real index edit, a restored swap
 or a second replacement rejects the sample. If a read fails, capture checks the held
-directories and Git administrative files for changes before releasing the handles.
+directories and Git administrative files, including a linked checkout's shared Git
+config, for changes before releasing the handles.
 Stable inputs preserve the original read error. Capture still checks HEAD, checkout ownership
 and working bytes. A group or permission change
 invalidates the sample even if it is reversed before capture finishes. Packing

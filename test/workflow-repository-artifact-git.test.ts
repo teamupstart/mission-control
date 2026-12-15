@@ -1666,6 +1666,31 @@ testWithDirectoryWatch("a linked Git admin directory move that interrupts a Git 
   assert.equal(interrupted, true);
 });
 
+testWithDirectoryWatch("a restored shared config change that interrupts a linked checkout read rejects the sample", async t => {
+  const f = fixture(t);
+  f.git("commit", "--allow-empty", "-qm", "initial");
+  const checkout = f.checkout + "-linked";
+  f.git("worktree", "add", "-q", "--detach", checkout);
+  const config = join(f.checkout, ".git", "config");
+  const original = readFileSync(config);
+  const read = () => checkoutGit("git", checkout, ["config", "--type=bool", "--get", "core.fileMode"], signal);
+  const expected = await read();
+  let interrupted = false;
+  await assert.rejects(withCheckoutSample("git", checkout, signal, undefined, async () => {
+    appendFileSync(config, "\n[core]\nfileMode = not-a-boolean\n");
+    try {
+      return await read();
+    } catch (error) {
+      interrupted = true;
+      throw error;
+    } finally {
+      writeFileSync(config, original);
+    }
+  }), (error: unknown) => error instanceof RepositoryCaptureChanged && error.input === "shared Git config");
+  assert.ok(interrupted);
+  assert.deepEqual(await withCheckoutSample("git", checkout, signal, undefined, read), expected);
+});
+
 test("a failed checkout read with stable directories preserves the original error", async t => {
   const f = fixture(t);
   const failure = Object.assign(new Error("fixture read failure"), { code: "EIO" });

@@ -49,8 +49,8 @@ test("a usage limit moves Copilot to GPT-6.1 Terra and an operator request creat
   }, { timeout: 60_000 }).toEqual(["fallback", "launched"]);
   expect(moved!.fallback_reason).toContain("Connectors are disabled");
   expect(moved).toMatchObject({ model: "gpt-6.1-terra", effort: "xhigh" });
-  // The move is not a failure: the old run has ended, and the supervisor counts no failed launch.
-  expect(liveRuns(daemon).map((run) => run.id)).toEqual([moved!.id]);
+  // The fallback's launch is recorded before the handoff ends the paused primary.
+  await expect.poll(() => liveRuns(daemon).map((run) => run.id), { timeout: 30_000 }).toEqual([moved!.id]);
   const status = await daemonApi<{ failures: number; stoppedReason: string | null }>(daemon, "/api/copilot/status");
   expect([status.failures, status.stoppedReason]).toEqual([0, null]);
 

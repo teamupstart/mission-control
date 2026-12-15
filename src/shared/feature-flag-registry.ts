@@ -422,7 +422,7 @@ export const FEATURE_FLAGS = [
       "Talk to agents by name, with speech recognized on this machine. Settings > Voice shows whether " +
       "voice is listening and why not, and who can be addressed: residents by name or reference name, " +
       "and sessions given a call sign under Dispatch > Advanced.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Controls availability of workstation microphone capture.",
     keywords: ["voice", "speech", "microphone", "listen", "hands-free", "dictation", "call sign", "reference name", "mute"],
   },
@@ -441,7 +441,7 @@ export const FEATURE_FLAGS = [
       "In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, " +
       "so room noise and typing stop flashing words like \"Okay\" or \"Mm-hmm\". What is sent, and to whom, is unchanged. " +
       "Applies to the macOS listener.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "transcript", "preview", "live words", "phantom", "filler", "noise", "always-on"],
   },
@@ -453,7 +453,7 @@ export const FEATURE_FLAGS = [
       "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
       "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
       "five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
       "first five words", "phantom", "push-to-talk", "who is this for"],
@@ -479,7 +479,7 @@ export const FEATURE_FLAGS = [
       "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
       "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
       "Starting with a call sign still sends a message to that agent.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "card", "question", "plan", "form", "answer", "fill", "call sign", "without a name", "reply", "inbox"],
   },
@@ -490,7 +490,7 @@ export const FEATURE_FLAGS = [
       "Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, " +
       "such as \"MySQL: my sequel\", and voice writes the word in dictation, routed messages and the live preview. " +
       "Only whole words you list are replaced, never sound-alikes. The list stays on this machine.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
   },
@@ -499,7 +499,7 @@ export const FEATURE_FLAGS = [
     label: "Spoken inbox announcements",
     description:
       "Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
   },
@@ -511,7 +511,7 @@ export const FEATURE_FLAGS = [
       "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
       "answered with a reply or followed up with a new task as a report is, " +
       "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
     keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play", "follow-up"],
   },
@@ -519,7 +519,7 @@ export const FEATURE_FLAGS = [
     id: VOICE_SPEAKER_OVERLAY_FLAG,
     label: "Speaker overlay",
     description: "Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Enabling the overlay can display spoken replies on screen when captions are selected.",
     keywords: ["voice", "spoken replies", "call sign", "live captions"],
   },
@@ -530,7 +530,7 @@ export const FEATURE_FLAGS = [
       "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
       "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
       "and pressing the talk key stops it. Requires Spoken inbox announcements.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
   },

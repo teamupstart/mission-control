@@ -9,7 +9,12 @@ import {
   type FeatureFlagDefinition, type FeatureFlagIntent, type FeatureFlagsConfig,
 } from "../src/shared/feature-flags.ts";
 import { ENTERPRISE_PACKAGES_FLAG } from "../src/shared/enterprise-packages.ts";
-import { VOICE_FLAG } from "../src/shared/voice.ts";
+import {
+  VOICE_CARD_FILL_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_FORM_FILL_FLAG, VOICE_PREFIX_RECOVERY_FLAG,
+} from "../src/shared/voice.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "../src/shared/voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
 
 // The previews made permanent by deleting their gates. Each id is a tombstone: a stored choice
 // under it enables nothing, a write under it is refused, and the next write drops it.
@@ -258,11 +263,11 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   });
   assert.equal(registry.SHAPER_SIGN_IN_FLAG_ID, "shaper-sign-in");
   assert.ok(ids.indexOf("shaper-sign-in") === ids.indexOf("task-shaping") + 1, "shaper sign-in sits beside task shaping");
-  // Voice addressing ships as a preview, off until the operator opts in.
+  // Voice addressing is default-on: on for an installation that never chose, off once switched off.
   const voice = flags.find((flag) => flag.id === VOICE_FLAG);
-  assert.equal(voice?.stage, "preview", "voice addressing ships as a preview");
+  assert.equal(voice?.stage, "default-on", "voice addressing is on by default");
   assert.equal(voice?.label, "Voice addressing");
-  assert.equal(resolveFeatureFlag(VOICE_FLAG, FEATURE_FLAGS_DEFAULTS, flags), false, "off by default");
+  assert.equal(resolveFeatureFlag(VOICE_FLAG, FEATURE_FLAGS_DEFAULTS, flags), true, "on by default");
   assert.equal(new Set(ids).size, ids.length);
   for (const flag of flags) {
     assert.match(flag.id, /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
@@ -314,4 +319,46 @@ test("Voice form fill requires its own on choice even with Enable all or cleared
     { kind: "master", enabled: true, enableDisabled: true });
   assert.ok(cleared.ok);
   assert.equal(resolveFeatureFlag(id, cleared.config), false);
+});
+
+// The nine voice flags the operator moved to default-on, each with the flags it needs. Voice form
+// fill is not among them: it stays an opt-in preview, the operator's consent to model providers.
+const VOICE_DEFAULT_ON: Record<string, readonly string[]> = {
+  [VOICE_FLAG]: [],
+  [VOICE_FIRST_PREVIEW_HOLD_FLAG]: [VOICE_FLAG],
+  [VOICE_PREFIX_RECOVERY_FLAG]: [VOICE_FLAG],
+  [VOICE_CARD_FILL_FLAG]: [VOICE_FLAG],
+  [VOICE_CUSTOM_WORDS_FLAG]: [VOICE_FLAG],
+  [VOICE_SPOKEN_REPLIES_FLAG]: [VOICE_FLAG],
+  [VOICE_INBOX_REPLIES_FLAG]: [VOICE_FLAG, VOICE_SPOKEN_REPLIES_FLAG],
+  [VOICE_SPEAKER_OVERLAY_FLAG]: [VOICE_FLAG, VOICE_SPOKEN_REPLIES_FLAG],
+  [VOICE_ANSWER_LENGTH_FLAG]: [VOICE_FLAG, VOICE_SPOKEN_REPLIES_FLAG],
+};
+
+test("an untouched install gets every graduated voice flag, and an explicit off stays off", () => {
+  for (const [id, needs] of Object.entries(VOICE_DEFAULT_ON)) {
+    const flag: FeatureFlagDefinition | undefined = registry.FEATURE_FLAGS.find((entry) => entry.id === id);
+    assert.equal(flag?.stage, "default-on", `${id} is default-on`);
+    assert.equal(flag?.optIn, undefined, `${id} is not opt-in`);
+    for (const need of needs) {
+      assert.equal(registry.FEATURE_FLAGS.find((entry) => entry.id === need)?.stage, "default-on",
+        `${id} needs ${need}, which must be on by default too`);
+    }
+    for (const enableAll of [false, true]) {
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: {} }), true, `${id} with no stored choice`);
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false, `${id} explicitly off`);
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: true } }), true, `${id} explicitly on`);
+    }
+    // Alpha updates is the master write without "Turn them on too": an explicit off survives it.
+    const alpha = applyFeatureFlagIntent({ enableAll: false, overrides: { [id]: false } }, { kind: "master", enabled: true });
+    assert.ok(alpha.ok);
+    assert.equal(resolveFeatureFlag(id, alpha.config), false, `${id} stays off through Alpha updates`);
+    // Turning Enable all off never turns a default-on flag off.
+    const masterOff = applyFeatureFlagIntent({ enableAll: true, overrides: {} }, { kind: "master", enabled: false });
+    assert.ok(masterOff.ok);
+    assert.equal(resolveFeatureFlag(id, masterOff.config), true, `${id} survives Enable all off`);
+  }
+  assert.deepEqual(explicitlyDisabledFeatureFlags({ enableAll: false, overrides: { [VOICE_FLAG]: false } }).map((flag) => flag.id),
+    [VOICE_FLAG], "an explicit voice off is listed for Enable all's Turn them on too");
+  assert.equal(resolveFeatureFlag(VOICE_FORM_FILL_FLAG, FEATURE_FLAGS_DEFAULTS), false, "voice form fill still needs its own choice");
 });

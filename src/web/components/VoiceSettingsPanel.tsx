@@ -9,6 +9,7 @@ import { HeldReplies } from "./HeldReplies.tsx";
 import { clearHeardLog, useVoiceSettingsActions } from "../lib/voice-settings-actions.ts";
 import { HEARD_LOG_RETENTION_DAYS } from "@shared/voice-heard-log.ts";
 import {
+  VOICE_CANCEL_WINDOW_CHOICES,
   VOICE_CANCEL_WINDOW_SECONDS,
   VOICE_CAPTURE_SECONDS,
   VOICE_END_OF_SPEECH_MS,
@@ -101,7 +102,7 @@ function HeardLogSetting({ state }: { state: VoiceConfigState }): React.JSX.Elem
 }
 
 /** The lengths the cancel window offers. A stored length outside the list is offered as well. */
-const CANCEL_WINDOW_CHOICES = [2, 3, 4, 5, 6, 8, 10, 15, 20, 30] as const;
+const CANCEL_WINDOW_CHOICES = VOICE_CANCEL_WINDOW_CHOICES;
 
 const UNSURE_CHOICES: readonly { id: VoiceWhenUnsure; label: string; description: string }[] = [
   { id: "ask", label: "Ask", description: "Ask aloud which agent you meant, and answer by name." },

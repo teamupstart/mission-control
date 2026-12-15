@@ -1571,6 +1571,11 @@ interprets the id.
 pause, as described at the top of this page. It is disabled in Push-to-talk, where key release ends
 the utterance and the word is ordinary speech.
 
+**Cancel window** (`cancelWindow`) offers `0.5 s`, `1 s`, `2 s`, `3 s`, `4 s`, `5 s`, `6 s`,
+`8 s`, `10 s`, `15 s`, `20 s`, `30 s` and **Off**. A saved length outside the preset list stays
+offered in the menu (see [Voice configuration](#voice-configuration) for the default and accepted
+range). Turning Cancel window **Off** keeps the saved duration so re-enabling it does not lose it.
+
 | Row | Tab | Field | Default |
 | --- | --- | --- | --- |
 | Mute hotkey / Push-to-talk hotkey | Listening | `hotkey` | Control+Command+Option+V |
@@ -1772,6 +1777,8 @@ after the dashboard has reported the timeout.
 `{ provider, key }`. `DELETE /api/voice/decision-key?provider=openai` removes the saved OpenAI
 Decisions key. Both operations return the updated report.
 
+### Voice configuration
+
 The settings are one `app_config` entry, `voice`, read with defaults so a field an older build
 never wrote needs no migration.
 
@@ -1782,7 +1789,7 @@ never wrote needs no migration.
 | `hotkey` | `cmd+ctrl+alt+v` | The shared desktop shortcut in the format the Keyboard panel records, or null for none |
 | `autoMuteDuringCalls` | `true` | Stop listening while another app uses the microphone |
 | `endOfSpeechMs` | `2000` | Silence before automatic submission, in milliseconds (500, 800, 1000, 1500, 2000, 3000 or 5000) |
-| `cancelWindow` | `{ enabled: true, seconds: 4 }` | How long a routed message waits for "cancel" (1 to 30 seconds) |
+| `cancelWindow` | `{ enabled: true, seconds: 4 }` | How long a routed message waits for "cancel" before delivery, or a pending voice answer waits before submission (0.5 to 30 seconds in 0.5-second steps) |
 | `whenUnsure` | `show` | `show` the candidates, or `ask` aloud |
 | `speech` | `voice: null`, `playback: true`, and the [speech speed default](#speech-speed) | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent. `speedIncrease` controls the pace of Mission Control voices |
 | `planFormsByVoice` | `true` | Whether speech may fill a plan-decision form |

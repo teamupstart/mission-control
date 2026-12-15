@@ -1737,7 +1737,8 @@ The new layer is the previous layer that still exists, plus what appeared betwee
 listings, plus the paths matching **Preserved dependency paths**. Cleanup at acquisition and
 return checks the saved paths before deleting ignored output. A matching ignored path survives
 even if it is missing from the layer record, including during an upgrade or when it first appears
-during a lease.
+during a lease. Mission Control removes [recorded env copies](#env-files) when the lease returns,
+even if a preservation rule matches the file or its parent directory.
 
 The layer repairs itself without a person:
 

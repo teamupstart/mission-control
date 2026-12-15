@@ -641,6 +641,10 @@ test("task retention resumes an interrupted lease clean only under a fresh archi
   assert.equal((await restarted.release(retry, { ...options, beforeReset: undefined })).outcome, "refused");
   const expired = await restarted.release(retry, { ...options, beforeReset: async () => "archive guard expired" });
   assert.deepEqual(expired, { outcome: "refused", reason: "archive guard expired" });
+  const denied = await restarted.release(retry, { ...options, beforeLeaseCleanup: async () => "ownership expired" });
+  assert.deepEqual(denied, { outcome: "refused", reason: "ownership expired" });
+  assert.equal(readFileSync(notes, "utf8"), "archived\n");
+  assert.equal(readFileSync(copy, "utf8"), "FROM=fixture\n");
   let checks = 0;
   const drift = await restarted.release(retry, {
     ...options, beforeReset: async () => {
@@ -670,6 +674,58 @@ test("task retention resumes an interrupted lease clean only under a fresh archi
   assert.equal(onlySlot(restarted).returnCleanupIgnored, null);
 });
 
+test("task retention keeps earlier saved omissions when a retry no longer lists them", async () => {
+  const fixture = repository("lease-owned-retention-resume-saved-");
+  const policy = { preservePaths: ["saved"] };
+  let interrupt = false;
+  const git = new NativeWorktreeGit(async (command, args, options) => {
+    const result = await run(command, args, options);
+    if (interrupt && args[2] === "checkout" && result.code === 0) policy.preservePaths = [];
+    return result;
+  });
+  const m = manager(policy, { git });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "finished-task:0")).lease;
+  const saved = join(lease.path, "saved/tool");
+  const notes = join(lease.path, "notes.txt");
+  mkdirSync(join(lease.path, "saved"));
+  writeFileSync(saved, "only copy\n");
+  writeFileSync(notes, "ordinary work\n");
+  const ignores = readFileSync(join(fixture.clone, ".gitignore"), "utf8");
+  advance(fixture, { ".gitignore": ignores + "saved/\n" });
+  const collect = () => collectNativeLocalWork(lease.path, () => m.retentionReturnTarget(fixture.clone, lease));
+  const archive = await collect();
+  assert.equal(archive.kind, "files");
+  assert.deepEqual(archive.retainedUnder?.omittedPaths, ["saved/tool"]);
+  interrupt = true;
+  assert.equal((await m.release(lease, { retainedUnder: archive.retainedUnder })).outcome, "refused");
+  interrupt = false;
+  const retry = { ...lease, slotVersion: onlySlot(m).version };
+  const current = await collect();
+  assert.equal(current.kind, "files");
+  assert.equal(current.retainedUnder, undefined);
+  const options = { ownerAuthorized: true, beforeReset: async () => null };
+  const blocked = await m.release(retry, options);
+  assert.equal(blocked.outcome, "refused", JSON.stringify(blocked));
+  assert.match(blocked.reason, /omitted from the archive/);
+  assert.equal(readFileSync(saved, "utf8"), "only copy\n");
+  assert.equal(readFileSync(notes, "utf8"), "ordinary work\n");
+  assert.equal(onlySlot(m).activeLeaseId, lease.leaseId);
+  policy.preservePaths = ["saved"];
+  const paused = await m.release(retry, {
+    ...options, beforeLeaseCleanup: async () => existsSync(notes) ? null : "pause after Git clean",
+  });
+  assert.deepEqual(paused, { outcome: "refused", reason: "pause after Git clean" });
+  assert.equal(existsSync(notes), false);
+  policy.preservePaths = [];
+  const outputRetry = await m.release(retry, options);
+  assert.equal(outputRetry.outcome, "refused");
+  assert.match(outputRetry.reason, /omitted from the archive/);
+  assert.equal(readFileSync(saved, "utf8"), "only copy\n");
+  policy.preservePaths = ["saved"];
+  assert.deepEqual(await m.release(retry, options), { outcome: "released" });
+  assert.equal(readFileSync(saved, "utf8"), "only copy\n");
+});
+
 test("task retention rechecks ownership on retry when checkout now ignores the only omission", async () => {
   const fixture = repositoryWithEnv("lease-owned-retention-ignored-retry-");
   writeFileSync(join(fixture.clone, ".env.local"), "FROM=fixture\n");
@@ -693,9 +749,13 @@ test("task retention rechecks ownership on retry when checkout now ignores the o
   const retry = { ...lease, slotVersion: onlySlot(m).version };
   writeCopies.run(JSON.stringify([".env.local"]), lease.slotId);
   assert.deepEqual(await collect(), { kind: "files", files: [] });
+  let checks = 0;
   const drift = await m.release(retry, {
     beforeReset: async () => null,
-    beforeLeaseCleanup: async () => { writeCopies.run("[]", lease.slotId); return null; },
+    beforeLeaseCleanup: async () => {
+      if (++checks === 2) writeCopies.run("[]", lease.slotId);
+      return null;
+    },
   });
   assert.equal(drift.outcome, "refused");
   assert.match(drift.reason, /env copy record changed/);

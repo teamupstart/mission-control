@@ -2067,9 +2067,11 @@ and keeps the lease active. It verifies that cleanup will still keep saved paths
 deleting lease output.
 
 If a retention check stops a lease-owned return after checkout but before Git clean, the
-slot stays unavailable. A retry needs a fresh archive and access check, the original env
-copy record and the same detached commit. It checks saved paths again and finishes the
-clean without repeating checkout. An accounting-only retry leaves the files in place.
+slot stays unavailable. A retry checks archive coverage, access and ownership before Git
+clean and requires the original env copy record and the same detached commit. It finishes
+the clean without repeating checkout. The pool remembers saved paths omitted from earlier
+archives through ignored-output cleanup, even if Git now ignores them. If a saved rule no
+longer protects one, cleanup stops. An accounting-only retry leaves the files in place.
 
 ### Self-healing slots
 

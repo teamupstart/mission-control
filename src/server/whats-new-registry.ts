@@ -1,5 +1,5 @@
 import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, SETUP_TOURS_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { VOICE_FORM_FILL_FLAG } from "@shared/voice.ts";
+import { VOICE_FLAG, VOICE_FORM_FILL_FLAG } from "@shared/voice.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
@@ -42,5 +42,14 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     illustration: "voice",
     title: "Answer Inbox questions by voice",
     body: "Say “Inbox” outside a text field, choose a question or plan if prompted, then speak your answers. Say “send it” to submit or “stop” to cancel the two-second countdown.",
+  },
+  {
+    id: "voice-on-by-default",
+    introducedIn: "2.6.0",
+    featureFlag: VOICE_FLAG,
+    title: "Talk to your agents by name",
+    body: "Voice addressing is now on. In the macOS desktop app it listens only after you download the speech model and allow the microphone in Setup, and speech is recognized on this machine.",
+    illustration: "voice",
+    action: { label: "Set up voice", target: "settings/setup" },
   },
 ];

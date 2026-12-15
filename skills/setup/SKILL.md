@@ -429,11 +429,16 @@ reports, not the files.
 4. **Validate** each report. Accept it only when it parses as one set report, `set` and the
    paths in `packages` are exactly the packages of its set, every package has one finding
    for each catalog topic with one of the five statuses, every `topic` is a catalog topic or
-   an Other finding, every path in `appliesTo` and `deviates` is a package of the set, and
-   every location in `examples` is a tracked file inside its own package. Otherwise it is
-   **invalid**: a topic the subagent did not count is a gap, never a status. Nothing of an
-   invalid report is asked or written, not even a part that looks complete, and no spot
-   check makes it valid: start its set once more, as item 6 says.
+   an Other finding, every path in `appliesTo` and `deviates` is a package of the set, every
+   set default agrees with the report's own findings, and every location in `examples` is a
+   tracked file inside its own package. Otherwise it is **invalid**: a topic the subagent did
+   not count is a gap, never a status. A set default agrees with the findings when its
+   `appliesTo` is exactly the packages whose finding for its topic is consistent with its
+   `key`, its `deviates` is exactly those that report that topic with another key or as a
+   conflict, and `appliesTo` holds more packages than `deviates`: a default the findings
+   contradict would write a rule its packages do not follow. Nothing of an invalid report is
+   asked or written, not even a part that looks complete, and no spot check makes it valid:
+   start its set once more, as item 6 says.
 5. **Spot check** before you ask a conflict: open one example location of each of its
    patterns, a few lines around the cited line, and confirm the report describes it. A
    location that does not show its pattern is a **mismatch**.
@@ -472,6 +477,9 @@ With subagents, ask by group, not by package. Merge the accepted reports first:
    own conflict question for that topic.
 5. Ask groups largest first, by number of packages, and in path order when two are the same
    size.
+6. **A group is closed once it is asked.** Merge nothing into a group whose questions are
+   open or answered: a set accepted later, or a package back from a re-run, merges only with
+   groups not yet asked, or forms a group of its own.
 
 Ask about one group at a time: its questions are open together, and the next group's
 follow when these are answered or dismissed. For each package of the group, skip every
@@ -509,7 +517,8 @@ groups already answered.
 group's files once its questions are answered, and read a package's existing `AGENTS.md`
 only when you are about to edit it. A rule chosen for a group is written into the file of
 each package it applies to, because an agent working in a package reads the root file and
-that package's file, not its siblings'.
+that package's file, not its siblings'. Those are only packages the group's questions named:
+a package the user was not shown gets no rule from that answer.
 
 ## 5. Create or refine AGENTS.md
 

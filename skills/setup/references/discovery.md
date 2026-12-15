@@ -214,8 +214,10 @@ The session that started you accepts the report only when it parses as this one 
 `set` and the paths in `packages` are exactly the packages you were given, every package
 has one finding for each catalog topic with one of the five statuses, every `topic` is a
 catalog topic or an Other finding of that package, every path in `appliesTo` and
-`deviates` is a package of the set, and every example location is a tracked file inside its
-own package. A report that breaks any of these is discarded.
+`deviates` is a package of the set, every set default's `appliesTo` and `deviates` are
+exactly the packages the table above names for its `key`, with more in `appliesTo` than in
+`deviates`, and every example location is a tracked file inside its own package. A report
+that breaks any of these is discarded.
 
 Bounds: about 1.5 KiB a package and 12 KiB a set. Example locations, never pasted code, and
 never a secret, a token or personal data, even one a file holds.

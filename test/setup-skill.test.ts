@@ -632,8 +632,8 @@ test("the set report: its example parses, its fields match the tables, and SKILL
   assert.ok(example, "discovery.md shows a set report");
   const report = JSON.parse(example) as {
     set: string[];
-    packages: Array<Record<string, unknown> & { path: string; findings: Array<{ topic: string; patterns?: Array<{ examples: string[] }> }> }>;
-    setDefaults: Array<Record<string, unknown> & { topic: string; appliesTo: string[]; deviates: string[] }>;
+    packages: Array<Record<string, unknown> & { path: string; findings: Array<{ topic: string; status: string; patterns?: Array<{ key: string; examples: string[] }> }> }>;
+    setDefaults: Array<Record<string, unknown> & { topic: string; key: string; appliesTo: string[]; deviates: string[] }>;
   };
   assert.deepEqual(Object.keys(report), SET_REPORT_FIELDS);
   const tables = [...setReport.matchAll(/^\| `([A-Za-z]+)` \|/gm)].map((m) => m[1]);
@@ -654,6 +654,13 @@ test("the set report: its example parses, its fields match the tables, and SKILL
   for (const entry of report.setDefaults) {
     assert.ok(TOPICS.includes(entry.topic));
     for (const path of [...entry.appliesTo, ...entry.deviates]) assert.ok(report.set.includes(path));
+    // A set default agrees with the report's own findings: its lists are derived from them,
+    // never asserted beside them, so a default the findings contradict is never offered.
+    const finding = (pkg: (typeof report.packages)[number]) => pkg.findings.find((f) => f.topic === entry.topic);
+    const agrees = report.packages.filter((p) => finding(p)?.status === "consistent" && finding(p)?.patterns?.[0]?.key === entry.key).map((p) => p.path);
+    const differs = report.packages.filter((p) => (finding(p)?.status === "consistent" && finding(p)?.patterns?.[0]?.key !== entry.key) || finding(p)?.status === "conflict").map((p) => p.path);
+    assert.deepEqual(entry.appliesTo, agrees, "`appliesTo` is exactly the packages consistent with the key");
+    assert.deepEqual(entry.deviates, differs, "`deviates` is exactly the packages with another key or a conflict");
     // "More than half of the packages that report it."
     assert.ok(entry.appliesTo.length > entry.deviates.length);
   }
@@ -677,8 +684,11 @@ test("the set report: its example parses, its fields match the tables, and SKILL
     assert.ok(named.includes(field), `SKILL.md reads \`${field}\``);
   }
   // The validation, as the skill states it and as the brief tells the subagent.
-  assert.ok(flat(subsection(FAN_OUT)).includes("Accept it only when it parses as one set report, `set` and the paths in `packages` are exactly the packages of its set, every package has one finding for each catalog topic with one of the five statuses, every `topic` is a catalog topic or an Other finding, every path in `appliesTo` and `deviates` is a package of the set, and every location in `examples` is a tracked file inside its own package. Otherwise it is **invalid**: a topic the subagent did not count is a gap, never a status."));
-  assert.ok(text.includes("The session that started you accepts the report only when it parses as this one object, `set` and the paths in `packages` are exactly the packages you were given, every package has one finding for each catalog topic with one of the five statuses, every `topic` is a catalog topic or an Other finding of that package, every path in `appliesTo` and `deviates` is a package of the set, and every example location is a tracked file inside its own package."));
+  assert.ok(flat(subsection(FAN_OUT)).includes("Accept it only when it parses as one set report, `set` and the paths in `packages` are exactly the packages of its set, every package has one finding for each catalog topic with one of the five statuses, every `topic` is a catalog topic or an Other finding, every path in `appliesTo` and `deviates` is a package of the set, every set default agrees with the report's own findings, and every location in `examples` is a tracked file inside its own package. Otherwise it is **invalid**: a topic the subagent did not count is a gap, never a status."));
+  // Review: a report whose default named packages its own findings put on another key passed
+  // validation, so choosing the default would write a rule those packages do not follow.
+  assert.ok(flat(subsection(FAN_OUT)).includes("A set default agrees with the findings when its `appliesTo` is exactly the packages whose finding for its topic is consistent with its `key`, its `deviates` is exactly those that report that topic with another key or as a conflict, and `appliesTo` holds more packages than `deviates`: a default the findings contradict would write a rule its packages do not follow."));
+  assert.ok(text.includes("The session that started you accepts the report only when it parses as this one object, `set` and the paths in `packages` are exactly the packages you were given, every package has one finding for each catalog topic with one of the five statuses, every `topic` is a catalog topic or an Other finding of that package, every path in `appliesTo` and `deviates` is a package of the set, every set default's `appliesTo` and `deviates` are exactly the packages the table above names for its `key`, with more in `appliesTo` than in `deviates`, and every example location is a tracked file inside its own package."));
 });
 
 test("one retry a set, spent by the first failure or mismatch, and what is left not discovered", () => {
@@ -728,6 +738,10 @@ test("groups merge only on equal keys, are asked largest first, and open at most
   assert.ok(groups.includes("While they are open, go on with what does not wait for them: the sets still being discovered, validation, merging, and writing the files of groups already answered."));
   // A rule a group shares is written into each member, never hoisted to the root.
   assert.ok(groups.includes("A rule chosen for a group is written into the file of each package it applies to"));
+  // Review: merging went on while a group's questions were open, so a package that joined
+  // after they were asked could get a rule the user never saw listed for it.
+  assert.ok(groups.includes("**A group is closed once it is asked.** Merge nothing into a group whose questions are open or answered: a set accepted later, or a package back from a re-run, merges only with groups not yet asked, or forms a group of its own."));
+  assert.ok(groups.includes("Those are only packages the group's questions named: a package the user was not shown gets no rule from that answer."));
 });
 
 test("a session that cannot start subagents keeps the one-set-a-run mode", () => {

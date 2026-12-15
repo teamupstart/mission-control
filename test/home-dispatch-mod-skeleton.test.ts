@@ -6,6 +6,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 import type {
   MissionControlInbox,
   MissionControlModState,
@@ -111,7 +112,12 @@ test("the v2 mod builds on its own, under the size Claude Code will load, and is
     assert.equal(manifest.name, "mission-controller");
     assert.equal(manifest.version, pkg.version);
     assert.equal(manifest.modApi, MOD_API);
-    assert.ok(existsSync(join(pluginDir, manifest.types)));
+    // Claude reads this file in isolation. Even an inline import type breaks plugin validation.
+    const contract = ts.preProcessFile(readFileSync(join(pluginDir, manifest.types), "utf8"));
+    assert.deepEqual([
+      ...contract.importedFiles, ...contract.referencedFiles,
+      ...contract.typeReferenceDirectives, ...contract.libReferenceDirectives,
+    ], [], "the packaged plugin state contract must be self-contained");
     assert.ok(statSync(join(pluginDir, "hooks", "register.js")).size <= MODV2_BUNDLE_MAX_BYTES);
     assert.equal((JSON.parse(readFileSync(join(pluginDir, "hooks", "mod-calls.json"), "utf8")) as { checked: boolean }).checked, true);
     assert.ok(existsSync(join(pluginDir, "hooks", "pulse-dot.js")));

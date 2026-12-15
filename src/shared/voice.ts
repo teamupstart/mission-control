@@ -19,7 +19,23 @@ import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 import { StoredVoiceCustomWordsSchema, VoiceCustomWordListSchema, VoiceListenerVocabularySchema } from "./voice-custom-words.ts";
 
-/** The preview flag for voice addressing. */
+/** The preview flag for Push-to-talk conversations. */
+export const VOICE_CONVERSATION_FLAG = "voice-conversation" as const;
+export const ConversationMutationSchema = z.object({
+  generation: z.uuid(),
+  sessionId: z.string().min(1).max(512),
+  action: z.enum(["start", "end"]),
+}).strict();
+export type ConversationMutation = z.infer<typeof ConversationMutationSchema>;
+
+export interface VoiceConversation {
+  generation: string;
+  mode: "push-to-talk";
+  status: "idle" | "connected";
+  target: { sessionId: string; name: string } | null;
+  unavailable: string | null;
+}
+
 export const VOICE_FLAG = "voice" as const;
 
 export const VOICE_LOCAL_HOLDS_FLAG = "voice-local-holds" as const;
@@ -638,6 +654,8 @@ export interface VoicePlaybackWaitResponse {
  * follow it.
  */
 export interface VoiceState {
+  /** One daemon-wide call, absent with the preview off. Never carries prompts or answers. */
+  conversation?: VoiceConversation;
   transcript?: { style: VoiceConfig["transcriptStyle"]; corner: VoiceConfig["transcriptCorner"];
     phase: TranscriptSample["phase"]; text: string };
   holdLimitMs?: number;
@@ -823,6 +841,8 @@ export function canonicalVoiceState(state: VoiceState): string {
     voice && [voice.engine, voice.id], reason, job && [job.id, job.purpose, job.state, job.cardId],
     entries(catalog.neural), entries(catalog.system), canonicalVoiceModel(model), lastAudition && [lastAudition.id, lastAudition.state],
     state.callHold ?? null,
+    state.conversation && [state.conversation.generation, state.conversation.mode, state.conversation.status,
+      state.conversation.target?.sessionId, state.conversation.target?.name, state.conversation.unavailable],
   ]);
 }
 

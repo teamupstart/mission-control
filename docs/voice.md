@@ -980,6 +980,53 @@ suite points both at a closed loopback port, and its daemons never inherit `OPEN
 `TYPESAFE_API_KEY`, so no spec reaches a real provider; a spec that drives the rung serves both
 endpoints with `startDecisionServer()`.
 
+## Push-to-talk conversations (preview)
+
+Turn on **Voice addressing**, **Spoken inbox announcements** and **Push-to-talk
+conversations** in Feature flags. In Voice settings, choose **Push-to-talk**, register
+a shortcut, turn on **Speak replies aloud** and download the Mission Control voices.
+Connect the desktop listener and allow microphone access. The session needs its own
+available, unmuted speaker. The session toolbar shows why a call cannot start.
+
+Hold the shortcut, say “talk to Finch” and release. Or open a running session from
+Console or Board and select **Conversation** beside its speaker. The button also works
+without a call sign. Listen for the introduction. The status line names the recipient
+in each window. Say “talk to Luna” to switch, or select the other session's button.
+An ambiguous or unavailable call sign leaves the current conversation in place.
+If the words after “talk to” match no call sign, the current session gets the whole
+message, such as “Talk to the team.” Closing a window or staying silent does not hang up.
+
+Each release sends one message immediately, with no cancellation countdown. “Steve,
+check the build” goes to Finch, including Steve's name, until you switch. A focused
+draft stays intact. Busy sessions queue the message. Answer questions and approvals
+in the attention inbox. Other sessions stay silent. Press the shortcut during playback
+to stop the line and begin the next hold once the listener confirms silence. Work continues.
+
+Say “end conversation”, select the active button again or choose **End conversation**
+in the status line. Dictation and ordinary routing resume. Mute, detection of a phone
+call, loss of the session, speaker or listener, disabling a prerequisite, switching off
+the preview or restarting the daemon also ends the conversation. Start again explicitly.
+An accepted message can still arrive after hangup. Unplayed conversation lines are
+discarded and never enter the held calls list.
+
+### Conversation delivery and privacy
+
+Voice owns one in-memory recipient, work episode and listener generation. The press
+and onset belong to that generation through key-up and decoding. The ordinary outbox
+keeps the original words. Each still-current delivery adds guidance for this turn only,
+including **Your name** when set. Joining produces no agent work. A busy introduction
+uses the session's working state. No agent takes a guest turn, no model selects a
+recipient and no Always-on microphone is opened.
+
+The session writes its full reply and one standalone `<spoken>…</spoken>` paragraph.
+The listener hears up to three short sentences and 25 words, even with ordinary direct
+answers disabled. The daemon checks the authenticated proposal against the native final.
+If the proposed block is missing or invalid, the same session gets one summary correction
+through `spoken_reply` before sealing its final. This avoids a separate tool-capable
+work turn. A failed correction produces a brief failure cue. Unverified prose never
+plays. Interrupted lines do not replay. Ordinary Recently heard, heard-log and written
+reply filing settings still apply.
+
 ## Spoken delivery
 
 An idle agent starts a turn. A busy agent receives the message after its current turn ends.
@@ -1520,6 +1567,7 @@ It waits for settings to load and opens before startup tours. Fresh installation
 with **Commander**. With Voice enabled, select the **Voice** family in **Settings > Setup**
 to find **Your name**. This name is separate from the call signs you use to address agents.
 
+The older name preference works independently of [Push-to-talk conversations](#push-to-talk-conversations-preview).
 With spoken replies enabled, say "Steve, start conversation mode" using the session's
 call sign. Keep addressing each message as usual. The session receives your saved name
 and guidance to use it occasionally in spoken replies. Say "Steve, end conversation" to

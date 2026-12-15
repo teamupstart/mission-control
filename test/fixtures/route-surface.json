@@ -645,6 +645,7 @@
   "PUT /api/ui/name-prompt": "400 {\"error\":\"[\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"expected\\\": \\\"string\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [\\n            \\\"operatorName\\\"\\n          ],\\n          \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            true\\n          ],\\n          \\\"path\\\": [\\n            \\\"namePromptSeen\\\"\\n          ],\\n          \\\"message\\\": \\\"Invalid input: expected true\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}",
   "PUT /api/voice/config": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "PUT /api/voice/confirmation": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "PUT /api/voice/conversation": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "PUT /api/voice/decision-key": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "PUT /api/voice/indicators": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "PUT /api/voice/open-cards": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",

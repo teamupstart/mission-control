@@ -5,6 +5,7 @@ import {
 } from "@shared/pull-request-writing.ts";
 import { PullRequestWritingUpdateSchema } from "@shared/pull-request-writing-source.ts";
 import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullRequestWriting } from "./skills/pull-request-policy.ts";
+import { voiceStateStore } from "./voice/state.ts";
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
@@ -6348,7 +6349,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (start === "pending") return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
       if (start) return c.json({ instruction: "work-started", receipt: null });
     }
-    const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId);
+    const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId, voiceStateStore.conversation);
+    if (proposal && "needsSummary" in proposal) return c.json({
+      error: "Supply a spoken summary once for this same request. Keep the full written reply intact. Add or correct just the standalone <spoken>One to three short sentences.</spoken> line, 25 words maximum. Call spoken_reply again with the exact corrected writtenAnswer. Do no other work and use no other tools.",
+    }, 409);
     if (proposal && "pending" in proposal) return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
     if (proposal && "needsWrittenAnswer" in proposal) return c.json({ error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write." }, 409);
     if (proposal) {
@@ -10557,6 +10561,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
     },
   }, (taskId) => isVoicePracticeTask(registry.getTask(taskId)));
+  voiceStateStore.connectConversation({
+    registry,
+    operatorName: () => getUiConfig(false).operatorName,
+    retract: () => registry.voiceRouter?.enterConversation(),
+    submit(turn, queued) {
+      const session = turn.sessionId && registry.getSession(turn.sessionId);
+      if (!session || !pendingTurns || registry.operatorReplyIdentity(session.id) !== turn.identity) return "failed";
+      const waiting = session.state !== "idle" || session.pendingTurns.length > 0;
+      const result = pendingTurns.submitSpoken(session.id, turn.utterance.text, turn.utterance.id, id => {
+        queued(id);
+        registry.voiceRouter?.trackConversation(session, turn.utterance, id);
+      }, "conversation");
+      if (!result.pendingTurn) return "failed";
+      // Leave questions and tool receipts with their owners. Conversation cannot answer them.
+      if (registry.hasPendingReviewCall(session.id)) return "blocked";
+      return waiting ? "queued" : "sent";
+    },
+  });
 
   // Settings > Storage's own limits. Saving never deletes anything: the limits warn, and the
   // idle-cache budget only chooses what a cleanup preview offers.

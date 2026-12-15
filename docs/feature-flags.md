@@ -6,6 +6,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
+[Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`) and
@@ -68,6 +69,15 @@ Upstart's, so it is not turned on for every installation.
 Enable all and Alpha updates leave it off. Only the operator can opt in to sending speech,
 the four eligible Dispatch fields and available choices to model providers. Turning off either
 flag stops active filling in every window and leaves the draft available for manual editing.
+
+## Push-to-talk conversations
+
+The `voice-conversation` preview starts off. It needs Voice addressing, Spoken inbox
+announcements, playback, an available speaker and a connected Push-to-talk listener.
+While connected, holds bypass dictation and the send countdown. Turning off the preview
+or either prerequisite ends the call in every window. It leaves accepted work, drafts,
+the written transcript and inbox items in place. Turning it on again requires a new start.
+See [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview).
 
 ## What's new cards
 

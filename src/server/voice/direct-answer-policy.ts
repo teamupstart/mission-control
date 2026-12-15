@@ -46,6 +46,7 @@ export function markOperatorRequest(text: string, requestId: string, policy: str
   // While replies are filed in the inbox, a candidate is also asked whether its spoken version
   // carries the whole reply (decision O1). With the flag off the line is unchanged. While answer
   // length is on, a Detailed or Extended candidate is also asked for a spoken answer (D9).
+  if (policy === "conversation") return withRequestLine(text, requestId, null);
   const covers = featureEnabled(VOICE_INBOX_REPLIES_FLAG) || undefined;
   const long = answerLengthEnabled() ? longAnswerLevel(level) : null;
   return withRequestLine(text, requestId, policy ? { explicit: policy === "explicit", ...(covers && { covers }), ...(long && { level: long }) } : null,

@@ -3,7 +3,7 @@ import { spokenNameLabel } from "@shared/voice-names.ts";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   voiceCaptures, voiceCapable, VOICE_HOLD_BLOCK_TEXT, VOICE_INDICATOR_IDS, type VoiceHoldBlock, type VoiceIndicatorId,
-  type VoiceMode, type VoiceState,
+  type ConversationMutation, type VoiceMode, type VoiceState,
 } from "@shared/voice.ts";
 import { api } from "../lib/api.ts";
 import { formatChord } from "../lib/keybindings.ts";
@@ -238,10 +238,48 @@ export function useVoiceComposerHint(sessionId: string): string | null {
   }
 }
 
+export function useConversationChange(mutation: ConversationMutation | null) {
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState<{ request: ConversationMutation; message: string } | null>(null);
+  const change = async () => {
+    if (!mutation || pending) return;
+    setPending(true);
+    setFailure(null);
+    const result = await api.changeConversation(mutation);
+    setPending(false);
+    if (!result.ok) setFailure({ request: mutation, message: result.error ?? "Conversation unavailable." });
+  };
+  // A late failure in one window cannot describe a new connection or a different toolbar.
+  const error = failure && failure.request.generation === mutation?.generation &&
+    failure.request.sessionId === mutation.sessionId ? failure.message : null;
+  return { pending, error, change };
+}
+
+function EndConversation({ name, sessionId, generation }: { name: string; sessionId: string; generation: string }) {
+  const { pending, error, change } = useConversationChange({ action: "end", sessionId, generation });
+  return <>
+    <Tooltip label={`End the conversation with ${name}`}>
+      <button type="button" className="vi-action" disabled={pending} onClick={change}>End conversation</button>
+    </Tooltip>
+    {error && <span className="session-toolbar-error" role="alert">{error}</span>}
+  </>;
+}
+
 export function VoiceIndicator({ id }: { id: VoiceIndicatorId }): React.JSX.Element | null {
   const voice = useContext(VoiceWindow);
   const ui = useUiConfig();
-  if (!voice || voice.state.mode === "off" || !ui.voice.indicators.includes(id)) return null;
+  if (!voice || voice.state.mode === "off") return null;
+  const call = voice.state.conversation;
+  if (id === "status-line" && call?.target) {
+    const { sessionId, name } = call.target;
+    const status = voice.state.pushToTalkBlocked ? "Not listening" : voice.state.mode === "push-to-talk" ? "Listening"
+      : voice.state.speech.job?.state === "speaking" ? "Speaking" : "Hold to talk";
+    return <div className="vi-status-line vi-conversation">
+      <span role="status">Conversation with <strong>{name}</strong> · {status}</span>
+      <EndConversation key={call.generation} sessionId={sessionId} name={name} generation={call.generation} />
+    </div>;
+  }
+  if (!ui.voice.indicators.includes(id)) return null;
   const { state, openSetup, setMuted } = voice;
   const chord = ui.keybindingHints && state.mode !== "unavailable" ? confirmedVoiceHotkey(state) : null;
   const activate = () => {

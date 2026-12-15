@@ -2911,6 +2911,8 @@ Dashboard routes live under `/api/voice/` behind the loopback gate:
 - The dashboard reserves a provider selection with `POST /api/voice/config/provider-intent`
   and sends the returned ticket in the config write's `x-voice-provider-ticket` header. A newer
   selection can commit immediately. An older write arriving afterwards receives 409.
+  When a key report confirms a newer selection, the provider menu follows it even if
+  the older write is still waiting for a response.
   A window with a stale view can retry Off when the daemon's last provider intent
   predates the click. An intervening reservation also invalidates that retry.
   An uncommitted reservation also counts when ordering clicks from different windows.

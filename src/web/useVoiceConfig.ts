@@ -89,6 +89,16 @@ function isOlderSnapshot(read: VoiceDashboardSnapshot, previous?: VoiceDashboard
 interface PendingEdit {
   id: number;
   patch: VoiceConfigPatch;
+  providerReceipt?: string;
+}
+
+// A ticket and its receipt share the daemon's sequence with committed provider revisions.
+// Once a later selection commits, the older PUT cannot win, even if its reply is stalled.
+function providerSuperseded(receipt?: string, revision?: string): boolean {
+  if (!receipt || !revision) return false;
+  const [issuer, reserved] = receipt.split(":");
+  const [daemon, applied] = revision.split(":");
+  return issuer === daemon && Number(applied) > Number(reserved);
 }
 
 /**
@@ -197,12 +207,19 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
       return api.reserveVoiceProviderWrite(intent, providerRequest.signal);
     }) : undefined;
     const save = async (): Promise<boolean> => {
+      const recordReservation = (receipt?: string) => {
+        rememberIntentReceipt(receipt);
+        if (receipt && edit.id === latestProviderEdit.current) {
+          setPending(pendingRef.current.map(candidate =>
+            candidate.id === edit.id ? { ...candidate, providerReceipt: receipt } : candidate));
+        }
+      };
       const order = await reservation;
-      rememberIntentReceipt(order?.intentReceipt);
+      recordReservation(order?.intentReceipt);
       const sendProvider = changesProvider && edit.id === latestProviderEdit.current;
       const superseded = () => changesProvider && edit.id !== latestProviderEdit.current;
       if (!sendProvider && !changesSettings) {
-        setPending(pendingRef.current.filter(candidate => candidate !== edit));
+        setPending(pendingRef.current.filter(candidate => candidate.id !== edit.id));
         return false;
       }
       const signal = sendProvider && providerRequest ? providerRequest.signal : AbortSignal.timeout(SETTINGS_REQUEST_TIMEOUT_MS);
@@ -217,7 +234,7 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
           window && ((intent.observedIntent !== undefined && window.receipt === intent.observedIntent) ||
             window.quietForMs > performance.now() - selectedAt)) {
         const retry = await api.reserveVoiceProviderWrite({ ...intent, observedRevision: res.providerRevision, unchangedSince: window.token }, signal);
-        rememberIntentReceipt(retry.intentReceipt);
+        recordReservation(retry.intentReceipt);
         if (!superseded()) res = retry.ticket ? await api.setVoiceConfig(patch, retry.ticket, signal) : retry;
       }
       const unconfirmed = sendProvider && (!res.config || !res.providerRevision) &&
@@ -239,7 +256,7 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
           decisionProvider: latestProvider.current ? latestProvider.current.selection : current.decisionProvider,
         });
       }
-      setPending(pendingRef.current.filter((candidate) => candidate !== edit));
+      setPending(pendingRef.current.filter((candidate) => candidate.id !== edit.id));
       if (superseded() && !changesSettings) return false;
       if (!kept) {
         errorAfter.current = nextEdit.current;
@@ -254,13 +271,16 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
     return result.finally(() => clearTimeout(timer));
   }, [clock, observeProvider, setConfirmed, setPending, writer]);
 
+  const pendingProvider = pending.find(edit => edit.id === latestProviderEdit.current);
+  const superseded = providerSuperseded(pendingProvider?.providerReceipt, provider?.revision);
   const config = useMemo(
     () => (confirmed ? pending.reduce((shown, edit) => {
       const next = applyVoiceConfigPatch(shown, edit.patch);
-      if (edit.id !== latestProviderEdit.current) next.decisionProvider = shown.decisionProvider;
+      if (edit !== pendingProvider) next.decisionProvider = shown.decisionProvider;
+      else if (superseded && provider) next.decisionProvider = provider.selection;
       return next;
     }, confirmed) : null),
-    [confirmed, pending],
+    [confirmed, pending, pendingProvider, provider, superseded],
   );
 
   return {
@@ -268,7 +288,7 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
     keyReportVersion: unconfirmedProviderEdit === null ? provider?.revision ?? "" : `unconfirmed:${unconfirmedProviderEdit}`,
     observeProvider,
     clock,
-    pendingDecisionProvider: pending.find(edit => edit.id === latestProviderEdit.current)?.patch.decisionProvider, update, error,
+    pendingDecisionProvider: superseded ? undefined : pendingProvider?.patch.decisionProvider, update, error,
   };
 }
 

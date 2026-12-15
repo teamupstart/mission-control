@@ -416,7 +416,7 @@ function FasterRoutingGroup({ state, keys, flags, children }: {
 }): React.JSX.Element {
   const { config, update, confirmedDecisionProvider } = state;
   // A key report observes the selection and effective provider together, even if the
-  // independent config poll is stalled. Keep an optimistic selection until its write settles.
+  // independent config poll is stalled. A newer committed selection supersedes a pending write.
   const stored = state.pendingDecisionProvider !== undefined ? state.pendingDecisionProvider
     : keys.report ? keys.report.selection : confirmedDecisionProvider;
   const chosen = DECISION_PROVIDER_CHOICES.find((choice) => choice.stored === stored)?.value ?? "unknown";

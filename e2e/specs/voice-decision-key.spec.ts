@@ -662,6 +662,9 @@ test.describe("with OPENAI_API_KEY in the daemon's environment", () => {
       await other.clock.fastForward(60_000);
       release.resolve();
       await expect(line(other)).toHaveText(NOT_SET, { timeout: 1_500 });
+      // The first window's Jev write is still in flight when its key poll sees the newer Off.
+      await expect(line(page)).toHaveText(NOT_SET);
+      await expect(providerMenu(page)).toHaveValue("off", { timeout: 1_500 });
     } finally {
       release.resolve();
       jev.release();

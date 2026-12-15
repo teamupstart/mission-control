@@ -247,19 +247,27 @@ export type HomeDispatchSubagentCounts = z.infer<typeof HomeDispatchSubagentCoun
 
 /**
  * A workflow stage's tone, the colour vocabulary the dashboard's stage meter draws: `stopped` is a
- * stage that was cancelled where it stood, `skipped` one carried from an earlier round or resolved
- * without running, and neither is a failure. Mirrors `PipelineStatusTone`, imported as a
+ * stage carried from an earlier round or cancelled where it stood, not a failure. Mirrors `PipelineStatusTone`, imported as a
  * type only so the mod's bundle does not carry the stage fold: `satisfies` fails if a value here is
  * not a tone, and `HomeDispatchStageTonesComplete` fails if a tone is missing here.
  */
-export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed", "skipped"] as const satisfies readonly PipelineStatusTone[];
+export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed"] as const satisfies readonly PipelineStatusTone[];
 export type HomeDispatchStageTonesComplete = AssertNever<Exclude<PipelineStatusTone, (typeof HOME_DISPATCH_STAGE_TONES)[number]>>;
+
+/**
+ * The finer reading a stage or member carries beside the legacy tone: those, plus `skipped` for one
+ * carried from an earlier round or resolved without running. An older mod's schema has no `skipped`,
+ * so it is never sent in a stage's `tone`; it rides in `progress` and in each member's `tone`, both
+ * of which an older reader drops.
+ */
+export const HOME_DISPATCH_PROGRESS_TONES = [...HOME_DISPATCH_STAGE_TONES, "skipped"] as const;
+export type HomeDispatchProgressTone = (typeof HOME_DISPATCH_PROGRESS_TONES)[number];
 
 /** One reviewer, check or session action of a stage. */
 export const HomeDispatchStageMemberSchema = z.object({
   name: z.string(),
   kind: z.enum(["reviewer", "check", "action"]),
-  tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+  tone: z.enum(HOME_DISPATCH_PROGRESS_TONES),
 });
 export type HomeDispatchStageMember = z.infer<typeof HomeDispatchStageMemberSchema>;
 
@@ -270,6 +278,8 @@ export type HomeDispatchStageMember = z.infer<typeof HomeDispatchStageMemberSche
 export const HomeDispatchStageSchema = z.object({
   name: z.string(),
   tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+  /** Absent from an older daemon: read `tone` then. */
+  progress: z.enum(HOME_DISPATCH_PROGRESS_TONES).optional(),
   members: z.array(HomeDispatchStageMemberSchema).optional(),
 });
 export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;

@@ -112,7 +112,7 @@ test("A child evidence segment shows a judge skipped at its repair limit in the 
 test("A stage mixing a carried pass with a fresh pass is finished, not the stage the run is on", () => {
   const detail = continuation(new Set([LADDER_NODE.evidence, LADDER_NODE.docs]));
   const progress = workflowStageProgress(detail);
-  assert.equal(progress?.stages[2]?.tone, "waiting");
+  assert.equal(progress?.stages[2]?.tone, "passed");
   assert.equal(progress?.current, null);
 });
 
@@ -153,10 +153,11 @@ test("Each stage lists its members in order, with a name, a kind and a tone", ()
 test("A stage carried from an earlier round reports the stage and every member as skipped", () => {
   const detail = continuation(new Set([LADDER_NODE.evidence, LADDER_NODE.docs]));
   const progress = workflowStageProgress(detail);
-  const carried = progress?.stages.filter((stage) => stage.tone === "skipped") ?? [];
+  const carried = progress?.stages.filter((stage) => stage.progress === "skipped") ?? [];
   assert.ok(carried.length > 0, "a stage was carried");
   for (const stage of carried) {
     assert.ok(stage.members.every((member) => member.tone === "skipped"));
+    assert.equal(stage.tone, "stopped", "an older reader still gets the legacy tone");
   }
 });
 
@@ -166,16 +167,18 @@ test("A member that did not run reports skipped, and so does a stage whose every
     : {});
   const progress = workflowStageProgress(detail);
   assert.equal(progress?.stages[1]?.members[0]?.tone, "skipped");
-  assert.equal(progress?.stages[1]?.tone, "skipped");
-  assert.deepEqual(progress?.stages.map((stage) => stage.tone), ["skipped", "skipped", "passed"]);
+  assert.equal(progress?.stages[1]?.progress, "skipped");
+  assert.equal(progress?.stages[1]?.tone, "waiting", "the legacy tone is the raw status tone");
+  assert.deepEqual(progress?.stages.map((stage) => stage.progress), ["skipped", "skipped", "passed"]);
+  assert.deepEqual(progress?.stages.map((stage) => stage.tone), ["stopped", "waiting", "passed"]);
 });
 
-test("A stage mixing a carried member with fresh passes keeps its member tones and reads as the fold does", () => {
+test("A stage mixing a carried member with fresh passes is settled and keeps its member tones", () => {
   const detail = continuation(new Set([LADDER_NODE.evidence, LADDER_NODE.docs]));
   const stage = workflowStageProgress(detail)?.stages[2];
   assert.deepEqual(stage?.members.map((member) => member.tone), ["skipped", "passed", "passed"]);
-  // The same fold the dashboard reads: a carried member is not a pass, so the stage stays waiting.
-  assert.equal(stage?.tone, "waiting");
+  assert.equal(stage?.tone, "passed");
+  assert.equal(stage?.progress, "passed");
 });
 
 /** The ladder's run, over a graph shaped like No-Mistakes Review v19: 3, 2, 3, 3 and 1 members. */
@@ -240,6 +243,7 @@ test("A No-Mistakes Review v19 shaped run reports 5 stages with 3, 2, 3, 3 and 1
   assert.deepEqual(progress?.stages[4]?.members.map((m) => [m.name, m.kind]), [["Open pull request", "action"]]);
   assert.equal(progress?.stages[4]?.name, "Open pull request");
   assert.deepEqual(progress?.stages.map((stage) => stage.tone), Array(5).fill("waiting"));
+  assert.deepEqual(progress?.stages.map((stage) => stage.progress), Array(5).fill("waiting"));
   for (const member of progress?.stages.flatMap((stage) => stage.members) ?? []) {
     assert.equal(member.tone, "waiting", member.name);
   }

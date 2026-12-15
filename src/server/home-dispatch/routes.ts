@@ -15,6 +15,7 @@ import { launchContextHandler, workerLaunchContextHandler } from "./launch-conte
 import { dispatchOptionsHandler } from "./options.ts";
 import { readinessHandler } from "./readiness.ts";
 import { createProfileHandler, launchProfileHandler, listResidentsHandler, profileDefaultsHandler, residentActionHandler, rosterHandler } from "./residents.ts";
+import { retroHandler } from "./retro.ts";
 import { endHandler, endPlanHandler } from "./session-end.ts";
 import { sessionListHandler, sessionStreamHandler } from "./session-list.ts";
 import { runHandler, runStatusHandler, type RunSeams } from "./run.ts";
@@ -74,6 +75,7 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/tasks/:taskId/launch-context", launchContextHandler(deps, app));
   app.get("/dispatch/workers/:workerSessionId/launch-context", workerLaunchContextHandler(deps, app));
   app.post("/dispatch/tasks/:taskId/send", sendHandler(deps, app));
+  app.post("/dispatch/tasks/:taskId/retro", retroHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/intent", intentReadHandler(deps));
   app.post("/dispatch/tasks/:taskId/intent", intentEditHandler(deps));
   app.post("/dispatch/tasks/:taskId/intent-stop-asking", intentStopAskingHandler(deps));

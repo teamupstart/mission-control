@@ -11,6 +11,7 @@ import {
 } from "@shared/home-dispatch.ts";
 import { inboxStateFor, needsYouOrder, runBlockedReason, workflowSlug } from "@shared/home-dispatch-inbox.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
+import { retroOfferReasons, retroReasonWords } from "@shared/retro-offer-rule.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
 import { canMessage } from "@shared/pane.ts";
 import { sessionModelLabel } from "@shared/model.ts";
@@ -25,7 +26,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
 import { getUiConfig } from "../ui-config.ts";
 import { activeAgentCount } from "../foreman/backlog-machine.ts";
-import { pendingFor, reviewBelongsTo, taskOwningSession } from "./approval.ts";
+import { pendingFor, reviewBelongsTo, taskOwningSession, type InboxPending } from "./approval.ts";
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
 import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
 import { canMessageTask, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
@@ -226,6 +227,16 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSum
   };
 }
 
+/**
+ * The retro offer, from the one rule the dashboard's Run retro button reads. Nothing for a task
+ * with no live session row, for a rule that says no, and (through the session's own `retro`) once a
+ * retro has started. A reason this build cannot word is kept by name and left out of `because`.
+ */
+function retroBlock(session: Session | undefined, run: WorkflowRunSummary | undefined): Pick<HomeDispatchInboxItem, "retro"> {
+  const reasons = session ? retroOfferReasons(session, run ?? null) : null;
+  return reasons ? { retro: { reasons, because: retroReasonWords(reasons) } } : {};
+}
+
 function prBlock(task: Task, session: Session | undefined): HomeDispatchInboxItem["pr"] {
   if (session?.prUrl && session.prNumber !== null) {
     return { number: session.prNumber, url: session.prUrl, checks: session.prChecks ?? null };
@@ -297,8 +308,14 @@ function unattributedItem(
     canMessage: false,
     agent: (session?.agent ?? holder?.agent)!,
     runtime: session?.runtime ?? null,
-    pending: { ...pendingFor(review, false), dashboardOnly: true, allowsText: false },
+    pending: { ...withoutForm(pendingFor(review, false)), dashboardOnly: true, allowsText: false },
   };
+}
+
+/** A request no task owns cannot be answered from the pane, so it carries no form to walk. */
+function withoutForm(pending: InboxPending): InboxPending {
+  const { form: _form, ...rest } = pending;
+  return rest;
 }
 
 /**
@@ -442,6 +459,7 @@ export function buildInbox(
       ...(pending ? { pending: pendingFor(pending, resident !== undefined) } : {}),
       ...(resident ? { resident: { runId: resident.run.id, name: resident.name } } : {}),
       ...(shaping ? { shaping } : {}),
+      ...retroBlock(session, run),
     };
     items.push(item);
     for (const review of furtherPending) items.push(furtherPendingItem(review, item, resident !== undefined));

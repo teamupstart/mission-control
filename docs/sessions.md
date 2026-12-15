@@ -1434,9 +1434,8 @@ line; they fetch the same account windows through the SDK instead. Reasoning eff
 no status line on either path: Claude writes the level each turn ran under onto that turn's
 own transcript record, which is where an embedded session's badge comes from - it never
 types `/effort`, so no slash-command echo would ever say. For the passive context
-meter, Mission Control applies each recognized model's default window: Fable 5, Opus 4.6+
-and Sonnet 4.6+ use 1M, while Opus/Sonnet 4.5 and Haiku 4.5 use 200k. An explicit window
-reported by Claude remains authoritative.
+meter, Mission Control uses the window Claude reports. When that is missing, an explicit
+size marker such as `[200k]` wins. A bare Claude model ID defaults to a 1M-token estimate.
 
 For a live **Agent SDK** session, click the model badge in the Console detail or Board card
 to open a dropdown, just like the effort picker. Choose a model from that harness's shared

@@ -1048,13 +1048,26 @@ function runHeadlessSdk() {
         while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
       }
       const repo = form.fields.find(field => field.id === "repository");
-      const set = last.startsWith("submission fixture ")
+      const crew = {
+        "fix login using GPT Sol 6.2 at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.2", effort: "high" },
+        "fix login using GPT Sol 6.10 at medium effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.10", effort: "medium" },
+        "fix login using GPT 5.6 Sol at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT 5.6 Sol", effort: "high" },
+        "fix login using GPT 7 Sol": { intent: "Fix login", model: "GPT 7 Sol" },
+        "use GPT 5.4 with max effort": { model: "GPT 5.4", effort: "max" },
+        "use GPT 5.6 Sol on Codex at high effort": { model: "GPT 5.6 Sol on Codex", effort: "high" },
+        "actually use GPT 5.4": { model: "GPT 5.4" },
+        "actually use medium effort": { effort: "medium" },
+        "clear the model override": { model: null },
+        "clear the effort override": { effort: null },
+        "use GPT 5.4 at high effort to scout the slow login": { model: "GPT 5.4", effort: "high", kind: "scout", intent: "Scout the slow login" },
+      }[last];
+      const set = crew ?? (last.startsWith("submission fixture ")
         ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }
         : last.includes("switch repository")
         ? { repository: repo.options.find(option => option.id !== repo.value)?.id, intent: "Fix login" }
         : last.includes("kind chat") ? { kind: "chat", intent: "Review the login flow" }
         : last.includes("label") ? { labels: "auth", intent: "Model description", repository: repo.options[0]?.id }
-        : last.includes("scout") ? { kind: "scout" } : { intent: last };
+        : last.includes("scout") ? { kind: "scout" } : { intent: last });
       const patch = { set, unsure: last.includes("label") ? ["kind"] : [],
         submitIntent: { wants: last.endsWith(" and send it"), confidence: 1 } };
       emit({ type: "result", subtype: "success", is_error: false, session_id: SESSION_ID,

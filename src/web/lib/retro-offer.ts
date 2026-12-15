@@ -7,7 +7,7 @@ import {
 } from "@shared/session-end-copy.ts";
 import { isResidentSession, retroBackstopReasons, type ResidentRetroContext } from "@shared/session-end-actions.ts";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
-import { inspectorChipView } from "../components/session-bits.tsx";
+import { retroOfferReasons } from "@shared/retro-offer-rule.ts";
 
 // WHEN the dashboard offers a retro, said once for every surface that offers one.
 //
@@ -66,21 +66,6 @@ function because(reasons: RetroReason[]): string {
 }
 
 /**
- * Whether the Inspector has finished with this session's pull request and found nothing left.
- *
- * Reads the CHIP rather than the summary's raw counts, so "clean" means here exactly what the
- * chip means by it on the same card - including the dry-run case, which is clean by the same
- * rule and where the operator chose not to post. A second spelling of the rule is how the
- * offer eventually starts disagreeing with the chip sitting next to it.
- *
- * A null summary is not clean: the Inspector only adopts pull requests it can prove Mission
- * Control opened, so no chip means nothing here reviewed anything.
- */
-function inspectorClean(session: Session): boolean {
-  return inspectorChipView(session.inspector)?.tone === "insp-clean";
-}
-
-/**
  * The retro offer for a session, or null when the moment has not arrived.
  *
  * Two ways the moment can arrive, and it is a disjunction rather than a preference:
@@ -102,10 +87,9 @@ export function retroOffer(
 ): RetroOffer | null {
   // A resident's retro edits its standing instructions rather than repository memory, and it is
   // offered where a resident ends - the Complete dialog - not on its card. See `residentRetroOffer`.
-  if (isResident(session)) return null;
-  const reasons = session.retro?.reasons ?? [];
-  if (reasons.length === 0) return null;
-  if (run?.gate !== "clean" && !inspectorClean(session)) return null;
+  // The rule itself is shared with the daemon's headless inbox: `retroOfferReasons`.
+  const reasons = retroOfferReasons(session, run);
+  if (reasons === null) return null;
   return {
     label: "Run retro",
     tooltip: `${WHAT_IT_DOES} ${because(reasons)}`,

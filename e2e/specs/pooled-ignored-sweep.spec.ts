@@ -4,6 +4,13 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expect, test } from "../fixtures/test.ts";
 
+test.beforeEach(async ({ dashboard, daemon }) => {
+  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "lease-owned-slot-state", enabled: false },
+  });
+  expect(flag.ok()).toBe(true);
+});
+
 async function openPool(dashboard: import("@playwright/test").Page, baseURL: string) {
   await dashboard.goto(`${baseURL}/#/settings/worktrees`);
   const pool = dashboard.locator(".wt-pool", { hasText: "demo-repo" });
@@ -112,7 +119,6 @@ test("the sweep is on by default and disabling it reaches a second window", asyn
     data: { repositoryPath: daemon.repo, label: "sweep settings" },
   });
   expect(acquire.status()).toBe(201);
-  const lease = await acquire.json() as { path: string };
   await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const peer = await context.newPage();
   await peer.goto(`${daemon.baseURL}/#/settings/worktrees`);
@@ -167,24 +173,48 @@ test("the sweep is on by default and disabling it reaches a second window", asyn
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(paths).toHaveCount(0);
+  await toggle.click();
+  await expect(paths).toBeVisible();
+});
+
+test("with both flags off, legacy preservation controls appear only for pending cleanup", async ({ dashboard, daemon }) => {
+  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "pooled-ignored-sweep", enabled: false },
+  });
+  expect(flag.ok()).toBe(true);
+  const acquire = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
+    data: { repositoryPath: daemon.repo, label: "interrupted sweep return" },
+  });
+  expect(acquire.status()).toBe(201);
+  const lease = await acquire.json() as { path: string };
+  const pool = await openPool(dashboard, daemon.baseURL);
+  const sweep = pool.getByRole("group", { name: "Ignored file sweep", exact: true });
+  const paths = pool.getByRole("textbox", { name: /Preserved dependency paths/ });
+  await expect(pool.getByRole("group", { name: "Setup argv for new and swept slots" })).toBeVisible();
+  await expect(sweep).toHaveCount(0);
+  await expect(paths).toHaveCount(0);
+  const evidence = process.env.MC_E2E_EVIDENCE === "1" ? artifactsDir("ignored-sweep") : null;
+  if (evidence) {
+    mkdirSync(evidence, { recursive: true });
+    await pool.screenshot({ path: join(evidence, "both-flags-off-no-pending-cleanup.png") });
+  }
+
+  // Model a legacy return interrupted after it recorded its cleanup inventory.
   writeFileSync(join(lease.path, "setup-tool"), "installed");
   withDaemonDb(daemon, db => {
     expect(Number(db.prepare(`UPDATE worktree_slots SET state = 'returning', return_cleanup_ignored = '[]'
       WHERE path = ? AND state = 'leased'`).run(lease.path).changes)).toBe(1);
   });
-  await peer.reload();
-  if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
-  await expect(paths).toBeVisible();
+  await dashboard.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(sweep).toBeVisible();
+  await expect(sweep.getByText("other ignored output moves to the pool’s evidence folder", { exact: false })).toBeVisible();
+  await expect(pool.getByRole("group", { name: "Prepared layer", exact: true })).toHaveCount(0);
+  await expect(sweep.getByRole("textbox", { name: /Preserved dependency paths/ })).toBeVisible();
+  const save = sweep.getByRole("button", { name: "Save paths" });
   await paths.fill("setup-tool");
   await save.click();
   await expect(save).toBeDisabled();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  if (process.env.MC_E2E_EVIDENCE) {
-    const dir = artifactsDir("ignored-sweep");
-    mkdirSync(dir, { recursive: true });
-    await paths.scrollIntoViewIfNeeded();
-    await peer.screenshot({ path: join(dir, "opt-out-return-paths.png") });
+  if (evidence) {
+    await sweep.screenshot({ path: join(evidence, "both-flags-off-pending-cleanup.png") });
   }
-  await toggle.click();
-  await expect(paths).toBeVisible();
 });

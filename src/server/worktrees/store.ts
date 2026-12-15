@@ -901,7 +901,7 @@ export class WorktreeStore {
 
   /**
    * Forget the prepared layer, and with it the claim fingerprint that could skip reinstalling
-   * it: the next lease deletes every ignored entry and runs its setup and claim again.
+   * it. The next lease keeps configured preservation paths and runs setup and claim again.
    */
   clearPreparedLayer(slotId: string, version: number): boolean {
     const changed = this.db.prepare(`UPDATE worktree_slots SET prepared_layer = NULL, deps_fingerprint = NULL,

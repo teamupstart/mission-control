@@ -6,7 +6,7 @@ import { removeTree } from "../util/remove-tree.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 
 /**
- * Lease-owned slot state (preview): what a native pool slot keeps between leases.
+ * Lease-owned slot state: what a native pool slot keeps between leases.
  *
  * A slot holds two kinds of ignored content. Its **prepared layer** is what the pool's setup
  * command and dependency claim produced, plus any saved Preserved dependency paths; it is
@@ -270,17 +270,18 @@ export async function existingLayerPaths(path: string, layer: readonly string[])
 }
 
 /**
- * Remove every layer path, so a reinstall starts from nothing. Each directory above a layer
- * path must be a real directory on the slot's device, so a symbolic link planted where one
- * stood can never aim the removal outside the slot. A layer path that holds files Git tracks,
+ * Remove the layer for a reinstall. Automatic cleanup can keep configured paths inside it.
+ * Each directory above a layer path must be a real directory on the slot's device, so a
+ * symbolic link planted where one stood can never aim the removal outside the slot. A layer path that holds files Git tracks,
  * as one can after a reset to a commit that commits into it, and a volume mounted at or below
  * a layer path, both refuse. A failed check removes nothing.
  */
-export async function removeLayer(path: string, layer: readonly string[], fs: LeaseOutputFs = {}): Promise<LeaseOutputResult> {
+export async function removeLayer(path: string, layer: readonly string[], fs: LeaseOutputFs & { keep?: readonly string[] } = {}): Promise<LeaseOutputResult> {
   const lstat = fs.lstat ?? fsLstat;
-  const targets: string[] = [];
+  let targets: string[];
   try {
     const device = await slotDevice(path, lstat, "removed");
+    const candidates: string[] = [];
     paths: for (const relative of normalizeLayer(layer)) {
       const segments = relative.split("/");
       for (let depth = 1; depth < segments.length; depth++) {
@@ -294,8 +295,9 @@ export async function removeLayer(path: string, layer: readonly string[], fs: Le
       const info = await lstat(join(path, relative)).catch(missing);
       if (!info) continue;
       if (info.dev !== device) throw new LeaseOutputError("state", `Another volume is mounted at ${relative}; nothing was removed.`);
-      targets.push(relative);
+      candidates.push(relative);
     }
+    targets = fs.keep?.length ? await leaseOutputTargets(path, fs.keep, candidates, lstat) : candidates;
     await refuseTrackedLayer(path, targets);
     await refuseMountedTargets(path, targets, fs.mountPoints ?? systemMountPoints, "removed");
   } catch (error) {
@@ -375,20 +377,28 @@ export async function matchPreservedPaths(path: string, globs: readonly string[]
  * The layer a lease records once its setup and claim succeed:
  * `(previous layer that still exists) ∪ (after − before) ∪ (paths matching saved Preserved
  * dependency paths)`, where `before` and `after` are the slot's ignored entries listed just
- * before and just after setup and the claim ran. Anything placed in the slot before `before`
- * was listed, such as copied env files, can therefore never enter the layer.
+ * before and just after setup and the claim ran. A nested path kept by the cleanup can make
+ * Git collapse its parent in both listings. Inspect that parent's siblings around the kept
+ * path to record new setup or claim output without promoting the parent to a layer root.
  */
 export async function nextPreparedLayer(path: string, input: {
   previous: readonly string[];
   before: readonly string[];
   after: readonly string[];
   preservePaths: readonly string[];
+  keptBefore?: readonly string[];
+  envCopies?: readonly string[];
 }): Promise<string[]> {
   const before = new Set(input.before);
   const produced = input.after.filter((entry) => !before.has(entry));
-  return normalizeLayer([
-    ...await existingLayerPaths(path, input.previous),
-    ...produced,
-    ...await matchPreservedPaths(path, input.preservePaths, input.after),
-  ]);
+  const previous = await existingLayerPaths(path, input.previous);
+  const preserved = await matchPreservedPaths(path, input.preservePaths, input.after);
+  const keptBefore = input.keptBefore ?? [];
+  const copies = new Set(input.envCopies);
+  const collapsed = input.after.filter((entry) => before.has(entry) &&
+    keptBefore.some((kept) => kept !== entry && within(kept, entry)));
+  const producedBesideKept = collapsed.length
+    ? await leaseOutputTargets(path, [...previous, ...preserved, ...keptBefore, ...copies], collapsed, fsLstat)
+    : [];
+  return normalizeLayer([...previous, ...preserved, ...produced, ...producedBesideKept]).filter((entry) => !copies.has(entry));
 }

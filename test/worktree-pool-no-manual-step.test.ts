@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import test, { afterEach } from "node:test";
+import test, { afterEach, before } from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { WorktreesConfigSchema } from "../src/shared/protocol.ts";
 import { deleteAppConfig, openDb, setAppConfig } from "../src/server/db.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { getWorktreesConfig, resolveWorktreePolicy, setWorktreesConfig } from "../src/server/worktrees/config.ts";
 import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
 import { WorktreeManager } from "../src/server/worktrees/manager.ts";
@@ -16,6 +18,10 @@ import { tempDir } from "./temp-root.mjs";
 const GITIGNORE = ".terraform.lock.hcl\n**/.terraform/*\n*.tfstate\n";
 const TERRAFORM_OUTPUT = [".terraform/providers/registry/okta", ".terraform.lock.hcl",
   "sso_applications/.terraform/providers/registry/okta", "sso_applications/.terraform.lock.hcl"];
+
+before(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
+});
 
 afterEach(() => {
   openDb().exec("DELETE FROM worktree_slots; DELETE FROM worktree_pools;");

@@ -4,7 +4,7 @@ import { basename, join, sep } from "node:path";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 
 /**
- * Lease-owned slot state (preview): every native lease starts with the main checkout's current
+ * Lease-owned slot state: every native lease starts with the main checkout's current
  * Git-ignored env files, with nothing to configure.
  *
  * The copies are placed after the slot's last lease output is deleted and before the slot's

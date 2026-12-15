@@ -7,7 +7,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
 
-// Lease-owned slot state (preview): a native slot keeps only its prepared layer between leases,
+// Lease-owned slot state: a native slot keeps only its prepared layer between leases,
 // lists it in Settings > Worktrees, and Rebuild layer empties it.
 
 const EVIDENCE = artifactsDir("lease-owned-slot-state");
@@ -60,14 +60,18 @@ async function leaseAndReturn(dashboard: Page, baseURL: string, repo: string): P
   return lease.path;
 }
 
-test("with the flag on, a returned slot keeps only its layer, lists it, and Rebuild layer empties it", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon.baseURL, true);
+test("by default a returned slot keeps only its layer, lists it, and Rebuild layer empties it", async ({ dashboard, daemon }) => {
   await configureSetup(dashboard, daemon.baseURL, daemon.repo);
   const path = await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
   expect(existsSync(join(path, ".local"))).toBe(false);
   expect(readFileSync(join(path, ".tools/compiler"), "utf8")).toBe("installed\n");
 
   const pool = await openPool(dashboard, daemon.baseURL);
+  const layerSettings = pool.getByRole("group", { name: "Prepared layer", exact: true });
+  await expect(layerSettings).toContainText("Other ignored files outside the layer are deleted when a lease returns.");
+  await expect(pool.getByRole("group", { name: "Setup argv for new slots and layer rebuilds" })).toBeVisible();
+  await layerSettings.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "prepared-layer-settings");
   const card = pool.getByRole("article", { name: "Slot 1" });
   const layer = card.getByRole("list", { name: "Prepared layer of slot 1" });
   await expect(layer.getByRole("listitem")).toHaveText([".tools"]);
@@ -89,6 +93,13 @@ test("with the flag on, a returned slot keeps only its layer, lists it, and Rebu
   await expect(rebuild).toHaveCount(0);
   expect(existsSync(join(path, ".tools"))).toBe(false);
   await shoot(dashboard, "layer-rebuilt");
+
+  const sweep = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "pooled-ignored-sweep", enabled: false },
+  });
+  expect(sweep.ok()).toBe(true);
+  await openPool(dashboard, daemon.baseURL);
+  await expect(layerSettings.getByRole("textbox", { name: /Preserved dependency paths/ })).toBeVisible();
 });
 
 test("with the flag off, a slot shows no layer and no Rebuild layer button", async ({ dashboard, daemon }) => {
@@ -101,6 +112,44 @@ test("with the flag off, a slot shows no layer and no Rebuild layer button", asy
   await expect(card).toBeVisible();
   await expect(card.getByLabel("Prepared layer of slot 1")).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Rebuild layer" })).toHaveCount(0);
+});
+
+test("a preservation path saved during a lease keeps its files through return and reuse", async ({ dashboard, daemon }) => {
+  appendFileSync(join(daemon.repo, ".git/info/exclude"), "\n.cache/\n");
+  const acquire = async () => {
+    const response = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
+      data: { repositoryPath: daemon.repo, label: "cache preservation" },
+    });
+    expect(response.status()).toBe(201);
+    return await response.json() as { path: string; leaseId: string };
+  };
+  const lease = await acquire();
+  const cache = join(lease.path, ".cache/compiler/kept");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, "index"), "warm cache");
+  writeFileSync(join(lease.path, ".cache/compiler/diagnostic"), "lease output");
+
+  const pool = await openPool(dashboard, daemon.baseURL);
+  const settings = pool.getByRole("group", { name: "Prepared layer", exact: true });
+  const paths = settings.getByRole("textbox", { name: /Preserved dependency paths/ });
+  await paths.fill(".cache/*/kept");
+  const [saved] = await Promise.all([
+    dashboard.waitForResponse(response => response.url().endsWith("/api/worktrees/config") && response.request().method() === "PUT"),
+    settings.getByRole("button", { name: "Save paths" }).click(),
+  ]);
+  expect(saved.ok()).toBe(true);
+  const returned = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/return`, { data: { leaseId: lease.leaseId } });
+  expect(returned.ok()).toBe(true);
+  expect(readFileSync(join(cache, "index"), "utf8")).toBe("warm cache");
+  expect(existsSync(join(lease.path, ".cache/compiler/diagnostic"))).toBe(false);
+
+  const reused = await acquire();
+  expect(reused.path).toBe(lease.path);
+  expect(readFileSync(join(cache, "index"), "utf8")).toBe("warm cache");
+  const card = pool.getByRole("article", { name: "Slot 1" });
+  await expect(card.getByRole("list", { name: "Prepared layer of slot 1" }).getByRole("listitem")).toHaveText([".cache/compiler/kept"]);
+  await card.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "preserved-path-reused");
 });
 
 /** Quarantine slot `ordinal` the way a failed proof leaves it, behind the daemon's back. */
@@ -129,7 +178,6 @@ test.describe("self-healing slots", () => {
 
   test("a lease-free slot that fails its proof is rebuilt in the background and the pool says so", async ({ dashboard, daemon }) => {
     test.setTimeout(240_000);
-    await setFlag(dashboard, daemon.baseURL, true);
     await configureSetup(dashboard, daemon.baseURL, daemon.repo);
     const path = await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
     // Two rebuilds earlier today, so this one is the third and the pool notice appears.
@@ -252,8 +300,7 @@ test.describe("self-healing slots", () => {
   });
 });
 
-test("with the flag on, a manual lease starts with the main checkout's .env.local and returns without it", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon.baseURL, true);
+test("by default a manual lease starts with the main checkout's .env.local and returns without it", async ({ dashboard, daemon }) => {
   await configureSetup(dashboard, daemon.baseURL, daemon.repo);
   appendFileSync(join(daemon.repo, ".git/info/exclude"), "\n.env\n.env.*\n");
   writeFileSync(join(daemon.repo, ".env.local"), "API_URL=http://localhost:4000\n");

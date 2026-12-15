@@ -70,6 +70,10 @@ test("Guided tours in Setup default on and keep an explicit off", () => {
   assertDefaultOn(registry.SETUP_TOURS_FLAG_ID);
 });
 
+test("Lease-owned slot state defaults on and keeps an explicit off", () => {
+  assertDefaultOn(registry.LEASE_OWNED_SLOT_STATE_FLAG_ID);
+});
+
 test("Enterprise package recommendations stay a preview: off on an untouched install, on only when chosen", () => {
   // The operator kept it a preview: its bundled catalog is Upstart's, and the repository is public.
   const id = ENTERPRISE_PACKAGES_FLAG;

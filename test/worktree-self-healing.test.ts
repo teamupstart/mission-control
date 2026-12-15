@@ -493,8 +493,7 @@ test("capacity excludes quarantined slots with the flag on, and counts them with
   assert.equal(maintenanceCandidates(counted, false).some((candidate) => candidate.rightSize), true);
 });
 
-test("no replacement is provisioned while the pool already has its maximum of counted slots", async (t) => {
-  on(t);
+test("by default a new lease proceeds beside a quarantine and uses the replacement's capacity", async () => {
   const repo = repository("self-heal-full-");
   const { manager, clock } = harness(1);
   const slot = await quarantinedSlot(manager, repo, "state", clock.now);

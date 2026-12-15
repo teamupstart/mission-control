@@ -126,7 +126,7 @@ test("the panel renders policy and native lifecycle with exact path actions, and
   assert.match(html, /Destroy fixed pool set/);
   assert.match(html, /Terminal backend for slot 1/);
   assert.match(html, /Use global defaults/);
-  assert.match(html, /Setup argv for new and swept slots/);
+  assert.match(html, /Setup argv for new slots and layer rebuilds/);
   assert.doesNotMatch(html, /sweep is paused/);
   assert.doesNotMatch(html, /Treehouse/);
   assert.doesNotMatch(html, /Return legacy lease/);

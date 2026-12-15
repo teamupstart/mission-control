@@ -868,8 +868,10 @@ deadline, one execution reservation and at most one copied-login reread.
   (24,576 result bytes), 16,000 for reasoning and 16,000 for the reply. Each content
   call takes up to eight paths and 64 core ranges. Before recording a unit, the planner
   uses the dispatch renderer to count the complete prompt, anchors and searches.
-  It reserves reads for both brief candidates and for AGENTS.md and CLAUDE.md at
-  the root and in each distinct ancestor directory. An absence check costs a read.
+  Every call reserves reads for both brief candidates and for AGENTS.md and CLAUDE.md
+  at the root. Single and content calls also reserve those two guidance reads in
+  each distinct ancestor directory. An absence check costs a read. Synthesis uses
+  the resulting assessments and can reopen disputed guidance within its own budget.
   It splits content to fit both the prompt and the 128-call reader budget.
   The planner uses a lower bound on required interactions. It collects the module
   and declaration search terms from each changed path, then counts each distinct

@@ -51,14 +51,12 @@ export function contentItem(unit: ContentUnit, entry: Entry) {
 }
 
 // Optional paths still cost one query when verifyAbsence reports them missing.
-// Synthesis revisits all leaf paths, including ancestors shared across children.
+// Child receipts carry the directory assessments. Only content assignments
+// need to walk their directory chains. All calls still probe the root.
 function guidanceReads(items: Assignment[]) {
   const directories = new Set([""]);
-  function visit(item: Source) {
-    if (item.sources) {
-      for (const child of item.sources) visit(child);
-      return;
-    }
+  for (const item of items) {
+    if (item.sources) continue;
     let path = item.anchor.path;
     while (path.includes("/")) {
       path = path.slice(0, path.lastIndexOf("/"));
@@ -66,7 +64,6 @@ function guidanceReads(items: Assignment[]) {
       directories.add(path);
     }
   }
-  for (const item of items) visit(item);
   return BRIEF_PATHS.length + directories.size * 2; // AGENTS.md and CLAUDE.md
 }
 

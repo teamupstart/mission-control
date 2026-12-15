@@ -75,6 +75,18 @@ function submission(large: boolean, scenario: string) {
     git("add", ".");
     return submit(base);
   }
+  if (scenario === "directory-guidance") {
+    const base = git("commit-tree", git("write-tree"), "-m", "base");
+    // Eight disjoint branches with eight directories each. Each group fits,
+    // but probing every directory again at integration would take 128 reads.
+    for (let i = 0; i < 8; i++) {
+      const dir = join(repo, "branch" + i, "a/b/c/d/e/f/g");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "file" + i + ".ts"), "x".repeat(260) + "\n");
+    }
+    git("add", ".");
+    return submit(base);
+  }
   if (scenario === "denied-consumer") {
     writeFileSync(join(repo, "caller.ts"), "alpha();\naws_secret_access_key = fixture-value\n");
     git("add", ".");
@@ -186,6 +198,17 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
     options.inspectorUnit!.oldRanges![0]!.digest = "0".repeat(64);
   }
   const reader = createRepositoryReader(options);
+  if (scenario === "directory-guidance") {
+    const paths = ["personas/INSPECTOR.md", "INSPECTOR.md", "AGENTS.md", "CLAUDE.md"];
+    if (assignment.role === "content") {
+      const parts = assignment.items[0]!.anchor.path.split("/");
+      while (parts.pop() && parts.length) paths.push(parts.join("/") + "/AGENTS.md", parts.join("/") + "/CLAUDE.md");
+    }
+    for (const path of paths) {
+      const result = await reader.query("read", { path, verifyAbsence: true });
+      assert.equal(result.status, "ok");
+    }
+  }
   const verdict: InspectorUnit = { version: 1, unitId: assignment.unitId, summary: "Reviewed",
     saturated: false, items: [], gaps: [], resolved: [], interactions: [], findings: [] };
   if (scenario === "search-exhaustion" || scenario === "read-exhaustion") {
@@ -484,7 +507,7 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
         const op = openDb().prepare("SELECT * FROM workflow_inspector_operations WHERE attempt_id=?").get(attempt.id);
         return { attempt, calls, op, launches, replies, store, runId, artifacts, match: store.localReviewState(runId, version) };
       }
-      if (performance.now() - start > 30000) throw Error("Timed out");
+      if (performance.now() - start > (id === "directory-guidance" ? 90000 : 30000)) throw Error("Timed out");
       await new Promise(resolve => setTimeout(resolve, 10));
     }
   } finally { await engine.stop(); }
@@ -578,6 +601,20 @@ test("assessments that cannot fit the rendered synthesis prompt leave an explici
   assert.equal(JSON.parse(String(op?.gap_json)).code, "capacity");
   assert.equal(op?.aggregate_json, null);
   assert.equal(match.kind, "none");
+});
+
+test("64 distinct directories reach one integration without repeating child guidance probes", async () => {
+  const { launches, match, op, attempt, store, runId } = await exercise("directory-guidance", true);
+  assert.equal(op?.state, "accepted", attempt.error ?? "");
+  assert.equal(launches.filter(r => r.inspectorUnit?.role === "content").length, 8);
+  assert.equal(launches.filter(r => r.inspectorUnit?.role === "group").length, 2);
+  assert.equal(launches.filter(r => r.inspectorUnit?.role === "integration").length, 1);
+  for (const request of launches) {
+    const probes = store.inspectorAudits(request.workloadId).filter(a => a.absentWorktreePath);
+    assert.equal(probes.length, request.inspectorUnit?.role === "content" ? 20 : 4);
+  }
+  assert.equal(match.kind, "passed");
+  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
 });
 
 test("raised prompt capacity admits a single content assignment above the default", async () => {

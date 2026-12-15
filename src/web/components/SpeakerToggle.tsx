@@ -27,6 +27,8 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
   const revision = useRef(0);
+  const latestWrite = useRef(0);
+  useEffect(() => () => { latestWrite.current = 0; }, [key]);
   useEffect(() => {
     const read = ++revision.current;
     if (!key) return;
@@ -50,10 +52,14 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
   const setMuted = useCallback(async (muted: boolean) => {
     if (!speaker || busy) return false;
     const write = ++revision.current;
+    latestWrite.current = write;
     setBusy(true);
     setSpeaker({ ...speaker, muted });
     const result = await api.setVoiceSpeakerMuted(speaker.sourceKey, muted);
-    if (revision.current !== write) return false;
+    if (latestWrite.current !== write) return false;
+    // A mute broadcast can refresh this speaker before the PUT returns. The read
+    // owns the displayed state, but the caller still needs the mutation's outcome.
+    if (revision.current !== write) return result.ok;
     setBusy(false);
     setSpeaker({ ...speaker, muted: result.ok ? !!result.muted : speaker.muted });
     setError(result.ok ? null : result.error ?? "Could not change the mute.");

@@ -6,6 +6,7 @@ import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
 import { VoiceIndicatorSettings } from "./VoiceIndicators.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
 import { HeldReplies } from "./HeldReplies.tsx";
+import { showHeldReplies } from "../lib/held-replies.ts";
 import { clearHeardLog, useVoiceSettingsActions } from "../lib/voice-settings-actions.ts";
 import { HEARD_LOG_RETENTION_DAYS } from "@shared/voice-heard-log.ts";
 import {
@@ -160,8 +161,11 @@ function sentence(parts: readonly string[]): string {
  * The line at the top of Settings > Voice: the mode, and when voice cannot listen, every reason
  * it cannot, with a link to the Setup family that fixes them.
  */
-function ModeLine({ voice, onOpenSetup }: { voice: VoiceState | null; onOpenSetup(): void }): React.JSX.Element {
+function ModeLine({ voice, onOpenSetup, onOpenHeld }: {
+  voice: VoiceState | null; onOpenSetup(): void; onOpenHeld?: () => void;
+}): React.JSX.Element {
   const mode = voice?.mode ?? null;
+  const hold = voice?.callHold;
   const tone = modeTone(mode);
   const reasons = mode === "unavailable" ? voice?.reasons ?? [] : [];
   return (
@@ -178,6 +182,11 @@ function ModeLine({ voice, onOpenSetup }: { voice: VoiceState | null; onOpenSetu
               ? "Another app is using the microphone."
               : null}
       </span>
+      {onOpenHeld && showHeldReplies(hold) && (
+        <button type="button" className="settings-link" onClick={onOpenHeld}>
+          Held replies{hold.unread > 0 ? ` · ${hold.unread} ${hold.active ? "held" : "to play"}` : hold.active ? " · Call detected" : ""}
+        </button>
+      )}
       {reasons.length > 0 && (
         <Tooltip label="Open the Voice family in Settings > Setup, where each missing piece has its fix">
           <button type="button" className="settings-link" onClick={onOpenSetup}>Open Setup</button>
@@ -906,21 +915,29 @@ export function VoiceSettingsPanel({
     <VoiceIndicatorSettings />
   </>;
 
+  // Search centers the matched element. Centering the entire history can hide the queue
+  // above the viewport when there are many recently heard utterances.
+  const showQueue = showHeldReplies(voice?.callHold);
   const panels: Record<VoiceSettingsTabId, React.ReactNode> = {
     listening,
     routing,
     replies,
     screen,
     heard: <>
+      {showQueue && <div data-anchor="voice/heard">
+        <HeldReplies summary={voice?.callHold} roster={voice?.roster ?? []} mode={voice?.mode} />
+      </div>}
       <HeardLogSetting state={state} />
-      <HeldReplies summary={voice?.callHold} roster={voice?.roster ?? []} mode={voice?.mode} />
-      <RecentlyHeard roster={voice?.roster ?? []} onFixWord={customWords ? fixWord : undefined} />
+      <div data-anchor={showQueue ? undefined : "voice/heard"}>
+        <RecentlyHeard roster={voice?.roster ?? []} onFixWord={customWords ? fixWord : undefined} />
+      </div>
     </>,
   };
 
   return (
     <section className="settings-section voice-settings">
-      <ModeLine voice={voice} onOpenSetup={() => onNavigate("setup", "setup/family-voice")} />
+      <ModeLine voice={voice} onOpenSetup={() => onNavigate("setup", "setup/family-voice")}
+        onOpenHeld={tab === "heard" ? undefined : () => choose("heard", true)} />
       {error && <p className="settings-error">{error}</p>}
       <div className="settings-tabs voice-tabs" role="tablist" aria-label="Voice settings">
         {VOICE_SETTINGS_TABS.map((entry) => (

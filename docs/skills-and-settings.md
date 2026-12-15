@@ -1040,14 +1040,14 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   two repositories with the same directory name, it shows their full paths in the warning so
   the entries remain distinguishable. Repository inputs keep the full path because that is the
   value being edited.
-- **Trust a whole folder (preview).** With the **Trusted folders** flag on, the add pane groups
+- **Trust a whole folder.** With the **Trusted folders** flag on (the default), the add pane groups
   repositories under each indexed directory with a switch that trusts every repository in it,
   and a typed folder path trusts and indexes that folder. The matrix draws each trusted folder
   as one collapsible row, collapsed by default, with the repositories it covers nested under it
   and a remove button that names the repositories that lose trust before anything changes. That
   list comes from the pane's last view, so it says when it is unknown or may be incomplete.
   A repository that arrives in a trusted folder later is tagged **new** until you press **Mark
-  seen**. See [Trusted folders](configuration.md#trusted-folders-preview) and
+  seen**. See [Trusted folders](configuration.md#trusted-folders) and
   [New arrivals](configuration.md#new-arrivals).
 - **Worktrees count too.** A grant names the **repo**, so a session in any worktree of a
   granted repo is covered, wherever that worktree lives on disk.

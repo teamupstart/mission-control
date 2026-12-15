@@ -6,29 +6,35 @@ import {
   TrustedFolderAddSchema,
   TrustedFolderArrivalsSeenSchema,
   TrustedFolderRemoveSchema,
+  TrustedFoldersOfferAnswerSchema,
   TrustedRepositoryAddSchema,
   TrustGrantChangesSchema,
   type TrustGrantChangesResult,
   type TrustedFolderWriteResult,
+  type TrustedFoldersOfferView,
   type TrustedRepositoryWriteResult,
 } from "@shared/trusted-folders.ts";
+import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { hasAppConfigRow, setAppConfig } from "../db.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { getForemanConfig } from "../foreman/config.ts";
 import { parseBody } from "../http-body.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
-import { stripTrailingSlash } from "@shared/allowlist.ts";
-import { canonicalize, expandHome } from "../repo-index-config.ts";
+import { cwdAllowlisted, stripTrailingSlash } from "@shared/allowlist.ts";
+import { canonicalize, expandHome, repositoryIndexEnvironmentOverride } from "../repo-index-config.ts";
+import { trustedFolderSeed, trustedFolderSeedHome } from "./folder-seed.ts";
 import { broadAllowlistEntryRefusal, isFolderDirectory, isRepositoryDirectory } from "./folder-validation.ts";
 import { arrivalState, knownRepositoryDirs, markArrivalsSeen, noteGrantKinds, setArrivalTrustSource } from "../repo-first-seen.ts";
 import { isScanUnavailable, listRepos, resolveTaskRepoRoot, walkBeforeTrustChange, type WalkResult } from "../repos.ts";
 import { ArrivalRecordUnavailableError, TrustChangeBlockedError, type TrustChange } from "./trust-change.ts";
 import {
   changeGrants,
+  displayPathFor,
   grantLists,
   listTrustedFolders,
   repositoryTrustOffer,
   trustedFolderCoverage,
-  trustFolder,
+  trustFolders,
   trustRepository,
   untrustFolder,
   type TrustedFolderWrite,
@@ -48,13 +54,13 @@ export interface TrustedFolderRouteDeps {
 
 /**
  * `GET`, `POST` and `DELETE /api/trust/folders`, `GET` and `POST /api/trust/repositories` for
- * the Dispatch trust card, and `POST /api/trust/grants` and `POST /api/trust/folders/arrivals/seen`
- * for the Trust pane, behind the
- * `trusted-folders` preview: 404
+ * the Dispatch trust card, `POST /api/trust/grants` and `POST /api/trust/folders/arrivals/seen`
+ * for the Trust pane, and `GET` and `POST /api/trust/folders/offer` for the Setup offer card,
+ * behind the `trusted-folders` flag: 404
  * `{ error: "This feature is disabled.", feature: "trusted-folders" }` while it is off. Writes are
  * the dashboard's, like every other config write; sessions cannot reach them, and
  * `mission_settings` refuses `trust.folders`. A refusal answers 400 with its sentence, a list that
- * would pass the 500-entry cap 409. See `docs/configuration.md#trusted-folders-preview`.
+ * would pass the 500-entry cap 409. See `docs/configuration.md#trusted-folders`.
  */
 export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteDeps): void {
   const gate = requireFeature(TRUSTED_FOLDERS_FLAG_ID);
@@ -74,12 +80,46 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const parsed = await parseBody(c, TrustedFolderAddSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
-    const refused = await walkUnderCurrentTrust(c, [{ folder: canonicalize(expandHome(parsed.data.path.trim())), adding: true }]);
-    if (refused) return refused;
-    const before = getForemanConfig();
-    const write = trustFolder(parsed.data.path);
-    if (write.ok) recordGrantKinds({ folders: [canonicalize(expandHome(parsed.data.path.trim()))] });
-    return answer(c, write, before);
+    const trusted = await trustFoldersUnderCurrentTrust(c, [parsed.data.path]);
+    if (trusted instanceof Response) return trusted;
+    return answer(c, trusted.write, trusted.before);
+  });
+
+  // The one-time offer an upgraded install sees in Settings > Setup > Repositories: trust the
+  // default indexed directories that exist - the same folders a fresh install trusts, empty ones
+  // included. A fresh install trusted them silently when its database was created and recorded
+  // the offer as answered then.
+  app.get("/api/trust/folders/offer", gate, async (c) => {
+    const offer = await currentOffer(c);
+    return offer instanceof Response ? offer : c.json(offer);
+  });
+
+  // Answer the offer: trust the folders picked, each one the offer lists now, and record it as
+  // answered - all in one transaction, so a refused folder changes nothing and leaves the offer
+  // pending rather than trusting some folders and hiding the card. `trust: []` is Not now.
+  app.post("/api/trust/folders/offer", gate, async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, TrustedFoldersOfferAnswerSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    // Not now trusts nothing, so it needs no offer read - and so no repository scan: a scan that
+    // cannot answer must not keep the operator from dismissing the card. Only picked folders are
+    // checked against what the offer lists now.
+    if (parsed.data.trust.length > 0) {
+      const offer = await currentOffer(c);
+      if (offer instanceof Response) return offer;
+      const listed = new Set(offer.folders.map((folder) => folder.path));
+      const unlisted = parsed.data.trust.find((path) => !listed.has(path));
+      if (unlisted !== undefined) {
+        return c.json({ error: `"${unlisted}" is not one of the folders this offer lists. Reload Setup and choose again.` }, 400);
+      }
+    }
+    const trusted = await trustFoldersUnderCurrentTrust(c, parsed.data.trust, () => {
+      setAppConfig(APP_CONFIG_ENTRIES.trustedFoldersOffer, "done");
+    });
+    if (trusted instanceof Response) return trusted;
+    if (!trusted.write.ok) return c.json({ error: trusted.write.error }, trusted.write.status);
+    committed(trusted.write, trusted.before);
+    return c.json({ show: false, folders: [] } satisfies TrustedFoldersOfferView);
   });
 
   app.delete("/api/trust/folders", gate, async (c) => {
@@ -242,6 +282,52 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
       if (error instanceof TrustChangeBlockedError) return { status: 409, message: error.message, partial: error.partial };
       throw error;
     }
+  }
+
+  /**
+   * Trust `inputs` the way `POST /api/trust/folders` trusts one: a walk under the trust in force
+   * first, so a clone that landed before the change joins the baseline untagged, then one
+   * all-or-nothing write (`trustFolders`, with `alongside` inside its transaction), then the
+   * record of which grants are folders. Answers the walk's refusal, or the write and the Foreman
+   * config before it for `committed`. The caller answers a refused write.
+   */
+  async function trustFoldersUnderCurrentTrust(
+    c: Context,
+    inputs: readonly string[],
+    alongside?: () => void,
+  ): Promise<Response | { write: TrustedFolderWrite; before: ForemanConfig }> {
+    const folders = inputs.map((input) => canonicalize(expandHome(input.trim())));
+    if (folders.length > 0) {
+      const refused = await walkUnderCurrentTrust(c, folders.map((folder) => ({ folder, adding: true })));
+      if (refused) return refused;
+    }
+    const before = getForemanConfig();
+    const write = trustFolders(inputs, { alongside });
+    if (write.ok && folders.length > 0) recordGrantKinds({ folders });
+    return { write, before };
+  }
+
+  /**
+   * The offer as it stands now (`TrustedFoldersOfferView`). Hidden once answered, and without a
+   * scan when no default directory qualifies; otherwise exactly the folders the fresh-install seed
+   * would choose on this machine now (`trustedFolderSeed`), each with how many indexed repositories
+   * it covers - none, for a folder that is still empty - and only while no folder is trusted. A
+   * scan that cannot answer is 503, as the folder view's is.
+   */
+  async function currentOffer(c: Context): Promise<TrustedFoldersOfferView | Response> {
+    const hidden: TrustedFoldersOfferView = { show: false, folders: [] };
+    if (hasAppConfigRow(APP_CONFIG_ENTRIES.trustedFoldersOffer)) return hidden;
+    const candidates = trustedFolderSeed({
+      home: trustedFolderSeedHome(),
+      environmentManaged: repositoryIndexEnvironmentOverride() !== null,
+    });
+    if (candidates.length === 0) return hidden;
+    const repos = await indexedRepos(c);
+    if (repos instanceof Response) return repos;
+    if (listTrustedFolders(repos).folders.length > 0) return hidden;
+    const folders = candidates
+      .map((path) => ({ path, displayPath: displayPathFor(path), repoCount: repos.filter((repo) => cwdAllowlisted(repo, [path])).length }));
+    return { show: true, folders };
   }
 
   /** `noteGrantKinds`, logged rather than failing a grant write that has already committed. */

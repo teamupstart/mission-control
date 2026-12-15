@@ -63,6 +63,21 @@ async function dispatchWithTheDefaultWorkflow(page: Page, daemon: DaemonHandle):
 }
 
 /**
+ * Pinned to the flag-off path. `trusted-folders` is default-on, and with it on the Dispatch trust
+ * card (`dispatch-trust-card.spec.ts`) replaces the **Grant it in Trust** door this spec pins. It
+ * stays the flag-off contract for that door until the flag is retired (phase 7 of
+ * docs/plans/trusted-folders/), which deletes or rewrites it.
+ */
+test.beforeEach(async ({ daemon }) => {
+  const res = await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "trusted-folders", enabled: false }),
+  });
+  if (!res.ok) throw new Error(`switching trusted-folders off answered ${res.status}: ${await res.text()}`);
+});
+
+/**
  * What is at stake: a refusal with nowhere to go.
  *
  * A fresh install ships Live delivery's machine-wide switch ON and its repository allowlist

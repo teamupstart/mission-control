@@ -22,6 +22,17 @@ import { seedDemoFleet, waitFor } from "./demo/seed.mjs";
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const OUTPUT_DIR = join(REPO_ROOT, "docs/images");
 const VIEWPORT = { width: 1440, height: 900 };
+/**
+ * What makes a capture describe the product rather than the machine taking it.
+ *
+ * - `MISSION_ORGANIZATION=none`: the daemon never reads this Mac's device management, so a
+ *   capture taken on a managed Mac carries no organization telemetry banner.
+ * - No `MISSION_WORKSPACE_DIRS`: the index is the config-backed one a real install has. HOME is
+ *   the docs root, so the shipped default `~/workspace` resolves to the seeded workspace and every
+ *   surface that prints an indexed directory - Trust's folder groups among them - prints
+ *   `~/workspace`, never the capturing machine's absolute path (which names its user).
+ */
+const DOCS_DAEMON_ENV = { MISSION_ORGANIZATION: "none", MISSION_WORKSPACE_DIRS: undefined };
 const FROZEN_MOTION = `
   *, *::before, *::after {
     animation: none !important;
@@ -457,6 +468,7 @@ async function main() {
     const seeded = await seedDemoFleet({
       root,
       port,
+      daemonEnv: DOCS_DAEMON_ENV,
       ...(needsFleet ? { readme: true } : { capture: true }),
       keepDaemonAlive: true,
       log: (line) => console.log(`[docs:screenshots] ${line}`),

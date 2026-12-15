@@ -508,6 +508,15 @@ export const APP_CONFIG_ENTRIES = {
   // another installation could suppress a new break or resurrect a reminder already handled.
   setupBanner: wholeEntry("setup.banner", SetupBannerDismissalSchema, "operational", null),
   /**
+   * The one-time Trusted folders offer in Settings > Setup > Repositories has been answered, or
+   * never applies: a fresh install writes it when its database is created (`createAppConfig`),
+   * beside the folders it trusts silently, and an existing install writes it when its operator
+   * answers the card (`POST /api/trust/folders/offer`). Absent means an upgraded install that has
+   * not answered yet. `operational` with no backup domain: it records what happened on this
+   * machine, and restoring it from another installation could hide the offer or bring it back.
+   */
+  trustedFoldersOffer: wholeEntry("trustedFolders.offer", z.literal("done"), "operational", null),
+  /**
    * Whether the one-time "global skill links removed" notice was raised (`skills/cleanup-notice.ts`).
    * `operational` with no backup domain: it records what happened to this machine's home folders,
    * and a restore from another installation must neither repeat nor suppress it.

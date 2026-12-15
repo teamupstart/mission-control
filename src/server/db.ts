@@ -34,6 +34,10 @@ import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSte
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
+import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlags } from "@shared/feature-flags.ts";
+import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
+import { trustedFolderSeed, trustedFolderSeedHome } from "./trust/folder-seed.ts";
 import {
   APP_CONFIG_ENTRIES,
   type AppConfigEntry,
@@ -648,8 +652,7 @@ function createAppConfig(d: DatabaseSync): void {
   // either retries as a fresh database or resumes with the default already recorded. The
   // transaction that does it is the schema's own (`upgradeDatabaseToCurrentSchema`), which
   // this runs first inside, so it opens none of its own.
-  d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
-    .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live" }));
+
   // A deployment's first-run feature-flag choices (`MISSION_FEATURE_FLAGS_SEED`), stored as the
   // panel would store them. Only here, so an existing install's choices are never touched.
   const flagsSeed = freshFeatureFlagsSeed();
@@ -657,19 +660,38 @@ function createAppConfig(d: DatabaseSync): void {
     d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
       .run(APP_CONFIG_ENTRIES.featureFlags.key, JSON.stringify(flagsSeed));
   }
+  // Trusted folders: a fresh install trusts every default indexed directory that exists now and
+  // passes the folder validation, silently, by writing its resolved path into the three lists a
+  // trusted folder is (`trust/folder-seed.ts`). Nothing when the environment sets the index - the
+  // operator named its directories - or when a first-run flag seed switched the feature off.
+  // Resolved from the seed rather than through `featureEnabled`, which would reopen this database.
+  const trustedFolders = resolveFeatureFlags(flagsSeed ?? FEATURE_FLAGS_DEFAULTS)[TRUSTED_FOLDERS_FLAG_ID] === true
+    ? trustedFolderSeed({ home: trustedFolderSeedHome(), environmentManaged: repositoryIndexEnvironmentOverride() !== null })
+    : [];
+  const seededAllowlist = trustedFolders.length > 0 ? { repoAllowlist: trustedFolders } : {};
+  d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+    .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live", ...seededAllowlist }));
+  if (trustedFolders.length > 0) {
+    d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.foreman.key, JSON.stringify(seededAllowlist));
+  }
+  // Seeded or not, a fresh install never owes the existing-install offer: this row, written only
+  // here and by the operator's answer, is what tells the two apart.
+  d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+    .run(APP_CONFIG_ENTRIES.trustedFoldersOffer.key, JSON.stringify("done"));
   // Even hidden features predate this install. Leave future releases unseen.
   const seen = RELEASED_CARDS.map(card => card.id);
   if (seen.length) {
     d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
       .run(APP_CONFIG_ENTRIES.ui.key, JSON.stringify(freshUiConfigSeed(seen)));
   }
-  // A fresh install has no allowlist anyone curated, so it starts with auto-trust on and says so
-  // in the row. An existing database has no such row until its operator saves a Workflows policy,
+  // A fresh install has no allowlist anyone curated (beyond the trusted folders seeded above), so
+  // it starts with auto-trust on and says so in the row. An existing database has no such row until its operator saves a Workflows policy,
   // and reads auto-trust as off (`keepPreFieldCommandConsent`): this write is the only thing that
   // tells the two apart. `checksEnabled` is written at its shipped default so the row does not
   // read as a policy that predates that switch.
   d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
-    .run(APP_CONFIG_ENTRIES.workflows.key, JSON.stringify({ checksEnabled: true, autoTrustRepos: true }));
+    .run(APP_CONFIG_ENTRIES.workflows.key, JSON.stringify({ checksEnabled: true, autoTrustRepos: true, ...seededAllowlist }));
 }
 
 /**

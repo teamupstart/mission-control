@@ -440,7 +440,9 @@ test("the add pane and the matrix sit side by side, each with its own search", (
   assert.match(html, /class="trust-split"/);
   assert.match(html, /aria-label="Search repositories to add"/);
   assert.match(html, /aria-label="Filter trusted repositories"/);
-  assert.match(html, /aria-label="Repository path"/);
+  // Trusted folders is on by default, so the path field takes a folder too; the flag-off field is
+  // pinned in trust-panel-folders.test.ts.
+  assert.match(html, /aria-label="Repository or folder path"/);
   // Nothing picked yet, so the batch button names no count and is disabled.
   assert.match(html, /<button type="button" class="btn btn-primary trust-add-btn" disabled=""[^>]*>Add repositories<\/button>/);
 });
@@ -451,11 +453,13 @@ test("an add waits for every default-granted subsystem to answer", () => {
   // An unloaded config is not a refusal, so the add holds until all three can be written.
   const waiting = render(foreman(), inspector({ config: null }), shipping());
   assert.match(waiting, /trust-add-btn" disabled=""/);
-  assert.match(waiting, /Waiting for GitHub Inspector to answer before adding/);
+  // With Trusted folders on by default, a static render also waits for the folder view, which
+  // never answers here; the subsystem this case is about is named either way.
+  assert.match(waiting, /Waiting for GitHub Inspector\b[^<]* to answer before adding/);
 
   // Shipping holds no default grant, so its silence does not hold an add.
   const ready = render(foreman(), inspector(), shipping({ config: null }));
-  assert.doesNotMatch(ready, /Waiting for/);
+  assert.doesNotMatch(ready, /Waiting for[^<]*(GitHub Inspector|Shipping|YOLO merges)/);
 });
 
 test("a merge-without-review, armed, flies the dagger footnote with both fixes", () => {

@@ -140,10 +140,12 @@ export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 export const COPILOT_FLAG_ID = "copilot" as const;
 
 /**
- * The one owner of the Trusted folders preview's id. While it is on, `/api/trust/folders` can
- * trust and stop trusting a whole folder: one validated entry in the Foreman, Workflows and
- * GitHub Inspector allowlists. Off, the routes answer 404; a folder entry already stored is still
- * honoured by the unchanged matcher. See `docs/configuration.md#trusted-folders-preview`.
+ * The one owner of the Trusted folders flag's id, default-on. While it is on, `/api/trust/folders`
+ * can trust and stop trusting a whole folder: one validated entry in the Foreman, Workflows and
+ * GitHub Inspector allowlists. A fresh install trusts the default indexed directories that exist,
+ * and an upgraded one is offered them once in Setup. Off, the routes answer 404 and nothing is
+ * seeded; a folder entry already stored is still honoured by the unchanged matcher. See
+ * `docs/configuration.md#trusted-folders`.
  */
 export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 
@@ -568,7 +570,7 @@ export const FEATURE_FLAGS = [
     id: TRUSTED_FOLDERS_FLAG_ID,
     label: "Trusted folders",
     description: "Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can turn on trusted folders, which grant repository trust.",
     keywords: ["trust", "folder", "code", "workspace", "allowlist"],
   },

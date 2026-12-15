@@ -3640,6 +3640,8 @@ export interface TeardownExtensions {
   ignoredSweep?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
   /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
   retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
+  /** Recheck retention ownership after a lease-owned reset changes the claimed Git state. */
+  beforeLeaseCleanup?: (path: string) => Promise<string | null>;
   /**
    * A disposable Git checkout Git no longer knows cannot be removed by `git worktree remove`.
    * Called after `beforeReturn` passes; `removed`/`absent` means the exact slot directory is
@@ -3795,10 +3797,12 @@ async function teardownOneWorktree(
           : `native task lease is stale: ${lookup.reason}`,
       );
     }
+    const { beforeLeaseCleanup } = extensions;
     const released = await manager.release(lookup.lease, {
       ownerAuthorized: true,
       retainedUnder: extensions.retainedUnder?.get(worktreePath),
       beforeReset: beforeReturn ? () => beforeReturn(worktreePath) : undefined,
+      beforeLeaseCleanup: beforeLeaseCleanup && (() => beforeLeaseCleanup(worktreePath)),
     });
     if (released.outcome === "released" || released.outcome === "alreadyReleased") return;
     throw new Error(`native worktree release ${released.outcome}: ${released.reason}`);

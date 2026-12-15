@@ -150,7 +150,7 @@ import {
 import type { CheckoutPreservation } from "./archives/manager.ts";
 import { exactTaskSlots, killedTaskAttempt, taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
-import type { WorktreeSlotRow } from "./worktrees/store.ts";
+import { ENV_COPY_OWNERSHIP_QUARANTINE, type WorktreeSlotRow } from "./worktrees/store.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
 import {
   branchReleasedByReset,
@@ -7656,13 +7656,13 @@ export class TaskManager {
    * Under Lease-owned slot state this is how a task's quarantined slot is rebuilt, whatever
    * ended the task: its completion archive is captured first, and a slot whose archive cannot
    * be captured is held, with `held_reason` saying why, and tried again on the next pass. That
-   * is the pool's only hold, and a held slot uses none of the pool's capacity.
+   * protects the task's unsaved work. Held slots use none of the pool's capacity.
    */
   async destroyTerminalQuarantines(): Promise<void> {
     if (worktreeCleanupReportOnly()) return;
     const leaseOwned = leaseOwnedSlotState();
     for (const slot of this.worktrees.store.slots()) {
-      if (slot.state !== "quarantined") continue;
+      if (slot.state !== "quarantined" || slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) continue;
       const active = slot.activeLeaseId !== null;
       const leaseId = active ? slot.activeLeaseId : slot.lastReleasedLeaseId;
       const kind = active ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
@@ -8352,6 +8352,11 @@ export class TaskManager {
           if (finalBlocker) blocked = finalBlocker;
           return finalBlocker;
         };
+        const beforeLeaseCleanup = async (path: string): Promise<string | null> => {
+          const refusal = checkOwner() ?? await this.backgroundWorktreeOccupancyBlocker(current, path) ?? checkOwner();
+          if (refusal) blocked = refusal;
+          return refusal;
+        };
         const ignoredSweep: TeardownExtensions["ignoredSweep"] = (path) => {
           const inventory = ignoredByPath.get(path);
           if (!inventory) return undefined;
@@ -8381,7 +8386,7 @@ export class TaskManager {
             request.claimIsCurrent
               ? {
                 ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }),
-                retainedUnder, ignoredSweep,
+                retainedUnder, ignoredSweep, beforeLeaseCleanup,
                 // Read per attempt, so turning the preview off returns retention to plain removal.
                 ...(this.checkoutHolding?.enabled() ? { holdCheckout: this.checkoutHolding.hold } : {}),
               }

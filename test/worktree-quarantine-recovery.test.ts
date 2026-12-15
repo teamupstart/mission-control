@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, test, type TestContext } from "node:test";
+import { afterEach, beforeEach, test, type TestContext } from "node:test";
 import { claimTaskWorktreeCleanup, getTaskWorktreeRetention, openDb, recordTaskWorktreeObservation, taskOwesWorktreeReturn } from "../src/server/db.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import {
   WorktreeManager,
   type NativeWorktreeLease,
@@ -33,6 +34,11 @@ import { tempDir } from "./temp-root.mjs";
 // quarantined slots and every dispatch fell back to a disposable Git worktree.
 
 const db = openDb();
+
+// The recovery cases exercise the older quarantine policy; the rebuild cases opt in explicitly.
+beforeEach(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
+});
 
 afterEach(() => {
   db.exec("DELETE FROM worktree_slots; DELETE FROM worktree_pools; DELETE FROM app_config WHERE key = 'worktrees';");

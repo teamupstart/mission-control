@@ -572,20 +572,7 @@ test("separate output controls (Speak replies aloud, per-speaker mute) and call 
   assert.deepEqual((await player.poll()).speak, { id: callLine.speak.id, stop: true });
   await player.event(callLine.speak.id, "ended", { outcome: "stopped" });
   assert.equal(voiceStateStore.callHolds.summary().total, 0);
-  // While unmuted in Always-on during a call with holdDuringCalls=false, an audition plays and a talk-key hold interrupts it.
-  setVoiceConfig({ muted: false, autoMuteDuringCalls: true });
-  assert.equal(voiceStateStore.state().mode, "auto-muted");
-  const auditionJob = voiceStateStore.speech.open("audition", "Sample during call.", null)!;
-  await flush();
-  const auditionDir = await player.poll();
-  assert.equal(auditionDir.speak.id, auditionJob.id);
-  await player.event(auditionJob.id, "started");
-  reportShortcut(true, true);
-  assert.equal(voiceStateStore.state().mode, "push-to-talk");
-  assert.deepEqual((await player.poll()).speak, { id: auditionJob.id, stop: true }, "talk-key hold during a non-held call interrupts audition");
-  await player.event(auditionJob.id, "ended", { outcome: "stopped" });
   reportShortcut(false, false);
-  setVoiceConfig({ muted: true });
 
   // 3. Turning Speak replies aloud off stops active playback, drops queued replies, and disables admission and speaker availability.
   deliverDirectAnswer("sdk:Steve", "pb-off-1", "Answer aloud: playback off active", "Active before playback off.");

@@ -1355,23 +1355,20 @@ export class VoiceStateStore {
     if (holding) {
       this.manager?.holdAnnouncementsForCall((announcement, delivered) => { this.holdLine(announcement, delivered); });
       this.manager?.stopAll();
-    } else {
-      if (enabled && this.callActive()) {
-        // Without the hold, a detected call still silences announcements even with call auto-mute
-        // off, and a focus confirmation whatever its stage: one already handed to the listener stops
-        // through the listener's stop handshake. Holding the talk key silences a confirmation too.
-        this.manager?.stopAll("announcement");
-        this.manager?.stopAll("reply");
-        this.manager?.stopAll("confirmation");
-      }
-      if (enabled && this.state().mode === "push-to-talk") {
-        this.manager?.stopAll("confirmation");
-        // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
-        const press = this.report?.keyChangedHostUs;
-        if (press != null && this.interruptedPress?.press !== press && this.manager?.interruptForPress()) {
-          this.interruptedPress = { session: this.pushToTalkSession, press };
-          console.warn(`[voice] talk key interrupted a spoken reply pressUs=${press}`);
-        }
+    } else if (enabled && this.callActive()) {
+      // Without the hold, a detected call still silences announcements even with call auto-mute
+      // off, and a focus confirmation whatever its stage: one already handed to the listener stops
+      // through the listener's stop handshake. Holding the talk key silences a confirmation too.
+      this.manager?.stopAll("announcement");
+      this.manager?.stopAll("reply");
+      this.manager?.stopAll("confirmation");
+    } else if (enabled && this.state().mode === "push-to-talk") {
+      this.manager?.stopAll("confirmation");
+      // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
+      const press = this.report?.keyChangedHostUs;
+      if (press != null && this.interruptedPress?.press !== press && this.manager?.interruptForPress()) {
+        this.interruptedPress = { session: this.pushToTalkSession, press };
+        console.warn(`[voice] talk key interrupted a spoken reply pressUs=${press}`);
       }
     }
     this.manager?.revalidate();

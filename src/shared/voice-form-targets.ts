@@ -36,6 +36,8 @@ export const dispatchForm = {
     intent: { type: "text", label: "Task description", required: true },
     kind: { type: "enum", label: "Kind (ship type)", required: true },
     labels: { type: "text", label: "Comma-separated labels, only when explicitly requested", required: false },
+    model: { type: "text", label: "Model", required: false },
+    effort: { type: "text", label: "Effort", required: false },
   },
   actions: [...new Set(Object.values(dispatchOperations).map(action => action.id))],
   defaultActionId: dispatchOperations.dispatch.id,

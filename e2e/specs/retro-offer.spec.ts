@@ -297,6 +297,14 @@ test("a corrected session is offered a retro once its review is clean, and one c
   observed("the offer reached the card over SSE, naming the reason it is being made");
   await shoot(card, dashboard, "02-offer-on-the-card");
 
+  // The Complete dialog's backstop offers the same retro while it is still on offer, so the
+  // absence checked after the retro starts is a withdrawal and not a dialog that never had it.
+  await card.getByRole("button", { name: "Complete" }).click();
+  const completeBefore = dashboard.getByRole("dialog", { name: "Complete task and close session" });
+  await expect(completeBefore.getByRole("button", { name: "Run a retro first" })).toBeVisible();
+  await dashboard.keyboard.press("Escape");
+  await expect(completeBefore).toBeHidden();
+
   await retro.click();
 
   // The instruction is in the conversation the browser is rendering. This is the whole
@@ -316,24 +324,22 @@ test("a corrected session is offered a retro once its review is clean, and one c
   observed("one click delivered the retro instruction into the session's own conversation");
   await shoot(card, dashboard, "03-delivered-into-the-conversation");
 
-  // Delivering a retro must not be what makes a session retro-worthy. The packet is a user
-  // turn on disk exactly like a person's, so without attribution the offer would re-arm from
-  // its own delivery and never go away.
+  // A retro that has started is not offered again. The daemon withdraws the reason from the
+  // session payload, so the same signal that lit the control puts it out - no reload, and the
+  // packet it just typed (a user turn on disk exactly like a person's) cannot re-arm it.
   await expect
-    .poll(async () => (await sessions(daemon)).find((s) => s.id === session.id)?.retro?.reasons)
-    .toEqual(["corrections"]);
+    .poll(async () => (await sessions(daemon)).find((s) => s.id === session.id)?.retro)
+    .toBeUndefined();
+  await expect(retro).toBeHidden();
+  observed("once the retro started, the card stopped offering one");
+  await shoot(card, dashboard, "04-offer-withdrawn-once-started");
 
-  // The Complete backstop, on a session that HAS earned it. The negative is asserted in the
-  // case below; this is the positive, and it is here rather than in its own test because
-  // reaching a worthy session is most of the work either would have to do.
+  // The Complete dialog's backstop is the same offer, so it is withdrawn too. Completion itself
+  // is still there; only the retro it would have run first is not.
   await card.getByRole("button", { name: "Complete" }).click();
   const complete = dashboard.getByRole("dialog", { name: "Complete task and close session" });
   await expect(complete).toBeVisible();
-  await expect(complete.getByRole("button", { name: "Run a retro first" })).toBeVisible();
-  observed("the Complete dialog offers a retro before completing, beside the completion itself");
-  await shoot(complete, dashboard, "05-complete-offers-a-retro-first");
-  // Escape, deliberately: pressing the backstop would send a SECOND retro, and the point of
-  // the frame is that the offer is there rather than what it does when taken.
+  await expect(complete.getByRole("button", { name: "Run a retro first" })).toHaveCount(0);
   await dashboard.keyboard.press("Escape");
   await expect(complete).toBeHidden();
 });

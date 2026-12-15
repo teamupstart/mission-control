@@ -451,7 +451,6 @@ test("computeRuntimeMeta reports no effort revision it could not order", () => {
 });
 
 test("computeRuntimeMeta derives model + context% from the newest assistant usage", () => {
-  // A standard-window model (Haiku) exercises the plain 200k arithmetic.
   const m = computeRuntimeMeta([
     asstUsage("claude-haiku-4-5", {
       input_tokens: 10_000,
@@ -463,9 +462,9 @@ test("computeRuntimeMeta derives model + context% from the newest assistant usag
   assert.deepEqual(m, {
     modelId: "claude-haiku-4-5",
     contextTokens: 100_000, // output excluded
-    contextWindow: 200_000,
-    contextPct: 50,
-    longContext: false,
+    contextWindow: 1_000_000,
+    contextPct: 10,
+    longContext: true,
     thinkingLevel: null,
     effortRevision: null,
   });
@@ -509,16 +508,16 @@ test("computeRuntimeMeta recovers a 1M window when the id lacks the marker but u
   assert.equal(m?.longContext, true);
 });
 
-test("computeRuntimeMeta keeps the 200k window for a standard-window model under 200k", () => {
-  const m = computeRuntimeMeta([asstUsage("claude-haiku-4-5", { input_tokens: 120_000 })]);
+test("computeRuntimeMeta honors an explicit smaller window on Claude", () => {
+  const m = computeRuntimeMeta([asstUsage("claude-haiku-4-5[200k]", { input_tokens: 120_000 })]);
   assert.equal(m?.contextWindow, 200_000);
   assert.equal(m?.contextPct, 60);
   assert.equal(m?.longContext, false);
 });
 
-test("computeRuntimeMeta still floors a standard model up when usage proves a bigger window", () => {
+test("computeRuntimeMeta floors an unknown model up when usage proves a bigger window", () => {
   // Even a normally-200k id must not clamp: 260k tokens can't fit 200k.
-  const m = computeRuntimeMeta([asstUsage("claude-haiku-4-5", { input_tokens: 260_000 })]);
+  const m = computeRuntimeMeta([asstUsage("custom-model", { input_tokens: 260_000 })]);
   assert.equal(m?.contextWindow, 1_000_000);
   assert.equal(m?.contextPct, 26);
   assert.equal(m?.longContext, true);

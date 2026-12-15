@@ -490,7 +490,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 145: `workflow_recovery_notes`, a new empty table recording that a run's owning session was told
 //      about one stop (run, phase, round), so the hidden recovery note is sent once, across restarts.
 // 146: a live resident's latest saved schedule revision, separate from its launch revision.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 146;
+// 147: `session_retro_starts`, a new empty table: the sessions a memory retro was started for, so the
+//      offer stays withdrawn across a daemon restart.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 147;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6705,6 +6707,15 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "resident_runs", "returned_message", "TEXT");
   addColumn(d, "resident_runs", "retained_messages", "TEXT");
   addColumn(d, "pending_turns", "resident_exhaustion", "TEXT");
+  // One row per session a memory retro was started for (schema 147). The offer reads it, so a
+  // retro that is already running or filed is not offered again after a restart. Rows leave with
+  // their session row (`forgetRetroStarted`).
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS session_retro_starts (
+      session_id  TEXT PRIMARY KEY,
+      started_at  INTEGER NOT NULL
+    );
+  `);
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -10553,6 +10564,24 @@ export function historicalTaskWorkEpisodeBindingsForTask(
     )
     .all(taskId) as unknown as Array<TaskWorkEpisodeRow & { ended_at: number | null }>;
   return rows.map((row) => ({ ...taskWorkEpisodeFromRow(row), endedAt: row.ended_at }));
+}
+
+/** Remember that a memory retro was started for this session. First start wins; idempotent. */
+export function recordRetroStarted(sessionId: string, startedAt: number): void {
+  openDb()
+    .prepare(`INSERT OR IGNORE INTO session_retro_starts (session_id, started_at) VALUES (?, ?)`)
+    .run(sessionId, startedAt);
+}
+
+/** Every session a memory retro was started for and whose row has not yet been forgotten. */
+export function loadRetroStartedSessionIds(): Set<string> {
+  const rows = openDb().prepare(`SELECT session_id FROM session_retro_starts`).all() as Array<{ session_id: string }>;
+  return new Set(rows.map((row) => row.session_id));
+}
+
+/** Drop the record when the session row itself goes. */
+export function forgetRetroStarted(sessionId: string): void {
+  openDb().prepare(`DELETE FROM session_retro_starts WHERE session_id = ?`).run(sessionId);
 }
 
 /** The retro task already reserved for this source episode, when one exists. */

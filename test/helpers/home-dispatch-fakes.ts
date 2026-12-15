@@ -27,6 +27,7 @@ import {
   SessionEndResultSchema,
 } from "../../src/shared/home-dispatch-end.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
+import { HomeDispatchRetroResultSchema } from "../../src/shared/home-dispatch-retro.ts";
 import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
@@ -335,6 +336,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/tasks/:taskId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "GET /dispatch/workers/:workerSessionId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "POST /dispatch/tasks/:taskId/send": json({ ok: true, at: 1_700_000_003_000 }),
+  "POST /dispatch/tasks/:taskId/retro": json({ ok: true, taskId: "t1", outcome: "sent", message: "Retro sent - the session will propose memories for you to approve.", submitVerified: true }),
   "GET /dispatch/tasks/:taskId/intent": json({
     goal: CANNED_INTENT_GOAL, history: [CANNED_INTENT_CHANGE], opening: "Fix logging", steering: [],
     runs: [{
@@ -385,6 +387,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/tasks/:taskId/launch-context": HomeDispatchLaunchContextSchema,
   "GET /dispatch/workers/:workerSessionId/launch-context": HomeDispatchLaunchContextSchema,
   "POST /dispatch/tasks/:taskId/send": HomeDispatchSendResultSchema,
+  "POST /dispatch/tasks/:taskId/retro": HomeDispatchRetroResultSchema,
   "GET /dispatch/tasks/:taskId/intent": HomeDispatchIntentReadSchema,
   "POST /dispatch/tasks/:taskId/intent": HomeDispatchIntentEditResultSchema,
   "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,

@@ -62,6 +62,8 @@ function fixture(t: TestContext) {
       { id: "kind", ...fields.kind, value: "ship", options: [{ id: "ship", label: "Ship" }] },
       { id: "intent", ...fields.intent, value: intent },
       { id: "labels", ...fields.labels, value: "" },
+      { id: "model", ...fields.model, value: null },
+      { id: "effort", ...fields.effort, value: null },
     ], config.actions), editVersion, unsure: config.unsure, ...overrides };
   }
   function take<K extends FormInstruction["kind"]>(kind: K, channel?: FormRequestChannel) {

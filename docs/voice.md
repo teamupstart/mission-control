@@ -205,12 +205,13 @@ Call sign and Reference name fields. Saved names become available again when the
 Enable **Voice addressing** and **Voice form fill** in Settings > Feature flags.
 In the foreground dashboard, outside a text field, say “Dispatch fix login in demo repo,
 kind bugfix, label it auth”. Always-on and push-to-talk both work. The keyword opens the
-[ordinary single-task draft](dispatch-and-backlog.md#filling-dispatch-by-voice) locally.
+ordinary single-task draft locally. See [Filling Dispatch by voice](dispatch-and-backlog.md#filling-dispatch-by-voice)
+for how to set and correct the task's model and effort.
 Once it opens, continue speaking through the form's autofocus. A listener without activity
 reports shows **Final speech only** and fills after each completed phrase.
 
 On a pause, Voice sends the form conversation, eligible field values and current choices
-(including repository paths) to a capable provider. Fixed choices can use the Voice
+(including repository paths and the draft's model and effort) to a capable provider. Fixed choices can use the Voice
 decision provider. Free text uses a signed-in subscription runner. Automatic can try
 both decision APIs, a named API stays exclusive among APIs, and Off skips those APIs.
 A model tag identifies the last accepted response. If a provider fails, Voice tries the
@@ -219,11 +220,15 @@ finish manually. Attachments, dependency details and advanced settings stay out 
 request. Speech and draft exchanges live in memory for this form only.
 
 A focused editor still receives ordinary dictation before activation. Voice practice,
-Inbox and focus commands keep their own routing. Once the draft is ready, say “send it”
-or “submit” on its own to use the current primary button. Say “Add to backlog” on its own
-to use that button when available. A command waits for the last phrase to finish and
-applies its changes before sending. You can also submit with the ordinary buttons or
-keyboard shortcut.
+Inbox and focus commands keep their own routing.
+
+### Sending Dispatch by voice
+
+Once the draft is ready, say “send it” or “submit” on its own to use the enabled primary
+button, **Dispatch now** or **Schedule after dependencies**. You can also say the primary
+button's full label on its own. Say “Add to backlog” on its own when that button is enabled.
+A command waits for the last phrase to finish and applies its changes before sending. You
+can also submit with the ordinary buttons or keyboard shortcut.
 
 ### Filling an Inbox answer
 
@@ -245,8 +250,9 @@ countdown for questions, permissions and final approvals. See the managed plans 
 
 ### Stopping or correcting a submission
 
-When Voice is highly confident that you want to send a complete draft, the form displays
-the action and gives you two seconds once **Stop voice submission** is visible. If the
+“Dispatch fix login in demo repo, kind bugfix, and send it” can start a countdown when the
+draft is ready and Voice is highly confident you want to send it. Both Dispatch and Inbox display the
+action and give you two seconds once **Stop voice submission** is visible. If the
 button goes out of view during the countdown, Voice stops the send and keeps the draft open.
 Say “stop”, “cancel”, “wait”, “hold on” or “don't send”, or choose **Stop voice submission**.
 Stop also works while Voice is preparing the submission, until the daemon begins the write.

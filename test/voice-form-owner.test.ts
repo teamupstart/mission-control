@@ -19,6 +19,7 @@ function draft(versions = new FormVersions(), intent = "secret", repo = "demo") 
     { id: "repository", ...fields.repository, value: null, options: [{ id: repo, label: "Repo" }] },
     { id: "kind", ...fields.kind, value: "ship", options: [{ id: "ship", label: "Ship" }] },
     { id: "intent", ...fields.intent, value: intent }, { id: "labels", ...fields.labels, value: "" },
+    { id: "model", ...fields.model, value: null }, { id: "effort", ...fields.effort, value: null },
   ], actions);
 }
 

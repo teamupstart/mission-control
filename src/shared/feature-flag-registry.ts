@@ -463,7 +463,8 @@ export const FEATURE_FLAGS = [
     label: "Voice form fill",
     description:
       "Requires Voice addressing. Say “Dispatch” or “Inbox” outside an editor. On pauses, model providers can receive " +
-      "your speech, task description, labels, kind, repository choices, selected questions, options and draft answers. Voice recognizes the opening keyword and complete " +
+      "your speech, task description, labels, kind, repository choices, selected model and effort, selected questions, " +
+      "options and draft answers. Voice recognizes the opening keyword and complete " +
       "standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. " +
       "Inferred sends show a two-second countdown you can stop.",
     stage: "preview",

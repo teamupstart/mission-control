@@ -944,7 +944,7 @@ test("task retention refuses checkout when a saved dependency is staged during t
   assert.match(result.reason, /omitted from the archive is now tracked or staged/);
 });
 
-async function savedCheckout(git: NativeWorktreeGit) {
+async function savedCheckout(git: NativeWorktreeGit, start: "base" | "target" = "base") {
   const fixture = repository("lease-owned-retention-dispatch-");
   const m = manager({ preservePaths: ["saved"] }, { git });
   const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "finished-task:0")).lease;
@@ -953,6 +953,13 @@ async function savedCheckout(git: NativeWorktreeGit) {
   mkdirSync(join(lease.path, "saved"));
   writeFileSync(file, "only copy\n");
   const target = advance(fixture, { "next.txt": "new default\n" });
+  if (start === "target") {
+    // A forced checkout can replace the index even when HEAD need not move.
+    gitIn(lease.path, "checkout", "--detach", target);
+    writeFileSync(join(lease.path, "next.txt"), "archived edit\n");
+    gitIn(lease.path, "add", "next.txt");
+    assert.equal(gitIn(lease.path, "show", ":next.txt"), "archived edit");
+  }
   const archive = await collectNativeLocalWork(lease.path, () => m.retentionReturnTarget(fixture.clone, lease));
   assert.equal(archive.kind, "files");
   assert.equal(archive.retainedUnder?.sha, target);
@@ -1010,26 +1017,56 @@ test("task retention leaves another writer's existing index lock intact", async 
   assert.equal(onlySlot(m).activeLeaseId, lease.leaseId);
 });
 
-test("task retention drops its own index lock without publishing a failed checkout", async () => {
-  let original: Buffer | undefined;
-  const git = new NativeWorktreeGit(async (command, args, options) => {
-    if (args[2] === "checkout" && options?.env?.GIT_INDEX_FILE) {
-      assert.equal(options.env.GIT_INDEX_FILE, lock);
-      original = readFileSync(index);
-      writeFileSync(lock, "incomplete checkout index");
-      return { code: 1, stdout: "", stderr: "fixture checkout failure", outcomeUnknown: false, overflowed: false };
-    }
-    return run(command, args, options);
+for (const start of ["base", "target"] as const) {
+  test(`task retention drops its own index lock without publishing a failed checkout from ${start}`, async () => {
+    let original: Buffer | undefined;
+    const git = new NativeWorktreeGit(async (command, args, options) => {
+      if (args[2] === "checkout" && options?.env?.GIT_INDEX_FILE) {
+        assert.equal(options.env.GIT_INDEX_FILE, lock);
+        original = readFileSync(index);
+        if (start === "base") {
+          // Git wrote a new index, but failed before moving HEAD.
+          const read = await run("git", ["-C", lease.path, "read-tree", target], options);
+          assert.equal(read.code, 0, read.stderr);
+        } else {
+          // HEAD alone cannot prove the checkout replaced this copy.
+          writeFileSync(lock, "incomplete checkout index");
+        }
+        return { code: 1, stdout: "", stderr: "fixture checkout failure", outcomeUnknown: false, overflowed: false };
+      }
+      return run(command, args, options);
+    });
+    const { m, lease, file, lock, base, target, retainedUnder } = await savedCheckout(git, start);
+    const index = gitIn(lease.path, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    const result = await m.release(lease, { retainedUnder });
+    assert.match(JSON.stringify(result), /fixture checkout failure/);
+    assert.equal(existsSync(lock), false);
+    assert.deepEqual(readFileSync(index), original);
+    assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), start === "base" ? base : target);
+    assert.equal(readFileSync(file, "utf8"), "only copy\n");
+    assert.equal(onlySlot(m).activeLeaseId, lease.leaseId);
   });
-  const { m, lease, file, lock, base, retainedUnder } = await savedCheckout(git);
-  const index = gitIn(lease.path, "rev-parse", "--path-format=absolute", "--git-path", "index");
-  const result = await m.release(lease, { retainedUnder });
-  assert.match(JSON.stringify(result), /fixture checkout failure/);
-  assert.equal(existsSync(lock), false);
-  assert.deepEqual(readFileSync(index), original);
-  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), base);
-  assert.equal(readFileSync(file, "utf8"), "only copy\n");
-});
+
+  test(`task retention publishes the checkout index but holds the lease when post-checkout fails from ${start}`, async () => {
+    const { m, lease, file, lock, target, retainedUnder } = await savedCheckout(new NativeWorktreeGit(), start);
+    const hooks = tempDir("lease-owned-failing-post-checkout-");
+    writeFileSync(join(hooks, "post-checkout"), "#!/bin/sh\necho 'fixture post-checkout failure' >&2\nexit 1\n", { mode: 0o755 });
+    gitIn(lease.path, "config", "--local", "core.hooksPath", hooks);
+
+    const result = await m.release(lease, { retainedUnder });
+    assert.equal(result.outcome, "outcomeUnknown", JSON.stringify(result));
+    assert.match(result.reason, /fixture post-checkout failure/);
+    assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), target);
+    assert.equal(readFileSync(join(lease.path, "next.txt"), "utf8"), "new default\n");
+    assert.equal(existsSync(lock), false);
+    assert.equal(readFileSync(file, "utf8"), "only copy\n");
+    const slot = onlySlot(m);
+    assert.equal(slot.state, "quarantined");
+    assert.equal(slot.activeLeaseId, lease.leaseId);
+    assert.equal(gitIn(lease.path, "diff", "--cached", "--name-only", "HEAD"), "");
+    assert.equal(gitIn(lease.path, "show", ":next.txt"), "new default");
+  });
+}
 
 test("task retention excludes other index writers until the checkout index is published", async () => {
   let checkLock: (() => void) | undefined;

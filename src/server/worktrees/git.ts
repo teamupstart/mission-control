@@ -671,10 +671,7 @@ export class NativeWorktreeGit implements WorktreeGit {
           } catch (error) {
             return this.beforeCheckoutRefusal(`Checkout safety checks failed: ${String(error)}`);
           }
-          const args = ["-C", path, "checkout", "--force", "--detach", commit];
-          const detach = checkedIndex
-            ? await this.checkoutWithCheckedIndex(args, checkedIndex, checkRetention)
-            : await this.execute("git", args, { timeoutMs: 60_000 });
+          const detach = await this.checkoutWithCheckedIndex(path, commit, checkedIndex, checkRetention);
           if ("ok" in detach) return detach;
           if (commandFailed(detach)) return {
             ok: false,
@@ -740,8 +737,10 @@ export class NativeWorktreeGit implements WorktreeGit {
    * the locked copy via index.lock.lock, so no other Git writer can commit an index
    * between our generation check and publication of the checkout's index.
    */
-  private async checkoutWithCheckedIndex(args: string[], index: { path: string; generation: string },
+  private async checkoutWithCheckedIndex(path: string, commit: string, index: { path: string; generation: string } | undefined,
     checkRetention: () => string | null | undefined): Promise<RunResult | ResetResult> {
+    const args = ["-C", path, "checkout", "--force", "--detach", commit];
+    if (!index) return this.execute("git", args, { timeoutMs: 60_000 });
     const lock = index.path + ".lock";
     const options = { timeoutMs: 60_000, env: isolatedGitEnvironment({ GIT_INDEX_FILE: lock }) };
     let start: () => Promise<RunResult>;
@@ -759,7 +758,9 @@ export class NativeWorktreeGit implements WorktreeGit {
     }
     let published = false;
     try {
+      let originalInode: bigint;
       try {
+        originalInode = (await lstat(lock, { bigint: true })).ino;
         if (await indexGeneration(index.path) !== index.generation) {
           return this.beforeCheckoutRefusal("Git index changed while checking paths omitted from the archive");
         }
@@ -769,10 +770,17 @@ export class NativeWorktreeGit implements WorktreeGit {
         return this.beforeCheckoutRefusal(`Checkout safety checks failed: ${String(error)}`);
       }
       const result = await start();
-      if (!commandFailed(result)) {
-        await rename(lock, index.path);
-        published = true;
+      if (commandFailed(result)) {
+        // Git commits its index by rename before running post-checkout. A hook
+        // failure still needs that index published, even on a same-HEAD reset.
+        // An untouched or partially written copy is not a committed index.
+        const current = await lstat(lock, { bigint: true });
+        if (!current.isFile() || current.ino === originalInode) return result;
+        const head = await this.execute("git", ["-C", path, "rev-parse", "--verify", "HEAD"], options);
+        if (commandFailed(head) || head.stdout.trim() !== commit) return result;
       }
+      await rename(lock, index.path);
+      published = true;
       return result;
     } finally {
       if (!published) await unlink(lock);

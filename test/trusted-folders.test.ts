@@ -1121,10 +1121,20 @@ async function stallableReaddir(t: TestContext, dir: string) {
     release,
     stalls: () => stalls,
     reads: () => reads,
-    /** Release the stall and let the blocked read return and its walk finish. */
-    settleWalk: async () => {
+    /**
+     * Release the stall and wait until `probe` - a walk of `dir` - reads it again: the abandoned
+     * walk has returned, since until then a new walk of it is not started (`stuckFolderWalks`).
+     */
+    settleWalk: async (probe: () => Promise<unknown>) => {
       release();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      const deadline = Date.now() + 5_000;
+      for (;;) {
+        const before = reads;
+        await probe();
+        if (reads > before) return;
+        assert.ok(Date.now() < deadline, "the abandoned walk returned and the folder was walked again");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
     },
     /**
      * Release the stall and wait for a rescan that reads `dir` again. A timed-out indexed walk
@@ -1164,7 +1174,7 @@ test("a walk before a trust change that times out holds up neither trusting a fo
   await listRepos({ rescan: true });
 
   const stalled = await stallableReaddir(t, drift);
-  const { stall, release } = stalled;
+  const { stall } = stalled;
   try {
     stall();
     const started = Date.now();
@@ -1175,9 +1185,8 @@ test("a walk before a trust change that times out holds up neither trusting a fo
     for (const list of Object.values(lists())) assert.ok(list.includes(drift), "the folder is trusted in every list");
 
     // Let the abandoned walks finish, put the folder back out of the index, and stall again.
-    release();
     setRepoIndexConfig({ directories: [{ path: "~/drift-elsewhere" }] });
-    await listRepos({ rescan: true });
+    await stalled.settleWalk(() => walkBeforeTrustChange([{ folder: drift, adding: true }]));
     stall();
     const before = stalled.stalls();
     const removing = Date.now();
@@ -1213,6 +1222,74 @@ test("trusting a folder walks a root indexed on its own inside it before, so a c
   await listRepos({ rescan: true });
   assert.equal(arrivalState().arrivals[before], undefined, "landed before the folder was trusted");
   assert.equal(arrivalState().arrivals[after]?.seen, false, "landed after");
+});
+
+test("trusting a folder walks an earlier root inside a repository the folder's own walk cannot enter", async () => {
+  // `w6` is indexed, its walk stops at the repository `w6/outer`; `w6/outer/team` was indexed alone.
+  const w6 = join(home, "w6");
+  const outer = join(w6, "outer");
+  const team = join(outer, "team");
+  git("init", "-q", outer);
+  git("init", "-q", join(team, "existing"));
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/w6/outer/team" }] });
+  await listRepos({ rescan: true });
+  setRepoIndexConfig({ directories: [{ path: "~/w6" }] });
+  await listRepos({ rescan: true });
+  const before = join(team, "cloned-before");
+  git("init", "-q", before);
+  assert.equal((await folders("POST", { path: w6 })).status, 200);
+  setRepoIndexConfig({ directories: [{ path: "~/w6" }, { path: "~/w6/outer/team" }] });
+  await listRepos({ rescan: true });
+  assert.equal(arrivalState().arrivals[before], undefined, "landed before the folder was trusted");
+});
+
+test("trusting a folder is refused for an earlier root inside it that cannot be reached just now", async () => {
+  const g = join(home, "g-locked");
+  const gate = join(g, "gate");
+  const inner = join(gate, "root");
+  git("init", "-q", join(inner, "r"));
+  mkdirSync(join(home, "g-elsewhere"), { recursive: true });
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/g-locked/gate/root" }] });
+  await listRepos({ rescan: true });
+  setRepoIndexConfig({ directories: [{ path: "~/g-elsewhere" }] });
+  await listRepos({ rescan: true });
+  // Not missing: a directory above it denies entry, so it cannot be told missing or searched.
+  chmodSync(gate, 0o000);
+  try {
+    const res = await folders("POST", { path: g });
+    assert.equal(res.status, 409);
+    assert.match(((await res.json()) as { error: string }).error, /could not be read just now/);
+  } finally {
+    chmodSync(gate, 0o755);
+  }
+});
+
+test("a removal that removes no trust marks nothing; one that does marks the folder", async () => {
+  const plain = join(home, "plain-untrusted");
+  git("init", "-q", join(plain, "r"));
+  clearArrivalState();
+  setRepoIndexConfig({ directories: [{ path: "~/plain-untrusted" }] });
+  await listRepos({ rescan: true });
+  await walkBeforeTrustChange([{ folder: plain, adding: false }]);
+  assert.ok(!(arrivalState().trustedWhenUnsearched ?? []).includes(plain), "not trusted: nothing to mark");
+  setForemanConfig({ repoAllowlist: [plain] });
+  await walkBeforeTrustChange([{ folder: plain, adding: false }]);
+  assert.ok((arrivalState().trustedWhenUnsearched ?? []).includes(plain), "trusted: marked");
+});
+
+test("an entry that cannot be read just now still counts as the trusted folder it was", () => {
+  const unreadable = join(home, "cov-gate");
+  const entry = join(unreadable, "folder");
+  mkdirSync(entry, { recursive: true });
+  setForemanConfig({ repoAllowlist: [entry] });
+  chmodSync(unreadable, 0o000);
+  try {
+    assert.equal(trustedFolderCoverage()(join(entry, "clone")), true);
+  } finally {
+    chmodSync(unreadable, 0o755);
+  }
 });
 
 test("trusting a folder is not refused for a root walked inside it before that has since been removed", async () => {
@@ -1291,10 +1368,9 @@ test("a folder walk that timed out is not started again while it is still blocke
     await walkBeforeTrustChange([{ folder: stuck, adding: true }]);
     assert.ok(Date.now() - second < 1_000, "the next change goes ahead at once");
     assert.equal(stalled.stalls(), 1, "no second walk of the stalled folder");
-    // Once the blocked walk returns, the folder is walked again.
-    await stalled.settleWalk();
-    await walkBeforeTrustChange([{ folder: stuck, adding: true }]);
-    assert.equal(stalled.reads(), 1, "a later change walks the folder again");
+    // Once the blocked walk returns, a later change walks the folder again.
+    await stalled.settleWalk(() => walkBeforeTrustChange([{ folder: stuck, adding: true }]));
+    assert.equal(stalled.reads(), 1, "one new walk of the folder, once the blocked one returned");
   } finally {
     await stalled.restore();
   }

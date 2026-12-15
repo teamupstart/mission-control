@@ -112,6 +112,19 @@ export function isRepositoryDirectory(dir: string): boolean {
   return repositoryAtPath(dir).kind !== "none";
 }
 
+/**
+ * Whether `dir` is confirmed to be a repository now. Unlike `isRepositoryDirectory`, an entry the
+ * walk cannot read - its metadata, or a directory above it - is not confirmed: classifying a
+ * stored entry, an unreadable one stays the folder it was trusted as.
+ */
+export function isConfirmedRepository(dir: string): boolean {
+  try {
+    return repositoryAtPath(dir).kind === "repository";
+  } catch {
+    return false;
+  }
+}
+
 /** Whether `dir` exists now as a directory that is not a repository: a folder entry. */
 export function isFolderDirectory(dir: string): boolean {
   try {

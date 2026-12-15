@@ -299,6 +299,15 @@ test("with overlapping roots, a root walked from inside a repository searches wh
   assert.equal((hidden ?? stored).arrivals["/w/outer/team/old"]?.at, 50);
 });
 
+test("a walk covers nothing inside a folder it skips, so a repository found there by its own root is kept", () => {
+  // `/w/vendor` was indexed on its own; now only `/w` is, and its walk never enters `vendor`.
+  const stored = { arrivals: { "/w/vendor/lib": seenAt(50) }, known: ["/w/a", "/w/vendor/lib"], reached: [{ root: "/w", maxDepth: null }, { root: "/w/vendor", maxDepth: null }] };
+  const next = nextArrivalState(stored, ["/w/a"], W, 100) ?? stored;
+  assert.deepEqual(next.arrivals["/w/vendor/lib"], seenAt(50), "not found gone by a walk that never looks there");
+  assert.ok(next.known.includes("/w/vendor/lib"));
+  assert.equal(searchedBefore({ arrivals: {}, known: [], reached: W }, "/w/.cache/x"), false, "nor inside a hidden one");
+});
+
 test("a shallow walk keeps a directory unsearched until a walk reaches as deep as walks have gone below it", () => {
   const stored = { arrivals: {}, known: [], reached: [{ root: "/w", maxDepth: null }], unsearched: ["/w/locked"] };
   // Readable now, but walked one level deep: nothing below `/w/locked` was searched.
@@ -816,6 +825,42 @@ test("a .bare repository whose metadata cannot be read is a stop: its arrival is
     assert.deepEqual(repoFirstSeen()[recorded![0]], recorded![1], "still the same arrival once readable");
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a walk is recorded at the roots it listed from, even if a symlinked root moves before it is folded", async (t: TestContext) => {
+  const base = realpathSync(tempDir("mission-first-seen-alias-"));
+  const before = join(base, "before");
+  const after = join(base, "after");
+  makeRepo(join(before, "one"));
+  mkdirSync(after);
+  const alias = join(base, "alias");
+  fs.symlinkSync(before, alias);
+  // From the launch environment, so the root is kept as spelled - the symlink - not resolved.
+  process.env.MISSION_WORKSPACE_DIRS = alias;
+  // The link moves while the walk is listing the directory it resolved at its start.
+  const fsp = (await import("node:fs/promises")).default;
+  const readdir = fsp.readdir;
+  t.mock.method(fsp, "readdir", async (...args: Parameters<typeof readdir>) => {
+    const entries = await (readdir as (...a: unknown[]) => Promise<unknown>)(...args);
+    if (String(args[0]) === before && fs.realpathSync(alias) === before) {
+      fs.unlinkSync(alias);
+      fs.symlinkSync(after, alias);
+    }
+    return entries;
+  });
+  syncBuiltinESMExports();
+  try {
+    // Settled, so its snapshot write never lands in the next test's (`settled`).
+    await settled(await rescan());
+    const roots = arrivalState().reached.map(({ root }) => root);
+    assert.ok(roots.includes(before), "recorded where it listed");
+    assert.ok(!roots.includes(after), "never where the link points afterwards, which it did not search");
+  } finally {
+    delete process.env.MISSION_WORKSPACE_DIRS;
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    rmSync(base, { recursive: true, force: true });
   }
 });
 

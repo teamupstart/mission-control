@@ -18,7 +18,7 @@ import { parseBody } from "../http-body.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { stripTrailingSlash } from "@shared/allowlist.ts";
 import { canonicalize, expandHome } from "../repo-index-config.ts";
-import { broadAllowlistEntryRefusal, isFolderDirectory } from "./folder-validation.ts";
+import { broadAllowlistEntryRefusal, isConfirmedRepository, isFolderDirectory } from "./folder-validation.ts";
 import { markArrivalsSeen, setArrivalTrustSource } from "../repo-first-seen.ts";
 import { isScanUnavailable, listRepos, resolveTaskRepoRoot, walkBeforeTrustChange } from "../repos.ts";
 import { ArrivalRecordUnavailableError, TrustChangeBlockedError, type TrustChange } from "./trust-change.ts";
@@ -162,11 +162,15 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     if (!parsed.ok) return parsed.res;
     // Only a change to a folder entry moves which folders are trusted; a repository's own entry
     // never counts as a trusted folder for arrivals (`trustedFolderCoverage`). An addition the
-    // write refuses as too broad is never walked for: it is refused for that.
+    // write refuses as too broad is never walked for: it is refused for that. A removal is walked
+    // for unless its entry is confirmed a repository: one that cannot be read just now is still
+    // the folder it was trusted as, and is marked.
     const folderChanges: TrustChange[] = parsed.data.changes.flatMap(({ add, remove }) => [
       ...add.map((entry) => ({ folder: stripTrailingSlash(entry), adding: true })),
       ...remove.map((entry) => ({ folder: stripTrailingSlash(entry), adding: false })),
-    ]).filter(({ folder, adding }) => isFolderDirectory(folder) && !(adding && broadAllowlistEntryRefusal(folder)));
+    ]).filter(({ folder, adding }) => (adding
+      ? isFolderDirectory(folder) && !broadAllowlistEntryRefusal(folder)
+      : !isConfirmedRepository(folder)));
     const removals = folderChanges.filter(({ adding }) => !adding);
     if (folderChanges.length > 0) {
       const refused = await refusalBeforeTrustChange(folderChanges);

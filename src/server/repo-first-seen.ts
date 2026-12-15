@@ -210,8 +210,20 @@ export function covers(roots: readonly WalkedRoot[], repo: string): boolean {
   return roots.some(({ root, maxDepth }) => {
     if (dir === root) return true;
     if (!dir.startsWith(`${root}/`)) return false;
-    return maxDepth === null || dir.slice(root.length + 1).split("/").length <= maxDepth;
+    const below = dir.slice(root.length + 1).split("/");
+    // A walk never enters a dependency or hidden folder, so it covers nothing inside one - though
+    // a root walked from inside one does.
+    if (below.some(skippedByWalk)) return false;
+    return maxDepth === null || below.length <= maxDepth;
   });
+}
+
+/** Folders a walk never descends into: dependency and build output, and hidden ones but `.bare`. */
+export const SKIPPED_DIRECTORY_NAMES: ReadonlySet<string> = new Set(["node_modules", "dist", "build", "target", "vendor", ".next", "coverage"]);
+
+/** Whether a walk skips a directory named `name` below its root. */
+export function skippedByWalk(name: string): boolean {
+  return SKIPPED_DIRECTORY_NAMES.has(name) || (name.startsWith(".") && name !== ".bare");
 }
 
 /** `state` without its optional lists when they are empty, so equal states compare equal. */
@@ -413,6 +425,11 @@ let arrivalTrustSource: () => (repo: string) => boolean = () => () => true;
 /** Register how a walk tells whether a trusted folder covers a repository. */
 export function setArrivalTrustSource(source: () => (repo: string) => boolean): void {
   arrivalTrustSource = source;
+}
+
+/** Whether a trusted folder entry covers what is inside `dir` right now: the folder or one above it. */
+export function insideTrustedFolder(dir: string): boolean {
+  return arrivalTrustSource()(`${dir}/.`);
 }
 
 /** An earlier scan to start the baseline from when none is stored. */

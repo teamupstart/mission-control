@@ -647,14 +647,16 @@ trusted folder can be excluded. Only an arrival into a folder that is trusted wh
 landed is tagged, and only a folder entry counts: a repository's own grant is never a trusted
 folder, so a clone nested inside a granted repository is not tagged. A walk never looks inside a
 repository either, so a repository nested in one is the baseline, not an arrival, when the one
-above it stops being a repository. A repository cloned into an indexed folder before you trust it is not tagged
+above it stops being a repository. The same holds inside a folder a walk skips (`node_modules`,
+`vendor` and other build output, and hidden folders): a walk of the directory above never looks
+there, so it neither tags nor drops what an index root inside one finds. A repository cloned into an indexed folder before you trust it is not tagged
 when you do, and one cloned while a folder is trusted stays tagged if you stop trusting the
 folder and trust it again. Trust takes a walk just before it trusts or stops trusting a folder,
 so a clone made since the last walk is judged by the trust it landed under. That walk also covers
 the folder itself, as deep as walks have gone there before, when the index does not reach that far
 inside it: out of the index, or below a depth limit lowered since. If part of the folder that was
 searched before cannot be read just then, or a folder above it cannot, trusting it is refused,
-naming what could not be read. Stopping trust is never refused for that. It marks the folder:
+naming what could not be read. Stopping trust is never refused for that. It marks the folder, if a trusted folder still covers it then:
 the next walk that searches all of it - every part readable, as deep as walks have gone there
 before - treats anything new it finds there as having landed while the folder was trusted. That
 covers a part that could not be read, and a clone made after the walk passed its directory but

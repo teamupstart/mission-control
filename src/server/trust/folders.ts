@@ -33,6 +33,7 @@ import { repoFirstSeen, unseenArrivalAt } from "../repo-first-seen.ts";
 import { getWorkflowPolicy, patchWorkflowPolicy } from "../workflows/config.ts";
 import {
   broadAllowlistEntryRefusal,
+  isConfirmedRepository,
   isFolderDirectory,
   newBroadAllowlistEntryRefusal,
   validateTrustedFolder,
@@ -275,11 +276,11 @@ export function changeGrants(changes: readonly { grant: TrustedFolderGrant; add:
  * (`setArrivalTrustSource`).
  */
 export function trustedFolderCoverage(): (repo: string) => boolean {
-  // Folder entries only, by the rule the grants route walks for (`isFolderDirectory`): a
-  // repository's own entry is never a trusted folder, so a clone nested below a granted
-  // repository is not an arrival into one.
+  // Folder entries only: a repository's own entry is never a trusted folder, so a clone nested
+  // below a granted repository is not an arrival into one. An entry that cannot be read just now
+  // is not confirmed a repository, and keeps counting as the folder it was trusted as.
   const entries = [...new Set(TRUSTED_FOLDER_GRANTS.flatMap((grant) => STORES[grant].read().map(stripTrailingSlash)))]
-    .filter(isFolderDirectory);
+    .filter((entry) => !isConfirmedRepository(entry));
   return (repo) => {
     const own = stripTrailingSlash(repo);
     return cwdAllowlisted(own, entries.filter((entry) => entry !== own));

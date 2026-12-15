@@ -330,7 +330,7 @@ export const workerLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): H
   // A task keeps its session id after the session ends, so a finished worker is still found.
   const task = deps.registry.listTasks().find((t) => t.sessionId === workerId);
   if (!task) return refuse(c, 404, `no worker session ${workerId}`, WORKER_LAUNCH_CONTEXT_CODES.unknownSession);
-  const gate = reach(deps, outcome.resolved, task.id, false);
+  const gate = reach(deps, outcome.resolved, task.id, false, { narrow: true });
   if (!gate.ok) {
     const code = gate.status === 403 ? WORKER_LAUNCH_CONTEXT_CODES.notDispatchedByCaller : WORKER_LAUNCH_CONTEXT_CODES.sessionNotLive;
     return refuse(c, gate.status, gate.error, code);

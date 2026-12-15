@@ -349,7 +349,7 @@ test("action deliveries retain their complete packet budget without enlarging ot
 // ---- the continuation transaction ----------------------------------------------------------
 
 /** A run with one submission, one waiting action attempt, and its delivered packet. */
-function seedWaitingAction(now = 100): {
+function seedWaitingAction(now = 100, pullRequest = false): {
   runId: string;
   submissionId: string;
   attemptId: string;
@@ -389,10 +389,10 @@ function seedWaitingAction(now = 100): {
       description: "",
       promptMarkdown: "# Tidy\n",
       requiredSkillId: null,
-      completion: { kind: "session_turn" },
+      completion: { kind: pullRequest ? "pull_request" : "session_turn" },
     },
     sessionActionState: {
-      wait: "preparing",
+      wait: pullRequest ? "awaiting_pull_request" : "preparing",
       deliveryId: null,
       anchor: null,
       pickedUpAt: null,
@@ -406,6 +406,32 @@ function seedWaitingAction(now = 100): {
   });
   return { runId, submissionId, attemptId: attempt.id };
 }
+
+test("PR recheck scopes a missing or explicit attempt ID to the current submission", () => {
+  const { runId, submissionId, attemptId } = seedWaitingAction(100, true);
+  const earlier = store.getAttempt(attemptId)!;
+  store.setRunState(runId, "waiting_for_action", "session_action", {}, 200);
+  db.prepare(
+    `INSERT INTO workflow_submissions (id, run_id, round, segment, mode, trigger_source,
+       trigger_key, evidence_fingerprint, context_json, evidence_json, status, created_at, updated_at)
+     VALUES ('s2', ?, 2, 0, 'full_workflow', 'manual', 'manual:r1:2', 'f2', '{}', '{}', 'running', 200, 200)`,
+  ).run(runId);
+  store.insertAttempt({
+    id: "a2", submissionId: "s2", nodeId: earlier.nodeId, attempt: 1, state: "waiting", persona: null,
+    sessionAction: earlier.sessionAction!, sessionActionState: store.sessionActionState(earlier)!,
+    inputFingerprint: "f2:act", now: 200,
+  });
+  assert.equal(store.getAttempt(attemptId)?.submissionId, submissionId);
+  assert.deepEqual(store.listWaitingActionAttempts(runId).map(attempt => attempt.id), [attemptId, "a2"]);
+  const run = store.getRun(runId)!;
+  const latest = store.latestSubmissionIdentity(runId)!;
+  assert.equal(latest.id, "s2");
+  assert.deepEqual(store.sessionActionPullRequestRecheck(run, { submissionId: latest.id }),
+    { kind: "available", attemptId: "a2" });
+  assert.deepEqual(store.sessionActionPullRequestRecheck(run, { submissionId: latest.id, attemptId: "a2" }),
+    { kind: "available", attemptId: "a2" });
+  assert.equal(store.sessionActionPullRequestRecheck(run, { submissionId: latest.id, attemptId }), null);
+});
 
 test("a reservation happens exactly once, however many times it is retried", () => {
   const { runId, submissionId, attemptId } = seedWaitingAction();

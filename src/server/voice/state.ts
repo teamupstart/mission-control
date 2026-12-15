@@ -1095,6 +1095,9 @@ export class VoiceStateStore {
       shellMicrophone: registration?.microphone ?? null,
     });
     const capabilities: VoiceCapabilities = report ? knownVoiceCapabilities(report.capabilities) : {};
+    // A shell can report the permission without repeating it in the optional capability map.
+    // Keep the source of a blocking denial visible even when the listener has a grant.
+    if (registration?.microphone === "denied") capabilities.microphone = { available: false, reason: "denied" };
     // `listener` is the daemon's own reading and nobody else's: a shell's claim about it is
     // dropped, or a report could say a listener runs while `reasons` says none has said hello.
     // It is present for a live hello, or for a hello the daemon refused, which is how the state
@@ -1180,6 +1183,7 @@ export class VoiceStateStore {
         lastAudition: manager.lastAudition, catalog, model },
       modeVersion: { source: this.source, revision: this.modeRevision },
       reasons,
+      ...(captureHello && { listenerMicrophone: captureHello.microphone }),
       capabilities,
       configuredHotkey: config.hotkey,
       ...(trial && (now < trial.expiresAt

@@ -423,7 +423,7 @@ test("a session bound to a task while the repository lookup was awaited is refus
   }
 });
 
-test("task rules: a home session sees its repository, the cli names one and answers only mctl tasks", () => {
+test("task rules: the narrow read rule scopes the worker route and the cli; a home session follows and messages any task", () => {
   const home1 = { surface: "home-session" as const, sessionId: "s", repoRoot: repo };
   const cli = { surface: "cli" as const, repoRoot: repo };
   const own = { originSurface: "home-session" as const, originRepo: repo };
@@ -431,6 +431,7 @@ test("task rules: a home session sees its repository, the cli names one and answ
   const mctl = { originSurface: "mctl" as const, originRepo: repo };
   const dashboard = { originSurface: null, originRepo: null };
 
+  // The narrow rule, kept for the worker-id launch-context route and the command line.
   assert.equal(sessions.canReadTask(home1, own), null);
   assert.equal(sessions.canReadTask(home1, mctl), null);
   assert.equal(sessions.canReadTask(home1, other)?.status, 403);
@@ -440,15 +441,21 @@ test("task rules: a home session sees its repository, the cli names one and answ
   assert.equal(sessions.canReadTask(home1, other, { residentVisible: true }), null, "a resident run the session can see");
   assert.equal(sessions.canAnswerTask(home1, own), null);
 
+  // The follow and message rule: the inbox is global, so a home session reaches every origin.
+  for (const task of [own, other, mctl, dashboard]) {
+    assert.equal(sessions.canFollowTask(home1, task), null);
+    assert.equal(sessions.canMessageTask(home1, task), null);
+  }
+
   assert.equal(sessions.canReadTask(cli, own), null, "the cli reads home-session tasks of the named repository");
   assert.equal(sessions.canReadTask(cli, mctl), null);
   assert.equal(sessions.canReadTask(cli, other)?.status, 403);
   assert.equal(sessions.canReadTask(cli, dashboard)?.status, 403);
+  assert.equal(sessions.canFollowTask(cli, dashboard)?.status, 403, "the cli follow rule is its read rule");
+  assert.equal(sessions.canFollowTask(cli, other)?.status, 403);
   assert.equal(sessions.canAnswerTask(cli, mctl), null);
   assert.equal(sessions.canAnswerTask(cli, own)?.status, 403, "the cli never answers a home session's task");
   assert.equal(sessions.canMessageTask(cli, mctl)?.status, 403, "the cli never messages a session");
-  assert.equal(sessions.canMessageTask(home1, own), null);
-  assert.equal(sessions.canMessageTask(home1, other)?.status, 403);
 });
 
 test("task rules: a session outside a repository reads its own tasks and not another such session's", () => {
@@ -460,6 +467,7 @@ test("task rules: a session outside a repository reads its own tasks and not ano
   assert.equal(sessions.canMessageTask(bare, mine), null);
   assert.equal(sessions.canReadTask(bare, theirs)?.status, 403);
   assert.match(sessions.canReadTask(bare, theirs)?.reason ?? "", /outside a repository/);
+  assert.equal(sessions.canFollowTask(bare, theirs), null, "a session outside a repository still follows the global inbox");
   assert.equal(sessions.canReadTask(bare, { originSurface: "home-session", originRepo: repo, originSessionId: "s-other" })?.status, 403,
     "another session's repository task is not read from outside a repository");
   assert.equal(sessions.canReadTask(bare, { originSurface: "home-session", originRepo: repo, originSessionId: "s-bare" }), null,

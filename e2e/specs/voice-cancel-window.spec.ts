@@ -96,7 +96,7 @@ test("Settings > Voice > Cancel window offers 0.5 s and 1 s, persists across rel
   }
 });
 
-test("0.5-second, 1-second and Off cancel windows drive countdown display, spoken cancellation, and eventual delivery and answer submission", async ({ dashboard: page, context, daemon }) => {
+test("0.5-second, 1-second and Off cancel windows drive countdown display, spoken cancellation, and eventual delivery and answer submission", async ({ dashboard: page, browser, daemon }) => {
   await setupCards(page, daemon, 0.5);
   const steve = await runningAgent(page, daemon, "Steve");
 
@@ -120,7 +120,8 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
 
   // 0.5 s floating pill: cancel immediately after arming, while holding the pill's outcome frame
   // and pausing its clock so text, geometry, and evidence capture never race the 500 ms deadline.
-  const pill = await context.newPage();
+  // Playwright clocks affect the whole context. Keep the dashboard's later countdown live.
+  const pill = await browser.newPage();
   try {
     await pill.addInitScript(() => {
       const NativeEventSource = window.EventSource;
@@ -140,10 +141,13 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
         }
       };
     });
-    await pill.clock.install();
+    // Freeze before navigation. Starting behind the target keeps pauseAt forward-only
+    // even when the browser clock ticks ahead of the test runner.
+    const pauseTime = Date.now();
+    await pill.clock.install({ time: pauseTime - 60_000 });
+    await pill.clock.pauseAt(pauseTime);
     await pill.goto(`${daemon.baseURL}/#/voice/pill`);
     await expect(pill.locator(".voice-pill")).toBeVisible();
-    await pill.clock.pauseAt(Date.now());
     await say(daemon, "Steve, pill half second", { id: "pill-half" });
     await say(daemon, "cancel");
     const ring = pill.locator(".vc-ring");

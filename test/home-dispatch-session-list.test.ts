@@ -5,9 +5,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { runCli } from "../src/cli/index.ts";
 import type { ResidentRunSummary } from "../src/shared/residents.ts";
 import type { Session } from "../src/shared/types.ts";
-import { mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { meta, mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -114,6 +115,49 @@ test("the real route lists seeded sessions in order, with names, resident profil
   assert.deepEqual(rows.map((r) => r.name), ["Granite", "asking-session", "resident-session"]);
   assert.deepEqual(rows.map((r) => r.needsYou), [true, true, false]);
   assert.equal(rows[2]!.task, "Dependency Watcher", "a resident's TASK is its profile name");
+});
+
+test("mctl ls --json shows launch effort on the first read, prefers reported effort, and omits missing effort", async (t) => {
+  setFlag(true);
+  const launched = mkSession({
+    id: "s-launch-effort", agent: "codex", state: "starting", repoRoot: repoA, meta: null,
+    task: mkTaskSummary({ id: "t-launch-effort", kind: "ship" }),
+  });
+  const withoutEffort = mkSession({ id: "s-no-effort", agent: "codex", repoRoot: repoA, meta: null });
+  registry.upsertTask(mkTask({
+    id: "t-launch-effort", agent: "codex", repoRoot: repoA, sessionId: launched.id, status: "running", effort: "low",
+  }));
+  const start = seeded.length;
+  seeded.push(launched, withoutEffort);
+  t.after(() => {
+    seeded.splice(start, 2);
+    registry.removeTask("t-launch-effort");
+  });
+
+  const listJson = async () => {
+    let stdout = "";
+    let stderr = "";
+    const exit = await runCli(["ls", "--json"], {
+      stdout: (chunk) => { stdout += chunk; },
+      stderr: (chunk) => { stderr += chunk; },
+      env: { MISSION_API_TOKEN: authed["x-harness-token"] },
+      cwd: repoA,
+      stdinIsTty: false,
+      fetch: async (url, init) => app.request(url, { ...init, headers: { ...init?.headers, host: authed.host } }),
+    });
+    assert.equal(exit, 0, stderr);
+    return SessionListSchema.parse(JSON.parse(stdout)).sessions;
+  };
+
+  const firstRead = await listJson();
+  assert.equal(firstRead.find((row) => row.sessionId === launched.id)?.effort, "low");
+  const missing = firstRead.find((row) => row.sessionId === withoutEffort.id);
+  assert.ok(missing);
+  assert.equal(Object.hasOwn(missing, "effort"), false);
+
+  launched.meta = meta({ thinkingLevel: null, nativeEffort: "high" });
+  const afterReport = await listJson();
+  assert.equal(afterReport.find((row) => row.sessionId === launched.id)?.effort, "high");
 });
 
 test("the real route filters by repo name, repo path, here, state and provider, combining as AND", async () => {

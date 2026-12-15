@@ -231,7 +231,8 @@ test("the panel offers two checkboxes only while the flag is on, and its preview
   assert.ok(!boxes.includes("checked"), "a style is on by default");
   for (const label of ["Subtitle", "Expanding chip"]) assert.ok(boxes.includes(`${label}</label>`), `no ${label} checkbox`);
   assert.match(none, /<span class="tile-name"[^>]*>&quot;Scout&quot;<\/span>/, "the preview is not titled by the call sign");
-  assert.ok(!none.includes("tile-name-sub"));
+  // The ordinary session beside the resident has its own call sign subtitle.
+  assert.ok(!none.includes('class="tile-name-sub"'), "the resident has a subtitle with both styles off");
 
   const both = await withStyles(["subtitle", "chip"], () => withFlags(true, LISTENING_PANEL));
   const checked = both.slice(both.indexOf('aria-label="Board card: Resident name with call sign"'));

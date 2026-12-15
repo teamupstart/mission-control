@@ -81,7 +81,15 @@ async function speakerOf(daemon: DaemonHandle, session: Session): Promise<Speake
 test("the call sign switch persists, and every spoken line starts with the speaker's call sign only while it is on", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await enableVoice(daemon);
-  // Without the Spoken inbox announcements preview the switch is absent, like the other preview switches.
+  // Spoken inbox announcements is on by default. With it switched off the switch is absent, like the
+  // other spoken-reply switches.
+  const announcementsOff = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "voice-spoken-replies", enabled: false }) });
+  expect(announcementsOff.ok).toBe(true);
+  // Replies in the inbox is on by default and would add "More is in your inbox." to the lines below.
+  const repliesOff = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "voice-inbox-replies", enabled: false }) });
+  expect(repliesOff.ok).toBe(true);
   await openVoiceTab(page, "Spoken replies", daemon.baseURL);
   const replies = page.getByRole("region", { name: "Spoken replies" });
   await expect(replies.getByRole("checkbox", { name: "Speak replies aloud", exact: true })).toBeVisible();

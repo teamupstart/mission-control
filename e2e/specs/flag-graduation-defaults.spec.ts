@@ -97,7 +97,7 @@ test("a resident's saved name style shows on its Board card without switching th
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await untouched(daemon);
-  // Voice is its own preview; it is what puts a call sign on a resident's card at all.
+  // Voice supplies the call sign. Use the fixture's opening-name routing for this card test.
   await enableVoice(daemon);
   const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", description: "Cuts the weekly release", referenceName: "Marlowe" },

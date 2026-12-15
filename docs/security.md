@@ -44,8 +44,10 @@ every egress guard the read path applies applies here unchanged.
 
 ## Voice routing
 
-With the `voice` preview on, a spoken sentence that names alone cannot settle goes to one model
-step ([Voice addressing](voice.md#the-model-step)). Each model asked receives the spoken sentence
+Voice is available by default. Ambiguous speech stays local for manual selection until you
+explicitly turn on **Voice addressing** or choose [Allow model routing](voice.md#the-model-step).
+This applies to both key providers and the signed-in routing job, including after an upgrade.
+Each model asked receives the spoken sentence
 as text. To resolve an unclear name, it receives the candidate names and compares their sound.
 Task titles and resident descriptions stay out of the request. To distinguish a split from a
 mention, it receives the first and later names and the location of the later name in the
@@ -53,18 +55,18 @@ sentence when available. For a spoken answer to a card, it receives the card que
 offered option labels and any option details. Session transcripts and files stay out of these
 requests. Audio stays with the listener.
 
-- **A decision model** (OpenAI Decisions or Jev) receives it over HTTPS when one is in use. **A
-  key in the environment is enough**: with **Settings → Voice → Decision model** on Automatic,
-  `OPENAI_API_KEY` or `TYPESAFE_API_KEY` in the daemon's environment switches it on with no other
-  step, which is how an organization enables it with one variable. Settings names the provider in
+- **A decision model** (OpenAI Decisions or Jev) receives it over HTTPS when one is in use.
+  After opt-in, **Automatic** can use `OPENAI_API_KEY` or `TYPESAFE_API_KEY` from the
+  daemon's environment if neither key was saved in Settings. Settings names the provider in
   use and says what is sent to it, so a key picked up from the environment is not hidden. Choose
   **Off** there to stop it; nothing is sent to either provider while it is Off, whatever keys
   exist. A provider chosen by name is only ever sent its own key. The daemon rejects HTTP
   redirects from the provider or its configured gateway. A gateway must use HTTPS unless its
   address is loopback, where plain HTTP is allowed for a local stand-in. Gateway URLs may include
   a path prefix. Query strings and fragments are rejected.
-- **The `voice-routing` job** runs on the provider the agents use, through the CLI already logged
-  in on this machine, the same way every background job does, with tools disabled.
+- **The `voice-routing` job** can use signed-in Codex with tools disabled after opt-in,
+  including when there is no key, **Decision model** is **Off**, or the key provider fails.
+  Turn **Voice addressing** off in **Feature flags > Advanced** to stop both paths and Voice.
 
 ### Saved voice decision keys
 

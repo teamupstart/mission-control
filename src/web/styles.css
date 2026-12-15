@@ -32345,7 +32345,7 @@ span.line-run-prov {
 }
 
 /* ---- detail tab strip: responsive ladder ----
-   Four rungs, each shedding the least useful ink first, so the strip stays ONE row on a
+   Five rungs, each shedding the least useful ink first, so the strip stays ONE row on a
    pane narrow enough that five tabs, three toolbar buttons and Foreman do not fit across it.
 
    WHICH rungs apply is decided by `fitDetailTabs` in `detailTabsLadder.ts`, which MEASURES:
@@ -32433,6 +32433,18 @@ span.line-run-prov {
 }
 .detail-tabs[data-rung~="4"] .foreman-rail {
   padding: 4px 7px;
+}
+/* Rung 5: the tabs tighten their own padding, keeping every word. Last because the tabs are
+   what this row is: everything else has already gone to its glyph. It exists for the speaker
+   menu, which voice on by default puts on every session - about 50px the four rungs above
+   could not find on a 1160px window with Linux's wider fonts. Six tabs at 8px instead of 13px
+   give back 60px. The underline follows the padding so it still spans the word. */
+.detail-tabs[data-rung~="5"] .detail-tab {
+  padding-inline: 8px;
+}
+.detail-tabs[data-rung~="5"] .detail-tab.on::after {
+  left: 4px;
+  right: 4px;
 }
 
 .detail-body {

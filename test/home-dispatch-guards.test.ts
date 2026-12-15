@@ -243,8 +243,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The automation spend validator now lists voice:form-fill among its accepted roles.
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
+  // The oracle pins Voice off for stable listener state. GET /api/feature-flags reflects that
+  // override. The default-on spoken replies flag exposes the two speaker routes and /mcp/spoken-reply.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "e1a250dd229fa8297975c4a810a2c90664df476434fecb6a36dee20723d4b944");
+    "821120d8186c968aa576f11ce098fadfa603888204e0dbd8ac13c72d149b8551");
 });
 
 function sourceFiles(dir: string): string[] {

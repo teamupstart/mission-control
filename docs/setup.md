@@ -114,7 +114,7 @@ The row links to [Running Mission Control at Upstart](upstart.md), which include
 plugin installation, sign-in, restart, daemon certificate, and verification steps. Machines
 without the plugin remain free of Upstart-specific setup chrome.
 
-The **Voice** family appears only while the **Voice addressing** preview is on. The panel
+The **Voice** family appears while the **Voice addressing** flag is on, which it is by default. The panel
 re-reads the machine when that flag changes. **Microphone access** reads the permission the voice listener or the desktop app last
 reported, reads **Not checked yet** until one has, and says where macOS keeps the switch.
 **Voice speech model** reads **Missing** with **Download** while the model is not on disk.

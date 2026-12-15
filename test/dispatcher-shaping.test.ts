@@ -45,6 +45,8 @@ const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { updateStandingInstructions, standingInstructionsView } = await import("../src/server/instructions/config.ts");
 const { HARNESSES } = await import("../src/server/harness/index.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
+// The request-line cases below have a session voice able to speak (`operatorRequestsMarked`).
+await (await import("./helpers/spoken-answers.ts")).assumeSpokenAnswersPossible();
 const shapingStore = await import("../src/server/shaping/index.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { setAppConfig } = await import("../src/server/db.ts");

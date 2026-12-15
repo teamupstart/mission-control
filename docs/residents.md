@@ -19,7 +19,7 @@ Open **Residents** from the ⌘K palette, with **Shift+A**, from **Manage reside
 
 | Section | What it decides | Default |
 |---|---|---|
-| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** preview on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
+| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** flag on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
 | Mode | **Keeps working on a loop** or **Wakes only when I talk to it**; see [On-call residents](#on-call-residents) | wakes only when you talk to it, for a new profile |
 | Persona | The Library Persona whose guidance becomes the resident's standing role | none |
 | Board presence | The marker color, its label, and **Pin to top of column** | first color, label from the name, pinned |
@@ -64,8 +64,8 @@ preview off, a saved reference name is kept but names nothing. Its field
 checks the name as you type, with the same warnings and meter as a session's call sign, and never
 blocks a save. Cleared, it is saved blank, which means none.
 
-The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** previews
-on) is the voice the resident uses for direct answers, work acknowledgments and inbox announcements. Choose from the
+The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** flags
+on, as they are by default) is the voice the resident uses for direct answers, work acknowledgments and inbox announcements. Choose from the
 ten built-in Mission Control voices F1 to F5 and M1 to M5. A change applies at the next launch.
 A running resident keeps the voice it launched with. A profile with no choice shows **Assigned**
 and uses a voice drawn once at random for that profile. The **Mute** box beside the voice picker

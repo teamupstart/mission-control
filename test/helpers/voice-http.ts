@@ -88,6 +88,11 @@ beforeEach(async () => {
   voiceStateStore.reset();
   rmSync(join(home, "voice/capture-grants"), { recursive: true, force: true });
   applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+  // These routing tests are written for the opening-name rule. Prefix recovery and card fill are
+  // on by default, so the harness switches both off, as an operator can; a test that covers one
+  // switches it on itself.
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-prefix-recovery", enabled: false });
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-card-fill", enabled: false });
   await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
     body: JSON.stringify({ listeningMode: "always-on", muted: false, cancelWindow: { enabled: true, seconds: 1 } }) });
   const hello = await post("/voice/listener/hello", { backend: "fluidaudio", version: VOICE_LISTENER_PROTOCOL_VERSION,

@@ -109,7 +109,7 @@ to keep **Commander**, or save a name. Change [Your name](docs/voice.md#your-nam
 
 ## Speaker overlay
 
-The [Speaker overlay preview](docs/voice.md#speaker-overlay-preview) shows the speaking session's
+The [Speaker overlay](docs/voice.md#speaker-overlay-preview), on by default, shows the speaking session's
 call sign in the top right of the dashboard. Optional live captions start off.
 
 ## The board

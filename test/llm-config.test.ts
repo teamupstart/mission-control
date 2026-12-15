@@ -1,5 +1,6 @@
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag } from "../src/shared/feature-flags.ts";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
@@ -41,6 +42,7 @@ const {
 // one thing that needs every adapter loaded, and the resolvers deliberately do not.
 const { llmStatus } = await import("../src/server/llm/status.ts");
 const { liveLlmJobIds, LLM_JOB_IDS, LLM_JOB_SPECS } = await import("../src/shared/llm-jobs.ts");
+const defaultJobs = liveLlmJobIds(flag => resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS)).sort();
 const {
   CLAUDE_TRANSPORT_ENV_VAR,
   CLAUDE_TRANSPORTS,
@@ -223,7 +225,7 @@ test("the PATCH refuses what the config tolerates, so a typo is answerable", () 
 
 test("the status route carries every job, the runner, and the providers this build has", () => {
   const status = llmStatus();
-  assert.deepEqual(Object.keys(status.models).sort(), liveLlmJobIds(() => false).sort());
+  assert.deepEqual(Object.keys(status.models).sort(), defaultJobs);
   assert.deepEqual(
     status.runners.map((r) => r.id),
     [...LLM_RUNNER_IDS],
@@ -413,7 +415,7 @@ test("no reachable pair reaches a runner that cannot honour it", () => {
 test("the status route carries each job's provider beside its model, and Foreman's three fields still parse", () => {
   setLlmConfig({ runners: { goal: "codex" } });
   const status = llmStatus();
-  assert.deepEqual(Object.keys(status.jobRunners).sort(), liveLlmJobIds(() => false).sort());
+  assert.deepEqual(Object.keys(status.jobRunners).sort(), defaultJobs);
   assert.equal(status.jobRunners.goal?.id, "codex");
   assert.equal(status.jobRunners["task-title"]?.id, DEFAULT_LLM_RUNNER_ID);
   assert.equal(status.models.goal?.id, "gpt-6-luna", "the per-job model must use the per-job provider");

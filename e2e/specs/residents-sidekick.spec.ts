@@ -68,7 +68,7 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   await expect(shipped).toContainText(`${BUILTIN} ships with Mission Control and is read-only.`);
   await expect(shipped.getByRole("button", { name: "Save" })).toHaveCount(0);
   await expect(shipped.getByRole("button", { name: "Archive" })).toHaveCount(0);
-  await expect(shipped.getByLabel("Name")).toBeDisabled();
+  await expect(shipped.getByLabel("Name", { exact: true })).toBeDisabled();
   // The role is the built-in Sidekick Persona; the profile's own instructions ship empty.
   const persona = shipped.getByRole("combobox", { name: "Persona" });
   await expect(persona).toBeDisabled();

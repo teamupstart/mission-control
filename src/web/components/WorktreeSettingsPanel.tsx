@@ -1,4 +1,4 @@
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEASE_OWNED_SLOT_STATE_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "@shared/protocol.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { RECOVERY_DIFF_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
@@ -27,6 +27,7 @@ import { capacityGeometry, type CapacityGeometry } from "../lib/worktree-capacit
 import { BULK_SELECTION_LIMIT, changeSelection } from "../lib/worktree-selection.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { AutomaticCleanupSettings } from "./AutomaticCleanupSettings.tsx";
 
 export function bytes(value: number | null): string {
   if (value === null) return "size unknown";
@@ -997,6 +998,8 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
     setRefused(change.refused);
   }
   const leftoversEnabled = useFeatureFlag(LEFTOVER_CHECKOUTS_FLAG_ID);
+  const automaticCleanupEnabled = useFeatureFlag(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+  const automaticCleanup = automaticCleanupEnabled ? inventory?.automaticCleanup ?? null : null;
   const leftovers = leftoversEnabled ? inventory?.leftovers ?? null : null;
   const pendingPaths = useMemo(() => new Set(operations
     .filter((operation) => operation.state !== "failed")
@@ -1091,6 +1094,7 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
 
       {config && <RetentionSettings key={config.taskRetentionDays} days={config.taskRetentionDays} save={state.updateConfig} />}
       {config && managedCompletion && <RecoveryDiffRetentionSettings key={config.recoveryDiffRetentionDays} days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
+      {automaticCleanup && <AutomaticCleanupSettings key={automaticCleanup.holdDays} view={automaticCleanup} save={state.updateConfig} refresh={state.refresh} />}
 
       <section className="wt-group" data-anchor="worktrees/native-pools">
         <div className="settings-section-head wt-group-head">

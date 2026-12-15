@@ -38,6 +38,9 @@ import {
   taskResourceGeneration,
 } from "./task-resource-generation.ts";
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
+import { isTerminalTask } from "@shared/task-status.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "./feature-flags/index.ts";
 import type { Task } from "@shared/types.ts";
 
 function logRetentionOutcome(taskId: string, blocker?: string): void {
@@ -78,6 +81,9 @@ function logRetentionOutcome(taskId: string, blocker?: string): void {
 //    stays past due; a failure to clean it is never converted into another full window of life.
 
 export { isRetentionCandidate, taskResourceGeneration };
+
+/** The blocker report-only retention records on a due checkout that passed every read-only proof. */
+export const REPORT_ONLY_ELIGIBLE = "report only: checkout passed read-only eligibility checks";
 
 export function backgroundWorktreeCleanupMode(): "report-only" | "enforce" {
   return worktreeCleanupReportOnly() ? "report-only" : "enforce";
@@ -252,6 +258,12 @@ export const defaultRetentionCleanupDeps: Omit<RetentionCleanupDeps, "reclaim" |
  */
 export interface RetentionObserverDeps {
   destroyTerminalQuarantines?: () => Promise<void>;
+  /**
+   * Automatic worktree cleanup, run after every full pass (`schedule`) and every targeted pass a
+   * finishing task or departing session asked for (`task-end`). One scheduler for both: the sweep
+   * has no timer of its own, so it can never run against a half-finished retention pass.
+   */
+  afterPass?: (result: RetentionPassResult, trigger: "schedule" | "task-end") => Promise<void>;
   /** The in-memory task set. The registry's map, which startup reconciliation has filled. */
   listTasks: () => Task[];
   /** Authoritative re-read immediately before a write. SQLite, not the map. */
@@ -283,6 +295,13 @@ export interface RetentionObserverDeps {
      * window decides as it always did. Absent means no task is ever returned early.
      */
     earlyReturnBlocker?: (task: Task) => Promise<string | null>;
+    /**
+     * Null when a task whose window has ended may be returned. Otherwise the reason it is held
+     * instead: with automatic worktree cleanup on, a pool slot goes back at its deadline only on
+     * the same proof as an early return (clean and published), never archived and reset over
+     * local work. Absent means the window alone decides, as it always did.
+     */
+    windowReturnBlocker?: (task: Task) => Promise<string | null>;
   };
   cleanup?: RetentionCleanupDeps;
 }
@@ -308,14 +327,16 @@ export function createDaemonRetentionObserver(
   registry: Pick<Registry, "listTasks" | "refreshTaskAutomaticCleanup">,
   tasks: Pick<TaskManager, "backgroundWorktreeUseBlocker" | "backgroundWorktreeOccupancyBlocker" |
     "backgroundWorktreeReportOnly" | "backgroundWorktreeActivity" | "enqueueRetentionCleanup" |
-    "backgroundNativeEarlyReturnBlocker"> & Partial<Pick<TaskManager, "destroyTerminalQuarantines">>,
+    "backgroundNativeEarlyReturnBlocker" | "backgroundPoolSlotWindowBlocker"> & Partial<Pick<TaskManager, "destroyTerminalQuarantines">>,
   now = Date.now,
+  afterPass?: RetentionObserverDeps["afterPass"],
 ): TaskWorktreeRetentionObserver {
   const { retentionMs } = defaultRetentionObserverDeps;
   const reportOnlyBlocker = (task: Task, path: string) => tasks.backgroundWorktreeReportOnly(task, path);
   return new TaskWorktreeRetentionObserver({
     ...defaultRetentionObserverDeps,
     destroyTerminalQuarantines: tasks.destroyTerminalQuarantines?.bind(tasks),
+    afterPass,
     // Orphan-aware: the default Git probe, plus the orphaned-checkout class. The same probe
     // re-reads the checkouts inside TaskManager's guards.
     probe: (task) => tasks.backgroundWorktreeActivity(task),
@@ -329,6 +350,9 @@ export function createDaemonRetentionObserver(
         && row.unownedSince !== null
         && (early === true || worktreeRetentionCutoff(row.lastChangedAt, row.unownedSince, retentionMs()) <= now()),
       earlyReturnBlocker: (task) => tasks.backgroundNativeEarlyReturnBlocker(task),
+      windowReturnBlocker: (task) => featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)
+        ? tasks.backgroundPoolSlotWindowBlocker(task)
+        : Promise.resolve(null),
       get reportOnlyBlocker() {
         return backgroundWorktreeCleanupMode() === "report-only" ? reportOnlyBlocker : undefined;
       },
@@ -348,6 +372,8 @@ export interface RetentionPassResult {
   outcomes: Record<string, number>;
   /** Per due-task cleanup result, keyed by the transition it produced. */
   cleanups: Record<string, number>;
+  /** The tasks whose checkouts this pass returned, and whether they held only pool slots. */
+  reclaimed: Array<{ taskId: string; poolOnly: boolean }>;
 }
 
 export class TaskWorktreeRetentionObserver {
@@ -454,8 +480,17 @@ export class TaskWorktreeRetentionObserver {
             taskOwesWorktreeReturn(task)) ids.add(task.id);
       }
     }
-    if (ids.size) await this.runPass(ids);
+    const result = ids.size ? await this.runPass(ids, false) : { observed: 0, pruned: 0, outcomes: {}, cleanups: {}, reclaimed: [] };
     if (scan && !this.stopped) await this.deps.destroyTerminalQuarantines?.();
+    if (!this.stopped) await this.afterPass(result, "task-end");
+  }
+
+  private async afterPass(result: RetentionPassResult, trigger: "schedule" | "task-end"): Promise<void> {
+    try {
+      await this.deps.afterPass?.(result, trigger);
+    } catch (error) {
+      console.error("[retention] automatic cleanup sweep failed:", error);
+    }
   }
 
   /**
@@ -485,9 +520,10 @@ export class TaskWorktreeRetentionObserver {
    * first means the observation loop never spends a Git probe on a task whose row is about to
    * be dropped anyway.
    */
-  async runPass(only?: ReadonlySet<string>): Promise<RetentionPassResult> {
+  async runPass(only?: ReadonlySet<string>, sweep = !only): Promise<RetentionPassResult> {
     const outcomes: Record<string, number> = {};
     const cleanups: Record<string, number> = {};
+    const reclaimed: RetentionPassResult["reclaimed"] = [];
     let pruned = 0;
     // A targeted pass only ever observes the tasks it was asked about; the full pass prunes.
     for (const id of only ? [] : this.deps.listOrphans()) {
@@ -514,6 +550,7 @@ export class TaskWorktreeRetentionObserver {
           if (!observed.due) continue;
           const cleanup = await this.reclaimDue(observed.due);
           if (cleanup) cleanups[cleanup] = (cleanups[cleanup] ?? 0) + 1;
+          if (cleanup === "reclaimed") reclaimed.push({ taskId: task.id, poolOnly: holdsOnlyNativeLeases(task) });
         } catch (error) {
           outcomes.failed = (outcomes.failed ?? 0) + 1;
           logRetentionOutcome(task.id, `retention observation or cleanup failed (${readFailureClass(error)})`);
@@ -526,7 +563,9 @@ export class TaskWorktreeRetentionObserver {
     );
     await Promise.all(workers);
     if (!only && !this.stopped) await this.deps.destroyTerminalQuarantines?.();
-    return { observed: candidates.length, pruned, outcomes, cleanups };
+    const result = { observed: candidates.length, pruned, outcomes, cleanups, reclaimed };
+    if (sweep && !this.stopped) await this.afterPass(result, only ? "task-end" : "schedule");
+    return result;
   }
 
   /**
@@ -615,7 +654,7 @@ export class TaskWorktreeRetentionObserver {
       }
       const protectedAgain = departure.useBlocker(current);
       if (protectedAgain) return hold(protectedAgain);
-      const blocker = reason ?? "report only: checkout passed read-only eligibility checks";
+      const blocker = reason ?? REPORT_ONLY_ELIGIBLE;
       this.deps.record({
         taskId: task.id, generation: after, fingerprint: null, now, retentionMs: this.deps.retentionMs(),
         reason: blocker,
@@ -648,6 +687,17 @@ export class TaskWorktreeRetentionObserver {
         outcome: result.outcome,
         due: { taskId: task.id, generation: after, fingerprint: fingerprint.digest, row, early: true },
       };
+    }
+    const windowBlocker = departure?.windowReturnBlocker ? await departure.windowReturnBlocker(current) : null;
+    if (windowBlocker) {
+      // Held, not forced: the deadline stays where it is, and the reason is what Settings and
+      // the sweep's summary report until the work is published or the operator acts.
+      this.deps.record({
+        taskId: task.id, generation: after, fingerprint: null, now, retentionMs: this.deps.retentionMs(),
+        reason: windowBlocker,
+      });
+      logRetentionOutcome(task.id, windowBlocker);
+      return { outcome: result.outcome, due: null };
     }
     return {
       outcome: result.outcome,
@@ -906,10 +956,10 @@ export function subscribeNativeLeaseReturns(
   // nudges; without this each observation could ask for the next.
   const seen = new Map<string, string>();
   return registry.subscribe((event) => {
-    if (!enabled() || (event.type === "task_upsert" && event.source === "automatic_cleanup_summary")) return;
+    if (!enabled() || (event.type === "task_upsert" && event.source === "automatic_cleanup_summary") ||
+        (event.type === "worktrees_changed" && event.source === "automatic_cleanup")) return;
     if (event.type === "worktrees_changed" || event.type === "session_remove" ||
-        event.type === "workflow_run_upsert" || (event.type === "task_upsert" &&
-        (event.task.status === "done" || event.task.status === "cancelled"))) {
+        event.type === "workflow_run_upsert" || (event.type === "task_upsert" && isTerminalTask(event.task.status))) {
       // Let retention adopt any outstanding completion before the slot scan. Released
       // slots still need a scan even when there is no resource-holding task on the board.
       observer.nudge([], event.type === "task_upsert" ? event.task.id : null);

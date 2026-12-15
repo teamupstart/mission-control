@@ -28,7 +28,8 @@ function mergeConfig(current: WorktreesConfig, patch: WorktreesConfigPatch): Wor
     if (value.setupArgv === null) delete next.setupArgv;
     repositories[key] = next as WorktreesConfig["repositories"][string];
   }
-  return { ...current, ...patch, repositories } as WorktreesConfig;
+  const automaticCleanup = { ...current.automaticCleanup, ...patch.automaticCleanup };
+  return { ...current, ...patch, automaticCleanup, repositories } as WorktreesConfig;
 }
 
 export interface WorktreesState {

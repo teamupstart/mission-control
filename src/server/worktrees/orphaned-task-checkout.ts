@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { TaskRepoRef } from "@shared/task-repos.ts";
 import { envVar } from "../config.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { getWorktreesConfig } from "./config.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run, type RunResult } from "../util/exec.ts";
 import { removeTree } from "../util/remove-tree.ts";
@@ -48,7 +51,20 @@ const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Read on every call so a changed daemon environment applies to the next decision. */
 export function worktreeCleanupReportOnly(value = envVar("WORKTREE_CLEANUP_PREVIEW")): boolean {
-  return Boolean(value && value !== "enforce");
+  return Boolean(value && value !== "enforce") || automaticCleanupPausesRetention();
+}
+
+/**
+ * Automatic worktree cleanup's pause, which applies only as the operator answered it: with its
+ * preview on and **Dry run and Off also pause task worktree retention** answered yes, Dry run and
+ * Off hold every automatic return the way the report-only setting does, while retention keeps
+ * observing, so its clocks keep running. Answered no, retention is unchanged. Unanswered, Dry run
+ * and Off cannot be chosen at all (`automaticCleanupModeRefusal`), so this never decides it.
+ */
+export function automaticCleanupPausesRetention(): boolean {
+  if (!featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)) return false;
+  const { mode, pauseRetention } = getWorktreesConfig().automaticCleanup;
+  return pauseRetention === true && mode !== "on";
 }
 
 /**

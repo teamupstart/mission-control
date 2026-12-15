@@ -39,6 +39,8 @@ import {
 } from "./claim.ts";
 import { taskOwnerKey } from "./owners.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "./config.ts";
+import { InvalidSettingValue } from "../settings-dispatcher.ts";
+import { automaticCleanupModeRefusal } from "@shared/worktree-automatic-cleanup.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
 import {
   LegacyTreehouseService,
@@ -70,9 +72,20 @@ import {
   isLeftoverRequest,
   LeftoverRefusal,
   type LeftoverPlannedEntry,
+  type LeftoverDisposal,
   type LeftoverRequest,
   type WorktreeLeftovers,
 } from "./leftovers.ts";
+
+/** What one automatic leftover removal did. Reasons are the preview's own blockers. */
+export type AutomaticLeftoverOutcome =
+  | { kind: "acted"; targets: Array<{ id: string; path: string }> }
+  | { kind: "would-act"; targets: Array<{ id: string; path: string }> }
+  /**
+   * `targets` lists only what was already moved before a refusal: a blocked preview moves
+   * nothing. `needsOperator` marks a skip only a person can resolve, such as local work.
+   */
+  | { kind: "skipped"; reasons: string[]; targets: Array<{ id: string; path: string }>; needsOperator?: boolean };
 import {
   inspectWorktreeOccupancy,
   describeWorktreeOccupants,
@@ -457,6 +470,11 @@ export class WorktreeOperationsService {
   }
 
   private applyConfig(patch: WorktreesConfigPatch): WorktreesConfig {
+    if (patch.automaticCleanup) {
+      // The retention question is the operator's: Dry run and Off wait for its answer.
+      const refusal = automaticCleanupModeRefusal({ ...getWorktreesConfig().automaticCleanup, ...patch.automaticCleanup });
+      if (refusal) throw new InvalidSettingValue(refusal);
+    }
     const config = setWorktreesConfig(patch);
     this.tokens.clear();
     this.deps.notifyChanged();
@@ -472,6 +490,62 @@ export class WorktreeOperationsService {
   async leftoverInventory(): Promise<WorktreeLeftoversView | null> {
     if (!this.deps.leftovers || !featureEnabled(LEFTOVER_CHECKOUTS_FLAG_ID)) return null;
     return this.deps.leftovers.inventory();
+  }
+
+  /** Run `work` on the cleanup queue: after every cleanup accepted before it, before any after. */
+  exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(work);
+    this.queue = result.then(() => {}, () => {});
+    return result;
+  }
+
+  /** The same view for automatic worktree cleanup, which its own preview flag gates. */
+  async leftoverInventoryForSweep(): Promise<WorktreeLeftoversView | null> {
+    return this.deps.leftovers ? this.deps.leftovers.inventory() : null;
+  }
+
+  /**
+   * One automatic leftover removal, on the SAME ordered queue as every operator cleanup, so the
+   * two never race through one folder. It builds the ordinary preview from current state (every
+   * owner, process, Git and content check a person's preview runs), and a preview with any
+   * blocker, or with local files no commit holds, is skipped with its reason, never forced.
+   * `disposal` moves what is taken to the holding area instead of deleting it. Without a
+   * disposal it only reports what it would do (Dry run).
+   */
+  /** `beforeRemove` is asked right before each removal that bypasses the holding area. */
+  automaticLeftover(
+    request: LeftoverRequest, disposal: LeftoverDisposal | null, beforeRemove?: () => string | null,
+  ): Promise<AutomaticLeftoverOutcome> {
+    const run = async (): Promise<AutomaticLeftoverOutcome> => {
+      const leftovers = this.deps.leftovers;
+      if (!leftovers) return { kind: "skipped", reasons: ["leftover checkouts are not available"], targets: [] };
+      const part = await leftovers.preview(request, this.pendingPaths(null));
+      const targets = part.affected.map(({ id, path }) => ({ id, path }));
+      if (part.blockers.length > 0) return { kind: "skipped", reasons: part.blockers, targets: [] };
+      // Files no commit holds are uncommitted work. An operator's removal archives them after an
+      // acknowledgement; an automatic one never decides that for them, so it leaves the folder.
+      if (part.risks.some((risk) => risk.key === "local-files")) {
+        return {
+          kind: "skipped", targets: [], needsOperator: true,
+          reasons: ["it holds files no commit holds; review it in Settings > Worktrees > Leftover checkouts"],
+        };
+      }
+      if (!disposal) return { kind: "would-act", targets };
+      const removed: Array<{ id: string; path: string }> = [];
+      try {
+        await leftovers.execute(request, part.affected, part.plan, (target) => removed.push({ id: target.id, path: target.path }),
+          disposal, beforeRemove);
+      } catch (error) {
+        return { kind: "skipped", reasons: [error instanceof Error ? error.message : String(error)], targets: removed };
+      } finally {
+        // Only a move is news. A refusal that put everything back changed nothing on disk.
+        if (removed.length > 0) this.deps.notifyChanged();
+      }
+      return { kind: "acted", targets: removed };
+    };
+    const result = this.queue.then(run);
+    this.queue = result.then(() => {}, () => {});
+    return result;
   }
 
   /**

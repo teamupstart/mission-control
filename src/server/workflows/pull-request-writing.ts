@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import {
   PullRequestDraftSchema, PullRequestReviewBaseSchema,
-  type PullRequestDraft, type PullRequestDraftScope, type PullRequestReviewBase, type PullRequestWritingReadSchema,
+  type PullRequestDraft, type PullRequestDraftContestation, type PullRequestDraftScope, type PullRequestReviewBase, type PullRequestWritingReadSchema,
   type PullRequestWritingReadResultSchema, type StagePullRequestDraft,
 } from "@shared/pull-request-writing.ts";
 import type { Session } from "@shared/types.ts";
@@ -58,6 +58,7 @@ export interface PullRequestDraftCapture {
   value: PullRequestDraft | null | undefined;
   checkout?: PullRequestCandidateCheckout;
   replacesCheckoutCheckpoint?: boolean;
+  contestations?: PullRequestDraftContestation[];
 }
 
 function requireCandidateRestaging() {
@@ -511,12 +512,60 @@ export class WorkflowPullRequestWriting {
     if (anchor.id !== started.anchor.id || run?.id !== started.run?.id
       || scope.episode !== started.scope.episode || scope.checkout !== started.scope.checkout
       || scope.repoRoot !== started.scope.repoRoot) throw requireCandidateRestaging();
-    const staged = { candidate: input.candidate, candidateCheckout: { headOid, treeOid } };
+    const staged = {
+      candidate: input.candidate,
+      candidateCheckout: { headOid, treeOid },
+      ...(input.contestations?.length ? { contestations: input.contestations } : {}),
+    };
     if (run && binding && this.forRun(run, binding)) {
       this.store.updateRunPullRequestCandidate(binding.id, run.id, staged);
     } else {
-      this.store.writeStagedPullRequestDraft(anchor.id, { ...draft, ...staged });
+      const next = { ...draft, ...staged };
+      if (!input.contestations?.length) {
+        delete next.contestations;
+      }
+      this.store.writeStagedPullRequestDraft(anchor.id, next);
     }
+  }
+
+  /** Whether the run's live staged candidate or contestations differ from a frozen submission. */
+  draftChangedSince(run: WorkflowRun, binding: WorkflowBinding, submission: WorkflowSubmission): boolean {
+    const parsed = WorkflowContextSnapshotSchema.safeParse(submission.context);
+    if (!parsed.success || !parsed.data.pullRequestDraft) return false;
+    let current = null;
+    try {
+      current = this.forRun(run, binding);
+    } catch {
+      return false;
+    }
+    if (!current?.candidate) return false;
+    if (!isDeepStrictEqual(current.candidate, parsed.data.pullRequestDraft.candidate)) return true;
+    const liveContestations = current.contestations?.length ? current.contestations : undefined;
+    const frozenContestations = parsed.data.pullRequestDraftContestations?.length
+      ? parsed.data.pullRequestDraftContestations
+      : undefined;
+    return !isDeepStrictEqual(liveContestations, frozenContestations);
+  }
+
+  /** Whether the run's live staged candidate checkout proof matches a live repository probe. */
+  stagedCandidateMatchesProbe(
+    run: WorkflowRun,
+    binding: WorkflowBinding,
+    probe: { headOid?: string | null; headSha?: string | null; contentTreeOid?: string | null },
+  ): boolean {
+    if (probe.contentTreeOid === undefined) return true;
+    let current = null;
+    try {
+      current = this.forRun(run, binding);
+    } catch {
+      return true;
+    }
+    if (!current?.candidateCheckout) return true;
+    const head = probe.headOid ?? probe.headSha ?? null;
+    const { headOid, treeOid } = current.candidateCheckout;
+    const matchesHead = head === headOid || (probe.headOid === undefined && !!head && !!headOid
+      && (headOid.startsWith(head) || head.startsWith(headOid)));
+    return matchesHead && treeOid === probe.contentTreeOid;
   }
 
   needsDraftCheckout(run: WorkflowRun, binding: WorkflowBinding, version: WorkflowVersion | null, submission: WorkflowSubmission): boolean {
@@ -559,6 +608,7 @@ export class WorkflowPullRequestWriting {
     const prior = snapshotDraft(submission) === undefined ? undefined : WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence;
     const replacesCheckoutCheckpoint = !!prior && !candidateMatchesCheckout(draft.candidateCheckout, prior);
     return { checkout: draft.candidateCheckout, replacesCheckoutCheckpoint,
+      ...(draft.contestations?.length ? { contestations: draft.contestations } : {}),
       value: { repoSlot: scope.repoSlot, repoRoot: scope.repoRoot, checkout: scope.checkout,
       writing: draft.writing, candidate: draft.candidate } };
   }

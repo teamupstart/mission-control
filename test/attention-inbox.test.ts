@@ -134,10 +134,7 @@ test("the total counts ANSWERS owed, not rows, so a second question raises it", 
   assert.equal(two.total, 2);
 });
 
-test("a review whose session is gone is not listed - the live filter survives the fold", () => {
-  // The narrowing happens in App (`answerableReviews`), but the fold must not undo it by
-  // listing a review it was handed for a session it cannot see: the row would carry a name it
-  // does not have and an Open session that opens nothing.
+test("a review whose session is gone is not listed", () => {
   const result = fold({
     sessions: [mkSession({ id: "s-live" })],
     reviews: [
@@ -149,6 +146,39 @@ test("a review whose session is gone is not listed - the live filter survives th
   assert.equal(result.total, 1, "the count and the list agree, which is the whole property");
   const item = result.items[0];
   assert.equal(item?.kind === "session_reviews" && item.reviews.length, 1);
+});
+
+test("the Inbox joins questions beyond the visible fleet and honors each review's dismissal", () => {
+  const ordinary = mkSession({ id: "s-ordinary" });
+  const copilot = mkSession({ id: "s-copilot", name: "Copilot", pendingReviews: 3 });
+  const original = review({ id: "original", sessionId: copilot.id, waitMode: "message" });
+  const replacement = review({ id: "replacement", sessionId: copilot.id, waitMode: "message" });
+  const input = {
+    sessions: [ordinary],
+    reviewSessions: [ordinary, copilot],
+    ensembles: [],
+    reviews: [
+      original,
+      replacement,
+      { ...original, id: "withdrawn", status: "withdrawn" as const },
+      review({ id: "ordinary", sessionId: ordinary.id }),
+    ],
+    categories: { waitingOnYou: false },
+  };
+  const result = foldAttention(input);
+  const copilotRow = result.items.find((item) => item.kind === "session_reviews" && item.session.id === copilot.id);
+  assert.ok(copilotRow?.kind === "session_reviews");
+  assert.equal(result.items.length, 2);
+  assert.equal(result.total, 3);
+  assert.deepEqual(copilotRow.reviews.map((item) => item.id), [original.id, replacement.id]);
+
+  const [key] = attentionDismissalKeys(copilotRow);
+  const dismissed = new Map([[key!.itemId, key!.occurrence]]);
+  const after = foldAttention({ ...input, dismissed });
+  assert.equal(after.total, 2);
+  assert.deepEqual(after.items.flatMap((item) => item.kind === "session_reviews" ? item.reviews.map((review) => review.id) : []),
+    ["ordinary", "replacement"]);
+  assert.equal(foldAttention({ ...input, reviews: [], categories: undefined }).items.length, 0);
 });
 
 test("an ensemble member's question carries the run context that answering it needs", () => {

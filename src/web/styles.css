@@ -28448,6 +28448,31 @@ button.sc-row:focus-visible {
   border: 1px solid color-mix(in oklab, var(--idle) 35%, transparent);
   border-radius: 4px;
 }
+/* In a pick row the row's own gap already spaces the tag from the name. */
+.trust-pick .trust-new-tag {
+  margin-left: 0;
+}
+/* A folder row's "+N new" chip and its Mark seen link: a line of their own under the folder's
+   name, lined up with it past the caret and glyph (10 + 7 + 13 + 7px), so a long path is never
+   squeezed away and the chip sits in the same place whatever the path's length. */
+.trust-repo.trust-folder-c {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.trust-folder-arrivals {
+  display: flex;
+  flex: 0 0 100%;
+  align-items: center;
+  gap: 10px;
+  padding-left: 37px;
+}
+.trust-folder-arrivals .trust-new-tag {
+  margin-left: 0;
+  white-space: nowrap;
+}
+.trust-mark-seen {
+  font-size: 11px;
+}
 /* Below this the two panes cannot both hold their content side by side, so they stack - the
    add pane first, which keeps it at the top of the page rather than under the table. */
 @media (max-width: 1100px) {
@@ -47131,6 +47156,63 @@ button.vi { cursor: pointer; }
 
 .wt-empty-ordinals { margin-top: 6px; }
 
+/* ---- Settings > Worktrees > Automatic cleanup (preview). Rows reuse the legacy list. ---- */
+.wt-sweep { display: grid; gap: 10px; margin-top: 12px; }
+
+.wt-sweep-status {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 12px 0 0;
+}
+
+.wt-sweep .wt-sweep-status { margin: 0; }
+.wt-sweep-status strong { color: var(--fg); }
+
+.wt-sweep-tally {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  margin: 0;
+}
+
+.wt-sweep-tally > div {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+  padding: 9px 11px;
+}
+
+.wt-sweep-tally dt {
+  color: var(--dim);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-sweep-tally dd {
+  color: var(--fg);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  margin: 3px 0 0;
+}
+
+.wt-sweep-skip-class {
+  color: var(--muted);
+  font-size: 11.5px;
+  margin-left: 7px;
+  vertical-align: middle;
+}
+
+.wt-sweep-skip p strong { color: var(--fg); font-variant-numeric: tabular-nums; }
+.wt-sweep-errors { margin: 0; padding-left: 18px; }
+.wt-sweep-holding { margin-top: 12px; }
+.wt-sweep-holding .wt-legacy-list { margin-top: 8px; }
+.wt-sweep-more { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.wt-sweep-more .settings-hint { margin: 0; }
+
 /* A resident's mode: on a loop, or on call (`ResidentModeChip`, the editor's Mode card). */
 .resident-mode-chip {
   display: inline-block;
@@ -47651,3 +47733,16 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .background-service-note { color: var(--muted); font-size: 12px; }
 .background-service-actions { display: flex; gap: 8px; margin: 8px 0; }
 .background-service-consent li { margin-bottom: 8px; }
+
+/* Settings > Worktrees > Automatic cleanup: the retention question, asked before Dry run or Off. */
+.wt-sweep-ask {
+  background: var(--bg-2);
+  border: 1px solid color-mix(in oklab, var(--wt-attention) 34%, var(--border));
+  border-radius: 10px;
+  margin: 4px 0 12px;
+  padding: 11px 13px;
+}
+
+.wt-sweep-ask p { color: var(--muted); font-size: 12px; margin: 0; }
+.wt-sweep-ask p strong { color: var(--fg); }
+.wt-sweep-ask-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

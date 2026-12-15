@@ -3651,6 +3651,14 @@ export interface TeardownExtensions {
   unregistered?: (path: string) => Promise<"removed" | "absent" | "registered">;
   /** A refused home close is harmless when this positively proves the home absent. */
   homeAbsent?: () => Promise<boolean>;
+  /**
+   * Automatic worktree cleanup's reversible stage: move a disposable Git checkout that passed
+   * every automatic guard into the holding area with `git worktree move`, in place of
+   * `git worktree remove`. Throws to refuse, and the tree keeps its record. `beforeMove` is the
+   * return guard again, run by the holding area after its preparation and immediately before
+   * the move, so a process or a change arriving meanwhile refuses it.
+   */
+  holdCheckout?: (path: string, repoRoot: string, beforeMove: () => Promise<string | null>) => Promise<void>;
 }
 
 /**
@@ -3815,6 +3823,12 @@ async function teardownOneWorktree(
           `(provider treehouse, lease ${task.worktreeLeaseId ?? "missing"}): ${returned.reason}`,
       );
     }
+    return;
+  }
+  if (beforeReturn && extensions.holdCheckout) {
+    await extensions.holdCheckout(worktreePath, task.repoRoot, () => beforeReturn(worktreePath));
+    if (!(await pathAbsent(worktreePath))) throw new Error("the checkout's move to the holding area could not be verified");
+    manager?.reportCheckoutChange(worktreePath, "removed");
     return;
   }
   const removeOptions = beforeReturn ? ["--"] : ["--force"];

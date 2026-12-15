@@ -71,7 +71,7 @@ const roomToGrowPool: WorktreeRepositoryView = {
 };
 
 const inventory: WorktreeInventory = {
-  config: { taskRetentionDays: 30, recoveryDiffRetentionDays: 14, enabled: true, maxSlots: 16, repositories: { "/repo/mission-control/.git": { maxSlots: 16, setupArgv: ["npm", "install"] } } },
+  config: { taskRetentionDays: 30, recoveryDiffRetentionDays: 14, automaticCleanup: { mode: "on", holdDays: 3, pauseRetention: false }, enabled: true, maxSlots: 16, repositories: { "/repo/mission-control/.git": { maxSlots: 16, setupArgv: ["npm", "install"] } } },
   observedAt: 1,
   revision: "a".repeat(64),
   repositories: [overCapacityPool, roomToGrowPool],
@@ -106,7 +106,7 @@ const state: WorktreesState = {
   busy: false,
   operations: [],
   refresh: noop,
-  updateConfig: noop,
+  updateConfig: async () => ({ ok: true as const }),
   requestPreview: noop,
   executePreview: async () => true,
   discardPreview: () => {},

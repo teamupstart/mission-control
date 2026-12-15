@@ -213,7 +213,7 @@ export function AttentionInbox({
   onDismiss: (keys: readonly AttentionDismissalKey[]) => Promise<string | null>;
   /** Open a run's detail (the dossier, when it is parked on a decision). */
   onOpenEnsemble: (runId: string) => void;
-  /** Focus a session on the fleet. */
+  /** Open the session in its usual dashboard surface. */
   onOpenSession: (sessionId: string) => void;
   onOpenPipelineCommission?: (commissionId: string) => void;
   /** Show a Did not start row's failure where the fleet draws it. The inbox closes first. */
@@ -882,7 +882,7 @@ function InboxItem({
             facts={[relativeTime(item.reviews[0]?.createdAt ?? null), kind]}
             actions={
               <>
-                <Tooltip label="Focus this session on the fleet">
+                <Tooltip label="Open this session's conversation">
                   <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
                     Open session
                   </button>

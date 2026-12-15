@@ -175,6 +175,15 @@ export function approvable(item: HomeDispatchInboxItem): item is HomeDispatchInb
   return item.pending !== undefined && !item.pending.dashboardOnly && item.pending.kind === "plan" && Boolean(item.pending.revisionHash);
 }
 
+/**
+ * Whether the run's card has a fix the person can run from the pane. The one test for "this card
+ * needs attention for its run": a spent repair budget is a warning only when something can be done
+ * about it here.
+ */
+export function hasRunnableFix(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "fixes"> | undefined): boolean {
+  return (run?.fixes ?? []).some((fix) => fix.runnable);
+}
+
 /** The first eight characters of a plan revision, as v1 names one to the person. */
 export function shortRevision(revisionHash: string): string {
   return plain(revisionHash).slice(0, 8);

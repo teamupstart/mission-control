@@ -179,6 +179,7 @@ export interface HarnessOptions {
   publicationCheckoutRevision?: WorkflowManagerOptions["publicationCheckoutRevision"];
   readEvidenceProbe?: WorkflowManagerOptions["readEvidenceProbe"];
   readIntentSnapshot?: WorkflowManagerOptions["readIntentSnapshot"];
+  useFrozenIntentDecisions?: boolean;
   readPublishedCheckout?: WorkflowManagerOptions["readPublishedCheckout"];
   capturePullRequestCandidateCheckout?: WorkflowManagerOptions["capturePullRequestCandidateCheckout"];
   repositoryHeadOid?: string;
@@ -350,7 +351,7 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
       return { ok: true, pasted: true, submitVerified: options.submitVerified ?? true };
     }) as never,
     recordInjection: (() => {}) as never,
-    readContextRaw: async (_registry, binding) => {
+    readContextRaw: async (_registry, binding, _priorFeedback, _deliveredAnchors, frozenIntent) => {
       if (options.beforeReadContext) await options.beforeReadContext();
       const session = _registry.getSession(binding.sessionId!);
       const located = session ? sessionMessages(session) : null;
@@ -358,7 +359,7 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
       const transcriptSize = located?.read.size(located.path) ?? null;
       const raw = {
         primaryGoal: { rawPrompt: "Ship it", refined: null, sourceNoteKey: binding.noteKey },
-        humanDecisions: [],
+        humanDecisions: options.useFrozenIntentDecisions ? [...(frozenIntent?.decisions ?? [])] : [],
         priorPersonaFeedback: [],
         session: { agent: "claude" as const, name: sessionId, cwd: binding.sessionCwd, branch: "feature" },
         evidence: {

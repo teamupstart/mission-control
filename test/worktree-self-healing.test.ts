@@ -184,9 +184,10 @@ test("a slot with another volume mounted in it is never rebuilt, nor any slot wh
   mounts.unreadable = false;
   mounts.value = ["/", `${slot.path}-sibling`];
   // A removed slot takes its env-copy record with it, whether or not a return ever ran.
-  manager["leaseEnvCopies"].set(slot.id, [".env.local"]);
+  db.prepare("UPDATE worktree_slots SET lease_env_copies = ? WHERE id = ?").run('[".env.local"]', slot.id);
+  assert.deepEqual(manager.store.slot(slot.id)?.leaseEnvCopies, [".env.local"]);
   assert.equal((await manager.rebuildSlot(slot.id, "fixture")).outcome, "removed", "a sibling path is not inside the slot");
-  assert.equal(manager["leaseEnvCopies"].has(slot.id), false);
+  assert.equal(manager.store.slot(slot.id), null);
   await manager.settleReplacements();
 });
 

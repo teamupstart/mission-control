@@ -1,6 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 import type { WorktreeOwnerReference } from "./manager.ts";
 import { nativeWorktreeOwnerReferenced, releasedTaskDispatch } from "./owners.ts";
+import { isLeaseEnvPath } from "./lease-env.ts";
 
 export const WORKTREE_SLOT_STATES = [
   "provisioning",
@@ -59,8 +61,11 @@ export function depsCutOff(state: string | null): boolean {
  * - `transition`: an allocator or operator-authored mutation failed or its outcome could not be
  *   proven - a reset, creation, setup command, dependency claim record, lease commit, return,
  *   removal, or an intent startup found interrupted.
+ * - `env-ownership`: an older lease has no reliable env copy record and needs operator review
+ *   before the slot can be returned or rebuilt.
  */
-export const WORKTREE_QUARANTINE_CATEGORIES = ["observation", "state", "transition"] as const;
+export const ENV_COPY_OWNERSHIP_QUARANTINE = "env-ownership";
+export const WORKTREE_QUARANTINE_CATEGORIES = ["observation", "state", "transition", ENV_COPY_OWNERSHIP_QUARANTINE] as const;
 export type WorktreeQuarantineCategory = (typeof WORKTREE_QUARANTINE_CATEGORIES)[number];
 
 /**
@@ -73,6 +78,7 @@ const QUARANTINE_RECOVERABLE: Record<WorktreeQuarantineCategory, boolean> = {
   observation: true,
   state: false,
   transition: false,
+  [ENV_COPY_OWNERSHIP_QUARANTINE]: false,
 };
 
 /** The recoverable categories, for the recovery compare-and-swap. */
@@ -107,10 +113,11 @@ export function quarantineAutoRecoverable(slot: Pick<WorktreeSlotRow,
  * maintenance rebuilds the slot in the background; `task` when it waits for its task to end and
  * its archive to be saved (`TaskManager.destroyTerminalQuarantines`), unless the task is gone and
  * there is no archive left to capture; `operator` while a manual lease holds it, because a manual
- * lease is its operator's until they return it.
+ * lease is its operator's until they return it, or an env file needs an ownership decision.
  */
 export function rebuildOutlook(slot: Pick<WorktreeSlotRow,
-  "activeLeaseId" | "activeOwnerKind" | "lastReleasedOwnerKind">, taskOwnerGone = false): "rebuild" | "task" | "operator" {
+  "activeLeaseId" | "activeOwnerKind" | "lastReleasedOwnerKind" | "quarantineCategory">, taskOwnerGone = false): "rebuild" | "task" | "operator" {
+  if (slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) return "operator";
   if (slot.activeLeaseId !== null && slot.activeOwnerKind === "manual") return "operator";
   const lastOwnerKind = slot.activeLeaseId !== null ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
   if (lastOwnerKind === "task" && !taskOwnerGone) return "task";
@@ -197,8 +204,12 @@ export interface WorktreeSlotRow {
   state: string;
   version: number;
   requestedHeadSha: string | null;
+  /** After checkout, the lease cleanup phase, copied env paths and saved archive omissions. */
+  returnCleanupIgnored: string | null;
   currentHeadSha: string | null;
   activeLeaseId: string | null;
+  /** Null for older leases without a record. An empty list proves nothing was copied. */
+  leaseEnvCopies: string[] | null | "invalid";
   activeOwnerKind: string | null;
   activeOwnerKey: string | null;
   leasedAt: number | null;
@@ -278,6 +289,31 @@ function preparedLayer(value: unknown): string[] | null {
   }
 }
 
+function leaseEnvCopies(value: unknown): WorktreeSlotRow["leaseEnvCopies"] {
+  if (value == null) return null;
+  const paths = preparedLayer(value);
+  return paths?.every(isLeaseEnvPath) ? paths : "invalid";
+}
+
+const LeaseCleanupSchema = z.object({
+  phase: z.enum(["clean", "output"]),
+  envCopies: z.array(z.string()).nullable(),
+  omittedPaths: z.array(z.string().min(1)),
+});
+type LeaseCleanup = z.infer<typeof LeaseCleanupSchema>;
+
+/** Only the original env record can resume a lease clean. Older selective returns store a path array. */
+export function pendingReturnCleanup(slot: WorktreeSlotRow): LeaseCleanup | "invalid" | null {
+  const raw = slot.returnCleanupIgnored;
+  if (raw === null) return null;
+  try {
+    const parsed = LeaseCleanupSchema.parse(JSON.parse(raw));
+    return JSON.stringify(parsed.envCopies) === JSON.stringify(slot.leaseEnvCopies) ? parsed : "invalid";
+  } catch {
+    return "invalid";
+  }
+}
+
 function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
   return {
     id: String(row.id),
@@ -287,8 +323,10 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     state: String(row.state),
     version: Number(row.version),
     requestedHeadSha: row.requested_head_sha === null ? null : String(row.requested_head_sha),
+    returnCleanupIgnored: nullableString(row.return_cleanup_ignored),
     currentHeadSha: row.current_head_sha === null ? null : String(row.current_head_sha),
     activeLeaseId: row.active_lease_id === null ? null : String(row.active_lease_id),
+    leaseEnvCopies: leaseEnvCopies(row.lease_env_copies),
     activeOwnerKind: row.active_owner_kind === null ? null : String(row.active_owner_kind),
     activeOwnerKey: row.active_owner_key === null ? null : String(row.active_owner_key),
     leasedAt: row.leased_at === null ? null : Number(row.leased_at),
@@ -553,6 +591,14 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
+  /** Record env paths only for the reservation that is installing them. */
+  recordLeaseEnvCopies(slotId: string, version: number, leaseId: string, paths: readonly string[] | null): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET lease_env_copies = ?
+      WHERE id = ? AND version = ? AND state = 'provisioning' AND active_lease_id = ?`)
+      .run(paths === null ? null : JSON.stringify(paths), slotId, version, leaseId);
+    return Number(changed.changes) === 1;
+  }
+
   /** Only the lease grant can establish this identity. Legacy grants have no proof. */
   matchesLeaseRegistration(slot: WorktreeSlotRow, registration: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM worktree_slots
@@ -565,11 +611,48 @@ export class WorktreeStore {
       .prepare(
         `UPDATE worktree_slots SET
            state = 'returning', version = version + 1, requested_head_sha = ?,
-           last_error = NULL, updated_at = ?
+           return_cleanup_ignored = NULL, last_error = NULL, updated_at = ?
          WHERE id = ? AND state IN ('leased', 'quarantined') AND version = ?`,
       )
       .run(targetSha, now, slotId, version);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
+  }
+
+  recordReturnCleanup(slotId: string, version: number,
+    progress: LeaseCleanup): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = ?
+      WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored IS NULL`)
+      .run(JSON.stringify(progress), slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /** Keep archive omissions protected until ignored output has also been removed. */
+  recordLeaseOutputPending(slotId: string, version: number, progress: LeaseCleanup): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = ?
+      WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored IS NOT NULL`)
+      .run(JSON.stringify(progress), slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /**
+   * The return's reset and cleanup finished and the slot passed exact verification, so a resumed
+   * return has no cleanup left to run: it may only finish the accounting.
+   */
+  completeReturnCleanup(slotId: string, version: number): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = NULL
+      WHERE id = ? AND state = 'returning' AND version = ?`).run(slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /** The provider proved checkout never started, so the exact prior lease can retry as a normal return. */
+  cancelReturnBeforeCheckout(prior: WorktreeSlotRow, returningVersion: number, now: number): boolean {
+    if (prior.state !== "leased" && prior.state !== "quarantined") return false;
+    const changed = this.db.prepare(`UPDATE worktree_slots SET state = ?, version = version + 1,
+      requested_head_sha = ?, last_error = ?, updated_at = ?
+      WHERE id = ? AND state = 'returning' AND version = ? AND active_lease_id = ?
+        AND return_cleanup_ignored IS NULL`)
+      .run(prior.state, prior.requestedHeadSha, prior.lastError, now, prior.id, returningVersion, prior.activeLeaseId);
+    return Number(changed.changes) === 1;
   }
 
   /**
@@ -600,9 +683,9 @@ export class WorktreeStore {
            last_released_lease_id = active_lease_id,
            last_released_owner_kind = active_owner_kind,
            last_released_owner_key = active_owner_key, released_task_dispatch = ${releasedTaskDispatch},
-           active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
+           active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL, lease_env_copies = NULL,
            leased_at = NULL, last_used_at = ?, quarantine_reason = NULL, quarantine_category = NULL,
-           quarantined_at = NULL, last_error = NULL,
+           quarantined_at = NULL, return_cleanup_ignored = NULL, last_error = NULL,
            updated_at = ?
          WHERE id = ? AND state = 'returning' AND version = ?`,
       )
@@ -730,9 +813,8 @@ export class WorktreeStore {
 
   /**
    * The one transition into quarantine. A slot already quarantined is refused rather than
-   * rewritten, so its first reason, category and time stand: a later observation can never
-   * relabel a positively unsafe slot as a recoverable one, and `quarantined_at` is only ever
-   * the moment it entered. A never-granted reservation may be cancelled in this same CAS,
+   * rewritten, except when new evidence raises an env ownership hold. Its first quarantine
+   * time always stands. A never-granted reservation may be cancelled in this same CAS,
    * but only while still provisioning at its expected version under that exact lease.
    */
   quarantine(
@@ -754,13 +836,18 @@ export class WorktreeStore {
     const args = [reason, category, now, error, now, resetHead ?? null,
       ...(reservationLeaseId ? Array<string>(4).fill(reservationLeaseId) : []),
       slotId, ...(expectedVersion === undefined ? [] : [expectedVersion])];
+    // A return can find unproven env ownership while retrying an existing quarantine.
+    const stateCheck = category === ENV_COPY_OWNERSHIP_QUARANTINE
+      ? `(state <> 'quarantined' OR quarantine_category IS NOT '${ENV_COPY_OWNERSHIP_QUARANTINE}')`
+      : "state <> 'quarantined'";
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET state = 'quarantined', version = version + 1,
-           quarantine_reason = ?, quarantine_category = ?, quarantined_at = ?,
+           quarantine_reason = ?, quarantine_category = ?,
+           quarantined_at = CASE WHEN state = 'quarantined' THEN quarantined_at ELSE ? END,
            last_error = ?, updated_at = ?, current_head_sha = COALESCE(?, current_head_sha)
            ${reservationClear}
-         WHERE ${where} AND state <> 'quarantined'
+         WHERE ${where} AND ${stateCheck}
            ${reservationLeaseId ? "AND state = 'provisioning'" : ""}`,
       )
       .run(...args);

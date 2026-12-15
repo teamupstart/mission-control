@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
-import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../../mod/client.ts";
+import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { createInboxController, type InboxController, type JumpOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
@@ -48,6 +48,7 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     send: (taskId, text) => postSend(fetcher, taskId, { sessionId, text }),
     answer: (request) => postAnswer(fetcher, { ...request, sessionId, cwd }),
     residentAction: (runId, action) => postResidentAction(fetcher, runId, action, { sessionId, cwd }),
+    fix: (request) => postWorkflowFix(fetcher, { ...request, sessionId, cwd }),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
@@ -216,6 +217,12 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     formStep: (form, delta) => ctl.formStep(form, delta),
     formSubmit: (form) => ctl.formSubmit(form),
     formDismiss: (form) => ctl.formDismiss(form),
+    fixCount: (fix, delta) => ctl.fixCount(fix, delta),
+    fixAsk: (fix) => ctl.fixAsk(fix),
+    fixCancel: () => ctl.fixCancel(),
+    setFixPhrase: (text) => ctl.setFixPhrase(text),
+    fixRun: (fix, phrase) => ctl.fixRun(fix, phrase),
+    dismissNotice: () => ctl.dismissNotice(),
     toggleSheet: () => void ctl.toggleSheet(),
     toggleLaunch: (taskId) => ctl.toggleLaunch(taskId),
     toggleLaunchSection: (taskId, sectionId) => ctl.toggleLaunchSection(taskId, sectionId),

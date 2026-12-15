@@ -16,6 +16,7 @@ import { settingsFailure } from "../src/shared/settings-mcp.ts";
 import { SHAPING_LIMIT_RANGES } from "../src/shared/shaping.ts";
 import { missionSkillDirName } from "../src/shared/skills.ts";
 import { SKINS } from "../src/shared/skins.ts";
+import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { VOICE_CONFIG_DEFAULTS } from "../src/shared/voice.ts";
 import { JiraConfigSchema, TaskSourcesConfigSchema } from "../src/shared/task-source.ts";
 import {
@@ -389,8 +390,17 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     }
   });
 
-  await t.test("an individual flag choice matching Enable all survives turning Enable all off", async () => {
-    const id = "resident-card-names";
+  await t.test("an individual flag choice matching Enable all survives turning Enable all off", async (st) => {
+    // A session writes the value Enable all already gives, which must be stored as its own
+    // choice. That needs a preview a session may write; take the first the registry ships rather
+    // than naming one, so a preview's graduation never quietly turns this into a default-on case.
+    const preview = (FEATURE_FLAGS as readonly { id: string; stage: string; optIn?: boolean; sessionSetting: string }[])
+      .find((flag) => flag.stage === "preview" && flag.optIn !== true && flag.sessionSetting === "read-write");
+    if (!preview) {
+      st.skip("no session-writable preview is shipped");
+      return;
+    }
+    const id = preview.id;
     const key = `featureFlags.${id}`;
     const before = getFeatureFlagsConfig();
     const read = { ok: true, operation: "get", key, value: true, type: "boolean" };
@@ -408,6 +418,33 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       assert.equal(getFeatureFlagsConfig().enableAll, false);
       assert.deepEqual(await call(claude, { ...get, key }), read);
       assert.equal(getFeatureFlagsConfig().overrides[id], true);
+    } finally {
+      setAppConfig(APP_CONFIG_ENTRIES.featureFlags, before);
+      reloadFeatureFlags();
+    }
+  });
+
+  await t.test("an individual flag choice a session stores survives turning Enable all off", async () => {
+    // `resident-card-names` is default-on: with no stored choice it reads on, so the session's
+    // explicit off is what the master switch must leave alone.
+    const id = "resident-card-names";
+    const key = `featureFlags.${id}`;
+    const before = getFeatureFlagsConfig();
+    const read = { ok: true, operation: "get", key, value: false, type: "boolean" };
+    try {
+      assert.equal(before.enableAll, true);
+      assert.equal(Object.hasOwn(before.overrides, id), false);
+      assert.deepEqual(await call(claude, { ...get, key }), { ...read, value: true });
+      assert.deepEqual(await call(claude, { ...set, key, value: false }), {
+        ok: true, operation: "set", key, value: false,
+      });
+      const dashboard = await app.request("/api/feature-flags", {
+        method: "PUT", headers, body: JSON.stringify({ kind: "master", enabled: false }),
+      });
+      assert.equal(dashboard.status, 200);
+      assert.equal(getFeatureFlagsConfig().enableAll, false);
+      assert.deepEqual(await call(claude, { ...get, key }), read);
+      assert.equal(getFeatureFlagsConfig().overrides[id], false);
     } finally {
       setAppConfig(APP_CONFIG_ENTRIES.featureFlags, before);
       reloadFeatureFlags();
@@ -1193,6 +1230,83 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     await assertPreference(key, 365);
     assert.equal(getWorktreesConfig().recoveryDiffRetentionDays, 365);
     setWorktreesConfig({ recoveryDiffRetentionDays: 14 });
+  });
+
+  await t.test("automatic worktree cleanup's mode, holding period and daily summary follow its preview", async () => {
+    const before = getWorktreesConfig().automaticCleanup;
+    const keys = ["worktrees.automaticCleanup.mode", "worktrees.automaticCleanup.holdDays",
+      "worktrees.automaticCleanup.pauseRetention", "worktrees.automaticCleanup.summary"];
+    try {
+      applyFeatureFlagIntent({ kind: "flag", id: "automatic-worktree-cleanup", enabled: false });
+      for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
+      applyFeatureFlagIntent({ kind: "flag", id: "automatic-worktree-cleanup", enabled: true });
+      await call(claude, { ...set, key: "worktrees.automaticCleanup.mode", value: "sometimes" }, "invalid_value");
+      await call(claude, { ...set, key: "worktrees.automaticCleanup.holdDays", value: 31 }, "invalid_value");
+      setWorktreesConfig({ automaticCleanup: { mode: "on", pauseRetention: null } });
+      // Dry run and Off wait for the operator's answer on retention, through either door.
+      await call(claude, { ...set, key: "worktrees.automaticCleanup.mode", value: "dry-run" }, "invalid_value");
+      const put = (body: unknown) => app.request("/api/worktrees/config", { method: "PUT", headers, body: JSON.stringify(body) });
+      assert.equal((await put({ automaticCleanup: { mode: "off" } })).status, 400);
+      assert.equal(getWorktreesConfig().automaticCleanup.mode, "on", "a refused mode is never saved");
+      await setPreference("worktrees.automaticCleanup.pauseRetention", false);
+      await setPreference("worktrees.automaticCleanup.mode", "dry-run");
+      await setPreference("worktrees.automaticCleanup.holdDays", 5);
+      assert.deepEqual(getWorktreesConfig().automaticCleanup, { mode: "dry-run", holdDays: 5, pauseRetention: false },
+        "each leaf merges into the others");
+      await setPreference("worktrees.automaticCleanup.pauseRetention", true);
+      assert.equal(getWorktreesConfig().automaticCleanup.pauseRetention, true);
+      const summary = await call(claude, { ...get, key: "worktrees.automaticCleanup.summary" }) as { value: Record<string, unknown> };
+      assert.equal(summary.value.mode, "dry-run");
+      assert.equal(summary.value.holdDays, 5);
+      assert.deepEqual(summary.value.last24Hours, { sweeps: 0, reclaimed: { count: 0, bytes: 0 }, purged: { count: 0, bytes: 0 } });
+      await call(claude, { ...set, key: "worktrees.automaticCleanup.summary", value: {} }, "read_only");
+
+      // One real sweep in On, built as the daemon builds it, over a fixture leftover. The summary
+      // the settings MCP returns then carries its count and bytes.
+      await setPreference("worktrees.automaticCleanup.mode", "on");
+      const { createDaemonWorktreeSweep } = await import("../src/server/worktrees/automatic-cleanup-daemon.ts");
+      const leftover = join(home, "worktrees", "mcp-summary-leftover");
+      mkdirSync(leftover, { recursive: true });
+      writeFileSync(join(leftover, "notes.txt"), "x".repeat(64 * 1024));
+      const sweep = createDaemonWorktreeSweep({
+        registry: { listTasks: () => [], sessionList: () => [], emitWorktreesChanged: () => {} },
+        worktrees: { store: { slots: () => [] } } as never,
+        tasks: { departedSessionBlocker: () => "none", settleDepartedTask: () => "none" },
+        notice: () => {},
+        holdingRoot: join(home, "worktree-holding"),
+        operations: {
+          exclusive: (work) => work(),
+          leftoverInventoryForSweep: async () => ({
+            roots: { task: "complete", check: "complete" }, owned: 0, bytes: 0, unmeasured: 0, registrations: [], emptyOrdinals: [],
+            entries: [{ id: "task/mcp-summary-leftover", root: "task", name: "mcp-summary-leftover", path: leftover, kind: "residue",
+              repository: null, diskBytes: 64 * 1024, removable: true, note: null }],
+          }),
+          automaticLeftover: async (_request, disposal) => {
+            if (!disposal) return { kind: "would-act", targets: [{ id: "task/mcp-summary-leftover", path: leftover }] };
+            await disposal(leftover, leftover, "folder");
+            return { kind: "acted", targets: [{ id: "task/mcp-summary-leftover", path: leftover }] };
+          },
+        },
+      });
+      const ran = await sweep.run("manual");
+      assert.equal(ran?.reclaimed.leftover.count, 1);
+      const populated = await call(claude, { ...get, key: "worktrees.automaticCleanup.summary" }) as unknown as { value: {
+        mode: string; lastSweep: { trigger: string; mode: string; reclaimed: Record<string, { count: number; bytes: number }> } | null;
+        last24Hours: { sweeps: number; reclaimed: { count: number; bytes: number }; purged: { count: number; bytes: number } };
+      } };
+      console.log(`MCP worktrees.automaticCleanup.summary -> ${JSON.stringify(populated.value)}`);
+      assert.equal(populated.value.mode, "on");
+      assert.equal(populated.value.last24Hours.sweeps, 1);
+      assert.equal(populated.value.last24Hours.reclaimed.count, 1);
+      assert.ok(populated.value.last24Hours.reclaimed.bytes >= 64 * 1024, "the held size is the leftover's size on disk");
+      assert.equal(populated.value.lastSweep?.trigger, "manual");
+      assert.equal(populated.value.lastSweep?.mode, "on");
+      assert.equal(populated.value.lastSweep?.reclaimed.leftover?.count, 1);
+      assert.equal(JSON.stringify(populated.value).includes(leftover), false, "the summary is path-free");
+    } finally {
+      setWorktreesConfig({ automaticCleanup: before });
+      applyFeatureFlagIntent({ kind: "flag", id: "automatic-worktree-cleanup", enabled: false });
+    }
   });
 
   await t.test("a damaged stored recovery diff retention reads back as the 14-day default", async () => {

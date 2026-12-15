@@ -14,6 +14,7 @@ import {
   VOICE_END_OF_SPEECH_MS,
   TRANSCRIPT_WORD_LIMIT,
   VOICE_CONFIG_DEFAULTS,
+  VOICE_FLAG,
   VOICE_CALL_POLL_RETRY,
   VOICE_INPUT_DEVICE_BUILT_IN,
   VOICE_INPUT_DEVICE_SYSTEM_DEFAULT,
@@ -55,6 +56,7 @@ import {
 } from "../lib/voice-roster.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { useVoiceDecisionKey, useVoiceDevices, type VoiceConfigState, type VoiceDecisionKeyState } from "../useVoiceConfig.ts";
+import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { SpokenReplies } from "./SpokenReplies.tsx";
 import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
@@ -405,20 +407,23 @@ function DecisionKeyRow({ provider, keys }: {
  * sentence, and each provider's key. The line at the top names the provider in use and says what
  * is sent to it, so a key picked up from the environment is visible and one choice from Off.
  */
-function FasterRoutingGroup({ state, keys, children }: {
+function FasterRoutingGroup({ state, keys, flags, children }: {
   state: VoiceConfigState;
   keys: VoiceDecisionKeyState;
+  flags?: FeatureFlagsSettings;
   /** Rows that decide an unclear sentence before a decision model is asked. */
   children?: React.ReactNode;
 }): React.JSX.Element {
   const { config, update, confirmedDecisionProvider } = state;
   // A key report observes the selection and effective provider together, even if the
-  // independent config poll is stalled. Keep an optimistic selection until its write settles.
+  // independent config poll is stalled. A newer committed selection supersedes a pending write.
   const stored = state.pendingDecisionProvider !== undefined ? state.pendingDecisionProvider
     : keys.report ? keys.report.selection : confirmedDecisionProvider;
   const chosen = DECISION_PROVIDER_CHOICES.find((choice) => choice.stored === stored)?.value ?? "unknown";
   const provider = keys.report?.provider ?? null;
-  const status = keys.report ? fasterRoutingLine(provider, keys.report.savedKeysUnavailable)
+  const status = keys.report?.routingOptInRequired
+    ? "Model routing is off. You choose when a sentence is unclear. If you opt in, a decision provider or signed-in Codex can receive the sentence as text with candidate names or card questions, options and details. Audio stays local."
+    : keys.report ? fasterRoutingLine(provider, keys.report.savedKeysUnavailable)
     : keys.report === null ? "Key status unavailable"
     : confirmedDecisionProvider === "off" ? VOICE_ROUTING_WITHOUT_PROVIDER : "Reading…";
   return (
@@ -428,15 +433,24 @@ function FasterRoutingGroup({ state, keys, children }: {
       <p data-anchor="voice/faster-routing" className={`voice-routing-line${provider ? " is-on" : ""}`} role="status" aria-label="Decision model in use">
         {status}
       </p>
+      {keys.report?.routingOptInRequired && flags && (
+        <Tooltip label="Save Voice addressing as explicitly on. Turn it off in Feature flags to stop Voice and model routing.">
+          <button type="button" className="btn" disabled={!flags.ready || !!flags.pending || flags.config.overrides[VOICE_FLAG] !== undefined}
+            onClick={() => void flags.set({ kind: "flag", id: VOICE_FLAG, enabled: true })}>
+            Allow model routing
+          </button>
+        </Tooltip>
+      )}
+      {flags?.errors[VOICE_FLAG] && <p className="settings-error">{flags.errors[VOICE_FLAG]}</p>}
       {keys.error && <p className="settings-error">{keys.error}</p>}
 
       <div className="kb-row" data-anchor="voice/decision-provider">
         <div className="kb-row-text">
           <span className="kb-row-label">Decision model</span>
           <span className="kb-row-desc">
-            Settles a sentence the names alone could not. Automatic uses the first key it finds: one
+            After opt-in, Automatic uses the first key it finds: one
             saved here, then <code>{VOICE_KEY_ENV.openai}</code> or <code>{VOICE_KEY_ENV.jev}</code> in
-            the environment. Off never sends anything to either.
+            the environment. Off skips both key providers. The Voice routing job can still use Codex after opt-in.
           </span>
         </div>
         <div className="kb-row-controls">
@@ -592,6 +606,7 @@ export function MuteHotkey({ state, voice }: { state: VoiceConfigState; voice: V
  */
 export function VoiceSettingsPanel({
   state,
+  featureFlagsSettings,
   voice,
   replyMutes,
   sessions = [],
@@ -602,6 +617,7 @@ export function VoiceSettingsPanel({
   jumpRequestId = null,
 }: {
   state: VoiceConfigState;
+  featureFlagsSettings?: FeatureFlagsSettings;
   voice: VoiceState | null;
   /** Speakers whose voice Replies are muted; absent while `voice-inbox-replies` is off. */
   replyMutes?: readonly ReplyMute[];
@@ -627,7 +643,10 @@ export function VoiceSettingsPanel({
   const devices = useVoiceDevices(true);
   const inputDevice = config?.inputDevice ?? VOICE_INPUT_DEVICE_BUILT_IN;
   const inputs = voiceInputChoices(devices.devices, inputDevice);
-  const keys = useVoiceDecisionKey(true, state);
+  const pendingFlag = featureFlagsSettings?.pending;
+  const optedIn = featureFlagsSettings?.config.overrides[VOICE_FLAG] === true &&
+    !(pendingFlag?.kind === "flag" && pendingFlag.id === VOICE_FLAG);
+  const keys = useVoiceDecisionKey(optedIn, state);
 
   const [selection, setSelection] = useState<{ tab: VoiceSettingsTabId; seen: number | null }>({ tab: "listening", seen: null });
   const jumpTab = jumpAnchor ? voiceTabForAnchor(jumpAnchor) : null;
@@ -776,7 +795,7 @@ export function VoiceSettingsPanel({
   </>;
 
   const routing = <>
-    <FasterRoutingGroup state={state} keys={keys}>
+    <FasterRoutingGroup state={state} keys={keys} flags={featureFlagsSettings}>
       <div className="kb-row" data-anchor="voice/when-unsure">
         <div className="kb-row-text">
           <span className="kb-row-label">When unsure</span>

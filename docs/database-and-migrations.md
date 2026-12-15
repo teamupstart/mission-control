@@ -356,7 +356,7 @@ query records. Historical graph JSON is preserved byte for byte. Missing access 
 `none` when read. A daemon encountering a newer schema stops before applying schema changes.
 
 For a writer-disabled deployment or rollback, use a build that understands schema 62 and
-disable the Persona repository access preview. Existing runs and their repository citations
+switch off the Persona repository access flag (on by default). Existing runs and their repository citations
 remain readable. A pre-migration backup predates later operator changes. Restoring it is
 disaster recovery. Downgrading a live database to a build that cannot read its citations is
 unsupported.

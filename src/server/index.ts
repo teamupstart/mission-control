@@ -93,7 +93,8 @@ import { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } from "./tasks.ts";
 import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
-import { createDaemonRetentionObserver, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
+import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
+import { createDaemonWorktreeSweep } from "./worktrees/automatic-cleanup-daemon.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
@@ -327,7 +328,7 @@ let copilotAvailable = featureEnabled(COPILOT_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
 let sessionScopedSkills = featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID);
 // The Inbox's Reports category takes the old reports-in-inbox switch's value the first time the
-// `inbox-title-bar` preview is on, here or on the change below, so every window reads one answer.
+// `inbox-title-bar` flag is on, here or on the change below, so every window reads one answer.
 const seedInbox = () => {
   try {
     if (seedInboxCategories(featureEnabled(INBOX_TITLE_BAR_FLAG_ID))) registry.emitSettingsConfigChanged("ui");
@@ -479,7 +480,14 @@ const directAnswerScan = setInterval(() => {
   }
 }, 1000);
 directAnswerScan.unref();
-const reviews = new ReviewManager(registry, { announcements: inboxAnnouncer });
+const reviews = new ReviewManager(registry, {
+  announcements: inboxAnnouncer,
+  // SDK restore leaves crashed residents for the post-discovery recovery scan.
+  startupRecoveryTask: id => {
+    const task = registry.taskForSession(id, null);
+    return task?.kind === "resident" ? task.id : undefined;
+  },
+});
 // Embedded (SDK-runtime) sessions. Constructed HERE, above `TaskManager`, because the
 // dispatcher branches on it and the startup reconciliation below asks it whether an
 // embedded task's agent survived. `restore()` is a separate step further down, and its
@@ -780,6 +788,7 @@ const residentRecovery = new ResidentRecovery({
   departureBlocker: (episode) => tasks.managedRuntimeDepartureBlocker(episode, "Original runtime departure is unconfirmed"),
   reopen: (id) => sdkSessions.reopenAfterExit(id),
   afterReopen: (runId) => residents.rewatchGrantForReopen(runId),
+  afterScan: waitingTasks => reviews.reconcileStartupReviews(waitingTasks),
   complete: (id, expected) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows)),
   launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
 });
@@ -973,11 +982,20 @@ setLlmSpendSink((report) => {
 let stopPoller = () => {};
 // First completed discovery establishes session ownership. TaskManager, workflow and
 // ensemble recovery register before retention, so their reconciliation starts first.
-const retentionObserver = createDaemonRetentionObserver(registry, tasks);
+// Automatic worktree cleanup rides retention's schedule and task-end nudges: no timer of its own.
+const worktreeSweep = createDaemonWorktreeSweep({
+  registry, worktrees, operations: worktreeOperations, tasks, notice: (notice) => { reports.postNotice(notice); },
+});
+// Retention's removal of a finished task's checkout goes to the sweep's holding area while the
+// preview is on.
+tasks.useCheckoutHolding(worktreeSweep.checkoutHolding());
+const retentionObserver = createDaemonRetentionObserver(registry, tasks, Date.now,
+  async (result, trigger) => { await worktreeSweep.run(trigger, result.reclaimed); });
 registry.onSessionsObserved(() => retentionObserver.start());
 // A finished task's pool slots are observed as soon as the task or its session leaves, rather
-// than at the next six-hourly pass. Silent in report-only mode.
-const stopNativeLeaseNudges = subscribeNativeLeaseReturns(registry, retentionObserver);
+// than at the next six-hourly pass. Silent in report-only mode, unless automatic worktree cleanup
+// is on: its Dry run still reports what a finishing task leaves behind.
+const stopNativeLeaseNudges = subscribeNativeLeaseReturns(registry, retentionObserver, retentionNudgesEnabled);
 // Off unless MISSION_AGENTS_SHADOW_MS is set; returns a no-op stopper when disabled.
 const stopAgentsShadow = startAgentsShadow(registry);
 const stopPrPoller = startPrPoller(registry);
@@ -1243,6 +1261,7 @@ const app = buildApp({
   workflowCommands,
   worktrees,
   worktreeOperations,
+  worktreeSweep,
   modelCatalogs,
   productIssues,
   fileComments,

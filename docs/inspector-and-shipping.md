@@ -75,11 +75,13 @@ Fresh installations start with the GitHub Inspector **enabled** in **Live** mode
 or select Dry run. Saved settings carry forward on upgrade. Existing installations that never
 saved Inspector settings keep the prior defaults: off and Dry run.
 
-### Recover an exhausted review allowance (preview)
+### Recover an exhausted review allowance
 
 Inspector stops starting new full reviews after **100 completed reviews per pull request**.
-Enable **Inspector review recovery** in **Settings → Feature flags** to grant an exhausted PR
-**1–10 more completed reviews**, once in that PR's lifetime. Enable all leaves this preview off.
+With **Inspector review recovery** (`inspector-review-recovery`) on, the operator can grant an exhausted PR
+**1–10 more completed reviews**, once in that PR's lifetime. It is on by default; switch it off
+under **Settings → Feature flags → Advanced** to refuse grants. It was an opt-in preview before,
+so an operator who had never chosen gets it, and one who had switched it off keeps it off.
 The existing review count and finding history carry forward. Reply limits, finding adjudication,
 and workflow repair allowances are independent.
 

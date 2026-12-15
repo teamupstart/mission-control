@@ -269,7 +269,7 @@ function attemptsLine(group: LaunchFailureGroup): string {
 }
 
 /**
- * A failure's row in the attention inbox (`inbox-launch-failures` preview): the reason, the
+ * A failure's row in the attention inbox (`inbox-launch-failures` flag): the reason, the
  * attempts and the next step, with the same actions and API every other surface uses.
  */
 export function LaunchFailureInboxCard({

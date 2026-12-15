@@ -206,7 +206,12 @@ export class ReviewManager {
   /** Told after a question or decision form commits; spoken announcements, when wired. */
   private readonly announcements: InboxAnnouncements;
 
-  constructor(private registry: Registry, options: { announcements?: InboxAnnouncements } = {}) {
+  private readonly awaitingStartupRecovery = new Map<string, string>();
+
+  constructor(private registry: Registry, options: {
+    announcements?: InboxAnnouncements;
+    startupRecoveryTask?: (sessionId: string) => string | undefined;
+  } = {}) {
     this.announcements = guardedInboxAnnouncements(options.announcements);
     // A review is durable state BOUND TO A SESSION, so it needs the same two halves every
     // other such subscriber has (see `Registry.beginEviction`). Without them a pending row
@@ -240,7 +245,7 @@ export class ReviewManager {
     // discovery rebuilds it, so the same reconciliation waits for the first COMPLETED
     // sweep. Running it any earlier would orphan the questions of every agent that
     // outlived the restart, which are exactly the ones still worth answering.
-    this.registry.onSessionsObserved(() => this.orphanReviewsWithNoLiveSession());
+    this.registry.onSessionsObserved(() => this.orphanReviewsWithNoLiveSession(options.startupRecoveryTask));
   }
 
   /**
@@ -459,6 +464,7 @@ export class ReviewManager {
     // Validated after the re-attach, so a retried revision is handed the revision it already filed
     // rather than refused because its target is now revised.
     const revision = options.revises === undefined ? null : this.revisionFor(sessionId, kind, options.revises);
+    const owningTaskId = this.registry.taskForSession(sessionId, this.registry.getSession(sessionId)?.cwd ?? null)?.id ?? null;
     const review: ReviewItem = {
       id: randomUUID(),
       sessionId,
@@ -472,6 +478,7 @@ export class ReviewManager {
       resolvedBy: null,
       ...(options.snoozable === true && kind === "input" ? { snoozable: true } : {}),
       ...(kind === "input" ? { workflowDecisionEligible } : {}),
+      ...(owningTaskId ? { taskId: owningTaskId } : {}),
       ...(options.waitMode === "message" && ((options.snoozable === true && kind === "input") || kind === "plan-decisions")
         ? { waitMode: "message" as const } : {}),
       // Only a filed question keeps it: a question its agent waits on inside the call must not
@@ -905,6 +912,7 @@ export class ReviewManager {
     }
     const now = o.at;
     const revision = o.revises === undefined ? null : this.revisionFor(o.sessionId, o.kind, o.revises);
+    const owningTaskId = this.registry.taskForSession(o.sessionId, this.registry.getSession(o.sessionId)?.cwd ?? null)?.id ?? null;
     const review: ReviewItem = {
       id: o.id ?? randomUUID(),
       sessionId: o.sessionId,
@@ -916,6 +924,7 @@ export class ReviewManager {
       decisions: o.decisions,
       selections: o.selections,
       resolvedBy: o.resolvedBy,
+      ...(owningTaskId ? { taskId: owningTaskId } : {}),
       ...(revision ? { revision: revision.link } : {}),
       createdAt: now,
       resolvedAt: now,
@@ -1074,7 +1083,7 @@ export class ReviewManager {
      * published or any waiter is woken, so a failure leaves the review pending to retry.
      */
     persistWith?: () => void,
-    workflowDecisionVerified = false,
+    workflowDecisionVerified: boolean | "recovery" = false,
     afterCommit?: () => void,
   ): ReviewItem | null {
     const cur = this.registry.getReview(id);
@@ -1195,10 +1204,25 @@ export class ReviewManager {
   settleRuntimeTransfer(sourceId: string): void { this.orphanReviewsFor(sourceId); }
 
   /** The restart half: pending reviews bound to a session the first sweep never found. */
-  private orphanReviewsWithNoLiveSession(): void {
+  private orphanReviewsWithNoLiveSession(recoveryTask?: (sessionId: string) => string | undefined): void {
     for (const r of this.registry.outstandingReviews()) {
       if (this.registry.getSession(r.sessionId) || transferForSource(r.sessionId)) continue;
+      const taskId = recoveryTask?.(r.sessionId);
+      if (taskId) {
+        this.awaitingStartupRecovery.set(r.sessionId, taskId);
+        continue;
+      }
       this.settle(r, "orphaned", null);
+    }
+  }
+
+  /** A resident can reopen under its original id after discovery. A replacement cannot
+   * answer for that conversation. Only revisit sessions missing from the first sweep. */
+  reconcileStartupReviews(waitingTasks: ReadonlySet<string>): void {
+    for (const [id, taskId] of this.awaitingStartupRecovery) {
+      if (waitingTasks.has(taskId)) continue;
+      if (!this.registry.getSession(id)) this.orphanReviewsFor(id);
+      this.awaitingStartupRecovery.delete(id);
     }
   }
 
@@ -1224,14 +1248,15 @@ export class ReviewManager {
     resolvedBy: ReviewActor | null = null,
     selections: PlanDecisionAnswer[] | null = null,
     persistWith?: () => void,
-    workflowDecisionVerified = false,
+    workflowDecisionVerified: boolean | "recovery" = false,
     afterCommit?: () => void,
   ): ReviewItem {
     const resolvedAt = Date.now();
     const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy, null, workflowDecisionVerified);
     if (persistWith) inTransaction(() => { write(); persistWith(); });
     else write();
-    const updated = { ...cur, status, response, resolvedAt, resolvedBy, selections };
+    const updated = { ...cur, status, response, resolvedAt, resolvedBy, selections,
+      ...(workflowDecisionVerified === "recovery" ? { workflowDecisionEligible: false, workflowDecisionVerified: true } : {}) };
     if (!afterCommit) return this.publishSettled(updated);
     return this.registry.publishCommittedReview(cur.id, () => {
       afterCommit();

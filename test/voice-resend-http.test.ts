@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import { act, app, applyFeatureFlagIntent, cards, name, pending, queued, readHeard, registry, reviews, roster, say, sdk } from "./helpers/voice-http.ts";
 import { HibernationManager } from "../src/server/hibernation/manager.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
@@ -7,6 +7,10 @@ import { voiceClockTime } from "../src/shared/voice-resend.ts";
 
 // Resending a lost voice message through the daemon's routes and the ordinary spoken delivery path
 // (docs/voice.md#resending-a-lost-message), with the hello fixture's running sessions Steve, Will and Bill.
+
+// These tests check the delivered words exactly. Spoken inbox announcements is on by default and
+// would add its spoken-reply request line, so every test here runs with it switched off.
+beforeEach(() => { applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }); });
 
 const card = (id: string) => cards.findLast(published => published.id === id);
 const entry = async (id: string) => (await readHeard()).find(heard => heard.id === id);

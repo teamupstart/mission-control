@@ -39,9 +39,9 @@ function outcome(decision: VoiceRouteDecision): PrefixOutcome {
   }
 }
 
-test("the preview flag is declared off by default and readable by sessions", () => {
+test("the flag is declared on by default and readable by sessions", () => {
   const flag = FEATURE_FLAGS.find(candidate => candidate.id === VOICE_PREFIX_RECOVERY_FLAG);
-  assert.equal(flag?.stage, "preview");
+  assert.equal(flag?.stage, "default-on");
   assert.match(flag!.description, /call sign in the first five words/);
   assert.equal(VOICE_ADDRESS_WINDOW_WORDS, 5);
 });

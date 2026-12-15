@@ -104,12 +104,22 @@ function WorkspaceAnchor({
         rel={external ? "noreferrer noopener" : undefined}
         onClick={(event) => {
           if (marked) event.preventDefault();
-          let shouldOpen = claimed;
-          if (!shouldOpen && href) {
-            const result = handler.current(href, true);
-            shouldOpen = typeof result === "boolean" && result;
+          // A web link leaves in a new tab whatever the handler would say; it is never a file.
+          if (!href || external) return;
+          const probe = claimed || handler.current(href, true);
+          if (probe === true) {
+            if (handler.current(href) === true) event.preventDefault();
+            return;
           }
-          if (href && shouldOpen && handler.current(href) === true) event.preventDefault();
+          if (typeof probe === "boolean") return;
+          // The click landed before the check that claims this link finished (a relative link
+          // asks the daemon whether the file exists, and that can be slow). Letting the browser
+          // follow a relative href reloads the dashboard and closes whatever held the link, so
+          // hold the click and open the file once the check says it is one.
+          event.preventDefault();
+          void probe.then((isFile) => {
+            if (isFile) handler.current(href);
+          });
         }}
       >
         {children}

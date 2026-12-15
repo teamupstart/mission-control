@@ -43,6 +43,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 function rig(options: {
+  routingAllowed?: () => boolean;
   decisionProvider?: VoiceDecisionProvider | null;
   saved?: Partial<Record<VoiceKeyProvider, string>>;
   env?: NodeJS.ProcessEnv;
@@ -57,6 +58,7 @@ function rig(options: {
   const calls: Call[] = [];
   const jobs: { runner: LlmRunnerId; timeoutMs: number }[] = [];
   const decider = createVoiceDecider({
+    routingAllowed: options.routingAllowed ?? (() => true),
     config: () => ({ decisionProvider: options.decisionProvider ?? null }),
     savedKeys: () => options.saved ?? {},
     env: () => options.env ?? {},
@@ -99,6 +101,35 @@ test("automatic follows one order: saved OpenAI, saved Jev, OPENAI_API_KEY, TYPE
   assert.equal(effectiveDecisionProvider({ decisionProvider: "jev" }, keys(["openai", "jev"], [])), "jev");
   assert.equal(effectiveDecisionProvider({ decisionProvider: "jev" }, keys([], ["openai"])), null);
   assert.equal(effectiveDecisionProvider({ decisionProvider: "off" }, keys(["openai"], ["openai", "jev"])), null);
+});
+
+test("without explicit opt-in, ambiguous speech stays local with either environment key, a saved key or just Codex", async () => {
+  for (const setup of [
+    { env: { OPENAI_API_KEY: OPENAI_ENV } },
+    { env: { TYPESAFE_API_KEY: JEV_ENV } },
+    { saved: { openai: OPENAI_ENV } },
+    {},
+  ]) {
+    const { ask, calls, jobs } = rig({ ...setup, routingAllowed: () => false });
+    const result = await ask(["codex"], [SPLIT, SPLIT]);
+    assert.equal(result.rung, "none");
+    assert.equal(result.failed, undefined);
+    assert.deepEqual(result.answers, [{ choice: null, confidence: 0 }, { choice: null, confidence: 0 }]);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(jobs, []);
+  }
+});
+
+test("a failed key request cannot start a Codex job after consent is withdrawn", async () => {
+  let allowed = true;
+  const { ask, calls, jobs } = rig({
+    routingAllowed: () => allowed,
+    env: { OPENAI_API_KEY: OPENAI_ENV },
+    reply: () => { allowed = false; return json({}, 503); },
+  });
+  assert.equal((await ask(["codex"])).rung, "none");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(jobs, []);
 });
 
 test("no key: the job answers and no HTTPS request is made", async () => {

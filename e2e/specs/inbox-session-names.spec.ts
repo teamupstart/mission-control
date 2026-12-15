@@ -99,6 +99,9 @@ test("Replies and Reports name their session beside the call sign, in the row an
   await page.setViewportSize({ width: 1400, height: 900 });
   await setFlag(daemon, "voice", true);
   await setFlag(daemon, "voice-spoken-replies", true);
+  // Replies are on by default. They are switched off while rows are seeded below, so that turning
+  // them on reads the seeded rows.
+  await setFlag(daemon, "voice-inbox-replies", false);
 
   const session = await idleSession(page, daemon, SESSION_NAME, "Kestrel");
   await report(daemon, session.cwd!, "Release notes tidied");

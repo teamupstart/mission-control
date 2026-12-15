@@ -198,6 +198,8 @@ export const WORKFLOW_RUN_PHASES = [
   "provider_token_exhausted",
   WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
   "judge_repair_limit",
+  "pull_request_draft_preflight",
+  "pull_request_draft_preflight_exhausted",
 ] as const;
 
 /**
@@ -286,6 +288,8 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   pr_handoff: ["waiting_for_session"],
   pr_handoff_prepare_error: ["blocked"],
   preflight_refinement_exhausted: ["blocked"],
+  pull_request_draft_preflight: ["waiting_for_session"],
+  pull_request_draft_preflight_exhausted: ["blocked"],
   reattached_resubmit_required: ["waiting_for_session"],
   resumption_failed: ["blocked"],
   round_limit: ["blocked"],
@@ -438,6 +442,8 @@ const BLOCKED_PHASE_CLAUSES: Record<string, string> = {
   // cannot hold it.
   reattached_resubmit_required: "reattached",
   [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE]: "decisions need fresh review",
+  pull_request_draft_preflight: "PR draft needs changes",
+  pull_request_draft_preflight_exhausted: "PR draft preflight unresolved",
 };
 
 /** The short cause for `phase`, or the phase code made readable when it is unmapped. */
@@ -586,6 +592,26 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // delivery keys ride along for the same reason `evidence_readiness` carries them: a
   // packet confirmed while the round is parked here lands on this phase.
   preflight_refinement_exhausted: ["submissionId", "round", "refinements", ...DELIVERY_CARRIED_KEYS],
+  pull_request_draft_preflight: [
+    "submissionId",
+    "round",
+    "attempts",
+    "limit",
+    "summary",
+    "findings",
+    "repoSlot",
+    ...DELIVERY_CARRIED_KEYS,
+  ],
+  pull_request_draft_preflight_exhausted: [
+    "submissionId",
+    "round",
+    "attempts",
+    "limit",
+    "summary",
+    "findings",
+    "repoSlot",
+    "contestations",
+  ],
   reattached_resubmit_required: ["priorNoteKey", "noteKey"],
   // The sweep could not resume a parked round: eight failures in a row for one reason, or 32
   // in a row for any reasons. `attempts` is the count of the rule that fired.
@@ -686,6 +712,7 @@ export interface WorkflowCaptureFailure {
 }
 
 export const WORKFLOW_CAPTURE_REPAIR_LIMIT = 3;
+export const WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT = 3;
 export const WORKFLOW_MAPPING_RECOVERY_DELAYS = [30_000, 120_000] as const;
 export const WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS = 15 * 60_000;
 
@@ -869,7 +896,7 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
   if (maxRepairRounds === null && parkedPhase === null) return null;
   const storedFailure = parkedPhase === "capture_error" ? asRecord(detail.captureFailure) : null;
   const failure = storedFailure && captureFailure(storedFailure);
-  return { maxRepairRounds, parkedPhase, ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: failure } : {}) };
+  return { maxRepairRounds, parkedPhase, ...(failure && isRetryableRepositoryCaptureCode(failure.code) ? { captureFailure: failure } : {}) };
 }
 
 function checkCleanupBlock(
@@ -1064,6 +1091,10 @@ export function workflowCaptureFailure(
 
 export function isRepositoryCaptureSpaceCode(code: unknown): code is "artifact_storage_space" | "ENOSPC" {
   return code === "artifact_storage_space" || code === "ENOSPC";
+}
+
+export function isRetryableRepositoryCaptureCode(code: unknown): boolean {
+  return isRepositoryCaptureSpaceCode(code) || code === "repository_capture_changed";
 }
 
 /** What a spent run recorded on the way into its block, for the grant that undoes it. */

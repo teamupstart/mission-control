@@ -81,7 +81,7 @@ test.describe("on a machine with neither Claude Code nor Codex", () => {
     expect(daemon.readLog()).not.toMatch(/\[copilot\] (launch attempt|Copilot stopped relaunching)/);
 
     // Residents > Copilot names the same pause.
-    await expectResidentsPaused(page, daemon, "Claude Code not installed");
+    await expectResidentsPaused(page, daemon, "Claude Code not installed, and its fallback Codex not installed");
     await capture(page, "no-agent-residents");
   });
 });
@@ -108,6 +108,10 @@ test.describe("on a machine where Claude Code and Codex are both installed and b
   test("with resident-model-fallback on, Copilot checks Codex too, pauses with both reasons, and launches nothing", async ({ dashboard: page, daemon }) => {
     test.setTimeout(120_000);
     const status = () => daemonApi<CopilotStatus>(daemon, "/api/copilot/status");
+    // Both providers are checked on a fresh install. A stored off narrows the check to Claude.
+    await expect.poll(async () => (await status()).unavailableReason, { timeout: 30_000 })
+      .toBe("Claude Code not signed in, and its fallback Codex not signed in");
+    await daemonApi(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: false }, "PUT");
     await expect.poll(async () => (await status()).unavailableReason, { timeout: 30_000 }).toBe("Claude Code not signed in");
     // Switching the fallback on re-checks at once, now asking Codex as well.
     await daemonApi(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
@@ -142,12 +146,15 @@ test.describe("on a machine where Claude Code and Codex are both installed and b
 test.describe("on a machine where Claude Code and Codex are installed but Claude Code is signed out", () => {
   // The fake agents read this record dir. Its `claude-login-expired` marker makes `claude auth
   // status` report a login past its time limit, and it is in place before the daemon starts, so
-  // Copilot's very first launch check finds Claude Code signed out. Codex stays installed; with
-  // `resident-model-fallback` at its default (off), Copilot does not consider it.
+  // Copilot's very first launch check finds Claude Code signed out. Codex stays installed; the
+  // explicit off must be in place before the first launch check can choose Codex.
   const records = tempDir("mc-e2e-copilot-signed-out-");
   mkdirSync(records, { recursive: true });
   writeFileSync(join(records, "claude-login-expired"), "");
-  test.use({ daemonEnv: { MC_E2E_RECORD_DIR: records } });
+  test.use({ daemonEnv: {
+    MC_E2E_RECORD_DIR: records,
+    MISSION_FEATURE_FLAGS_SEED: JSON.stringify({ overrides: { "resident-model-fallback": false } }),
+  } });
 
   test("Copilot pauses with \"not signed in\", and launches no run, task or failed launch", async ({ dashboard: page, daemon }) => {
     test.setTimeout(120_000);

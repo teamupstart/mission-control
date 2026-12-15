@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { statSync } from "node:fs";
 import test from "node:test";
 import { claimNextPendingTurn, createPendingTurn, getAppConfig, openDb, retireDeliveredPendingTurnKey, setAppConfig } from "../src/server/db.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
@@ -136,6 +137,11 @@ test("covers attests only the takeaway the line plays: an earlier one Phase 1 ke
 test("deleted Reply text leaves the write-ahead log: one checkpoint follows deletes close together", async t => {
   const f = await fixture(t);
   const checkpoint = () => f.timers.filter(timer => timer.ms === 1_000 && !timer.cleared);
+  // Fire the startup timer first so it cannot stand in for the one the deletes schedule.
+  const [startup] = checkpoint();
+  assert.ok(startup);
+  startup.cleared = true;
+  startup.fn();
   request(f, "spoken-1", { takeaway: "CI passed on the branch.", covers: true });
   request(f, "spoken-2", { takeaway: "CI passed on the branch.", covers: true });
   play(f.jobs[0]!, "finished");
@@ -144,8 +150,21 @@ test("deleted Reply text leaves the write-ahead log: one checkpoint follows dele
   assert.equal(state("spoken-2"), undefined);
   assert.equal(checkpoint().length, 1, "two discards share one scheduled checkpoint");
   const wal = openDb().location() + "-wal";
+  assert.ok(statSync(wal).size > 0, "the deletes have written frames");
   checkpoint()[0]!.fn();
-  assert.equal((await import("node:fs")).statSync(wal).size, 0, "the log holding the deleted frames is truncated");
+  // The database's own checkpoint worker reads the log on a second connection, so under load
+  // TRUNCATE can come back busy; the manager then schedules its 30 s retry. Run that retry once the
+  // worker lets go. Each size check follows a checkpoint with no yield in between, so unrelated
+  // writes cannot refill the log first.
+  const retries = () => f.timers.filter(timer => timer.ms === 30_000 && !timer.cleared);
+  for (let attempt = 0; retries().length > 0 && attempt < 50; attempt++) {
+    const retry = retries()[0]!;
+    retry.cleared = true;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    retry.fn();
+  }
+  assert.equal(retries().length, 0, "a busy checkpoint is retried until it runs");
+  assert.equal(statSync(wal).size, 0, "the log holding the deleted frames is truncated");
 
   // A checkpoint still pending when the daemon stopped is lost with it: the next start schedules one
   // even when its sweep deletes nothing.

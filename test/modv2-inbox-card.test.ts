@@ -80,7 +80,15 @@ test("Too narrow for both, the bar keeps a column a stage and the caption gives 
 test("Repair rounds fill one dot per round spent, and say so when none are left", () => {
   assert.equal(roundsLine({ step: null, of: null }), null, "a run that allows no repairs has no rounds line");
   assert.equal(spansText(roundsLine({ step: null, of: 3 })!), "rounds ○○○ R0/3");
-  assert.equal(spansText(roundsLine({ step: 3, of: 3 })!), "rounds ●●● R3/3 · no repairs left");
+  // A spent budget is a warning only when the card has a fix the person can run.
+  const grant = { id: "grant-rounds", role: "primary" as const, label: "Grant 2 more rounds", explanation: "x", confirmation: null, runnable: true, requestId: "r" };
+  const spent = roundsLine({ step: 3, of: 3, fixes: [grant] }, true)!;
+  assert.equal(spansText(spent), "rounds ●●● R3/3 · no repairs left");
+  assert.ok(spent.some((part) => part.text.includes("no repairs left") && part.role === "waiting"));
+  assert.equal(spansText(roundsLine({ step: 3, of: 3 }, true)!), "rounds ●●● R3/3", "no fix to run: nothing to warn about");
+  assert.equal(spansText(roundsLine({ step: 3, of: 3, fixes: [{ ...grant, runnable: false, requestId: undefined, reason: "needs the dashboard" }] }, true)!), "rounds ●●● R3/3", "a dashboard-only fix is no runnable fix");
+  assert.equal(spansText(roundsLine({ step: 3, of: 3, status: "cancelled" }, true)!), "rounds ●●● R3/3 · cancelled", "an ended run shows its result");
+  assert.equal(spansText(roundsLine({ step: 3, of: 3, status: "completed", fixes: [] }, true)!), "rounds ●●● R3/3 · completed");
 });
 
 test("Without a stage list a card names its workflow and where it is, and a blocked run reads as blocked", () => {

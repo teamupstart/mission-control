@@ -43,7 +43,7 @@ import {
   workflowRunResumesItself,
 } from "@shared/workflow.ts";
 import type { WorkflowCaptureFailure } from "@shared/workflow-lifecycle.ts";
-import { blockedPhaseClause, isRepositoryCaptureSpaceCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
+import { blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -547,6 +547,12 @@ export function segmentProvenance(round: RoundView): SegmentProvenance | null {
       clause: "verified shipping, no further review",
     };
   }
+  if (round.refinementReason === "pull_request_draft_preflight") {
+    return {
+      sentence: `Evidence ${round.segment + 1} of round ${round.round}, captured to rerun pull request draft preflight. This refinement does not spend a Persona repair round.`,
+      clause: "no repair round spent",
+    };
+  }
   if (["evidence_preflight", "evidence_recovery", "evidence_capture_repair"].includes(round.refinementReason ?? "")) {
     return {
       sentence: `Evidence ${round.segment + 1} of round ${round.round}, captured to repair evidence preparation. This refinement does not spend a Persona repair round.`,
@@ -953,6 +959,7 @@ const DELIVERY_KIND_LABELS: Record<WorkflowDeliveryKind, string> = {
   parked_repair_reminder: "Reminder",
   evidence_readiness: "Evidence preflight",
   evidence_capture_repair: "Evidence capture repair",
+  pull_request_draft_preflight: "PR draft preflight",
 };
 
 export function deliveryKindLabel(kind: WorkflowDeliveryKind): string {
@@ -1814,6 +1821,7 @@ export function runParkedSentence(detail: WorkflowRunDetail): string | null {
     const condition = hold.state === "sending" ? "sending its packet"
       : hold.kind === "evidence_readiness" ? "waiting for evidence readiness"
       : hold.kind === "evidence_capture_repair" ? "waiting for evidence capture repair"
+      : hold.kind === "pull_request_draft_preflight" ? "waiting for pull request draft preflight repair"
       : hold.kind === "session_action" ? "waiting for its session action to finish"
       : hold.kind === "pr_handoff" ? "waiting for the session to prepare its pull request"
       : hold.kind === "inspector_feedback" ? "waiting for the session to address Inspector feedback"
@@ -1943,11 +1951,17 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
         || (reason === null && !refusalStanding)
       );
       if (auto) {
+        if (detail.run.currentPhase === "pull_request_draft_preflight") {
+          return autoPosture(parked
+            ?? "Pull request draft preflight asked the session to revise or support its staged draft. Preflight reruns automatically once the session settles.");
+        }
         return autoPosture(parked
           ?? "The next round opens on its own once the session settles. Nothing is needed from you.");
       }
       return yoursPosture(parked
-        ?? "This review is standing still. The path forward is yours to pick.");
+        ?? (detail.run.currentPhase === "pull_request_draft_preflight"
+          ? "Pull request draft preflight requires changes before review. Revise or support the staged draft, then resubmit."
+          : "This review is standing still. The path forward is yours to pick."));
     }
     case "blocked": {
       const cleanup = workflowCheckCleanupBlock({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null });
@@ -1975,6 +1989,18 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
       if (sessionActionRecheckOffered(detail)) {
         return yoursPosture("This action stopped because its session was away. It is checked again"
           + " on its own when the session is running, or check it again now. No repair round was spent.");
+      }
+      if (detail.run.currentPhase === "pull_request_draft_preflight_exhausted") {
+        const gate = detail.run.gateState && typeof detail.run.gateState === "object" && !Array.isArray(detail.run.gateState)
+          ? detail.run.gateState as Record<string, unknown>
+          : null;
+        const limit = typeof gate?.limit === "number" ? gate.limit : null;
+        const summary = typeof gate?.summary === "string" && gate.summary.trim() ? gate.summary.trim() : null;
+        return yoursPosture(
+          `Pull request draft preflight stayed unresolved after ${limit ?? "the configured"} automatic repair attempts.`
+          + (summary ? ` Latest finding: ${summary}` : "")
+          + " Review the draft or record a decision, then resubmit.",
+        );
       }
       if (sessionActionRedeliveryOffered(detail)) {
         return yoursPosture("This action's instruction was refused before it reached the session, so"
@@ -2055,7 +2081,7 @@ function captureRefusedSentence(detail: WorkflowRunDetail): string | null {
     gateState: detail.run.gateState ?? null,
   });
   if (!failure) return null;
-  if (isRepositoryCaptureSpaceCode(failure.code) && (detail.run.currentPhase === "capture_error" || detail.run.currentPhase === "round_limit")) {
+  if (isRetryableRepositoryCaptureCode(failure.code) && (detail.run.currentPhase === "capture_error" || detail.run.currentPhase === "round_limit")) {
     return failure.error;
   }
   const item = captureFailureItem(failure);

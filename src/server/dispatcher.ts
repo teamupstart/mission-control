@@ -1,6 +1,6 @@
-import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy, operatorRequestsMarked } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
 import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
 import type { ResidentMcpLaunch, SdkLaunchReceipt } from "./harness/types.ts";
@@ -609,7 +609,8 @@ export class Dispatcher {
       const origin = options.operatorRequest ? reserveOperatorDispatch(taskId) : null;
       const policy = origin ? operatorAnswerPolicy(task.intent, "typed") : null;
       const level = operatorAnswerLevel(task.intent, policy);
-      const markedOrigin = origin && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) ? origin : null;
+      // The request line rides only while a session voice could speak the answer.
+      const markedOrigin = origin && operatorRequestsMarked() ? origin : null;
       const markPrompt = (prompt: string) => markedOrigin
         ? markOperatorRequest(prompt, markedOrigin, policy, level)
         : prompt;
@@ -3637,6 +3638,8 @@ export async function teardownWorktree(
 export interface TeardownExtensions {
   /** Move the preflight's ignored entries to evidence before the strict removal guard. */
   disposableIgnored?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
+  /** The exact reset plan used to exclude locally preserved files from the archive. */
+  retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
   /** Recheck retention ownership after a lease-owned reset changes the claimed Git state. */
   beforeLeaseCleanup?: (path: string) => Promise<string | null>;
   /**
@@ -3648,6 +3651,14 @@ export interface TeardownExtensions {
   unregistered?: (path: string) => Promise<"removed" | "absent" | "registered">;
   /** A refused home close is harmless when this positively proves the home absent. */
   homeAbsent?: () => Promise<boolean>;
+  /**
+   * Automatic worktree cleanup's reversible stage: move a disposable Git checkout that passed
+   * every automatic guard into the holding area with `git worktree move`, in place of
+   * `git worktree remove`. Throws to refuse, and the tree keeps its record. `beforeMove` is the
+   * return guard again, run by the holding area after its preparation and immediately before
+   * the move, so a process or a change arriving meanwhile refuses it.
+   */
+  holdCheckout?: (path: string, repoRoot: string, beforeMove: () => Promise<string | null>) => Promise<void>;
 }
 
 /**
@@ -3789,6 +3800,7 @@ async function teardownOneWorktree(
     const { beforeLeaseCleanup } = extensions;
     const released = await manager.release(lookup.lease, {
       ownerAuthorized: true,
+      retainedUnder: extensions.retainedUnder?.get(worktreePath),
       beforeReset: beforeReturn ? () => beforeReturn(worktreePath) : undefined,
       beforeLeaseCleanup: beforeLeaseCleanup && (() => beforeLeaseCleanup(worktreePath)),
     });
@@ -3811,6 +3823,12 @@ async function teardownOneWorktree(
           `(provider treehouse, lease ${task.worktreeLeaseId ?? "missing"}): ${returned.reason}`,
       );
     }
+    return;
+  }
+  if (beforeReturn && extensions.holdCheckout) {
+    await extensions.holdCheckout(worktreePath, task.repoRoot, () => beforeReturn(worktreePath));
+    if (!(await pathAbsent(worktreePath))) throw new Error("the checkout's move to the holding area could not be verified");
+    manager?.reportCheckoutChange(worktreePath, "removed");
     return;
   }
   const removeOptions = beforeReturn ? ["--"] : ["--force"];

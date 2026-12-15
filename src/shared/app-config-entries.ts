@@ -1,6 +1,7 @@
 import { SkillsConfigSchema, type SkillsConfig } from "./skills-config.ts";
 import { SESSION_SETTINGS_ACCESS } from "./session-settings-metadata.ts";
 import { FeatureFlagsConfigSchema } from "./feature-flags.ts";
+import { SweepStateSchema } from "./worktree-automatic-cleanup.ts";
 import { ShapingConfigSchema, ShapingSignInConfigSchema } from "./shaping.ts";
 import { VoiceConfigSchema, type VoiceConfig } from "./voice.ts";
 import { z } from "zod";
@@ -168,6 +169,7 @@ const terminalsFields = {
 
 const worktreesFields = {
   taskRetentionDays: "setting",
+  automaticCleanup: "setting",
   recoveryDiffRetentionDays: "setting",
   enabled: "setting",
   maxSlots: "setting",
@@ -499,6 +501,8 @@ export const APP_CONFIG_ENTRIES = {
   predatesNamePrompt: wholeEntry("installation.predatesNamePrompt", z.boolean(), "operational", null),
   // Installation consent stays outside settings snapshots, so a restore cannot undo revocation.
   sessionSettingsAccess: wholeEntry(SESSION_SETTINGS_ACCESS.key, z.boolean(), "operational", null),
+  /** Automatic worktree cleanup's bounded run history. Operational, never in a settings backup. */
+  worktreeSweep: wholeEntry("worktrees.sweep", SweepStateSchema, "operational", null),
   foremanLease: wholeEntry("foreman.lease", ForemanLeaseSchema, "operational", null),
   // This records what one operator has already seen about this machine. Restoring it from
   // another installation could suppress a new break or resurrect a reminder already handled.

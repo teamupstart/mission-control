@@ -408,6 +408,7 @@ export async function stageAgentWorkflowEvidence(input: {
     writes.push({
       id: randomUUID(),
       clientItemId: image.clientItemId,
+      replacesClientItemId: image.replacesClientItemId,
       sourceKind: "agent",
       sourceRoot: selected.realRoot,
       sourceLocator: image.path,
@@ -448,6 +449,7 @@ export async function stageAgentWorkflowEvidence(input: {
     writes.push({
       id: randomUUID(),
       clientItemId: artifact.clientItemId,
+      replacesClientItemId: artifact.replacesClientItemId,
       sourceKind: "agent",
       evidenceKind: "text",
       sourceRoot: selected.realRoot,
@@ -817,7 +819,20 @@ export async function captureSubmissionImages(
   const borrowed = new Map<string, { data: Buffer; ownPath: string }>();
   try {
     for (const item of reserved) {
-      const inspected = await inspectReservedSource(item);
+      // A restaged, frozen sibling belongs to this repair even if its checkout
+      // file has disappeared. Never grant this exception on a digest match alone.
+      const retained = store.retainedRepairImage(submissionId, item);
+      let parentBytes: InspectedImage | undefined;
+      if (retained) {
+        try {
+          parentBytes = inspectOpenFile(resolveEvidenceStoragePath(retained.path), {
+            bytes: item.bytes, sha256: item.sha256, mimeType: item.mimeType as WorkflowEvidenceImage["mimeType"],
+          });
+        } catch {
+          // An unavailable or corrupt body requires normal source verification.
+        }
+      }
+      const inspected = parentBytes ?? await inspectReservedSource(item);
       const id = frozenEvidenceId("img", submissionId, item.id);
       /*
        * These exact bytes, wherever they already live.
@@ -829,7 +844,7 @@ export async function captureSubmissionImages(
        * disagrees with its digest sends this capture back to writing its own copy instead of
        * freezing a reference to nothing.
        */
-      const shared = writtenHere.get(inspected.sha256)
+      const shared = writtenHere.get(inspected.sha256) ?? (parentBytes && retained?.path)
         ?? shareableStoragePath(store, inspected.sha256);
       const ownPath = join("retained", submissionId, `${id}.${extensionFor(inspected.mimeType)}`);
       const storageRelativePath = shared ?? ownPath;
@@ -844,6 +859,7 @@ export async function captureSubmissionImages(
       writes.push({
         id,
         stagingId: item.id,
+        inheritedFrom: parentBytes ? retained?.inheritedFrom : null,
         ordinal: item.ordinal,
         displayName: item.displayName,
         caption: item.caption,
@@ -1101,10 +1117,11 @@ export async function inheritSubmissionEvidence(
   store: WorkflowStore,
   submission: WorkflowSubmission,
   now = Date.now(),
+  options: { verifySources?: boolean } = {},
 ): Promise<number> {
   let resolved = store.evidenceInheritanceSource(submission);
   const visited = new Set<string>([submission.id]);
-  let verifySources = false;
+  let verifySources = options.verifySources === true;
   let total = 0;
   // A failed image capture never reached inheritance. Walk through that incomplete packet
   // to the last completed capture, giving the child's and nearest parent's evidence priority.

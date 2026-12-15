@@ -1371,6 +1371,8 @@ export interface ForemanEpisode {
   /** Same key as the note: `agentSessionId` when known, else the synthetic id. */
   noteKey: string;
   sessionId: string;
+  /** Task owning the session when this episode was created, or null if taskless / pre-migration. */
+  taskId?: string | null;
   /** `Pending.marker` - the stable id of this waiting episode. */
   marker: string;
   situation: string;
@@ -3451,6 +3453,10 @@ export interface ReviewItem {
   snoozable?: boolean;
   /** Explicit workflow decision provenance. Absent on questions from before it was recorded. */
   workflowDecisionEligible?: boolean;
+  /** True when the desktop verified this review answer as an authoritative workflow decision. */
+  workflowDecisionVerified?: boolean;
+  /** Owning task id captured when this review was created, when the session had one. */
+  taskId?: string | null;
   /** The operator's "Remind me later", while snoozed and after it comes back. Absent if never. */
   snooze?: ReviewSnooze | null;
   /**
@@ -3522,7 +3528,7 @@ export interface MissionReport {
     /**
      * The Inbox's figures, computed by the daemon with the dashboard's own fold
      * (`src/server/inbox-figures.ts`). Present only on `/api/report/counts` and the counts
-     * stream, and only while the `inbox-title-bar` preview is on; a daemon that understands it
+     * stream, and only while the `inbox-title-bar` flag is on; a daemon that understands it
      * advertises `inbox-figures`. Only Electron main reads it: the dashboard folds for itself.
      */
     inbox?: {
@@ -4618,9 +4624,10 @@ export type ServerEvent =
   /**
    * Native policy, bounded native inventory, or legacy drain classification changed.
    * Content-free because the inventory is an expensive bounded HTTP observation and never
-   * belongs in the reconnect snapshot.
+   * belongs in the reconnect snapshot. `source` marks automatic worktree cleanup's own sweep
+   * summary, which the retention nudger ignores so a sweep never schedules the next one.
    */
-  | { type: "worktrees_changed" }
+  | { type: "worktrees_changed"; source?: "automatic_cleanup" }
   /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing
@@ -4728,6 +4735,13 @@ export interface TranscriptMessage {
   verifiedReplyReceipt?: string;
   /** This native user record received the confirmed delivery bearing this request id. */
   verifiedRequestId?: string;
+  /**
+   * This native user record carries the request line of a delivery Mission Control made to this
+   * session, with this request id, still waiting to be confirmed against the record. The
+   * conversation hides the line from its first draw rather than once it is confirmed. Display only:
+   * nothing is attributed or verified by it.
+   */
+  pendingRequestId?: string;
   /** Receipt-shaped text on older Codex prose; its turn completion must independently confirm it. */
   writtenReplyReceiptCandidate?: string;
   /** Client-supplied user message identity when the runtime stores it separately from its native id. */

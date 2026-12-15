@@ -8,6 +8,7 @@ import { beListener, enableVoice, listenerDirective, reportVoiceHold, voiceToken
 import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 test("Push-to-talk indicators show hold and release guidance with or without the status line", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
@@ -64,6 +65,8 @@ test("Push-to-talk indicators show hold and release guidance with or without the
 });
 
 test("five selected indicators follow the daemon and advertise only a registered chord", async ({ dashboard: page, context, daemon }) => {
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   const root = artifactsDir("voice-window");
   let capture: string | undefined;
   if (process.env.MC_E2E_EVIDENCE) {

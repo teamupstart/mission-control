@@ -4290,6 +4290,7 @@ body {
 .is-desktop .copilot-highlight,
 .is-desktop .speaker-overlay,
 .is-desktop .voice-transcript,
+.is-desktop .settings-voice[data-settled],
 .is-desktop .vi-floating {
   -webkit-app-region: no-drag;
 }
@@ -8812,6 +8813,8 @@ a.btn {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  container-type: inline-size;
+  container-name: decisions;
 }
 .decision {
   border: 1px solid var(--border-soft);
@@ -8894,8 +8897,26 @@ a.btn {
 }
 .decisions-actions {
   display: flex;
-  justify-content: space-between;
-  gap: 9px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 9px;
+}
+/* Every footer button keeps one line and its own width so a crowded final-bundle footer never
+   squeezes buttons into two-line blocks. When Remind is absent, Dismiss carries the left push
+   so wrapped right-side actions still stay right-aligned. */
+.decisions-actions > .btn,
+.decisions-actions > .tt-anchor {
+  flex: none;
+  white-space: nowrap;
+}
+.decisions-actions > .btn-ghost,
+.decisions-actions > .tt-anchor > .btn-ghost {
+  padding-inline: 8px;
+}
+.decisions-actions:not(:has(> .btn-later, > .tt-anchor > .btn-later)) > .btn-ghost,
+.decisions-actions:not(:has(> .btn-later, > .tt-anchor > .btn-later)) > .tt-anchor:has(> .btn-ghost) {
+  margin-right: auto;
 }
 /* "Chat about it": the way out of a question into the conversation. Blue, the human's
    voice in a transcript, and drawn apart from the agent's options (dashed, muted, after a
@@ -8947,10 +8968,19 @@ a.btn {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   margin-left: auto;
   color: var(--muted);
   font-size: 12px;
   cursor: pointer;
+}
+.decisions-standing-approval input {
+  flex: none;
+  margin: 0;
+}
+.decisions-actions > .decisions-standing-approval {
+  gap: 5px;
+  font-size: 11.5px;
 }
 
 /* ---- "Remind me later" on a request_input question or a filed plan form ----
@@ -8967,7 +8997,9 @@ a.btn {
 .btn-later {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding-inline: 9px;
+  white-space: nowrap;
 }
 .decisions-actions > .btn-later,
 .decisions-actions > .tt-anchor:has(> .btn-later) {
@@ -8977,6 +9009,16 @@ a.btn {
 .decisions-actions > .tt-anchor:has(> .btn-later) ~ .decisions-standing-approval,
 .decisions-actions > .btn-later ~ .decisions-standing-approval {
   margin-left: 0;
+}
+/* Narrow panes (such as the split inbox just above 800px) cannot fit the full five-control
+   final-bundle row on one line: lift the standing-approval checkbox to its own full-width row
+   above the buttons so its text stays readable and the buttons remain single-line and in bounds. */
+@container decisions (max-width: 640px) {
+  .decisions-actions > .decisions-standing-approval {
+    order: -1;
+    flex: 1 0 100%;
+    margin-left: 0;
+  }
 }
 .btn-snooze {
   display: inline-flex;
@@ -16332,7 +16374,7 @@ select:not([multiple]) option:focus-visible {
   background: var(--panel-2);
 }
 
-/* The title bar's Inbox mark (the `inbox-title-bar` preview): the bar's last control, a 30px
+/* The title bar's Inbox mark (the `inbox-title-bar` flag): the bar's last control, a 30px
    round button whose ring splits the asks into blocking (amber) and still working (blue), with
    the action total badged at its top right and the unread reports at its bottom right. Never
    compacted by the ladder: it has no words to shed, and the badges are what it is for. */
@@ -22404,7 +22446,7 @@ td.wf-command-rule-action {
 .workflow-policy-fields > .workflow-round-limit-error { margin: 0; }
 .workflow-round-limit-error { color: var(--danger); }
 .workflow-round-limit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.workflow-judge-exhaustion {
+.workflow-policy-choices {
   display: grid;
   min-width: 0;
   gap: 4px;
@@ -22412,13 +22454,13 @@ td.wf-command-rule-action {
   margin: 0;
   border: 0;
 }
-.workflow-judge-exhaustion legend {
+.workflow-policy-choices legend {
   padding: 0;
   margin-bottom: 4px;
   color: var(--dim);
   font-size: 10.5px;
 }
-.workflow-judge-exhaustion label {
+.workflow-policy-choices label {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
@@ -22430,19 +22472,19 @@ td.wf-command-rule-action {
   background: var(--panel);
   cursor: pointer;
 }
-.workflow-judge-exhaustion label:has(:checked) {
+.workflow-policy-choices label:has(:checked) {
   border-color: color-mix(in oklab, var(--working) 35%, var(--border));
   background: color-mix(in oklab, var(--working) 8%, var(--panel));
 }
-.workflow-judge-exhaustion:disabled label { opacity: 0.6; cursor: default; }
-.workflow-judge-exhaustion input[type="radio"] {
+.workflow-policy-choices:disabled label { opacity: 0.6; cursor: default; }
+.workflow-policy-choices input[type="radio"] {
   accent-color: var(--working);
   width: 13px;
   height: 13px;
   margin: 1px 0 0;
   padding: 0;
 }
-.workflow-judge-exhaustion small {
+.workflow-policy-choices small {
   display: block;
   margin-top: 2px;
   color: var(--dim);
@@ -28447,6 +28489,31 @@ button.sc-row:focus-visible {
   border: 1px solid color-mix(in oklab, var(--idle) 35%, transparent);
   border-radius: 4px;
 }
+/* In a pick row the row's own gap already spaces the tag from the name. */
+.trust-pick .trust-new-tag {
+  margin-left: 0;
+}
+/* A folder row's "+N new" chip and its Mark seen link: a line of their own under the folder's
+   name, lined up with it past the caret and glyph (10 + 7 + 13 + 7px), so a long path is never
+   squeezed away and the chip sits in the same place whatever the path's length. */
+.trust-repo.trust-folder-c {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.trust-folder-arrivals {
+  display: flex;
+  flex: 0 0 100%;
+  align-items: center;
+  gap: 10px;
+  padding-left: 37px;
+}
+.trust-folder-arrivals .trust-new-tag {
+  margin-left: 0;
+  white-space: nowrap;
+}
+.trust-mark-seen {
+  font-size: 11px;
+}
 /* Below this the two panes cannot both hold their content side by side, so they stack - the
    add pane first, which keeps it at the top of the page rather than under the table. */
 @media (max-width: 1100px) {
@@ -32319,7 +32386,7 @@ span.line-run-prov {
 }
 
 /* ---- detail tab strip: responsive ladder ----
-   Four rungs, each shedding the least useful ink first, so the strip stays ONE row on a
+   Five rungs, each shedding the least useful ink first, so the strip stays ONE row on a
    pane narrow enough that five tabs, three toolbar buttons and Foreman do not fit across it.
 
    WHICH rungs apply is decided by `fitDetailTabs` in `detailTabsLadder.ts`, which MEASURES:
@@ -32407,6 +32474,18 @@ span.line-run-prov {
 }
 .detail-tabs[data-rung~="4"] .foreman-rail {
   padding: 4px 7px;
+}
+/* Rung 5: the tabs tighten their own padding, keeping every word. Last because the tabs are
+   what this row is: everything else has already gone to its glyph. It exists for the speaker
+   menu, which voice on by default puts on every session - about 50px the four rungs above
+   could not find on a 1160px window with Linux's wider fonts. Six tabs at 8px instead of 13px
+   give back 60px. The underline follows the padding so it still spans the word. */
+.detail-tabs[data-rung~="5"] .detail-tab {
+  padding-inline: 8px;
+}
+.detail-tabs[data-rung~="5"] .detail-tab.on::after {
+  left: 4px;
+  right: 4px;
 }
 
 .detail-body {
@@ -46578,7 +46657,7 @@ button.vi { cursor: pointer; }
 .headless-setup-foot p { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 11.5px; }
 .headless-setup > div > .setup-launch-notice { margin: 0 12px 10px; }
 
-/* The `inbox-title-bar` preview's pointer from the alert popover to Settings > Inbox, in the
+/* The `inbox-title-bar` flag's pointer from the alert popover to Settings > Inbox, in the
    place of the "Agent reports are listed in the inbox" switch it replaces. */
 .alert-inbox-link {
   margin: 0;
@@ -47130,6 +47209,63 @@ button.vi { cursor: pointer; }
 
 .wt-empty-ordinals { margin-top: 6px; }
 
+/* ---- Settings > Worktrees > Automatic cleanup (preview). Rows reuse the legacy list. ---- */
+.wt-sweep { display: grid; gap: 10px; margin-top: 12px; }
+
+.wt-sweep-status {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 12px 0 0;
+}
+
+.wt-sweep .wt-sweep-status { margin: 0; }
+.wt-sweep-status strong { color: var(--fg); }
+
+.wt-sweep-tally {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  margin: 0;
+}
+
+.wt-sweep-tally > div {
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+  padding: 9px 11px;
+}
+
+.wt-sweep-tally dt {
+  color: var(--dim);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wt-sweep-tally dd {
+  color: var(--fg);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  margin: 3px 0 0;
+}
+
+.wt-sweep-skip-class {
+  color: var(--muted);
+  font-size: 11.5px;
+  margin-left: 7px;
+  vertical-align: middle;
+}
+
+.wt-sweep-skip p strong { color: var(--fg); font-variant-numeric: tabular-nums; }
+.wt-sweep-errors { margin: 0; padding-left: 18px; }
+.wt-sweep-holding { margin-top: 12px; }
+.wt-sweep-holding .wt-legacy-list { margin-top: 8px; }
+.wt-sweep-more { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.wt-sweep-more .settings-hint { margin: 0; }
+
 /* A resident's mode: on a loop, or on call (`ResidentModeChip`, the editor's Mode card). */
 .resident-mode-chip {
   display: inline-block;
@@ -47650,3 +47786,16 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .background-service-note { color: var(--muted); font-size: 12px; }
 .background-service-actions { display: flex; gap: 8px; margin: 8px 0; }
 .background-service-consent li { margin-bottom: 8px; }
+
+/* Settings > Worktrees > Automatic cleanup: the retention question, asked before Dry run or Off. */
+.wt-sweep-ask {
+  background: var(--bg-2);
+  border: 1px solid color-mix(in oklab, var(--wt-attention) 34%, var(--border));
+  border-radius: 10px;
+  margin: 4px 0 12px;
+  padding: 11px 13px;
+}
+
+.wt-sweep-ask p { color: var(--muted); font-size: 12px; margin: 0; }
+.wt-sweep-ask p strong { color: var(--fg); }
+.wt-sweep-ask-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }

@@ -734,8 +734,13 @@ interface HarnessCapabilitiesBase {
    * A system resident (Copilot) runs only on a harness that declares it, because its read-only
    * boundary covers those tools as well as Mission MCP calls (`residentSystemBoundaryForTask`).
    * Null for a harness whose native tools cannot be withheld at launch.
+   *
+   * `toolSearch` names the built-in that loads MCP tool definitions on demand. Every limited
+   * launch keeps it, because without it the harness sends every connector's full definition on
+   * every request: a resident with the operator's native connectors then overflows its context
+   * window before its first word. It is a search over tool schemas, not a way to act.
    */
-  builtinToolAllowlist: { mechanism: "sdk-tools-option" } | null;
+  builtinToolAllowlist: { mechanism: "sdk-tools-option"; toolSearch: string } | null;
   /**
    * Whether an Agent SDK launch can hold the harness's own built-in tools inside a read-only
    * sandbox with no network, and report the sandbox it applied so the launch can check it. The
@@ -923,7 +928,8 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     clearContext: { command: "/clear" },
     residentCompaction: { betweenIterations: true, nativeBackstop: false },
     // The Agent SDK `tools` option (`--tools`): a list names every built-in the session keeps.
-    builtinToolAllowlist: { mechanism: "sdk-tools-option" },
+    // An empty list also removes ToolSearch, which turns Claude Code's tool search off.
+    builtinToolAllowlist: { mechanism: "sdk-tools-option", toolSearch: "ToolSearch" },
     systemResidentSandbox: null,
     mcp: { cli: "claude", scope: "user", envFlag: "-e", serverName: "mission-control", migration: { kind: "jsonc", homeFile: ".claude.json", key: "mcpServers" } },
     missionTools: { mechanism: "mcp-client", scope: "launch" },

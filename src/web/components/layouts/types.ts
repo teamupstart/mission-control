@@ -134,7 +134,7 @@ export interface SessionViewProps {
   askShares?: ReadonlyMap<string, SessionAsks> | null;
   onOpenResident?: (sessionId: string) => void;
   /**
-   * Answer a session's asks: its review modal, or under the `inbox-title-bar` preview the Inbox
+   * Answer a session's asks: its review modal, or under the `inbox-title-bar` flag the Inbox
    * opened on that session, on the question `reviewId` names when an Answer passes one.
    */
   onOpenReviews: (id: string, reviewId?: string) => void;

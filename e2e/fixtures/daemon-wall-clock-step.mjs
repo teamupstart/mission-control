@@ -1,5 +1,5 @@
 // Only this isolated daemon changes its wall clock. Timers and the browser's clock stay monotonic.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 if (process.env.MISSION_HOME && process.argv[1]?.endsWith("/dist/server/index.mjs")) {
@@ -7,7 +7,8 @@ if (process.env.MISSION_HOME && process.argv[1]?.endsWith("/dist/server/index.mj
   const now = Date.now;
   Date.now = () => {
     if (!existsSync(marker)) return now();
-    Date.now = () => now() - 60_000;
+    const step = Number(readFileSync(marker, "utf8")) || 60_000;
+    Date.now = () => now() - step;
     return Date.now();
   };
 }

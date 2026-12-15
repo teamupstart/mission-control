@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { MAX_CAPTURE_OBJECT_BYTES, oid, unavailable } from "./format.ts";
 import { checkedObjectSize, looseMatches, openObjectRoot, pinPacks, readLoose } from "./object-source.ts";
 import { expansionExceeded } from "./path-budget.ts";
+import { snapshotWrite } from "./storage.ts";
 
 const env = {
   // Both cat-file and checkout metadata queries can inflate packed objects. Git
@@ -154,14 +155,16 @@ export async function openObjectReader(
   base: string | null,
 ) {
   const signal = AbortSignal.any([captureSignal, AbortSignal.timeout(10 * 60_000)]);
-  await mkdir(join(wrapper, "refs"), { recursive: true });
-  await mkdir(join(wrapper, "objects"));
-  await writeFile(join(wrapper, "HEAD"), "ref: refs/heads/unborn\n");
-  if (sha256)
-    await writeFile(
-      join(wrapper, "config"),
-      "[core]\nrepositoryformatversion = 1\nbare = true\n[extensions]\nobjectFormat = sha256\n",
-    );
+  await snapshotWrite(async () => {
+    await mkdir(join(wrapper, "refs"), { recursive: true });
+    await mkdir(join(wrapper, "objects"));
+    await writeFile(join(wrapper, "HEAD"), "ref: refs/heads/unborn\n");
+    if (sha256)
+      await writeFile(
+        join(wrapper, "config"),
+        "[core]\nrepositoryformatversion = 1\nbare = true\n[extensions]\nobjectFormat = sha256\n",
+      );
+  });
   const root = openObjectRoot(commonDirectory);
   const start = async () => {
     const packs = await pinPacks(root, wrapper, signal);

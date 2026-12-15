@@ -89,8 +89,15 @@ test("typed and addressed requests respect both scopes, both intents and the one
   }
 });
 
-test("operator request markers distinguish absent, addressed and explicit answer policies", async () => {
+test("operator request markers distinguish absent, addressed and explicit answer policies", async t => {
   const { markOperatorRequest } = await import("../src/server/voice/direct-answer-policy.ts");
+  // The base marker. Replies in the inbox and Spoken answer length are on by default and each add
+  // to it (covered below), so this test switches both off.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  for (const id of ["voice-inbox-replies", "voice-answer-length"]) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: true }));
+  }
   const { withRequestLine } = await import("../src/shared/voice-direct-answers.ts");
   const words = "Did CI pass?";
   const id = "request-1";
@@ -172,15 +179,14 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
     assert.equal(job.valid(), false);
   }
   blocked = null;
-  for (const [off, on] of [
-    [{ muted: true }, { muted: false }],
-    [{ speech: { playback: false } }, { speech: { playback: true } }],
-  ] as const) {
-    setVoiceConfig(off);
-    assert.equal(job.valid(), false);
-    setVoiceConfig(on);
-    assert.equal(job.valid(), true);
-  }
+  setVoiceConfig({ muted: true });
+  assert.equal(job.valid(), true, "microphone mute does not suppress direct answers");
+  setVoiceConfig({ muted: false });
+  assert.equal(job.valid(), true);
+  setVoiceConfig({ speech: { playback: false } });
+  assert.equal(job.valid(), false, "turning Speak replies aloud off suppresses direct answers");
+  setVoiceConfig({ speech: { playback: true } });
+  assert.equal(job.valid(), true);
   setVoiceConfig({ spokenReplies: { scope: "explicit" } });
   assert.equal(job.valid(), true, "changing the scope affects future sends");
   setVoiceConfig({ spokenReplies: { scope: "addressed" } });

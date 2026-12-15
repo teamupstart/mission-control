@@ -557,8 +557,15 @@ in this order:
   The group states loading, empty, and unavailable separately, and never renders a heading over
   nothing. An inventory that could not be observed says so and offers Refresh; it is never drawn as
   zero pools.
-- **Leftover checkouts** follows Pools while its preview is on. It lists what no task, check or
-  slot owns, and so nothing else removes; see [Leftover checkouts](#leftover-checkouts-preview).
+- **Leftover checkouts** follows Pools while its flag is on, as it is by default. It lists what
+  no task, check or slot owns. You can preview and remove folders, dead registrations and empty
+  pool folders here. The list shows checkouts Git still registers, but only Git can remove them.
+  See [Leftover checkouts](#leftover-checkouts).
+- **Automatic cleanup** follows the retention settings while its separate preview is on. It shows
+  the sweep's mode and holding period, what the last sweep reclaimed and skipped, and the holding
+  area. Once its checks pass, [automatic worktree cleanup](#automatic-worktree-cleanup-preview)
+  handles the same folders, registrations and empty pool folders. It can also move an unowned
+  registered checkout into the holding area with `git worktree move`.
 
 All mutations begin with a server preview. The dialog lists the fixed paths, owners, disk estimate,
 risks, blockers, and consequences. The disk estimate has a short budget: a warm slot with its
@@ -663,12 +670,13 @@ Inventory is an observation, not a second owner database. Open dashboards receiv
 content-free change signal and fetch the bounded view again. They do not receive raw process
 commands, Git diffs, environment values, or unbounded errors.
 
-### Leftover checkouts (preview)
+### Leftover checkouts
 
-Every other removal is driven by a task, slot or check row. When the row is gone - a task deleted,
-a main checkout re-cloned, a check attempt that stopped before its lease was written - what it left
-on disk has no owner to remove it. Turn on **Leftover checkouts** (`leftover-checkouts`) in
-**Settings > Feature flags** to review and remove that residue from **Settings > Worktrees**.
+Deleting a task, re-cloning a main checkout or stopping a check before it records its lease can
+leave files on disk without an owner. **Leftover checkouts** (`leftover-checkouts`) is on by
+default. In **Settings > Worktrees**, listing these files removes nothing. Manual removal requires
+Preview followed by Execute. Turn the list off under **Settings > Feature flags > Advanced**.
+[Automatic worktree cleanup](#automatic-worktree-cleanup-preview) has its own switch.
 `GET /api/worktrees` then carries a bounded `leftovers` view, also served alone at
 `GET /api/worktrees/leftovers`. While the flag is off the field is omitted and that route answers
 404.
@@ -678,7 +686,10 @@ What is listed, all of it read without Git:
 - **Folders** directly under `worktrees/` and `check-worktrees/` (the first 512 of each) that no
   task checkout, slot, check lease, managed session checkout or open managed return names. A
   check lease names its path in every state but `returned`, whose tree was confirmed back. Owned
-  folders are only counted: their owner removes them. Each folder is one of:
+  folders are only counted: their owner removes them. A folder a process is in, such as a shell
+  left open there, is not listed at all until the process exits, and while the process table
+  cannot be read every folder is listed as not removable, so the list never offers a folder in
+  use. Each folder is one of:
   - **empty folder**: nothing in it but empty folders, such as an empty `observability/`.
   - **not a Git checkout**: no `.git` at all, but files. A check residue is usually this.
   - **orphaned checkout**: its `.git` file names an administrative directory that no longer
@@ -767,6 +778,239 @@ Turning the flag off hides the group, the pool control and Storage's link, and r
 previews and the execution of previews already accepted. It deletes nothing and leaves every
 folder as it is.
 
+### Automatic worktree cleanup (preview)
+
+Turn on **Automatic worktree cleanup** (`automatic-worktree-cleanup`) in **Settings > Feature
+flags** to clean up checkouts continually as tasks ship, without opening Leftover checkouts. It
+is one sweep over four classes of checkout, and each class is acted on by the code that already
+owns it. The sweep is never a second remover.
+
+| Class | What it is | Who acts, and how |
+| --- | --- | --- |
+| Finished task checkouts | A done, failed or cancelled task's checkout past its [retention window](#task-worktree-retention) | Task worktree retention, through the task's provider. A disposable checkout is moved into the holding area (below) with `git worktree move` instead of `git worktree remove`; its branch is kept. A pool slot is reset to the remote default and stays in its pool, but only once it is clean and published: one with local work or a local-only commit is held at its deadline and reported (see [after the window](#pool-slots-of-finished-tasks)) |
+| Pool slot leases | A pool slot whose task ended, or whose running task's session is provably gone | Task worktree retention's [early return](#pool-slots-of-finished-tasks), which needs no window once the slot is proved clean and published. A running task whose session is provably gone is first settled through the same departure path session removal uses. A slot whose task was deleted is reported |
+| Check worktrees | Folders under `check-worktrees/`, checkouts there that Git still registers, and dead registrations of checkouts there that a finished check left behind | [Leftover checkouts](#leftover-checkouts), automatically; a registered checkout through its own proofs (below) |
+| Leftover folders and registrations | Folders under `worktrees/`, registered checkouts there, dead registrations elsewhere, and empty `<pool>/<n>/` folders nothing references | Leftover checkouts, automatically; a registered checkout through its own proofs |
+
+**When it runs.** The sweep has no timer of its own. It runs after every
+[task worktree retention](#task-worktree-retention) pass: every six hours, and in a targeted pass
+a few seconds after a task finishes (done, failed or cancelled), its session leaves, a workflow
+run changes or the worktree inventory changes. A task ending within a minute of the last sweep is deferred to the end of
+that minute, once for the whole burst, and never dropped. A return retention just made is
+counted at once. **Run now** in Settings runs
+one at once. The sweep's own summary never schedules another: its `worktrees_changed` frame
+carries `source: "automatic_cleanup"`, which the retention nudger ignores.
+
+**What must be proved first.** A checkout is acted on only when every proof passes. The
+proofs are the same ones the owner already runs, and each is pinned by a test:
+
+- **Terminal task.** Retention looks only at done, failed and cancelled tasks.
+- **No live user.** No live session, hidden discovery, workflow run, check lease, managed episode,
+  session transfer or launch reservation works in the checkout (see the rule above), and the
+  process occupancy scan finds nothing in it.
+- **No dispatch race.** A launch or dispatch reserves its checkout synchronously, and a cleanup
+  refuses an overlapping reservation in either direction. A leftover that a task starts naming
+  between the preview and the move is refused and renamed back.
+- **Window passed.** Retention's deadline has passed, or a pool slot is proved clean and
+  published for early return. A leftover folder changed in the last ten minutes waits.
+- **Clean, published.** No tracked or untracked changes, no hidden index changes, no unfinished
+  Git operation, and every commit published to refreshed origin refs, or merged. A leftover
+  holding any file no commit holds is uncommitted work: it is skipped, marked **needs you**, and
+  left for an operator's previewed removal in Leftover checkouts, which archives such files.
+- **Preserved paths.** The ignored file sweep preserves ignored files to evidence, and lease-owned
+  slot state keeps a slot's prepared layer.
+- **Inside the checkout.** A leftover holding a link, a special file or a nested repository is
+  skipped. A slot whose files resolve outside it is quarantined by the pool, never released.
+- **Crash safe.** Retention's claims reopen after a restart, and the holding area finishes or
+  undoes a half-made move (below).
+
+**A lease whose session is gone.** A pool slot of a task that is still `running` but that no
+live session works in is released only once its agent is provably gone. The proof is positive:
+an answer that is missing or unknown blocks it. Discovery must have completed, and the embedded
+session supervisor must answer, definitely, that the task's agent is not live; "cannot tell" is
+not "gone". A task whose agent ran in a terminal has no such answer, and is settled instead by
+session removal when its session leaves. The task must record its session, since a task with
+none names no agent whose absence could be shown. That session must be neither tracked, nor
+launching, nor present as a runtime. No embedded session of the task may be live or able to
+resume, and no session transfer, provider-owned completion, hibernation, completion or recovery
+may still own the task. In On the sweep then settles the task through `agentWentAway`, the same path
+session removal and restart reconciliation use: merged work reads `done`, anything else
+`failed`, and the checkout is kept. Retention's proofs then decide whether the slot goes back,
+exactly as for any finished task. Without that proof the slot is reported with its reason, and
+Dry run reports what On would settle.
+
+**A lease whose task was deleted** is reported rather than released. Nothing is left to prove
+what the slot's last owner published, and a release is a reset to the remote default. **Return**
+it in Settings > Worktrees, which runs that proof with you.
+
+A pool over its configured maximum is not shrunk automatically either. A returned slot stays
+warm in its pool, and **Preview right-size** stays the manual, previewed way to remove what is
+over the maximum.
+
+A checkout that fails any proof is **skipped and listed with its reason, never forced**.
+Quarantined slots are reported and never cleared by the sweep. Reconcile already returns the one
+category that is provably safe to clear, an observation quarantine re-proven clean.
+
+**Reversible stage: the holding area.** While the preview is on, nothing the sweep or retention
+removes is deleted straight away, with one exception: an empty `<pool>/<n>/` folder holds nothing to restore, so it
+is removed outright with `rmdir`, which itself refuses a folder that gained anything. With the preview off there is no holding area: retention removes a
+finished task's checkout with `git worktree remove` as described above, and nothing is
+restorable. With the preview on, every other item is moved into `<state>/worktree-holding/<id>/` beside a manifest naming
+where it came from, and purged when its hold ends: **Keep removed leftovers**, 3 days by
+default, 1 to 30. Until then **Restore** moves it back, refusing if something now stands at that
+path. A restore is the operator overruling a removal, so the sweep never takes that path again.
+The path is recorded in the sweep's state before the move back, so a stop part-way still
+protects it, and every later sweep leaves it alone and lists it as skipped, "you restored it".
+Remove it in Leftover checkouts when you are done; the record is dropped once the path has been
+gone for an hour. This covers:
+
+- a finished task's disposable Git checkout. It moves with `git worktree move`, so Git still
+  knows it and nothing reads its registration as dead, and Restore moves it back as a working
+  worktree. A purge removes it with `git worktree remove`; its branch is kept. Retention's return
+  guard (owners, process occupancy, Git state and the activity fingerprint) runs again inside the
+  holding area, after its preparation and immediately before the move, so a process or a change
+  arriving meanwhile refuses it and the checkout keeps its record;
+- a finished task's orphaned checkout, one Git no longer knows, held as a plain folder under the
+  slot it came from;
+- an ownerless folder or orphaned checkout under `worktrees/` or `check-worktrees/`;
+- a checkout there that Git still registers but nothing references, such as a finished check's
+  worktree whose lease was returned or never written. Leftover checkouts lists it and never
+  removes it, because that needs Git. The sweep moves it with `git worktree move`, so it stays a
+  working worktree until its hold ends. The path is reserved for cleanup from the first proof to
+  the move, so a launch, resume or dispatch that would claim it is refused meanwhile, and one
+  already reserved refuses the cleanup. It moves only once every proof passes:
+  - it is an ownerless registered leftover, read before the proofs and again right before the
+    move;
+  - it is settled for ten minutes;
+  - no process is in it, read before the proofs and again right before the move;
+  - its registration is not locked;
+  - task worktree retention's own return proof holds. Against a freshly fetched `origin`, every
+    commit is published, pushed or merged; a commit another local branch has does not count.
+    The tree has no tracked changes or untracked files, the index hides nothing, and no Git
+    operation is unfinished;
+  - no link in it resolves outside it;
+  - the last proofs run inside the holding area, after its own preparation (waiting its turn,
+    measuring, writing the manifest) and immediately before `git worktree move`, because a
+    process can arrive, write and leave while the earlier proofs and that preparation run. The
+    owners are read again and the occupancy is scanned again. Then the tree is proved again
+    locally: HEAD must be the commit the first proof saw, the return proof must still hold
+    against the origin refs that proof just refreshed, and no link may escape. A change refuses
+    the move as **needs you**, with the reason prefixed "it changed while it was being checked".
+    A refused move leaves no holding entry behind.
+
+  Otherwise it is skipped with the reason, marked **needs you** for local work, unpublished
+  commits, an escaping link or a lock. A repository with no `origin` cannot prove publication,
+  so its registered leftovers are skipped;
+- a dead registration's administrative folder.
+
+Moves into, out of and purges from the holding area run one after another. A **Restore** that
+races a due purge therefore either takes the item back or refuses, never both.
+
+A purge removes a held checkout through Git, with `git worktree remove`, so its registration goes
+with its files. If Git refuses while the repository still stands, nothing is deleted: the entry
+stays `purging` with its files, the sweep lists it as **needs you**, and the next purge tries
+again. Only a repository positively shown to be gone, which took the registration with it, lets
+the files go without Git. "Not found" is proof; a path that cannot be read, such as one behind a
+folder the daemon may not enter, is not, and the files are kept.
+
+One sweep attempts at most 64 leftover removals and 64 registered checkouts, chosen round-robin:
+never-tried candidates first, then the least recently tried, in inventory order. However many
+candidates keep failing a proof, such as folders holding local files, every candidate is tried
+within `ceil(candidates / 64)` sweeps. What lies behind a blocked front, such as later
+registrations and empty pool folders, therefore always gets its turn.
+
+An empty `<pool>/<n>/` folder holds nothing to restore, so Leftover checkouts removes it with
+`rmdir` and refuses one that gained anything. A returned pool slot is not removed at all: it is
+reset in place after proving every commit is published and nothing local is left but ignored
+files, which are preserved first, and it stays warm in its pool.
+
+A move on one volume is atomic and costs no disk. Anything on another volume is refused, never
+copied. The manifest is written before the move, in state `moving`. After a crash a `moving`
+entry whose content arrived is kept, and one whose content did not is put back where it came
+from. A checkout whose content arrived also needs its Git links, which `git worktree move`
+rewrites after the rename, so recovery runs `git worktree repair` on it first. If the repair
+fails, the checkout stays `moving` with its files untouched: it is not listed, offered for
+Restore or purged, the sweep lists it as **needs you**, and the repair is tried again at every
+sweep. **Restore** records the entry as `restoring` before it moves anything. A restore that
+stopped part-way is finished on whichever side the item is: still in the holding area, it is
+held again; back at its original path, its Git links are repaired with `git worktree repair` and
+the entry dropped, with a failed repair kept and retried like any other. A `purging` entry is
+purged again, but only in On, because that is the one destructive step recovery takes. In Dry
+run or Off it waits with its files until the sweep is On. A folder Leftover checkouts set aside under its private
+`.<name>.leftover-<id>` name before any manifest existed gets its own name back. This recovery
+runs on the cleanup queue at every sweep, so no removal is in flight while it does. A purge
+removes links, never what they point at.
+
+**Settings > Worktrees > Automatic cleanup** shows:
+
+- the mode: **On**, **Dry run** or **Off**;
+- the holding period;
+- the last sweep's time, what started it and what it reclaimed per class, as a count and size.
+  A returned pool slot frees no disk, because the slot stays in its pool;
+- the last 24 hours: each sweep keeps its own end time and totals, so the figure counts exactly
+  the sweeps that finished in the 24 hours before now. The one exception is a day of more than
+  4,096 sweeps, far beyond what a sweep's own process scans allow. Then the oldest records fold
+  into the next, so the figure may also count a sweep that finished just outside the window,
+  but never drops one inside it;
+- what it skipped, grouped by class and reason, with **needs you** on what only the operator
+  can resolve;
+- the quarantined slots;
+- the holding area, with **Restore**. The newest 50 entries show at once and **Show more**
+  loads older ones 50 at a time, so every held entry can be restored before its purge. Older
+  entries stay shown when the panel refreshes after a restore or a sweep.
+
+In **Dry run** the sweep runs every proof and reports what On would do, moving, settling and
+purging nothing itself. In **Off** no sweep runs. Task worktree retention is not the sweep:
+whether it pauses too is the operator's answer below, and answered no, it keeps returning
+finished tasks' checkouts on its own window in Dry run and Off. A sweep reads the mode when it starts and asks again before
+every destructive step: each settle, each move into the holding area (at the move itself, both
+before and after a registered checkout's final proofs), each
+empty pool folder's removal (immediately before its `rmdir`) and each purged entry. Switching to Dry run or Off, or turning the preview off, while a sweep runs
+therefore stops it at the next step. What it had already done stays done. Whatever it had already
+moved into the holding area stays restorable there. Two kinds of action never pass through the
+holding area, so neither can be restored: an empty pool folder it already removed, and a pool
+slot retention already returned, which was reset in place and stays in its pool. Its summary
+lists "the sweep stopped acting" among what it skipped.
+
+Whether Dry run and Off also pause task worktree retention's returns is the operator's decision,
+and nothing makes it for them. **Dry run and Off also pause task worktree retention** starts
+**Not answered yet**, and while it is unanswered Dry run and Off cannot be chosen. In On the
+question does not arise. The first time the operator picks Dry run or Off, the panel asks it,
+**Pause retention too** or **Leave retention running**, and saves the mode only with the answer.
+The settings MCP and `PUT /api/worktrees/config` refuse Dry run or Off while it is unanswered.
+
+- **Yes:** Dry run and Off hold every retention return the way
+  `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` does, while retention keeps observing, so
+  switching back to On grants no extra time.
+- **No:** retention keeps its window and its brake in every mode.
+
+The answer can be changed at any time, and withdrawn back to unanswered while the mode is On.
+While the preview is on, a checkout retention removes goes to the holding area. With the preview
+off, retention removes checkouts as described above and nothing else is swept.
+
+When a sweep in On skips something only the operator can resolve, such as local work on a
+finished task, a state quarantine or a lease whose task was deleted, it posts one Mission
+Control notice to the inbox's Reports. It posts again only when that set changes.
+
+The settings MCP reads and sets `worktrees.automaticCleanup.mode`,
+`worktrees.automaticCleanup.holdDays` and `worktrees.automaticCleanup.pauseRetention`. It reads `worktrees.automaticCleanup.summary`, which is
+read-only and path-free: the last sweep and the last 24 hours. `GET /api/worktrees` carries the
+same view as `automaticCleanup`, with the newest 50 held entries.
+`GET /api/worktrees/automatic-cleanup/held?offset=&limit=` pages through all of them, newest
+first. `POST /api/worktrees/automatic-cleanup/run` and
+`POST /api/worktrees/automatic-cleanup/held/:id/restore` back **Run now** and **Restore**. The
+automatic cleanup routes answer only while the preview is on. Each sweep writes a `[worktrees]` `automatic_cleanup` JSON event
+with its counts, and no paths.
+
+**How it relates to the rest.** [Lease-owned slot state](#lease-owned-slot-state) decides
+what a returned slot keeps between leases. The sweep decides when a finished task's slot goes
+back, and never changes what a return does. [Leftover checkouts](#leftover-checkouts)
+stays the manual surface for the same residue, with the same previews. An operator's removal
+there archives local files and deletes. The sweep's removal holds instead. Both run on one
+ordered cleanup queue, so they never race through one folder. The retention window, the
+ignored file sweep and the pool settings keep their meanings: the sweep reads them and adds
+none of its own except the holding period.
+
 ### Legacy Treehouse compatibility
 
 Treehouse is not an installation, configuration, or runtime prerequisite. New tasks, checks,
@@ -810,6 +1054,41 @@ Board filters and folding do not change that inventory. Hidden discoveries, subd
 attached repositories, hibernation, and launch, resume and transfer reservations also count.
 SDK sessions keep their additional checkout grants through exit linger and restart, including
 sessions launched without a task binding.
+
+A session, hidden discovery, launch, resume or transfer uses a checkout when it works **in** it:
+its cwd or Git root is the checkout or a folder inside it. One that only contains checkouts does
+not use them. An agent running at `/`, in the home folder or in the state directory does not
+hold the checkouts beneath it. A process there that does have a file or its cwd inside a checkout
+is still caught by the process occupancy proof that every removal runs. SDK grants and other
+tasks' reservations still count in either direction, and so does every cleanup reservation, so
+the destructive side stays the conservative one.
+The rule lives in one place, `checkoutUseBlocker` in `src/server/worktrees/checkout-use.ts`.
+Retention calls it with the daemon's live inventory, and the read-only cleanup report
+(`scripts/worktree-cleanup-dry-run.ts`) calls it with a snapshot, so the two apply the same rule
+to what each can see. They can still decide differently, because a snapshot sees less. It
+cannot see SDK launches, terminal resources or homes in flight, so a session owns a task's
+resources there only as the task's recorded session. It reads sessions and agent folders from
+files captured at one moment rather than the live registry, and it runs no Git or process scan.
+It also classifies retention rows and leases with its own summary rules. The report is
+therefore an estimate for review, and retention's live proofs decide.
+
+Before December 2026 an ancestor counted as a user, so an agent running at `/` or `~` held every
+checkout on the machine for as long as it ran. What was observed and what was inferred:
+
+- **Reproduced.** The ancestor tests in `test/task-worktree-return.test.ts` (a hidden discovery
+  at the filesystem root, the state home or the checkout's parent, and a newly hidden ancestor)
+  fail under the old rule: the ancestor held the checkout and reset the task's retention row to
+  held with `cleanup_due_at 0`, so no window could elapse and no early pool return ran. They
+  pass under the new rule.
+- **Observed** in a read-only snapshot of one operator's state, taken 2026-12-15 at 03:50 UTC
+  (a `VACUUM INTO` copy of the database and the running agents' cwds; the report is attached to
+  pull request #2312). All 222 `task_worktree_retention` rows were `observing` with
+  `cleanup_due_at 0`, and no cleanup attempt had ever been recorded. 205 rows recorded "checkout
+  is in use or reserved for launch" and 17 "a tracked session still uses a checkout". Of 37
+  running agent processes, one had its cwd at `/` and one at the home folder.
+- **Inferred.** That those ancestor agents, held over time, are why every one of those rows was
+  stuck and why finished tasks' pool leases outlived their sessions. The snapshot shows the
+  state and the agents that cause it under the old rule, not each row's history.
 If a session returns, it invalidates the deadline and any pending cleanup claim. Its next
 verified departure earns a fresh window. Restart preserves a verified deadline. An older ledger
 without a verified departure earns a full window on its first eligible observation.
@@ -848,7 +1127,8 @@ window again before returning a checkout. A provider operation already issued ca
 The daemon environment setting `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` evaluates due
 checkouts against read-only evidence, including locally available origin refs, and returns
 nothing. An unrecognized nonempty value also selects report-only. `enforce`, or no value, is the
-normal behavior. The modes preserve the stored Worktrees retention setting.
+normal behavior. The modes preserve the stored Worktrees retention setting. The
+[Automatic worktree cleanup](#automatic-worktree-cleanup-preview) modes do not change them.
 
 The existing local `GET /api/worktrees` diagnostics include `retention` with eligibility times
 and blockers, and `disposable` with a bounded, read-only census of the task and check roots.
@@ -1395,8 +1675,9 @@ when its task ends and not up to six hours after.
 **After the window.** When the deadline arrives and the slot still holds local work, retention
 no longer holds it for ever. In order:
 
-1. Every uncommitted and untracked file that is not ignored is archived as a `checkout` archive
-   in the [library](archives.md), and the archive is verified.
+1. Retention archives tracked edits and non-ignored untracked work in a verified `checkout`
+   archive in the [library](archives.md). It skips [verified env copies](#env-files) and
+   untracked paths the pool can prove will survive return.
 2. The activity guards that already bracket the provider, which hash the content of every
    modified and untracked file, confirm nothing changed since the claim's probe.
 3. The allocator resets the slot, while the library holds the archive present and re-verified.
@@ -1406,11 +1687,19 @@ no longer holds it for ever. In order:
 Commits are not archived: they stay on the slot's branch, which the reset keeps. A slot whose
 unpublished commits are on a detached HEAD is therefore held, because after the reset nothing
 would reference them. Also held, with a bounded reason that becomes the row's blocker: an
-unresolved merge conflict, a nested repository, a symbolic link or special file among the local
-files, a path that is not valid text, a file past the read limit, staged content that is not
+unresolved merge conflict, a nested repository, a symbolic link or special file that needs
+archiving, a path that is not valid text, a file past the read limit, staged content that is not
 also what is on disk (staged and then edited, or staged and then deleted), and a process in the
 slot. A refused or failed archive resets nothing; the failure is retried on the ordinary 1 hour, doubling
 to a day, schedule.
+
+**While [automatic worktree cleanup](#automatic-worktree-cleanup-preview) is on**, the window no
+longer returns a slot over work that fails the sweep's proofs. At the deadline every native slot
+must pass the same proof as an early return: clean, and every commit published against a
+refreshed `origin`. A slot with local work or a local-only commit, even one on a named branch, is
+held where it is, with nothing archived or reset, and the reason becomes the row's blocker and
+the sweep's **needs you**. The deadline stays where it is, so publishing the work, or returning
+the slot from Settings, lets it go. With the preview off, the archive-and-reset above applies.
 
 The window is the one every task has: it starts at the verified departure, and a change to the
 slot's Git-visible state starts it again. Two things never change. A disposable checkout with
@@ -1630,13 +1919,13 @@ A slot holds two kinds of ignored content:
   by path once both succeed, plus any ignored path that a saved **Preserved dependency paths** glob
   names, such as `.next/cache` inside an ignored `.next`. It is kept while the claim fingerprint
   matches and is never walked.
-- **Lease output.** Every other ignored entry, from task, manual and check leases alike: build
-  output such as `dist` and `.next`, caches such as `.yarn`, a dependency install a check command
-  ran itself, and any `.evidence` folder. It is deleted as whole entries, as Git collapses them,
-  when the lease returns, and again before a reused slot is handed to its next lease. Only an entry
-  that holds a layer path is opened, one directory at a time along that path.
+- **Lease output.** Ignored output that falls outside the paths the pool keeps, from task,
+  manual and check leases alike. Examples include build output such as `dist` and `.next`, caches
+  such as `.yarn`, dependencies a check command installed, and `.evidence` folders. At return and
+  before reuse, cleanup deletes whole entries as Git lists them. When an entry contains a path
+  to keep, cleanup opens only the directories along that path.
 
-Deciding what to delete therefore reads only the entries Git lists, the directories on a layer
+Deciding what to delete therefore reads only the entries Git lists, the directories on a kept
 path and the system's mount table, never the files inside a dependency tree, so no observation
 budget can run out on a large install. The deletion itself, `rm -rf` of each whole entry, still
 removes every file it deletes, and that part of a return grows with their number. A volume
@@ -1645,14 +1934,18 @@ is quarantined with nothing deleted. A check whose command runs `yarn install --
 and recreates a 141,000-file `node_modules` and a `.yarn` cache returns its slot available on
 every attempt. A new dependency package never needs a marker or an allowlist.
 
-Each lease runs these steps in order: the previous lease's output is deleted, the layer is checked,
-the main checkout's env files are copied in, the slot's ignored entries are listed, setup and the
-claim run, and the entries are listed again.
+On acquisition, the pool deletes the previous lease's output and checks the layer. It then copies
+eligible [env files](#env-files) from the main checkout and lists the slot's ignored entries. After
+setup and the claim run, the slot's ignored entries are listed again.
 The new layer is the previous layer that still exists, plus what appeared between the two
 listings, plus the paths matching **Preserved dependency paths**. Cleanup at acquisition and
 return checks the saved paths before deleting ignored output. A matching ignored path survives
 even if it is missing from the layer record, including during an upgrade or when it first appears
-during a lease. Enter one repository-relative glob per line under **Preserved dependency paths**.
+during a lease. A rule naming a directory also keeps ignored entries inside it when the directory
+contains tracked files. The pool checks saved paths before checkout, so they survive even when
+the next commit no longer ignores them. If checkout would replace a saved path with tracked
+content, the pool refuses the reset and leaves the saved files in place.
+Enter one repository-relative glob per line under **Preserved dependency paths**.
 Wildcards match within one path segment and skip leading dots. A matching directory keeps its
 contents.
 
@@ -1662,29 +1955,40 @@ The layer repairs itself without a person:
 | --- | --- |
 | A commit changes the lockfile or another fingerprint path | The next lease based on that commit computes a different fingerprint, so its claim reinstalls. |
 | A recorded layer path is missing | The layer is cleared around configured preservation paths before the claim runs, then its output becomes the new layer. |
-| The claim fails | The layer is cleared around configured preservation paths and its record is dropped. The lease carries the claim warning, and the next lease installs again. An install failure does not quarantine the slot. |
+| The claim fails | The layer is cleared around configured preservation paths and the current lease's env copies, and its record is dropped. The lease carries the claim warning, and the next lease installs again. An install failure does not quarantine the slot. |
 | The record is unknown, as in a slot from an older installation | Cleanup keeps configured preservation paths. Setup and the claim run again and a fresh layer is recorded. |
 
 A lease that changes the layer without a committed fingerprint change leaves that change for the
 next lease with the same fingerprint. That includes a lease that edits the lockfile and reinstalls:
 the return resets the lockfile, but the recorded fingerprint still matches it, so the next lease
-skips the claim and inherits the other install. **Rebuild layer** clears it.
+skips the claim and inherits the other install. **Rebuild layer** clears the install around
+saved preservation paths.
 
 Settings > Worktrees lists each slot's layer. **Rebuild layer**, on an
-available slot holding no lease, previews and then removes the layer and clears its record, so
-the slot's next lease runs setup and the claim again. It is needed only for a change made inside
-the layer during a lease, as above. It first proves the slot is its pool's registered worktree at
-its exact physical path, and it refuses, removing nothing, when a layer path holds a file the
-slot's commit tracks or a volume is mounted at or below one.
+available slot holding no lease, previews and then clears its layer around the current
+**Preserved dependency paths**. Clearing the layer record makes the slot's next lease run setup
+and the claim again. The pool first proves the slot is registered at its exact physical path.
+It refuses to remove a layer path holding a tracked file or a mounted volume.
 
 Before deleting anything, the pool checks each entry with `lstat` and the mount table. An entry on
 another volume, a volume mounted anywhere below an entry, or a symbolic link where a directory
 holding a layer path should be, holds the slot as a `state`
 quarantine with nothing deleted. A deletion that leaves lease output behind is an `observation`
 quarantine, which reconciliation recovers once every check passes. A symbolic link entry is
-removed as a link and its target is never followed. A finished task's
-completion archive covers its tracked and untracked work as before, never its ignored files, and
-exempts no untracked dependency path.
+removed as a link and its target is never followed. A finished task's retention archive covers
+local work and follows the [env-copy rules](#env-files). It skips untracked paths that a saved
+preservation rule will keep, including paths Git stopped ignoring. Before checkout the pool
+rechecks the target commit, saved rules, env copy record and omitted paths. If a saved
+dependency path omitted from the archive has been staged, the pool refuses checkout
+and keeps the lease active. It verifies that cleanup will still keep saved paths before
+deleting lease output.
+
+If a retention check stops a lease-owned return after checkout but before Git clean, the
+slot stays unavailable. A retry checks archive coverage, access and ownership before Git
+clean and requires the original env copy record and the same detached commit. It finishes
+the clean without repeating checkout. The pool remembers saved paths omitted from earlier
+archives through ignored-output cleanup, even if Git now ignores them. If a saved rule no
+longer protects one, cleanup stops. An accounting-only retry leaves the files in place.
 
 ### Self-healing slots
 
@@ -1696,7 +2000,7 @@ background. This applies to old uncategorized quarantines as well as current one
   `MISSION_WORKTREE_SWEEP_MS` (five minutes by default), one slot at a time per pool. Reconcile
   no longer reports such a slot as needing operator action. An `observation` quarantine keeps its
   own automatic recovery first and is rebuilt only if it is still quarantined 30 minutes after it
-  entered quarantine.
+  entered quarantine. If the record has no start time, the delay does not apply.
 - **What it proves first.** The removal runs every check **Destroy** runs, under the slot lock:
   the pool marker, the exact slot path, the Git registration or a proved orphan, and no domain
   owner still referencing a lease on the slot. A check lease whose row has settled is stale and
@@ -1730,14 +2034,16 @@ background. This applies to old uncategorized quarantines as well as current one
 - **Task slots and the one hold.** A quarantined slot whose last lease was a task is rebuilt only
   through the terminal-task cleanup, after its task's completion archive is captured. Cleanup runs for a done, failed or cancelled task alike. If the archive cannot be
   captured, the slot is **held**: its card says why, it uses no capacity, and the cleanup retries
-  on the retention cadence. This is the only hold, and it protects work not saved anywhere else.
+  on the retention cadence. This protects work not saved anywhere else.
   A slot whose task was deleted has no archive left to capture, so the same cleanup rebuilds it
-  like any lease-free slot, and its card no longer shows the hold.
-- **A check hand-back that quarantines.** When returning a check's slot quarantines it, the check
-  lets its lease go and the slot is rebuilt like any other. The run is never held for it. A
-  proved run keeps its verdict, and its row carries the background-cleanup note described under
-  [Proved check results](#proved-check-results). A run that was not proved has its result
-  withheld, as when any hand-back fails, and the check is retried on another slot.
+  like any lease-free slot, and its card no longer shows the archive hold. A slot held for
+  [unverified env files](#env-files) waits for an operator.
+- **A check hand-back that quarantines.** When the pool can rebuild a returned check's slot,
+  the check lets the lease go and the pool rebuilds the slot in the background. A slot held for
+  [unverified env files](#env-files) reports the recovery it needs and keeps its lease live so
+  reclamation can retry the return after an operator resolves the hold. A
+  [proved run](#proved-check-results) keeps its verdict in either case. A run that could not be
+  proved has its result withheld and can retry on another slot once the lease is resolved.
 - **Record and notice.** Every rebuild is logged with the finding behind it, and the pool keeps a
   day of them. Three or more in one pool within a day show a notice on the pool in Settings >
   Worktrees, such as "3 slots rebuilt automatically in the last day". It is a notice to read,
@@ -1793,37 +2099,54 @@ lease's commit does not ignore that path, so a copy would leave the slot dirty, 
 directory in the slot is a symbolic link or resolves outside the slot, and when the copy would
 have to create a directory the slot ignores whole. Git would list that new directory as one
 ignored entry before setup and the claim run, so anything they installed inside it could not be
-recorded as prepared layer. A file that cannot be copied
-is logged for the slot by its relative path (`env_provision_failed`) and skipped; it never fails
-a lease or quarantines a slot. The daemon log records an `env_provisioned` event for the slot with
-the copied relative paths. File contents are never logged.
+recorded as prepared layer. The daemon logs individual copy failures by relative path
+(`env_provision_failed`) and skips those files. If the daemon cannot remove its staging directory,
+it holds the slot instead of granting the lease. An `env_provisioned` event records the paths it
+copied. File contents are never logged.
 
 The main checkout is the pool's primary working checkout, even when the operator works in a
 linked worktree of it. A pool whose repository is bare has no working files, so its leases get no
 env files. A main checkout with no env files gives none.
 
-The copies are placed before the slot's `before` listing, so a copy outside the prepared layer is
-always lease output and never layer. The lease's return deletes it with the rest of its output.
+The copies are placed before the slot's `before` listing and leave with the lease. Return removes
+them before applying **Preserved dependency paths**, including rules that match a copy's parent
+directory.
 
 The prepared layer is recorded whole, by the paths described above. Env files that setup or the
 claim put inside a layer directory, such as a `.env` a setup command generates or a `.env.example`
-a package ships in `node_modules`, are setup output and stay with the layer, like any other file
-there. Where the main checkout has an env file at the same path, the main checkout's file wins:
+a package ships in `node_modules`, stay with the layer as setup output.
 
-- At the grant, the main checkout's file replaces the one the slot holds at that path, including
-  inside a layer directory. If that path is itself a layer path, such as a `.env` setup wrote
-  before the main checkout had one, the copy is not recorded as layer again. Where the lease skips
-  the main checkout's file, setup's file stays.
-- At the return, the pool removes every copy it placed inside a layer directory: exactly the paths
-  the lease's copy wrote, so a file the main checkout lists but the lease skipped, for example one
-  over 1 MiB, never removes setup's file at that path, and a copy still leaves when the main
-  checkout dropped its file during the lease. A file the slot's commit tracks after the return's
-  reset is never removed. The daemon keeps the copied paths in memory; after a restart during a
-  lease, the return uses the main checkout's env files that a lease would copy instead. A copy
-  whose file the main checkout also dropped across that restart is left in the layer; **Rebuild
-  layer** clears it. Each directory on the way must be a real directory inside the slot. Only the
-  named files are removed; nothing else in the layer is touched. A failure is logged as
-  `env_provision_failed` and never holds the return.
+- At the grant, an existing env file covered by **Preserved dependency paths** takes precedence
+  over the main checkout's file. This protection applies whether the slot is upgrading or already
+  has a prepared layer. The main checkout's file can replace other env files in the prepared layer.
+  The pool stages each replacement on the slot's volume and records its path before publishing it.
+- At return, the pool uses the lease's saved copy paths. The record survives a restart and still
+  identifies a copy if the source has been removed. Cleanup leaves tracked files and neighboring
+  dependencies in place and requires real directories along the path to each copy. A failure logs `env_provision_failed`
+  and keeps the slot unavailable. An interrupted return without exclusive access checks for
+  remaining copies and keeps the slot unavailable while they remain. An authorized retry can
+  clean a recorded copy even if the return target no longer ignores it. Unrelated untracked files
+  still block the retry.
+- Task retention skips an untracked env copy after verifying its path against the active lease's
+  record, even if the task changed the ignore rules. Archive planning holds the lease if the
+  target commit would overwrite the copy. Before forced checkout, the pool checks the Git
+  index again and refuses return if an omitted copy has been staged or the index check fails.
+  With lease-owned slot state on, checkout also checks the target commit again for the
+  exact copies omitted from the archive. The target can start tracking a copy that was
+  already ignored. The pool excludes all recorded copies from Git clean and rechecks
+  the full ownership record after checkout when the return carries a retention plan.
+- When a return carries a retention plan, env cleanup rereads the lease's ownership
+  record before removing each copy. If the only local files are ignored env copies,
+  archive collection produces no retention plan.
+- At a recorded env path, retention skips a deletion made only in the working tree or
+  staged with no further working-tree changes. The commit still contains the file.
+  Other tracked or staged changes at that path hold the slot for review before archiving.
+- For leases granted before the copy record existed, return and interrupted-slot recovery check
+  for untracked env files, including `.env.example` inside an ignored dependency directory.
+  A source file can disappear after a copy, so the main checkout cannot establish who owns the
+  slot file. An unverified env file or a failed Git scan holds the slot for recovery. Inspect and
+  save any files you need outside the slot before retrying return. Unattended removal checks
+  registered slots with no copy record and holds unregistered directories for operator review.
 
 So every lease gets the main checkout's env files, with whatever values they hold then. No lease
 inherits another lease's env file or its edits to one, and fixing a wrong value in the main

@@ -17,10 +17,14 @@ function upgrade(daemon: DaemonHandle, showToursOnStartup = false) {
     .run(JSON.stringify({ showToursOnStartup, announcedTours: ["residents", "voice-practice"] })));
 }
 
-async function config(daemon: DaemonHandle) {
+async function configView(daemon: DaemonHandle) {
   const response = await fetch(daemon.baseURL + "/api/ui/config");
   expect(response.ok).toBe(true);
-  return (await response.json()).config;
+  return response.json();
+}
+
+async function config(daemon: DaemonHandle) {
+  return (await configView(daemon)).config;
 }
 
 async function capture(page: Page, name: string, keepHover = false) {
@@ -36,16 +40,17 @@ test.describe("upgrade without saved UI preferences", () => {
 
   for (const legacy of [false, true]) {
     test(`asks once with ${legacy ? "legacy browser preferences" : "an empty browser cache"}`, async ({ page, daemon }) => {
-      expect(await config(daemon)).toMatchObject({ namePromptSeen: true, operatorName: "Commander" });
+      // A fresh install can have a UI row containing only released card history.
+      expect(await configView(daemon)).toMatchObject({
+        configured: false, config: { namePromptSeen: true, operatorName: "Commander" },
+      });
       await daemon.shutdown();
       // Recreate the last schema before the prompt, with no daemon UI preferences.
       withDaemonDb(daemon, db => {
-        expect(db.prepare("SELECT 1 FROM app_config WHERE key = 'ui'").get()).toBeUndefined();
         db.exec("DELETE FROM app_config WHERE key = 'installation.predatesNamePrompt'; PRAGMA user_version = 143");
       });
       await daemon.restart();
-      const view = await fetch(daemon.baseURL + "/api/ui/config");
-      expect(await view.json()).toMatchObject({ configured: false, config: { namePromptSeen: false } });
+      expect(await configView(daemon)).toMatchObject({ configured: false, config: { namePromptSeen: false } });
       if (legacy) await page.addInitScript(() => localStorage.setItem("mission-control.rich-text", "0"));
       await page.goto(daemon.baseURL + "/#/fleet");
       const dialog = prompt(page);

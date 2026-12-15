@@ -3,6 +3,7 @@ import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { openSetupFamily } from "../fixtures/setup-panel.ts";
+import { openFeatureFlagsAdvanced, setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectSpotlight } from "../fixtures/tour-spotlight.ts";
 import { tourCatalog } from "../../src/web/tour/catalog.ts";
 import { availableTourEntries } from "../../src/web/tour/entries.ts";
@@ -61,7 +62,9 @@ test("a live Guided tours change preserves the selected family and an in-flight 
 test("an untouched install has a live, keyboard-accessible tour gallery in Setup that launches tours", async ({
   dashboard: page, daemon, context,
 }) => {
-  // No flag is switched: Guided tours in Setup is on by default, so the sidebar footer is gone.
+  // Guided tours in Setup is on by default, so the sidebar footer is gone. Voice is on by default
+  // too; the gallery first shows the tours of an install with voice switched off, then turns it on.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   const footer = page.getByRole("group", { name: "Help & tours" });
   const checks = page.getByRole("tab", { name: "Machine checks" });
@@ -101,7 +104,9 @@ test("an untouched install has a live, keyboard-accessible tour gallery in Setup
   await picker.getByRole("button", { name: "Dismiss" }).click();
   await expect(browse).toBeFocused();
 
+  await openFeatureFlagsAdvanced(flags);
   const voice = flags.getByRole("button", { name: /^Voice addressing:/ });
+  await expect(voice).toHaveAccessibleName("Voice addressing: off");
   await voice.click();
   const practice = gallery.getByRole("article", { name: "Practice voice" });
   const startPractice = practice.getByRole("button", { name: "Start Practice voice" });

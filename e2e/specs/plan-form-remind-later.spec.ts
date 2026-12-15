@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { finalBundle } from "../fixtures/final-bundle.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ReviewItem, Session, Task } from "../../src/shared/types.ts";
 
@@ -120,7 +121,7 @@ async function openInbox(page: Page, segment: "to answer" | "snoozed"): Promise<
 /** The footer's left-to-right order and spacing, so the button sits exactly where a question's does. */
 async function expectFooterOrder(footer: Locator): Promise<void> {
   const dismiss = (await footer.getByRole("button", { name: "Dismiss", exact: true }).boundingBox())!;
-  const later = (await footer.getByRole("button", { name: "Remind me later…" }).boundingBox())!;
+  const later = (await footer.getByRole("button", { name: "Remind me later", exact: true }).boundingBox())!;
   const submit = (await footer.getByRole("button", { name: /^Submit/ }).boundingBox())!;
   // Beside Dismiss, the footer's 9px gap apart, on one line, with Submit keeping the far edge.
   expect(Math.round(later.x - (dismiss.x + dismiss.width))).toBe(9);
@@ -146,14 +147,16 @@ test("Remind me later parks a filed plan unapproved, tells its agent it is not a
   const card = inbox.getByRole("region", { name: "Selected item" });
   await expect(card.locator(".review-wait")).toContainText("Waiting on your decisions");
   const footer = card.locator(".decisions-actions");
-  await expect(footer.getByRole("button", { name: "Remind me later…" })).toBeVisible();
+  const remindBtn = footer.getByRole("button", { name: "Remind me later", exact: true });
+  await expect(remindBtn).toBeVisible();
+  await expect(remindBtn).toHaveText("Remind");
   await expectFooterOrder(footer);
   // A choice made before deferring stays in the draft.
   await card.getByRole("radio", { name: /eslint/ }).check();
-  await footer.getByRole("button", { name: "Remind me later…" }).scrollIntoViewIfNeeded();
+  await remindBtn.scrollIntoViewIfNeeded();
   await capture(inbox, "01-inbox-button", page);
 
-  await footer.getByRole("button", { name: "Remind me later…" }).click();
+  await remindBtn.click();
   const sheet = inbox.getByRole("group", { name: "Remind me later" });
   await expect(sheet).toBeVisible();
   // When, and no meanwhile choice: a plan is held until it is approved.
@@ -248,7 +251,7 @@ test("Remind me later parks a filed plan unapproved, tells its agent it is not a
   await capture(again, "05-inbox-reminder", page);
 
   // A second snooze applies its own delay.
-  await returned.getByRole("button", { name: "Remind me later…" }).click();
+  await returned.getByRole("button", { name: "Remind me later", exact: true }).click();
   const resheet = again.getByRole("group", { name: "Remind me later" });
   await resheet.getByRole("radio", { name: "15 minutes" }).check();
   await resheet.getByRole("button", { name: /^Remind me (at|tomorrow)/ }).click();
@@ -261,8 +264,7 @@ test("Remind me later parks a filed plan unapproved, tells its agent it is not a
   // The answer reaches the agent as the filed form's message.
   await again.getByRole("radio", { name: /Warn first/ }).check();
   await again.getByRole("button", { name: /^Submit/ }).click();
-  await expect(again.getByText("Nothing to answer")).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(again).toBeHidden();
   const reply = detail.locator(".turn-assistant", { hasText: `answer to your filed plan ${filed.id}` });
   await expect(reply).toHaveCount(1, { timeout: 30_000 });
   const delivered = await reply.innerText();
@@ -291,12 +293,12 @@ test("the review modal offers it on a filed plan, and never on a plan form waiti
   const blockingCard = dialog.locator("section.review", { hasText: "Blocking plan" });
   await expect(filedCard.getByRole("button", { name: "Dismiss", exact: true })).toBeVisible();
   // The filed plan has the button; the one waiting inside its call does not.
-  await expect(filedCard.getByRole("button", { name: "Remind me later…" })).toBeVisible();
+  await expect(filedCard.getByRole("button", { name: "Remind me later", exact: true })).toBeVisible();
   await expect(blockingCard.getByRole("button", { name: "Dismiss", exact: true })).toBeVisible();
   await expect(blockingCard.getByRole("button", { name: /Remind me later/ })).toHaveCount(0);
   await expectFooterOrder(filedCard.locator(".decisions-actions"));
   await filedCard.getByRole("radio", { name: /biome/ }).check();
-  await filedCard.getByRole("button", { name: "Remind me later…" }).click();
+  await filedCard.getByRole("button", { name: "Remind me later", exact: true }).click();
   const sheet = filedCard.getByRole("group", { name: "Remind me later" });
   await expect(sheet.locator(".snooze-sheet-note")).toContainText(MEANWHILE);
   await expectContentClearsBorder(dialog);
@@ -305,7 +307,7 @@ test("the review modal offers it on a filed plan, and never on a plan form waiti
   // Back returns to the form with what was picked.
   await sheet.getByRole("button", { name: "Back" }).click();
   await expect(filedCard.getByRole("radio", { name: /biome/ })).toBeChecked();
-  await filedCard.getByRole("button", { name: "Remind me later…" }).click();
+  await filedCard.getByRole("button", { name: "Remind me later", exact: true }).click();
   await sheet.getByRole("radio", { name: "1 day" }).check();
   await sheet.getByRole("button", { name: /^Remind me (at|tomorrow)/ }).click();
   await expect(filedCard).toHaveCount(0);
@@ -314,4 +316,150 @@ test("the review modal offers it on a filed plan, and never on a plan form waiti
   expect(parked).toMatchObject({ status: "snoozed", snooze: { mode: "hold" } });
   expect(parked.snooze!.until - parked.snooze!.at).toBe(24 * 60 * 60_000);
   expect((await review(daemon, blocking.id)).status).toBe("pending");
+});
+
+test("a crowded filed final-bundle footer keeps Remind, standing approval, Chat about all, and Submit on one row", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(150_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { post, save } = await finalBundle(daemon);
+  const first = await save(0, "Documentation plan");
+  const filed = await post("/mcp/v2/reviews", {
+    kind: "plan-decisions",
+    title: "Approve documentation plan revision 1",
+    body: "Review the complete bundle.",
+    asyncCapable: true,
+    managedPlan: { repoSlot: "repo-01", planId: first.manifest.planId, revision: 1 },
+    decisions: [
+      {
+        id: "scope",
+        question: "Which scope should the docs cover?",
+        options: [
+          { id: "api", label: "API reference" },
+          { id: "guide", label: "User guide", recommended: true },
+        ],
+      },
+    ],
+  });
+  expect(filed.status, await filed.clone().text()).toBe(200);
+
+  const inbox = await openInbox(page, "to answer");
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+  const footer = pane.locator(".decisions-actions");
+  await footer.scrollIntoViewIfNeeded();
+
+  async function expectSingleRow(submitName: RegExp): Promise<void> {
+    const dismissBtn = footer.getByRole("button", { name: "Dismiss", exact: true });
+    const remindBtn = footer.getByRole("button", { name: "Remind me later", exact: true });
+    const standingLabel = footer.locator(".decisions-standing-approval");
+    const chatAllBtn = footer.getByRole("button", { name: "Chat about all", exact: true });
+    const submitBtn = footer.getByRole("button", { name: submitName });
+
+    await expect(remindBtn).toHaveText("Remind");
+    await expect(remindBtn.locator(".clock-glyph")).toBeVisible();
+    await expect(standingLabel).toBeVisible();
+    await expect(chatAllBtn).toBeVisible();
+    await expect(submitBtn).toBeVisible();
+
+    const [footerBox, dismiss, remind, standing, chatAll, submit] = await Promise.all([
+      footer.boundingBox(),
+      dismissBtn.boundingBox(),
+      remindBtn.boundingBox(),
+      standingLabel.boundingBox(),
+      chatAllBtn.boundingBox(),
+      submitBtn.boundingBox(),
+    ]);
+    expect(footerBox && dismiss && remind && standing && chatAll && submit).toBeTruthy();
+
+    // All five controls stay on a single line: no two-row buttons or wrapped standing-approval label.
+    for (const box of [dismiss!, remind!, chatAll!, submit!]) {
+      expect(box.height).toBeLessThan(34);
+    }
+    expect(standing!.height).toBeLessThan(26);
+
+    const midY = dismiss!.y + dismiss!.height / 2;
+    for (const box of [remind!, standing!, chatAll!, submit!]) {
+      expect(Math.abs((box.y + box.height / 2) - midY)).toBeLessThan(2);
+    }
+
+    // Left-to-right order with no overlap and no overflow past the footer.
+    expect(Math.round(remind!.x - (dismiss!.x + dismiss!.width))).toBe(9);
+    expect(standing!.x).toBeGreaterThanOrEqual(remind!.x + remind!.width + 8);
+    expect(chatAll!.x).toBeGreaterThanOrEqual(standing!.x + standing!.width + 8);
+    expect(submit!.x).toBeGreaterThanOrEqual(chatAll!.x + chatAll!.width + 8);
+    expect(submit!.x + submit!.width).toBeLessThanOrEqual(footerBox!.x + footerBox!.width + 1);
+    const overflow = await footer.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+  }
+
+  await pane.getByRole("radio", { name: /User guide/ }).check();
+  await pane.getByRole("radio", { name: "Approve final bundle", exact: true }).check();
+  await expectSingleRow(/^Submit$/);
+  await capture(pane, "07-crowded-footer-submit", page);
+
+  // Moving one decision to chat widens Submit to "Submit & chat (1)"; every control still fits on one row.
+  await pane.getByRole("group", { name: "Which scope should the docs cover?" })
+    .getByRole("radio", { name: "Chat about it" }).check();
+  await expectSingleRow(/^Submit & chat \(1\)$/);
+  await capture(pane, "08-crowded-footer-submit-and-chat", page);
+
+  // Just above the 800px split-inbox breakpoint, the selected-item pane is much narrower.
+  // The standing-approval checkbox lifts onto its own readable row above the buttons and
+  // wrapped buttons stay single-line, non-overlapping, and inside the pane's bounds.
+  await page.setViewportSize({ width: 820, height: 800 });
+  await footer.scrollIntoViewIfNeeded();
+
+  async function expectNarrowInBounds(submitName: RegExp): Promise<void> {
+    const dismissBtn = footer.getByRole("button", { name: "Dismiss", exact: true });
+    const remindBtn = footer.getByRole("button", { name: "Remind me later", exact: true });
+    const standingLabel = footer.locator(".decisions-standing-approval");
+    const chatAllBtn = footer.getByRole("button", { name: "Chat about all", exact: true });
+    const submitBtn = footer.getByRole("button", { name: submitName });
+
+    const [paneBox, footerBox, dismiss, remind, standing, chatAll, submit] = await Promise.all([
+      pane.boundingBox(),
+      footer.boundingBox(),
+      dismissBtn.boundingBox(),
+      remindBtn.boundingBox(),
+      standingLabel.boundingBox(),
+      chatAllBtn.boundingBox(),
+      submitBtn.boundingBox(),
+    ]);
+    expect(paneBox && footerBox && dismiss && remind && standing && chatAll && submit).toBeTruthy();
+
+    const controls = [dismiss!, remind!, standing!, chatAll!, submit!];
+    for (const box of controls) {
+      expect(box.x).toBeGreaterThanOrEqual(footerBox!.x - 1);
+      expect(box.x + box.width).toBeLessThanOrEqual(footerBox!.x + footerBox!.width + 1);
+      expect(box.x + box.width).toBeLessThanOrEqual(paneBox!.x + paneBox!.width + 1);
+    }
+    for (const box of [dismiss!, remind!, chatAll!, submit!]) {
+      expect(box.height).toBeLessThan(34);
+    }
+    // Standing approval sits above the buttons on its own readable row rather than crushed between them.
+    expect(standing!.height).toBeLessThan(26);
+    expect(standing!.y + standing!.height).toBeLessThanOrEqual(dismiss!.y + 1);
+    // No pair of controls overlaps.
+    for (let i = 0; i < controls.length; i++) {
+      for (let j = i + 1; j < controls.length; j++) {
+        const a = controls[i]!;
+        const b = controls[j]!;
+        const overlapsX = a.x < b.x + b.width - 1 && b.x < a.x + a.width - 1;
+        const overlapsY = a.y < b.y + b.height - 1 && b.y < a.y + a.height - 1;
+        expect(overlapsX && overlapsY).toBe(false);
+      }
+    }
+    const overflow = await footer.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    const paneOverflow = await pane.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(paneOverflow).toBeLessThanOrEqual(1);
+  }
+
+  await expectNarrowInBounds(/^Submit & chat \(1\)$/);
+  await capture(pane, "10-narrow-inbox-submit-and-chat", page);
+
+  await pane.getByRole("radio", { name: /User guide/ }).check();
+  await expectNarrowInBounds(/^Submit$/);
+  await footer.getByRole("checkbox", { name: "Approve all future bundles for this task" }).check();
+  await expect(footer.getByRole("checkbox", { name: "Approve all future bundles for this task" })).toBeChecked();
+  await capture(pane, "09-narrow-inbox-submit", page);
 });

@@ -6,6 +6,11 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { say, voiceToken } from "../fixtures/voice.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 import type { VoiceCard } from "../../src/shared/voice-routing.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
+
+// These tests compare the delivered words exactly. Spoken inbox announcements is on by default and
+// adds its spoken-reply request line to a spoken message, so every test here switches it off.
+test.beforeEach(async ({ daemon }) => { await setFeatureFlag(daemon.baseURL, "voice-spoken-replies", false); });
 
 test("spoken words and the exact delivered payload in both conversation views", async ({ dashboard: page, daemon, request }) => {
   test.setTimeout(120_000);

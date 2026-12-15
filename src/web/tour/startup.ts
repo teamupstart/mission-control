@@ -40,20 +40,15 @@ export function pendingTourAnnouncement(
 }
 
 /**
- * Whether the startup decision must wait for the feature flags before it decides.
- *
- * Only when the one thing that could open the picker is a tour behind a preview: nothing the
- * catalog offers now is owed, but `gated` tours (`TourEntry.requires`) are. Until the first
- * snapshot says whether their preview is on, deciding would read them as unavailable and settle
- * without announcing them. Every other decision is made as soon as the preference is hydrated.
+ * Before the first snapshot a flag's default can disagree with a stored choice. Wait if any
+ * gated announcement is owed, even when another tour is available. The picker features the
+ * newest eligible tour and records every eligible announcement together.
  */
 export function announcementAwaitsFlags(
   announced: readonly string[],
-  available: readonly TourId[],
   gated: readonly TourId[],
 ): boolean {
-  return pendingTourAnnouncement(announced, available) === null
-    && ANNOUNCEMENTS.some((id) => gated.includes(id) && !announced.includes(id));
+  return ANNOUNCEMENTS.some((id) => gated.includes(id) && !announced.includes(id));
 }
 
 /**
@@ -64,7 +59,7 @@ export function announcementAwaitsFlags(
  * (`setUiConfig`), so a window with fewer tours to offer cannot drop one another window recorded.
  * Ids this build does not know - a tour a newer build announced - are kept, so a downgrade and
  * upgrade never announces the same tour twice. A tour the catalog could not draw - voice
- * practice while the voice preview is off - stays owed, so turning its preview on later still
+ * practice while Voice is off - stays owed, so turning Voice on later still
  * announces it.
  */
 export function recordTourAnnouncements(

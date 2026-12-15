@@ -79,7 +79,7 @@ export interface TopbarProps {
    */
   inboxUnavailable?: boolean;
   /**
-   * The `inbox-title-bar` preview's Inbox mark. Present only while the flag is on: the mark is
+   * The `inbox-title-bar` flag's Inbox mark. Present only while the flag is on: the mark is
    * then the bar's last control, and the pulse drops its `to answer`, `snoozed`, `to read` and
    * `inbox unavailable` segments, whose figures and held state the mark carries. Absent, the bar
    * is exactly what it was.
@@ -100,7 +100,7 @@ export interface TopbarProps {
    */
   didNotStart?: number;
   onShowDidNotStart?: () => void;
-  /** The `inbox-launch-failures` preview: the figure opens the inbox on the newest failure. */
+  /** The `inbox-launch-failures` flag: the figure opens the inbox on the newest failure. */
   didNotStartOpensInbox?: boolean;
   /**
    * Running tasks with no agent session attached - nothing will finish them, so they wait on

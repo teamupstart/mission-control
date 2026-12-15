@@ -5,7 +5,7 @@ import { envVar } from "./config.ts";
 import { inTransaction, openDb } from "./db.ts";
 
 /**
- * Stuck rows the operator asked to be reminded about later, under the `inbox-title-bar` preview.
+ * Stuck rows the operator asked to be reminded about later, under the `inbox-title-bar` flag.
  *
  * Like `attention-dismissals.ts`, the daemon stores the decision and nothing else: which rows
  * exist is the fold's call (`@shared/inbox`). A snooze is the one decision that needs a return

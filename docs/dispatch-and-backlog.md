@@ -229,7 +229,7 @@ A [resident](residents.md) takes its Persona from its profile and never from thi
 
 ## A call sign for the task
 
-With the **Voice addressing** preview on, **Advanced** also offers a **Call sign**: a short name
+With the **Voice addressing** flag on (the default), **Advanced** also offers a **Call sign**: a short name
 you can say to address the task's session by [voice](voice.md#spoken-names). It is optional, 1 to
 40 characters, and every kind offers it. Under the field, the sentence you would say ("**Alice,**
 check the build") sits above a four-step meter that loses a step for each warning: an everyday
@@ -1116,9 +1116,9 @@ dispatches a Backlog kind, or a chat a Recurring Mission filed, again as the sam
 failure, and **Report bug** on every failure except a report session's own (see below). The
 top bar counts open failures as **N did not start**, and a toast appears the moment one
 happens; it goes away as soon as its failure is dismissed or answered. With the
-`inbox-launch-failures` preview on, each open failure is also a row in the attention inbox that
+`inbox-launch-failures` flag on (the default), each open failure is also a row in the attention inbox that
 says what Mission Control will do next, and **N did not start** opens the inbox on it (see
-[Did not start (preview)](attention-and-alerts.md#did-not-start-preview)). Dismissing answers the
+[Did not start](attention-and-alerts.md#did-not-start)). Dismissing answers the
 failure without erasing it: the task keeps its reason. A failure also clears itself when the
 same work later starts - for a resident, a launch of the same profile, whatever it is named now
 and however many other profiles share its name; for anything else, the same kind, repository

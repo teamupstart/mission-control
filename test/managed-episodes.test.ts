@@ -1538,7 +1538,9 @@ test("a daemon crash before the child record commits cannot start the SDK execut
   const pid = Number(readFileSync(join(cwd, "pid"), "utf8"));
   assert.ok(pid > 0);
   const {processGone} = await import("../src/server/util/process-birth.ts");
-  await t.waitFor(() => assert.ok(processGone(pid)));
+  // The gated child is a whole Node process that must start before it sees its closed gate and
+  // exits; the 1 s default timed out under load. What is asserted is that it never ran.
+  await t.waitFor(() => assert.ok(processGone(pid)), {timeout: 10_000});
   assert.equal(existsSync(join(cwd, "ran")), false);
 });
 
@@ -1820,7 +1822,9 @@ test("a child-record write failure closes the launch gate and reports the origin
     record(childPid) { pid = childPid; throw failure; }
   }), error => error === failure);
   assert.ok(pid > 0);
-  await t.waitFor(() => assert.ok(processGone(pid)));
+  // The gated child is a whole Node process that must start before it sees its closed gate and
+  // exits; the 1 s default timed out under load. What is asserted is that it never ran.
+  await t.waitFor(() => assert.ok(processGone(pid)), {timeout: 10_000});
   assert.equal(existsSync(join(cwd, "ran")), false);
 });
 

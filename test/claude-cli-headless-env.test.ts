@@ -135,14 +135,59 @@ test("a headless run turns claude.ai connectors off unless it asks for a connect
   const tools = "Skill,ToolSearch,mcp__claude_ai_Atlassian_Rovo__searchJiraIssuesUsingJql";
   const withConnector = JSON.parse(await runClaudeText("query Jira", { timeoutMs: 5_000, tools, allowedTools: tools }));
   assert.equal(withConnector.connectors, "");
+  // Named in the pre-approvals alone, it is just as explicit.
+  const approvedOnly = JSON.parse(await runClaudeText("query Jira", { timeoutMs: 5_000, allowedTools: "mcp__claude_ai_Atlassian_Rovo__searchJiraIssuesUsingJql" }));
+  assert.equal(approvedOnly.connectors, "");
 });
 
 test("text-only and empty-image print calls retain exact argv and raw stdin", async () => {
   for (const images of [undefined, []] as const) {
     await runClaudeText("text-only prompt", { timeoutMs: 5_000, images });
-    assert.deepEqual(argv(), ["-p", "--output-format", "json", "--tools", ""]);
+    assert.deepEqual(argv(), ["-p", "--output-format", "json", "--tools", "", "--strict-mcp-config"]);
     assert.equal(readFileSync(runStdin, "utf8"), "text-only prompt");
   }
+});
+
+test("a print call that names no MCP tool loads no MCP server, so none is sent without tool search", async () => {
+  // `--tools ""` removes ToolSearch too. Without strict config the operator's user and plugin
+  // servers still load, and every one of their definitions is sent on every request.
+  await runClaudeText("classify this", { timeoutMs: 5_000 });
+  assert.ok(argv().includes("--strict-mcp-config"), argv().join(" "));
+  await runClaudeText("classify this", { timeoutMs: 5_000, tools: "Read", allowedTools: "Read" });
+  assert.ok(argv().includes("--strict-mcp-config"), argv().join(" "));
+  // A call that names an MCP tool needs its server, and keeps ToolSearch to load it on demand.
+  await runClaudeText("query a plugin", { timeoutMs: 5_000, tools: "Skill,ToolSearch,mcp__plugin_example__search" });
+  assert.equal(argv().includes("--strict-mcp-config"), false, argv().join(" "));
+  assert.equal(argv()[argv().indexOf("--tools") + 1], "Skill,ToolSearch,mcp__plugin_example__search");
+  // One that names an MCP tool but not ToolSearch gets it added, so the servers it keeps stay
+  // deferred; the tools it did name are kept as given, and only they are pre-approved.
+  await runClaudeText("query a plugin", { timeoutMs: 5_000, tools: "mcp__plugin_example__search", allowedTools: "mcp__plugin_example__search" });
+  assert.equal(argv().includes("--strict-mcp-config"), false, argv().join(" "));
+  assert.equal(argv()[argv().indexOf("--tools") + 1], "mcp__plugin_example__search,ToolSearch");
+  assert.equal(argv()[argv().indexOf("--allowed-tools") + 1], "mcp__plugin_example__search");
+  // A call with no MCP tool is left as it is: no server loads, so there is nothing to defer.
+  await runClaudeText("classify this", { timeoutMs: 5_000, tools: "Read" });
+  assert.equal(argv()[argv().indexOf("--tools") + 1], "Read");
+  // `--tools` limits built-ins only, so a call may name its MCP tool in its pre-approvals alone.
+  // Its server still loads, behind tool search, and its pre-approvals are passed as given.
+  await runClaudeText("query a plugin", { timeoutMs: 5_000, allowedTools: "mcp__plugin_example__search" });
+  assert.equal(argv().includes("--strict-mcp-config"), false, argv().join(" "));
+  assert.equal(argv()[argv().indexOf("--tools") + 1], "ToolSearch");
+  assert.equal(argv()[argv().indexOf("--allowed-tools") + 1], "mcp__plugin_example__search");
+  await runClaudeText("query a plugin", { timeoutMs: 5_000, tools: "Read", allowedTools: "Read,mcp__plugin_example__search" });
+  assert.equal(argv().includes("--strict-mcp-config"), false, argv().join(" "));
+  assert.equal(argv()[argv().indexOf("--tools") + 1], "Read,ToolSearch");
+  // A call that names tool search alone is asking to discover MCP tools, so their servers load.
+  await runClaudeText("find a tool", { timeoutMs: 5_000, tools: "ToolSearch", allowedTools: "ToolSearch" });
+  assert.equal(argv().includes("--strict-mcp-config"), false, argv().join(" "));
+  assert.equal(argv()[argv().indexOf("--tools") + 1], "ToolSearch");
+  assert.equal(argv()[argv().indexOf("--allowed-tools") + 1], "ToolSearch");
+  // Named in the pre-approvals alone, tool search is just as explicit: the servers load, and
+  // `--tools` gains ToolSearch so the model has the tool it was pre-approved to use.
+  await runClaudeText("find a tool", { timeoutMs: 5_000, allowedTools: "ToolSearch" });
+  assert.equal(argv().includes("--strict-mcp-config"), false, argv().join(" "));
+  assert.equal(argv()[argv().indexOf("--tools") + 1], "ToolSearch");
+  assert.equal(argv()[argv().indexOf("--allowed-tools") + 1], "ToolSearch");
 });
 
 test("a plugin-backed print call loads and pre-approves only its selected tools", async () => {
@@ -292,6 +337,7 @@ test("image-bearing print calls use one fresh stream-json user message", async (
     "stream-json",
     "--tools",
     "",
+    "--strict-mcp-config",
   ]);
   for (const forbidden of ["--resume", "--continue", "--session-id"]) {
     assert.equal(args.includes(forbidden), false);

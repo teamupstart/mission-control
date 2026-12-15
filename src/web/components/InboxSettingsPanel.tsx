@@ -7,7 +7,7 @@ import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * Settings → Inbox, under the `inbox-title-bar` preview: which kinds of row reach the inbox.
+ * Settings → Inbox, under the `inbox-title-bar` flag: which kinds of row reach the inbox.
  *
  * One checkbox per category, every one on by default. A category that is off removes its rows
  * from the list, the tabs and the counts, and resolves nothing: the session, question or report

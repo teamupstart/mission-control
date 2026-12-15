@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { remoteDefaultRef } from "../actions.ts";
-import { resetWorktreeToCommit } from "../git/ensemble-snapshot.ts";
+import { resetWorktreeToCommit, verifyHeadIs } from "../git/ensemble-snapshot.ts";
 import { freshRemoteDefaultSha } from "../git/remote-default.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { isConductorScratchPath } from "../pipelines/conductor/scratch.ts";
@@ -12,6 +12,8 @@ import {
   OBSERVATION_RETRY_TIMEOUT_SCALE,
   pauseFor,
 } from "./observation-retry.ts";
+import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
+import { leaseResetPreservation, matchPreservedPaths, pathsCoveredByPreservation, verifyResetKeepsPaths } from "./lease-output.ts";
 import { trackOwnWorktreeProcess } from "./own-processes.ts";
 import {
   worktreeRepositoryIdentity,
@@ -29,12 +31,13 @@ export interface WorktreeRegistration {
 
 export type GitResult<T> =
   | { ok: true; value: T }
-  | { ok: false; reason: string; outcomeUnknown: boolean };
+  | { ok: false; reason: string; outcomeUnknown: boolean; beforeCheckout?: true; cleanupRefused?: true };
 
 export interface WorktreeInspection {
   path: string;
   head: string;
   dirty: boolean;
+  trackedDirty?: boolean;
   commonDirectory: string;
   /**
    * No branch is checked out here - HEAD names a commit directly.
@@ -56,11 +59,26 @@ export interface WorktreeInspection {
 
 export type PreparedWorktreeRemoval = () => Promise<GitResult<void>>;
 
+export interface LeasePreservation {
+  savedPaths: readonly string[];
+}
+
+export interface LeaseReset extends LeasePreservation {
+  envCopies?: readonly string[];
+  omittedPaths?: readonly string[];
+  omittedEnvCopies?: readonly string[];
+  beforeCheckout: () => Promise<string | null>;
+  checkRetention: () => string | null;
+  recordCleanup?: () => void;
+  resumeCleanup?: boolean;
+  completeCleanup?: () => void;
+}
+
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
-  inspect(path: string): Promise<GitResult<WorktreeInspection>>;
+  inspect(path: string, preserve?: LeasePreservation, returningEnvCopies?: readonly string[]): Promise<GitResult<WorktreeInspection>>;
   add(identity: WorktreeRepositoryIdentity, path: string, commit: string): Promise<GitResult<void>>;
-  reset(path: string, commit: string): Promise<GitResult<void>>;
+  reset(path: string, commit: string, lease?: LeaseReset): Promise<GitResult<void>>;
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   fetchDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   mergedInto(path: string, targetSha: string, commitSha?: string): Promise<GitResult<boolean>>;
@@ -75,6 +93,12 @@ function failure(step: string, result: RunResult): GitResult<never> {
     reason: describeCommandFailure(step, result),
     outcomeUnknown: result.outcomeUnknown,
   };
+}
+
+function literalPathspecEnvironment() {
+  return isolatedGitEnvironment({
+    GIT_LITERAL_PATHSPECS: "1", GIT_GLOB_PATHSPECS: "0", GIT_NOGLOB_PATHSPECS: "0", GIT_ICASE_PATHSPECS: "0",
+  });
 }
 
 function commandFailed(result: RunResult): boolean {
@@ -300,7 +324,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: { dirty: false, scratch } };
   }
 
-  async inspect(path: string): Promise<GitResult<WorktreeInspection>> {
+  async inspect(path: string, preserve?: LeasePreservation, returningEnvCopies?: readonly string[]): Promise<GitResult<WorktreeInspection>> {
     const identity = worktreeRepositoryIdentity(path);
     if (!identity) {
       return { ok: false, reason: `${path} is not a provable linked worktree`, outcomeUnknown: false };
@@ -312,7 +336,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     const read = await this.observe(
       ["-C", path, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all"],
       15_000,
-      (status) => commandFailed(status) ? failure("git status", status) : this.inspectionOf(path, status.stdout),
+      (status) => commandFailed(status) ? failure("git status", status) : this.inspectionOf(path, status.stdout, preserve, returningEnvCopies),
     );
     if (!read.ok) return read;
     return {
@@ -340,6 +364,8 @@ export class NativeWorktreeGit implements WorktreeGit {
   private async inspectionOf(
     path: string,
     stdout: string,
+    preserve?: LeasePreservation,
+    returningEnvCopies?: readonly string[],
   ): Promise<GitResult<Omit<WorktreeInspection, "path" | "commonDirectory">>> {
     const unanswered = (what: string): GitResult<never> => ({
       ok: false,
@@ -392,11 +418,21 @@ export class NativeWorktreeGit implements WorktreeGit {
         return unanswered("one HEAD: it moved during the inspection");
       }
     }
+    let ordinary = untracked.filter(entry => !returningEnvCopies?.includes(entry));
+    if (!tracked && preserve?.savedPaths.length) {
+      try {
+        const saved = await matchPreservedPaths(path, preserve.savedPaths, ordinary.map(entry => entry.replace(/\/$/, "")));
+        const kept = pathsCoveredByPreservation(ordinary, saved);
+        ordinary = ordinary.filter(entry => !kept.has(entry));
+      } catch (error) {
+        return unanswered(`untracked paths protected by saved rules: ${String(error)}`);
+      }
+    }
     const status = tracked
       ? { ok: true as const, value: { dirty: true, scratch: [] } }
-      : await this.scratchOnly(path, untracked);
+      : await this.scratchOnly(path, ordinary);
     if (!status.ok) return status;
-    return { ok: true, value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty } };
+    return { ok: true, value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty, trackedDirty: tracked } };
   }
 
   async add(
@@ -423,7 +459,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: undefined };
   }
 
-  async reset(path: string, commit: string): Promise<GitResult<void>> {
+  async reset(path: string, commit: string, lease?: LeaseReset): Promise<GitResult<void>> {
     try {
       const [stat, physical] = await Promise.all([lstat(path), realpath(path)]);
       if (!stat.isDirectory() || stat.isSymbolicLink() || physical !== resolve(path)) {
@@ -456,13 +492,10 @@ export class NativeWorktreeGit implements WorktreeGit {
     // commits under it are somebody's finished work, and dropping the name here would be a
     // deletion nothing asked for and nothing recorded.
     try {
-      const detach = await this.execute("git", ["-C", path, "checkout", "--force", "--detach", commit], { timeoutMs: 60_000 });
-      if (commandFailed(detach)) return {
-        ok: false,
-        reason: describeCommandFailure("git checkout --force --detach", detach),
-        outcomeUnknown: detach.outcomeUnknown || detach.overflowed,
-      };
-      await resetWorktreeToCommit(path, commit);
+      const reset = lease
+        ? await withWorktreeCleanupLock(() => this.resetLease(path, commit, lease))
+        : await this.resetUnprotected(path, commit);
+      if (!reset.ok) return reset;
       // Prove the cleanup left the slot detached before granting or releasing its lease.
       const detached = await this.detachedAt(path);
       if (!detached.ok) return detached;
@@ -480,6 +513,75 @@ export class NativeWorktreeGit implements WorktreeGit {
       // verification failed, so callers must reconcile instead of double-acquiring.
       return { ok: false, reason: String(error), outcomeUnknown: true };
     }
+  }
+
+  private async detachCheckout(path: string, commit: string): Promise<GitResult<void>> {
+    const result = await this.execute("git", ["-C", path, "checkout", "--force", "--detach", commit], { timeoutMs: 60_000 });
+    if (commandFailed(result)) return failure("git checkout --force --detach", result);
+    return { ok: true, value: undefined };
+  }
+
+  private async resetUnprotected(path: string, commit: string): Promise<GitResult<void>> {
+    const detached = await this.detachCheckout(path, commit);
+    if (!detached.ok) return detached;
+    await resetWorktreeToCommit(path, commit);
+    return detached;
+  }
+
+  /** Protect saved work and the exact env-copy record on both fresh and interrupted returns. */
+  private async resetLease(path: string, commit: string, lease: LeaseReset): Promise<GitResult<void>> {
+    const refuse = (reason: string): GitResult<void> => lease.resumeCleanup
+      ? { ok: false, reason, outcomeUnknown: false, cleanupRefused: true }
+      : { ok: false, reason, outcomeUnknown: false, beforeCheckout: true };
+    const copies = lease.envCopies ?? [];
+    let saved: string[];
+    try {
+      const preservation = await leaseResetPreservation(path, lease.savedPaths, copies);
+      saved = [...new Set([...preservation.saved, ...copies])];
+      const omitted = lease.omittedPaths ?? [];
+      if (pathsCoveredByPreservation(omitted, preservation.protectedPaths).size !== omitted.length) {
+        return refuse("The reset would remove a path omitted from the archive");
+      }
+      if (!lease.resumeCleanup) {
+        const omittedCopies = lease.omittedEnvCopies ?? [];
+        await verifyResetKeepsPaths(path, commit, omittedCopies, "a recorded env copy omitted from the archive");
+        await verifyResetKeepsPaths(path, commit, preservation.protectedPaths, "a saved preservation path");
+      }
+      const access = await lease.beforeCheckout();
+      if (access) return refuse(access);
+      if (!lease.resumeCleanup) {
+        const omittedCopies = lease.omittedEnvCopies ?? [];
+        const omittedIndexPaths = [...omitted, ...omittedCopies].map(entry => entry.replace(/\/$/, ""));
+        for (let offset = 0; offset < omittedIndexPaths.length; offset += 32) {
+          const indexed = await this.execute("git", ["-C", path, "ls-files", "--cached", "-z", "--", ...omittedIndexPaths.slice(offset, offset + 32)], {
+            timeoutMs: 60_000, env: literalPathspecEnvironment(),
+          });
+          if (commandFailed(indexed) || indexed.stderr || (indexed.stdout && !indexed.stdout.endsWith("\0"))) {
+            return refuse("Git could not verify the index for paths omitted from the archive");
+          }
+          if (indexed.stdout) return refuse("A path omitted from the archive is now tracked or staged");
+        }
+      }
+      const blocker = lease.checkRetention();
+      if (blocker) return refuse(blocker);
+    } catch (error) {
+      return refuse(`Saved preservation paths could not be protected: ${String(error)}`);
+    }
+    if (!lease.resumeCleanup) {
+      const detached = await this.detachCheckout(path, commit);
+      if (!detached.ok) return detached;
+      lease.recordCleanup?.();
+    }
+    await verifyHeadIs(path, commit);
+    const blocked = lease.checkRetention();
+    if (blocked) return { ok: false, reason: blocked, outcomeUnknown: false, cleanupRefused: true };
+    // Anchor and quote each concrete path as a literal Git exclude pattern.
+    const excludes = saved.flatMap(entry => ["-e", `/${entry.replace(/[\\*?[\] ]/g, "\\$&")}`]);
+    const clean = await this.execute("git", ["-C", path, "clean", "-fd", ...excludes], { timeoutMs: 60_000 });
+    if (commandFailed(clean)) throw new Error(describeCommandFailure("git clean -fd", clean));
+    await verifyHeadIs(path, commit);
+    lease.completeCleanup?.();
+    return { ok: true, value: undefined };
   }
 
   async observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>> {

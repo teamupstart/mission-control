@@ -6,13 +6,25 @@ import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voi
 import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { getVoiceConfig } from "./config.ts";
+import { voiceStateStore } from "./state.ts";
 
 export function operatorAnswerPolicy(text: string, channel: "typed" | "voice", choice?: boolean) {
   if (!featureEnabled("voice") || !featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)) return null;
   const config = getVoiceConfig();
   const replies = config.spokenReplies;
-  return config.speech.playback && !config.muted && replies.directAnswers
+  return config.speech.playback && replies.directAnswers
     ? directAnswerPolicy(text, channel, choice, replies.scope, replies.intent) : null;
+}
+
+/**
+ * Whether an operator turn carries its spoken-reply request line: Voice addressing and Spoken inbox
+ * announcements on, and a session voice able to speak on this machine
+ * (`VoiceStateStore.spokenAnswersUnavailable`). An install that cannot speak an answer, because it
+ * has no listener that plays audio or no Mission Control voice, sends the operator's words alone,
+ * so its agents make no `spoken_reply` call.
+ */
+export function operatorRequestsMarked(): boolean {
+  return featureEnabled("voice") && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) && voiceStateStore.spokenAnswersUnavailable() === null;
 }
 
 /** Whether Spoken answer length is effective: its flag and the two it builds on. */

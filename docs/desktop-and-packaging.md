@@ -1040,9 +1040,9 @@ counting logic as the full report. When an older daemon lacks both counts transp
 tray displays **Session counts unavailable · Update daemon** and checks the health endpoint
 for counts support before reconnecting.
 
-### Inbox figure in the tray and the dock (preview)
+### Inbox figure in the tray and the dock
 
-With the `inbox-title-bar` [preview](feature-flags.md#shipped-flags) on, the daemon computes the
+With the `inbox-title-bar` [flag](feature-flags.md#shipped-flags) on (the default), the daemon computes the
 Inbox figures with the same fold the dashboard uses (`src/server/inbox-figures.ts`) and adds them
 to the counts as `inbox`: `asks`, `blocking`, `stillWorking`, `unreadReports`, `held`, and the
 Board's whole-fleet `needYou` and `working` column counts. The counts stream recomputes them when

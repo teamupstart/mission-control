@@ -1622,6 +1622,11 @@ test("a CodeRabbit disconnect during a host sleep keeps its incomplete review fo
   assert.equal(kept?.review?.status, "incomplete");
   assert.equal(kept?.review?.diagnostic, "WebSocket closed");
   assert.equal(store.hostSuspendedAttempts(submissionId, "gate"), 1);
+  // The engine stopped with the retry still waiting. Every test shares this database, and the
+  // next engine to start resumes a due retry, so leave none: an earlier copy of this one was
+  // picked up by the following test's engine and ran its check runner a fifth time.
+  assert.ok(store.cancelRun(`run-${id}`, "test finished"));
+  assert.equal(store.latestAttemptForNode(submissionId, "gate")?.state, "cancelled");
 });
 
 test("a check runner that throws during a host sleep is retried without spending an attempt", async () => {

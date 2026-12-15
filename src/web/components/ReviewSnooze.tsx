@@ -61,9 +61,15 @@ export function RemindLaterButton({
 }): React.JSX.Element {
   return (
     <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.remindLater : QUESTION_ACTION_COPY[wait].remindLater}>
-      <button type="button" className="btn btn-later" disabled={disabled} onClick={onClick}>
+      <button
+        type="button"
+        className="btn btn-later"
+        aria-label="Remind me later"
+        disabled={disabled}
+        onClick={onClick}
+      >
         <ClockGlyph />
-        Remind me later…
+        Remind
       </button>
     </Tooltip>
   );
@@ -335,7 +341,7 @@ export function SnoozedInboxRow({ review, session }: { review: ReviewItem; sessi
 
 /**
  * A Stuck row set aside with Remind me later, on the inbox's Snoozed tab, under the
- * `inbox-title-bar` preview: who, under which rule, when it comes back, and **Show now**. Show now
+ * `inbox-title-bar` flag: who, under which rule, when it comes back, and **Show now**. Show now
  * clears the snooze through the daemon's sweep path, so the row returns the way an expired one
  * does: the change event, then the refetch.
  */

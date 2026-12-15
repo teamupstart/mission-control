@@ -65,6 +65,8 @@ import type { WorktreePoolRow, WorktreeSlotRow } from "./store.ts";
 const ENTRIES_PER_ROOT = 512;
 /** Paths per owner query, below the 999 parameters an SQLite build may allow in one statement. */
 const OWNER_QUERY_CHUNK = 900;
+/** Paths per occupancy query, below the 256 the process-table probe reads in one pass. */
+const OCCUPANCY_QUERY_CHUNK = 128;
 /** A directory changed this recently may be a checkout being created right now. */
 export const LEFTOVER_SETTLE_MS = 10 * 60_000;
 /** How many entries a content walk visits before it refuses to vouch for a directory. */
@@ -125,7 +127,8 @@ interface Registration {
 }
 
 interface Observation {
-  view: WorktreeLeftoversView;
+  roots: WorktreeLeftoversView["roots"];
+  owned: number;
   entries: Map<string, Entry>;
   registrations: Map<string, Registration>;
   ordinals: EmptyPoolOrdinalView[];
@@ -152,6 +155,18 @@ export interface LeftoverPreviewPart {
 }
 
 export type LeftoverRequest = Extract<WorktreeActionRequest, { action: "removeLeftovers" | "pruneRegistrations" | "removeEmptyOrdinals" }>;
+
+/**
+ * Where a removal sends what it takes, instead of deleting it: automatic worktree cleanup's
+ * holding area. `source` is the folder to move and `original` the path it is listed under. While
+ * a disposal is given, local files are not archived first, because the holding area keeps every
+ * byte of the folder until its hold ends.
+ */
+export type LeftoverDisposal = (
+  source: string, original: string, kind: "folder" | "registration",
+  /** The leftover's own last checks, to run at the move itself, after the holding area's preparation. */
+  beforeMove?: () => Promise<string | null>,
+) => Promise<void>;
 
 export function isLeftoverRequest(request: WorktreeActionRequest): request is LeftoverRequest {
   return request.action === "removeLeftovers" || request.action === "pruneRegistrations" ||
@@ -399,11 +414,53 @@ export class WorktreeLeftovers {
     };
   }
 
-  /** The bounded, read-only view Settings shows. Sizes fill in from a background measurement. */
+  /**
+   * The bounded, read-only view Settings shows. Sizes fill in from a background measurement.
+   *
+   * It never offers a folder in use: one a process is in is left out of the list, as an owned
+   * folder is, and one whose occupancy cannot be read is listed but not removable. Preview and
+   * execution still check occupancy again for the folders they are given.
+   */
   async inventory(): Promise<WorktreeLeftoversView> {
     const observed = await this.observe();
-    this.measureInBackground([...observed.entries.values()].filter((entry) => entry.view.removable).map((entry) => entry.view.path));
-    return observed.view;
+    const offered = [...observed.entries.values()].filter((entry) => entry.view.removable);
+    const occupancy = new Map<string, WorktreeOccupancy>();
+    for (let start = 0; start < offered.length; start += OCCUPANCY_QUERY_CHUNK) {
+      const chunk = await this.inspectOccupancy(offered.slice(start, start + OCCUPANCY_QUERY_CHUNK).map((entry) => entry.view.path));
+      for (const [path, seen] of chunk) occupancy.set(path, seen);
+    }
+    for (const entry of offered) {
+      const seen = occupancy.get(entry.view.path);
+      if (seen?.status === "known") {
+        if (seen.occupants.length > 0) observed.entries.delete(entry.view.id);
+        continue;
+      }
+      entry.view.removable = false;
+      entry.view.note = `Whether a process is using it could not be checked (${seen?.reason ?? "occupancy was not inspected"}), so it is not offered.`;
+    }
+    const entries = [...observed.entries.values()].map((entry) => entry.view)
+      .sort((a, b) => Number(b.removable) - Number(a.removable) || a.id.localeCompare(b.id));
+    const paths: string[] = [];
+    let bytes = 0;
+    let unmeasured = 0;
+    for (const entry of entries) {
+      entry.diskBytes = this.cachedSize(entry.path);
+      if (!entry.removable) continue;
+      paths.push(entry.path);
+      if (entry.diskBytes === null) unmeasured += 1;
+      else bytes += entry.diskBytes;
+    }
+    this.measureInBackground(paths);
+    return {
+      roots: observed.roots,
+      owned: observed.owned,
+      entries,
+      registrations: [...observed.registrations.values()].map((entry) => entry.view)
+        .sort((a, b) => a.repository.localeCompare(b.repository) || a.name.localeCompare(b.name)),
+      emptyOrdinals: observed.ordinals,
+      bytes,
+      unmeasured,
+    };
   }
 
   /** Settles when the background size measurement started so far has finished. */
@@ -475,27 +532,9 @@ export class WorktreeLeftovers {
     }
     const registrations = await this.deadRegistrations(known);
     const ordinals = await this.emptyOrdinals();
-    let bytes = 0;
-    let unmeasured = 0;
-    for (const entry of entries.values()) {
-      const size = this.cachedSize(entry.view.path);
-      entry.view.diskBytes = size;
-      if (!entry.view.removable) continue;
-      if (size === null) unmeasured += 1;
-      else bytes += size;
-    }
     return {
-      view: {
-        roots: { task: taskRoot.state, check: checkRoot.state },
-        owned: ownedCount,
-        entries: [...entries.values()].map((entry) => entry.view)
-          .sort((a, b) => Number(b.removable) - Number(a.removable) || a.id.localeCompare(b.id)),
-        registrations: [...registrations.values()].map((entry) => entry.view)
-          .sort((a, b) => a.repository.localeCompare(b.repository) || a.name.localeCompare(b.name)),
-        emptyOrdinals: ordinals,
-        bytes,
-        unmeasured,
-      },
+      roots: { task: taskRoot.state, check: checkRoot.state },
+      owned: ownedCount,
       entries,
       registrations,
       ordinals,
@@ -823,6 +862,12 @@ export class WorktreeLeftovers {
     affected: readonly WorktreeActionAffected[],
     plan: readonly PlannedEntry[],
     removed: (target: WorktreeActionAffected) => void,
+    disposal?: LeftoverDisposal,
+    /**
+     * Asked immediately before each removal an automatic sweep makes without the holding area
+     * (an empty pool folder holds nothing to restore). A reason stops the removal there.
+     */
+    beforeRemove?: () => string | null,
   ): Promise<void> {
     if (request.action === "removeEmptyOrdinals") {
       for (const target of affected) {
@@ -847,6 +892,8 @@ export class WorktreeLeftovers {
         if (this.deps.slots().some((slot) => slot.poolId === poolId && slot.ordinal === ordinal)) {
           throw new LeftoverRefusal(`a slot record now names ${target.path}`);
         }
+        const stop = beforeRemove?.();
+        if (stop) throw new LeftoverRefusal(stop);
         try {
           await rmdir(target.path);
         } catch (error) {
@@ -867,18 +914,25 @@ export class WorktreeLeftovers {
         if (!current || current.adminDir !== target.path || !current.view.removable) {
           throw new LeftoverRefusal(`the registration at ${target.path} changed before it was removed`);
         }
-        // Read again right before the delete: still unlocked, still naming the same missing checkout.
-        if ((await absent(join(current.adminDir, "locked"))) !== true ||
-          await readGitdirFile(join(current.adminDir, "gitdir")).catch(() => null) !== current.gitdirTarget ||
-          (await absent(current.gitdirTarget)) !== true || (await absent(dirname(current.gitdirTarget))) !== true) {
-          throw new LeftoverRefusal(`the registration at ${target.path} changed before it was removed`);
-        }
-        const busy = await this.occupied(current.adminDir);
-        if (busy) throw new LeftoverRefusal(busy);
+        // Read again right before the delete: still unlocked, still naming the same missing
+        // checkout, and nothing in it. A hold runs the same proof again at the move itself.
+        const stillDead = async (): Promise<string | null> => {
+          if ((await absent(join(current.adminDir, "locked"))) !== true ||
+            await readGitdirFile(join(current.adminDir, "gitdir")).catch(() => null) !== current.gitdirTarget ||
+            (await absent(current.gitdirTarget)) !== true || (await absent(dirname(current.gitdirTarget))) !== true) {
+            return `the registration at ${target.path} changed before it was removed`;
+          }
+          return await this.occupied(current.adminDir);
+        };
+        const blocked = await stillDead();
+        if (blocked) throw new LeftoverRefusal(blocked);
         try {
-          await this.deps.remove(current.adminDir);
-        } catch {
-          throw new LeftoverRefusal(`the registration at ${target.path} could not be removed`);
+          if (disposal) await disposal(current.adminDir, current.adminDir, "registration", stillDead);
+          else await this.deps.remove(current.adminDir);
+        } catch (error) {
+          throw new LeftoverRefusal(error instanceof Error && disposal
+            ? `the registration at ${target.path} could not be held: ${error.message.slice(0, 160)}`
+            : `the registration at ${target.path} could not be removed`);
         }
         removed(target);
       }
@@ -887,7 +941,7 @@ export class WorktreeLeftovers {
     for (const target of affected) {
       const planned = plan.find((entry) => entry.entry.view.id === target.id);
       if (!planned || planned.content.kind !== "read") throw new LeftoverRefusal(`${target.path} changed after its preview`);
-      await this.removeEntry(planned.entry, planned.content);
+      await this.removeEntry(planned.entry, planned.content, disposal);
       removed(target);
     }
   }
@@ -961,7 +1015,7 @@ export class WorktreeLeftovers {
    *     Owners are also read again right after the archive is published.
    *  4. Any refusal, and a delete that fails part-way, renames it back first.
    */
-  private async removeEntry(entry: Entry, content: Extract<Content, { kind: "read" }>): Promise<void> {
+  private async removeEntry(entry: Entry, content: Extract<Content, { kind: "read" }>, disposal?: LeftoverDisposal): Promise<void> {
     const { path, name } = entry.view;
     const changed = `${path} changed after its preview`;
     // Durable owners are read again at every step that takes time or destroys: a task, check or
@@ -980,7 +1034,7 @@ export class WorktreeLeftovers {
     } catch {
       throw new LeftoverRefusal(changed);
     }
-    const preservation: CheckoutPreservation | null = content.files.length === 0 ? null : {
+    const preservation: CheckoutPreservation | null = content.files.length === 0 || disposal ? null : {
       taskId: name,
       title: `Local files left in leftover checkout ${name}`.slice(0, 200),
       repoLabel: entry.view.repository ? basename(entry.view.repository) || null : null,
@@ -1021,20 +1075,27 @@ export class WorktreeLeftovers {
     })().catch((error: unknown) => `${path} could not be checked again after it was set aside: ${String(error).slice(0, 200)}`);
     if (refusal) return restore(refusal);
     let finished = false;
+    // Processes, owners, then Git and content a last time: the hold can take a while, and what
+    // is deleted must be what was archived and previewed.
+    const lastChecks = async (): Promise<string | null> => {
+      const last = await this.occupied(aside);
+      if (last) return last;
+      const claimed = owner();
+      if (claimed) return claimed;
+      return await this.stateChanged(entry, aside, content) ?? null;
+    };
     const finish = async (): Promise<void> => {
       finished = true;
-      const last = await this.occupied(aside);
-      if (last) throw new Error(last);
-      const claimed = owner();
-      if (claimed) throw new Error(claimed);
-      // Git and content a last time: the hold can take a while, and what is deleted must be what
-      // was archived and previewed.
-      const drifted = await this.stateChanged(entry, aside, content);
-      if (drifted) throw new Error(drifted);
+      const blocked = await lastChecks();
+      if (blocked) throw new Error(blocked);
       try {
-        await this.deps.remove(aside);
-      } catch {
-        throw new Error(`${path} could not be removed`);
+        // A hold runs the same checks again at the move itself, after its own preparation.
+        if (disposal) await disposal(aside, path, "folder", lastChecks);
+        else await this.deps.remove(aside);
+      } catch (error) {
+        throw new Error(disposal && error instanceof Error
+          ? `${path} could not be held: ${error.message.slice(0, 160)}`
+          : `${path} could not be removed`);
       }
     };
     try {

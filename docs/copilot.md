@@ -61,7 +61,7 @@ steps, and a last line citing the docs it rests on:
 ```markdown
 # How do I turn on voice?
 
-1. Open **Settings > Feature flags** and switch **Voice addressing** on.
+1. Voice addressing is on by default. If it was switched off, open **Settings > Feature flags > Advanced** and switch **Voice addressing** on.
 2. Open **Settings > Setup > Voice** for microphone access and the speech model.
 
 Source: docs/voice.md#turning-voice-on
@@ -308,8 +308,9 @@ act, and when no tip is waiting it ends at once.
 
 When you ask, Copilot does it, with no confirmation step: it can create, update, dispatch, cancel
 and delete tasks, create, edit, pause, resume and archive recurring missions, change settings with
-`mission_settings` set, file questions to your inbox with `request_input`, post reports and report
-a product issue. It edits a mission with `update_schedule`, the Missions page's own edit, and
+`mission_settings` set, file questions to your inbox with `request_input`, withdraw its own filed
+questions with `withdraw_question`, post reports and report a product issue. It edits a mission
+with `update_schedule`, the Missions page's own edit, and
 cancels one by archiving it, so its history is kept and you can unarchive it; only you can delete
 one, on the Missions page. If you say "delete the
 old scout task", it deletes it. Every call it makes is in its conversation, and what it creates is
@@ -353,6 +354,13 @@ including plugin servers and claude.ai connectors. Under **Residents → Copilot
 choose **Pinned at launch** with inheritance off and no servers selected for Mission Control
 alone. Existing selections and explicit source overrides survive upgrades.
 
+Copilot's own Mission Control tools are always in its prompt. By default a connector's tools are
+listed by name only, and Copilot loads the definition of the one it needs through tool search when
+it needs it, so a large connector set costs little until it is used. Two kinds of connector tool
+are sent whole on every request instead: every tool of a server whose own configuration sets
+`alwaysLoad: true`, and any tool a server marks always-load itself, as some claude.ai connectors do
+for their search tool. A connector loaded either way is under the same rules as any other, below.
+
 Before its first call to a connector, Copilot asks you once through
 the inbox whether it may use it and what for. When you agree, it records the grant in its learner
 record and does not ask again. Grants are listed under **Connectors you allowed** in What Copilot
@@ -365,7 +373,8 @@ A connector's calls go from Copilot's harness straight to its server, so the Mis
 sees them.
 
 - **On Claude Code**, Copilot's Agent SDK launch asks Mission Control before each tool call, and on
-  a wake turn every call to a tool that is not Mission Control's own is refused before it is made.
+  a wake turn every call to a tool that is not Mission Control's own is refused before it is made,
+  tool search included, so a wake cannot load a connector either.
 - **On its Codex [fallback](#model-fallback)**, Codex has no such check before a call, so nothing is
   refused at call time. Instead Copilot runs with no connectors at all, on every turn, and the
   Codex tools that reach outside its sandbox are switched off.
@@ -396,8 +405,9 @@ itself.
 ## Model fallback
 
 Copilot uses the [built-in resident fallback default](residents.md#built-in-residents).
-With the preview on, Copilot can also start on Codex when Claude Code is unavailable at launch,
-including when it is missing or signed out.
+With **Resident model fallback** on, as it is by default, Copilot can also start on Codex when
+Claude Code is unavailable at launch, including when it is missing or signed out. Switch the flag
+off under **Settings > Feature flags > Advanced** to keep Copilot on Claude Code only.
 
 During a handoff, the replacement starts on the same profile revision. Copilot retains its
 live slot until the replacement succeeds. A failed move leaves the original available with
@@ -409,9 +419,10 @@ tooltip names the reason, and the collapsed tab carries the same words. When Cop
 all, its tab reads **Paused** and the console names the reason with a link to **Settings > Setup**:
 
 - **No harness can run it.** Before every launch the supervisor checks Claude Code, and Codex too
-  while the fallback preview is on, with the same checks a launch makes (installed, then signed
-  in). If neither can run it, nothing is launched, no task is created and no failure is counted.
-  The console reads **Copilot is paused** with the reason, such as "Claude Code not installed".
+  while Resident model fallback is on, as it is by default, with the same checks a launch makes
+  (installed, then signed in). If neither can run it, nothing is launched, no task is created and
+  no failure is counted. The console reads **Copilot is paused** with the reason, such as "Claude
+  Code not installed, and its fallback Codex not installed".
   It checks again every 15 minutes, whenever Setup checks the machine, on **Try again**, and when
   a flag changes, and launches as soon as one can. Codex counts as signed out only when
   `codex login status` says "Not logged in"; a timeout or any other answer lets the launch go
@@ -478,8 +489,9 @@ What an untouched installation sees and spends:
   waiting. The spend cap is $10 per rolling 24 hours. **Daily wake** in the console menu turns the
   wake off; the flag turns everything off.
 - **No Claude Code.** When Claude Code is missing or signed out, Copilot pauses with the reason
-  and launches nothing, unless the model fallback preview is on and Codex is installed and not
-  reported signed out, in which case it tries Codex (see [Model fallback](#model-fallback)). A
+  and launches nothing, unless Codex is installed and not reported signed out. Then it tries
+  Codex, with no setting change, because Resident model fallback is on by default; that launch
+  runs on your Codex account (see [Model fallback](#model-fallback)). A
   Codex launch can still be refused after that check, for example by a managed configuration that
   keeps web search on; it then counts as a failed launch, and Copilot pauses with the reason after
   three. It never retries in a loop.
@@ -533,13 +545,16 @@ pre-approve those tools, so none waits on a permission answer when Mission Contr
 permission mode at dispatch. Claude Code loads native connectors by default. A
 wake never calls one (see [Connectors](#connectors)).
 
-On Claude Code it also has none of its harness's built-in tools: no shell, no file reads or edits,
-no web fetches, no subagents and no skills. Its Agent SDK launch, and every resume of it, removes
-them from the model rather than denying them when called. Only a harness that can withhold them
+On Claude Code it also has none of its harness's built-in tools but one: no shell, no file reads or
+edits, no web fetches, no subagents and no skills. Its Agent SDK launch, and every resume of it,
+removes them from the model rather than denying them when called. The one it keeps is tool search
+(`ToolSearch`), which only loads tool definitions: without it Claude Code sends every connector's
+full definition on every request, and an install with many connectors overflows the context window
+before Copilot can answer (see [Connectors](#connectors)). Only a harness that can withhold them
 runs Copilot's primary, so its harness picker offers Claude Code alone and the daemon refuses an
 override naming another. Its fallback runs on Codex inside a read-only sandbox instead (see
 [Model fallback](#model-fallback)). For
-the same reason you cannot set its [model fallback](residents.md#model-fallback-preview): its editor
+the same reason you cannot set its [model fallback](residents.md#model-fallback): its editor
 draws no fallback row and the daemon refuses an override naming one. The fallback it ships with is
 described in [Model fallback](#model-fallback).
 Its conversation never continues in a terminal, where those tools would come back.

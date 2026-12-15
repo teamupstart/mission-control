@@ -114,12 +114,14 @@ async function settled(): Promise<void> {
 
 test("unconfirmed departure waits until a deadline from the first check, then relaunches instead of reopening", async () => {
   seedEpisode();
+  const scans: string[][] = [];
   let checks = 0;
   let now = 1_000_000;
   const { subject, recorded } = recovery({
     now: () => now,
     departureWaitMs: 60_000,
     departureRetryMs: 3_600_000,
+    afterScan: waiting => scans.push([...waiting]),
     departureBlocker: async () => { checks++; return "Original runtime departure is unconfirmed"; },
   });
   await subject.recover();
@@ -131,9 +133,62 @@ test("unconfirmed departure waits until a deadline from the first check, then re
   await subject.recover();
   subject.stop();
   assert.equal(checks, 3);
+  assert.deepEqual(scans, [["task-a"], ["task-a"], []], "only scheduled departure retries keep startup reviews open");
   assert.deepEqual(recorded.reopened, [], "never reopened while the old runtime might still be there");
   assert.equal(recorded.launched.length, 1, "the deadline, not a number of scans, ends the wait");
   assert.equal(recorded.completed.length, 1);
+});
+
+test("a failed departure check keeps startup reviews through the next retry", async (t) => {
+  seedEpisode();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const scans: string[][] = [];
+  let checks = 0;
+  const { subject, recorded } = recovery({
+    departureRetryMs: 15_000,
+    departureBlocker: async () => {
+      checks++;
+      if (checks === 1) return "departure unconfirmed";
+      if (checks === 2) throw new Error("process record unavailable");
+      return null;
+    },
+    afterScan: waiting => scans.push([...waiting]),
+  });
+  t.after(() => subject.stop());
+  await subject.recover();
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(scans, [["task-a"], ["task-a"]]);
+  assert.deepEqual(recorded.reopened, []);
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(recorded.reopened, [SESSION]);
+  assert.deepEqual(scans, [["task-a"], ["task-a"], []]);
+  assert.deepEqual(recorded.launched, []);
+});
+
+test("a failed recovery lookup protects only the affected task and retries it", async (t) => {
+  seedEpisode();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const scans: string[][] = [];
+  let failing = true;
+  const { subject, recorded } = recovery({
+    openRuns: () => [run(), run({ id: "other-run", taskId: "other-task" })],
+    episodeForTask: () => {
+      if (failing) throw new Error("database unavailable");
+      return managedEpisode(EPISODE);
+    },
+    departureRetryMs: 15_000,
+    afterScan: waiting => scans.push([...waiting]),
+  });
+  t.after(() => subject.stop());
+  await subject.recover();
+  assert.deepEqual(scans, [["task-a"]]);
+  failing = false;
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(scans, [["task-a"], []]);
+  assert.deepEqual(recorded.reopened, [SESSION]);
 });
 
 test("many scans while departure is unconfirmed neither spend the wait nor stack retry timers", async (t) => {

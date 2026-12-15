@@ -50,7 +50,7 @@ const { loadAchievements, syncAchievements } = await import("../src/web/achievem
 const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
 const { updateUiConfig } = await import("../src/web/lib/uiConfig.ts");
 
-const FLAGS = { enableAll: false, overrides: { achievements: true } };
+const FLAGS = { enableAll: false, overrides: { achievements: true, voice: false } };
 
 function page(item?: string): string {
   return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS },

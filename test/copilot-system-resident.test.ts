@@ -31,7 +31,7 @@ const { copilotLaunchInputsHash } = await import("../src/server/copilot/supervis
 const { SERVICE_VERSION } = await import("../src/server/version.ts");
 const LAUNCH_INPUTS_HASH = copilotLaunchInputsHash();
 const flags = await import("../src/server/feature-flags/index.ts");
-const { COPILOT_FLAG_ID, RESIDENT_LOOP_SETTINGS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { COPILOT_FLAG_ID, RESIDENT_LOOP_SETTINGS_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { isSystemResident, residentLaunchInput } = await import("../src/shared/residents.ts");
 const { residentHarnessesUnavailable } = await import("../src/server/residents/fallback.ts");
 const { ResidentProfileOverridesSchema } = await import("../src/shared/resident-overrides.ts");
@@ -56,6 +56,10 @@ beforeEach(() => {
   openDb().exec(`DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;
     DELETE FROM resident_profile_overrides; DELETE FROM system_resident_supervision; DELETE FROM sdk_sessions; DELETE FROM tasks;`);
   setFlag(true);
+  // `resident-model-fallback` is on by default, and this machine's Claude Code may be missing or
+  // signed out, which would move Copilot to its fallback. The supervisor tests are about the
+  // primary, so they switch the fallback off; the fallback tests below switch it on.
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_MODEL_FALLBACK_FLAG_ID, enabled: false }).ok, true);
   clock = 1_000_000;
   store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, clock);
 });
@@ -377,7 +381,7 @@ test("Copilot runs only on a harness that can withhold its built-in tools", asyn
 const seededRunId = (taskId: string): string =>
   (openDb().prepare("SELECT id FROM resident_runs WHERE task_id = ? AND ended_at IS NULL").get(taskId) as { id: string }).id;
 
-test("a system resident's run keeps no built-in tools and never reopens in a terminal", async () => {
+test("a system resident's run keeps only tool search among its built-ins and never reopens in a terminal", async () => {
   const { residentSystemBoundaryForTask } = await import("../src/server/residents/launch.ts");
   const { resumeContext, SYSTEM_RESIDENT_TERMINAL_REFUSAL } = await import("../src/server/resume-context.ts");
   const { prepareTerminalResume } = await import("../src/server/harness/resume.ts");
@@ -385,7 +389,7 @@ test("a system resident's run keeps no built-in tools and never reopens in a ter
   seedResidentRun("copilot-task");
   seedResidentRun("shepherd-task", "builtin:agent-shepherd");
   const copilotRun = seededRunId("copilot-task");
-  assert.deepEqual(await residentSystemBoundaryForTask("claude", "copilot-task"), { kind: "builtin-tools", runId: copilotRun, builtinTools: [] });
+  assert.deepEqual(await residentSystemBoundaryForTask("claude", "copilot-task"), { kind: "builtin-tools", runId: copilotRun, builtinTools: ["ToolSearch"] });
   await assert.rejects(residentSystemBoundaryForTask("codex", "copilot-task"), /built-in tools cannot be limited/);
   assert.equal(await residentSystemBoundaryForTask("claude", "shepherd-task"), undefined);
   assert.equal(await residentSystemBoundaryForTask("claude", null), undefined);
@@ -469,6 +473,23 @@ test("with no harness that can run it, Copilot pauses with the reason: no run, n
   assert.equal(liveRuns().length, 1);
   status = s.supervisor.status();
   assert.deepEqual([status.unavailableReason, status.failures], [null, 0]);
+});
+
+test("a flag change during a readiness check rechecks before the pause timer expires", async () => {
+  const h = harness();
+  let finishProbe!: (reason: string) => void;
+  const probe = new Promise<string>(resolve => { finishProbe = resolve; });
+  let calls = 0;
+  const s = supervise(h, { unavailable: async () => ++calls === 1 ? probe : "both signed out" });
+  s.supervisor.start();
+  await settle();
+  assert.equal(calls, 1);
+  await s.flagChanged();
+  finishProbe("primary signed out");
+  await settle();
+  assert.equal(s.supervisor.status().unavailableReason, "both signed out");
+  assert.equal(s.pending().length, 1);
+  assert.equal(runs().length, 0);
 });
 
 test("a readiness check still running when shutdown begins or the flag goes off launches nothing", async () => {
@@ -1108,7 +1129,6 @@ test("on a fallback that cannot withhold its built-in tools, Copilot runs with n
 
 test("a failed move leaves Copilot in its original live slot", async (t) => {
   const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
-  const { RESIDENT_MODEL_FALLBACK_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   const { ResidentFallback } = await import("../src/server/residents/fallback.ts");
   const loopStore = await import("../src/server/residents/loop-store.ts");
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);

@@ -1925,6 +1925,40 @@ test("by default a proved run whose hand-back fails reports exited 0 with handBa
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
 });
 
+test("a proved older check keeps its lease for operator recovery of unverified env files", async () => {
+  let envPath: string | undefined;
+  const h = provedRunHarness("env-ownership-hand-back-", (path) => {
+    db.prepare("UPDATE worktree_slots SET lease_env_copies = NULL WHERE path = ?").run(path);
+    envPath = join(path, ".env.local");
+    writeFileSync(envPath, "FROM=fixture\n");
+  });
+  h.failProbe.value = false;
+  const ref = attemptRef();
+  try {
+    const outcome = await h.runtime.executorFor(ref)(provedRunRequest(h));
+    assert.equal(outcome.kind, "exited", JSON.stringify(outcome));
+    assert.equal(outcome.kind === "exited" && outcome.exitCode, 0);
+    const handBack = outcome.kind === "exited" ? outcome.handBack : undefined;
+    assert.equal(handBack?.ok, false);
+    assert.doesNotMatch(handBack?.reason ?? "", /being rebuilt/);
+    const recovery = /untracked env files with unknown ownership.*before retrying return/;
+    assert.match(handBack?.reason ?? "", recovery);
+    const row = leaseRows.get(ref.attemptId);
+    assert.equal(row?.cleanupState, "returning");
+    assert.match(row?.attention ?? "", recovery);
+    assert.equal(h.leases.unresolvedLeaseForNode(ref.submissionId, ref.nodeId), true);
+    const [slot] = h.pool.store.slots().filter(row => row.activeOwnerKey === ref.attemptId);
+    assert.equal(slot?.state, "quarantined");
+    assert.equal(slot.quarantineCategory, "env-ownership");
+    assert.equal(readFileSync(envPath!, "utf8"), "FROM=fixture\n");
+  } finally {
+    if (envPath) rmSync(envPath, { force: true });
+    await h.settle();
+  }
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+  assert.equal(leaseRows.get(ref.attemptId)?.attention, null);
+});
+
 test("lease-owned slot state: a proved run that failed keeps its failing exit when the hand-back fails", async () => {
   const h = provedRunHarness("proved-failing-run-", () => {}, "empty", 1);
   const ref = attemptRef();

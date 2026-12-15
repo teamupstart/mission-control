@@ -3,6 +3,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { enableVoice, say, voiceToken } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { allowStreamDisconnect, captureCard, expectCardGeometry, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 test("three placement previews persist across reload, with a toast fallback and reserved card-only routes", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
@@ -536,6 +537,8 @@ test("a resident relaunch whose reply is lost stays busy across dashboard and st
 });
 
 test("disabled voice links open Fleet and disabling voice closes an active standalone route", async ({ dashboard: page, daemon }) => {
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   const fleet = page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: "Fleet" });
   for (const placement of ["pill", "popover"]) {
     const url = daemon.baseURL + "/#/voice/" + placement;

@@ -79,10 +79,18 @@ export const PullRequestWritingReadResultSchema = z.strictObject({
   writing: PullRequestWritingSchema,
   candidate: PullRequestDraftCandidateSchema.optional(),
 });
+export const PullRequestDraftContestationSchema = z.strictObject({
+  finding: markdownText(500),
+  rationale: markdownText(2_000),
+  evidenceRefs: z.array(markdownText(200)).max(20).optional(),
+});
+export type PullRequestDraftContestation = z.infer<typeof PullRequestDraftContestationSchema>;
+
 export const StagePullRequestDraftSchema = z.strictObject({
   version: z.literal(PULL_REQUEST_WRITING_VERSION),
   repoSlot: PullRequestRepoSlotSchema,
   digest: z.hash("sha256"),
   candidate: PullRequestDraftCandidateSchema,
+  contestations: z.array(PullRequestDraftContestationSchema).max(10).optional(),
 });
 export type StagePullRequestDraft = z.infer<typeof StagePullRequestDraftSchema>;

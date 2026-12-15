@@ -1,7 +1,7 @@
 // The Inbox's figures, computed by the daemon from the same shared fold the dashboard renders
 // (`@shared/inbox`), so the desktop tray and dock show the number of asks owed even with no
 // dashboard window open. This is the daemon's one assembler: it builds `AttentionInput` the way
-// `App.tsx` builds it under the `inbox-title-bar` preview and hands it to `foldAttention`. Never
+// `App.tsx` builds it under the `inbox-title-bar` flag and hands it to `foldAttention`. Never
 // fork a second daemon-side fold; give this one an option instead.
 //
 // Pure over its injected inputs, so a test can feed it a fixture and compare it with the
@@ -40,7 +40,7 @@ export interface InboxFiguresInputs {
   /** The fleet, shaped as the dashboard receives it (`Registry.sessionList`). */
   sessions: readonly Session[];
   tasks: readonly Task[];
-  /** Every review the daemon holds. Narrowed here as `App.tsx`'s `answerableReviews` narrows. */
+  /** Every review the daemon holds. The fold joins pending reviews to their live sessions. */
   reviews: readonly ReviewItem[];
   ensembles: readonly EnsembleSummary[];
   residentRuns: readonly ResidentRunSummary[];
@@ -110,7 +110,7 @@ function placedFleet(
 }
 
 /**
- * The Inbox's figures as the dashboard would compute them under the `inbox-title-bar` preview,
+ * The Inbox's figures as the dashboard would compute them under the `inbox-title-bar` flag,
  * plus the Needs you and Working columns' session counts over the whole fleet. `held` is true only
  * when this daemon's own dismissals or snoozes read failed, and then the figures are the held
  * fold's, as the browser's are while its read fails.
@@ -187,11 +187,9 @@ function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boo
     // Idle's Stalled section, ordered over the placed fleet with no search filter: the stalls
     // the Stuck rows leave to it (`stalledDrawn` in `App.tsx`).
     const stalledDrawn = stalledInOrder(orderBoard(placedFleet(sessions, residents, ui.residentPlacement), orderInputs).groups);
-    // `answerableReviews`: pending reviews of sessions the fleet still holds.
-    const live = new Set(sessions.map((session) => session.id));
     fold = foldAttention({
       sessions,
-      reviews: inputs.reviews.filter((review) => review.status === "pending" && live.has(review.sessionId)),
+      reviews: inputs.reviews,
       residentRuns: inputs.residentRuns,
       ensembles: inputs.ensembles,
       pipelineRuns: inputs.pipelineRuns,

@@ -19,7 +19,7 @@ Attribution comes from the shared app/MCP/Foreman context or the explicit owner.
 A session may run a recovery move only through `trigger_workflow_action`, which reaches the same
 [`WORKFLOW_ACTION_ROUTES`](../src/shared/workflow-actions.ts) route the dashboard button does, with the
 MCP surface and `agent` actor already attached. The [recovery from a session
-preview](workflows.md#recovery-from-a-session-preview) adds no route and no action: `recoveryChoices` is
+flag](workflows.md#recovery-from-a-session) adds no route and no action: `recoveryChoices` is
 a read on `get_workflow_run`, and each runnable choice carries the request that action takes. The hidden
 note and the question's withdrawal are not operator actions and emit no `mission.action.result`.
 

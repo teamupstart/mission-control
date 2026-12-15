@@ -1,6 +1,6 @@
 import { useContext, useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "@shared/types.ts";
-import { VoiceWindow } from "./VoiceIndicators.tsx";
+import { useConversationChange, VoiceWindow } from "./VoiceIndicators.tsx";
 import { canMessage } from "@shared/pane.ts";
 import { VOICE_CONVERSATION_FLAG, VOICE_FLAG } from "@shared/voice.ts";
 import { speakerVoiceName, VOICE_SPOKEN_REPLIES_FLAG, type SpeakerSummary } from "@shared/voice-announcements.ts";
@@ -108,20 +108,12 @@ function ConversationToggle({ session, speaker }: { session: Session; speaker: S
   const state = useContext(VoiceWindow)?.state;
   const call = state?.conversation;
   const active = call?.target?.sessionId === session.id;
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const label = active ? "End conversation" : call?.target ? "Switch conversation to this session" : "Start conversation";
   const reason = active ? null : !call ? "Turn on Voice addressing." : call.unavailable ??
     (!canMessage(session) || session.state === "exited" || session.state === "stopping" ? "Session unavailable."
       : speaker?.muted ? "Unmute this speaker first." : null);
-  const change = async () => {
-    if (!call || pending || reason) return;
-    setPending(true);
-    setError(null);
-    const result = await api.changeConversation({ action: active ? "end" : "start", sessionId: session.id, generation: call.generation });
-    setPending(false);
-    if (!result.ok) setError(result.error ?? "Conversation unavailable.");
-  };
+  const { pending, error, change } = useConversationChange(call && !reason
+    ? { action: active ? "end" : "start", sessionId: session.id, generation: call.generation } : null);
   return <>
     <Tooltip label={reason ?? (active ? "End conversation with " + call.target!.name : label + " · Push-to-talk")}>
       <button type="button" className="launch-btn session-toolbar-btn conversation-toggle" aria-label={label}

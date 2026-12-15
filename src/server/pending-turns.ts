@@ -100,6 +100,7 @@ export const AFTER_WORK_SUPERSEDED = "A later launch of the task replaced the la
 export const AFTER_WORK_UNVERIFIED = "Mission Control could not check that this after-work prompt's launch still owns it.";
 const SPOKEN_PROOF_RETRY = "The transcript changed or could not be read. Retrying the spoken message.";
 const SPOKEN_PROOF_RETRY_MS = 1_000;
+const CONVERSATION_ENDED = "Conversation ended. Rebuilding the spoken message without its guidance.";
 const DEFAULT_PICKUP_TIMEOUT_MS = 15_000;
 
 export interface IdleSdkSender {
@@ -1584,7 +1585,7 @@ export class PendingTurnManager {
         input.clientMessageId = turn.id;
       }
       const accepted = await send(session.id, input, () => {
-        if (this.staleGuidance(turn)) return spokenRefusal = SPOKEN_TRANSCRIPT_CHANGED;
+        if (this.staleGuidance(turn)) return spokenRefusal = CONVERSATION_ENDED;
         const blocker = this.acceptanceBlocker(handoff, steer);
         if (!blocker) {
           const current = this.registry.getSession(session.id)!;
@@ -1721,7 +1722,7 @@ export class PendingTurnManager {
         withdrawOutboxSend(outboxSend);
         withdrawPersonDelivery(personSend);
         if (spokenRefusal === SPOKEN_TRANSCRIPT_CHANGED) this.spokenPreparationFailed(turn);
-        else this.releaseRefused(turn, outboxSend, errorMessage(err));
+        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? errorMessage(err));
       }
     } finally {
       if (this.sdkHandoffs.get(turn.noteKey) === handoff) {
@@ -1747,7 +1748,7 @@ export class PendingTurnManager {
     let spokenRefusal: string | null = null;
     let spokenEcho: HumanEchoTicket | null = null;
     const beforeWrite = (): string | null => {
-      if (this.staleGuidance(turn)) return spokenRefusal = SPOKEN_TRANSCRIPT_CHANGED;
+      if (this.staleGuidance(turn)) return spokenRefusal = CONVERSATION_ENDED;
       const current = this.registry.getSession(session.id);
       if (
         !current ||
@@ -1829,7 +1830,7 @@ export class PendingTurnManager {
         withdrawOutboxSend(outboxSend);
         withdrawPersonDelivery(personSend);
         if (spokenRefusal === SPOKEN_TRANSCRIPT_CHANGED) this.spokenPreparationFailed(turn);
-        else this.releaseRefused(turn, outboxSend, result.error ?? "The terminal refused the message.");
+        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? result.error ?? "The terminal refused the message.");
         this.dropIfRefused(turn);
       }
       this.registry.refreshPendingTurns(turn.noteKey);
@@ -2139,6 +2140,8 @@ export class PendingTurnManager {
       if (!this.stopped) this.retrySettlement(key, failures, () => this.releaseRefused(turn, send, detail, failures + 1));
       return;
     }
+    // The retired grant cannot return. Reclaim the original words without spending a proof attempt.
+    if (released && detail === CONVERSATION_ENDED && !this.stopped) this.armDrain(released.noteKey, this.deps.now());
     if (released && failures) {
       // The original refusal publishes inside the drain. Give its delayed settlement
       // the same guard so its own session_upsert cannot schedule another transport call.

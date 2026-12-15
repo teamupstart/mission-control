@@ -43,7 +43,11 @@ export function conversationCommand(words: string, roster: readonly SpokenName[]
   const name = /^talk\s+to\s+(.+)$/iu.exec(text)?.[1];
   if (!name || name.length > 80 || !/^[\p{L}\p{N} .'’_-]+$/u.test(name)) return null;
   // Only a roster match reserves the utterance, including ambiguous or unavailable names.
-  const candidates = matchHeardName([heardForm(name)], roster)?.candidates;
+  const phrase = heardForm(name);
+  // The matcher indexes by word count. Only the full phrase can be a command.
+  const heard: (string | undefined)[] = [];
+  heard[phrase.split(" ").length - 1] = phrase;
+  const candidates = matchHeardName(heard, roster)?.candidates;
   if (!candidates?.length) return null;
   const target = candidates.length === 1 ? candidates[0] : undefined;
   return { action: "start", sessionId: target?.state === "running" ? target.sessionId : null } as const;
@@ -82,7 +86,8 @@ export class ConversationListener {
   command(key: string | undefined, text: string, roster: readonly SpokenName[], identity: (id: string) => string | null) {
     const onset = key && this.onsets.get(key);
     const now = conversationCommand(text, roster);
-    if (!onset) return now;
+    // A keyed release without its snapshot cannot prove the call sign kept its owner.
+    if (!onset) return key && now?.action === "start" ? { action: "start", sessionId: null } as const : now;
     const original = conversationCommand(text, onset.roster);
     if (original?.action === "start" || now?.action === "start") {
       const id = original?.action === "start" && original.sessionId;

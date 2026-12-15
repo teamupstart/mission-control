@@ -193,6 +193,12 @@ test("listener replacement, unavailable voice, source mute, flag rollback and re
   assert.match(listenerBlock(state, "device", true)!, /call/);
 });
 
+test("a multiword call sign matches phonetically without reserving a shorter prefix", () => {
+  const captain = [name("a", "Captain Steve"), name("b", "Captain")];
+  assert.deepEqual(conversationCommand("Talk to Captain Steven.", captain), { action: "start", sessionId: "a" });
+  assert.equal(conversationCommand("Talk to Captain about the build.", captain), null);
+});
+
 test("whole controls use the onset roster and episode, duplicate key-up and retired presses cannot reach another owner", () => {
   const listener = new ConversationListener();
   assert.ok(commandPreview("Talk t"));
@@ -221,7 +227,8 @@ test("whole controls use the onset roster and episode, duplicate key-up and reti
   onset(16);
   assert.deepEqual(command(1), rejected);
   onset(17);
-  assert.deepEqual(command(1), { action: "start", sessionId: "a" });
+  assert.deepEqual(command(1, reassigned, "before"), rejected, "an evicted onset cannot address a replacement");
+  assert.deepEqual(command(1), rejected);
   for (let i = 2; i <= 17; i++) assert.deepEqual(command(i), rejected, `onset ${i}`);
 
   // Only a fresh hold may address Finch's new owner.

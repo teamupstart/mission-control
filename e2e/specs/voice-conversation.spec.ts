@@ -297,6 +297,18 @@ test("pressing Enter again while toolbar Start is pending sends one PUT and leav
     expect((await state()).conversation).toMatchObject({ status: "connected", target: { sessionId: finch.id } });
     expect(mutations).toHaveLength(1);
     await capture("voice-conversation", page.locator("body"), "toolbar-start-resolved");
+
+    // A stalled End cannot leave the control disabled indefinitely.
+    await page.route(endpoint, () => {}, { times: 1 });
+    await toggle.click();
+    await expect(toggle).toBeDisabled();
+    const timeout = page.getByRole("alert").filter({ hasText: "Conversation change timed out" });
+    await expect(timeout).toBeVisible({ timeout: 10_000 });
+    await expect(toggle).toBeEnabled();
+    expect((await state()).conversation?.target?.sessionId).toBe(finch.id);
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Start conversation");
+    await expect(timeout).toHaveCount(0);
   } finally {
     resume.resolve();
     keys.stop();
@@ -830,6 +842,13 @@ for (const detectedCall of [false, true]) {
       // Hold playback open until the listener sees the stop for this exact reply.
       if (detectedCall) await keys.call(true);
       else {
+        await page.route(api("voice/conversation"), route => route.fulfill({
+          status: 503, json: { error: "Could not end this conversation." },
+        }), { times: 1 });
+        await end.click();
+        await expect(status.getByRole("alert")).toHaveText("Could not end this conversation.");
+        await expect(end).toBeEnabled();
+        expect((await state()).conversation).toEqual(playing.conversation);
         await end.click();
         await expect(statusLine).toHaveCount(0);
       }

@@ -272,6 +272,9 @@ for (const runtime of ["sdk", "terminal"] as const) {
     const requestId = parseRequestLine(prepared[0]!)!.requestId;
     assert.match(prepared[0]!, /Push-to-talk conversation\./);
     assert.ok(call.hasGrant(f.id, requestId));
+    // Rebuilding guidance must not consume the last transcript verification attempt.
+    assert.equal(openDb().prepare("UPDATE pending_turns SET spoken_proof_failures = 2 WHERE id = ? AND state = 'sending'")
+      .run(requestId).changes, 1);
     call.retire();
     resume.resolve();
     await until(() => delivered.length > 0, "delivery after hangup", 5_000);

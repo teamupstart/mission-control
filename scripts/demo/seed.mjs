@@ -861,6 +861,7 @@ export async function seedDemoFleet({
   readme = false,
   capture = false,
   keepDaemonAlive = false,
+  daemonEnv = {},
   log = console.log,
 }) {
   assertDemoRoot(root);
@@ -873,7 +874,7 @@ export async function seedDemoFleet({
     pi: join(root, "bin", "pi"),
   };
 
-  const daemon = await bootDaemon(root, port, buildDaemonEnv(root, port, bins));
+  const daemon = await bootDaemon(root, port, buildDaemonEnv(root, port, bins, daemonEnv));
   const api = client(daemon.baseURL, root);
   const seeded = {
     tasks: [],

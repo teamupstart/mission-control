@@ -61,6 +61,7 @@ import {
   TerminalPreferencePicker,
 } from "./TerminalPreferencePicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { TrustedFoldersOfferCard } from "./TrustedFoldersOfferCard.tsx";
 import { CopyCommand, RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
 
 function OwnedIntegrationRepair(): React.JSX.Element | null {
@@ -1394,6 +1395,8 @@ export function SetupPanel({
               onInstalled={onRepaired}
             /></>
           )}
+          {/* The one-time Trusted folders offer an upgraded install gets, before the rows. */}
+          {active === "repositories" && <TrustedFoldersOfferCard />}
           {/* One sentence for the whole family: the choosers share one hook, so a refusal
               printed per row would repeat itself on every multiplexer. */}
           {active === "terminals" && terminals.error && (

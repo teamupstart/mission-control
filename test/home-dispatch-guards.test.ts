@@ -229,13 +229,15 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` off.
   // Trust's Mark seen adds POST /api/trust/folders/arrivals/seen, which answers 404 with
   // `trusted-folders` off.
+  // The Trusted folders Setup offer adds GET and POST /api/trust/folders/offer, which answer 404
+  // with `trusted-folders` off.
   // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
   // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   // Automatic worktree cleanup adds GET /api/worktrees/automatic-cleanup/held, which answers 404
   // with `automatic-worktree-cleanup` off, and POST /api/worktrees/automatic-cleanup/{run,held/:id/restore},
   // which refuse a request that is not a trusted loopback JSON request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 613);
+  assert.equal(others.length, 615);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -245,8 +247,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // instead of 404 (no route added or removed).
   // The oracle pins Voice off for stable listener state. GET /api/feature-flags reflects that
   // override. The default-on spoken replies flag exposes the two speaker routes and /mcp/spoken-reply.
+  // `trusted-folders` is on by default too, so the trust routes answer in the default build
+  // instead of 404, beside the two offer routes it adds.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "821120d8186c968aa576f11ce098fadfa603888204e0dbd8ac13c72d149b8551");
+    "b2c623456a4181a4383aa3baf0e04514d443bdabb4420469cbf74a49757ed295");
 });
 
 function sourceFiles(dir: string): string[] {

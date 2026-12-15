@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createInflate } from "node:zlib";
 import { nativePlanFiles } from "../../plans/native.ts";
 import { MAX_CAPTURE_OBJECT_BYTES, unavailable } from "./format.ts";
+import { snapshotWrite } from "./storage.ts";
 
 const directory = constants.O_RDONLY | constants.O_DIRECTORY;
 
@@ -46,7 +47,7 @@ export async function pinPacks(root: number, wrapper: string, signal: AbortSigna
     const names = await nativePlanFiles().readPlanDirectoryEntries(pack, 4097, 30_000);
     if (names.length > 4096) unavailable();
     const target = join(wrapper, "objects", "pack");
-    await mkdir(target);
+    await snapshotWrite(() => mkdir(target));
     for (const { name, directory: isDirectory } of names) {
       if (isDirectory || !name.endsWith(".idx")) continue;
       signal.throwIfAborted();
@@ -56,7 +57,7 @@ export async function pinPacks(root: number, wrapper: string, signal: AbortSigna
         handles.push(fd);
         if (!fstatSync(fd).isFile()) unavailable();
         // Child descriptors start immediately after stdin, stdout and stderr.
-        await symlink("/dev/fd/" + (handles.length + 2), join(target, file));
+        await snapshotWrite(() => symlink("/dev/fd/" + (handles.length + 2), join(target, file)));
       }
     }
     return handles;

@@ -358,9 +358,12 @@ clears it. What an installation that never chose sees on upgrade:
   that delay. A manual lease, a volume mounted at or below the slot, or an unreadable mount
   table blocks a rebuild. An occupied slot waits until the process leaves.
   A task's slot waits for its completion archive unless the task was deleted. If the pool
-  cannot verify ownership of env copies, the slot waits for an operator. Saved **Preserved
-  dependency paths** survive an upgrade and a return, even when the path first appears
-  during the lease. [Recorded env copies](worktrees-and-checks.md#env-files) leave with the
+  cannot verify ownership of env copies, the slot waits for an operator. An idle slot with no
+  prepared-layer record yet, which is every existing slot on such an installation, deletes each
+  ignored entry outside its saved **Preserved dependency paths** at its next lease, including an
+  earlier dependency install, so setup and the dependency claim run again from nothing; turn the
+  flag off under Advanced before that lease to keep them. Saved Preserved dependency paths
+  survive an upgrade and a return, even when the path first appears during the lease. [Recorded env copies](worktrees-and-checks.md#env-files) leave with the
   lease even when a saved rule matches them. See [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state).
 - **Resident names on cards** (`resident-card-names`) shows the two Display checkboxes. Both start
   unchecked; a style saved earlier shows again.

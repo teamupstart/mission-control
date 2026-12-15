@@ -7531,12 +7531,14 @@ const WorkflowEvidenceLocatorFields = {
 export const WorkflowAgentEvidenceLocatorSchema = z.object({
   kind: z.literal("agent"),
   ...WorkflowEvidenceLocatorFields,
+  replacesClientItemId: WorkflowEvidenceLocatorFields.clientItemId.optional(),
   path: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.relativePathChars),
 });
 
 export const WorkflowAgentTextEvidenceLocatorSchema = z.object({
   kind: z.literal("text"),
   clientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars),
+  replacesClientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars).optional(),
   caption: z.string().trim().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.captionChars),
   repositoryScope: WorkflowEvidenceRepositoryScopeSchema,
   path: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.relativePathChars),

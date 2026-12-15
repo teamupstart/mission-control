@@ -937,7 +937,7 @@ for (const retry of ["owner", "reconcile"] as const) {
     if (retry === "owner") {
       const work = await collectNativeLocalWork(path, () => manager.retentionReturnTarget(path, { path, leaseId: lease.leaseId }));
       assert.equal(work.kind, "files");
-      assert.deepEqual(work.retainedUnder, { sha: target, preservePaths: [".tools"], omittedPaths: [".tools/compiler"] });
+      assert.deepEqual(work.retainedUnder, { sha: target, preservePaths: [".tools"], omittedEnvCopies: [], omittedPaths: [".tools/compiler"] });
       assert.deepEqual(await manager.release(interrupted.lease, { ownerAuthorized: true, retainedUnder: work.retainedUnder }),
         { outcome: "released" });
     }
@@ -1119,7 +1119,7 @@ test("automatic lease return holds installed dependencies if its archive used an
   const { origin, path, lease, manager } = await fixture();
   const priorTarget = await manager.retentionReturnTarget(path);
   assert.ok(priorTarget);
-  const retainedUnder = { ...priorTarget, omittedPaths: ["node_modules/installed"] };
+  const retainedUnder = { ...priorTarget, omittedEnvCopies: [], omittedPaths: ["node_modules/installed"] };
   put(path, "node_modules/installed", "warm bytes");
   put(origin, "new-default-file");
   gitIn(origin, "add", ".");
@@ -1132,7 +1132,7 @@ test("automatic lease return holds installed dependencies if its archive used an
   assert.equal(readFileSync(join(path, "node_modules/installed"), "utf8"), "warm bytes");
   const currentTarget = await manager.retentionReturnTarget(path);
   assert.ok(currentTarget);
-  assert.deepEqual(await manager.release(lease, { retainedUnder: { ...currentTarget, omittedPaths: retainedUnder.omittedPaths } }), { outcome: "released" });
+  assert.deepEqual(await manager.release(lease, { retainedUnder: { ...currentTarget, omittedEnvCopies: [], omittedPaths: retainedUnder.omittedPaths } }), { outcome: "released" });
 });
 
 test("a linked Python virtual environment remains usable after lease return and check reuse", async () => {
@@ -2189,7 +2189,7 @@ test("selective reset rejects an archived omission under a tracked replacement b
   const outgoing = gitIn(path, "rev-parse", "HEAD");
   const target = await manager.retentionReturnTarget(path);
   assert.ok(target);
-  const result = await manager.release(lease, { retainedUnder: { ...target, omittedPaths: ["ordinary/tool"] } });
+  const result = await manager.release(lease, { retainedUnder: { ...target, omittedEnvCopies: [], omittedPaths: ["ordinary/tool"] } });
   assert.equal(result.outcome, "outcomeUnknown");
   assert.match(result.reason, /Reset would replace a dependency omitted from the archive/);
   assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);

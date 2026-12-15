@@ -34,15 +34,17 @@ export function localInspectorFindingsText(findings: readonly LocalInspectorFind
 async function submittedDiff(root: string, mergeBase: string, head: string, model: string | null | undefined) {
   const cap = resolveMaxDiffBytes(model);
   if (!Number.isSafeInteger(cap) || cap <= 0) throw new Error("The Inspector diff byte cap is invalid");
-  const gitDiff = async (paths: string[], budget: number, filter?: "D" | "ACMTUX") => {
+  const tooLarge = new Error(`The submitted diff exceeds the Inspector byte cap of ${cap} bytes even without unchanged context. Split the submission or select a supported larger review budget before retrying.`);
+  const gitDiff = async (paths: string[], budget: number, compact: boolean, filter?: "D" | "ACMTUX") => {
     // Ask Git for NUL-delimited paths from the same file pairs as the patch. Account for
     // that metadata separately so only the patch spends the Inspector's byte budget.
     const result = await run("git", ["-C", root, "diff", "--raw", "-z", "--patch", "--no-renames", "--no-ext-diff",
-      "--no-textconv", "--no-color", "--no-relative", "--submodule=short", ...(filter ? [`--diff-filter=${filter}`] : []),
+      "--no-textconv", "--no-color", "--no-relative", "--submodule=short",
+      ...(compact ? ["--unified=0", "--inter-hunk-context=0"] : []), ...(filter ? [`--diff-filter=${filter}`] : []),
       mergeBase, head, "--", ...(filter ? paths.map(path => `:(literal)${path}`) : [])],
     { timeoutMs: 10_000, maxBuffer: budget + 8 * 1024 * 1024 });
     if (result.overflowed) {
-      throw new Error("The submitted diff exceeds the Inspector byte cap. Narrow the submission and retry");
+      throw tooLarge;
     }
     if (result.code !== 0 || result.outcomeUnknown || result.stderr.trim()) {
       throw new Error("The submitted diff could not be read. Verify local Git refs and resubmit");
@@ -62,28 +64,40 @@ async function submittedDiff(root: string, mergeBase: string, head: string, mode
     }
     if ([...patch.matchAll(/(?:^|\n)diff --git /g)].length !== expectedSections) throw new Error(invalidPatch);
     if (Buffer.byteLength(patch) > budget) {
-      throw new Error("The submitted diff exceeds the Inspector byte cap. Narrow the submission and retry");
+      throw tooLarge;
     }
     return patch;
   };
   const { allowed, required } = await reviewChangedPaths(root, mergeBase, head);
   const safe = allowed.filter(approvedPath);
   if (safe.length === 0) return { paths: safe, text: "" };
-  if (safe.length === allowed.length) return { paths: safe, text: scrubSecrets(await gitDiff(safe, cap)) };
-  // Literal pathspecs also match descendants. A file/directory replacement splits into
-  // deletes and additions, so ask for those groups separately and verify each batch above.
-  const present = new Set(required);
-  const parts: string[] = [];
-  let remaining = cap;
-  for (const filter of ["D", "ACMTUX"] as const) {
-    const group = safe.filter(path => present.has(path) === (filter !== "D"));
-    for (let i = 0; i < group.length; i += 32) {
-      const patch = await gitDiff(group.slice(i, i + 32), remaining, filter);
-      remaining -= Buffer.byteLength(patch);
-      parts.push(patch);
+  const render = async (compact: boolean) => {
+    if (safe.length === allowed.length) return gitDiff(safe, cap, compact);
+    // Literal pathspecs also match descendants. A file/directory replacement splits into
+    // deletes and additions, so ask for those groups separately and verify each batch above.
+    const present = new Set(required);
+    const parts: string[] = [];
+    let remaining = cap;
+    for (const filter of ["D", "ACMTUX"] as const) {
+      const group = safe.filter(path => present.has(path) === (filter !== "D"));
+      for (let i = 0; i < group.length; i += 32) {
+        const patch = await gitDiff(group.slice(i, i + 32), remaining, compact, filter);
+        remaining -= Buffer.byteLength(patch);
+        parts.push(patch);
+      }
     }
+    return parts.join("");
+  };
+  // Retry only a size refusal, from the same full commit ids. Git re-renders
+  // every addition and deletion with line numbers. Recheck the complete path
+  // set and the same aggregate byte limit before spending a single review.
+  let patch: string;
+  try { patch = await render(false); }
+  catch (error) {
+    if (error !== tooLarge) throw error;
+    patch = await render(true);
   }
-  return { paths: safe, text: scrubSecrets(parts.join("")) };
+  return { paths: safe, text: scrubSecrets(patch) };
 }
 
 export async function runLocalInspector(input: RunCheckInput): Promise<CheckResult> {

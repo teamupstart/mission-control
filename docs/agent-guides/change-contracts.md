@@ -778,6 +778,8 @@ than by the code under review.
   fingerprint, and derived criteria stay frozen. Personas apply an explicit answer to the
   requirement it changes. Workflow capture, judge reuse, and Foreman share one digest of the
   ordered decision records. The daemon validates it within the completion claim transaction.
+  A verified operational retry on the current recovery form stays in review history with
+  decision eligibility cleared. Extra text or a different form keeps normal eligibility.
   See [input-review eligibility and the freeze cutoff](../workflows.md#operator-decision-cutoff)
   and [Foreman's run selection](../foreman.md#workflow-decision-history).
 - **Direct run decisions use the same evaluation path.** The operator-only write records an

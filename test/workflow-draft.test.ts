@@ -26,6 +26,20 @@ const workflow = (description: string, revision = 1): WorkflowDefinition => ({
   draftRevision: revision, currentVersionId: null, archivedAt: null, createdAt: 1, updatedAt: revision, builtin: false,
 });
 
+test("an evidence-only edit is dirty, undoable, and survives an in-flight save", () => {
+  const original = workflow("same");
+  const mapped: WorkflowDefinition = { ...original, evidenceReadinessPolicy: "criterion_mapped_v1" };
+  assert.equal(workflowSavePreflight(mapped, null, editableFingerprint(original)), "save");
+
+  const stored = { ...original, draftRevision: 2, currentVersionId: "v1" };
+  const reconciled = reconcileWorkflowSave(mapped, editableFingerprint(original), stored);
+  assert.equal(reconciled.evidenceReadinessPolicy, "criterion_mapped_v1");
+  const undone = restoreWorkflowEditableSnapshot(reconciled, workflowEditableSnapshot(original));
+  assert.deepEqual(undone, stored);
+  assert.equal(workflowSavePreflight(undone, null, editableFingerprint(stored)), "clean");
+  assert.deepEqual(restoreWorkflowEditableSnapshot(undone, workflowEditableSnapshot(mapped)), reconciled);
+});
+
 test("save reconciliation preserves edits made while the request is in flight", () => {
   const submitted = workflow("first");
   const concurrentlyEdited = workflow("typed while saving");

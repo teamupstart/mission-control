@@ -22405,7 +22405,7 @@ td.wf-command-rule-action {
 .workflow-policy-fields > .workflow-round-limit-error { margin: 0; }
 .workflow-round-limit-error { color: var(--danger); }
 .workflow-round-limit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.workflow-judge-exhaustion {
+.workflow-policy-choices {
   display: grid;
   min-width: 0;
   gap: 4px;
@@ -22413,13 +22413,13 @@ td.wf-command-rule-action {
   margin: 0;
   border: 0;
 }
-.workflow-judge-exhaustion legend {
+.workflow-policy-choices legend {
   padding: 0;
   margin-bottom: 4px;
   color: var(--dim);
   font-size: 10.5px;
 }
-.workflow-judge-exhaustion label {
+.workflow-policy-choices label {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
@@ -22431,19 +22431,19 @@ td.wf-command-rule-action {
   background: var(--panel);
   cursor: pointer;
 }
-.workflow-judge-exhaustion label:has(:checked) {
+.workflow-policy-choices label:has(:checked) {
   border-color: color-mix(in oklab, var(--working) 35%, var(--border));
   background: color-mix(in oklab, var(--working) 8%, var(--panel));
 }
-.workflow-judge-exhaustion:disabled label { opacity: 0.6; cursor: default; }
-.workflow-judge-exhaustion input[type="radio"] {
+.workflow-policy-choices:disabled label { opacity: 0.6; cursor: default; }
+.workflow-policy-choices input[type="radio"] {
   accent-color: var(--working);
   width: 13px;
   height: 13px;
   margin: 1px 0 0;
   padding: 0;
 }
-.workflow-judge-exhaustion small {
+.workflow-policy-choices small {
   display: block;
   margin-top: 2px;
   color: var(--dim);

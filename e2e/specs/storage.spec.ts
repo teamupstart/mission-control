@@ -53,6 +53,13 @@ async function settledStateHome(home: string, quietMs = 1_000, timeoutMs = 30_00
 test.beforeEach(async ({daemon, dashboard}) => {
   await expect(dashboard.locator("body")).toBeVisible();
   await settledStateHome(daemon.home);
+  // These specs grow an idle slot's cache inside a lease. `lease-owned-slot-state` is default-on
+  // and deletes everything outside a slot's prepared layer at return, including a Preserved
+  // dependency path written during the lease, so the pool caches here are the sweep's: an
+  // operator's explicit off.
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "lease-owned-slot-state", enabled: false },
+  })).ok()).toBe(true);
 });
 
 async function shoot(page: Page, name: string): Promise<void> {

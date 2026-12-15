@@ -205,6 +205,95 @@ test("a refused archive leaves the checkout exactly where it was", async (t) => 
   assert.deepEqual(readdirSync(w.tasksRoot), ["task-orphan"]);
 });
 
+test("the list never offers a folder a process is in, and offers it once the process exits", async (t) => {
+  const w = world(t);
+  const busyPath = join(w.checksRoot, "attempt-in-use");
+  const idlePath = join(w.checksRoot, "attempt-idle");
+  for (const path of [busyPath, idlePath]) {
+    mkdirSync(path);
+    writeFileSync(join(path, "build.log"), "partial\n");
+    settle(path);
+  }
+  const inUse = async (paths: readonly string[]) => new Map(paths.map((at): [string, WorktreeOccupancy] =>
+    [at, { status: "known", occupants: at === busyPath
+      ? [{ pid: 4242, ppid: 1, startRaw: "", startMs: 0, command: "node", cwd: at, knownOwner: null }] : [] }]));
+  w.occupy(inUse);
+  const listed = await w.leftovers.inventory();
+  const ids = listed.entries.map((entry) => entry.id);
+  assert.equal(ids.includes("check/attempt-in-use"), false, "a folder a process is in is not listed");
+  assert.deepEqual(listed.entries.filter((entry) => entry.id === "check/attempt-idle").map((entry) => entry.removable), [true],
+    "the idle folder beside it is offered");
+
+  // The process exits: the folder is an ordinary leftover again.
+  w.occupy(idle);
+  const freed = await w.leftovers.inventory();
+  assert.deepEqual(freed.entries.filter((entry) => entry.id === "check/attempt-in-use").map((entry) => entry.removable), [true]);
+
+  // When the process table cannot be read, nothing is offered: each folder is listed, not removable.
+  w.occupy(async (paths) => new Map(paths.map((at): [string, WorktreeOccupancy] => [at, { status: "unknown", reason: "ps failed" }])));
+  const unread = await w.leftovers.inventory();
+  assert.ok(unread.entries.length >= 2);
+  for (const entry of unread.entries) {
+    assert.equal(entry.removable, false, entry.id);
+    assert.match(entry.note ?? "", /could not be checked \(ps failed\), so it is not offered/);
+  }
+  assert.equal(unread.bytes, 0);
+  assert.equal(unread.unmeasured, 0);
+  assert.ok(existsSync(join(busyPath, "build.log")) && existsSync(join(idlePath, "build.log")), "listing removed nothing");
+});
+
+test("occupancy is read in batches, and a later batch's busy or unreadable folders are not offered", async (t) => {
+  const w = world(t);
+  // More eligible folders than one occupancy query takes (128), so the inventory asks twice.
+  const count = 130;
+  const paths: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const path = join(w.checksRoot, `attempt-${String(i).padStart(3, "0")}`);
+    mkdirSync(path);
+    writeFileSync(join(path, "build.log"), "partial\n");
+    settle(path);
+    paths.push(path);
+  }
+  const idOf = (path: string) => `check/${path.slice(w.checksRoot.length + 1)}`;
+  const removable = (view: Awaited<ReturnType<typeof w.leftovers.inventory>>) =>
+    new Map(view.entries.map((entry) => [entry.id, entry.removable]));
+
+  // Pass 1: the first folder of the second batch has a process in it.
+  let calls: string[][] = [];
+  let busyPath = "";
+  w.occupy(async (asked) => {
+    calls.push([...asked]);
+    if (calls.length === 2) busyPath = asked[0]!;
+    return new Map(asked.map((at): [string, WorktreeOccupancy] => [at, { status: "known", occupants: at === busyPath
+      ? [{ pid: 4242, ppid: 1, startRaw: "", startMs: 0, command: "node", cwd: at, knownOwner: null }] : [] }]));
+  });
+  const listed = removable(await w.leftovers.inventory());
+  assert.equal(calls.length, 2, "two occupancy queries");
+  assert.ok(calls.every((asked) => asked.length <= 128), "no query exceeds the batch");
+  assert.deepEqual(calls.flat().sort(), [...paths].sort(), "every eligible folder is asked about once");
+  assert.ok(busyPath, "the second batch had a folder");
+  assert.equal(listed.has(idOf(busyPath)), false, "the busy folder in the later batch is not listed");
+  for (const path of paths.filter((path) => path !== busyPath)) assert.equal(listed.get(idOf(path)), true, `${path} is offered`);
+
+  // Pass 2: the whole second batch cannot be read; the first batch is still offered.
+  calls = [];
+  w.occupy(async (asked) => {
+    calls.push([...asked]);
+    const unread = calls.length === 2;
+    return new Map(asked.map((at): [string, WorktreeOccupancy] => [at, unread
+      ? { status: "unknown", reason: "ps failed" } : { status: "known", occupants: [] }]));
+  });
+  const view = await w.leftovers.inventory();
+  const second = removable(view);
+  assert.equal(calls.length, 2);
+  for (const path of calls[0]!) assert.equal(second.get(idOf(path)), true, `${path} in the first batch is offered`);
+  for (const path of calls[1]!) {
+    assert.equal(second.get(idOf(path)), false, `${path} in the unreadable batch is not offered`);
+    assert.match(view.entries.find((entry) => entry.id === idOf(path))!.note ?? "", /could not be checked \(ps failed\)/);
+  }
+  assert.ok(paths.every((path) => existsSync(join(path, "build.log"))), "listing removed nothing");
+});
+
 test("an occupied path is refused at preview and again at execution", async (t) => {
   const w = world(t);
   const path = join(w.checksRoot, "attempt-busy");

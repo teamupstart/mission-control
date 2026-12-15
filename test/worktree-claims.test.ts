@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach, beforeEach, test } from "node:test";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import {
   WorktreeClaimSchema,
   WorktreesConfigPatchSchema,
@@ -43,6 +44,13 @@ import { WORKTREE_POOL_MARKER } from "../src/server/worktrees/marker.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+
+// The sweep and legacy paths these tests cover run on native slots only while
+// `lease-owned-slot-state` is off. The flag is default-on, so that is an explicit off here;
+// lease-owned slots are covered by worktree-lease-owned-slots.test.ts.
+beforeEach(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: false }).ok, true);
+});
 
 // The dependency claim, end to end through the real manager, real Git and real child
 // processes. Steps are small `node -e` programs, so a claim's environment, output, timeout and

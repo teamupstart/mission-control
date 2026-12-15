@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -39,7 +39,7 @@ function settle(path: string): void {
 }
 
 test("leftover checkouts are previewed, archived and removed from Settings, and Storage links to them", async ({ dashboard, daemon }) => {
-  // The preview flag, as an operator turns it on.
+  // Set explicitly, so the spec holds whatever the flag's stage.
   expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
     data: { kind: "flag", id: "leftover-checkouts", enabled: true },
   })).ok()).toBe(true);
@@ -164,7 +164,12 @@ test("leftover checkouts are previewed, archived and removed from Settings, and 
   expect(existsSync(residue)).toBe(true);
 });
 
-test("the group, its pool control and Storage's link stay hidden while the preview is off", async ({ dashboard, daemon }) => {
+test("the group, its pool control and Storage's link stay hidden while the flag is switched off", async ({ dashboard, daemon }) => {
+  // The flag is default-on (an untouched install is covered by flag-graduation-defaults.spec.ts),
+  // so this is an operator's explicit off.
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "leftover-checkouts", enabled: false },
+  })).ok()).toBe(true);
   const residue = join(daemon.home, "check-worktrees", "attempt-hidden");
   mkdirSync(residue, { recursive: true });
   settle(residue);
@@ -183,6 +188,39 @@ test("the group, its pool control and Storage's link stay hidden while the previ
   await dashboard.getByRole("button", { name: "Refresh" }).first().click();
   await expect(dashboard.getByRole("region", { name: "Leftover checkouts" }).getByRole("listitem", { name: "Leftover attempt-hidden" })).toBeVisible();
   expect(existsSync(residue)).toBe(true);
+});
+
+test("a folder a process is in is not offered until the process exits", async ({ dashboard, daemon }) => {
+  // A real process with its working directory inside one leftover, as a shell left open there
+  // would be; the daemon's own process-table probe has to see it.
+  const busy = join(daemon.home, "check-worktrees", "attempt-in-use");
+  const quiet = join(daemon.home, "check-worktrees", "attempt-idle");
+  for (const path of [busy, quiet]) {
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "build.log"), "partial\n");
+    settle(path);
+  }
+  const holder = spawn("sleep", ["600"], { cwd: busy, stdio: "ignore" });
+  const exited = new Promise((resolve) => holder.once("exit", resolve));
+  try {
+    await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+    const group = dashboard.getByRole("region", { name: "Leftover checkouts" });
+    await expect(group.getByRole("listitem", { name: "Leftover attempt-idle" })).toBeVisible();
+    await expect(group.getByRole("button", { name: "Preview removing attempt-idle" })).toBeVisible();
+    await expect(group.getByRole("listitem", { name: "Leftover attempt-in-use" })).toHaveCount(0);
+    if (process.env.MC_E2E_EVIDENCE === "1") {
+      mkdirSync(EVIDENCE, { recursive: true });
+      await group.screenshot({ path: `${EVIDENCE}06-in-use-not-offered.png`, animations: "disabled" });
+    }
+  } finally {
+    holder.kill();
+  }
+  await exited;
+  await dashboard.getByRole("button", { name: "Refresh" }).first().click();
+  const group = dashboard.getByRole("region", { name: "Leftover checkouts" });
+  await expect(group.getByRole("listitem", { name: "Leftover attempt-in-use" })).toBeVisible();
+  await expect(group.getByRole("button", { name: "Preview removing attempt-in-use" })).toBeVisible();
+  expect(existsSync(join(busy, "build.log"))).toBe(true);
 });
 
 test("a root that cannot be read is never reported as nothing left over", async ({ dashboard, daemon }) => {

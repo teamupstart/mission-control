@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, test, type TestContext } from "node:test";
+import { afterEach, beforeEach, test, type TestContext } from "node:test";
 import { claimTaskWorktreeCleanup, getTaskWorktreeRetention, openDb, recordTaskWorktreeObservation, taskOwesWorktreeReturn } from "../src/server/db.ts";
 import {
   WorktreeManager,
@@ -24,6 +24,7 @@ import { prepareRun, run } from "../src/server/util/exec.ts";
 import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -33,6 +34,13 @@ import { tempDir } from "./temp-root.mjs";
 // quarantined slots and every dispatch fell back to a disposable Git worktree.
 
 const db = openDb();
+
+// Most of this file is the quarantine contract operators get with `lease-owned-slot-state` off:
+// a quarantine waits for Recover or Destroy. The flag is default-on, so that is an explicit off
+// here; the tests of lease-owned self-healing switch it on themselves.
+beforeEach(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
+});
 
 afterEach(() => {
   db.exec("DELETE FROM worktree_slots; DELETE FROM worktree_pools; DELETE FROM app_config WHERE key = 'worktrees';");

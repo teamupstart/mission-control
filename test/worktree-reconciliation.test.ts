@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach, beforeEach, test } from "node:test";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
 import {
@@ -14,6 +15,13 @@ import { run, type RunResult } from "../src/server/util/exec.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
+
+// The sweep and legacy paths these tests cover run on native slots only while
+// `lease-owned-slot-state` is off. The flag is default-on, so that is an explicit off here;
+// lease-owned slots are covered by worktree-lease-owned-slots.test.ts.
+beforeEach(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: false }).ok, true);
+});
 
 const db = openDb();
 

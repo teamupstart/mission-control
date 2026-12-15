@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import test, { afterEach } from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { WorktreesConfigSchema } from "../src/shared/protocol.ts";
 import { deleteAppConfig, openDb, setAppConfig } from "../src/server/db.ts";
@@ -11,6 +12,13 @@ import { WorktreeManager } from "../src/server/worktrees/manager.ts";
 import type { WorktreePolicy } from "../src/server/worktrees/config.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+
+// The sweep and legacy paths these tests cover run on native slots only while
+// `lease-owned-slot-state` is off. The flag is default-on, so that is an explicit off here;
+// lease-owned slots are covered by worktree-lease-owned-slots.test.ts.
+beforeEach(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: false }).ok, true);
+});
 
 // A Terraform-shaped repository: provider caches and lock files are ignored, not dependency roots.
 const GITIGNORE = ".terraform.lock.hcl\n**/.terraform/*\n*.tfstate\n";

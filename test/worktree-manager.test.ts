@@ -11,7 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach, beforeEach, test } from "node:test";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import type { WorktreeProvider } from "../src/shared/types.ts";
 import {
   WorktreesConfigPatchSchema,
@@ -45,6 +46,13 @@ import {
 } from "../src/server/workflows/check-lease.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
+
+// The sweep and legacy paths these tests cover run on native slots only while
+// `lease-owned-slot-state` is off. The flag is default-on, so that is an explicit off here;
+// lease-owned slots are covered by worktree-lease-owned-slots.test.ts.
+beforeEach(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "lease-owned-slot-state", enabled: false }).ok, true);
+});
 
 const db = openDb();
 

@@ -567,8 +567,8 @@ in this order:
   The group states loading, empty, and unavailable separately, and never renders a heading over
   nothing. An inventory that could not be observed says so and offers Refresh; it is never drawn as
   zero pools.
-- **Leftover checkouts** follows Pools while its preview is on. It lists what no task, check or
-  slot owns, and so nothing else removes; see [Leftover checkouts](#leftover-checkouts-preview).
+- **Leftover checkouts** follows Pools while its flag is on, as it is by default. It lists what no task, check or
+  slot owns, and so nothing else removes; see [Leftover checkouts](#leftover-checkouts).
 
 All mutations begin with a server preview. The dialog lists the fixed paths, owners, disk estimate,
 risks, blockers, and consequences. The disk estimate has a short budget: a warm slot with its
@@ -673,12 +673,13 @@ Inventory is an observation, not a second owner database. Open dashboards receiv
 content-free change signal and fetch the bounded view again. They do not receive raw process
 commands, Git diffs, environment values, or unbounded errors.
 
-### Leftover checkouts (preview)
+### Leftover checkouts
 
 Every other removal is driven by a task, slot or check row. When the row is gone - a task deleted,
 a main checkout re-cloned, a check attempt that stopped before its lease was written - what it left
-on disk has no owner to remove it. Turn on **Leftover checkouts** (`leftover-checkouts`) in
-**Settings > Feature flags** to review and remove that residue from **Settings > Worktrees**.
+on disk has no owner to remove it. **Leftover checkouts** (`leftover-checkouts`) is on by default:
+review and remove that residue from **Settings > Worktrees**. Listing removes nothing; only a
+Preview followed by Execute does. Turn it off under **Settings > Feature flags > Advanced**.
 `GET /api/worktrees` then carries a bounded `leftovers` view, also served alone at
 `GET /api/worktrees/leftovers`. While the flag is off the field is omitted and that route answers
 404.
@@ -688,7 +689,10 @@ What is listed, all of it read without Git:
 - **Folders** directly under `worktrees/` and `check-worktrees/` (the first 512 of each) that no
   task checkout, slot, check lease, managed session checkout or open managed return names. A
   check lease names its path in every state but `returned`, whose tree was confirmed back. Owned
-  folders are only counted: their owner removes them. Each folder is one of:
+  folders are only counted: their owner removes them. A folder a process is in, such as a shell
+  left open there, is not listed at all until the process exits, and while the process table
+  cannot be read every folder is listed as not removable, so the list never offers a folder in
+  use. Each folder is one of:
   - **empty folder**: nothing in it but empty folders, such as an empty `observability/`.
   - **not a Git checkout**: no `.git` at all, but files. A check residue is usually this.
   - **orphaned checkout**: its `.git` file names an administrative directory that no longer
@@ -1698,10 +1702,10 @@ command's own exit code is kept in the reason, so you can still tell "the build 
 cleanup broke" from "the build passed and then cleanup broke". With **Lease-owned slot state** on,
 a native slot's run that was [proved](#proved-check-results) reports its own result instead.
 
-## Lease-owned slot state (preview)
+## Lease-owned slot state
 
-Turn on **Lease-owned slot state** (`lease-owned-slot-state`) under **Settings > Feature flags**.
-While it is on, a native pool slot keeps only its **prepared layer** between leases, and every
+**Lease-owned slot state** (`lease-owned-slot-state`) is on by default; turn it off under
+**Settings > Feature flags > Advanced** to return native slots to the sweep. While it is on, a native pool slot keeps only its **prepared layer** between leases, and every
 other ignored entry leaves with the lease that made it. It takes precedence over **Sweep ignored
 worktree files** for native slots: their returns and acquisitions run neither the sweep, its
 evidence batches and report-only mode, nor the legacy Go scan. Disposable Git checkouts keep the
@@ -1734,7 +1738,10 @@ the main checkout's env files are copied in, the slot's ignored entries are list
 claim run, and the entries are listed again.
 The new layer is the previous layer that still exists, plus what appeared between the two
 listings, plus the paths matching **Preserved dependency paths**. Anything already in the slot
-before the first listing is never recorded as layer.
+before the first listing is never recorded as layer. The match is made then, at the grant, so a
+path the saved globs name is kept only if it exists once setup and the claim have run: content a
+lease writes there later, such as a build cache, is lease output and is deleted at return, where
+the sweep kept it. Keeping it is tracked as a follow-up.
 
 The layer repairs itself without a person:
 
@@ -1939,7 +1946,7 @@ rename fails with `EXDEV` and the daemon keeps the checkout with that blocker.
 
 The sweep never waits for a person. Any slot that is not leased to a running task is eligible: on lease return, and before and after a reused slot resets for a task, check or manual lease, the sweep moves ignored output that no dependency marker or preservation path keeps into the pool's evidence directory, and the slot is reset. Nothing it moves is deleted at that point; see the evidence layout below. A slot the sweep moved files out of is marked, and its next lease runs the repository's **Setup argv** again before any dependency claim, so tools that setup built in an ignored path, such as `.terraform/` from `terraform init`, are rebuilt automatically. The sweep cannot tell setup output from other ignored output, so any moved file marks the slot. With no **Setup argv** configured, the next lease simply clears the mark. A rerun that fails, for example on a registry outage, leaves the slot available and still marked: that lease moves on to other capacity, and the slot's next lease runs setup again. If the failed run left files that Git tracks or does not ignore, the slot is held with them in place instead, and the lease still moves on. If Git cannot inspect the slot after the failure, it is held as an observation quarantine. Reconciliation recovers it once Git answers and every recovery check passes; a slot the failed run also left unignored files in stays held for **Recover**. Only setup on a newly created slot quarantines it when it fails. Because setup can run again on a slot that still holds some of its earlier output, write it to be safe to repeat, as `terraform init` and `mkdir -p` are.
 
-**Preserved dependency paths** is optional. Save paths there to keep tools warm across resets. Setup still runs again whenever the sweep moved anything else out of the slot, such as an ignored lock or state file. A pool with **Setup argv** and no saved paths, an existing pool from before this behavior, and a pool whose setup command changed all sweep and reset normally. A saved list keeps working exactly as before. Settings and backups saved by an earlier build may carry a retired review marker; it is accepted, ignored, and dropped the next time that repository's settings are saved. **Use global defaults** removes the repository's whole override, including its saved paths.
+**Preserved dependency paths** is optional. While the sweep runs on native slots, that is with **Lease-owned slot state** off, save paths there to keep tools warm across resets. Lease-owned slot state is on by default, and then a saved path is kept only if it exists once setup and the claim have run at a lease's grant: a cache a lease writes there later is deleted at return, so it starts cold at every lease (see [Lease-owned slot state](#lease-owned-slot-state); keeping it is tracked as a follow-up). Setup still runs again whenever the sweep moved anything else out of the slot, such as an ignored lock or state file. A pool with **Setup argv** and no saved paths, an existing pool from before this behavior, and a pool whose setup command changed all sweep and reset normally. With the sweep, a saved list keeps working exactly as before. Settings and backups saved by an earlier build may carry a retired review marker; it is accepted, ignored, and dropped the next time that repository's settings are saved. **Use global defaults** removes the repository's whole override, including its saved paths.
 
 Git lists a directory whose contents are ignored by a pattern such as `**/.terraform/*`, but whose own name is not, as ordinary untracked output in its collapsed listing. Earlier builds held such slots for review; the sweep now archives the ignored contents and the reset proceeds.
 

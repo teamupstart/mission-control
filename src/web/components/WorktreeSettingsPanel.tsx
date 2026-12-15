@@ -459,6 +459,7 @@ function PoolRow({
 }): React.JSX.Element {
   const [open, setOpen] = useState(repo.status !== "ready");
   const sweepEnabled = useFeatureFlag(POOLED_SWEEP_FLAG_ID);
+  const leaseOwnedSlots = useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID);
   const returnCleanupPending = repo.slots.some(slot => slot.returnCleanupPending);
   const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
   const [paths, setPaths] = useState(savedPaths);
@@ -545,7 +546,9 @@ function PoolRow({
           {(sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
             <legend>Ignored file sweep</legend>
             <p className="settings-hint">
-              When a slot is not leased, other ignored output moves to the pool&rsquo;s evidence folder and the setup argv runs again at the slot&rsquo;s next lease. List paths here only to keep tools warm across resets.
+              {leaseOwnedSlots
+                ? <>Lease-owned slot state is on: a slot keeps only its prepared layer between leases. A path listed here is kept only if it exists once the setup argv and the dependency claim have run; anything a lease writes there later, such as a build cache, is deleted when the lease returns.</>
+                : <>When a slot is not leased, other ignored output moves to the pool&rsquo;s evidence folder and the setup argv runs again at the slot&rsquo;s next lease. List paths here only to keep tools warm across resets.</>}
             </p>
             <label>Preserved dependency paths (one glob per line)
               <textarea className="field-input" value={paths} onChange={(event) => setPaths(event.target.value)} />

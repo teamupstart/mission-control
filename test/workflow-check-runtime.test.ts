@@ -11,7 +11,7 @@
  * that never ran in CI - and the fake is a pool that behaves like one, so the identity rules
  * are exercised against something that actually changes.
  */
-import { after, afterEach, test } from "node:test";
+import { after, afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -48,6 +48,7 @@ const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
 const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { LEASE_OWNED_SLOT_STATE_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 // The Git provider's interrupted-removal repair writes through the anchored native addon.
 ensureNativeStateLockAddon();
 
@@ -74,6 +75,13 @@ const liveRows = (): unknown[] =>
         WHERE cleanup_state IN ('held', 'returning')`,
     )
     .all();
+
+// Unless a test says otherwise, checks here run on the sweep and legacy paths, which apply with
+// `lease-owned-slot-state` off. The flag is default-on, so that is an explicit off; the tests of
+// lease-owned slots switch it on themselves.
+beforeEach(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
+});
 
 /** The leak assertion, per test - the cheapest guard against the worst failure mode here. */
 afterEach((t) => {

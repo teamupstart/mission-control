@@ -63,18 +63,18 @@ export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as 
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
- * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
+ * The one owner of the Lease-owned slot state flag's id, on by default. While it is on, a native pool slot
  * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
  * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
  * and it takes precedence over `pooled-ignored-sweep` for native slots.
- * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
+ * See `docs/worktrees-and-checks.md#lease-owned-slot-state`.
  */
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 
 /**
- * The one owner of the Leftover checkouts preview's id: Settings > Worktrees lists, and
+ * The one owner of the Leftover checkouts flag's id, on by default: Settings > Worktrees lists, and
  * previews removing, worktree directories, registrations and pool folders no owner holds.
- * See `docs/worktrees-and-checks.md#leftover-checkouts-preview`.
+ * See `docs/worktrees-and-checks.md#leftover-checkouts`.
  */
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
@@ -286,7 +286,7 @@ export const FEATURE_FLAGS = [
     id: LEASE_OWNED_SLOT_STATE_FLAG_ID,
     label: "Lease-owned slot state",
     description: "Pool slots keep only their prepared dependency layer between leases; other ignored files are deleted when a lease returns.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
     keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
   },
@@ -303,7 +303,7 @@ export const FEATURE_FLAGS = [
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
     label: "Leftover checkouts",
     description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Lets the operator remove ownerless worktree leftovers after a preview.",
     keywords: ["worktrees", "leftover", "orphaned", "cleanup", "prune", "storage"],
   },

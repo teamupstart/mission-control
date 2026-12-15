@@ -12,6 +12,14 @@ async function openPool(dashboard: import("@playwright/test").Page, baseURL: str
   return pool;
 }
 
+// The sweep runs on native slots only while `lease-owned-slot-state` is off. That flag is
+// default-on, so these specs are an operator's explicit off.
+test.beforeEach(async ({ dashboard, daemon }) => {
+  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "lease-owned-slot-state", enabled: false },
+  })).ok()).toBe(true);
+});
+
 test("an upgraded pool with no setup record returns its slot with no review", async ({ dashboard, daemon }) => {
   appendFileSync(join(daemon.repo, ".git/info/exclude"), "\n.terraform/\n");
   const acquire = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {

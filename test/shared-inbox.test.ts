@@ -286,6 +286,10 @@ function everyKind(): AttentionInput {
         task: mkTaskSummary({ id: "pipeline-task", kind: "pipeline" }),
       }),
       mkSession({ id: "s-stuck", name: "Stuck", state: "awaiting_input" }),
+      mkSession({
+        id: "s-overflow", name: "Overflow", state: "idle",
+        contextNotice: { kind: "turn_overflow", message: "This turn stopped: the request was too long.", at: 3 },
+      }),
     ],
     reviews: [
       review({ id: "q-1", sessionId: "s-ask" }),
@@ -390,16 +394,18 @@ test("each session-owned ask is held by its own session", () => {
     "s-pipe": { blocking: 1, stillWorking: 0 },
     "s-amber": { blocking: 1, stillWorking: 0 },
     "s-stuck": { blocking: 1, stillWorking: 0 },
+    // A turn that did not fit blocks its session until someone changes what it sends.
+    "s-overflow": { blocking: 1, stillWorking: 0 },
   });
   // The ensemble gates and the halt are counted, but belong to no session.
-  assert.equal(figures.asks, 10);
+  assert.equal(figures.asks, 11);
 });
 
-test("agents' questions and Did not start rows are never filtered, even with every category off", () => {
+test("agents' questions, Did not fit and Did not start rows are never filtered, even with every category off", () => {
   const none = Object.fromEntries(INBOX_CATEGORIES.map((category) => [category, false]));
   const fold = foldAttention({ ...everyKind(), categories: none });
-  assert.deepEqual(fold.items.map((item) => item.kind), ["session_reviews", "launch_failure"]);
-  assert.equal(fold.total, 2);
+  assert.deepEqual(fold.items.map((item) => item.kind), ["session_reviews", "session_context", "launch_failure"]);
+  assert.equal(fold.total, 3);
   assert.equal(fold.toRead, 0);
   assert.equal(INBOX_CATEGORY_OF_KIND.session_reviews, null);
 });

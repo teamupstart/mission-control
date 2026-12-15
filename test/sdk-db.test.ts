@@ -109,6 +109,8 @@ test("the table reaches a database that already had rows", () => {
       "display_name",
       "recovery_process_json",
       "resident_compaction_token_limit",
+      "context_fixed_tokens",
+      "context_request_recorded",
       "advisor_model",
       "resume_deferrals",
       "extra_dirs_json",

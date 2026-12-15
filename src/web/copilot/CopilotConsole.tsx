@@ -566,7 +566,9 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
               </p>
               {notice.kind === "connectors_dropped" && (
                 <div className="copilot-context-actions">
-                  <button type="button" className="btn btn-ghost" onClick={onOpenSettings}>Open Copilot settings</button>
+                  <Tooltip label="Open Copilot's Residents page section, with its MCP servers card">
+                    <button type="button" className="btn btn-ghost" onClick={onOpenSettings}>Open Copilot settings</button>
+                  </Tooltip>
                 </div>
               )}
             </section>

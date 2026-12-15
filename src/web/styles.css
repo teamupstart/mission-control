@@ -1369,7 +1369,8 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 /* A stage that never ran because the run died reads as ABSENT, not as failed: the attempts
    were cancelled where they stood, and blaming the reviewers for a session that disappeared
    underneath them is a different (and untrue) claim. */
-.workflow-stopped {
+.workflow-stopped,
+.workflow-skipped {
   color: var(--exited);
   border-color: var(--border-soft);
   background: color-mix(in srgb, var(--exited) 7%, var(--panel));

@@ -58,7 +58,15 @@ import { checkLabel, projectStages, stageMembers, stageName } from "./workflow-s
  * stage with an execution this round never gave it.
  */
 
-export const PIPELINE_STATUS_TONES = ["running", "waiting", "passed", "failed", "stopped"] as const;
+/**
+ * `skipped` is a sixth tone that only `workflowStageProgress` produces: a stage or member that
+ * resolved without running here, carried from an earlier round (`carried_pass`) or advanced
+ * without being earned (`degraded`). `PipelineStatus` itself never carries it, so the dashboard's
+ * chips and ladders keep reading `stopped`/`waiting` plus `skipKind`/`degraded` exactly as before;
+ * the tone exists so a surface that has only a tone, the home-dispatch inbox, can tell "did not
+ * run" from "has not run yet" (`waiting`) and "was cancelled where it stood" (`stopped`).
+ */
+export const PIPELINE_STATUS_TONES = ["running", "waiting", "passed", "failed", "stopped", "skipped"] as const;
 export type PipelineStatusTone = (typeof PIPELINE_STATUS_TONES)[number];
 
 export interface PipelineStatus {
@@ -872,21 +880,6 @@ export function stageMemberStatus(
 }
 
 /**
- * A stage whose members are each carried from an earlier round or freshly passed is settled:
- * reading it as `waiting` showed a finished repair stage as pending. Null when any member is
- * something else, so the ordinary fold decides.
- */
-function carriedAndPassed(members: readonly StageWalkMember[], carried: number): PipelineStatus | null {
-  if (carried === 0 || members.some((member) =>
-    !(member.carried || (member.status.tone === "passed" && !member.status.degraded)))) return null;
-  return {
-    tone: "passed",
-    label: `Passed, ${carried} not re-run`,
-    tooltip: `${carried === 1 ? "One member was" : `${carried} members were`} carried from an earlier round and not re-run. The rest passed in this round.`,
-  };
-}
-
-/**
  * The latest round's stages, each member's status and each stage's fold.
  *
  * Null when there is nothing to walk: no published version, a graph that does not project into
@@ -946,40 +939,24 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
       members,
       status: stageCarried
         ? carriedStageStatus(carriedPasses.map((pass) => pass.roundLabel))
-        : carriedAndPassed(members, carriedPasses.length)
-          ?? stageStatus(members.map((member) => member.status), stage.kind),
+        : stageStatus(members.map((member) => member.status), stage.kind),
     };
   });
   return { ...walk, stages };
 }
 
 /** A run's stages as one tone each, and which of them the run is on. */
-/**
- * What a stage or member reads as in `workflowStageProgress`: a `PipelineStatusTone`, or `skipped`
- * for one that resolved without running here, carried from an earlier round (`carried_pass`) or
- * advanced without being earned (`degraded`). It is its own type so a raw `PipelineStatus` cannot
- * carry `skipped` and bypass the `skipKind` and `degraded` fields the dashboard's chips read.
- */
-export type WorkflowProgressTone = PipelineStatusTone | "skipped";
-
 export type WorkflowStageMemberKind = "reviewer" | "check" | "action";
 
 /** One reviewer, check or session action of a stage, as one tone. */
 export interface WorkflowStageProgressMember {
   name: string;
   kind: WorkflowStageMemberKind;
-  tone: WorkflowProgressTone;
+  tone: PipelineStatusTone;
 }
 
 export interface WorkflowStageProgress {
-  stages: Array<{
-    name: string;
-    /** The stage's raw status tone, never `skipped`: what an older reader draws. */
-    tone: PipelineStatusTone;
-    /** The finer reading, `skipped` when the stage resolved without running. */
-    progress: WorkflowProgressTone;
-    members: WorkflowStageProgressMember[];
-  }>;
+  stages: Array<{ name: string; tone: PipelineStatusTone; members: WorkflowStageProgressMember[] }>;
   /**
    * The stage the run is on: the first that failed or is running, else the first still waiting
    * to run, else null once every stage has resolved. A stage carried from an earlier round, or
@@ -1002,7 +979,7 @@ function stageHasWorkLeft(stage: StageWalkStage): boolean {
 }
 
 /** A status as one tone: resolved without running (carried or degraded) reads `skipped`. */
-function progressTone(status: PipelineStatus): WorkflowProgressTone {
+function progressTone(status: PipelineStatus): PipelineStatusTone {
   return status.skipKind === "carried_pass" || status.degraded ? "skipped" : status.tone;
 }
 
@@ -1036,8 +1013,7 @@ export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageP
   return {
     stages: stages.map((stage) => ({
       name: stage.name,
-      tone: stage.status.tone,
-      progress: progressTone(stage.status),
+      tone: progressTone(stage.status),
       members: stage.members.map((member) => ({
         name: memberName(walk, member),
         kind: MEMBER_KINDS[member.member.kind],

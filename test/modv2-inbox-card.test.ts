@@ -64,12 +64,6 @@ test("The stage bar draws one segment per stage, stretched to fill, in the tone'
   assert.ok(spansText(bar).length <= 40);
 });
 
-test("A stage that resolved without running draws from its progress, and an older stage list from its tone", () => {
-  const bar = stageBar([{ name: "Checks", tone: "stopped", progress: "skipped" }, { name: "Review", tone: "stopped" }], null, 40);
-  const segments = bar.filter((part) => /[█▓░▒╳]/.test(part.text));
-  assert.deepEqual(segments.map((part) => [part.text[0], part.role]), [["▒", "meta"], ["▒", "meta"]]);
-});
-
 test("A failed stage is marked in words as well as colour, and a settled run names its last stage", () => {
   const failed = stageBar([{ name: "Checks", tone: "passed" }, { name: "Review", tone: "failed" }], 1, 40);
   assert.ok(spansText(failed).endsWith("Review ✗ 2/2"));

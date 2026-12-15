@@ -1,4 +1,4 @@
-import type { HomeDispatchInboxItem, HomeDispatchProgressTone, HomeDispatchResident, HomeDispatchStage } from "@shared/home-dispatch.ts";
+import type { HomeDispatchInboxItem, HomeDispatchResident, HomeDispatchStage } from "@shared/home-dispatch.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import { STATE_GLYPH, span, spansText, type PaneRole, type PaneSpan } from "../../mod/pane/roles.ts";
@@ -59,7 +59,7 @@ function fit(text: string, columns: number): string {
  * stood and `skipped` one carried from an earlier round or resolved without running; both draw alike
  * until the stage display is redrawn.
  */
-const STAGE_SEGMENT: Readonly<Record<HomeDispatchProgressTone, { glyph: string; role: PaneRole }>> = {
+const STAGE_SEGMENT: Readonly<Record<HomeDispatchStage["tone"], { glyph: string; role: PaneRole }>> = {
   passed: { glyph: "█", role: "ready" },
   running: { glyph: "▓", role: "running" },
   waiting: { glyph: "░", role: "meta" },
@@ -102,7 +102,7 @@ export function stageBar(stages: readonly HomeDispatchStage[], index: number | n
   const room = columns - captionText.length - 2;
   const width = Math.min(SEGMENT_MAX, Math.max(SEGMENT_MIN, Math.floor((room - gaps) / stages.length)));
   const bar = stages.flatMap((stage, i) => {
-    const { glyph, role } = STAGE_SEGMENT[stage.progress ?? stage.tone];
+    const { glyph, role } = STAGE_SEGMENT[stage.tone];
     return [...(i > 0 && gap ? [span(gap)] : []), span(glyph.repeat(width), role)];
   });
   // Too narrow for both: the bar keeps one column a stage and the caption is cut to what is left.

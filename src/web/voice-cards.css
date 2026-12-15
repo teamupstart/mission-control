@@ -171,6 +171,7 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .vc-dismiss:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
 .voice-card[data-pill]:is(.vc-sent,.vc-queued) { border-color: color-mix(in oklab,var(--idle) 45%,var(--border)); }
 .vc-ring { flex: none; border: 0; width: 22px; height: 22px; border-radius: 50%; padding: 2.5px; font: 700 10px var(--mono); color: var(--working); cursor: pointer; }
+.vc-ring[data-fractional] { font-size: 7.5px; letter-spacing: -0.04em; }
 .vc-ring span { display: grid; place-items: center; height: 100%; border-radius: 50%; background: var(--panel); }
 .vc-time-button { background: transparent; border: 0; cursor: pointer; padding: 0; }
 .voice-card .vc-history-link { width: fit-content; border: 0; padding-inline: 0; background: transparent; text-decoration: underline; color: var(--muted); }

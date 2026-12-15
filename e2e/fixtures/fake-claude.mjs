@@ -2668,6 +2668,25 @@ rl.on("line", (line) => {
       return;
     }
     const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
+    if (spokenRequest && prompt.includes("Push-to-talk conversation.") && prompt.includes("fixture build status")) {
+      beginHeldTurn(withMissionMcp(async request => {
+        const line = prompt.includes("second fixture") ? "The second build passed." : "The build passed.";
+        const written = "The fixture finished all four checks. The deployment log remains in the written report.";
+        const propose = async writtenAnswer => (await request("tools/call", { name: "spoken_reply", arguments: {
+          requestId: spokenRequest[1], kind: "information", final: true, takeaway: line, writtenAnswer,
+        } })).result;
+        if (prompt.includes("retry fixture")) {
+          const first = await propose(written);
+          if (!first?.isError || !first.content[0].text.includes("Supply a spoken summary once")) throw new Error("Missing recovery request");
+        }
+        const final = written + "\n\n<spoken>" + line + "</spoken>";
+        const result = await propose(final);
+        if (result?.isError) throw new Error("Conversation proposal failed");
+        const marker = result.content[0].text.match(/\[mission-control:final receipt=[^\]]+\]$/u)?.[0];
+        return marker ? final + "\n\n" + marker : final;
+      }), { stop_reason: "end_turn" });
+      return;
+    }
     if (spokenRequest && prompt.includes("fixture build status")) {
       const invitation = prompt.toLowerCase().includes("share your thoughts on the fixture build status");
       let line = "The build passed.";

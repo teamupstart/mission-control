@@ -566,6 +566,11 @@ export class VoiceRouter {
     const text = entry.text ?? "";
     this.heard.record({ id, time: entry.time ?? Date.now(), text, outcome: "failed", matchedName: null,
       rule: "not-sent", pauseMs: null, detail });
+    this.publishNotSent(id, detail, text);
+  }
+
+  /** Attach the notice to an already recorded capture without adding a second history row. */
+  publishNotSent(id: string, detail: string, text = ""): void {
     this.publish({ id, state: "cancelled", reason: "not-sent", detail, deadline: null, candidates: [],
       parts: text ? [{ target: null, text }] : [], openQuestions: 0 });
   }
@@ -676,6 +681,37 @@ export class VoiceRouter {
     // Captures can arrive out of order. For equal timestamps, the last action opened wins.
     return this.pendingVoiceActions.filter((action) => offsetUs(action, time) <= 0)
       .reverse().sort((a, b) => offsetUs(b, time) - offsetUs(a, time));
+  }
+
+  enterConversation() {
+    // A countdown cannot remain armed once a released "cancel" becomes ordinary message text.
+    // Accepted outbox rows and the questions behind these cards keep their existing owners.
+    for (const item of this.open.values()) this.settleUnsent(item, "cancelled", "Conversation started.");
+    this.retractPreviews();
+  }
+
+  /** Attach the regular outbox receipt without a countdown, picker, or resendable capture. */
+  trackConversation(session: Session, utterance: VoiceUtterance, turnId: string) {
+    const target = this.state().roster.find(entry => entry.sessionId === session.id) ?? null;
+    const restoredSession = target ? undefined : { id: session.id, name: session.name };
+    const card: VoiceCard = { id: utterance.id, state: "queued", deadline: null,
+      parts: [{ target, restoredSession, text: utterance.text, turnId }], candidates: [], reason: "outbox",
+      openQuestions: this.deliverer.openQuestions?.(session.id) ?? session.pendingReviews };
+    const entry: HeardEntry = { id: utterance.id, time: utterance.capturedAt, text: utterance.text, outcome: "queued",
+      matchedName: target?.name ?? null, rule: "conversation", pauseMs: null, detail: "Conversation" };
+    this.rememberUtterance(utterance.id);
+    this.heard.record(entry, "push-to-talk");
+    const delivery: CardDelivery = { card, entry: new WeakRef(entry), results: [{ outcome: "queued" }], ready: true, routingDetail: "" };
+    this.outbox.set(turnId, { delivery, index: 0 });
+  }
+
+  retractPreviews(only?: string) {
+    for (const [key, capture] of this.dictationCaptures) {
+      if (only && key !== only) continue;
+      const field = capture.field;
+      if (field) this.questions?.dictate?.(field.windowId, field.target, "", key, false);
+      this.speechFinished(key);
+    }
   }
 
   async probeDictationCapture(key: string, authorized: () => boolean, preview?: string, activityKey?: string): Promise<boolean> {

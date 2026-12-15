@@ -64,6 +64,15 @@ function selectOffsets(field: HTMLElement, start: number, end: number): boolean 
     for (const _ of segments.segment(field.value.slice(start, end))) selection.modify("extend", "forward", "character");
     return selection.toString() === field.value.slice(start, end);
   }
+  const range = textRange(field, start, end);
+  if (!range) return false;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return true;
+}
+
+// A DOM range can also edit a blurred host without changing the document selection.
+function textRange(field: HTMLElement, start: number, end: number): Range | null {
   const nodes = document.createTreeWalker(field, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   let offset = 0;
@@ -77,13 +86,11 @@ function selectOffsets(field: HTMLElement, start: number, end: number): boolean 
     }
     if (end <= next) {
       range.setEnd(node, end - offset);
-      selection.removeAllRanges();
-      selection.addRange(range);
-      return true;
+      return range;
     }
     offset = next;
   }
-  return false;
+  return null;
 }
 
 /** A live preview's place in the field. `displaced` is the selection the preview replaced, kept so a retracted command can put it back. */
@@ -120,10 +127,14 @@ export class DictationEditor {
     if (!span) return false;
     const owner = isControl(field) ? null : EditorView.findFromDOM(field);
     const view = owner?.contentDOM === field ? owner : null;
+    // Selection and execCommand belong to the focused editor. Only read a blurred
+    // caret if the control or EditorView exposes its own selection.
+    const blurred = field !== document.activeElement;
+    const hiddenCaret = blurred && !view && (!isControl(field) || field.selectionStart === null);
     const value = valueOf(field, view);
-    const cursor = caret(field, view);
     // Anything typed since the preview means its offsets no longer describe the field.
-    if (value !== this.value || cursor !== this.cursor || value.slice(span.start, span.end) !== span.space + span.text) {
+    if (value !== this.value || (!hiddenCaret && caret(field, view) !== this.cursor) ||
+        value.slice(span.start, span.end) !== span.space + span.text) {
       this.interrupt();
       return false;
     }
@@ -131,6 +142,19 @@ export class DictationEditor {
     if (view) {
       view.dispatch({ changes: { from: span.start, to: span.end, insert: displaced },
         selection: { anchor: span.start, head: span.start + displaced.length }, userEvent: "delete" });
+    } else if (blurred) {
+      if (!isControl(field)) {
+        if (!field.isContentEditable) return false;
+        const range = textRange(field, span.start, span.end);
+        if (!range) return false;
+        range.deleteContents();
+        if (displaced) range.insertNode(document.createTextNode(displaced));
+      } else if (hiddenCaret) {
+        const restored = value.slice(0, span.start) + displaced + value.slice(span.end);
+        // Use the native setter so React can observe the change on the input event.
+        Reflect.set(HTMLInputElement.prototype, "value", restored, field);
+      } else field.setRangeText(displaced, span.start, span.end, "select");
+      field.dispatchEvent(new InputEvent("input", { bubbles: true }));
     } else if (!selectOffsets(field, span.start, span.end) ||
         !document.execCommand(displaced ? "insertText" : "delete", false, displaced || undefined) ||
         (displaced && !selectOffsets(field, span.start, span.start + displaced.length))) {
@@ -148,7 +172,7 @@ export class DictationEditor {
       } else if (other.end > span.start) this.spans.set(id, null);
     }
     this.value = valueOf(field, view);
-    this.cursor = caret(field, view);
+    this.cursor = hiddenCaret ? null : caret(field, view);
     return true;
   }
 

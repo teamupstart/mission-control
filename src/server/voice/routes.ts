@@ -9,6 +9,7 @@ import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
 import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
+import { commandPreview } from "./conversation-listener.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
 import { settingsLookup } from "@shared/voice-form-navigation.ts";
 import { settingsForm, VoiceFormExchange } from "@shared/voice-form-targets.ts";
@@ -32,6 +33,7 @@ import { endedOnShutdown, openEndedRequests } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
+  VOICE_CONVERSATION_FLAG, ConversationMutationSchema,
   heardCaptureMode,
   VOICE_FLAG, VOICE_FORM_FILL_FLAG,
   VOICE_BACKENDS,
@@ -76,7 +78,7 @@ import { randomUUID } from "node:crypto";
 import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi, voiceIndicatorVersion } from "../ui-config.ts";
 import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig } from "./config.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
-import { voiceStateStore, type VoiceStateStore } from "./state.ts";
+import { voiceStateStore as defaultVoiceStateStore, type VoiceStateStore } from "./state.ts";
 import { correctHeardText, correctHeardTranscript } from "./custom-words.ts";
 
 /**
@@ -201,7 +203,7 @@ function waitForDirective(store: VoiceStateStore, revision: string, signal: Abor
  */
 export function registerVoiceRoutes(
   app: Hono,
-  store: VoiceStateStore = voiceStateStore,
+  store: VoiceStateStore = defaultVoiceStateStore,
   models: VoiceModelManager = voiceModelManager,
   speechModels: VoiceModelManager = speechModelManager,
 ): void {
@@ -235,6 +237,16 @@ export function registerVoiceRoutes(
 
   const providerConflict = () => ({
     error: "A newer provider choice took effect.", config: getVoiceConfig(), providerRevision: providerRevision(),
+  });
+  app.put("/api/voice/conversation", gate, requireFeature(VOICE_CONVERSATION_FLAG), limitBody, async c => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
+    const parsed = await parseBody(c, ConversationMutationSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    if (!featureEnabled(VOICE_FLAG) || !featureEnabled(VOICE_CONVERSATION_FLAG) || !store.conversation) {
+      return c.json({ error: "Conversation is off." }, 404);
+    }
+    const error = store.conversation.change(parsed.data);
+    return error ? c.json({ error }, 409) : c.json({ ok: true });
   });
   app.get("/api/voice/config", gate, (c) => {
     c.header("Cache-Control", "no-store");
@@ -348,6 +360,8 @@ export function registerVoiceRoutes(
   app.post("/api/voice/mute", gate, limitBody, async (c) => {
     const parsed = await parseBody(c, VoiceMuteRequestSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
+    if (getVoiceConfig().listeningMode === "push-to-talk" && store.conversation?.current &&
+        ("toggle" in parsed.data || parsed.data.muted)) store.conversation.retire();
     if (getVoiceConfig().listeningMode === "push-to-talk" || ("toggle" in parsed.data && store.state().recordingHotkey)) return c.json({ state: store.state() });
     setVoiceConfig({ muted: "toggle" in parsed.data ? !getVoiceConfig().muted : parsed.data.muted });
     return c.json({ state: store.state() });
@@ -703,6 +717,7 @@ export function registerVoiceUtteranceRoutes(
   questions?: VoiceQuestions,
   /** Which tasks are voice practice agents, for the typed practice route. */
   practiceTask: (taskId: string) => boolean = () => false,
+  voiceStateStore: VoiceStateStore = defaultVoiceStateStore,
 ): VoiceRouter {
   const gate = requireFeature(VOICE_FLAG);
   // The confirmation line spoken last, so the next voice focus says a different one.
@@ -889,7 +904,17 @@ export function registerVoiceUtteranceRoutes(
       ? voiceStateStore.formCaptureId(owner, revision, Number(formOnset)) : undefined;
     const capture = () => voiceStateStore.ownsCapture(owner) && featureEnabled(VOICE_FLAG)
       ? voiceStateStore.speechCapture(revision, speechStartUs, phase === "start" || phase === "capture-limit") : undefined;
-    const authorized = () => capture() !== undefined;
+    const call = voiceStateStore.conversation;
+    const previewEnabled = call && featureEnabled(VOICE_CONVERSATION_FLAG) && getVoiceConfig().listeningMode === "push-to-talk";
+    if (call?.input.retired(speechStartUs)) return c.json({ accepted: false });
+    if (previewEnabled && phase === "start" && capture()) {
+      call.input.onset(key, voiceStateStore.state().roster, call.identity);
+    }
+    if (call?.current || (previewEnabled && parsed.data.phase === "preview" && commandPreview(parsed.data.text))) {
+      return c.json({ accepted: phase === "finish" || capture() !== undefined });
+    }
+    const epoch = call?.epoch;
+    const authorized = () => capture() !== undefined && epoch === call?.epoch;
     if (phase === "capture-limit") {
       const accepted = authorized();
       if (accepted) router.captureLimit(key);
@@ -1049,6 +1074,40 @@ export function registerVoiceUtteranceRoutes(
         allowRetry?.();
         return c.json({ accepted: false });
       }
+      // The release has passed the existing capture grant, key-up and playback guards.
+      // Bind it before any focus await. A retired hold can never fall back into a field.
+      const call = voiceStateStore.conversation;
+      const epoch = call?.epoch;
+      if (release && call) {
+        if (call.input.retired(release.pressedAtUs)) return c.json({ accepted: false });
+        if (featureEnabled(VOICE_CONVERSATION_FLAG)) {
+          const utterance = corrected();
+          const command = call.input.command(captureKey, utterance.text, voiceStateStore.state().roster, call.identity);
+          if (command || call.current) {
+            const listener = voiceStateStore.conversationListener();
+            if (router.heard.has(utterance.id)) return c.json({ accepted: false });
+            if (captureKey && (call.current || command?.action !== "start" || !command.sessionId)) router.retractPreviews(captureKey);
+            const turn = listener && call.input.complete(release.pressedAtUs, onsetUs ?? startUs ?? release.pressedAtUs,
+              utterance, listener, call.epoch, call.current);
+            if (!turn) {
+              if (captureKey) router.retractPreviews(captureKey);
+              return c.json({ accepted: false });
+            }
+            const accepted = call.accept(turn, command);
+            if (captureKey && !accepted) router.retractPreviews(captureKey);
+            if (command || !accepted) {
+              const detail = accepted ? "Conversation" : command
+                ? "Conversation unavailable. Check the call sign, listener and speaker." : "Message not sent.";
+              router.heard.record({ id: utterance.id, time: utterance.capturedAt, text: utterance.text,
+                outcome: accepted ? "control" : "failed", matchedName: call.current?.name ?? null,
+                rule: "conversation", pauseMs: null, detail }, "push-to-talk");
+              if (!accepted) router.publishNotSent(utterance.id, detail);
+            }
+            return c.json({ accepted });
+          }
+        }
+      }
+      if (call?.current) return c.json({ accepted: false });
       // A timed-out upload can retry while this request is still waiting for focus.
       if (allowRetry) signal.addEventListener("abort", allowRetry, { once: true });
       const dictation = await router.resolveDictation().finally(() => {
@@ -1060,6 +1119,7 @@ export function registerVoiceUtteranceRoutes(
         allowRetry?.();
         return c.json({ accepted: false });
       }
+      if (epoch !== call?.epoch) return c.json({ accepted: false });
       if (dictation === false) {
         // The native listener drops a direct hold on this header and never posts it again, so the hold
         // says so in Recently heard. Other posters may retry the same utterance: they get the header alone.

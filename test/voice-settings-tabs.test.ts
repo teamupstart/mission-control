@@ -8,6 +8,7 @@ import { VOICE_SETTINGS_TABS, voiceTabForAnchor } from "../src/web/lib/voice-set
 import { VoiceSettingsPanel } from "../src/web/components/VoiceSettingsPanel.tsx";
 import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
 import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
+import { VOICE_CALL_POLL_RETRY, VOICE_CONFIG_DEFAULTS, voiceStateOff, type VoiceCapability, type VoiceConfig, type VoiceState } from "../src/shared/voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "../src/shared/voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
@@ -65,9 +66,24 @@ const state = {
   clock: { observe: () => {} },
 } as unknown as VoiceConfigState;
 
-function render(jumpAnchor: string | null, jumpRequestId: number | null, flags = FEATURE_FLAGS_DEFAULTS): string {
+function render(
+  jumpAnchor: string | null,
+  jumpRequestId: number | null,
+  flags = FEATURE_FLAGS_DEFAULTS,
+  { config = null, voice = null }: { config?: VoiceConfig | null; voice?: VoiceState | null } = {},
+): string {
   return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flags },
-    createElement(VoiceSettingsPanel, { state, voice: null, onNavigate: () => {}, jumpAnchor, jumpRequestId })));
+    createElement(VoiceSettingsPanel, { state: { ...state, config }, voice, onNavigate: () => {}, jumpAnchor, jumpRequestId })));
+}
+
+function renderAutoMute(config: VoiceConfig | null, detection?: VoiceCapability) {
+  const voice = detection ? { ...voiceStateOff(), capabilities: { "call-detection": detection } } : null;
+  const html = render(null, null, FEATURE_FLAGS_DEFAULTS, { config, voice });
+  const row = html.match(/data-anchor="voice\/auto-mute"[\s\S]*?(?=data-anchor=)/)?.[0];
+  assert.ok(row, "the Auto-mute on calls row is rendered");
+  const input = row.match(/<input\b[^>]*type="checkbox"[^>]*>/)?.[0];
+  assert.ok(input, "the auto-mute checkbox is rendered");
+  return { row, checked: input.includes(' checked=""'), disabled: input.includes(' disabled=""') };
 }
 
 /** Preview-gated controls render too, so a jump to any of them is checked against its panel. */
@@ -86,6 +102,35 @@ test("the panel opens on Listening, with the status line above the tabs", () => 
     Array.from(html.matchAll(/role="tab"[^>]*>([^<]+)</g), (match) => match[1]),
     ["Listening", "Names &amp; routing", "Spoken replies", "On screen", "Recently heard"],
   );
+});
+
+test("Auto-mute on calls waits for the saved configuration before accepting edits", () => {
+  assert.equal(renderAutoMute(null, { available: true, reason: null }).disabled, true);
+});
+
+test("Auto-mute on calls exposes the saved preference and explains detection in both listening modes", () => {
+  const cases = [
+    { detection: undefined, canEnable: true, reason: null },
+    { detection: { available: true, reason: null }, canEnable: true, reason: null },
+    { detection: { available: false, reason: VOICE_CALL_POLL_RETRY + "CoreAudio busy." }, canEnable: true, reason: "CoreAudio busy." },
+    { detection: { available: false, reason: "CoreAudio input query failed." }, canEnable: true, reason: "CoreAudio input query failed." },
+    { detection: { available: false, reason: "Call detection requires macOS 14.2 or later." }, canEnable: false, reason: "Call detection requires macOS 14.2 or later." },
+    { detection: { available: false, reason: null }, canEnable: false, reason: "Call detection is unavailable." },
+  ];
+  for (const listeningMode of ["always-on", "push-to-talk"] as const) {
+    for (const { detection, canEnable, reason } of cases) {
+      const context = `${listeningMode}, ${JSON.stringify(detection)}`;
+      const config = { ...VOICE_CONFIG_DEFAULTS, listeningMode, autoMuteDuringCalls: true };
+      const on = renderAutoMute(config, detection);
+      const off = renderAutoMute({ ...config, autoMuteDuringCalls: false }, detection);
+      assert.equal(on.checked, true, context);
+      assert.equal(on.disabled, false, context);
+      assert.equal(off.checked, false, context);
+      assert.equal(off.disabled, !canEnable, context);
+      assert.match(on.row, /Applies to Always-on listening\. Push-to-talk still works during calls\./, context);
+      if (reason) assert.ok(on.row.includes(reason), context);
+    }
+  }
 });
 
 test("a deep link shows its tab in the same render", () => {

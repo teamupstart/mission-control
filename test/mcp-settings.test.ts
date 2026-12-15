@@ -501,6 +501,13 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     await call(claude, { ...set, key: "voice.autoMuteDuringCalls", value: false }, "protected",
       "Manage this setting in Settings > Voice.");
     assert.equal(getVoiceConfig().autoMuteDuringCalls, true);
+    await call(claude, { ...set, key: voiceKey, value: 0.5 });
+    assert.deepEqual(getVoiceConfig(), { ...before, cancelWindow: { ...before.cancelWindow, seconds: 0.5 } });
+    await call(claude, { ...set, key: voiceKey, value: 1 });
+    assert.deepEqual(getVoiceConfig(), { ...before, cancelWindow: { ...before.cancelWindow, seconds: 1 } });
+    await call(claude, { ...set, key: voiceKey, value: 0.25 }, "invalid_value");
+    await call(claude, { ...set, key: voiceKey, value: 30.5 }, "invalid_value");
+    assert.equal(getVoiceConfig().cancelWindow.seconds, 1);
     await call(claude, { ...set, key: voiceKey, value: before.cancelWindow.seconds + 1 });
     assert.deepEqual(getVoiceConfig(), { ...before, cancelWindow: { ...before.cancelWindow, seconds: before.cancelWindow.seconds + 1 } });
     for (const key of ["voice.decisionProvider", "voice.decisionKey", "voice.hotkey", "voice.listeningMode",

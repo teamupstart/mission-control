@@ -3134,6 +3134,13 @@ export const api = {
     post<ActionResult & Partial<CallHoldList>>("/api/voice/held/read", ids ? { ids } : {}, voiceSpeechRequestOptions()),
   clearHeldReplies: () => request<ActionResult & Partial<CallHoldList>>("DELETE", "/api/voice/held", undefined, voiceSpeechRequestOptions()),
   /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
+  changeConversation: async (change: import("@shared/voice.ts").ConversationMutation) => {
+    const options = voiceSpeechRequestOptions();
+    const result = await put<ActionResult>("/api/voice/conversation", change, options);
+    return options.signal.aborted
+      ? { ok: false, error: "Conversation change timed out. Check the status before retrying." }
+      : result;
+  },
   getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
     request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of
       ? `/api/voice/speakers?session=${encodeURIComponent(of.session)}`

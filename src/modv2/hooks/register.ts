@@ -29,6 +29,7 @@ import { CONTROL_DISPATCH_COMMAND, LAUNCHER_COMMAND, parseLauncherCommand, regis
 import type { CardElements } from "./launcher-card.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import { isPersonReply } from "./launcher-tool.ts";
+import { WORKFLOW_FIX_TOOL_ID, startWorkflowFix, stopWorkflowFix, workflowFixPromptSubmitted, workflowFixRegistered, workflowFixTool } from "./workflow-fix.ts";
 import {
   LAUNCHER_TOOL_ID,
   PICKER_PANE_ID,
@@ -114,6 +115,7 @@ function stopWiring(): void {
   poller?.stop();
   poller = null;
   stopInbox();
+  stopWorkflowFix();
 }
 
 /**
@@ -196,6 +198,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       if (answer.kind === "ok") announceTrust($, answer.value);
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
+      if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
       return answer;
     }).finally(() => {
       inFlight = null;
@@ -205,6 +208,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   registerNow = register;
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
+  startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
   startInbox($, { fetcher, sessionId, cwd, register });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
@@ -441,6 +445,7 @@ export function register(on: On, options: PluginOptions): void {
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
     // The person's own message after Claude proposed a task is their reply, which its confirm needs.
     launcherPromptSubmitted(e);
+    workflowFixPromptSubmitted(e);
     // A task chip from the menu takes the prompt as the task's description; a slash command never is one.
     // Only the person's own message can become a task's description: a prompt from a notification, a
     // peer or a plugin is not them describing the task.
@@ -470,6 +475,9 @@ export function register(on: On, options: PluginOptions): void {
 
   // The run comes after the person's permission: a first call proposes, a confirm files.
   on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
+
+  // The same two-call rule for a fix to a blocked workflow run: a first call proposes, a confirm runs it after the person's reply.
+  on("tool.run", { tool: WORKFLOW_FIX_TOOL_ID }, async ($, e) => ({ result: await workflowFixTool($, e as unknown as Record<string, unknown>) }));
 
   // A display-only card for the call's row; anything it cannot read leaves the row as Claude Code draws it.
   on("ui.render", { component: "ToolUse" }, async ($, e, next) => {

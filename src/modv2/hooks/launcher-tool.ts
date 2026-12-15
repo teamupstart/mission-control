@@ -230,10 +230,12 @@ export const CONFIRM_TOO_SOON = "The person has not replied to the proposal yet.
 /**
  * Why a confirm may not file, or `null` when it may: the code must name the latest proposal, and the
  * person must have replied since it was made. The reply is the confirmation, so a confirm in the same
- * turn as its proposal is refused: Claude cannot approve its own proposal.
+ * turn as its proposal is refused: Claude cannot approve its own proposal. `workflow_fix` applies the
+ * same rule, saying `nothing` was run instead of created.
  */
-export function confirmRefusal(pending: PendingProposal | null, code: string): string | null {
-  if (pending === null || pending.code !== code) return CONFIRM_UNKNOWN;
-  if (!pending.replied) return CONFIRM_TOO_SOON;
+export function confirmRefusal(pending: Pick<PendingProposal, "code" | "replied"> | null, code: string, nothing = "created"): string | null {
+  const worded = (line: string): string => (nothing === "created" ? line : line.replace("Nothing was created.", `Nothing was ${nothing}.`));
+  if (pending === null || pending.code !== code) return worded(CONFIRM_UNKNOWN);
+  if (!pending.replied) return worded(CONFIRM_TOO_SOON);
   return null;
 }

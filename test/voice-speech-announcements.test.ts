@@ -14,7 +14,7 @@ before(() => ensureNativeStateLockAddon());
 
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
-function harness(t: test.TestContext, options: { failFirst?: number; hold?: () => boolean; runTimers?: boolean; callSign?: (speaker: string) => string | null;
+function harness(t: test.TestContext, options: { conversation?: () => string | undefined; failFirst?: number; hold?: () => boolean; runTimers?: boolean; callSign?: (speaker: string) => string | null;
   dictation?: () => { open: boolean; openCount: number; draining: number } } = {}) {
   const home = tempDir("speech-announcements-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -31,7 +31,7 @@ function harness(t: test.TestContext, options: { failFirst?: number; hold?: () =
   const manager = new VoiceSpeechManager({
     directory: join(home, "voice"), now: Date.now, changed() {},
     ...(!options.runTimers && { setTimer: () => 0, clearTimer() {} }), claims, holdAnnouncements: options.hold, callSign: options.callSign,
-    dictation: options.dictation,
+    dictation: options.dictation, conversation: options.conversation,
     target: (purpose, voice) => purpose === "announcement" || purpose === "reply"
       ? voice && ready.has(voice.id) ? { instance, voice } : null
       : { instance, voice: { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } },
@@ -56,6 +56,49 @@ function job(eventKey: string, voiceId: string, overrides: Partial<AnnouncementJ
     ...overrides,
   });
 }
+
+test("a conversation blocks ordinary jobs, rechecks audio, reports actual start and never holds a line for call replay", async t => {
+  let generation: string | undefined = "first";
+  const { manager, instance, synthesized, finishSynthesis } = harness(t, { conversation: () => generation });
+  const voice = SPEAKER_VOICE_IDS[0]!;
+  const ordinary = job("question:other", voice);
+  assert.equal(manager.open("announcement", "", null, ordinary), null);
+  const events: string[] = [];
+  let current = true;
+  const line = (id: string) => job(id, voice, {
+    text: "I checked. It passed. What next?", conversation: "first", valid: () => current,
+    checkHandoff: () => current, playbackStarted: () => events.push("started"), settled: outcome => events.push(outcome),
+  });
+  const stale = manager.open("announcement", "", null, line("stale"))!;
+  await finishSynthesis();
+  current = false;
+  assert.equal(manager.audio(stale.id, instance), undefined);
+  manager.event(stale.id, instance, "ended", "stopped");
+  current = true;
+  const fetched = manager.open("announcement", "", null, line("fetched"))!;
+  await finishSynthesis();
+  assert.ok(manager.audio(fetched.id, instance));
+  current = false;
+  assert.equal(manager.event(fetched.id, instance, "started"), "stopping");
+  assert.equal(fetched.state, "stopping");
+  assert.deepEqual(events, ["stopped"], "an invalidated job must not announce a start");
+  manager.event(fetched.id, instance, "ended", "finished");
+  assert.deepEqual(events, ["stopped", "stopped"]);
+  current = true;
+  const live = manager.open("announcement", "", null, line("live"))!;
+  await finishSynthesis();
+  assert.ok(manager.audio(live.id, instance));
+  assert.deepEqual(events, ["stopped", "stopped"]);
+  manager.event(live.id, instance, "started");
+  manager.event(live.id, instance, "started");
+  manager.holdAnnouncementsForCall(() => assert.fail("a conversation line entered the held list"));
+  manager.event(live.id, instance, "ended", "finished");
+  assert.deepEqual(events, ["stopped", "stopped", "started", "stopped"]);
+  generation = undefined;
+  assert.equal(manager.open("announcement", "", null, ordinary), null);
+  assert.equal(manager.open("announcement", "", null, line("retired")), null);
+  assert.equal(synthesized.length, 3);
+});
 
 test("each built-in voice reaches synthesis with its exact catalog id, and never a fallback", async t => {
   const { manager, instance, synthesized, finishSynthesis } = harness(t);

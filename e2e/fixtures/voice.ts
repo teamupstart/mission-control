@@ -715,6 +715,25 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
     },
     get lastAudio() { return lastAudio; }, get audioCount() { return audioCount; }, get acceptedStarts() { return acceptedStarts; },
     get parts() { return parts; },
+    async beginHold() {
+      const { revision, capture } = await poll();
+      if (!capture) throw new Error("Listener was not granted capture");
+      const query = "?revision=" + encodeURIComponent(revision);
+      const speechStartUs = voiceHostTimeUs();
+      const capturedAt = Date.now();
+      const speech = (phase: string, text?: string) => post("/voice/listener/speech" + query, { phase, speechStartUs, text });
+      if (!(await (await speech("start")).json()).accepted) throw new Error("Listener onset refused");
+      return {
+        preview: (text: string) => speech("preview", text),
+        finish: async (text: string, release: number) => {
+          const response = await fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
+            headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
+              "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
+            body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend: LISTENER_HELLO.backend }) });
+          return (await response.json()).accepted;
+        },
+      };
+    },
     async say(text: string) {
       const { revision } = await poll();
       return post("/voice/utterances?revision=" + encodeURIComponent(revision), {

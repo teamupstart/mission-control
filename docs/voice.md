@@ -980,6 +980,53 @@ suite points both at a closed loopback port, and its daemons never inherit `OPEN
 `TYPESAFE_API_KEY`, so no spec reaches a real provider; a spec that drives the rung serves both
 endpoints with `startDecisionServer()`.
 
+## Push-to-talk conversations (preview)
+
+Turn on **Voice addressing**, **Spoken inbox announcements** and **Push-to-talk
+conversations** in Feature flags. In Voice settings, choose **Push-to-talk**, register
+a shortcut, turn on **Speak replies aloud** and download the Mission Control voices.
+Connect the desktop listener and allow microphone access. The session needs its own
+available, unmuted speaker. The session toolbar shows why a call cannot start.
+
+Hold the shortcut, say “talk to Finch” and release. Or open a running session from
+Console or Board and select **Conversation** beside its speaker. The button also works
+without a call sign. Listen for the introduction. The status line names the recipient
+in each window. Say “talk to Luna” to switch, or select the other session's button.
+An ambiguous or unavailable call sign leaves the current conversation in place.
+If the words after “talk to” match no call sign, the current session gets the whole
+message, such as “Talk to the team.” Closing a window or staying silent does not hang up.
+
+Each release sends one message immediately, with no cancellation countdown. “Steve,
+check the build” goes to Finch, including Steve's name, until you switch. A focused
+draft stays intact. Busy sessions queue the message. Answer questions and approvals
+in the attention inbox. Other sessions stay silent. Press the shortcut during playback
+to stop the line and begin the next hold once the listener confirms silence. Work continues.
+
+Say “end conversation”, select the active button again or choose **End conversation**
+in the status line. Dictation and ordinary routing resume. Mute, detection of a phone
+call, loss of the session, speaker or listener, disabling a prerequisite, switching off
+the preview or restarting the daemon also ends the conversation. Start again explicitly.
+An accepted message can still arrive after hangup. Unplayed conversation lines are
+discarded and never enter the held calls list.
+
+### Conversation delivery and privacy
+
+Voice owns one in-memory recipient, work episode and listener generation. The press
+and onset belong to that generation through key-up and decoding. The ordinary outbox
+keeps the original words. Each still-current delivery adds guidance for this turn only,
+including **Your name** when set. Joining produces no agent work. A busy introduction
+uses the session's working state. No agent takes a guest turn, no model selects a
+recipient and no Always-on microphone is opened.
+
+The session writes its full reply and one standalone `<spoken>…</spoken>` paragraph.
+The listener hears up to three short sentences and 25 words, even with ordinary direct
+answers disabled. The daemon checks the authenticated proposal against the native final.
+If the proposed block is missing or invalid, the same session gets one summary correction
+through `spoken_reply` before sealing its final. This avoids a separate tool-capable
+work turn. A failed correction produces a brief failure cue. Unverified prose never
+plays. Interrupted lines do not replay. Ordinary Recently heard, heard-log and written
+reply filing settings still apply.
+
 ## Spoken delivery
 
 An idle agent starts a turn. A busy agent receives the message after its current turn ends.
@@ -1520,6 +1567,7 @@ It waits for settings to load and opens before startup tours. Fresh installation
 with **Commander**. With Voice enabled, select the **Voice** family in **Settings > Setup**
 to find **Your name**. This name is separate from the call signs you use to address agents.
 
+The older name preference works independently of [Push-to-talk conversations](#push-to-talk-conversations-preview).
 With spoken replies enabled, say "Steve, start conversation mode" using the session's
 call sign. Keep addressing each message as usual. The session receives your saved name
 and guidance to use it occasionally in spoken replies. Say "Steve, end conversation" to
@@ -1542,11 +1590,21 @@ search result opens the tab that holds its control before highlighting it.
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
 
-In Push-to-talk, End-of-speech delay, Separator word, Auto-mute on calls and Ask aloud are
+In Push-to-talk, End-of-speech delay, Separator word and Ask aloud are
 disabled and keep their saved values, and each says why: End-of-speech delay reads “Applies to
 Always-on listening. Push-to-talk ends on key release.”, Separator word reads “Applies to Always-on
-listening. In Push-to-talk the word is ordinary speech.”, Auto-mute on calls reads “Applies to
-Always-on listening.”, and Ask aloud reads “Ask aloud requires Always-on listening.”
+listening. In Push-to-talk the word is ordinary speech.”, and Ask aloud reads “Ask aloud requires
+Always-on listening.”
+
+**Auto-mute on calls** is on by default and pauses Always-on listening when another app
+uses the microphone. Change it from either listening mode under **Listening > Microphone**.
+Changes save immediately and carry across dashboard reloads and daemon restarts. Push-to-talk
+still captures when you hold the shortcut during a call. The [spoken replies hold](#holding-spoken-replies-during-a-call-preview)
+has its own switch under **Spoken replies**.
+
+When the desktop reports that call detection is unsupported, the row explains why. You can
+turn a saved on preference off. Turning it on again requires a desktop that supports detection.
+A temporary polling error leaves the switch editable while the desktop retries.
 
 **Input device** chooses the microphone (`inputDevice`): **Built-in microphone**
 (`built-in`, the default), **macOS default input** (`system-default`), or one of the devices the
@@ -1560,6 +1618,11 @@ interprets the id.
 **Listening > Ending a message**. In Always-on it ends one message and starts the next without a
 pause, as described at the top of this page. It is disabled in Push-to-talk, where key release ends
 the utterance and the word is ordinary speech.
+
+**Cancel window** (`cancelWindow`) offers `0.5 s`, `1 s`, `2 s`, `3 s`, `4 s`, `5 s`, `6 s`,
+`8 s`, `10 s`, `15 s`, `20 s`, `30 s` and **Off**. A saved length outside the preset list stays
+offered in the menu (see [Voice configuration](#voice-configuration) for the default and accepted
+range). Turning Cancel window **Off** keeps the saved duration so re-enabling it does not lose it.
 
 | Row | Tab | Field | Default |
 | --- | --- | --- | --- |
@@ -1762,6 +1825,8 @@ after the dashboard has reported the timeout.
 `{ provider, key }`. `DELETE /api/voice/decision-key?provider=openai` removes the saved OpenAI
 Decisions key. Both operations return the updated report.
 
+### Voice configuration
+
 The settings are one `app_config` entry, `voice`, read with defaults so a field an older build
 never wrote needs no migration.
 
@@ -1772,7 +1837,7 @@ never wrote needs no migration.
 | `hotkey` | `cmd+ctrl+alt+v` | The shared desktop shortcut in the format the Keyboard panel records, or null for none |
 | `autoMuteDuringCalls` | `true` | Stop listening while another app uses the microphone |
 | `endOfSpeechMs` | `2000` | Silence before automatic submission, in milliseconds (500, 800, 1000, 1500, 2000, 3000 or 5000) |
-| `cancelWindow` | `{ enabled: true, seconds: 4 }` | How long a routed message waits for "cancel" (1 to 30 seconds) |
+| `cancelWindow` | `{ enabled: true, seconds: 4 }` | How long a routed message waits for "cancel" before delivery, or a pending voice answer waits before submission (0.5 to 30 seconds in 0.5-second steps) |
 | `whenUnsure` | `show` | `show` the candidates, or `ask` aloud |
 | `speech` | `voice: null`, `playback: true`, and the [speech speed default](#speech-speed) | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent. `speedIncrease` controls the pace of Mission Control voices |
 | `planFormsByVoice` | `true` | Whether speech may fill a plan-decision form |

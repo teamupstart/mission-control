@@ -1,6 +1,6 @@
 import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComposerFocusReport } from "../lib/composer-focus.ts";
 import { ComposerPauseButton, ComposerPausedBand } from "./PauseControls.tsx";
 import { usePauseConsoleControls } from "../lib/pause-controls.ts";
@@ -94,6 +94,7 @@ import { duration, promptPath } from "../lib/format.ts";
 import { ForemanEpisodeCard } from "./ForemanEpisodeCard.tsx";
 import { ReceivedMessage, ReviewAnswerCard, UnavailableReviewCard, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
 import { AskedQuestionCard, ClosedQuestionCard } from "./AskedQuestion.tsx";
+import { AttentionDismissalsContext } from "../lib/async-questions.ts";
 import { SnoozedReviewCard } from "./ReviewSnooze.tsx";
 import { useRichText } from "../lib/rich-text.ts";
 import { updateUiConfig, useUiConfig } from "../lib/uiConfig.ts";
@@ -688,6 +689,7 @@ export function TranscriptPanel({
    * search. Both MUST walk the same list: hits are addressed by row id and offset,
    * so a search over a differently-folded list would highlight the wrong span.
    */
+  const dismissed = useContext(AttentionDismissalsContext);
   const rows = mergeConversation(
     transcriptRows(visible),
     episodes,
@@ -695,6 +697,7 @@ export function TranscriptPanel({
     session.pendingTurns,
     reviewHistory,
     reportControls ? reports : [],
+    dismissed,
   );
   // Report rows exist only when the controls do (above), so the entries below are always drawn
   // with real callbacks: a missing one is a wiring error to surface, never a card that does nothing.

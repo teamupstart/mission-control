@@ -9706,7 +9706,7 @@ export class WorkflowManager {
       const needsRepository = version && workflowRequiresRepositoryCapture(version.graph, canCaptureForInspector, submission);
       if (version && workflowRequiresRepositoryCapture(version.graph, false, submission) && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) {
         sealing = true;
-        throw new Error("Persona repository access preview is off");
+        throw new Error("Persona repository access is turned off in Settings > Feature flags");
       }
       const sourceSession = binding.sessionId && this.registry.getSession(binding.sessionId);
       const checkout = sourceSession ? workflowCheckoutPath(binding, sourceSession) : null;

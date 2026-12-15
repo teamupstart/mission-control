@@ -64,6 +64,11 @@ export class WorkflowRecoveryNotifier {
       // sessions files its question in its own inbox, and it must go when the dashboard answers.
       const questions = this.openQuestionsFor(run.id);
       if (!(run.status === "blocked" && sessionId) && questions.length === 0) return;
+      // Nothing to withdraw, and no note this evaluation could send: there is no outbox, or this
+      // stop's note is already queued. Return before building the run detail, which reads every
+      // submission's payload, because a blocked run is published on every sweep and state change.
+      if (questions.length === 0 && (!this.deps.outbox()
+        || this.deps.store.recoveryNoteRecorded(run.id, run.currentPhase, this.deps.store.currentRound(run.id)))) return;
       const result = this.deps.run(runId);
       if (result.kind !== "found") return;
       const choices = recoveryChoicesFor(result.detail);

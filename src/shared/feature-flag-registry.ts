@@ -55,9 +55,9 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
- * The one owner of the workflow session recovery preview's id: the daemon's hidden note, the
- * `recoveryChoices` on `get_workflow_run` and the withdrawal of a stale question all gate on it.
- * See `docs/workflows.md#recovery-from-a-session-preview`.
+ * The one owner of the workflow session recovery flag's id (default-on): the daemon's hidden note,
+ * the `recoveryChoices` on `get_workflow_run` and the withdrawal of a stale question all gate on it.
+ * See `docs/workflows.md#recovery-from-a-session`.
  */
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
@@ -195,7 +195,7 @@ export const FEATURE_FLAGS = [
     id: ENSEMBLE_LIVE_REVIEW_FLAG_ID,
     label: "Live review for ensemble winners",
     description: "Start a Live workflow on the winning session after you confirm the winner in Ensemble.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can enable Live workflow handoffs to winning sessions.",
     keywords: ["dispatch", "ensemble", "workflow", "winner", "foreman"],
   },
@@ -203,7 +203,7 @@ export const FEATURE_FLAGS = [
     id: WORKFLOW_DECISION_RECORDING_FLAG,
     label: "Workflow decision recording",
     description: "Record a decision directly on a live workflow run from the desktop app.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
     keywords: ["workflow", "intent", "decision", "review"],
   },
@@ -211,7 +211,7 @@ export const FEATURE_FLAGS = [
     id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,
     label: "Workflow recovery from sessions",
     description: "When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "The session may only run a move you chose, on its own runs unless Control other sessions is enabled for it.",
     keywords: ["workflow", "recovery", "blocked", "grant rounds", "adopt clean head", "session", "request input"],
   },
@@ -311,8 +311,7 @@ export const FEATURE_FLAGS = [
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
     label: "Inspector review recovery",
     description: "Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.",
-    stage: "preview",
-    optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can enable recovery of an exhausted GitHub Inspector allowance.",
     keywords: ["github", "inspector", "review", "allowance", "recovery"],
   },
@@ -346,7 +345,7 @@ export const FEATURE_FLAGS = [
     id: PERSONA_REPOSITORY_ACCESS_FLAG_ID,
     label: "Persona repository access",
     description: "Give selected workflow reviewers read-only access to the submitted checkout.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Grants workflow reviewers access to a repository.",
     keywords: ["workflows", "review", "repository", "persona"],
   },
@@ -362,7 +361,7 @@ export const FEATURE_FLAGS = [
     id: "workflow-persona-model-fallback",
     label: "Workflow Persona model fallback",
     description: "Continue a Persona review on Codex when Claude reaches its account usage limit.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["workflows", "persona", "quota", "codex"],
   },

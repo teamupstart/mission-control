@@ -9997,6 +9997,16 @@ export class WorkflowStore {
       || db.prepare("SELECT 1 FROM workflow_submissions WHERE run_id=? AND (trigger_key = ? OR substr(trigger_key, -(length(?) + 1)) = ':' || ?) LIMIT 1").get(runId, requestId, requestId, requestId) !== undefined);
   }
 
+  /**
+   * The run's current round as its summary reports it (`MAX(round)` of its submissions, 0 with
+   * none), read without opening a submission's payload.
+   */
+  currentRound(runId: string): number {
+    return this.transact(db => Number((db.prepare(
+      "SELECT COALESCE(MAX(round), 0) AS round FROM workflow_submissions WHERE run_id = ?",
+    ).get(runId) as { round: number }).round));
+  }
+
   /** Whether this stop's note has already been queued. */
   recoveryNoteRecorded(runId: string, phase: string, round: number): boolean {
     return this.transact(db => db.prepare(

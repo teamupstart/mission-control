@@ -5,11 +5,9 @@ import { spokenIndex } from "./questions.ts";
 import { randomUUID } from "node:crypto";
 import type { OpenCardsReport } from "@shared/voice-answers.ts";
 import type { VoiceFormSpeech } from "@shared/voice-form-fill.ts";
-import { currentDestination, destinationSnapshot, findSettings } from "@shared/voice-form-navigation.ts";
-import type { SettingsControl } from "@shared/settings-controls.ts";
 import {
   FORM_CLAIM_MS, FORM_COUNTDOWN_MS, FORM_SUBMIT_CONFIDENCE, formAction, formReady, sameFormVersion,
-  settingsForm, voiceForms, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormRequestChannel,
+  voiceForms, type VoiceLookup, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormRequestChannel,
   type FormState, type FormSubmissionNotice, type VoiceFormAction,
 } from "@shared/voice-form-targets.ts";
 import { fillerOnlyCapture } from "@shared/voice-routing.ts";
@@ -18,7 +16,7 @@ import type { VoiceFormConversation, VoiceFormReceipt } from "./form-conversatio
 
 interface Ports {
   enabled(): boolean;
-  settings?(): readonly SettingsControl[];
+  lookups?: ReadonlyMap<string, VoiceLookup>;
   review?(id: string): ReviewItem | undefined;
   reserveReview?(id: string): boolean;
   current(): OpenCardsReport | undefined;
@@ -178,8 +176,9 @@ export class VoiceFormOwner {
     const previous = s.captures.get(id);
     if (previous && (sequence <= previous.sequence || previous.ended)) return this.claimed(id);
     const navigation = voiceForms.navigation(s.formId);
+    const lookup = navigation === "lookup" ? this.ports.lookups?.get(s.formId) : undefined;
     const chooser = id === s.opening ? null : s.formId === "inbox" && !s.draft
-      ? /^choose form (.+)$/i.exec(text) : navigation === "lookup" ? /^choose setting (.+)$/i.exec(text) : null;
+      ? /^choose form (.+)$/i.exec(text) : lookup?.choose.exec(text);
     const local = id !== s.opening && voiceForms.command(s.formId, text, s.draft?.actions ?? []);
     const external = !this.claimed(id) && (!text || (!local && !chooser && this.ports.protected(text)));
     if (!previous && s.captures.size >= 64) {
@@ -209,7 +208,7 @@ export class VoiceFormOwner {
       return true;
     }
     s.finalOnly = frame.capability === "final-only";
-    // Opening Settings is reversible. Wait for a complete phrase and verified
+    // Opening a lookup is reversible. Wait for a complete phrase and verified
     // key-up before leaving the page or committing to a destination.
     if (navigation === "page") {
       if (capture.ended && id === s.opening) void this.activate(s);
@@ -225,7 +224,7 @@ export class VoiceFormOwner {
     const suffix = id === s.opening || (navigation && match?.target.id === s.formId) ? match!.suffix : text;
     if (navigation) {
       const stop = local || voiceForms.command(s.formId, suffix, []);
-      if (stop?.kind === "stop" || /^(?:close|close settings)[.!?]*$/i.test(suffix)) {
+      if (stop?.kind === "stop" || lookup?.close.test(suffix)) {
         this.finish(s, stop?.kind === "stop" && !stop.close ? "restore" : "close");
         return true;
       }
@@ -654,23 +653,20 @@ export class VoiceFormOwner {
       this.send(s, { kind: "idle" });
       return;
     }
-    if (s.formId === settingsForm.id) {
-      // The browser has no draft or actions. Construct the provider input here
-      // from the live index, never from a supplied value or palette binding.
+    if (voiceForms.navigation(s.formId) === "lookup") {
       const query = s.speech.at(-1)!;
-      const found = findSettings(this.ports.settings?.() ?? [], query.text);
-      if (found.status !== "describe") {
-        this.send(s, { kind: "destinations", result: found }, { local: true });
+      const lookup = this.ports.lookups?.get(s.formId)?.resolve(query.text, revision);
+      if (!lookup) return this.finish(s, "manual");
+      if (!("snapshot" in lookup)) {
+        this.send(s, { kind: "destinations", result: lookup }, { local: true });
         return;
       }
-      const result = await s.conversation.turn(destinationSnapshot(found.choices, revision), [query]);
+      const result = await s.conversation.turn(lookup.snapshot, [query]);
       if (!this.live(s) || revision !== s.revision) return;
       if (result.kind !== "patch") return this.finish(s, "manual");
-      const controls = this.ports.settings?.() ?? [];
-      if (!found.choices.every(choice => currentDestination(controls, choice))) return this.finish(s, "manual");
-      const choice = found.choices.find(c => c.key === result.patch.set.destination);
-      this.send(s, { kind: "destinations", result: { model: result.source.model,
-        status: choice ? "match" : "unsure", choices: choice ? [choice] : found.choices } }, { receipt: result.receipt });
+      const destinations = lookup.complete(result.patch, result.source.model);
+      if (!destinations) return this.finish(s, "manual");
+      this.send(s, { kind: "destinations", result: destinations }, { receipt: result.receipt });
       return;
     }
     const inhibited = [...s.captures.values()].some(capture =>

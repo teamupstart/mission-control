@@ -4290,6 +4290,7 @@ body {
 .is-desktop .copilot-highlight,
 .is-desktop .speaker-overlay,
 .is-desktop .voice-transcript,
+.is-desktop .settings-voice[data-settled],
 .is-desktop .vi-floating {
   -webkit-app-region: no-drag;
 }
@@ -23464,28 +23465,6 @@ button.wf-carried.is-link:focus-visible {
    sources, Keyboard - were the ones squeezed hardest. The rail groups by how far a
    setting's writes reach, and every group carries the badge that says so.
    The pane is what scrolls; the rail is sticky beside it. */
-.settings-voice {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 14px;
-  padding: 6px 12px 12px;
-  background: var(--bg-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-/* Keep the provider tag visible as the destination scrolls into view. */
-.settings-voice[data-settled] {
-  position: fixed;
-  top: calc(var(--topbar-h, 88px) + 12px);
-  right: 16px;
-  max-width: min(480px, 100vw - 32px);
-  z-index: 2;
-  padding-block: 2px;
-  box-shadow: var(--shadow);
-}
-.settings-voice .dispatch-voice { width: 100%; }
-.settings-voice .btn { white-space: normal; overflow-wrap: anywhere; }
 .settings-page {
   display: flex;
   align-items: stretch;

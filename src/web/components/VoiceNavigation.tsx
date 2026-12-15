@@ -3,8 +3,8 @@ import { achievementsShown } from "@shared/achievements.ts";
 import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { VOICE_FLAG, VOICE_FORM_FILL_FLAG } from "@shared/voice.ts";
-import { currentDestination, destinationLabel, type SettingResult } from "@shared/voice-form-navigation.ts";
-import { achievementsForm, resolveFormTarget, settingsForm, type DeliberateSelection } from "@shared/voice-form-targets.ts";
+import { currentSettingsResult, destinationLabel, type SettingResult } from "@shared/voice-form-navigation.ts";
+import { achievementsForm, resolveFormTarget, settingsForm, type DeliberateSelection, type LookupResult } from "@shared/voice-form-targets.ts";
 import { settingsControls } from "../lib/settings-search.ts";
 import { DEFAULT_SETTINGS_CATEGORY, type SettingsCategoryId } from "../lib/settings-registry.ts";
 import { uiConfig } from "../lib/uiConfig.ts";
@@ -42,10 +42,10 @@ export function useVoiceNavigation(client: VoiceFormClient | undefined, flags: R
       }
       window.addEventListener("hashchange", cancelIfMoved);
       window.addEventListener("focusin", cancelIfMoved);
-      function present(result: SettingResult, selection?: DeliberateSelection) {
+      function present(result: LookupResult, selection?: DeliberateSelection) {
         if (window.location.hash !== location || !enabled() || focusedDictationField()) return stop();
         const controls = settingsControls(flags.current);
-        if (!result.choices.every(c => currentDestination(controls, c))) return stop();
+        if (!currentSettingsResult(controls, result)) return stop();
         current = result;
         const choice = selection || result.status === "match" ? resolveFormTarget(result.choices, selection) : undefined;
         if (choice) {
@@ -108,7 +108,7 @@ export function VoiceNavigation({ notice, dismiss }: { notice: Notice; dismiss: 
     if (!notice.stop) return;
     if (notice.result) {
       const controls = settingsControls(flags);
-      if (!notice.result.choices.every(choice => currentDestination(controls, choice))) return notice.stop();
+      if (!currentSettingsResult(controls, notice.result)) return notice.stop();
     }
     panel.current?.scrollIntoView({ block: "nearest" });
   }, [flags, notice]);

@@ -4,10 +4,9 @@ import type { ServerEvent } from "@shared/types.ts";
 import { validateVoiceFormPatch, type VoiceFormField, type VoiceFormValue } from "@shared/voice-form-fill.ts";
 import {
   formAction, formReady, sameFormVersion, voiceForms, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormState,
-  type FormSubmissionNotice, type VoiceFormAction,
+  type FormSubmissionNotice, type LookupResult, type VoiceFormAction,
 } from "@shared/voice-form-targets.ts";
 import { focusedDictationField } from "./voice-dictation.ts";
-import type { SettingResult } from "@shared/voice-form-navigation.ts";
 
 type Notice = Extract<ServerEvent, { type: "voice_form_request" }>;
 type Projection<T = VoiceFormField> = T extends VoiceFormField ? Omit<T, "version"> : never;
@@ -30,7 +29,7 @@ interface Adapter {
   id: string;
   review?: FormState["review"];
   choose?(index: number): void;
-  destinations?(result: SettingResult): void;
+  destinations?(result: LookupResult): void;
   standing?(): void;
   manual?(): void;
   ready: boolean;

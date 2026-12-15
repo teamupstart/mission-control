@@ -462,7 +462,7 @@ export const FEATURE_FLAGS = [
     id: VOICE_FORM_FILL_FLAG,
     label: "Voice form fill",
     description:
-      "Requires Voice addressing. Say “Dispatch”, “Inbox”, “Settings” or “Achievements” outside an editor. On pauses, model providers can receive " +
+      "Requires Voice addressing. Say “Dispatch”, “Inbox” or “Settings” outside an editor. You can also open visible pages by voice. On pauses, model providers can receive " +
       "your speech, task description, labels, kind, repository choices, selected model and effort, selected questions, " +
       "options, draft answers and visible setting names. " +
       "Navigation never sends setting values or submits a form. Voice recognizes the opening keyword and complete " +
@@ -471,7 +471,7 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     optIn: true,
     sessionSetting: "Only the operator can consent to sharing draft fields and speech with model providers.",
-    keywords: ["voice", "dispatch", "inbox", "form", "fill", "dictation", "draft", "settings", "achievements"],
+    keywords: ["voice", "dispatch", "inbox", "form", "fill", "dictation", "draft", "settings"],
   },
   {
     id: VOICE_CARD_FILL_FLAG,

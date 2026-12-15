@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
-import { currentDestination, destinationSnapshot, findSettings } from "../src/shared/voice-form-navigation.ts";
-import { resolveFormTarget, voiceForms } from "../src/shared/voice-form-targets.ts";
+import { currentDestination, destinationSnapshot, findSettings, settingsLookup } from "../src/shared/voice-form-navigation.ts";
+import { resolveFormTarget, settingsForm, voiceForms } from "../src/shared/voice-form-targets.ts";
 import { validateVoiceFormPatch } from "../src/shared/voice-form-fill.ts";
 import { settingsControls } from "../src/web/lib/settings-search.ts";
 import { VoiceFormOwner } from "../src/server/voice/form-owner.ts";
@@ -56,6 +56,17 @@ test("a description admits twelve provider candidates and asks for clarification
   assert.deepEqual(findSettings(controls, query), { status: "narrow", choices: [] });
 });
 
+test("uncertainty overrides a proposed destination even with a single visible choice", () => {
+  const lookup = settingsLookup(() => [format]).resolve("render markdown please", 1);
+  assert.ok("snapshot" in lookup);
+  const patch = { set: { destination: format.id }, unsure: ["destination"], submitIntent: { wants: true, confidence: 1 } };
+  assert.equal(validateVoiceFormPatch(lookup.snapshot, patch), null);
+  // The resolver must also fail closed if an adapter supplies this contradictory patch directly.
+  assert.deepEqual(lookup.complete(patch, "fixture"), {
+    model: "fixture", status: "unsure", choices: findSettings([format], format.id).choices,
+  });
+});
+
 test("navigation accepts no edits or actions, even forged action labels and bindings", () => {
   const forged = { id: "primary", label: "Dispatch now", enabled: true };
   for (const formId of ["settings", "achievements"]) {
@@ -85,7 +96,7 @@ function rig(t: TestContext, available = true) {
     } }),
   }) });
   const owner = new VoiceFormOwner({
-    enabled: () => state.enabled, settings: () => state.controls,
+    enabled: () => state.enabled, lookups: new Map([[settingsForm.id, settingsLookup(() => state.controls)]]),
     current: () => ({ windowId, formTargets: state.targets, focused: true, cards: [] }),
     confirm: async () => true, protected: () => false, editorClaimed: () => false,
     open: scope => service.open(scope), request: (_, reference, channel) => {

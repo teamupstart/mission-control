@@ -314,10 +314,11 @@ visible Stop control with the deadline used to display the countdown. Any additi
 authorizations belong to the target's existing submission path.
 For read-only navigation, register a target with empty fields and actions, no default
 action and a navigation kind. Offer it with `offerNavigation` only while its existing
-route is available. A `page` handles the bare command locally. A `lookup` needs a
-destination resolver with a bounded enum of visible metadata, explicit selection for
-ambiguity and a fresh visibility check before using the existing jump handler. The
-current lookup is specific to Settings. Give a new destination its own tests and
+route is available. A `page` handles the bare command locally. For a `lookup`, register
+a `VoiceLookup` under the target ID in the daemon. It owns choice and close commands,
+the bounded enum of visible metadata and the provider result. Have the dashboard
+require explicit selection for ambiguous or uncertain matches and recheck visibility
+before using the existing jump handler. Give a new destination its own tests and
 visibility checks before registering it.
 
 The daemon uses one capture subscriber and one foreground owner. A window receives

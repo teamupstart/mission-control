@@ -4,7 +4,21 @@ import { MAX_INBOX_FIELDS, VoiceFormSnapshotSchema, type VoiceFormPatch, type Vo
 import { canonicalJson } from "./shaping.ts";
 import { sha256Hex } from "./file-comment-anchor.ts";
 import type { Dispatch } from "./protocol.ts";
-import type { SettingResult } from "./voice-form-navigation.ts";
+
+export interface LookupResult<Choice extends { key: string } = { key: string }> {
+  choices: Choice[];
+  status: "match" | "choose" | "narrow" | "missing" | "unsure";
+  model?: string;
+}
+
+export interface VoiceLookup {
+  choose: RegExp;
+  close: RegExp;
+  resolve(text: string, revision: number): LookupResult | {
+    snapshot: VoiceFormSnapshot;
+    complete(patch: VoiceFormPatch, model: string): LookupResult | undefined;
+  };
+}
 
 interface Target {
   id: string;
@@ -240,7 +254,7 @@ export interface FormCountdownStarted {
 
 export type FormInstruction = { instance: string; formId: string; finalOnly: boolean } & (
   | { kind: "open"; inboxGeneration?: string }
-  | { kind: "destinations"; result: SettingResult }
+  | { kind: "destinations"; result: LookupResult }
   | { kind: "read" | "manual" | "idle" | "close" }
   | { kind: "choose"; index: number }
   | { kind: "standing" }

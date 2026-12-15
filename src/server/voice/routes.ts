@@ -10,7 +10,8 @@ import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
-import { VoiceFormExchange } from "@shared/voice-form-targets.ts";
+import { settingsLookup } from "@shared/voice-form-navigation.ts";
+import { settingsForm, VoiceFormExchange } from "@shared/voice-form-targets.ts";
 import { VoiceFormOwner } from "./form-owner.ts";
 import { voiceFormConversations } from "./form-conversation.ts";
 import { VoiceHeardLog } from "./heard-log.ts";
@@ -734,7 +735,7 @@ export function registerVoiceUtteranceRoutes(
     const owner = router.formOwner = new VoiceFormOwner({
       enabled: () => enabled() && !["off", "unavailable", "muted"].includes(voiceStateStore.state().mode),
       current: () => router.openCards.current,
-      settings: () => settingsControls(getFeatureFlagsConfig()),
+      lookups: new Map([[settingsForm.id, settingsLookup(() => settingsControls(getFeatureFlagsConfig()))]]),
       review: id => router.inboxReview(id),
       reserveReview: id => router.reserveReview(id),
       protected: (text, openingForm) => router.formSpeechProtected(text, openingForm),

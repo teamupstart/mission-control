@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import type { Session } from "../../src/shared/types.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -390,6 +391,14 @@ test("one dashboard dictates, corrects a fallback, stops, sends once, answers on
   expect(launched.request().postDataJSON().intent).toBe("Fix the login timeout");
   await expect(dispatch).toBeHidden();
 
+  // Dispatch changes the roster and revokes the previous listener revision.
+  // Let the launched session join before obtaining the directive for Inbox.
+  const launchedTask = await launched.json();
+  await expect.poll(async () => {
+    const sessions = await api<Session[]>(daemon, "/api/sessions");
+    const session = sessions.find(s => s.task?.id === launchedTask.id);
+    return session?.agentSessionId && session.state;
+  }).toBe("idle");
   const inboxReady = report(page, "inbox");
   const untouched = await postCachePlan(daemon, steve);
   await inboxReady;

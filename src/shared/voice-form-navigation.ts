@@ -1,14 +1,10 @@
 import type { SettingsControl } from "./settings-controls.ts";
 import { settingsCategory } from "./settings-registry.ts";
-import { settingsForm } from "./voice-form-targets.ts";
+import { settingsForm, type LookupResult, type VoiceLookup } from "./voice-form-targets.ts";
 import type { VoiceFormSnapshot } from "./voice-form-fill.ts";
 
 export type SettingDestination = Pick<SettingsControl, "category" | "anchor" | "label"> & { key: string };
-export type SettingResult = {
-  choices: SettingDestination[];
-  status: "match" | "choose" | "narrow" | "missing" | "unsure";
-  model?: string;
-};
+export type SettingResult = LookupResult<SettingDestination>;
 
 const words = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const MAX_DESTINATIONS = 12;
@@ -18,9 +14,14 @@ export function destinationLabel(choice: SettingDestination) {
   return settingsCategory(choice.category).label + " / " + choice.label;
 }
 
-export function currentDestination(controls: readonly SettingsControl[], choice: SettingDestination) {
-  return controls.some(c => c.id === choice.key && c.category === choice.category &&
-    c.label === choice.label && c.anchor === choice.anchor && validAnchor(c));
+export function currentDestination(controls: readonly SettingsControl[], choice: { key: string }): choice is SettingDestination {
+  return "category" in choice && "anchor" in choice && "label" in choice &&
+    controls.some(c => c.id === choice.key && c.category === choice.category &&
+      c.label === choice.label && c.anchor === choice.anchor && validAnchor(c));
+}
+
+export function currentSettingsResult(controls: readonly SettingsControl[], result: LookupResult): result is SettingResult {
+  return result.choices.every(choice => currentDestination(controls, choice));
 }
 
 function validAnchor({ category, anchor }: SettingsControl) {
@@ -60,4 +61,27 @@ export function destinationSnapshot(choices: SettingDestination[], version: numb
     id: "destination", type: "enum", label: "Setting to show", required: false, value: null, version,
     options: choices.map(choice => ({ id: choice.key, label: destinationLabel(choice) })),
   }] };
+}
+
+/** Only the live search index can supply provider options or authorize a returned location. */
+export function settingsLookup(controls: () => readonly SettingsControl[]): VoiceLookup {
+  return {
+    choose: /^choose setting (.+)$/i,
+    close: /^(?:close|close settings)[.!?]*$/i,
+    resolve(text, revision) {
+      const found = findSettings(controls(), text);
+      if (found.status !== "describe") return found;
+      return {
+        snapshot: destinationSnapshot(found.choices, revision),
+        complete(patch, model) {
+          const live = controls();
+          if (!found.choices.every(choice => currentDestination(live, choice))) return;
+          const choice = patch.unsure.includes("destination") ? undefined
+            : found.choices.find(c => c.key === patch.set.destination);
+          return choice ? { model, status: "match", choices: [choice] }
+            : { model, status: "unsure", choices: found.choices };
+        },
+      };
+    },
+  };
 }

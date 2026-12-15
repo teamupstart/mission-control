@@ -40,7 +40,7 @@
 // This is the only arrival signal: later work that wants another one reads this record rather
 // than tracking arrivals of its own.
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { STATE_DIR } from "./config.ts";
@@ -56,18 +56,62 @@ import { STATE_DIR } from "./config.ts";
 export const ARRIVALS_DIR = join(STATE_DIR, "repo-arrivals");
 const ARRIVALS_PATH = join(ARRIVALS_DIR, "state.json");
 
+/** One directory a walk covered, as stored: in the record, and in a persisted baseline seed. */
+export const WalkedRootSchema = z.strictObject({ root: z.string(), maxDepth: z.number().int().nonnegative().nullable() });
+
+/** A baseline seed as the scan snapshot persists it (`BaselineSeed`). */
+export const BaselineSeedSchema = z.object({ repos: z.array(z.string()), walked: z.array(WalkedRootSchema) });
+
 const ArrivalStateSchema = z.strictObject({
   arrivals: z.record(z.string(), z.strictObject({ at: z.number(), seen: z.boolean() })),
   known: z.array(z.string()),
-  reached: z.array(z.strictObject({ root: z.string(), maxDepth: z.number().int().nonnegative().nullable() })),
+  reached: z.array(WalkedRootSchema),
   unsearched: z.array(z.string()).optional(),
   trustedWhenUnsearched: z.array(z.string()).optional(),
   lastAt: z.number().optional(),
 });
 
-/** Whether a record has been written: none on a fresh install, or before the first save. */
-function hasRecord(): boolean {
-  return existsSync(ARRIVALS_PATH);
+/**
+ * The stored record exists but could not be read, or is not a record this daemon understands.
+ * Nothing may be written over it: a write builds on what it read, and building on nothing would
+ * replace every unseen arrival and the whole baseline with an empty one. Every write refuses
+ * instead, and a later one retries once the file can be read again.
+ */
+export class ArrivalRecordUnreadableError extends Error {
+  constructor(cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(`the record of repository arrivals at ${ARRIVALS_PATH} could not be read (${reason}), so it was left as it is`);
+    this.name = "ArrivalRecordUnreadableError";
+  }
+}
+
+/**
+ * The stored record, or null when none has been written yet - a fresh install, or before the
+ * first save. Throws `ArrivalRecordUnreadableError` when one exists but cannot be read or is not
+ * valid: every caller that writes reads through this, so it never mistakes one for none.
+ */
+function storedArrivalState(): ArrivalState | null {
+  let text: string;
+  try {
+    text = readFileSync(ARRIVALS_PATH, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new ArrivalRecordUnreadableError(error);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    throw new ArrivalRecordUnreadableError(error);
+  }
+  const parsed = ArrivalStateSchema.safeParse(raw);
+  if (!parsed.success) throw new ArrivalRecordUnreadableError(new Error("not a valid arrival record"));
+  return compact(parsed.data);
+}
+
+/** The stored record to build a write on: empty when none exists yet; throws when it cannot be read. */
+function arrivalStateForWrite(): ArrivalState {
+  return storedArrivalState() ?? { arrivals: {}, known: [], reached: [] };
 }
 
 /**
@@ -135,16 +179,18 @@ export interface ArrivalState {
   lastAt?: number;
 }
 
-/** The stored state, or an empty one - no baseline - when it is missing or unreadable. */
+/**
+ * The stored state to read from, or an empty one - no baseline - when it is missing or cannot be
+ * read. For reads only: the pane draws no tags while the file cannot be read, and draws them
+ * again once it can. Nothing that writes uses this (`arrivalStateForWrite`), so an unreadable
+ * record is never replaced by one built on nothing.
+ */
 export function arrivalState(): ArrivalState {
-  let raw: unknown = null;
   try {
-    raw = JSON.parse(readFileSync(ARRIVALS_PATH, "utf8"));
+    return arrivalStateForWrite();
   } catch {
-    // Missing or unreadable: no record.
+    return { arrivals: {}, known: [], reached: [] };
   }
-  const parsed = ArrivalStateSchema.safeParse(raw);
-  return parsed.success ? compact(parsed.data) : { arrivals: {}, known: [], reached: [] };
 }
 
 /** The recorded arrivals. */
@@ -188,11 +234,35 @@ function atOrBelow(dirs: ReadonlySet<string>, path: string): boolean {
 }
 
 /**
- * Whether walks have searched where `path` is: inside the reach, and not in a directory no walk
- * could yet search. What a walk finds where none has searched is the baseline, never an arrival.
+ * Whether walks have searched where `path` is: inside the reach, not in a directory no walk could
+ * yet search, and not inside a repository the baseline knows - a walk never descends into one, so
+ * a repository nested in it is found for the first time once the one above stops being one.
+ * What a walk finds where none has searched is the baseline, never an arrival.
  */
-export function searchedBefore(state: Readonly<ArrivalState>, path: string): boolean {
-  return covers(state.reached, path) && !atOrBelow(new Set(state.unsearched ?? []), path);
+export function searchedBefore(
+  state: Readonly<ArrivalState>,
+  path: string,
+  options: { insideRepositories?: boolean } = {},
+): boolean {
+  if (!covers(state.reached, path)) return false;
+  const { unsearched, repositories } = lookupsFor(state);
+  if (atOrBelow(unsearched, path)) return false;
+  if (options.insideRepositories) return true;
+  for (let dir = parentOf(repoDir(path)); dir !== null; dir = parentOf(dir)) {
+    if (repositories.has(dir)) return false;
+  }
+  return true;
+}
+
+/** `searchedBefore`'s sets for one state, built once however many paths a walk asks about. */
+const lookups = new WeakMap<Readonly<ArrivalState>, { unsearched: Set<string>; repositories: Set<string> }>();
+function lookupsFor(state: Readonly<ArrivalState>): { unsearched: Set<string>; repositories: Set<string> } {
+  let held = lookups.get(state);
+  if (!held) {
+    held = { unsearched: new Set(state.unsearched ?? []), repositories: new Set(state.known.map(repoDir)) };
+    lookups.set(state, held);
+  }
+  return held;
 }
 
 /** The directory a walk visited for a recorded repository: a bare `.git` is recorded as itself. */
@@ -270,8 +340,12 @@ export function nextArrivalState(
   // Never a time an earlier arrival had: the walk's start, nudged past the last one recorded.
   let lastAt = stored.lastAt;
   for (const repo of repos) {
-    if (known.has(repo) || Object.hasOwn(arrivals, repo) || !searchedBefore(stored, repo)) continue;
-    if (!trusted(repo) && !atOrBelow(trustedThen, repo)) continue;
+    // A place marked trusted-when-unsearched may hold a clone that landed while it was trusted, so
+    // inside a repository there counts as searched and what is found is tagged, erring toward
+    // telling the operator, as the mark does wherever a walk could not see.
+    const marked = atOrBelow(trustedThen, repo);
+    if (known.has(repo) || Object.hasOwn(arrivals, repo) || !searchedBefore(stored, repo, { insideRepositories: marked })) continue;
+    if (!trusted(repo) && !marked) continue;
     const stamp = lastAt === undefined || at > lastAt ? at : lastAt + 1;
     arrivals[repo] = { at: stamp, seen: false };
     lastAt = stamp;
@@ -339,11 +413,13 @@ export function recordWalk(
   seed: BaselineSeed | null = null,
   blocked: readonly string[] = [],
 ): void {
-  const stored = hasRecord();
-  const base = stored ? arrivalState() : seed ? seededState(seed) : { arrivals: {}, known: [], reached: [] };
+  // Throws when a record exists but cannot be read: the caller logs it and retries on the next
+  // walk, and the record stays as it was.
+  const record = storedArrivalState();
+  const base = record ?? (seed ? seededState(seed) : { arrivals: {}, known: [], reached: [] });
   const next = nextArrivalState(base, repos, walked, at, arrivalTrustSource(), blocked);
   if (next) writeArrivalState(next);
-  else if (!stored) writeArrivalState(base);
+  else if (!record) writeArrivalState(base);
 }
 
 /**
@@ -353,7 +429,7 @@ export function recordWalk(
  */
 export function markTrustedWhenUnsearched(dirs: readonly string[]): void {
   if (dirs.length === 0) return;
-  const state = arrivalState();
+  const state = arrivalStateForWrite();
   const next = compact({ ...state, trustedWhenUnsearched: [...new Set([...(state.trustedWhenUnsearched ?? []), ...dirs])] });
   if (JSON.stringify(next) !== JSON.stringify(state)) writeArrivalState(next);
 }
@@ -388,7 +464,7 @@ export function withArrivalsSeen(stored: Readonly<RepoFirstSeen>, shown: readonl
  * throws, and nothing is marked.
  */
 export function markArrivalsSeen(shown: readonly ShownArrival[]): number {
-  const state = arrivalState();
+  const state = arrivalStateForWrite();
   const arrivals = withArrivalsSeen(state.arrivals, shown);
   if (!arrivals) return 0;
   writeArrivalState({ ...state, arrivals });

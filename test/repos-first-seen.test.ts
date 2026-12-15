@@ -13,17 +13,23 @@
 // trust; a spurious one (every repository tagged on upgrade, or on an index edit) teaches the
 // operator to ignore the tag.
 import { after, beforeEach, test, type TestContext } from "node:test";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { invalidateReposCache, listReposScan } from "../src/server/repos.ts";
 import {
   ARRIVALS_DIR,
+  ArrivalRecordUnreadableError,
   arrivalState,
   clearArrivalState,
   markArrivalsSeen,
+  markTrustedWhenUnsearched,
+  writeArrivalState,
   nextArrivalState,
   repoFirstSeen,
+  searchedBefore,
   unseenArrivalAt,
   withArrivalsSeen,
 } from "../src/server/repo-first-seen.ts";
@@ -262,6 +268,19 @@ test("a trusted-when-unsearched mark stays whole when a walk stops short of how 
   // As deep as before: searched, and the mark clears.
   const deep = nextArrivalState(stored, ["/w/a"], W, 80, () => false)!;
   assert.equal(deep.trustedWhenUnsearched, undefined);
+});
+
+test("inside a known repository is not searched: a repository nested there is the baseline when the one above stops being one", () => {
+  const stored = walkedW(["/w/outer"]);
+  assert.equal(searchedBefore(stored, "/w/outer/team/old"), false, "no walk descends into a repository");
+  assert.equal(searchedBefore(stored, "/w/outer"), true, "the repository's own directory was searched");
+  // `/w/outer` lost its Git metadata, so this walk descends into it for the first time.
+  const first = nextArrivalState(stored, ["/w/outer/team/old"], W, 100)!;
+  assert.deepEqual(first.arrivals, {}, "what it finds there is the baseline");
+  assert.deepEqual(first.known, ["/w/outer/team/old"]);
+  // Now searched: a clone made there afterwards is an arrival.
+  const second = nextArrivalState(first, ["/w/outer/team/new", "/w/outer/team/old"], W, 200)!;
+  assert.deepEqual(second.arrivals, { "/w/outer/team/new": unseen(200) });
 });
 
 test("an arrival already recorded keeps its time and whether it was seen", () => {
@@ -532,6 +551,68 @@ test("a record that cannot be written is reported once, never fails the scan, an
   }
 });
 
+test("a record that exists but cannot be read is never written over: its unseen arrivals survive, and walks record again once it reads", async (t: TestContext) => {
+  const root = indexedWorkspace(["alpha"]);
+  const warn = t.mock.method(console, "warn", () => {});
+  await rescan();
+  const first = join(root, "first");
+  makeRepo(first);
+  await rescan();
+  const recorded = repoFirstSeen()[first];
+  assert.equal(recorded?.seen, false, "an unseen arrival is recorded");
+  const bytes = readFileSync(ARRIVALS_STATE, "utf8");
+
+  // The file cannot be read, while its directory can still be written: a write built on what the
+  // failed read returned would replace the record with an empty one.
+  chmodSync(ARRIVALS_STATE, 0o000);
+  const second = join(root, "second");
+  try {
+    makeRepo(second);
+    const scan = await rescan();
+    assert.deepEqual(scan.repos, [join(root, "alpha"), first, second], "the scan still answers with what it found");
+    const reports = warn.mock.calls.map((call) => String(call.arguments[0])).filter((line) => line.includes("Trust will not tag them new"));
+    assert.equal(reports.length, 1);
+    assert.match(reports[0]!, /could not be read \(EACCES/);
+    assert.throws(() => markArrivalsSeen([{ path: first, firstSeenAt: recorded!.at }]), ArrivalRecordUnreadableError);
+    assert.throws(() => markTrustedWhenUnsearched([root]), ArrivalRecordUnreadableError);
+  } finally {
+    chmodSync(ARRIVALS_STATE, 0o600);
+  }
+  try {
+    assert.equal(readFileSync(ARRIVALS_STATE, "utf8"), bytes, "the record was left exactly as it was");
+    await rescan();
+    const record = repoFirstSeen();
+    assert.deepEqual(record[first], recorded, "the earlier arrival keeps its time, still unseen");
+    assert.equal(record[second]?.seen, false, "the clone made meanwhile is recorded once the record reads");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a record that is not valid is never written over, and reads draw no tags until it is", async (t: TestContext) => {
+  const root = indexedWorkspace(["alpha"]);
+  t.mock.method(console, "warn", () => {});
+  await rescan();
+  const first = join(root, "first");
+  makeRepo(first);
+  await rescan();
+  const bytes = readFileSync(ARRIVALS_STATE, "utf8");
+  try {
+    writeFileSync(ARRIVALS_STATE, "{ not a record");
+    makeRepo(join(root, "second"));
+    await rescan();
+    assert.equal(readFileSync(ARRIVALS_STATE, "utf8"), "{ not a record", "a walk did not replace it");
+    assert.deepEqual(arrivalState(), { arrivals: {}, known: [], reached: [] }, "reads see no record meanwhile");
+    writeFileSync(ARRIVALS_STATE, JSON.stringify({ arrivals: {}, known: 3, reached: [] }));
+    await rescan();
+    assert.equal(readFileSync(ARRIVALS_STATE, "utf8"), JSON.stringify({ arrivals: {}, known: 3, reached: [] }), "nor one that fails validation");
+    writeFileSync(ARRIVALS_STATE, bytes);
+    assert.equal(repoFirstSeen()[first]?.seen, false, "the arrival is there again once the record is");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("an unseen arrival keeps its record while a parent directory is briefly a repository", async () => {
   const root = indexedWorkspace(["alpha"]);
   try {
@@ -659,6 +740,68 @@ test("a stale Mark seen never clears a re-arrival, even when every walk starts i
     assert.equal(markArrivalsSeen([{ path: repo, firstSeenAt: shownAt }]), 0);
     assert.equal(repoFirstSeen()[repo]!.seen, false);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a record replacement that fails at the rename leaves the old record, removes its temporary file, and the next write works", (t: TestContext) => {
+  const before = { arrivals: { "/w/a": unseen(10) }, known: ["/w/a"], reached: W };
+  const after = { arrivals: { "/w/a": unseen(10), "/w/b": unseen(20) }, known: ["/w/a", "/w/b"], reached: W };
+  writeArrivalState(before);
+  // The temporary file is written; replacing the record with it fails, as a full disk could.
+  const rename = t.mock.method(fs, "renameSync", () => {
+    throw Object.assign(new Error("ENOSPC: no space left on device, rename"), { code: "ENOSPC" });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => writeArrivalState(after), /ENOSPC/);
+    assert.equal(rename.mock.callCount(), 1, "it got as far as the rename");
+  } finally {
+    rename.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(arrivalState(), before, "the old record is intact");
+  assert.deepEqual(readdirSync(ARRIVALS_DIR).filter((name) => name.endsWith(".tmp")), [], "no temporary file is left");
+  writeArrivalState(after);
+  assert.deepEqual(arrivalState(), after);
+});
+
+test("a .bare repository whose metadata cannot be read is a stop: its arrival is kept, not dropped", async () => {
+  const root = indexedWorkspace(["alpha"]);
+  try {
+    await rescan();
+    // A bare-clone layout: the metadata in `.bare`, no `.git` beside it.
+    const layout = join(root, "layout");
+    const bare = join(layout, ".bare");
+    execFileSync("git", ["init", "-q", "--bare", bare], { stdio: "ignore" });
+    await rescan();
+    const [recorded, ...rest] = Object.entries(repoFirstSeen());
+    assert.equal(rest.length, 0);
+    assert.equal(recorded![1].seen, false, "the bare repository arrived");
+    chmodSync(bare, 0o000);
+    try {
+      await rescan();
+      assert.deepEqual(repoFirstSeen()[recorded![0]], recorded![1], "hidden while unreadable, not gone");
+    } finally {
+      chmodSync(bare, 0o755);
+    }
+    await rescan();
+    assert.deepEqual(repoFirstSeen()[recorded![0]], recorded![1], "still the same arrival once readable");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a persisted scan whose key is not a scan key never fails the next walk", async () => {
+  const root = indexedWorkspace(["alpha"]);
+  try {
+    writeFileSync(SNAPSHOT, JSON.stringify({ version: 3, at: 1, startedAt: 1, key: "null", repos: [] }));
+    const restarted = await import(`../src/server/repos.ts?null-key-${Date.now()}`) as typeof import("../src/server/repos.ts");
+    const scan = await restarted.listReposScan({ rescan: true });
+    await settled(scan);
+    assert.deepEqual(scan.repos, [join(root, "alpha")]);
+  } finally {
+    rmSync(SNAPSHOT, { force: true });
     rmSync(root, { recursive: true, force: true });
   }
 });

@@ -177,6 +177,15 @@ test("a repository nested folders both list is one row with one time", () => {
   assert.equal(rows[0]!.isNew, true);
 });
 
+test("Mark seen sends the scanner's key for an arrival whose own grant is stored with a trailing slash", () => {
+  // The record is keyed by the scanner's spelling. A row can carry a stored grant's spelling.
+  const code = folderSeen(CODE, { [`${CODE}/a`]: 300 });
+  const l = lists({ foreman: [CODE, `${CODE}/a/`], workflows: [CODE], inspector: [CODE] });
+  const rows = allMatrixRows(trustMatrix(l, [code]));
+  assert.ok(rows.some((row) => row.repo === `${CODE}/a/` && row.isNew), "the row carries the stored spelling, tagged");
+  assert.deepEqual(shownArrivals(rows, [code]), [{ path: `${CODE}/a`, firstSeenAt: 300 }]);
+});
+
 test("Mark seen sends exactly the arrivals on screen, each with the time it is drawn with", () => {
   const code = folderSeen(CODE, { [`${CODE}/a`]: 300, [`${CODE}/b`]: 700, [`${CODE}/c`]: null });
   const other = folderSeen("/Users/dev/work", { "/Users/dev/work/d": 900 });

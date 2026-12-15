@@ -625,7 +625,8 @@ re-pointing a symlink later never moves or widens that folder's trust.
 
 Stopping trust removes the folder's entry from all three lists. **Keep each as its own grant**
 first gives every covered repository its own entry, and is refused while the repository scan
-cannot answer. A write that would take any list past 500 entries is refused before any list
+cannot answer. Covered means found by a scan during the request, up to the one taken just before
+the write, so a repository cloned while you confirm still keeps its own grant. A write that would take any list past 500 entries is refused before any list
 changes, and every write commits in one transaction, so a failure part-way changes nothing.
 If the repository scan cannot answer after a write has committed, the write still succeeds and
 its answer carries `repositoryScanError`: the covered repositories are then unknown, not none.
@@ -642,7 +643,10 @@ A repository that lands in a trusted folder, whether cloned in a terminal, by a 
 agent, is trusted the moment it exists on disk. Trust tags it **new** so you can see it arrived.
 This tag is the only arrival signal: no inbox notice is raised, and no repository inside a
 trusted folder can be excluded. Only an arrival into a folder that is trusted when the repository
-landed is tagged: a repository cloned into an indexed folder before you trust it is not tagged
+landed is tagged, and only a folder entry counts: a repository's own grant is never a trusted
+folder, so a clone nested inside a granted repository is not tagged. A walk never looks inside a
+repository either, so a repository nested in one is the baseline, not an arrival, when the one
+above it stops being a repository. A repository cloned into an indexed folder before you trust it is not tagged
 when you do, and one cloned while a folder is trusted stays tagged if you stop trusting the
 folder and trust it again. Trust takes a walk just before it trusts or stops trusting a folder,
 so a clone made since the last walk is judged by the trust it landed under. That walk also covers
@@ -654,7 +658,10 @@ the next walk that searches all of it - every part readable, as deep as walks ha
 before - treats anything new it finds there as having landed while the folder was trusted. That
 covers a part that could not be read, and a clone made after the walk passed its directory but
 before the change landed. It errs toward tagging: a clone made just after trust is removed, before
-that next walk, is tagged too if you trust the folder again. If what the walk finds cannot be saved, trusting a folder is refused with that reason and
+that next walk, is tagged too if you trust the folder again. Trusting a folder errs the same way,
+on purpose: a clone made after the walk passed its directory but before the grant is written is
+tagged. Nothing can tell it from a clone made just after the grant, it was not in the scope you
+confirmed, and leaving it untagged would leave such a clone silently trusted. If what the walk finds cannot be saved, trusting a folder is refused with that reason and
 nothing changes, while stopping trust still goes ahead, since removing trust matters more than the
 tag; arrivals there since the last saved walk are then not tagged. If the walk cannot run at all,
 as on a stalled mount, either change goes ahead. A `POST /api/trust/grants` that both adds and
@@ -703,7 +710,10 @@ install, with no earlier walk at all, starts from its first walk and records not
 Control was not running is still tagged. If the record cannot be saved, the walk still answers
 and the daemon logs the failure once; the arrival is recorded by the next walk that can save,
 including when the first save after the upgrade is the one that fails, and across a restart
-before it succeeds.
+before it succeeds. A record that exists but cannot be read, or is not valid, is never written
+over: walks, **Mark seen** and stopping trust leave it exactly as it is and the failure is
+logged, Trust shows no tags meanwhile, and once it reads again its unseen arrivals are tagged
+as before and the next walk records what arrived in between.
 
 The record of arrivals, which of them you have marked seen, and the baseline is kept on this
 machine only, in `repo-arrivals/state.json` in the state directory beside the repository scan

@@ -373,8 +373,11 @@ export function shownArrivals(
 ): { path: string; firstSeenAt: number }[] {
   const times = arrivalTimes(folders);
   return rows.flatMap((row) => {
-    const firstSeenAt = row.isNew ? times.get(stripTrailingSlash(row.repo)) : undefined;
-    return firstSeenAt === undefined ? [] : [{ path: row.repo, firstSeenAt }];
+    // The record is keyed by the scanner's spelling, never a stored grant's trailing slash: send
+    // the key the time was found under, or the daemon would match nothing and the tag would stay.
+    const path = stripTrailingSlash(row.repo);
+    const firstSeenAt = row.isNew ? times.get(path) : undefined;
+    return firstSeenAt === undefined ? [] : [{ path, firstSeenAt }];
   });
 }
 

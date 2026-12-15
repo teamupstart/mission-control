@@ -6,7 +6,9 @@ import { STATE_DIR, envVar } from "./config.ts";
 import { run, type RunResult } from "./util/exec.ts";
 import { bareRepositoryStatus, isBareRepository, mainRepoRoot } from "./util/git.ts";
 import { indexedDirectories } from "./repo-index-config.ts";
+import { z } from "zod";
 import {
+  BaselineSeedSchema,
   arrivalState,
   depthBelow,
   markTrustedWhenUnsearched,
@@ -15,6 +17,7 @@ import {
   type BaselineSeed,
   type WalkedRoot,
 } from "./repo-first-seen.ts";
+import { ArrivalRecordUnavailableError, TrustChangeBlockedError, type TrustChange } from "./trust/trust-change.ts";
 
 /**
  * Index the git repositories a dispatch can target. The dispatch form needs the
@@ -174,6 +177,9 @@ function scanKeyFor(roots: readonly string[]): string {
   return JSON.stringify({ roots, maxDepth: String(maximumDepth()) });
 }
 
+/** `scanKeyFor`'s shape, for a key read back from the persisted snapshot. */
+const ScanKeySchema = z.object({ roots: z.array(z.string()), maxDepth: z.string() });
+
 function identityOf(key: string): string {
   return createHash("sha256").update(key).digest("hex").slice(0, 16);
 }
@@ -293,17 +299,8 @@ async function writeSnapshot(snapshot: Snapshot): Promise<void> {
 
 /** A persisted `pendingSeed`, or null when the file has none or it cannot be read as one. */
 function persistedSeed(value: unknown): BaselineSeed | null {
-  if (!value || typeof value !== "object") return null;
-  const { repos, walked } = value as { repos?: unknown; walked?: unknown };
-  if (!Array.isArray(repos) || !repos.every((repo) => typeof repo === "string")) return null;
-  if (!Array.isArray(walked)) return null;
-  const roots: WalkedRoot[] = [];
-  for (const entry of walked as unknown[]) {
-    const { root, maxDepth } = (entry ?? {}) as { root?: unknown; maxDepth?: unknown };
-    if (typeof root !== "string" || !(maxDepth === null || (typeof maxDepth === "number" && Number.isInteger(maxDepth) && maxDepth >= 0))) return null;
-    roots.push({ root, maxDepth });
-  }
-  return { repos: repos as string[], walked: roots };
+  const parsed = BaselineSeedSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 /**
@@ -333,37 +330,11 @@ function noteWalk(previous: Snapshot | null, snapshot: Snapshot): void {
 /** Why the last walk's arrival record could not be saved, or null when it was. */
 let arrivalSaveFailure: unknown = null;
 
-/** A trust change refused because what landed before it could not be recorded first. */
-export class ArrivalRecordUnavailableError extends Error {
-  /** The same refusal for a request whose removals went ahead without its additions. */
-  readonly partial: string;
-  constructor(cause: unknown) {
-    super(`The repositories found before this trust change could not be recorded (${reasonOf(cause)}), so nothing was changed. Try again.`);
-    this.partial = `The folder entries this request removed were removed, but nothing it added was: the repositories found before trusting could not be recorded (${reasonOf(cause)}). Add them again.`;
-    this.name = "ArrivalRecordUnavailableError";
-  }
-}
-
-/** A trust change refused because part of the folder could not be searched just before it. */
-export class TrustChangeBlockedError extends Error {
-  /** The same refusal for a request whose removals went ahead without its additions. */
-  readonly partial: string;
-  constructor(readonly folder: string, readonly unreadable: readonly string[]) {
-    const why = `${unreadable.join(", ")} could not be read just now, so a repository that landed there `
-      + "before this change could not be told apart from one already there. Make "
-      + `${unreadable.length === 1 ? "it" : "them"} readable and trust the folder again.`;
-    super(`${folder} was not trusted: ${why} Nothing was changed.`);
-    this.partial = `The folder entries this request removed were removed, but nothing it added was: ${folder} was not trusted, because ${why}`;
-    this.name = "TrustChangeBlockedError";
-  }
-}
-
-/** One folder whose trust a write is about to change, and which way. */
-export interface TrustChange {
-  folder: string;
-  /** True when the write starts trusting it, false when it stops. */
-  adding: boolean;
-}
+/**
+ * Walks of one folder ahead of a trust change (`walkBeforeTrustChange`) that timed out and have
+ * not returned yet, by folder and depth. Like `stuckWalks` for the index.
+ */
+const stuckFolderWalks = new Map<string, Promise<void>>();
 
 /**
  * Walk ahead of a change to which folders are trusted, so every repository that landed since the
@@ -396,15 +367,17 @@ export interface TrustChange {
  * that cannot run (a stalled mount, a timeout) does not hold any change up: refusing would leave a
  * stalled folder impossible to stop trusting.
  */
-export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Promise<void> {
+export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Promise<string[]> {
   const adding = changes.some((change) => change.adding);
+  /** Every repository these walks found, so a caller can act on what is there as of this walk. */
+  const seen = new Set<string>();
   /** A record that cannot be saved refuses a change that trusts a folder, and is only logged otherwise. */
   const unsaved = (error: unknown): void => {
     if (adding) throw new ArrivalRecordUnavailableError(error);
     warnOnce("first-seen-revoke", `could not record newly found repositories before trust was removed, so arrivals there since the last walk will not be tagged: ${reasonOf(error)}`, error);
   };
   try {
-    await listReposScan({ rescan: true });
+    for (const repo of (await listReposScan({ rescan: true })).repos) seen.add(repo);
   } catch (error) {
     if (!isScanUnavailable(error)) throw error;
   }
@@ -413,31 +386,46 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
   const key = scanKeyFor(workspaceRoots());
   const indexed = walkedRoots(key);
   const indexedStopped = cache?.key === key ? cache.stopped ?? [] : [];
-  for (const { folder: asked, adding: trusting } of changes) {
+  // One walk per folder and direction: a folder trusted in all three lists arrives as three
+  // identical changes from the grants route.
+  const unique = [...new Map(changes.map((change) => [`${change.adding}|${change.folder}`, change])).values()];
+  for (const { folder: asked, adding: trusting } of unique) {
     const folder = resolvedOrSpelled(asked);
     const want = depthBelow(arrivalState().reached, folder);
     if (want === -Infinity) continue;
     let stopped = indexedStopped;
     if (depthBelow(indexed, folder) < want) {
       const startedAt = Date.now();
+      const walkKey = `${folder}|${want}`;
       let deadline: ReturnType<typeof setTimeout> | undefined;
-      let found: { repos: string[]; stopped: string[] } | null;
-      try {
-        found = await Promise.race([
-          scanReposDetailed([folder], want),
-          new Promise<never>((_, reject) => {
-            deadline = setTimeout(() => reject(new ReposScanTimeoutError([folder], SCAN_TIMEOUT_MS)), SCAN_TIMEOUT_MS);
-            deadline.unref?.();
-          }),
-        ]);
-      } catch (error) {
-        if (!(error instanceof ReposScanTimeoutError)) throw error;
-        // Stalled: nothing to classify by, and nothing to refuse for.
-        found = null;
-      } finally {
-        clearTimeout(deadline);
+      let found: { repos: string[]; stopped: string[] } | null = null;
+      // A walk of this folder that timed out is still blocked: another would only pile up beside
+      // it on the same stalled mount, so this change goes ahead as that one did.
+      if (!stuckFolderWalks.has(walkKey)) {
+        const walk = scanReposDetailed([folder], want);
+        try {
+          found = await Promise.race([
+            walk,
+            new Promise<never>((_, reject) => {
+              deadline = setTimeout(() => reject(new ReposScanTimeoutError([folder], SCAN_TIMEOUT_MS)), SCAN_TIMEOUT_MS);
+              deadline.unref?.();
+            }),
+          ]);
+        } catch (error) {
+          if (!(error instanceof ReposScanTimeoutError)) throw error;
+          // Stalled: nothing to classify by, and nothing to refuse for. Remembered until the
+          // blocked walk finally returns, however it ends.
+          const settled: Promise<void> = walk.then(() => undefined, () => undefined).then(() => {
+            if (stuckFolderWalks.get(walkKey) === settled) stuckFolderWalks.delete(walkKey);
+          });
+          stuckFolderWalks.set(walkKey, settled);
+          found = null;
+        } finally {
+          clearTimeout(deadline);
+        }
       }
       if (found) {
+        for (const repo of found.repos) seen.add(repo);
         try {
           recordWalk(found.repos, [{ root: folder, maxDepth: Number.isFinite(want) ? want : null }], startedAt, null, found.stopped);
         } catch (error) {
@@ -466,6 +454,7 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
     const above = searched.filter((dir) => folder.startsWith(`${dir}/`));
     if (inside.length > 0 || above.length > 0) throw new TrustChangeBlockedError(asked, [...above, ...inside]);
   }
+  return [...seen].sort();
 }
 
 /** A path resolved through symlinks, as a walk resolves its roots, or as given when it cannot be. */
@@ -484,16 +473,19 @@ function resolvedOrSpelled(path: string): string {
  * nothing, so the walk neither records arrivals nor finds anything gone.
  */
 function walkedRoots(key: string): WalkedRoot[] {
-  let parsed: { roots?: unknown; maxDepth?: unknown };
+  let raw: unknown;
   try {
-    parsed = JSON.parse(key) as typeof parsed;
+    raw = JSON.parse(key);
   } catch {
     return [];
   }
-  const { roots, maxDepth } = parsed;
-  const depth = typeof maxDepth === "string" ? Number(maxDepth) : Number.NaN;
-  if (!Array.isArray(roots) || !roots.every((r) => typeof r === "string") || Number.isNaN(depth)) return [];
-  return (roots as string[]).map((root) => {
+  // A persisted key is read back from disk: anything but `scanKeyFor`'s shape covers nothing.
+  const parsed = ScanKeySchema.safeParse(raw);
+  if (!parsed.success) return [];
+  const { roots, maxDepth } = parsed.data;
+  const depth = Number(maxDepth);
+  if (Number.isNaN(depth)) return [];
+  return roots.map((root) => {
     let real = root;
     try {
       real = realpathSync(root);
@@ -678,7 +670,13 @@ async function scan(root: string, out: Set<string>, maxDepth: number, stopped: S
       // Do not open other hidden folders or follow descendant symlinks.
       if (entry.name.startsWith(".") && entry.name !== ".bare") continue;
       const child = join(dir, entry.name);
-      if (entry.name === ".bare" && !isBareRepository(child)) continue;
+      if (entry.name === ".bare") {
+        // Unknown metadata is a stop, as for any repository the walk could not read: a known
+        // `.bare` repository whose metadata cannot be read just now is hidden, not gone.
+        const bare = bareRepositoryStatus(child);
+        if (bare === null) stopped.add(child);
+        if (bare !== true) continue;
+      }
       pending.push({ dir: child, depth: depth + 1 });
     }
   }

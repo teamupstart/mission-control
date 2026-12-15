@@ -275,7 +275,11 @@ export function changeGrants(changes: readonly { grant: TrustedFolderGrant; add:
  * (`setArrivalTrustSource`).
  */
 export function trustedFolderCoverage(): (repo: string) => boolean {
-  const entries = [...new Set(TRUSTED_FOLDER_GRANTS.flatMap((grant) => STORES[grant].read().map(stripTrailingSlash)))];
+  // Folder entries only, by the rule the grants route walks for (`isFolderDirectory`): a
+  // repository's own entry is never a trusted folder, so a clone nested below a granted
+  // repository is not an arrival into one.
+  const entries = [...new Set(TRUSTED_FOLDER_GRANTS.flatMap((grant) => STORES[grant].read().map(stripTrailingSlash)))]
+    .filter(isFolderDirectory);
   return (repo) => {
     const own = stripTrailingSlash(repo);
     return cwdAllowlisted(own, entries.filter((entry) => entry !== own));

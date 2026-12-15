@@ -121,7 +121,8 @@ export const TRUSTED_FOLDER_ARRIVALS_SEEN_MAX = 10_000;
  */
 export const TrustedFolderArrivalsSeenSchema = z.strictObject({
   arrivals: z.array(z.strictObject({
-    path: z.string().trim().min(1).max(4096),
+    // Untrimmed: matched exactly against the record, and a directory's name may end in a space.
+    path: z.string().min(1).max(4096),
     firstSeenAt: z.number().int().nonnegative(),
   })).min(1).max(TRUSTED_FOLDER_ARRIVALS_SEEN_MAX),
 });

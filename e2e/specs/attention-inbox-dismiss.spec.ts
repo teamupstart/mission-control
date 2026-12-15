@@ -891,6 +891,18 @@ test.describe("a session's agent questions", () => {
     );
     expect(await pendingReviewIds(daemon)).toEqual([...ids].sort());
     expect((await sessionAskCounts(daemon)).pendingReviews).toBe(0);
+
+    // Dismissed call-mode questions stay recoverable from the session conversation via Reopen.
+    await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: "Check the Linter Config" }).first().click();
+    const callCard = dashboard.locator(".console-detail").getByRole("note", { name: "Asked: Which parser should I use?" });
+    await expect(callCard).toContainText("Dismissed from inbox, not answered");
+    await expect(callCard.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await callCard.getByRole("button", { name: "Reopen" }).click();
+    const callModal = dashboard.getByRole("dialog", { name: "Review request" });
+    await expect(callModal).toBeVisible();
+    await expect(callModal).toContainText("Which parser should I use?");
+    await dashboard.keyboard.press("Escape");
+    await expect(callModal).toBeHidden();
   });
 });
 
@@ -985,22 +997,51 @@ test.describe("message-mode questions dismissed in the Inbox sync with the sessi
       "dismissed message-mode questions came back in Inbox after reload",
     );
     await other.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: "Check the Linter Config" }).first().click();
-    await expect(other.locator(".console-detail header.detail-head").getByRole("button", { name: /waiting on your answer/i })).toHaveCount(0);
-    await expect(other.locator(".console-detail header.detail-head .badge")).toContainText("idle");
-    await expect(other.locator(".console-detail").getByRole("note", { name: "Asked: Recover blocked workflow run?" })).toContainText("Dismissed from inbox, not answered");
-    await expect(other.locator(".console-detail").getByRole("note", { name: "Asked: Confirm release target?" })).toContainText("Dismissed from inbox, not answered");
+    const reloadedDetail = other.locator(".console-detail");
+    const reloadedQ1Card = reloadedDetail.getByRole("note", { name: "Asked: Recover blocked workflow run?" });
+    const reloadedQ2Card = reloadedDetail.getByRole("note", { name: "Asked: Confirm release target?" });
+    await expect(reloadedDetail.locator("header.detail-head").getByRole("button", { name: /waiting on your answer/i })).toHaveCount(0);
+    await expect(reloadedDetail.locator("header.detail-head .badge")).toContainText("idle");
+    await expect(reloadedQ1Card).toContainText("Dismissed from inbox, not answered");
+    await expect(reloadedQ1Card.getByRole("button", { name: "Reopen" })).toBeVisible();
+    await expect(reloadedQ2Card).toContainText("Dismissed from inbox, not answered");
+    await expect(reloadedQ2Card.getByRole("button", { name: "Reopen" })).toBeVisible();
     expect(await pendingReviewIds(daemon)).toEqual([q1!, q2!].sort());
 
-    // Reopening Q1 via Remind me later + wake brings ONLY Q1 back to Inbox and session page.
-    const snoozed = await request(daemon, `/api/reviews/${q1}/snooze`, "POST", { delay: "1h", meanwhile: { mode: "judgment" } });
-    expect(snoozed.status, await snoozed.text()).toBe(200);
-    const woken = await request(daemon, `/api/reviews/${q1}/wake`, "POST");
-    expect(woken.status, await woken.text()).toBe(200);
+    // Recover Q2 directly from the dashboard via Reopen and answer it without any API shortcut.
+    await reloadedQ2Card.getByRole("button", { name: "Reopen" }).click();
+    const recoverQ2Modal = other.getByRole("dialog", { name: "Review request" });
+    await expect(recoverQ2Modal).toBeVisible();
+    await expect(recoverQ2Modal).toContainText("Confirm release target?");
+    await expect(recoverQ2Modal).not.toContainText("Recover blocked workflow run?");
+    await recoverQ2Modal.getByRole("textbox").fill("v2.6.0");
+    await recoverQ2Modal.getByRole("button", { name: "Send answer" }).click();
+    await expect(recoverQ2Modal).toBeHidden();
+    await expect.poll(async () => pendingReviewIds(daemon)).toEqual([q1!]);
+    await expect(reloadedQ2Card).toContainText("Answered");
+    await expect(reloadedQ2Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
+
+    // Recover Q1 directly from the dashboard via Reopen to set a reminder, then wake it from the Inbox.
+    await reloadedQ1Card.getByRole("button", { name: "Reopen" }).click();
+    const recoverQ1Modal = other.getByRole("dialog", { name: "Review request" });
+    await expect(recoverQ1Modal).toBeVisible();
+    await expect(recoverQ1Modal).toContainText("Recover blocked workflow run?");
+    await recoverQ1Modal.getByRole("button", { name: /Remind me later/ }).click();
+    const snoozeSheet = recoverQ1Modal.getByRole("group", { name: "Remind me later" });
+    await snoozeSheet.getByRole("button", { name: /^Remind me / }).click();
+    await expect(recoverQ1Modal).toBeHidden();
+
+    // Wake Q1 from its Snoozed card in the conversation via Answer now: Q1 returns to both Inbox and session page.
+    const snoozedCard = reloadedDetail.getByRole("note", { name: "Snoozed: Recover blocked workflow run?" });
+    await expect(snoozedCard).toBeVisible();
+    await snoozedCard.getByRole("button", { name: "Answer now" }).click();
+
     await expectToAnswer(dashboard, beforeOwed + 1);
     await expect.poll(async () => (await sessionAskCounts(daemon)).openQuestions).toBe(1);
-    await expect(other.locator(".console-detail header.detail-head").getByRole("button", { name: /waiting on your answer/i })).toBeVisible();
-    await expect(other.locator(".console-detail").getByRole("note", { name: "Asked: Recover blocked workflow run?" })).toContainText("Stopped, waiting on this answer");
-    await expect(other.locator(".console-detail").getByRole("note", { name: "Asked: Confirm release target?" })).toContainText("Dismissed from inbox, not answered");
+    await expect(reloadedDetail.locator("header.detail-head").getByRole("button", { name: /waiting on your answer/i })).toBeVisible();
+    await expect(reloadedQ1Card).toContainText("Stopped, waiting on this answer");
+    await expect(reloadedQ1Card.getByRole("button", { name: "Answer" })).toBeVisible();
+    await expect(reloadedQ1Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
     await other.close();
   });
 
@@ -1052,12 +1093,14 @@ test.describe("message-mode questions dismissed in the Inbox sync with the sessi
     const detail = refreshed.locator(".console-detail");
     const q1Card = detail.getByRole("note", { name: "Asked: Dismissed before reload?" });
     const q2Card = detail.getByRole("note", { name: "Asked: Still active after reload?" });
-    // Before dismissals arrive: neither card may flash "Stopped, waiting on this answer" or Answer.
+    // Before dismissals arrive: neither card may flash "Stopped, waiting on this answer", Answer, or Reopen.
     await expect(q1Card).toContainText("Checking inbox status…");
     await expect(q1Card).not.toContainText("Stopped, waiting on this answer");
     await expect(q1Card.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await expect(q1Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
     await expect(q2Card).toContainText("Checking inbox status…");
     await expect(q2Card.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await expect(q2Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
 
     // Clicking the header review badge while dismissals are still loading must not open the modal with dismissed Q1.
     await detail.locator("header.detail-head").getByRole("button", { name: /waiting on your answer/i }).click();
@@ -1074,8 +1117,10 @@ test.describe("message-mode questions dismissed in the Inbox sync with the sessi
     await expect(modal).toBeHidden();
     await expect(q1Card).toContainText("Dismissed from inbox, not answered");
     await expect(q1Card.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await expect(q1Card.getByRole("button", { name: "Reopen" })).toBeVisible();
     await expect(q2Card).toContainText("Stopped, waiting on this answer");
     await expect(q2Card.getByRole("button", { name: "Answer" })).toBeVisible();
+    await expect(q2Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
     await refreshed.unroute("**/api/attention/dismissals");
     await refreshed.close();
   });

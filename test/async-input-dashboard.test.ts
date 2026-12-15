@@ -338,11 +338,13 @@ test("an Asked entry dismissed in the inbox clears its actionable attention stat
   assert.match(hiddenHtml, /Dismissed from inbox, not answered/);
   assert.doesNotMatch(hiddenHtml, /Stopped, waiting on this answer/);
   assert.doesNotMatch(hiddenHtml, />Answer</);
+  assert.match(hiddenHtml, />Reopen</, "dismissed pending question remains recoverable via Reopen");
 
   const activeHtml = render(q2);
   assert.match(activeHtml, /class="review-asked is-open"/);
   assert.match(activeHtml, /Stopped, waiting on this answer/);
   assert.match(activeHtml, />Answer</);
+  assert.doesNotMatch(activeHtml, />Reopen</);
 
   // Reopened by a later reminder: a new `remindedAt` moves the occurrence past the stored dismissal.
   const reopened = question({
@@ -353,9 +355,10 @@ test("an Asked entry dismissed in the inbox clears its actionable attention stat
   assert.match(reopenedHtml, /class="review-asked is-open"/);
   assert.match(reopenedHtml, /Stopped, waiting on this answer/);
   assert.match(reopenedHtml, />Answer</);
+  assert.doesNotMatch(reopenedHtml, />Reopen</);
 
   // While a refreshed client is still loading stored dismissals (`value={null}`), pending
-  // questions hold their actionable state instead of flashing Answer before dismissals arrive.
+  // questions hold their actionable state instead of flashing Answer or Reopen before dismissals arrive.
   const loadingHtml = renderToStaticMarkup(
     createElement(
       AttentionDismissalsContext.Provider,
@@ -367,6 +370,23 @@ test("an Asked entry dismissed in the inbox clears its actionable attention stat
   assert.match(loadingHtml, /Checking inbox status…/);
   assert.doesNotMatch(loadingHtml, /Stopped, waiting on this answer/);
   assert.doesNotMatch(loadingHtml, />Answer</);
+  assert.doesNotMatch(loadingHtml, />Reopen</);
+
+  // Call-mode pending questions dismissed in the Inbox are also admitted quietly to the conversation
+  // timeline so they stay recoverable via Reopen once their session badge clears.
+  const dismissedCall = question({ id: "call-dismissed", sessionId: "s1", waitMode: undefined, meanwhile: undefined, createdAt: 250 });
+  const activeCall = question({ id: "call-active", sessionId: "s1", waitMode: undefined, meanwhile: undefined, createdAt: 260 });
+  const callDismissedMap = new Map([[reviewDismissalId(dismissedCall.id), questionOccurrence(dismissedCall)]]);
+  assert.deepEqual(
+    timelineReviewsFor("s1", [], [dismissedCall, activeCall], callDismissedMap).map((r) => r.id),
+    [dismissedCall.id],
+    "only Inbox-dismissed pending call-mode reviews enter the conversation timeline",
+  );
+  assert.deepEqual(
+    reviewEntries(dismissedCall, callDismissedMap).map((e) => `${e.kind}@${e.ts}`),
+    ["asked@250"],
+  );
+  assert.deepEqual(reviewEntries(activeCall, callDismissedMap), []);
 });
 
 test("selectSessionModalReviews gates dismissed and loading entries while honoring explicit questionId targeting", () => {

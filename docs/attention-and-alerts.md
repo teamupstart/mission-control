@@ -513,7 +513,9 @@ and reports have **Mark read**. **Dismiss** takes the row out of the inbox and o
 halted pipeline stays halted. For an agent question, dismissing it in the inbox also clears that
 question's actionable attention indicator and count on its session card and session page without
 answering, approving, restarting any workflow, or hiding a separate blocked workflow or independent
-open question. For other rows (such as a hook-blocked session or a halted pipeline), the session
+open question. The dismissed pending question stays quietly recorded in that session's conversation
+with a **Reopen** button so you can still answer it or set a reminder later from the dashboard. For
+other rows (such as a hook-blocked session or a halted pipeline), the session
 keeps its colour on the board. Use it for something you have read and cannot or will not act on
 from here, such as a Pipeline lifecycle problem the provider has to clear.
 

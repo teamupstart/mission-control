@@ -89,8 +89,15 @@ test("typed and addressed requests respect both scopes, both intents and the one
   }
 });
 
-test("operator request markers distinguish absent, addressed and explicit answer policies", async () => {
+test("operator request markers distinguish absent, addressed and explicit answer policies", async t => {
   const { markOperatorRequest } = await import("../src/server/voice/direct-answer-policy.ts");
+  // The base marker. Replies in the inbox and Spoken answer length are on by default and each add
+  // to it (covered below), so this test switches both off.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  for (const id of ["voice-inbox-replies", "voice-answer-length"]) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: true }));
+  }
   const { withRequestLine } = await import("../src/shared/voice-direct-answers.ts");
   const words = "Did CI pass?";
   const id = "request-1";

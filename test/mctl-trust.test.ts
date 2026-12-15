@@ -282,6 +282,15 @@ test("setup's grant leaves Live delivery as the operator set it, and mctl trust 
   assert.equal(daemon.policy.liveEnabled, true, "the explicit grant does");
 }));
 
+test("mctl trust grant --repo-only trusts the repository and leaves Live delivery as it was", withRepo(async ({ repo }) => {
+  const daemon = fakeDaemon({ liveEnabled: false, repoAllowlist: [] });
+  assert.equal(await runCli(["trust", "grant", "--repo-only"], cli(daemon, repo).io), 0);
+  assert.deepEqual(daemon.changes().map((c) => c.body), [{ op: "grant", repo, enableLive: false }]);
+  assert.equal(daemon.policy.liveEnabled, false);
+  assert.deepEqual(daemon.policy.repoAllowlist, [repo]);
+  assert.equal(await runCli(["trust", "revoke", "--repo-only"], cli(daemon, repo).io), 2, "the flag belongs to grant");
+}));
+
 test("a linked worktree resolves to the main checkout however many files the main checkout tracks", withRepo(async ({ dir, repo }) => {
   // Enough long tracked paths that a full listing would pass execFile's 1 MiB default buffer.
   // Flat on purpose: the long names sit at the top level, where the check looks.

@@ -67,12 +67,21 @@ folders off. See [Defaults on a new install and on an upgrade](configuration.md#
 for the conditions, and check **Settings > Trust** before relying on a folder covering a
 repository. A repository a trusted folder already covers is not added again.
 
+### Step launcher facts
+
+Three routes under `/dispatch/launcher/` give the step launcher what it draws and checks. All three need a registered home session and answer 404 while headless mode is off.
+
+- `POST /dispatch/launcher/repos` takes `{ sessionId, cwd }`. Inside a repository it answers that repository as `current` and its sibling git checkouts in the parent folder as `nearby`. Outside one, `nearby` holds the git repositories directly inside the folder. One level deep, hidden folders skipped, sorted by name, capped at 50 (`truncated` says more exist). Each entry has `name`, `path`, `trusted` and `refusal`: a folder the trusted-folders guard would never trust carries the guard's sentence and is never reported trusted.
+- `POST /dispatch/launcher/choices` takes `{ sessionId, kind }`. It answers the After work choices (default first, each with `needsLive`, true when the workflow's current version delivers Live), and each runnable agent with its models and the Effort levels each model supports. They are read from the same facts `POST /dispatch/run` plans with, so a listed effort is accepted and an unlisted one is refused.
+- `POST /dispatch/launcher/trust` takes `{ sessionId, op: "grant-repo", repo }` or `{ sessionId, op: "enable-live" }`. `grant-repo` adds the repository to the allowlist and never changes Live delivery; a guarded folder is refused with the guard's reason. `enable-live` turns Live delivery on and changes nothing else. Both go through the change `mctl trust` uses, applied to the policy as it stands.
+
 `mctl trust` does the same by hand, for another repository or to take a grant back:
 
 ```sh
 mctl trust                 # Live delivery, whether this repository is trusted, and every trusted entry
 mctl trust status --json   # the same as JSON
 mctl trust grant [path]    # turn Live delivery on and trust the repository at path (default: here)
+mctl trust grant --repo-only [path]  # trust the repository only; Live delivery stays as it is
 mctl trust revoke [path]   # remove that repository's own entry; Live delivery stays on
 ```
 

@@ -137,6 +137,26 @@ test("a resident's saved name style shows on its Board card without switching th
   }
 });
 
+test("lease-owned slots keep preserved paths editable with the ignored file sweep off", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "pooled-ignored-sweep", false);
+  await api(daemon, "/api/worktrees/manual/acquire", { repositoryPath: daemon.repo, label: "prepared layer fixture" });
+  await page.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const pool = page.locator(".wt-pool", { hasText: "demo-repo" });
+  const disclosure = pool.getByRole("button", { name: /demo-repo/ });
+  if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
+  const paths = pool.getByRole("textbox", { name: /Preserved dependency paths/ });
+  await expect(paths).toBeVisible();
+  await paths.fill(".tools");
+  const save = pool.getByRole("button", { name: "Save paths" });
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.reload();
+  if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
+  await expect(paths).toHaveValue(".tools");
+  await setFlag(daemon, "lease-owned-slot-state", false);
+  await expect(paths).toHaveCount(0);
+});
+
 test("Settings > Worktrees lists leftover checkouts without switching the flag on, removes nothing by itself, and an explicit off hides the list", async ({ dashboard: page, daemon }) => {
   await page.setViewportSize({ width: 1280, height: 1100 });
   await untouched(daemon);

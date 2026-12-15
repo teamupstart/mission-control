@@ -349,12 +349,13 @@ clears it. What an installation that never chose sees on upgrade:
   is a separate preview.
 - **Lease-owned slot state** (`lease-owned-slot-state`) replaces the sweep on native slots. An
   installation that already ran it, through Enable all or Alpha updates, sees no change. On one that
-  did not, the first maintenance pass, within `MISSION_WORKTREE_SWEEP_MS` (five minutes by default), rebuilds
-  each quarantined slot that holds no active lease and that no domain owner references,
-  discarding its dirty and unmerged files, where those slots used to wait for an operator. A slot a
-  manual lease holds, one with another volume mounted at or below it, and every slot while the
-  mount table cannot be read are never rebuilt and keep waiting for an operator; one a process
-  occupies is rebuilt only after the process leaves. A task's slot is rebuilt only once its task's
+  did not, maintenance checks quarantined slots every `MISSION_WORKTREE_SWEEP_MS` (five minutes
+  by default). The first eligible pass rebuilds a slot with no active lease or domain owner,
+  discarding its dirty and unmerged files. For an observation quarantine, maintenance allows
+  30 minutes for recovery from the recorded start time. Older records without a timestamp skip
+  that delay. A manual lease, a volume mounted at or below the slot, or an unreadable mount
+  table blocks a rebuild. An occupied slot waits until the process leaves.
+  A task's slot is rebuilt only once its task's
   completion archive is saved, except that a slot whose task was deleted is rebuilt with no
   archive, because there is none left to capture. A slot with no prepared-layer record yet, which
   is every existing slot on such an installation, has every ignored entry deleted at its first

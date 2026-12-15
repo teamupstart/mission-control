@@ -544,7 +544,7 @@ function PoolRow({
           <Tooltip label="Remove this repository's overrides, including its preserved paths and setup argv">
             <button className="btn btn-ghost" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use global defaults</button>
           </Tooltip>
-          {(sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
+          {(leaseOwnedSlots || sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
             <legend>Ignored file sweep</legend>
             <p className="settings-hint">
               {leaseOwnedSlots

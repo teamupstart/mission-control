@@ -2063,15 +2063,15 @@ With the flag on, no native slot waits for a person. A slot that holds no active
 state cannot be proved is **rebuilt**: removed with its Git registration and its files, then
 replaced in the background. Every quarantine category is rebuilt, `state`, `transition` and a
 legacy uncategorized one included, and so is a slot that `.ignored-evidence` batches were kept
-for. The first maintenance pass after the flag is turned on takes every quarantine already in the
-pool. Evidence batches older than seven days are pruned while the flag is on, as they are while
-the sweep enforces.
+for. The first maintenance pass after the flag is turned on applies the same rules to existing
+quarantines as to new ones. Maintenance prunes evidence batches older than seven days while
+the flag is on, just as the sweep does.
 
 - **When.** Maintenance runs the rebuild right after its reconciliation pass, every
   `MISSION_WORKTREE_SWEEP_MS` (five minutes by default), one slot at a time per pool. Reconcile
   no longer reports such a slot as needing operator action. An `observation` quarantine keeps its
   own automatic recovery first and is rebuilt only if it is still quarantined 30 minutes after it
-  entered quarantine.
+  entered quarantine. If the record has no start time, the delay does not apply.
 - **What it proves first.** The removal runs every check **Destroy** runs, under the slot lock:
   the pool marker, the exact slot path, the Git registration or a proved orphan, and no domain
   owner still referencing a lease on the slot. A check lease whose row has settled is stale and

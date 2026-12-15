@@ -502,7 +502,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      have no record, so a pre-upgrade lease's env file ownership remains unknown.
 // 150: bind evidence replacements to staging ids and preserve proof identity and scope
 //      on reservations even after the owning session changes its tray.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 150;
+// 151: keep the original work identity of queued Push-to-talk conversation messages.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 151;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4628,6 +4629,7 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     }
     addColumn(d, "pending_turns", "answer_policy", "TEXT");
     addColumn(d, "pending_turns", "operator_session_id", "TEXT");
+    addColumn(d, "pending_turns", "conversation_identity", "TEXT");
     addColumn(d, "pending_turns", "operator_run_id", "TEXT");
     d.exec("COMMIT");
   } catch (error) {
@@ -18847,6 +18849,7 @@ export function bindOperatorDispatchIdentity(taskId: string, sessionId: string, 
 // ---- Editable pending conversation turns ----
 
 interface PendingTurnRow {
+  conversation_identity: string | null;
   operator_session_id: string | null;
   answer_choice: number | null;
   answer_command: number | null;
@@ -18945,6 +18948,7 @@ export function createPendingTurn(input: {
   operatorTarget?: { sessionId: string; residentTaskId?: string; answerPolicy?: string | null; answerLevel?: string | null; answerChoice?: boolean; answerCommand?: boolean };
   spokenWords?: string;
   spokenSessionId?: string;
+  conversationIdentity?: string;
   id: string;
   noteKey: string;
   text: string;
@@ -18958,6 +18962,7 @@ export function createPendingTurn(input: {
       const existing = d.prepare("SELECT * FROM pending_turns WHERE id = ?").get(input.id) as PendingTurnRow | undefined;
       if (existing) {
         if (existing.note_key !== input.noteKey || existing.spoken_words !== input.spokenWords
+          || existing.conversation_identity !== (input.conversationIdentity ?? null)
           || (existing.operator_session_id != null && existing.operator_session_id !== input.operatorTarget?.sessionId)) {
           throw new Error("This capture ID already belongs to a different outbox message.");
         }
@@ -18976,9 +18981,9 @@ export function createPendingTurn(input: {
       .get(input.noteKey) as unknown as { seq: number };
     d.prepare(
       `INSERT INTO pending_turns
-         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words)
-       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?)`,
-    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null);
+         (id, note_key, seq, text, state, revision, created_at, updated_at, claimed_at, last_error, delivery_mode, deadline_at, spoken_words, conversation_identity)
+       VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, NULL, NULL, 'after-turn', NULL, ?, ?)`,
+    ).run(input.id, input.noteKey, row.seq, input.text, input.now, input.now, input.spokenWords ?? null, input.conversationIdentity ?? null);
     if (input.operatorTarget) {
       // The outbox owns the operation ID until a confirmed handoff. A recall drops its
       // recipient binding with the row. Legacy and internally generated rows keep NULL.
@@ -19025,7 +19030,7 @@ export function createPendingTurn(input: {
   }
 }
 
-export type ClaimedPendingTurn = PendingTurn & { spokenClaimId: string | null; operatorSessionId?: string; operatorWords?: string; answerPolicy?: string; answerLevel?: string };
+export type ClaimedPendingTurn = PendingTurn & { spokenClaimId: string | null; operatorSessionId?: string; operatorWords?: string; answerPolicy?: string; answerLevel?: string; conversationIdentity?: string };
 
 /** Claim the FIFO head or an explicitly selected row, never past an unresolved delivery. */
 export function claimNextPendingTurn(
@@ -19097,6 +19102,7 @@ export function claimNextPendingTurn(
       ...(row.answer_policy && { answerPolicy: row.answer_policy }),
       ...(row.answer_level && { answerLevel: row.answer_level }),
       ...(row.operator_session_id && { operatorSessionId: row.operator_session_id }),
+      ...(row.conversation_identity && { conversationIdentity: row.conversation_identity }),
       lastError: null,
     };
   } catch (err) {
@@ -19225,6 +19231,11 @@ type SpokenClaim = Pick<ClaimedPendingTurn, "id" | "revision" | "spokenClaimId">
 // applies only to the sending row originally claimed, while it still has no handoff.
 const unreservedSpokenClaim = `id = ? AND state = 'sending' AND revision = ? AND spoken_claim_id = ?
   AND spoken_words IS NOT NULL AND spoken_reservation_id IS NULL`;
+
+export function dropStaleConversationClaim(turn: SpokenClaim): boolean {
+  return openDb().prepare(`DELETE FROM pending_turns WHERE ${unreservedSpokenClaim} AND answer_policy = 'conversation'`)
+    .run(turn.id, turn.revision, turn.spokenClaimId).changes === 1;
+}
 
 export function releaseUnreservedSpokenClaim(turn: SpokenClaim, error: string, now: number): PendingTurn | null {
   return inTransaction(() => {

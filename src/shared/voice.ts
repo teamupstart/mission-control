@@ -656,6 +656,8 @@ export interface VoicePlaybackWaitResponse {
 export interface VoiceState {
   /** One daemon-wide call, absent with the preview off. Never carries prompts or answers. */
   conversation?: VoiceConversation;
+  /** Refresh speaker summaries after a mute change in any window. */
+  speakerMuteRevision?: string;
   transcript?: { style: VoiceConfig["transcriptStyle"]; corner: VoiceConfig["transcriptCorner"];
     phase: TranscriptSample["phase"]; text: string };
   holdLimitMs?: number;
@@ -841,6 +843,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     voice && [voice.engine, voice.id], reason, job && [job.id, job.purpose, job.state, job.cardId],
     entries(catalog.neural), entries(catalog.system), canonicalVoiceModel(model), lastAudition && [lastAudition.id, lastAudition.state],
     state.callHold ?? null,
+    state.speakerMuteRevision,
     state.conversation && [state.conversation.generation, state.conversation.mode, state.conversation.status,
       state.conversation.target?.sessionId, state.conversation.target?.name, state.conversation.unavailable],
   ]);

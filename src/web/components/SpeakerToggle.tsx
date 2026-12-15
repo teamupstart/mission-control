@@ -20,12 +20,19 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
   speaker: SpeakerSummary | null; error: string | null; reload(): void; setMuted(muted: boolean): Promise<boolean>; busy: boolean;
 } {
   const key = of ? ("session" in of ? `session:${of.session}` : `resident:${of.resident}`) : null;
+  const muteRevision = useContext(VoiceWindow)?.state.speakerMuteRevision;
   const [loaded, setSpeaker] = useState<(SpeakerSummary & { key: string }) | null>(null);
   const speaker = loaded?.key === key ? loaded : null;
-  const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [muteError, setMuteError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
   const revision = useRef(0);
+  const latestWrite = useRef(0);
+  useEffect(() => {
+    setMuteError(null);
+    return () => { latestWrite.current = 0; };
+  }, [key]);
   useEffect(() => {
     const read = ++revision.current;
     if (!key) return;
@@ -37,28 +44,36 @@ export function useSpeaker(of: { session: string } | { resident: string } | null
       setBusy(false);
       if (result.ok && result.sourceKey && result.voiceId) {
         setSpeaker({ key, sourceKey: result.sourceKey, voiceId: result.voiceId, muted: !!result.muted, unavailable: result.unavailable ?? null, directAnswerUnavailable: result.directAnswerUnavailable, directAnswersOff: result.directAnswersOff });
-        setError(null);
+        setReadError(null);
       } else {
         setSpeaker(null);
-        setError(result.error ?? "Could not read this speaker.");
+        setReadError(result.error ?? "Could not read this speaker.");
       }
     });
     return () => { live = false; };
-  }, [key, generation]);
-  const reload = useCallback(() => setGeneration(n => n + 1), []);
+  }, [key, generation, muteRevision]);
+  const reload = useCallback(() => {
+    setMuteError(null);
+    setGeneration(n => n + 1);
+  }, []);
   const setMuted = useCallback(async (muted: boolean) => {
     if (!speaker || busy) return false;
     const write = ++revision.current;
+    latestWrite.current = write;
+    setMuteError(null);
     setBusy(true);
     setSpeaker({ ...speaker, muted });
     const result = await api.setVoiceSpeakerMuted(speaker.sourceKey, muted);
-    if (revision.current !== write) return false;
+    if (latestWrite.current !== write) return false;
+    if (!result.ok) setMuteError(result.error ?? "Could not change the mute.");
+    // A mute broadcast can refresh this speaker before the PUT returns. The read
+    // owns the displayed state, but the caller still needs the mutation's outcome.
+    if (revision.current !== write) return result.ok;
     setBusy(false);
     setSpeaker({ ...speaker, muted: result.ok ? !!result.muted : speaker.muted });
-    setError(result.ok ? null : result.error ?? "Could not change the mute.");
     return result.ok;
   }, [busy, speaker]);
-  return { speaker, error, reload, setMuted, busy };
+  return { speaker, error: muteError ?? readError, reload, setMuted, busy };
 }
 
 /**
@@ -112,12 +127,12 @@ function ConversationToggle({ session, speaker }: { session: Session; speaker: S
   const reason = active ? null : !call ? "Turn on Voice addressing." : call.unavailable ??
     (!canMessage(session) || session.state === "exited" || session.state === "stopping" ? "Session unavailable."
       : speaker?.muted ? "Unmute this speaker first." : null);
-  const { pending, error, change } = useConversationChange(call && !reason
+  const { pending, error, change } = useConversationChange(call
     ? { action: active ? "end" : "start", sessionId: session.id, generation: call.generation } : null);
   return <>
     <Tooltip label={reason ?? (active ? "End conversation with " + call.target!.name : label + " · Push-to-talk")}>
       <button type="button" className="launch-btn session-toolbar-btn conversation-toggle" aria-label={label}
-        aria-pressed={active} aria-disabled={!!reason || pending} onClick={change}>
+        aria-pressed={active} aria-disabled={!!reason || pending} onClick={reason ? undefined : change}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
           <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
         </svg>

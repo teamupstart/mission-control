@@ -231,8 +231,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` off.
   // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
   // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
+  // Automatic worktree cleanup adds GET /api/worktrees/automatic-cleanup/held and POST
+  // /api/worktrees/automatic-cleanup/{run,held/:id/restore}, which answer 404 with
+  // `automatic-worktree-cleanup` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 610);
+  assert.equal(others.length, 613);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -241,7 +244,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "964680d735495263c50c5e9466ac1a1b309b90034dee1a86ec715a18793915c0");
+    "e25b8456cae7e626a5c3bc5630f21678b6832cb1377a6d2b70b21652db4aefcb");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -217,6 +217,17 @@ async function leaseOutputTargets(root: string, layer: readonly string[], entrie
   return targets;
 }
 
+/** Keep the saved contents around recorded env copies when checking for checkout conflicts. */
+export async function preservationWithoutEnvCopies(path: string, saved: readonly string[], copies: readonly string[]): Promise<readonly string[]> {
+  const present: string[] = [];
+  for (const copy of copies) {
+    if (!saved.some(entry => within(copy, entry))) continue;
+    const info = await fsLstat(join(path, copy)).catch(missing);
+    if (info && !info.isDirectory()) present.push(copy);
+  }
+  return present.length ? leaseOutputTargets(path, present, saved, fsLstat) : saved;
+}
+
 /**
  * Delete every ignored entry outside `layer`. A symbolic link is removed as a link and never
  * followed (`removeTree` runs `rm -rf`). A volume mounted at or below any target refuses the

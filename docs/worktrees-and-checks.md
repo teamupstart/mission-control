@@ -1888,10 +1888,10 @@ lease's commit does not ignore that path, so a copy would leave the slot dirty, 
 directory in the slot is a symbolic link or resolves outside the slot, and when the copy would
 have to create a directory the slot ignores whole. Git would list that new directory as one
 ignored entry before setup and the claim run, so anything they installed inside it could not be
-recorded as prepared layer. A file that cannot be copied
-is logged for the slot by its relative path (`env_provision_failed`) and skipped; it never fails
-a lease or quarantines a slot. The daemon log records an `env_provisioned` event for the slot with
-the copied relative paths. File contents are never logged.
+recorded as prepared layer. The daemon logs individual copy failures by relative path
+(`env_provision_failed`) and skips those files. If the daemon cannot remove its staging directory,
+it holds the slot instead of granting the lease. An `env_provisioned` event records the paths it
+copied. File contents are never logged.
 
 The main checkout is the pool's primary working checkout, even when the operator works in a
 linked worktree of it. A pool whose repository is bare has no working files, so its leases get no
@@ -1908,17 +1908,18 @@ a package ships in `node_modules`, stay with the layer as setup output.
 - At the grant, an existing env file covered by **Preserved dependency paths** takes precedence
   over the main checkout's file. This protection applies whether the slot is upgrading or already
   has a prepared layer. The main checkout's file can replace other env files in the prepared layer.
+  The pool stages each replacement on the slot's volume and records its path before publishing it.
 - At return, the pool uses the lease's saved copy paths. The record survives a restart and still
   identifies a copy if the source has been removed. Cleanup leaves tracked files and neighboring
   dependencies in place and requires real directories along the path to each copy. A failure logs `env_provision_failed`
   and keeps the slot unavailable. An interrupted return without exclusive access checks for
   remaining copies and keeps the slot unavailable while they remain.
-- For leases granted before the copy record existed, return under lease-owned slot state checks
-  the slot for untracked env files. Files named `.env.example` inside directories Git ignores
-  follow the normal preservation rules. A file at the same path in the main checkout cannot
-  establish who wrote the slot's file. If any other env file is present or Git cannot complete
-  the check, the pool holds the slot for recovery without deleting the file or rebuilding the
-  slot. Inspect and save any files you need outside the slot before retrying return.
+- For leases granted before the copy record existed, return and interrupted-slot recovery check
+  for untracked env files. An `.env.example` inside a directory Git ignores follows the normal
+  preservation rules if the main checkout does not list that path as a copy candidate.
+  A candidate at the same path leaves ownership unknown. If an unverified env file is present or
+  Git cannot complete the check, the pool holds the slot for recovery. Inspect and save any files
+  you need outside the slot before retrying return.
 
 With the flag off, new leases skip env provisioning, and any copies made for an existing lease
 still leave on return.

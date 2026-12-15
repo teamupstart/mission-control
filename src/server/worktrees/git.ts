@@ -15,7 +15,7 @@ import {
   pauseFor,
 } from "./observation-retry.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
-import { listIgnoredTopLevel, listOrdinaryTopLevel, matchPreservedPaths } from "./lease-output.ts";
+import { listIgnoredTopLevel, listOrdinaryTopLevel, matchPreservedPaths, preservationWithoutEnvCopies } from "./lease-output.ts";
 import { trackOwnWorktreeProcess } from "./own-processes.ts";
 import {
   worktreeRepositoryIdentity,
@@ -98,7 +98,7 @@ export interface LeasePreservation {
 
 type InspectionPreservation = readonly string[] | LeasePreservation;
 type ResetOptions = SelectiveReset | { invalidateLegacyClaim: () => void } |
-  (LeasePreservation & { beforeCheckout: () => Promise<string | null> });
+  (LeasePreservation & { envCopies?: readonly string[]; beforeCheckout: () => Promise<string | null> });
 
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
@@ -582,7 +582,8 @@ export class NativeWorktreeGit implements WorktreeGit {
               // Checkout may change what is ignored or overwrite a file it starts tracking.
               saved = await matchPreservedPaths(path, leasePreservation.savedPaths,
                 [...await listIgnoredTopLevel(path), ...await listOrdinaryTopLevel(path)]);
-              if (saved.length) await verifyResetKeepsPaths(path, commit, saved, "a saved preservation path");
+              const protectedPaths = await preservationWithoutEnvCopies(path, saved, leasePreservation.envCopies ?? []);
+              if (protectedPaths.length) await verifyResetKeepsPaths(path, commit, protectedPaths, "a saved preservation path");
               const blocker = await leasePreservation.beforeCheckout();
               if (blocker) return this.beforeCheckoutRefusal(blocker);
             } catch (error) {

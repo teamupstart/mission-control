@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 import { cleanupEnvCopies, ENV_FILE_LIMIT_BYTES, hasUnrecordedEnvFiles, isEnvFileName, provisionEnvFiles } from "../src/server/worktrees/lease-env.ts";
@@ -43,16 +45,16 @@ test("matches .env and .env.* by basename only", () => {
 });
 
 test("the legacy env scan skips examples only inside ignored directories", async () => {
-  const { slot } = fixture("lease-env-legacy-example-", { ".gitignore": IGNORES.replace("!.env.example\n", "") });
+  const { main, slot } = fixture("lease-env-legacy-example-", { ".gitignore": IGNORES.replace("!.env.example\n", "") });
   write(slot, "node_modules/pkg/.env.example", "PLACEHOLDER=example\n");
-  assert.equal(await hasUnrecordedEnvFiles(slot), false);
+  assert.equal(await hasUnrecordedEnvFiles(slot, main), false);
 
   // Git may collapse a directory with only ignored files without ignoring that directory.
   const example = write(slot, "config/.env.example", "FROM=config\n");
-  assert.equal(await hasUnrecordedEnvFiles(slot), true);
+  assert.equal(await hasUnrecordedEnvFiles(slot, main), true);
   rmSync(example);
   write(slot, "node_modules/pkg/.env.local", "FROM=lease\n");
-  assert.equal(await hasUnrecordedEnvFiles(slot), true);
+  assert.equal(await hasUnrecordedEnvFiles(slot, main), true);
 });
 
 test("copies .env, .env.local and a nested .env.test.local with their modes", async () => {
@@ -156,6 +158,60 @@ test("inside a layer path, the main checkout's file replaces the one the slot ho
   assert.equal(readFileSync(join(slot, ".layer/.env"), "utf8"), "FROM=main\n");
   assert.equal(modeOf(join(slot, ".layer/.env")), 0o600);
   assert.equal(readFileSync(join(slot, ".layer/bin"), "utf8"), "built", "nothing else in the layer is touched");
+});
+
+test("an env copy journal failure leaves the previous layer file intact", async () => {
+  const { main, slot } = fixture("lease-env-journal-");
+  write(main, ".env.local", "FROM=main\n");
+  const original = write(slot, ".env.local", "FROM=setup\n");
+  const result = await provisionEnvFiles(main, slot, {
+    layer: [".env.local"],
+    beforeCopy: () => { throw new Error("journal unavailable"); },
+  });
+  assert.deepEqual(result, { copied: [], failed: [{ path: ".env.local", reason: "journal unavailable" }] });
+  assert.equal(readFileSync(original, "utf8"), "FROM=setup\n");
+  assert.equal(readdirSync(slot).some(name => name.startsWith(".mission-env-copy-")), false);
+});
+
+test("a partial env copy never reaches its destination or the copy journal", async (t) => {
+  const { main, slot } = fixture("lease-env-partial-");
+  const source = write(main, ".env.local", "FROM=main\n");
+  const copyFile = fsPromises.copyFile;
+  t.mock.method(fsPromises, "copyFile", async (...args: Parameters<typeof copyFile>) => {
+    if (args[0] !== source) return copyFile(...args);
+    writeFileSync(args[1], "partial");
+    throw new Error("copy interrupted");
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const beforeCopy = t.mock.fn();
+
+  const result = await provisionEnvFiles(main, slot, { beforeCopy });
+  assert.deepEqual(result, { copied: [], failed: [{ path: ".env.local", reason: "copy interrupted" }] });
+  assert.equal(beforeCopy.mock.callCount(), 0);
+  assert.equal(existsSync(join(slot, ".env.local")), false);
+  assert.equal(readdirSync(slot).some(name => name.startsWith(".mission-env-copy-")), false);
+});
+
+test("provisioning skips an env destination on another volume", async (t) => {
+  const { main, slot } = fixture("lease-env-volume-");
+  write(main, "apps/web/.env", "FROM=main\n");
+  const original = write(slot, "apps/web/.env", "FROM=setup\n");
+  const lstat = fsPromises.lstat;
+  t.mock.method(fsPromises, "lstat", async (...args: Parameters<typeof lstat>) => {
+    const info = await lstat(...args);
+    if (args[0] === join(slot, "apps/web")) return Object.assign(info, { dev: Number(info.dev) + 1 });
+    return info;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const beforeCopy = t.mock.fn();
+
+  const result = await provisionEnvFiles(main, slot, { layer: ["apps/web"], beforeCopy });
+  assert.deepEqual(result.copied, []);
+  assert.match(result.failed[0]?.reason ?? "", /another volume is mounted/);
+  assert.equal(beforeCopy.mock.callCount(), 0);
+  assert.equal(readFileSync(original, "utf8"), "FROM=setup\n");
 });
 
 test("a main checkout with no env files provides none", async () => {

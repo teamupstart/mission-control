@@ -108,6 +108,17 @@ test("a malformed record reads as unknown, and an empty layer stays distinct fro
   for (const [id, , expected] of records) assert.deepEqual(store.slot(id)?.preparedLayer, expected, id);
 });
 
+test("raising an env ownership hold keeps the original quarantine time", () => {
+  seed("quarantine-time", null);
+  const quarantined = store.quarantine("quarantine-time", "observation", "Git did not answer", null, 10, 3);
+  assert.ok(quarantined);
+  const held = store.quarantine(quarantined.id, "env-ownership", "env ownership is unknown", null, 20, quarantined.version);
+  assert.ok(held);
+  assert.equal(held.quarantineCategory, "env-ownership");
+  assert.equal(held.quarantinedAt, 10);
+  assert.equal(held.updatedAt, 20);
+});
+
 test("a layer write at a stale version changes no column; a current one records or clears", () => {
   seed("layer-writes", null);
   db.prepare(`UPDATE worktree_slots SET deps_fingerprint = 'fp', deps_fingerprint_sha = 'sha', deps_installed_roots = 'roots'

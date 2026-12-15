@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, realpath, unlink } from "node:fs/promises";
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
+import { removeTree } from "../util/remove-tree.ts";
 import { listIgnoredTopLevel } from "./lease-output.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 
@@ -41,8 +42,8 @@ export interface EnvProvisionOptions {
   preservedPaths?: readonly string[];
   /** The main checkout's env files, already listed by `mainCheckoutEnvFiles`. */
   candidates?: readonly string[];
-  /** Remember an eligible destination before it is copied, so an interrupted copy can be cleaned up. */
-  beforeCopy?: (path: string) => void;
+  /** Record the completed copies and the next destination before publishing it. */
+  beforeCopy?: (paths: readonly string[]) => void;
 }
 
 /** `.env` or `.env.<anything>`, matched on the basename at any depth. */
@@ -136,7 +137,7 @@ async function copyableSource(mainCheckout: string, mainReal: string, relative: 
 }
 
 /** Look for legacy env files without treating dependency examples as lease configuration. */
-export async function hasUnrecordedEnvFiles(slot: string): Promise<boolean> {
+export async function hasUnrecordedEnvFiles(slot: string, mainCheckout: string): Promise<boolean> {
   const result = await isolatedGit(["ls-files", "--others", "-z", "--", ":(glob)**/.env", ":(glob)**/.env.*"], slot);
   if (!answered(result) || result.stderr || result.stdout.includes("�") ||
       (result.stdout && !result.stdout.endsWith("\0"))) {
@@ -145,6 +146,9 @@ export async function hasUnrecordedEnvFiles(slot: string): Promise<boolean> {
   const paths = result.stdout.split("\0").filter(Boolean);
   if (paths.length === 0) return false;
   if (paths.some(path => !path.endsWith("/.env.example"))) return true;
+  // A path the older producer could have copied needs review even inside an ignored directory.
+  const candidates = new Set(await mainCheckoutEnvFiles(mainCheckout));
+  if (paths.some(path => candidates.has(path))) return true;
 
   // Git can collapse a directory whose files are all ignored even if the directory itself
   // is not ignored. Check the enclosing directory once, so an ordinary project directory's
@@ -185,7 +189,7 @@ async function ignoredNewDirectory(slot: string, relative: string): Promise<stri
  * Make the slot directory that will hold `relative`. Every parent that already exists must be a
  * real directory that resolves inside the slot; a missing one is created, one level at a time.
  */
-async function slotParent(slot: string, slotReal: string, relative: string): Promise<void> {
+async function slotParent(slot: string, slotReal: string, relative: string, device: number): Promise<void> {
   const segments = relative.split("/").slice(0, -1);
   for (let depth = 1; depth <= segments.length; depth++) {
     const parent = join(slot, ...segments.slice(0, depth));
@@ -197,6 +201,7 @@ async function slotParent(slot: string, slotReal: string, relative: string): Pro
     if (info.isSymbolicLink() || !info.isDirectory()) {
       throw new Error(`${segments.slice(0, depth).join("/")} in the slot is not a real directory`);
     }
+    if (info.dev !== device) throw new Error("another volume is mounted on the path to the env file");
     const resolved = await realpath(parent);
     if (resolved !== slotReal && !resolved.startsWith(slotReal + sep)) {
       throw new Error(`${segments.slice(0, depth).join("/")} in the slot resolves outside the slot`);
@@ -213,9 +218,10 @@ async function slotParent(slot: string, slotReal: string, relative: string): Pro
  * - Skipped: a symbolic link or anything else that is not a regular file, a file over 1 MiB,
  *   one the slot's commit does not ignore, and an existing destination outside the prepared layer
  *   or covered by a preservation rule.
- * - Copied with `COPYFILE_EXCL`, then given the source's mode.
+ * - Staged privately with the source's mode, then published atomically on the slot's volume.
  *
- * Never throws. A file that could not be copied is reported in `failed` and skipped.
+ * Individual copy failures are reported and skipped. An unremovable staging directory fails the
+ * reservation, so the slot cannot be leased with partial copies inside it.
  */
 export async function provisionEnvFiles(mainCheckout: string, slot: string, options: EnvProvisionOptions = {}): Promise<EnvProvisionResult> {
   const layer = options.layer ?? [];
@@ -225,40 +231,51 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
   let candidates: string[];
   let slotReal: string;
   let mainReal: string;
+  let device: number;
   try {
     candidates = options.candidates ? [...options.candidates] : await mainCheckoutEnvFiles(mainCheckout);
     if (!candidates.length) return { copied, failed };
     mainReal = await realpath(mainCheckout);
     slotReal = await realpath(slot);
+    const slotInfo = await lstat(slot);
+    if (!slotInfo.isDirectory()) throw new Error("the slot is not a real directory");
+    device = slotInfo.dev;
   } catch (error) {
     return { copied, failed: [{ path: ".", reason: message(error) }] };
   }
-  for (const relative of candidates) {
-    const source = join(mainCheckout, relative);
-    const destination = join(slot, relative);
-    try {
-      const info = await copyableSource(mainCheckout, mainReal, relative);
-      if (!info) continue;
-      if (!(await slotIgnores(slot, relative))) continue;
-      const hidden = await ignoredNewDirectory(slot, relative);
-      if (hidden) {
-        failed.push({ path: relative, reason: `copying it would create ${hidden}/, which the slot ignores whole, so setup and claim output inside it could not be told apart from the copy` });
-        continue;
+  let staging: string | undefined;
+  try {
+    for (const [index, relative] of candidates.entries()) {
+      const source = join(mainCheckout, relative);
+      const destination = join(slot, relative);
+      try {
+        const info = await copyableSource(mainCheckout, mainReal, relative);
+        if (!info || !(await slotIgnores(slot, relative))) continue;
+        const hidden = await ignoredNewDirectory(slot, relative);
+        if (hidden) {
+          failed.push({ path: relative, reason: `copying it would create ${hidden}/, which the slot ignores whole, so setup and claim output inside it could not be told apart from the copy` });
+          continue;
+        }
+        await slotParent(slot, slotReal, relative, device);
+        const present = await lstatOrNull(destination);
+        if (present?.isDirectory() || (present && (preservedPaths.some((path) => within(relative, path)) ||
+            !layer.some((path) => within(relative, path))))) continue;
+        if (present && present.dev !== device) throw new Error("another volume is mounted at the env file");
+
+        staging ??= await mkdtemp(join(slot, ".mission-env-copy-"));
+        const staged = join(staging, String(index));
+        await copyFile(source, staged, constants.COPYFILE_EXCL);
+        await chmod(staged, info.mode & 0o7777);
+        options.beforeCopy?.([...copied, relative]);
+        if (present) await rename(staged, destination);
+        else await link(staged, destination);
+        copied.push(relative);
+      } catch (error) {
+        failed.push({ path: relative, reason: message(error) });
       }
-      await slotParent(slot, slotReal, relative);
-      const present = await lstatOrNull(destination);
-      if (present) {
-        if (present.isDirectory() || preservedPaths.some((path) => within(relative, path)) ||
-            !layer.some((path) => within(relative, path))) continue;
-        await unlink(destination);
-      }
-      options.beforeCopy?.(relative);
-      await copyFile(source, destination, constants.COPYFILE_EXCL);
-      copied.push(relative);
-      await chmod(destination, info.mode & 0o7777);
-    } catch (error) {
-      failed.push({ path: relative, reason: message(error) });
     }
+  } finally {
+    if (staging) await removeTree(staging);
   }
   return { copied, failed };
 }

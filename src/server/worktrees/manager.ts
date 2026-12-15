@@ -112,6 +112,7 @@ const MAX_SWEEP_MS = 604_800_000;
 const STOPPING_REASON = "the daemon is stopping, so no dependency claim can start";
 const STOPPED_REASON = "the daemon stopped during this slot's dependency claim, so nothing was granted";
 const INTERRUPTED_RETURN_RESIDUE = "Ignored files appeared in the slot after its interrupted reset, while exclusive access had lapsed. The slot stays unavailable and its files are kept.";
+const INTERRUPTED_PROVISIONING = "startup found an interrupted provisioning intent";
 
 /** Where a removed dependency seed staged its clones, inside the pool's directory. */
 const LEGACY_SEED_STAGING_DIRECTORY = ".seed-staging";
@@ -903,12 +904,13 @@ export class WorktreeManager {
     return savedPaths?.length ? { savedPaths } : undefined;
   }
 
-  private leaseResetOptions(commonDirectory: string, checkAccess: () => Promise<string | null>) {
+  private leaseResetOptions(commonDirectory: string, checkAccess: () => Promise<string | null>, envCopies?: readonly string[]) {
     const savedPaths = this.deps.resolvePolicy(commonDirectory).preservePaths;
     if (!savedPaths?.length) return undefined;
     const preservation = { savedPaths };
     return {
       ...preservation,
+      envCopies,
       beforeCheckout: async () => JSON.stringify(this.leasePreservation(commonDirectory)) !== JSON.stringify(preservation)
         ? "Pool preservation policy changed before reset. Retry with the saved settings."
         : await checkAccess(),
@@ -1682,7 +1684,7 @@ export class WorktreeManager {
         }
         if (leaseLayer) {
           if (claimWarning) await this.discardLeaseLayer(reservation, pool.gitCommonDirectory, leaseLayer);
-          else await this.recordLeaseLayer(reservation, leaseLayer, policy.preservePaths ?? []);
+          else await this.recordLeaseLayer(reservation, pool.gitCommonDirectory, leaseLayer);
         }
 
         // A claim step that modified a tracked file, or attached a branch, fails this proof and
@@ -1848,13 +1850,9 @@ export class WorktreeManager {
         throw new Error("the env copy paths could not be recorded");
       }
     };
-    const attempted: string[] = [];
     const provisioned = await provisionEnvFiles(mainCheckoutRoot, reservation.path, {
       ...options,
-      beforeCopy: (path) => {
-        attempted.push(path);
-        record(attempted);
-      },
+      beforeCopy: record,
     });
     // A completed reservation lists exactly the copies it wrote, including a known-empty list.
     record(provisioned.copied);
@@ -1899,14 +1897,14 @@ export class WorktreeManager {
   }
 
   /** Older leases have no provenance. Neither a matching source nor its absence proves a copy. */
-  private async unrecordedEnvRefusal(slot: WorktreeSlotRow): Promise<Extract<WorktreeReleaseResult, { outcome: "refused" }> | null> {
+  private async unrecordedEnvRefusal(slot: WorktreeSlotRow, pool: WorktreePoolRow): Promise<Extract<WorktreeReleaseResult, { outcome: "refused" }> | null> {
     if (Array.isArray(slot.leaseEnvCopies)) return null;
     let reason: string;
     if (slot.leaseEnvCopies === "invalid") {
       reason = "The slot has an invalid env copy record";
     } else {
       try {
-        if (!(await hasUnrecordedEnvFiles(slot.path))) return null;
+        if (!(await hasUnrecordedEnvFiles(slot.path, pool.mainCheckoutRoot))) return null;
         reason = "This older lease has untracked env files with unknown ownership. Inspect and preserve them outside the slot before retrying return.";
       } catch {
         reason = "The slot's untracked env files could not be verified. Retry return after checking the checkout.";
@@ -1917,14 +1915,16 @@ export class WorktreeManager {
   }
 
   /** Setup and the claim succeeded, or did not run: record what the slot keeps from now on. */
-  private async recordLeaseLayer(reservation: WorktreeSlotRow, layer: PreparedLeaseLayer, preservePaths: readonly string[]): Promise<void> {
+  private async recordLeaseLayer(reservation: WorktreeSlotRow, commonDirectory: string, layer: PreparedLeaseLayer): Promise<void> {
     try {
-      const after = await listIgnoredTopLevel(reservation.path);
-      // A layer path that this lease's copy wrote replaced what setup left there: it is lease
-      // output, never layer. A candidate that was skipped keeps setup's file, which stays layer.
-      // Every other layer path is recorded whole, whatever env files setup or the claim put inside.
-      const next = await nextPreparedLayer(reservation.path, { ...layer, previous: layer.previous ?? [], after, preservePaths });
-      if (!this.store.recordPreparedLayer(reservation.id, reservation.version, next)) throw new Error("the slot changed before its layer was recorded");
+      await withWorktreeCleanupLock(async () => {
+        const after = await listIgnoredTopLevel(reservation.path);
+        const preservePaths = this.deps.resolvePolicy(commonDirectory).preservePaths ?? [];
+        // A copy that replaced a layer file is lease output. A candidate that was skipped
+        // keeps setup's file, which stays in the layer.
+        const next = await nextPreparedLayer(reservation.path, { ...layer, previous: layer.previous ?? [], after, preservePaths });
+        if (!this.store.recordPreparedLayer(reservation.id, reservation.version, next)) throw new Error("the slot changed before its layer was recorded");
+      });
       this.publish();
     } catch (error) {
       // With an unknown layer the next lease reinstalls, keeping the configured paths.
@@ -1965,7 +1965,7 @@ export class WorktreeManager {
       return { outcome: "outcomeUnknown", reason: result.reason };
     };
     return withWorktreeCleanupLock(async () => {
-      const unrecorded = await this.unrecordedEnvRefusal(returning);
+      const unrecorded = await this.unrecordedEnvRefusal(returning, pool);
       if (unrecorded) return unrecorded;
       const envPaths = returning.leaseEnvCopies ?? [];
       let beforeEnvCleanup: string[] | undefined;
@@ -2499,7 +2499,7 @@ export class WorktreeManager {
     const recheck = async () => await checkAccess() ?? await options.beforeReset?.() ??
       this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy);
     if ((leaseOwned || slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) && !Array.isArray(slot.leaseEnvCopies)) {
-      const unrecorded = await this.unrecordedEnvRefusal(slot);
+      const unrecorded = await this.unrecordedEnvRefusal(slot, pool);
       if (unrecorded) return unrecorded;
       const blocker = await recheck();
       if (blocker) return { outcome: "refused", reason: blocker };
@@ -2528,7 +2528,8 @@ export class WorktreeManager {
     if (!returning) return { outcome: "outcomeUnknown", reason: "return intent could not be persisted" };
     let reset: Awaited<ReturnType<WorktreeGit["reset"]>>;
     try {
-      const leaseReset = leaseOwned ? this.leaseResetOptions(pool.gitCommonDirectory, recheck) : undefined;
+      const leaseReset = leaseOwned ? this.leaseResetOptions(pool.gitCommonDirectory, recheck,
+        Array.isArray(envCopies) ? envCopies : undefined) : undefined;
       reset = await this.deps.git.reset(slot.path, target.value, leaseReset ??
         this.resetOptions(returning, target.value, sweepPolicy, expected?.omittedPaths,
           sweepPolicy ? entries => this.sweepSlot(returning, pool, target.value, sweepPolicy,
@@ -2611,7 +2612,7 @@ export class WorktreeManager {
     try {
       if (!target || !SHA.test(target)) return { outcome: "refused", reason: "interrupted return has no exact target HEAD" };
       if (leaseOwned || slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) {
-        const unrecorded = await this.unrecordedEnvRefusal(slot);
+        const unrecorded = await this.unrecordedEnvRefusal(slot, pool);
         if (unrecorded) return unrecorded;
       }
       const blocker = await verify(resumeCleanup);
@@ -3183,7 +3184,14 @@ export class WorktreeManager {
         }
 
         if (slot.state === "provisioning") {
-          reject("transition", "startup found an interrupted provisioning intent");
+          if (leaseOwnedSlotState()) {
+            const unrecorded = await this.unrecordedEnvRefusal(slot, pool);
+            if (unrecorded) {
+              errors.push(`slot ${slot.ordinal}: ${unrecorded.reason}`);
+              continue;
+            }
+          }
+          reject("transition", INTERRUPTED_PROVISIONING);
           continue;
         }
         if (slot.state === "pruning") {
@@ -3200,7 +3208,7 @@ export class WorktreeManager {
           if (leaseOwnedSlotState() && inspection.value.dirty) {
             // A return started before the upgrade can already contain unignored env files.
             // Hold them before the dirty-checkout branch can schedule a rebuild.
-            const unrecorded = await this.unrecordedEnvRefusal(slot);
+            const unrecorded = await this.unrecordedEnvRefusal(slot, pool);
             if (unrecorded) {
               errors.push(`slot ${slot.ordinal}: ${unrecorded.reason}`);
               continue;
@@ -3620,8 +3628,9 @@ export class WorktreeManager {
       if (inspection.value.path !== slot.path || inspection.value.commonDirectory !== pool.gitCommonDirectory) {
         return { outcome: "refused", reason: "slot repository ownership is not proven" };
       }
-      if ((authority || input.refuseMounts) && leaseOwnedSlotState() && slot.activeLeaseId !== null) {
-        const unrecorded = await this.unrecordedEnvRefusal(slot);
+      if ((authority || input.refuseMounts) && leaseOwnedSlotState() &&
+          (slot.activeLeaseId !== null || slot.quarantineReason === INTERRUPTED_PROVISIONING || slot.leaseEnvCopies === "invalid")) {
+        const unrecorded = await this.unrecordedEnvRefusal(slot, pool);
         if (unrecorded) return unrecorded;
       }
       if (inspection.value.dirty && !input.allowDirty) {

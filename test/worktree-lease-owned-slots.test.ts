@@ -369,6 +369,33 @@ test("return keeps a newly created ignored path covered by a preservation rule s
   assert.equal((await m.release(reused)).outcome, "released");
 });
 
+test("a preservation rule removed during a claim does not promote an old cache to the prepared layer", async () => {
+  const fixture = repository("lease-owned-policy-during-claim-");
+  const initial = manager();
+  const first = leased(await acquire(initial, fixture.clone, fixture.sha, "manual", "seed")).lease;
+  assert.equal((await initial.release(first)).outcome, "released");
+  const cache = join(first.path, ".tools/cache");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, "data"), "old cache");
+  let preservePaths: readonly string[] = [".tools/cache"];
+  const m = manager({}, {
+    resolvePolicy: () => ({
+      enabled: true, maxSlots: 1, setupArgv: null, preservePaths,
+      claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }),
+    }),
+  });
+  const result = await m.acquire({
+    repositoryPath: fixture.clone, baseSha: fixture.sha, owner: { kind: "task", key: "claim" }, runClaim: true,
+    onClaimStart: () => { preservePaths = []; },
+  });
+  const next = leased(result).lease;
+  assert.equal(next.slotId, first.slotId);
+  assert.equal(existsSync(cache), true, "the former rule kept this directory before the claim");
+  assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
+  assert.equal((await m.release(next)).outcome, "released");
+  assert.equal(existsSync(cache), false);
+});
+
 test("saved paths survive ignore-rule changes at return and reuse", async () => {
   const fixture = repositoryWithEnv("lease-owned-preserve-ignore-change-");
   writeFileSync(join(fixture.clone, ".env.local"), "FROM=main\n");
@@ -421,6 +448,38 @@ test("return refuses a target that would overwrite a saved path during checkout"
   assert.equal(onlySlot(m).state, "leased");
   assert.equal(onlySlot(m).activeLeaseId, lease.leaseId);
   assert.equal(readFileSync(saved, "utf8"), "keep cache\n");
+});
+
+test("return lets checkout track a recorded env copy without overwriting a preserved neighbor", async () => {
+  const fixture = repositoryWithEnv("lease-owned-env-checkout-conflict-");
+  const gitignore = join(fixture.clone, ".gitignore");
+  const ignores = readFileSync(gitignore, "utf8");
+  writeFileSync(gitignore, ignores.replace("deps/\n", ""));
+  mkdirSync(join(fixture.clone, "deps"));
+  writeFileSync(join(fixture.clone, "deps/.env.local"), "FROM=main\n");
+  writeFileSync(join(fixture.clone, ".env.local"), "FROM=main\n");
+  const m = manager({ preservePaths: [".env.local", "deps"] });
+  const seed = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "seed")).lease;
+  assert.equal((await m.release(seed)).outcome, "released");
+  mkdirSync(join(seed.path, "deps"));
+  const neighbor = join(seed.path, "deps/cache");
+  writeFileSync(neighbor, "preserved");
+
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "with-copies")).lease;
+  assert.deepEqual(onlySlot(m).leaseEnvCopies, [".env.local", "deps/.env.local"]);
+  mkdirSync(join(fixture.origin, "deps"));
+  const target = advance(fixture, {
+    ".gitignore": ignores.replace(".env.*\n", "").replace("deps/\n", "").concat("deps/cache\n"),
+    ".env.local": "FROM=tracked-root\n",
+    "deps/.env.local": "FROM=tracked-dep\n",
+  });
+
+  const returned = await m.release(lease);
+  assert.equal(returned.outcome, "released", JSON.stringify(returned));
+  assert.equal(onlySlot(m).currentHeadSha, target);
+  assert.equal(readFileSync(join(lease.path, ".env.local"), "utf8"), "FROM=tracked-root\n");
+  assert.equal(readFileSync(join(lease.path, "deps/.env.local"), "utf8"), "FROM=tracked-dep\n");
+  assert.equal(readFileSync(neighbor, "utf8"), "preserved");
 });
 
 test("a failing claim clears the layer around configured paths and grants the lease with its warning", async (t) => {
@@ -1066,6 +1125,57 @@ test("an upgraded lease returns with its env example in an ignored dependency tr
   const next = leased(await acquire(m, fixture.clone, fixture.sha, "check", "next-check")).lease;
   assert.equal(next.slotId, lease.slotId);
   assert.equal(readFileSync(example, "utf8"), "PLACEHOLDER=example\n");
+});
+
+test("an older lease holds an ignored env example that the main checkout could have supplied", async (t) => {
+  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+  const fixture = repositoryWithEnv("lease-owned-example-source-");
+  const gitignore = join(fixture.clone, ".gitignore");
+  writeFileSync(gitignore, readFileSync(gitignore, "utf8").replace("deps/\n", ""));
+  mkdirSync(join(fixture.clone, "deps"));
+  writeFileSync(join(fixture.clone, "deps/.env.example"), "FROM=main\n");
+  const m = manager({ preservePaths: ["deps"] });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "check", "legacy")).lease;
+  db.prepare("UPDATE worktree_slots SET lease_env_copies = NULL WHERE id = ?").run(lease.slotId);
+  mkdirSync(join(lease.path, "deps"));
+  const example = join(lease.path, "deps/.env.example");
+  writeFileSync(example, "FROM=slot\n");
+
+  setLeaseOwned(true);
+  const returned = await m.release(lease, { ownerAuthorized: true });
+  assert.equal(returned.outcome, "refused", JSON.stringify(returned));
+  assert.equal(onlySlot(m).quarantineCategory, "env-ownership");
+  assert.equal(onlySlot(m).activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(example, "utf8"), "FROM=slot\n");
+});
+
+test("unattended rebuild keeps unverified env files after startup clears an interrupted reservation", async (t) => {
+  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+  const fixture = repositoryWithEnv("lease-owned-interrupted-env-");
+  const m = manager();
+  const seed = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "seed")).lease;
+  assert.equal((await m.release(seed)).outcome, "released");
+  const idle = onlySlot(m);
+  const reservation = m.store.reserveAvailable({
+    slotId: idle.id, version: idle.version, requestedHeadSha: fixture.sha, leaseId: "interrupted",
+    ownerKind: "manual", ownerKey: "interrupted", now: Date.now(),
+  });
+  assert.ok(reservation);
+  assert.equal(reservation.leaseEnvCopies, null);
+  const env = join(seed.path, ".env.local");
+  writeFileSync(env, "FROM=interrupted\n");
+  await m.reconcile();
+  const interrupted = onlySlot(m);
+  assert.equal(interrupted.quarantineCategory, "transition");
+  assert.equal(interrupted.activeLeaseId, null);
+
+  setLeaseOwned(true);
+  await m.rebuildQuarantined();
+  const held = onlySlot(m);
+  assert.equal(held.id, idle.id);
+  assert.equal(held.quarantineCategory, "env-ownership");
+  assert.equal(held.quarantinedAt, interrupted.quarantinedAt);
+  assert.equal(readFileSync(env, "utf8"), "FROM=interrupted\n");
 });
 
 /** Installs `deps/a` with a shipped `deps/a/.env.example`, and `deps/newpkg` too while `lock.txt` says v2. */

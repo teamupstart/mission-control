@@ -817,9 +817,8 @@ export class WorktreeStore {
 
   /**
    * The one transition into quarantine. A slot already quarantined is refused rather than
-   * rewritten, so its first reason, category and time stand: a later observation can never
-   * relabel a positively unsafe slot as a recoverable one, and `quarantined_at` is only ever
-   * the moment it entered. A never-granted reservation may be cancelled in this same CAS,
+   * rewritten, except when new evidence raises an env ownership hold. Its first quarantine
+   * time always stands. A never-granted reservation may be cancelled in this same CAS,
    * but only while still provisioning at its expected version under that exact lease.
    */
   quarantine(
@@ -848,7 +847,8 @@ export class WorktreeStore {
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET state = 'quarantined', version = version + 1,
-           quarantine_reason = ?, quarantine_category = ?, quarantined_at = ?,
+           quarantine_reason = ?, quarantine_category = ?,
+           quarantined_at = CASE WHEN state = 'quarantined' THEN quarantined_at ELSE ? END,
            last_error = ?, updated_at = ?, current_head_sha = COALESCE(?, current_head_sha)
            ${reservationClear}
          WHERE ${where} AND ${stateCheck}

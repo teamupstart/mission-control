@@ -7,7 +7,7 @@ import { bundleWhatsNewReleaseDaemon } from "../fixtures/feature-flags-build.ts"
 import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import { expectRowStatus, openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 import { expect, test } from "../fixtures/test.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // The nine voice flags are default-on. An install that never chose gets Settings > Voice, the
 // Setup family and the spoken-reply settings, and nothing listens, downloads or speaks: this
@@ -58,10 +58,13 @@ test("an untouched install has voice on and inert: Settings, Setup and spoken re
   await openVoiceTab(page, "Spoken replies");
   const replies = page.getByRole("region", { name: "Spoken replies" });
   await expect(replies.getByRole("checkbox", { name: "Speak replies aloud" })).toBeChecked();
+  await openSpokenRepliesSection(page, "Names & captions");
   await expect(replies.getByRole("checkbox", { name: "Speaker overlay" })).toBeChecked();
   await expect(replies.getByRole("checkbox", { name: "Live captions" })).not.toBeChecked();
+  await openSpokenRepliesSection(page, "Answers");
   await expect(replies.getByLabel("Spoken answer length")).toBeVisible();
-  await expect(replies.getByRole("group", { name: "Replies in the inbox" })).toBeVisible();
+  await openSpokenRepliesSection(page, "Inbox replies");
+  await expect(replies.getByRole("tabpanel", { name: "Inbox replies" })).toBeVisible();
   await capture(page, "settings-voice-spoken-replies");
 
   // Setup: the voice family is optional, and the speech model waits for Download.

@@ -108,7 +108,7 @@ Spotlight tours start at their first stop. Practice voice resumes where you left
 
 After an upgrade, Mission Control asks once what sessions should call you. Close the prompt
 to keep **Commander**, or save a name. Change [Your name](docs/voice.md#your-name) later in
-**Settings > Setup** or **Voice > Spoken replies**.
+**Settings > Setup** or **Voice > Spoken replies > Names & captions**.
 
 ## Push-to-talk conversations
 

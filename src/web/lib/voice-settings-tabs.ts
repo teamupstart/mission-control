@@ -1,3 +1,7 @@
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
+
 /**
  * Settings > Voice is one category with five tabs, one per job. The status line sits above
  * them, so `voice/mode` belongs to no tab. Every other `voice/*` anchor lives on exactly one
@@ -37,7 +41,7 @@ export const VOICE_SETTINGS_TABS = [
   {
     id: "replies",
     label: "Spoken replies",
-    hint: "The voice that speaks questions aloud, and answering forms by voice",
+    hint: "What is spoken aloud, in which voice, when agents answer and announce, and where replies are filed",
     anchors: ["voice/spoken-replies", "voice/speech-speed", "voice/focus-spoken", "voice/hold-during-calls", "voice/answer-length", "voice/inbox-announcements", "voice/replies-in-inbox", "voice/plan-forms"],
   },
   {
@@ -59,4 +63,58 @@ export type VoiceSettingsTabId = (typeof VOICE_SETTINGS_TABS)[number]["id"];
 /** The tab a deep link must show before its control can be found, or null when no tab holds it. */
 export function voiceTabForAnchor(anchor: string): VoiceSettingsTabId | null {
   return VOICE_SETTINGS_TABS.find((tab) => (tab.anchors as readonly string[]).includes(anchor))?.id ?? null;
+}
+
+/**
+ * The Spoken replies tab shows one section at a time, chosen from its own row of section tabs.
+ * Each section answers one question a person comes with, and every anchor drawn inside the tab
+ * lives in exactly one section, so a deep link opens the section that holds its control.
+ * `voice/spoken-replies` names the whole tab and keeps the section already shown.
+ *
+ * `flags` are the previews a section needs: a section whose previews are off is not offered.
+ * Rows inside an offered section that need further previews are hidden by the section itself.
+ */
+export const SPOKEN_REPLIES_SECTIONS = [
+  {
+    id: "playback",
+    label: "Playback",
+    description: "Whether replies are spoken, in which voice and how fast.",
+    anchors: ["voice/speech-speed", "voice/hold-during-calls"],
+    flags: [],
+  },
+  {
+    id: "answers",
+    label: "Answers",
+    description: "When the session or resident you asked answers aloud, and answering forms by voice.",
+    anchors: ["voice/answer-length", "voice/plan-forms"],
+    flags: [],
+  },
+  {
+    id: "announcements",
+    label: "Announcements",
+    description: "What sessions and residents say without being asked: progress on your task and new inbox items.",
+    anchors: ["voice/inbox-announcements"],
+    flags: [VOICE_SPOKEN_REPLIES_FLAG],
+  },
+  {
+    id: "inbox",
+    label: "Inbox replies",
+    description: "Where a written reply goes when it was not fully spoken, and how long it is kept.",
+    anchors: ["voice/replies-in-inbox"],
+    flags: [VOICE_SPOKEN_REPLIES_FLAG, VOICE_INBOX_REPLIES_FLAG],
+  },
+  {
+    id: "names",
+    label: "Names & captions",
+    description: "What sessions call you, how speakers are named, and the speaker overlay.",
+    anchors: ["voice/focus-spoken"],
+    flags: [],
+  },
+] as const satisfies readonly { id: string; label: string; description: string; anchors: readonly string[]; flags: readonly FeatureFlagId[] }[];
+
+export type SpokenRepliesSectionId = (typeof SPOKEN_REPLIES_SECTIONS)[number]["id"];
+
+/** The Spoken replies section a deep link must show, or null when no section holds the anchor. */
+export function spokenRepliesSectionForAnchor(anchor: string): SpokenRepliesSectionId | null {
+  return SPOKEN_REPLIES_SECTIONS.find((section) => (section.anchors as readonly string[]).includes(anchor))?.id ?? null;
 }

@@ -8,7 +8,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test as base } from "../fixtures/test.ts";
 import { setupCards } from "../fixtures/voice-cards.ts";
 import { beSpeaker, startModelServer, type ModelServer } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { downloadSpeakerVoices, openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // Voice practice's "Hear the answer" step (docs/voice.md, "Voice practice"), heard end to end: the
 // operator says "Echo, what time is it on the moon? Answer aloud." through the fixture listener,
@@ -112,11 +112,11 @@ test("Echo's answer on Hear the answer is written only with Speak replies aloud 
   };
   try {
     await test.step("Direct answers is on, the Mission Control voices are downloaded, and Speak replies aloud is turned off", async () => {
-      await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+      await openSpokenRepliesSection(page, "Answers", daemon.baseURL);
       const replies = page.getByRole("region", { name: "Spoken replies" });
       await expect(replies.getByRole("checkbox", { name: "Direct answers" })).toBeChecked();
-      await replies.getByRole("button", { name: /^Download/ }).click();
-      await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+      await downloadSpeakerVoices(page);
+      await openSpokenRepliesSection(page, "Playback");
       const aloud = page.getByRole("checkbox", { name: "Speak replies aloud" });
       await expect(aloud).toBeChecked();
       await aloud.uncheck();

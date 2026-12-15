@@ -10,7 +10,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { beSpeaker, sayAccepted, startModelServer, type ModelServer } from "../fixtures/voice.ts";
 import { setupCards } from "../fixtures/voice-cards.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { downloadSpeakerVoices, openVoiceTab } from "../fixtures/voice-settings.ts";
 import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 
@@ -154,9 +154,7 @@ speaking("a resend queued behind the resident's turn, recalled into its composer
   const profile = await setupBugfix(page, daemon);
   const speaker = await beSpeaker(daemon);
   await openVoiceTab(page, "Spoken replies", daemon.baseURL);
-  const replies = page.getByRole("region", { name: "Spoken replies" });
-  await replies.getByRole("button", { name: /^Download/u }).click();
-  await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+  await downloadSpeakerVoices(page);
   const run = await launch(daemon, profile, "resend-resident-recall");
   const { sessionId, deliveries } = await residentSession(daemon);
   // The resident is mid-turn, so the resend waits in its queue.

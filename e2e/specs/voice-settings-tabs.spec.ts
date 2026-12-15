@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { enableVoice } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // Settings > Voice, organised as the operator-selected "Tabs by job" design: the mode line stays
 // above five tabs (Listening, Names & routing, Spoken replies, On screen, Recently heard), each
@@ -72,6 +72,7 @@ test("each Voice tab holds one job's controls, below a status line every tab sha
   await openVoiceTab(page, "Spoken replies");
   const replies = panel(page, "Spoken replies");
   await expect(replies.getByRole("region", { name: "Spoken replies" }).getByRole("combobox", { name: "Voice" })).toBeVisible();
+  await openSpokenRepliesSection(page, "Answers");
   const planForms = replies.getByRole("checkbox", { name: "Plan forms by voice" });
   await expect(planForms).toBeChecked();
   await planForms.uncheck();
@@ -90,7 +91,7 @@ test("each Voice tab holds one job's controls, below a status line every tab sha
   await capture(page, "recently-heard");
 
   // A change made on one tab is still there after visiting the others.
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await expect(page.getByRole("checkbox", { name: "Plan forms by voice" })).not.toBeChecked();
 });
 
@@ -164,6 +165,7 @@ test("a settings search result opens the Voice tab that holds its control and fl
 
   await search("Plan forms by voice", /^Plan forms by voice, setting/);
   await expect(tab(page, "Spoken replies")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tablist", { name: "Spoken replies sections" }).getByRole("tab", { name: "Answers" })).toHaveAttribute("aria-selected", "true");
   const planForms = page.locator('[data-anchor="voice/plan-forms"]');
   await expect(planForms).toBeVisible();
   await expect(planForms).toHaveClass(/settings-flash/);

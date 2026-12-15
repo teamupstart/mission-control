@@ -442,7 +442,7 @@ On a terminal the command prints what the matching dashboard dialog tells the op
 
 `mctl complete` states what the Complete dialog states: that the task is marked done and the session closed, what happens to the worktrees, what completing does to the task's pull request (it leaves it as it is and never merges or closes it), and each task waiting on this one, which stays blocked until a pull request from this work is merged. For a resident it also describes the retro, which completing skips.
 
-`-y` or `--yes` skips the prompt anywhere. When stdin or stdout is piped and `--yes` is absent, the command exits 2 without sending an end request. The refusal names the session once and ends with `Pass --yes to go ahead`.
+`-y` or `--yes` skips the prompt anywhere. Without `--yes`, the command exits 2 before sending an end request if either stdin or stdout lacks a terminal, including when stdout is redirected to a log file. The refusal names the session once and ends with `Pass --yes to go ahead`.
 
 ### The Complete dialog's choices
 

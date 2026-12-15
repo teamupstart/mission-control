@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { VoiceCard } from "../src/shared/voice-routing.ts";
-import { receiveVoiceCard, refineVoiceCardClock, VOICE_CARD_CLOCK_TIGHT_MS, VoiceCardClock } from "../src/web/lib/voice-card-clock.ts";
+import { receiveVoiceCard, refineVoiceCardClock, VOICE_CARD_CLOCK_TIGHT_MS, VoiceCardClock, voiceCountdownSeconds } from "../src/web/lib/voice-card-clock.ts";
 
 test("a reconnect and a clock refinement share the first receipt's cap for the same window", () => {
   const card: VoiceCard = { id: "one", state: "pending", deadline: 24_000, windowMs: 4000,
@@ -106,4 +106,43 @@ test("an abort during a refinement pause ends it without another sample or repor
   assert.equal(ended, true, "the pause outlived its abort");
   assert.equal(samples, 1);
   assert.equal(reports, 1);
+});
+
+test("voiceCountdownSeconds caps fractional windows at their length while retaining whole-second behavior", () => {
+  assert.equal(voiceCountdownSeconds(500, 500), 0.5);
+  assert.equal(voiceCountdownSeconds(250, 500), 0.5);
+  assert.equal(voiceCountdownSeconds(1, 500), 0.5);
+  assert.equal(voiceCountdownSeconds(900, 500), 0.5);
+  assert.equal(voiceCountdownSeconds(0, 500), 0);
+  assert.equal(voiceCountdownSeconds(-50, 500), 0);
+
+  assert.equal(voiceCountdownSeconds(1000, 1000), 1);
+  assert.equal(voiceCountdownSeconds(500, 1000), 1);
+  assert.equal(voiceCountdownSeconds(1, 1000), 1);
+  assert.equal(voiceCountdownSeconds(0, 1000), 0);
+
+  assert.equal(voiceCountdownSeconds(1500, 1500), 1.5);
+  assert.equal(voiceCountdownSeconds(1001, 1500), 1.5);
+  assert.equal(voiceCountdownSeconds(1000, 1500), 1);
+  assert.equal(voiceCountdownSeconds(500, 1500), 1);
+  assert.equal(voiceCountdownSeconds(0, 1500), 0);
+
+  assert.equal(voiceCountdownSeconds(4500, 4000), 4);
+  assert.equal(voiceCountdownSeconds(3001, 4000), 4);
+  assert.equal(voiceCountdownSeconds(3000, 4000), 3);
+  assert.equal(voiceCountdownSeconds(500, 4000), 1);
+  assert.equal(voiceCountdownSeconds(0, 4000), 0);
+
+  assert.equal(voiceCountdownSeconds(500), 1);
+  assert.equal(voiceCountdownSeconds(1500), 2);
+  assert.equal(voiceCountdownSeconds(0), 0);
+});
+
+test("receiveVoiceCard caps a half-second cancel window at 500 ms from first receipt", () => {
+  const card: VoiceCard = { id: "half", state: "pending", deadline: 20_500, windowMs: 500,
+    parts: [], candidates: [], openQuestions: 0, reason: "exact" };
+  const first = receiveVoiceCard(card, { receivedAt: 1000, offset: -19_000, uncertain: true });
+  assert.equal(first.localDeadline, 1500);
+  const refined = receiveVoiceCard(first, { receivedAt: 1100, offset: -19_150, uncertain: false }, first);
+  assert.equal(refined.localDeadline, 1350);
 });

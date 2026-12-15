@@ -62,11 +62,16 @@ test("config snapshots advance across a cancel-window edit at the same provider 
     return await result.json() as { config: { cancelWindow: { seconds: number } }; providerRevision: string; snapshotOrder: number };
   };
   const before = await snapshot();
+  assert.equal((await json("/api/voice/config", "PUT", { cancelWindow: { seconds: 0.5 } })).status, 200);
+  const half = await snapshot();
+  assert.equal(half.config.cancelWindow.seconds, 0.5);
+  assert.equal(before.providerRevision, half.providerRevision);
+  assert.ok(before.snapshotOrder < half.snapshotOrder);
   assert.equal((await json("/api/voice/config", "PUT", { cancelWindow: { seconds: 8 } })).status, 200);
   const after = await snapshot();
   assert.equal(after.config.cancelWindow.seconds, 8);
   assert.equal(before.providerRevision, after.providerRevision);
-  assert.ok(before.snapshotOrder < after.snapshotOrder);
+  assert.ok(half.snapshotOrder < after.snapshotOrder);
 });
 
 test("with the flag off every route answers 404, writes nothing, and the snapshot has no voice", async () => {
@@ -747,15 +752,25 @@ test("PUT applies a patch, merges the cancel window per key, and persists it", a
   assert.deepEqual((await (await json("/api/voice/config")).json() as { config: unknown }).config, config);
 });
 
-test("PUT accepts the cancel window's limits, 1 and 30 seconds, and persists each", async () => {
-  for (const seconds of [1, 30]) {
-    const response = await json("/api/voice/config", "PUT", { cancelWindow: { seconds } });
+test("PUT accepts the cancel window's limits, 0.5, 1, 1.5 and 30 seconds, persists across reload, and keeps saved duration when Off", async () => {
+  for (const seconds of [0.5, 1, 1.5, 30]) {
+    const response = await json("/api/voice/config", "PUT", { cancelWindow: { enabled: true, seconds } });
     assert.equal(response.status, 200, `${seconds} seconds`);
     const { config } = await response.json() as { config: typeof VOICE_CONFIG_DEFAULTS };
     assert.deepEqual(config.cancelWindow, { enabled: true, seconds });
     assert.deepEqual((getAppConfig(APP_CONFIG_ENTRIES.voice) as typeof VOICE_CONFIG_DEFAULTS).cancelWindow, { enabled: true, seconds });
+    const reopened = new DatabaseSync(join(home, "harness.db"), { readOnly: true });
+    try {
+      const row = reopened.prepare("SELECT value FROM app_config WHERE key = ?").get(APP_CONFIG_ENTRIES.voice.key);
+      assert.deepEqual(VoiceConfigSchema.parse(JSON.parse(String(row?.value))).cancelWindow, { enabled: true, seconds });
+    } finally { reopened.close(); }
+    reloadVoiceConfig();
     assert.deepEqual((await (await json("/api/voice/config")).json() as { config: typeof VOICE_CONFIG_DEFAULTS }).config.cancelWindow, { enabled: true, seconds });
   }
+  assert.equal((await json("/api/voice/config", "PUT", { cancelWindow: { seconds: 0.5 } })).status, 200);
+  assert.equal((await json("/api/voice/config", "PUT", { cancelWindow: { enabled: false } })).status, 200);
+  reloadVoiceConfig();
+  assert.deepEqual((await (await json("/api/voice/config")).json() as { config: typeof VOICE_CONFIG_DEFAULTS }).config.cancelWindow, { enabled: false, seconds: 0.5 });
 });
 
 test("a stored voice config this build cannot read reads as the defaults and is left as stored", async () => {
@@ -842,7 +857,19 @@ test("with the flag off GET /api/ui/config has no voice field and a ui.voice wri
 });
 
 test("PUT refuses an empty patch, an unknown field and an out-of-range value, writing nothing", async () => {
-  for (const body of [{}, { loudness: 11 }, { cancelWindow: { seconds: 0 } }, { cancelWindow: { seconds: 31 } }, { whenUnsure: "guess" }, { decisionProvider: "acme" }]) {
+  for (const body of [
+    {},
+    { loudness: 11 },
+    { cancelWindow: { seconds: 0 } },
+    { cancelWindow: { seconds: -0.5 } },
+    { cancelWindow: { seconds: 0.25 } },
+    { cancelWindow: { seconds: 0.4 } },
+    { cancelWindow: { seconds: 1.2 } },
+    { cancelWindow: { seconds: 30.5 } },
+    { cancelWindow: { seconds: 31 } },
+    { whenUnsure: "guess" },
+    { decisionProvider: "acme" },
+  ]) {
     const response = await json("/api/voice/config", "PUT", body);
     assert.equal(response.status, 400, JSON.stringify(body));
   }

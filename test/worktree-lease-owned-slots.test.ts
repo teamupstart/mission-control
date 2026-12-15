@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { afterEach, test, type TestContext } from "node:test";
 import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
@@ -595,6 +597,54 @@ test("return removes env copies matched by preservation rules while keeping thei
   assert.equal(existsSync(join(lease.path, "deps/.env")), false);
   assert.equal(readFileSync(join(lease.path, "deps/saved.txt"), "utf8"), "retained dependency");
   assert.equal(onlySlot(m).state, "available");
+});
+
+test("exclusive return logs an env-copy unlink failure and withholds the slot", async (t) => {
+  const fixture = repositoryWithEnv("lease-owned-env-return-failure-");
+  writeFileSync(join(fixture.clone, ".env.local"), "ROOT=fixture\n");
+  const m = manager({ preservePaths: [".env.local"] });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  const copy = join(lease.path, ".env.local");
+  assert.equal(readFileSync(copy, "utf8"), "ROOT=fixture\n");
+
+  const events: Array<Record<string, unknown>> = [];
+  t.mock.method(console, "info", (line: string) => {
+    if (line.startsWith("[worktrees] ")) events.push(JSON.parse(line.slice("[worktrees] ".length)));
+  });
+  // Inject an unlink error only at the known copy, independent of the test user's permissions.
+  const unlink = fsPromises.unlink;
+  const fault = t.mock.method(fsPromises, "unlink", async (path: Parameters<typeof unlink>[0]) => {
+    if (path === copy) throw Object.assign(new Error("fixture denied unlink"), { code: "EACCES" });
+    await unlink(path);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await m.release(lease, { ownerAuthorized: true });
+    assert.equal(result.outcome, "outcomeUnknown", JSON.stringify(result));
+    assert.equal(fault.mock.calls.filter(call => call.arguments[0] === copy).length, 1,
+      "return attempted to unlink the known copy");
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const slot = onlySlot(m);
+  assert.deepEqual(events.filter(event => event.event === "env_provision_failed"), [{
+    event: "env_provision_failed",
+    poolId: lease.poolId,
+    slotOrdinal: slot.ordinal,
+    reason: ".env.local could not be checked or removed at return",
+    detail: "fixture denied unlink",
+  }]);
+  assert.equal(readFileSync(copy, "utf8"), "ROOT=fixture\n");
+  assert.equal(slot.state, "quarantined");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+
+  const next = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-2")).lease;
+  assert.notEqual(next.slotId, lease.slotId);
+  assert.notEqual(next.path, lease.path);
+  assert.equal(m.store.slot(lease.slotId)?.state, "quarantined");
+  assert.equal(readFileSync(copy, "utf8"), "ROOT=fixture\n");
 });
 
 test("with the flag off, no env file is copied into a lease", async (t) => {

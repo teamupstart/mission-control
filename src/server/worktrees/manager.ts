@@ -42,7 +42,7 @@ import {
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
-import { cleanupEnvCopies, copyableEnvFiles, mainCheckoutEnvFiles, provisionEnvFiles } from "./lease-env.ts";
+import { cleanupEnvCopies, hasUntrackedEnvFiles, mainCheckoutEnvFiles, provisionEnvFiles } from "./lease-env.ts";
 import { ignoredSweepMode, leaseOwnedSlotState, type NativeReturnTarget, type NativeReturnRetention } from "./native-lease-return.ts";
 import {
   deleteLeaseOutput,
@@ -84,6 +84,7 @@ import {
   type WorktreeOccupancy,
 } from "./occupancy.ts";
 import {
+  ENV_COPY_OWNERSHIP_QUARANTINE,
   WORKTREE_SLOT_STATES,
   WorktreeStore,
   countsTowardCapacity,
@@ -1846,7 +1847,7 @@ export class WorktreeManager {
   ): Promise<Extract<WorktreeReleaseResult, { outcome: "refused" | "outcomeUnknown" }> | null> {
     if (paths === "invalid") {
       const reason = "The slot has an invalid env copy record";
-      this.quarantine(slot, "observation", reason);
+      this.quarantine(slot, ENV_COPY_OWNERSHIP_QUARANTINE, reason);
       return { outcome: "outcomeUnknown", reason };
     }
     if (!paths.length) return null;
@@ -1868,6 +1869,24 @@ export class WorktreeManager {
       this.logSlot(slot, "env_copies_removed", "env file copies leave with their lease", JSON.stringify({ paths: env.copies }));
     }
     return null;
+  }
+
+  /** Older leases have no provenance. Neither a matching source nor its absence proves a copy. */
+  private async unrecordedEnvRefusal(slot: WorktreeSlotRow): Promise<Extract<WorktreeReleaseResult, { outcome: "refused" }> | null> {
+    if (Array.isArray(slot.leaseEnvCopies)) return null;
+    let reason: string;
+    if (slot.leaseEnvCopies === "invalid") {
+      reason = "The slot has an invalid env copy record";
+    } else {
+      try {
+        if (!(await hasUntrackedEnvFiles(slot.path))) return null;
+        reason = "This older lease has untracked env files with unknown ownership. Inspect and preserve them outside the slot before retrying return.";
+      } catch {
+        reason = "The slot's untracked env files could not be verified. Retry return after checking the checkout.";
+      }
+    }
+    this.quarantine(slot, ENV_COPY_OWNERSHIP_QUARANTINE, reason);
+    return { outcome: "refused", reason };
   }
 
   /** Setup and the claim succeeded, or did not run: record what the slot keeps from now on. */
@@ -1919,8 +1938,9 @@ export class WorktreeManager {
       return { outcome: "outcomeUnknown", reason: result.reason };
     };
     return withWorktreeCleanupLock(async () => {
-      const envPaths = returning.leaseEnvCopies ??
-        await copyableEnvFiles(pool.mainCheckoutRoot, await this.leaseEnvFiles(returning, pool.mainCheckoutRoot));
+      const unrecorded = await this.unrecordedEnvRefusal(returning);
+      if (unrecorded) return unrecorded;
+      const envPaths = returning.leaseEnvCopies ?? [];
       let beforeEnvCleanup: string[] | undefined;
       if (mode === "delete" && Array.isArray(envPaths) && envPaths.length) {
         try {
@@ -2393,7 +2413,7 @@ export class WorktreeManager {
       if (!safe.ok) return { outcome: safe.outcomeUnknown ? "outcomeUnknown" : "refused", reason: safe.reason };
       return this.resumeReturning(slot, pool, reference, options);
     }
-    if (options.ownerAuthorized) {
+    if (options.ownerAuthorized && slot.quarantineCategory !== ENV_COPY_OWNERSHIP_QUARANTINE) {
       // A slot Git no longer recognizes can never be reset, so the reset below would refuse
       // forever and pin its owner's lease with it. Release the owner and keep the files.
       const orphaned = await this.orphanEvidence(identity, slot);
@@ -2451,6 +2471,12 @@ export class WorktreeManager {
       ? this.occupancyBlocker(slot.path) : this.releaseBlocker(reference, slot.path);
     const recheck = async () => await checkAccess() ?? await options.beforeReset?.() ??
       this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy);
+    if ((leaseOwned || slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) && !Array.isArray(slot.leaseEnvCopies)) {
+      const unrecorded = await this.unrecordedEnvRefusal(slot);
+      if (unrecorded) return unrecorded;
+      const blocker = await recheck();
+      if (blocker) return { outcome: "refused", reason: blocker };
+    }
     const envCopies = slot.leaseEnvCopies;
     if (!leaseOwned && envCopies !== null) {
       // Opting out changes the slot's return policy, but copies from the existing lease
@@ -2554,6 +2580,10 @@ export class WorktreeManager {
     };
     try {
       if (!target || !SHA.test(target)) return { outcome: "refused", reason: "interrupted return has no exact target HEAD" };
+      if (leaseOwned || slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) {
+        const unrecorded = await this.unrecordedEnvRefusal(slot);
+        if (unrecorded) return unrecorded;
+      }
       const blocker = await verify(resumeCleanup);
       if (blocker) return { outcome: "refused", reason: blocker };
       const envCopies = slot.leaseEnvCopies;
@@ -3136,6 +3166,15 @@ export class WorktreeManager {
             errors.push(`slot ${slot.ordinal}: interrupted managed return waits for its guarded replay`);
             continue;
           }
+          if (leaseOwnedSlotState() && inspection.value.dirty) {
+            // A return started before the upgrade can already contain unignored env files.
+            // Hold them before the dirty-checkout branch can schedule a rebuild.
+            const unrecorded = await this.unrecordedEnvRefusal(slot);
+            if (unrecorded) {
+              errors.push(`slot ${slot.ordinal}: ${unrecorded.reason}`);
+              continue;
+            }
+          }
           const returningReference = activeReference(slot);
           if (!returningReference || returningReference === "invalid") {
             reject("state", "interrupted return has incomplete active lease identity");
@@ -3470,6 +3509,9 @@ export class WorktreeManager {
       if (slot.state !== "available" && slot.state !== "quarantined") {
         return { outcome: "refused", reason: `slot is ${slot.state}, not removable` };
       }
+      if ((authority || input.refuseMounts) && slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) {
+        return { outcome: "refused", reason: slot.quarantineReason ?? "The env files need operator review before removal" };
+      }
       const active = activeReference(slot);
       if (active !== null && (active === "invalid" || !input.allowStaleLease || slot.state !== "quarantined")) {
         return { outcome: "refused", reason: "slot still carries active lease identity" };
@@ -3546,6 +3588,10 @@ export class WorktreeManager {
       }
       if (inspection.value.path !== slot.path || inspection.value.commonDirectory !== pool.gitCommonDirectory) {
         return { outcome: "refused", reason: "slot repository ownership is not proven" };
+      }
+      if ((authority || input.refuseMounts) && leaseOwnedSlotState() && slot.activeLeaseId !== null) {
+        const unrecorded = await this.unrecordedEnvRefusal(slot);
+        if (unrecorded) return unrecorded;
       }
       if (inspection.value.dirty && !input.allowDirty) {
         return { outcome: "refused", reason: "slot is dirty" };

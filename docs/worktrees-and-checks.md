@@ -1814,13 +1814,14 @@ the sweep enforces.
   on a rebuild or a replacement: they take another available slot or create one.
 - **Capacity.** A quarantined slot uses none of its pool's capacity, so a launch can create a new
   slot beside it. Right-sizing counts slots the same way.
-- **Task slots and the one hold.** A quarantined slot whose last lease was a task is rebuilt only
+- **Task slots and archives.** A quarantined slot whose last lease was a task is rebuilt only
   through the terminal-task cleanup, after its task's completion archive is captured. With the
   flag on that cleanup runs for a done, failed or cancelled task alike. If the archive cannot be
   captured, the slot is **held**: its card says why, it uses no capacity, and the cleanup retries
-  on the retention cadence. This is the only hold, and it protects work not saved anywhere else.
+  on the retention cadence. This protects work not saved anywhere else.
   A slot whose task was deleted has no archive left to capture, so the same cleanup rebuilds it
-  like any lease-free slot, and its card no longer shows the hold.
+  like any lease-free slot, and its card no longer shows the archive hold. A slot held for
+  [unverified env files](#env-files) waits for an operator.
 - **A check hand-back that quarantines.** When returning a check's slot quarantines it, the check
   lets its lease go and the slot is rebuilt like any other. The run is never held for it. A
   proved run keeps its verdict, and its row carries the background-cleanup note described under
@@ -1909,8 +1910,11 @@ there. Where the main checkout has an env file at the same path, the main checko
   requires real directories along the path to each copy. A failure logs `env_provision_failed`
   and keeps the slot unavailable. An interrupted return without exclusive access checks for
   remaining copies and keeps the slot unavailable while they remain.
-- For a lease granted by an older build without a copy record, return checks the env files still
-  present in the main checkout. If an older copy outlives its source, **Rebuild layer** clears it.
+- For leases granted before the copy record existed, return under lease-owned slot state checks
+  the slot for untracked env files, including inside ignored directories. A matching file in the
+  main checkout cannot establish who wrote the slot's file. If any such file is present or Git
+  cannot complete the check, the pool holds the slot for recovery without deleting the file or
+  rebuilding the slot. Inspect and save any files you need outside the slot before retrying return.
 
 Each lease gets the main checkout's current env files. With the flag off, new leases skip env
 provisioning, and any copies made for an existing lease still leave on return.

@@ -493,7 +493,7 @@ let checkpointer: WalCheckpointer | undefined;
 // 147: `session_retro_starts`, a new empty table: the sessions a memory retro was started for, so the
 //      offer stays withdrawn across a daemon restart.
 // 148: `worktree_slots.lease_env_copies`, the copied paths for a native lease. Existing slots
-//      have no record and retain the compatibility lookup from the main checkout.
+//      have no record, so a pre-upgrade lease's env file ownership remains unknown.
 export const CURRENT_DATABASE_SCHEMA_VERSION = 148;
 
 function databaseSchemaVersion(d: DatabaseSync): number {

@@ -137,19 +137,13 @@ async function copyableSource(mainCheckout: string, mainReal: string, relative: 
   return resolved.startsWith(mainReal + sep) ? info : null;
 }
 
-/**
- * The main checkout's env files among `candidates` that a lease would copy, judged on the main
- * checkout's side alone. For a return that lost its record of what was copied. Never throws.
- */
-export async function copyableEnvFiles(mainCheckout: string, candidates: readonly string[]): Promise<string[]> {
-  try {
-    const mainReal = await realpath(mainCheckout);
-    const copyable: string[] = [];
-    for (const relative of candidates) if (await copyableSource(mainCheckout, mainReal, relative).catch(() => null)) copyable.push(relative);
-    return copyable;
-  } catch {
-    return [];
+/** Look inside ignored directories too: a copy made by an older lease may be hidden there. */
+export async function hasUntrackedEnvFiles(slot: string): Promise<boolean> {
+  const result = await isolatedGit(["ls-files", "--others", "-z", "--", ":(glob)**/.env", ":(glob)**/.env.*"], slot);
+  if (!answered(result) || result.stderr || (result.stdout && !result.stdout.endsWith("\0"))) {
+    throw new Error("Git could not verify the slot's untracked env files");
   }
+  return result.stdout.length > 0;
 }
 
 /**
@@ -256,9 +250,8 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
 
 /**
  * Find the ignored copies that remain in the slot and, in delete mode, remove them. `paths`
- * are the copies this lease made or, for an older lease without a record, the main checkout's
- * env files a lease would copy. Checked-in files and directories are left in place. Each parent must
- * be a real directory inside the slot. Symbolic links are never followed.
+ * are the copies this lease recorded. Checked-in files and directories are left in place.
+ * Each parent must be a real directory inside the slot. Symbolic links are never followed.
  */
 export async function cleanupEnvCopies(slot: string, paths: readonly string[], mode: "delete" | "observe"): Promise<{
   copies: string[];

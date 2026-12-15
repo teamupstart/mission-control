@@ -810,6 +810,54 @@ test("opting out before return still removes copies made by the active lease", a
   assert.equal(existsSync(copy), false);
 });
 
+test("first return of a pre-upgrade preview-off lease holds an unrecorded env file for recovery", async (t) => {
+  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+  const fixture = repositoryWithEnv("lease-owned-env-legacy-return-");
+  const gitignore = join(fixture.clone, ".gitignore");
+  writeFileSync(gitignore, readFileSync(gitignore, "utf8").replace("deps/\n", ""));
+  mkdirSync(join(fixture.clone, "deps"));
+  const source = join(fixture.clone, "deps/.env.local");
+  writeFileSync(source, "FROM=main-fixture\n");
+  const m = manager({ preservePaths: ["deps"] });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "legacy-task:0")).lease;
+  const env = join(lease.path, "deps/.env.local");
+  assert.equal(existsSync(env), false, "the off lease did not receive a copy");
+  assert.deepEqual(onlySlot(m).leaseEnvCopies, [], "current opt-outs record that no files were copied");
+  db.prepare("UPDATE worktree_slots SET lease_env_copies = NULL WHERE id = ?").run(lease.slotId);
+  mkdirSync(join(lease.path, "deps"));
+  writeFileSync(env, "FROM=legacy-lease\n");
+  const neighbor = join(lease.path, "deps/cache.txt");
+  writeFileSync(neighbor, "preserved dependency");
+
+  setLeaseOwned(true);
+  const returned = await m.release(lease, { ownerAuthorized: true });
+  assert.equal(returned.outcome, "refused", JSON.stringify(returned));
+  assert.match(returned.reason, /env files with unknown ownership/);
+  const held = onlySlot(m);
+  assert.equal(held.state, "quarantined");
+  assert.equal(held.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(env, "utf8"), "FROM=legacy-lease\n");
+  assert.equal(readFileSync(neighbor, "utf8"), "preserved dependency");
+
+  const rebuild = await m.rebuildSlot(held.id, "stale task fixture", held.version, { taskOwnerGone: true });
+  assert.equal(rebuild.outcome, "refused");
+  const terminal = await m.removeTerminalTaskSlot({
+    slotId: held.id, expectedVersion: held.version, leaseId: lease.leaseId, ownerKey: lease.owner.key,
+    handoff: { current: () => true, releaseInTransaction: () => assert.fail("env hold must block terminal removal") },
+  });
+  assert.equal(terminal.outcome, "refused");
+  const next = leased(await acquire(m, fixture.clone, fixture.sha, "task", "next-task:0")).lease;
+  assert.notEqual(next.slotId, lease.slotId);
+
+  unlinkSync(source);
+  assert.equal((await m.release({ ...lease, slotVersion: held.version }, { ownerAuthorized: true })).outcome, "refused");
+  const saved = join(tempDir("legacy-env-recovery-"), ".env.local");
+  renameSync(env, saved);
+  assert.equal((await m.release({ ...lease, slotVersion: held.version }, { ownerAuthorized: true })).outcome, "released");
+  assert.equal(readFileSync(saved, "utf8"), "FROM=legacy-lease\n");
+  assert.equal(readFileSync(neighbor, "utf8"), "preserved dependency");
+});
+
 /** Installs `deps/a` with a shipped `deps/a/.env.example`, and `deps/newpkg` too while `lock.txt` says v2. */
 const INSTALL_SHIPPED_ENV = node(
   `const fs=require("fs");fs.mkdirSync("deps/a",{recursive:true});fs.writeFileSync("deps/a/index.js","a");` +

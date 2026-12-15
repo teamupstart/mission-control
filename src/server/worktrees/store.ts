@@ -60,8 +60,11 @@ export function depsCutOff(state: string | null): boolean {
  * - `transition`: an allocator or operator-authored mutation failed or its outcome could not be
  *   proven - a reset, creation, setup command, dependency claim record, lease commit, return,
  *   removal, or an intent startup found interrupted.
+ * - `env-ownership`: an older lease has no reliable env copy record and needs operator review
+ *   before the slot can be returned or rebuilt.
  */
-export const WORKTREE_QUARANTINE_CATEGORIES = ["observation", "state", "transition"] as const;
+export const ENV_COPY_OWNERSHIP_QUARANTINE = "env-ownership";
+export const WORKTREE_QUARANTINE_CATEGORIES = ["observation", "state", "transition", ENV_COPY_OWNERSHIP_QUARANTINE] as const;
 export type WorktreeQuarantineCategory = (typeof WORKTREE_QUARANTINE_CATEGORIES)[number];
 
 /**
@@ -74,6 +77,7 @@ const QUARANTINE_RECOVERABLE: Record<WorktreeQuarantineCategory, boolean> = {
   observation: true,
   state: false,
   transition: false,
+  [ENV_COPY_OWNERSHIP_QUARANTINE]: false,
 };
 
 /** The recoverable categories, for the recovery compare-and-swap. */
@@ -117,10 +121,11 @@ export function quarantineAutoRecoverable(slot: Pick<WorktreeSlotRow,
  * maintenance rebuilds the slot in the background; `task` when it waits for its task to end and
  * its archive to be saved (`TaskManager.destroyTerminalQuarantines`), unless the task is gone and
  * there is no archive left to capture; `operator` while a manual lease holds it, because a manual
- * lease is its operator's until they return it.
+ * lease is its operator's until they return it, or an env file needs an ownership decision.
  */
 export function rebuildOutlook(slot: Pick<WorktreeSlotRow,
-  "activeLeaseId" | "activeOwnerKind" | "lastReleasedOwnerKind">, taskOwnerGone = false): "rebuild" | "task" | "operator" {
+  "activeLeaseId" | "activeOwnerKind" | "lastReleasedOwnerKind" | "quarantineCategory">, taskOwnerGone = false): "rebuild" | "task" | "operator" {
+  if (slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) return "operator";
   if (slot.activeLeaseId !== null && slot.activeOwnerKind === "manual") return "operator";
   const lastOwnerKind = slot.activeLeaseId !== null ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
   if (lastOwnerKind === "task" && !taskOwnerGone) return "task";
@@ -579,6 +584,7 @@ export class WorktreeStore {
       .prepare(
         `UPDATE worktree_slots SET
            state = 'leased', terminal_registration = ?, returned_install_proof = NULL,
+           lease_env_copies = COALESCE(lease_env_copies, '[]'),
            deps_installed_roots = CASE
              WHEN ? AND deps_fingerprint IS NOT NULL AND COALESCE(deps_installed_roots, '') NOT LIKE '${SELECTIVE_INSTALL}%'
              THEN '${SELECTIVE_INSTALL}' || COALESCE(deps_installed_roots, '') ELSE deps_installed_roots END,
@@ -835,13 +841,17 @@ export class WorktreeStore {
     const args = [reason, category, now, error, now, resetHead ?? null,
       ...(reservationLeaseId ? Array<string>(4).fill(reservationLeaseId) : []),
       slotId, ...(expectedVersion === undefined ? [] : [expectedVersion])];
+    // A return can find unproven env ownership while retrying an existing quarantine.
+    const stateCheck = category === ENV_COPY_OWNERSHIP_QUARANTINE
+      ? `(state <> 'quarantined' OR quarantine_category IS NOT '${ENV_COPY_OWNERSHIP_QUARANTINE}')`
+      : "state <> 'quarantined'";
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET state = 'quarantined', version = version + 1,
            quarantine_reason = ?, quarantine_category = ?, quarantined_at = ?,
            last_error = ?, updated_at = ?, current_head_sha = COALESCE(?, current_head_sha)
            ${reservationClear}
-         WHERE ${where} AND state <> 'quarantined'
+         WHERE ${where} AND ${stateCheck}
            ${reservationLeaseId ? "AND state = 'provisioning'" : ""}`,
       )
       .run(...args);

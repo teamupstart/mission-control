@@ -90,8 +90,7 @@ export async function runEnd(command: EndCommand, argv: readonly string[], io: C
 
   const interactive = io.stdinIsTty && io.stdoutIsTty === true && io.ask !== undefined;
   if (!yes && !interactive) {
-    io.stderr("mctl " + command.name + ": " + row.name + " " + needsYes(command, row.name) + "\nusage: " + command.usage + "\n");
-    return 2;
+    return usageError(io, command.name, needsYes(command, row.name), command.usage);
   }
 
   const retro = flags.has("retro");

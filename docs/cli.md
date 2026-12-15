@@ -348,7 +348,7 @@ Names resolve through the shared resolver, so an unknown kind, workflow, provide
 
 The `mctl run` summary and `--json` plan use the display name from `mctl get models`. `mctl ls` uses the same names from the daemon's catalog cache, with shipped names before discovery.
 
-A refusal the operator can fix by changing a flag is exit 2. A refusal that is the daemon's policy, such as trust, is exit 1. Both say `Nothing was created`.
+A refusal the operator can fix by changing a flag is exit 2. A refusal that is the daemon's policy, such as trust, is exit 1. Both say `Nothing was created`. When the CLI follows the daemon's reason with its own sentence, it keeps a final period, exclamation point or question mark and adds a period only when the reason has none of those marks at the end.
 
 ### Dependencies
 
@@ -442,7 +442,7 @@ On a terminal the command prints what the matching dashboard dialog tells the op
 
 `mctl complete` states what the Complete dialog states: that the task is marked done and the session closed, what happens to the worktrees, what completing does to the task's pull request (it leaves it as it is and never merges or closes it), and each task waiting on this one, which stays blocked until a pull request from this work is merged. For a resident it also describes the retro, which completing skips.
 
-`-y` or `--yes` skips the prompt anywhere. With no terminal (stdin or stdout is not one) and no `--yes`, the command exits 2 naming `--yes` and requests nothing.
+`-y` or `--yes` skips the prompt anywhere. When stdin or stdout is piped and `--yes` is absent, the command exits 2 without sending an end request. The refusal names the session once and ends with `Pass --yes to go ahead`.
 
 ### The Complete dialog's choices
 

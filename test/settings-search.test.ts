@@ -192,26 +192,14 @@ function renderedAnchors(): Set<string> {
     }));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
-  // Voice shows one tab at a time too, selected during render by a deep link. Its previews are
-  // on, as the page's are, so a preview's group (Custom words) is rendered with its tab.
-  for (const tab of VOICE_SETTINGS_TABS) {
+  // A jump to Spoken replies alone shows only Playback. Visit each nested section too,
+  // with previews on so the panel renders its flag-gated controls.
+  for (const destination of [...VOICE_SETTINGS_TABS, ...SPOKEN_REPLIES_SECTIONS]) {
     const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(VoiceSettingsPanel, {
       state: VOICE_STATE,
       voice: null,
       onNavigate: () => {},
-      jumpAnchor: tab.anchors[0],
-      jumpRequestId: 1,
-    })));
-    for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
-  }
-  // Spoken replies, one of those tabs, shows one section at a time as well, and a deep link to a
-  // section's control selects that section during render.
-  for (const section of SPOKEN_REPLIES_SECTIONS) {
-    const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(VoiceSettingsPanel, {
-      state: VOICE_STATE,
-      voice: null,
-      onNavigate: () => {},
-      jumpAnchor: section.anchors[0],
+      jumpAnchor: destination.anchors[0],
       jumpRequestId: 1,
     })));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);

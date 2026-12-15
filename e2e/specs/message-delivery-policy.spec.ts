@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { say } from "../fixtures/voice.ts";
 import type { Session } from "../../src/shared/types.ts";
 
@@ -110,6 +111,9 @@ test("a message nobody touched shows its wait and steers into the running turn a
   // The message's own minute is only part of this: a cold dispatch, a settling session and a
   // held turn all precede it, and this spec cannot start the clock until they are done.
   test.setTimeout(180000);
+  // During the minute-long wait the fake goal refiner can open an intent review.
+  // Its "to review" label takes precedence over the running turn's "working" label.
+  await setFeatureFlag(daemon.baseURL, "editable-intent", false);
   const { card, composer, rail } = await openSession(dashboard, daemon);
   await composer.fill("send automatically after the deadline");
   await composer.press("Enter");

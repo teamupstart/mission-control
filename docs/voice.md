@@ -248,6 +248,30 @@ Say “send it” or “submit” separately. Confident inferred sends use the s
 countdown for questions, permissions and final approvals. See the managed plans guide for
 [standing approval of future bundles](managed-plans.md#exact-handoff-and-local-publication).
 
+### Navigating by voice
+
+With **Voice form fill** enabled, say “Settings format messages” outside an editor.
+Settings opens immediately. After the phrase finishes, the control scrolls into view
+and flashes. Say it again to repeat the jump. You can also say “Settings” alone and
+give the name, category and name, or search keywords in the next phrase.
+
+Voice searches the same index of visible settings as the command palette.
+A unique match stays local. If several controls match, use the numbered category and
+control buttons with the pointer or keyboard, or say “Choose setting two”. Moving
+focus alone leaves the choice open. A broad search asks for more detail. If nothing
+matches, try another name or use the sidebar or search. Say “stop” or use **Stop lookup** to end listening. Say “cancel” to return to the fleet.
+Changing pages or focusing an editor also ends the lookup.
+
+For a description that needs interpretation, the provider can receive the spoken
+lookup and up to twelve matching visible control IDs and names with their categories.
+It gets no setting values, credentials or switch bindings. The model tag identifies
+the response. An uncertain answer leaves the choice to you. Navigation cannot toggle
+a switch, edit a setting or submit a form.
+
+When [your track is available](achievements.md#page-and-settings), say “Achievements”
+on its own outside an editor to open it. Both bare commands run locally and leave
+achievement tracking unchanged.
+
 ### Stopping or correcting a submission
 
 “Dispatch fix login in demo repo, kind bugfix, and send it” can start a countdown when the
@@ -288,6 +312,14 @@ target, action and live draft revision. A confirmed refusal releases the matchin
 so the operator can retry. The daemon acknowledges the
 visible Stop control with the deadline used to display the countdown. Any additional
 authorizations belong to the target's existing submission path.
+For read-only navigation, register a target with empty fields and actions, no default
+action and a navigation kind. Offer it with `offerNavigation` only while its existing
+route is available. A `page` handles the bare command locally. A `lookup` needs a
+destination resolver with a bounded enum of visible metadata, explicit selection for
+ambiguity and a fresh visibility check before using the existing jump handler. The
+current lookup is specific to Settings. Give a new destination its own tests and
+visibility checks before registering it.
+
 The daemon uses one capture subscriber and one foreground owner. A window receives
 a single-use reference over SSE and exchanges its projection and acknowledged edits via
 `POST /api/voice/forms`. Keep data out of snapshots, the Line and event payloads.

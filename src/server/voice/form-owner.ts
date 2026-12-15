@@ -5,9 +5,11 @@ import { spokenIndex } from "./questions.ts";
 import { randomUUID } from "node:crypto";
 import type { OpenCardsReport } from "@shared/voice-answers.ts";
 import type { VoiceFormSpeech } from "@shared/voice-form-fill.ts";
+import { currentDestination, destinationSnapshot, findSettings } from "@shared/voice-form-navigation.ts";
+import type { SettingsControl } from "@shared/settings-controls.ts";
 import {
   FORM_CLAIM_MS, FORM_COUNTDOWN_MS, FORM_SUBMIT_CONFIDENCE, formAction, formReady, sameFormVersion,
-  voiceForms, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormRequestChannel,
+  settingsForm, voiceForms, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormRequestChannel,
   type FormState, type FormSubmissionNotice, type VoiceFormAction,
 } from "@shared/voice-form-targets.ts";
 import { fillerOnlyCapture } from "@shared/voice-routing.ts";
@@ -16,6 +18,7 @@ import type { VoiceFormConversation, VoiceFormReceipt } from "./form-conversatio
 
 interface Ports {
   enabled(): boolean;
+  settings?(): readonly SettingsControl[];
   review?(id: string): ReviewItem | undefined;
   reserveReview?(id: string): boolean;
   current(): OpenCardsReport | undefined;
@@ -120,7 +123,8 @@ export class VoiceFormOwner {
 
   private live(s: Session) {
     const current = this.ports.current();
-    return this.session === s && (!s.draft?.review || !!this.review(s.draft.review)) && this.ports.enabled() && current?.windowId === s.windowId &&
+    return this.session === s && (!voiceForms.navigation(s.formId) || !current?.dictationTarget) &&
+      (!s.draft?.review || !!this.review(s.draft.review)) && this.ports.enabled() && current?.windowId === s.windowId &&
       current.formTargets?.includes(s.formId) === true && this.ports.listener?.() === s.listener;
   }
 
@@ -145,6 +149,11 @@ export class VoiceFormOwner {
     const match = voiceForms.match(text);
     if (this.claimed(id) && !s?.captures.has(id)) return true;
     if (!this.ports.enabled()) return false;
+    if (s && voiceForms.navigation(s.formId) && !this.claimed(id) && match && match.target.id !== s.formId &&
+        this.ports.current()?.formTargets?.includes(match.target.id) && !this.ports.protected(text, match.target.id)) {
+      this.dispose();
+      s = undefined;
+    }
     if (!s) {
       const current = this.ports.current();
       if (!match || !current?.formTargets?.includes(match.target.id) || current.dictationTarget ||
@@ -160,7 +169,7 @@ export class VoiceFormOwner {
         listener: this.ports.listener?.(),
         captures: new Map(), speech: [], accepted: [], revision: 0, settled: 0, suppressed: -1, editVersion: 0, dirty: false,
         timer: setTimeout(() => this.dispose(), 5_000).unref(), deadline: setTimeout(expire, 590_000).unref() };
-      void this.activate(s);
+      if (match.target.navigation !== "page") void this.activate(s);
     }
     if (!this.live(s)) {
       this.dispose();
@@ -168,8 +177,9 @@ export class VoiceFormOwner {
     }
     const previous = s.captures.get(id);
     if (previous && (sequence <= previous.sequence || previous.ended)) return this.claimed(id);
-    const chooser = s.formId === "inbox" && !s.draft && id !== s.opening
-      ? /^choose form (.+)$/i.exec(text) : null;
+    const navigation = voiceForms.navigation(s.formId);
+    const chooser = id === s.opening ? null : s.formId === "inbox" && !s.draft
+      ? /^choose form (.+)$/i.exec(text) : navigation === "lookup" ? /^choose setting (.+)$/i.exec(text) : null;
     const local = id !== s.opening && voiceForms.command(s.formId, text, s.draft?.actions ?? []);
     const external = !this.claimed(id) && (!text || (!local && !chooser && this.ports.protected(text)));
     if (!previous && s.captures.size >= 64) {
@@ -199,13 +209,28 @@ export class VoiceFormOwner {
       return true;
     }
     s.finalOnly = frame.capability === "final-only";
+    // Opening Settings is reversible. Wait for a complete phrase and verified
+    // key-up before leaving the page or committing to a destination.
+    if (navigation === "page") {
+      if (capture.ended && id === s.opening) void this.activate(s);
+      return true;
+    }
+    if (navigation && !capture.ended) return true;
     if (frame.speech === "speaking") return true;
     if (chooser) {
       const index = spokenIndex(chooser[1]!, false, false);
       if (capture.ended && index !== undefined) this.notice(s, { kind: "choose", index });
       return true;
     }
-    const suffix = id === s.opening ? match!.suffix : text;
+    const suffix = id === s.opening || (navigation && match?.target.id === s.formId) ? match!.suffix : text;
+    if (navigation) {
+      const stop = local || voiceForms.command(s.formId, suffix, []);
+      if (stop?.kind === "stop" || /^(?:close|close settings)[.!?]*$/i.test(suffix)) {
+        this.finish(s, stop?.kind === "stop" && !stop.close ? "restore" : "close");
+        return true;
+      }
+      if (voiceForms.sendAlias(suffix)) return true;
+    }
     // Command previews never become provider input. A final can revise away
     // earlier draft words, which still have to be rewound before any action.
     const command = local || undefined;
@@ -510,7 +535,7 @@ export class VoiceFormOwner {
     if (input.kind === "take") {
       if (request.taken) return;
       request.taken = true;
-      if (["close", "restore", "manual"].includes(request.instruction.kind)) this.dispose();
+      if (["close", "restore", "manual"].includes(request.instruction.kind) || voiceForms.navigation(s.formId) === "page") this.dispose();
       return request.instruction;
     }
     const overtaken = (input.editVersion ?? 0) < s.editVersion;
@@ -627,6 +652,25 @@ export class VoiceFormOwner {
     const speech = s.speech.filter(entry => entry.text !== s.accepted[entry.sequence]).map(entry => entry.text).join(" ");
     if (!speech.trim()) {
       this.send(s, { kind: "idle" });
+      return;
+    }
+    if (s.formId === settingsForm.id) {
+      // The browser has no draft or actions. Construct the provider input here
+      // from the live index, never from a supplied value or palette binding.
+      const query = s.speech.at(-1)!;
+      const found = findSettings(this.ports.settings?.() ?? [], query.text);
+      if (found.status !== "describe") {
+        this.send(s, { kind: "destinations", result: found }, { local: true });
+        return;
+      }
+      const result = await s.conversation.turn(destinationSnapshot(found.choices, revision), [query]);
+      if (!this.live(s) || revision !== s.revision) return;
+      if (result.kind !== "patch") return this.finish(s, "manual");
+      const controls = this.ports.settings?.() ?? [];
+      if (!found.choices.every(choice => currentDestination(controls, choice))) return this.finish(s, "manual");
+      const choice = found.choices.find(c => c.key === result.patch.set.destination);
+      this.send(s, { kind: "destinations", result: { model: result.source.model,
+        status: choice ? "match" : "unsure", choices: choice ? [choice] : found.choices } }, { receipt: result.receipt });
       return;
     }
     const inhibited = [...s.captures.values()].some(capture =>

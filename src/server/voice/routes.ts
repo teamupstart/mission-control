@@ -67,7 +67,8 @@ import {
 } from "@shared/voice.ts";
 import { getTask } from "../db.ts";
 import { checkToken } from "../auth.ts";
-import { disabledFeatureResponse, featureEnabled, requireFeature } from "../feature-flags/index.ts";
+import { disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "../feature-flags/index.ts";
+import { settingsControls } from "@shared/settings-controls.ts";
 import { parseBody } from "../http-body.ts";
 import { VoicePracticeUtteranceSchema } from "@shared/voice-practice.ts";
 import { randomUUID } from "node:crypto";
@@ -733,6 +734,7 @@ export function registerVoiceUtteranceRoutes(
     const owner = router.formOwner = new VoiceFormOwner({
       enabled: () => enabled() && !["off", "unavailable", "muted"].includes(voiceStateStore.state().mode),
       current: () => router.openCards.current,
+      settings: () => settingsControls(getFeatureFlagsConfig()),
       review: id => router.inboxReview(id),
       reserveReview: id => router.reserveReview(id),
       protected: (text, openingForm) => router.formSpeechProtected(text, openingForm),

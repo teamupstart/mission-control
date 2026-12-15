@@ -3,10 +3,11 @@ import { flushSync } from "react-dom";
 import type { ServerEvent } from "@shared/types.ts";
 import { validateVoiceFormPatch, type VoiceFormField, type VoiceFormValue } from "@shared/voice-form-fill.ts";
 import {
-  formAction, formReady, sameFormVersion, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormState,
+  formAction, formReady, sameFormVersion, voiceForms, type FormClaimBinding, type FormCountdownStarted, type FormExchange, type FormInstruction, type FormState,
   type FormSubmissionNotice, type VoiceFormAction,
 } from "@shared/voice-form-targets.ts";
 import { focusedDictationField } from "./voice-dictation.ts";
+import type { SettingResult } from "@shared/voice-form-navigation.ts";
 
 type Notice = Extract<ServerEvent, { type: "voice_form_request" }>;
 type Projection<T = VoiceFormField> = T extends VoiceFormField ? Omit<T, "version"> : never;
@@ -29,6 +30,7 @@ interface Adapter {
   id: string;
   review?: FormState["review"];
   choose?(index: number): void;
+  destinations?(result: SettingResult): void;
   standing?(): void;
   manual?(): void;
   ready: boolean;
@@ -141,6 +143,16 @@ export class VoiceFormClient {
     };
   }
 
+  // A page route completes on open. A lookup can wait for follow-up speech,
+  // but has no editable values, actions, or submission handler.
+  offerNavigation(id: string, open: () => Pick<Adapter, "feedback" | "destinations" | "choose" | "close"> | void) {
+    return this.offer(id, () => {
+      const lookup = open();
+      if (lookup) this.attach({ id, ready: true, resumed: false, actions: () => [], fields: () => [],
+        apply: () => [], reveal: () => {}, ...lookup });
+    });
+  }
+
   private inboxGeneration?: string;
   setInboxGeneration(generation: string | undefined) {
     this.inboxGeneration = generation;
@@ -189,6 +201,7 @@ export class VoiceFormClient {
     if (manual) this.adapter?.manual?.();
     this.onEnd.get(b.id)?.();
     this.adapter?.feedback(manual ? { ...b.feedback, status: "manual", submission: undefined } : null);
+    if (voiceForms.navigation(b.id)) this.adapter = undefined;
     void exchange({ kind: "close", windowId: this.windowId, instance: b.instance }).catch(() => {});
   }
 
@@ -242,6 +255,7 @@ export class VoiceFormClient {
     const { instance, kind, formId: id, finalOnly } = message;
     if (kind === "open") {
       const open = this.targets.get(id);
+      if (this.binding && voiceForms.navigation(this.binding.id)) this.close();
       if (!open || focusedDictationField() || this.binding || (id === "inbox" && message.inboxGeneration !== this.inboxGeneration)) {
         await exchange({ kind: "close", windowId: this.windowId, instance });
         return;
@@ -249,6 +263,7 @@ export class VoiceFormClient {
       this.versions = new FormVersions();
       // An already mounted target may still need to leave a guided picker.
       flushSync(() => open(instance));
+      if (voiceForms.navigation(id) === "page") return;
       const adapter = this.adapter;
       if (!adapter || adapter.id !== id) {
         this.onEnd.get(id)?.();
@@ -272,6 +287,12 @@ export class VoiceFormClient {
     }
     if (kind === "manual") return this.close(true);
     const before = this.read(adapter);
+    if (kind === "destinations") {
+      clearTimeout(this.timer);
+      adapter.destinations?.(message.result);
+      if (this.binding === b) this.ack(b, reference, before);
+      return;
+    }
     if (kind === "restore" || kind === "rewind") {
       const rollback: Changes = {};
       for (const field of before.snapshot.fields) {

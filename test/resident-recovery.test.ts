@@ -139,6 +139,34 @@ test("unconfirmed departure waits until a deadline from the first check, then re
   assert.equal(recorded.completed.length, 1);
 });
 
+test("a failed departure check keeps startup reviews through the next retry", async (t) => {
+  seedEpisode();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const scans: string[][] = [];
+  let checks = 0;
+  const { subject, recorded } = recovery({
+    departureRetryMs: 15_000,
+    departureBlocker: async () => {
+      checks++;
+      if (checks === 1) return "departure unconfirmed";
+      if (checks === 2) throw new Error("process record unavailable");
+      return null;
+    },
+    afterScan: waiting => scans.push([...waiting]),
+  });
+  t.after(() => subject.stop());
+  await subject.recover();
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(scans, [[SESSION], [SESSION]]);
+  assert.deepEqual(recorded.reopened, []);
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(recorded.reopened, [SESSION]);
+  assert.deepEqual(scans, [[SESSION], [SESSION], []]);
+  assert.deepEqual(recorded.launched, []);
+});
+
 test("many scans while departure is unconfirmed neither spend the wait nor stack retry timers", async (t) => {
   seedEpisode();
   let checks = 0;

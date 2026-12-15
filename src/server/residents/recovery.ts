@@ -181,7 +181,15 @@ export class ResidentRecovery {
         this.settle(run.id, episode.sessionId);
         return;
       }
-      const blocker = await this.deps.departureBlocker(episode);
+      let blocker: string | null;
+      try {
+        blocker = await this.deps.departureBlocker(episode);
+      } catch (error) {
+        // A failed probe leaves departure unconfirmed. Keep the same deadline and
+        // protect the session's pending reviews while the retry is outstanding.
+        blocker = "Original runtime departure could not be checked";
+        this.log(`resident run ${run.id}: ${blocker}: ${error instanceof Error ? error.message : String(error)}`);
+      }
       if (this.stopped) return;
       if (blocker) {
         const now = this.now();

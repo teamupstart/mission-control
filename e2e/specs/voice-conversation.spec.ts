@@ -88,15 +88,20 @@ for (const [callSign, address, separator, ...partials] of [
   ["Sidekick", "Hmm, Sidekick", ",", "H", "Hm", "Hmm,", "Hmm, Side"],
   ["Sidekick", "Well, Sidekick", ",", "Wel", "Well,", "Well, Side"],
   ["Sidekick", "Hmm Sidekick", ",", "Hmm", "Hmm Side"],
+  ["Finch", "Blue Jay", ","],
   ["Captain L", "Captain L", ",", "Captain"],
   ["Talk to Finch", "Talk to Finch", ",", "Talk to"],
   ["Sidekick", "Sidekick", ":", "Side"],
   ["Sidekick", "Sidekick", ";", "Side"],
 ] as const) {
   const punctuated = address + separator;
-  test(`${punctuated} let’s talk connects on release without dictation or a spoken turn`, async ({ dashboard: page, daemon, request }) => {
+  const customWord = address === "Blue Jay" ? { word: callSign, heardAs: [address] } : undefined;
+  const phrase = punctuated + " let’s talk";
+  const title = customWord ? `${phrase} with custom word correction to ${callSign}` : phrase;
+  test(`${title} connects on release without dictation or a spoken turn`, async ({ dashboard: page, daemon, request }) => {
     test.setTimeout(90_000);
-    const { api, state } = await enableConversation(daemon, request);
+    const { api, state, put } = await enableConversation(daemon, request);
+    if (customWord) await put("voice/config", { customWords: [customWord] });
     const agent = await runningAgent(page, daemon, callSign);
     const competing = address === "Hmm Sidekick" ? await runningAgent(page, daemon, address) : null;
     await page.goto(daemon.baseURL + "/#/fleet");
@@ -117,14 +122,14 @@ for (const [callSign, address, separator, ...partials] of [
       await keys.set(true);
       await expect.poll(() => speaker.capturing).toBe(true);
       const hold = await speaker.beginHold();
-      for (const words of [...partials, address, punctuated, punctuated + " let’s ta"]) {
+      for (const words of [...partials, address, punctuated, punctuated + " let’s ta", phrase]) {
         const preview = await hold.preview(words);
         expect(await preview.json()).toEqual({ accepted: true });
         expect(preview.headers.get("x-voice-dictation"), words).toBeNull();
         await expect(draft).toHaveValue("Keep this draft");
       }
       expect((await state()).conversation?.status).toBe("idle");
-      expect(await hold.finish(punctuated + " let’s talk.", await keys.set(false))).toBe(true);
+      expect(await hold.finish(phrase + ".", await keys.set(false))).toBe(true);
       await expect(page.locator(".vi-conversation")).toContainText("Conversation with " + callSign);
       expect((await state()).conversation?.target?.sessionId).toBe(agent.id);
       await expect.poll(() => heard(speaker.lastAudio)?.text).toBe(callSign + " here. Ready to listen.");

@@ -909,7 +909,7 @@ export function registerVoiceUtteranceRoutes(
     if (previewEnabled && phase === "start" && capture()) {
       call.input.onset(key, voiceStateStore.state().roster, call.identity);
     }
-    if (call?.current || (previewEnabled && parsed.data.phase === "preview" && call.input.commandPreview(key, parsed.data.text))) {
+    if (call?.current) {
       return c.json({ accepted: phase === "finish" || capture() !== undefined });
     }
     const epoch = call?.epoch;
@@ -922,8 +922,11 @@ export function registerVoiceUtteranceRoutes(
       return c.json({ accepted });
     }
     if (phase === "preview" || phase === "focus") {
-      // Words typed into a focused field while the phrase continues are written with custom words.
+      // Command recognition and dictation must see the same custom-word corrections.
       const preview = parsed.data.phase === "preview" ? correctHeardText(parsed.data.text, voiceStateStore) : undefined;
+      if (previewEnabled && preview !== undefined && call.input.commandPreview(key, preview)) {
+        return c.json({ accepted: authorized() });
+      }
       const claimed = await router.probeDictationCapture(key, authorized, preview, activityKey);
       if (claimed) c.header("x-voice-dictation", "1");
       return c.json({ accepted: claimed });

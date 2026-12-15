@@ -225,6 +225,31 @@ test("final approval has a stoppable countdown and explicit, reversible future a
   expect((await review(daemon, next.id)).resolvedBy).toBe("standing-approval");
 });
 
+test("clicking Stop voice submission cancels the Inbox countdown and keeps the approval draft", async ({ dashboard: page, daemon }) => {
+  const { save, ask } = await finalBundle(daemon);
+  const plan = await save(0, "Documentation plan");
+  const { id } = await ask(plan.manifest.planId, 1);
+  const { dialog, say, posts, listener, submission } = await start(page, daemon);
+  await say("Inbox");
+  await expectContentClearsBorder(dialog);
+  const approve = dialog.getByRole("radio", { name: "Approve final bundle" });
+  await say("approve this bundle and send it");
+  await expect(submission).toContainText(/in [12] seconds?/);
+  await expect(approve).toBeChecked();
+  const check = await listener.check();
+  expect(check).toBeDefined();
+  await dialog.getByRole("button", { name: "Stop voice submission" }).click();
+  await expect(submission).toContainText("stopped");
+
+  // Report coverage at the original deadline without starting another capture.
+  expect(await listener.acknowledge(check!)).toBe(false);
+  expect(posts).toHaveLength(0);
+  expect((await review(daemon, id)).status).toBe("pending");
+  await expect(approve).toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: "Approve all future bundles for this task" })).not.toBeChecked();
+  await capture(dialog, "stopped");
+});
+
 test("manually clearing spoken future approval lets voice approve only the current bundle", async ({ dashboard: page, daemon }) => {
   const { save, ask } = await finalBundle(daemon);
   const first = await save(0, "Documentation plan");

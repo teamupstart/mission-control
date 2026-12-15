@@ -405,6 +405,9 @@ import {
   readCarriedMergeLanding,
   loadIntentStopAsking,
   loadIntentStopAskingTaskIds,
+  recordRetroStarted,
+  loadRetroStartedSessionIds,
+  forgetRetroStarted,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -1620,6 +1623,14 @@ export class Registry extends EventEmitter {
    * durable rows, by `seedRetroFromReviews` when a session is first introduced.
    */
   private retroCorrections = new Set<string>();
+  /**
+   * Sessions a memory retro has been started for. Loaded from the database on first read and
+   * written through, because "a retro already started" must survive a restart: an offer that came
+   * back after one would send a second retro. Held until the session ROW goes, like
+   * `retroCorrections`. While a session is here `Session.retro` is absent, so the dashboard and
+   * the headless inbox both stop offering - there is one place that decides it.
+   */
+  private retroStarted: Set<string> | null = null;
   private lastQueuePrune = 0;
   private pruningUsageLedger = false;
   /**
@@ -8644,6 +8655,12 @@ export class Registry extends EventEmitter {
     // Held until the ROW goes, not until the agent stopped - see `retroCorrections`. This is
     // where "the row goes", so this is where it is forgotten.
     this.retroCorrections.delete(id);
+    this.retroStartedIds().delete(id);
+    try {
+      forgetRetroStarted(id);
+    } catch (err) {
+      console.error("[retro] could not forget a started retro for", id, err);
+    }
     this.sdkLaunchTasks.delete(id);
     this.promptReporters.delete(id);
     const leaving = this.sessions.get(id);
@@ -13161,6 +13178,8 @@ export class Registry extends EventEmitter {
    * from the JSON a browser receives - see `Session.retro`.
    */
   private retroSummaryFor(s: Session): RetroSummary | undefined {
+    // A retro that has started is not offered again, whatever else holds.
+    if (this.retroStartedIds().has(s.id)) return undefined;
     const parsed = s.prUrl ? parsePrUrl(s.prUrl) : null;
     const row = parsed ? this.inspections.get(parsed.key) : undefined;
     return retroSummary({
@@ -13209,6 +13228,43 @@ export class Registry extends EventEmitter {
     }
     const s = this.sessions.get(sessionId);
     if (!s) return;
+    const next: Session = { ...s, retro: this.retroSummaryFor(s) };
+    if (sessionEqual(s, next)) return;
+    this.sessions.set(sessionId, next);
+    this.emitSession(next);
+  }
+
+  private retroStartedIds(): Set<string> {
+    if (!this.retroStarted) {
+      try {
+        this.retroStarted = loadRetroStartedSessionIds();
+      } catch (err) {
+        // Failing to read means offering again, which is the visible and recoverable side to err on.
+        console.error("[retro] could not read the started retros", err);
+        this.retroStarted = new Set();
+      }
+    }
+    return this.retroStarted;
+  }
+
+  /**
+   * A memory retro has started for this session (typed into it, filed as a task, or followed up
+   * after a merge), so it is no longer offered one. Written through to the database so the offer
+   * stays withdrawn after a restart. A session with no row is ignored, like
+   * `recordRetroHumanReview`: an id kept for a row that will never return is a leak.
+   */
+  markRetroStarted(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    const started = this.retroStartedIds();
+    if (!started.has(sessionId)) {
+      started.add(sessionId);
+      try {
+        recordRetroStarted(sessionId, Date.now());
+      } catch (err) {
+        console.error("[retro] could not record a started retro for", sessionId, err);
+      }
+    }
     const next: Session = { ...s, retro: this.retroSummaryFor(s) };
     if (sessionEqual(s, next)) return;
     this.sessions.set(sessionId, next);

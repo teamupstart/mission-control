@@ -20,9 +20,18 @@ import { skillSourceDir } from "./catalog.ts";
 import { sessionDelivery } from "./delivery.ts";
 import { globalLinkDelivers, sessionBundleFor, sessionSkillCopyIsCurrent } from "./session-bundle.ts";
 
+/**
+ * Why a skill cannot be used, for the two causes a caller words differently. Absent for every other
+ * cause, which keeps only its `message`.
+ *  - `skills-off`: Skills, or this skill, is switched off.
+ *  - `worker-predates`: the skill is on, but this live session started before it was and has not
+ *    loaded it (and will not until it is restarted or has reloaded).
+ */
+export type SkillRefusalReason = "skills-off" | "worker-predates";
+
 export type RequiredSkillCommand =
   | { ok: true; command: string }
-  | { ok: false; message: string };
+  | { ok: false; message: string; reason?: SkillRefusalReason };
 
 export interface RequiredSkillCommandDeps {
   config: () => Pick<SkillsConfig, "enabled" | "skills" | "defaultSkillEnabled" | "generation" | "generationAt">;
@@ -112,6 +121,7 @@ export function skillInvocationForAgent(
       // retro refused because its skill is off would otherwise tell an operator to enable it
       // "before preparing this pull request", which names work nobody asked for.
       message: `Enable Skills and the ${id} skill before sending this instruction.`,
+      reason: "skills-off",
     };
   }
 
@@ -153,12 +163,24 @@ export function requiredSkillCommand(
   deps: RequiredSkillCommandDeps = defaultDeps,
 ): RequiredSkillCommand {
   const live = deps.sessionInstallProblem;
+  // The live check is the one that says "this conversation does not have it", so a refusal that
+  // came from it is the session predating the skill, not the skill being off.
+  let missingFromSession = false;
   const resolved = skillInvocationForAgent(
     session.agent,
     id,
-    live ? { ...deps, installProblem: () => live(session, id) } : deps,
+    live
+      ? {
+        ...deps,
+        installProblem: () => {
+          const problem = live(session, id);
+          if (problem) missingFromSession = true;
+          return problem;
+        },
+      }
+      : deps,
   );
-  if (!resolved.ok) return resolved;
+  if (!resolved.ok) return missingFromSession ? { ...resolved, reason: "worker-predates" } : resolved;
 
   // A null reload command means the harness watches its skills directory itself. For a
   // reload-capable harness, the generation watermark is proof that THIS conversation
@@ -174,6 +196,7 @@ export function requiredSkillCommand(
       return {
         ok: false,
         message: `Wait for ${AGENT_IDENTITY[session.agent].label} to reload its skills before sending this instruction.`,
+        reason: "worker-predates",
       };
     }
   }

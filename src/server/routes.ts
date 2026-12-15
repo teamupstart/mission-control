@@ -7523,6 +7523,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Lesson learned reads the proposal review of a memory retro the operator asked for, so the
     // retro is remembered where it went: the session it was typed into, or the task filed for
     // it. A resident's retro proposes instruction changes, not memories, and is not one.
+    if (result.kind !== "refused" && session.task?.kind !== "resident") {
+      // Once a retro has started for this session - typed into it, filed, or followed up after a
+      // merge - it is not offered another, on the dashboard or in the headless inbox, and the
+      // record survives a restart. Asking again is still answered (a post-merge retro reuses its
+      // task), it just is not suggested.
+      registry.markRetroStarted(session.id);
+    }
     if (result.kind !== "refused" && session.task?.kind !== "resident" && achievementOperatorRequest(c)) {
       noteAchievementSignal(result.kind === "delivered"
         ? { type: "retro-started", sessionId: result.sessionId, taskId: null }
@@ -7533,9 +7540,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // appends a second retro instruction under the first.
     if (result.kind === "refused") {
       return c.json(
-        result.pasted === undefined
-          ? { error: result.error }
-          : { error: result.error, pasted: result.pasted },
+        {
+          error: result.error,
+          ...(result.pasted === undefined ? {} : { pasted: result.pasted }),
+          ...(result.code === undefined ? {} : { code: result.code }),
+        },
         result.status,
       );
     }

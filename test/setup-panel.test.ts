@@ -30,7 +30,7 @@ function row(over: Partial<SetupRowView> & Pick<SetupRowView, "rowId" | "family"
   } as SetupRowView;
 }
 
-function render(rows: SetupRowView[], jumpAnchor: string | null = null, flags: FeatureFlagsConfig = FEATURE_FLAGS_DEFAULTS): string {
+function render(rows: SetupRowView[], jumpAnchor: string | null = null, flags: FeatureFlagsConfig = FEATURE_FLAGS_DEFAULTS, fromPractice = false): string {
   const view: SetupChecksSnapshot = {
     snapshotToken: "00000000-0000-4000-8000-000000000000",
     rows,
@@ -39,6 +39,7 @@ function render(rows: SetupRowView[], jumpAnchor: string | null = null, flags: F
   };
   return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(SetupPanel, {
     state: { loading: false, error: null, refresh: async () => {}, dismissBanner: async () => null, view },
+    voiceActivation: fromPractice ? { config: flags, ready: true, pending: null, errors: {}, set: async () => {} } : undefined,
     jumpAnchor,
     jumpRequestId: jumpAnchor ? 1 : null,
   })));
@@ -111,6 +112,11 @@ test("the rail lists every family always, and the pane renders only the selected
   assert.doesNotMatch(stale, /id="setup-family-voice"/);
   assert.doesNotMatch(stale, /data-anchor="setup\/dependency-voice-model"/);
   assert.match(stale, /1 of 3 checks ready/, "the verdict does not count the hidden row");
+  const practice = render([CLAUDE, CMUX, GH_CLI, VOICE_MODEL], "setup/family-voice", VOICE_OFF, true);
+  assert.match(practice, /id="setup-family-voice"[^>]*aria-current="true"/);
+  assert.match(practice, /Turn on Voice addressing/);
+  assert.doesNotMatch(practice, /data-anchor="setup\/dependency-voice-model"|Checking this machine/);
+  assert.match(practice, /1 of 3 checks ready/, "opening Voice from practice does not restore stale checks");
   const live = render([CLAUDE, CMUX, GH_CLI, VOICE_MODEL], "setup/family-voice", { enableAll: false, overrides: { voice: true } });
   assert.match(live, /data-anchor="setup\/dependency-voice-model"/);
   assert.match(live, /2 of 4 checks ready/, "with the flag on it is counted again");

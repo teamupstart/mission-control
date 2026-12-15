@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { TOUR_DEMO_LABEL } from "./protocol.ts";
 import type { Task } from "./types.ts";
+import type { VoiceConfig } from "./voice.ts";
 import { isReservedCallSign, reservedCallSignRefusal } from "./voice-practice-names.ts";
 import { isVoiceInboxName, voiceInboxNameRefusal } from "./voice-inbox-command.ts";
 
@@ -26,6 +27,12 @@ export {
 
 /** The tour id the picker, the palette and the achievements tour window use. */
 export const VOICE_PRACTICE_TOUR_ID = "voice-practice" as const;
+
+/** The two saved choices the setup card may read even with Voice switched off. */
+export interface VoicePracticePreferences {
+  listeningMode: VoiceConfig["listeningMode"];
+  playback: boolean;
+}
 
 /** Carried beside `tour-demo` by every practice task. */
 export const VOICE_PRACTICE_LABEL = "voice-practice";

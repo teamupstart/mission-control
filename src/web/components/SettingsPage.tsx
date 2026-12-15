@@ -860,7 +860,9 @@ export function SettingsPage({
           </Tooltip>
         </div>
         {onReturnToPractice && (
-          <button type="button" className="btn" onClick={onReturnToPractice}>Return to voice practice</button>
+          <Tooltip label="Go back to where you left voice practice">
+            <button type="button" className="btn" onClick={onReturnToPractice}>Return to voice practice</button>
+          </Tooltip>
         )}
         {/* Phase 1 deliberately shipped no rail box - a dead one would lie. This is that box,
             showing the current chord so it doubles as the shortcut's discovery point. It

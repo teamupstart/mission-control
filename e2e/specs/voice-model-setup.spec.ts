@@ -378,12 +378,17 @@ test("practice links both saved preferences to Settings > Voice while off and ke
 });
 
 test("a rejected Voice activation leaves Voice off and allows retry from Setup without losing the saved step", async ({ dashboard: page, daemon, models }) => {
+  // Use the fixture's live capture backend even on hosts that default to recording-only Sherpa.
+  await enableVoice(daemon);
+  await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: false });
   const progress = { passed: ["address"], skipped: ["cancel"], finished: false };
   await page.evaluate(saved => localStorage.setItem("mission-control.voice-practice.progress", JSON.stringify(saved)), progress);
   await page.goto(daemon.baseURL + "/#/voice/practice");
   const step = page.getByText("Practice voice · step 3 of 9");
   await expect(step).toBeVisible();
-  await page.getByRole("button", { name: "Open Voice setup" }).click();
+  const setup = page.getByRole("button", { name: "Open Voice setup" });
+  await expect(setup).toHaveAccessibleDescription(/speech model and microphone/);
+  await setup.click();
   const enable = page.getByRole("button", { name: "Turn on Voice addressing" });
   const error = page.getByRole("alert").filter({ hasText: "Voice activation refused" });
   let attempts = 0;

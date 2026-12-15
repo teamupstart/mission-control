@@ -100,12 +100,16 @@ type OpenVoicePreference = (anchor: "voice/listening-mode" | "voice/speech-playb
 function PreferenceLinks({ listeningMode, playback, open }: VoicePracticePreferences & { open: OpenVoicePreference }) {
   return (
     <div className="vp-options">
-      <button type="button" className="btn" onClick={() => open("voice/listening-mode")}>
-        Listening mode · {listeningMode === "push-to-talk" ? "Push-to-talk" : "Always-on"}
-      </button>
-      <button type="button" className="btn" onClick={() => open("voice/speech-playback")}>
-        Speak replies aloud · {playback ? "On" : "Off"}
-      </button>
+      <Tooltip label="Review Always-on or Push-to-talk in Voice settings">
+        <button type="button" className="btn" onClick={() => open("voice/listening-mode")}>
+          Listening mode · {listeningMode === "push-to-talk" ? "Push-to-talk" : "Always-on"}
+        </button>
+      </Tooltip>
+      <Tooltip label="Review spoken reply playback in Voice settings">
+        <button type="button" className="btn" onClick={() => open("voice/speech-playback")}>
+          Speak replies aloud · {playback ? "On" : "Off"}
+        </button>
+      </Tooltip>
     </div>
   );
 }
@@ -513,9 +517,13 @@ export function VoicePracticePage({
             {enabled !== null && (
               <div className="vp-actions">
                 {showListeningModeCheck && (
-                  <button type="button" className="btn btn-primary" onClick={() => onOpenVoiceSettings("voice/listening-mode")}>Check listening mode</button>
+                  <Tooltip label="Check your Push-to-talk shortcut or switch to Always-on">
+                    <button type="button" className="btn btn-primary" onClick={() => onOpenVoiceSettings("voice/listening-mode")}>Check listening mode</button>
+                  </Tooltip>
                 )}
-                <button type="button" className={showListeningModeCheck ? "btn" : "btn btn-primary"} onClick={onOpenVoiceSetup}>Open Voice setup</button>
+                <Tooltip label="Review the speech model and microphone in Settings > Setup > Voice">
+                  <button type="button" className={showListeningModeCheck ? "btn" : "btn btn-primary"} onClick={onOpenVoiceSetup}>Open Voice setup</button>
+                </Tooltip>
               </div>
             )}
           </div>
@@ -532,7 +540,9 @@ export function VoicePracticePage({
           </div>
           <p className="vp-status">In Settings, choose <strong>Return to voice practice</strong> to come back to step {index + 1}.</p>
           <div className="vp-actions">
-            <button type="button" className="btn btn-ghost" onClick={onExit}>Exit practice</button>
+            <Tooltip label="Leave voice practice. Your progress is saved in this browser">
+              <button type="button" className="btn btn-ghost" onClick={onExit}>Exit practice</button>
+            </Tooltip>
           </div>
         </section>
       </main>

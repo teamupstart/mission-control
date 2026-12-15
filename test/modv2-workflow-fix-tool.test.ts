@@ -199,7 +199,7 @@ test("a phrase counts without a negative, and no message text is kept on the pro
 
 test("a reply that revises the count or asks a question does not approve the proposal for another", () => {
   const { offer } = proposed({ task: "Auth refactor", rounds: 2 });
-  for (const revised of ["Okay, make it three rounds", "ok but 3", "yes, 4 rounds", "sure, how about one more?", "yes, but only one", "ok, twice"]) {
+  for (const revised of ["Okay, make it three rounds", "ok but 3", "yes, 4 rounds", "sure, how about one more?", "yes, but only one", "ok, once"]) {
     assert.notEqual(fixApprovalRefusal(pendingOf(offer, [revised])), null, revised);
   }
   // The proposed count itself, or no count, is still an approval.

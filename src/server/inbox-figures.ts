@@ -40,7 +40,7 @@ export interface InboxFiguresInputs {
   /** The fleet, shaped as the dashboard receives it (`Registry.sessionList`). */
   sessions: readonly Session[];
   tasks: readonly Task[];
-  /** Every review the daemon holds. Narrowed here as `App.tsx`'s `answerableReviews` narrows. */
+  /** Every review the daemon holds. The fold joins pending reviews to their live sessions. */
   reviews: readonly ReviewItem[];
   ensembles: readonly EnsembleSummary[];
   residentRuns: readonly ResidentRunSummary[];
@@ -187,11 +187,9 @@ function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boo
     // Idle's Stalled section, ordered over the placed fleet with no search filter: the stalls
     // the Stuck rows leave to it (`stalledDrawn` in `App.tsx`).
     const stalledDrawn = stalledInOrder(orderBoard(placedFleet(sessions, residents, ui.residentPlacement), orderInputs).groups);
-    // `answerableReviews`: pending reviews of sessions the fleet still holds.
-    const live = new Set(sessions.map((session) => session.id));
     fold = foldAttention({
       sessions,
-      reviews: inputs.reviews.filter((review) => review.status === "pending" && live.has(review.sessionId)),
+      reviews: inputs.reviews,
       residentRuns: inputs.residentRuns,
       ensembles: inputs.ensembles,
       pipelineRuns: inputs.pipelineRuns,

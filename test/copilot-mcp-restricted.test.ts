@@ -87,7 +87,7 @@ test("only the tools Copilot's calls name are offered", async () => {
   const offered = new Set(COPILOT_MISSION_MCP_TOOLS.map((entry) => entry.split(":")[0]!));
   assert.deepEqual([...names].sort(), [...offered].sort());
   // The Act tools are Copilot's since Phase 5; session control and session reads never are.
-  for (const name of ["dispatch_task", "create_task", "request_input", "update_copilot_settings", "update_schedule", "set_schedule_enabled", "archive_schedule"]) {
+  for (const name of ["dispatch_task", "create_task", "request_input", "withdraw_question", "update_copilot_settings", "update_schedule", "set_schedule_enabled", "archive_schedule"]) {
     assert.equal(names.has(name), true, `${name} is offered`);
   }
   for (const name of ["control_session", "request_session_control", "read_sessions", "report_status", "publish_plan"]) {

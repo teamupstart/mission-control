@@ -41,8 +41,10 @@ import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { registerTrustedFolderRoutes } from "./trust/folder-routes.ts";
 import { BroadAllowlistEntryError, refuseNewBroadAllowlistEntry } from "./trust/folder-validation.ts";
 import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
-import { copilotToolGate } from "./copilot/tool-gate.ts";
-import { copilotCaller, missionMcpCredential } from "./copilot/caller.ts";
+import { COPILOT_TOOL_NOT_ALLOWED, copilotToolGate } from "./copilot/tool-gate.ts";
+import { COPILOT_WAKE_CANNOT_ACT } from "@shared/copilot-show.ts";
+import { MISSION_MCP_TOOL_HEADER } from "@shared/mission-mcp-calls.ts";
+import { copilotCaller, missionMcpCredential, systemResidentCredential } from "./copilot/caller.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
@@ -76,6 +78,7 @@ import { registerResidentInstructionRoutes, registerResidentLoopRoutes } from ".
 import { createReviewResolver } from "./resolve-review.ts";
 import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
+import { residentTurnOrigin } from "./residents/loop-store.ts";
 import type { CopilotSupervisor } from "./copilot/supervisor.ts";
 import type { CopilotMemory } from "./copilot/memory.ts";
 import { copilotSettingsPatchOverrides, type ResidentProfileOverrides } from "@shared/resident-overrides.ts";
@@ -6145,15 +6148,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.kind === "refused" ? c.json({ error: result.reason }, result.status) : c.json(result);
   });
 
+  function questionCaller(c: Context, { env, sessionId, cwd }: {
+    env: Parameters<Registry["findSessionByEnv"]>[0];
+    sessionId?: string | null;
+    cwd?: string | null;
+  }): { sessionId: string; copilotRunId?: string } | undefined {
+    // Restricted Copilot tools act on the session proven by their credential. Body hints
+    // still identify ordinary MCP callers, including older children with no credential.
+    if (systemResidentCredential(registry, missionMcpCredential(c))) {
+      const caller = copilotCaller(c, registry);
+      return caller ? { sessionId: caller.sessionId, copilotRunId: caller.runId } : undefined;
+    }
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    return session ? { sessionId: session.id } : undefined;
+  }
+
   app.post("/mcp/questions/list", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, ListOpenQuestionsSchema);
     if (!parsed.ok) return parsed.res;
-    const { env, sessionId, cwd } = parsed.data;
-    const session = registry.findSessionByEnv(env, sessionId, cwd);
-    if (!session) return c.json({ error: "no matching session" }, 404);
+    const caller = questionCaller(c, parsed.data);
+    if (!caller) return c.json({ error: "no matching session" }, 404);
     // Filed plan forms too (`openAsks`), each with its kind so the agent can tell the two apart.
-    return c.json({ questions: reviews.openAsks(session.id).map(({ id, kind, title, createdAt, meanwhile, status }) =>
+    return c.json({ questions: reviews.openAsks(caller.sessionId).map(({ id, kind, title, createdAt, meanwhile, status }) =>
       ({ id, kind, title, createdAt, meanwhile: meanwhile ?? null, status })) });
   });
 
@@ -6161,11 +6178,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, WithdrawQuestionSchema);
     if (!parsed.ok) return parsed.res;
-    const { env, sessionId, cwd, reason } = parsed.data;
-    const session = registry.findSessionByEnv(env, sessionId, cwd);
-    if (!session) return c.json({ error: "no matching session" }, 404);
+    const caller = questionCaller(c, parsed.data);
+    if (!caller) return c.json({ error: "no matching session" }, 404);
+    if (caller.copilotRunId) {
+      if (c.req.header(MISSION_MCP_TOOL_HEADER) !== "withdraw_question") {
+        return c.json({ code: COPILOT_TOOL_NOT_ALLOWED, error: "Copilot must use withdraw_question to withdraw a filed question." }, 403);
+      }
+      // The turn can change between the tool gate and the awaited request body.
+      if (residentTurnOrigin(caller.copilotRunId) === "wake") {
+        return c.json({ code: COPILOT_WAKE_CANNOT_ACT, error: "Copilot may not withdraw a question on a wake turn." }, 403);
+      }
+    }
     try {
-      const review = reviews.withdrawQuestion(session.id, c.req.param("id"), reason);
+      const review = reviews.withdrawQuestion(caller.sessionId, c.req.param("id"), parsed.data.reason);
       return c.json({ id: review.id, status: review.status });
     } catch (error) {
       if (error instanceof ReviewResolutionError) return c.json({ error: error.message }, 409);

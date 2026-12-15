@@ -22,9 +22,11 @@ const NO_LENGTH_NO_INBOX = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_SPOK
 // These previews are on by default, so "off" is always an explicit override.
 const ANNOUNCEMENTS_OFF = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_SPOKEN_REPLIES_FLAG]: false } };
 
-function render(flags: ContextType<typeof FeatureFlagsContext> = ALL_ON, jumpAnchor: string | null = null, jumpRequestId: number | null = null): string {
+/** Render the tab with the section a deep link to `anchor` opens, as VoiceSettingsPanel hands it down. */
+function render(flags: ContextType<typeof FeatureFlagsContext> = ALL_ON, anchor: string | null = null, voice = voiceStateOff()): string {
+  const section = (anchor && spokenRepliesSectionForAnchor(anchor)) || undefined;
   return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flags },
-    createElement(SpokenReplies, { voice: voiceStateOff(), jumpAnchor, jumpRequestId,
+    createElement(SpokenReplies, { voice, section,
       state: { config: VOICE_CONFIG_DEFAULTS, update: async () => true } })));
 }
 const tabs = (html: string) => Array.from(html.matchAll(/role="tab"[^>]*>([^<]+)</g), match => match[1]);
@@ -71,7 +73,7 @@ test("every control is drawn in the section a deep link to it opens", () => {
     ["voice/focus-spoken", "Names &amp; captions", ["Your name", "Always say the agent&#x27;s call sign", "Say who you focused", "Speaker overlay", "Live captions"]],
   ];
   for (const [anchor, tab, labels] of sections) {
-    const html = render(ALL_ON, anchor, 3);
+    const html = render(ALL_ON, anchor);
     assert.equal(selected(html), tab, `${anchor} opens ${tab}`);
     assert.ok(panel(html).includes(`data-anchor="${anchor}"`), `${anchor} is drawn in ${tab}`);
     for (const label of labels) assert.ok(panel(html).includes(label), `${tab} shows ${label}`);
@@ -82,25 +84,25 @@ test("every control is drawn in the section a deep link to it opens", () => {
 });
 
 test("a flag-gated row is hidden inside its section, and a jump to a hidden section falls back to Playback", () => {
-  const answers = render(NO_LENGTH_NO_INBOX, "voice/plan-forms", 4);
+  const answers = render(NO_LENGTH_NO_INBOX, "voice/plan-forms");
   assert.equal(selected(answers), "Answers");
   assert.ok(!answers.includes("Spoken answer length"), "voice-answer-length off hides the length row");
   assert.ok(answers.includes("When to answer aloud"));
-  const inbox = render(NO_LENGTH_NO_INBOX, "voice/replies-in-inbox", 5);
+  const inbox = render(NO_LENGTH_NO_INBOX, "voice/replies-in-inbox");
   assert.equal(selected(inbox), "Playback", "an unavailable section is never shown");
-  const names = render({ ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_SPOKEN_REPLIES_FLAG]: true, [VOICE_SPEAKER_OVERLAY_FLAG]: false } }, "voice/focus-spoken", 6);
+  const names = render({ ...FEATURE_FLAGS_DEFAULTS, overrides: { [VOICE_SPOKEN_REPLIES_FLAG]: true, [VOICE_SPEAKER_OVERLAY_FLAG]: false } }, "voice/focus-spoken");
   assert.ok(!names.includes("Speaker overlay"), "voice-speaker-overlay off hides the overlay rows");
   assert.ok(names.includes("Always say the agent&#x27;s call sign"));
 });
 
 test("each section describes itself, and its select rows carry a description", () => {
   for (const section of SPOKEN_REPLIES_SECTIONS) assert.match(section.description, /\.$/, `${section.id} has a one-line description`);
-  const answers = render(ALL_ON, "voice/plan-forms", 7);
+  const answers = render(ALL_ON, "voice/plan-forms");
   assert.match(answers, /aria-describedby="spoken-replies-section-desc"/);
   for (const id of ["direct-answer-scope", "direct-answer-intent", "spoken-answer-length"]) {
     assert.match(answers, new RegExp(`<select id="${id}"[^>]*aria-describedby="${id}-desc[ "]`), `${id} is described`);
   }
-  const inbox = render(ALL_ON, "voice/replies-in-inbox", 8);
+  const inbox = render(ALL_ON, "voice/replies-in-inbox");
   for (const id of ["reply-filing", "reply-scope"]) {
     assert.match(inbox, new RegExp(`<select id="${id}"[^>]*aria-describedby="${id}-desc[ "]`), `${id} is described`);
   }
@@ -109,13 +111,19 @@ test("each section describes itself, and its select rows carry a description", (
 test("Announcements lists Your task, then New inbox items, then Stop announcement while one plays", () => {
   const voice = voiceStateOff();
   voice.speech.job = { id: "job-1", purpose: "announcement", state: "speaking", cardId: null };
-  const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: ALL_ON },
-    createElement(SpokenReplies, { voice, jumpAnchor: "voice/inbox-announcements", jumpRequestId: 9,
-      state: { config: VOICE_CONFIG_DEFAULTS, update: async () => true } })));
+  const html = render(ALL_ON, "voice/inbox-announcements", voice);
   const open = panel(html);
   const order = ["Your task", "Work started", "Completion acknowledgment", "New inbox items", "Announce inbox questions",
     "Announce reports", "Private inbox announcements", "Stop announcement"].map(text => open.indexOf(text));
   assert.ok(order.every(at => at >= 0), `every Announcements row is drawn: ${order.join(", ")}`);
   assert.deepEqual(order, [...order].sort((a, b) => a - b), "Announcements keeps the decided order");
-  assert.ok(!render(ALL_ON, "voice/inbox-announcements", 10).includes("Stop announcement"), "no Stop announcement while nothing plays");
+  assert.ok(!render(ALL_ON, "voice/inbox-announcements").includes("Stop announcement"), "no Stop announcement while nothing plays");
+});
+
+test("Announcements links to the download in Playback only while the voices are missing and playback is on", () => {
+  const missing = render(ALL_ON, "voice/inbox-announcements");
+  assert.match(panel(missing), /stay silent until they are downloaded[\s\S]*<button type="button" class="settings-link"[^>]*>Download them in Playback<\/button>/);
+  const ready = voiceStateOff();
+  ready.speech.model = { ...ready.speech.model, status: "ready" };
+  assert.ok(!render(ALL_ON, "voice/inbox-announcements", ready).includes("Download them in Playback"), "no link once the voices are ready");
 });

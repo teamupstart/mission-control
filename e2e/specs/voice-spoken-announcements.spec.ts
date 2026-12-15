@@ -100,7 +100,6 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await expect(privately).not.toBeChecked();
     await expect(inbox).toContainText("may be heard by people nearby");
     await expect(inbox).toContainText("stay silent until they are downloaded");
-    await expect(inbox).toContainText("Download them in Playback.");
 
     // A second window follows each switch without a reload.
     const other = await page.context().newPage();

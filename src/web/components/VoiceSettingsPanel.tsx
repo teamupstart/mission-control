@@ -61,7 +61,7 @@ import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { SpokenReplies } from "./SpokenReplies.tsx";
 import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
-import { VOICE_SETTINGS_TABS, voiceTabForAnchor, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
+import { spokenRepliesSectionForAnchor, VOICE_SETTINGS_TABS, voiceTabForAnchor, type SpokenRepliesSectionId, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { VoiceCustomWords, type CustomWordDraft } from "./VoiceCustomWords.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -651,14 +651,20 @@ export function VoiceSettingsPanel({
     !(pendingFlag?.kind === "flag" && pendingFlag.id === VOICE_FLAG);
   const keys = useVoiceDecisionKey(optedIn, state);
 
-  const [selection, setSelection] = useState<{ tab: VoiceSettingsTabId; seen: number | null }>({ tab: "listening", seen: null });
+  // The open Spoken replies section lives here beside the open tab, because only the open tab's
+  // panel is mounted: kept in SpokenReplies it would reset on every visit, and a jump this panel
+  // already consumed would look new to the remounted section strip and reopen its old section.
+  const [selection, setSelection] = useState<{ tab: VoiceSettingsTabId; section: SpokenRepliesSectionId; seen: number | null }>(
+    { tab: "listening", section: "playback", seen: null });
   const jumpTab = jumpAnchor ? voiceTabForAnchor(jumpAnchor) : null;
+  const jumpSection = jumpAnchor ? spokenRepliesSectionForAnchor(jumpAnchor) : null;
   const unseen = jumpRequestId !== null && jumpRequestId !== selection.seen;
   const tab = unseen && jumpTab ? jumpTab : selection.tab;
+  const repliesSection = unseen && jumpSection ? jumpSection : selection.section;
   useEffect(() => {
     if (jumpRequestId === null || jumpRequestId === selection.seen) return;
-    setSelection((current) => ({ tab: jumpTab ?? current.tab, seen: jumpRequestId }));
-  }, [jumpRequestId, jumpTab, selection.seen]);
+    setSelection((current) => ({ tab: jumpTab ?? current.tab, section: jumpSection ?? current.section, seen: jumpRequestId }));
+  }, [jumpRequestId, jumpTab, jumpSection, selection.seen]);
   const customWords = useFeatureFlag(VOICE_CUSTOM_WORDS_FLAG);
   // Fix a word in Recently heard opens a new custom word, prefilled, on Names & routing.
   // The group clears the draft once it has opened it, so returning to the tab does not open it
@@ -846,8 +852,8 @@ export function VoiceSettingsPanel({
     {customWords && <VoiceCustomWords state={state} roster={voice?.roster ?? []} draft={wordDraft} onDraftOpened={draftOpened} />}
   </>;
 
-  // The Spoken replies tab opens its own sections, so the jump that opened the tab is passed on.
-  const replies = <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} jumpAnchor={jumpAnchor} jumpRequestId={jumpRequestId} />;
+  const replies = <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} section={repliesSection}
+    onSectionChange={(section) => setSelection((current) => ({ ...current, section }))} />;
 
   const screen = <>
     <div className="settings-group" role="group" aria-labelledby="voice-transcript-heading" data-anchor="voice/transcript">

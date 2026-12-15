@@ -6408,7 +6408,8 @@ export class TaskManager {
           },
         );
       } catch (err) {
-        releaseSubmission?.();
+        // The write callback may already have run. A transport exception cannot prove
+        // that nothing reached the pane, so only a confirmed non-paste releases the hold.
         discardScoutPromptBoundary(boundary);
         if (err instanceof LiveRunDraining) return { ok: false, error: err.message, scope: "session" };
         throw err;

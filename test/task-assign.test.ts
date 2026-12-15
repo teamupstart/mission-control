@@ -2124,9 +2124,9 @@ test("live expiry after a task prompt paste does not refuse its Enter", async (t
   assert.equal(r.getTask("t1")?.status, "running");
 });
 
-for (const pasted of [true, false]) {
-  test(`a terminal assignment ${pasted ? "keeps" : "releases"} timed-drain ownership when the paste ${pasted ? "lands" : "is refused"}`, async () => {
-    const { r, sessionId, clone } = setupInRepo(`mission-assign-retain-${pasted}-`);
+for (const outcome of ["lands", "is refused", "throws after writing"] as const) {
+  test(`terminal assignment drain ownership when the paste ${outcome}`, async () => {
+    const { r, sessionId, clone } = setupInRepo("mission-assign-retain-");
     r.upsertTask(mkTask({ repoRoot: clone }));
     const retained: Array<{ sessionId: string; released: boolean }> = [];
     const pendingTurns = {
@@ -2139,7 +2139,7 @@ for (const pasted of [true, false]) {
       },
     };
     const tasks = new TaskManager(r, undefined, undefined, pendingTurns);
-    const res = await tasks.assign("t1", sessionId, {
+    const assignment = tasks.assign("t1", sessionId, {
       paneReady,
       reset: cleanReset,
       inject: async (_session, _text, _deps, beforeWrite, beforePaste) => {
@@ -2147,13 +2147,19 @@ for (const pasted of [true, false]) {
         beforePaste?.("prepare");
         assert.deepEqual(retained, [], "nothing is retained before the pane write");
         beforePaste?.("write");
-        return pasted ? { ok: true, pasted: true, submitVerified: true }
+        if (outcome === "throws after writing") throw new Error("post-paste capture failed");
+        return outcome === "lands" ? { ok: true, pasted: true, submitVerified: true }
           : { ok: false, pasted: false, submitVerified: false, error: "pane_blocked" };
       },
     });
-    assert.equal(res.ok, pasted, res.error);
-    // A landed paste stays owned until pickup; a refused one has nothing left to drain.
-    assert.deepEqual(retained, [{ sessionId, released: !pasted }]);
+    if (outcome === "throws after writing") {
+      await assert.rejects(assignment, /post-paste capture failed/);
+      assert.equal(r.getTask("t1")?.status, "backlog");
+    } else {
+      const res = await assignment;
+      assert.equal(res.ok, outcome === "lands", res.error);
+    }
+    assert.deepEqual(retained, [{ sessionId, released: outcome === "is refused" }]);
   });
 }
 

@@ -73,6 +73,25 @@ test("the upgrade to schema 124 adds prepared_layer, and an existing slot's laye
   assert.equal(slot.depsFingerprint, "fp-old");
 });
 
+test("an upgraded slot has no env copy record, and only its current reservation can write one", () => {
+  seed("env-copy-record", null);
+  assert.equal(store.slot("env-copy-record")?.leaseEnvCopies, null);
+  const reserved = store.reserveAvailable({
+    slotId: "env-copy-record", version: 3, leaseId: "lease-env", ownerKind: "manual", ownerKey: "operator",
+    requestedHeadSha: "head", now: 2,
+  });
+  assert.ok(reserved);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, reserved.version - 1, "lease-env", [".env.local"]), false);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, reserved.version, "old-lease", [".env.local"]), false);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, reserved.version, "lease-env", []), true);
+  assert.deepEqual(store.slot(reserved.id)?.leaseEnvCopies, []);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, reserved.version, "lease-env", ["deps/.env.local"]), true);
+  const leased = store.finalizeLease(reserved.id, reserved.version, "head", 3);
+  assert.ok(leased);
+  assert.deepEqual(leased.leaseEnvCopies, ["deps/.env.local"]);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, leased.version, "lease-env", []), false);
+});
+
 test("a malformed record reads as unknown, and an empty layer stays distinct from unknown", () => {
   const records: Array<[string, string | null, string[] | null]> = [
     ["layer-null", null, null],

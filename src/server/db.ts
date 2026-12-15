@@ -492,7 +492,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 146: a live resident's latest saved schedule revision, separate from its launch revision.
 // 147: `session_retro_starts`, a new empty table: the sessions a memory retro was started for, so the
 //      offer stays withdrawn across a daemon restart.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 147;
+// 148: `worktree_slots.lease_env_copies`, the copied paths for a native lease. Existing slots
+//      have no record and retain the compatibility lookup from the main checkout.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 148;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1573,6 +1575,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       return_cleanup_ignored    TEXT,
       current_head_sha          TEXT,
       active_lease_id           TEXT,
+      lease_env_copies          TEXT,
       active_owner_kind         TEXT,
       active_owner_key          TEXT,
       leased_at                 INTEGER,
@@ -4875,6 +4878,8 @@ function migrate(d: DatabaseSync): void {
   // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
   // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
   addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
+  // Repository-relative env copy paths, journaled during provisioning and cleared on release.
+  addColumn(d, "worktree_slots", "lease_env_copies", "TEXT");
   // Lease-owned slot state's one hold: why a quarantined slot whose last lease was a task waits
   // for that task's completion archive. Null whenever the slot is not held.
   addColumn(d, "worktree_slots", "held_reason", "TEXT");

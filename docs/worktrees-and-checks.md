@@ -1903,21 +1903,17 @@ there. Where the main checkout has an env file at the same path, the main checko
   inside a layer directory. If that path is itself a layer path, such as a `.env` setup wrote
   before the main checkout had one, the copy is not recorded as layer again. Where the lease skips
   the main checkout's file, setup's file stays.
-- At the return, the pool removes exactly the paths
-  the lease's copy wrote, so a file the main checkout lists but the lease skipped, for example one
-  over 1 MiB, never removes setup's file at that path, and a copy still leaves when the main
-  checkout dropped its file during the lease. A file the slot's commit tracks after the return's
-  reset is never removed. The daemon keeps the copied paths in memory; after a restart during a
-  lease, the return uses the main checkout's env files that a lease would copy instead. A copy
-  whose file the main checkout also dropped across that restart is left in the layer; **Rebuild
-  layer** clears it. Each directory on the way must be a real directory inside the slot. Only the
-  named files are removed; nothing else in the layer is touched. A failure is logged as
-  `env_provision_failed` and holds the slot unavailable. An interrupted return that has lost
-  exclusive access can check for remaining copies and keeps the slot unavailable while they remain.
+- At return, the pool uses the lease's saved copy paths. A skipped copy leaves setup's file at
+  that path in place. The record survives a restart and still identifies a copy if the source
+  has been removed. Cleanup leaves tracked files and neighboring dependencies in place and
+  requires real directories along the path to each copy. A failure logs `env_provision_failed`
+  and keeps the slot unavailable. An interrupted return without exclusive access checks for
+  remaining copies and keeps the slot unavailable while they remain.
+- For a lease granted by an older build without a copy record, return checks the env files still
+  present in the main checkout. If an older copy outlives its source, **Rebuild layer** clears it.
 
-So every lease gets the main checkout's env files, with whatever values they hold then. No lease
-inherits another lease's env file or its edits to one, and fixing a wrong value in the main
-checkout fixes every later lease. With the flag off, nothing is copied.
+Each lease gets the main checkout's current env files. With the flag off, new leases skip env
+provisioning, and any copies made for an existing lease still leave on return.
 
 ## Ignored file sweep
 

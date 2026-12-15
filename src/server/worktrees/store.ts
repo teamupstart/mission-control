@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { WorktreeOwnerReference } from "./manager.ts";
 import { nativeWorktreeOwnerReferenced, releasedTaskDispatch } from "./owners.ts";
+import { isLeaseEnvPath } from "./lease-env.ts";
 
 export const WORKTREE_SLOT_STATES = [
   "provisioning",
@@ -211,6 +212,8 @@ export interface WorktreeSlotRow {
   returnCleanupIgnored: string | null;
   currentHeadSha: string | null;
   activeLeaseId: string | null;
+  /** Null for older leases without a record. An empty list proves nothing was copied. */
+  leaseEnvCopies: string[] | null | "invalid";
   activeOwnerKind: string | null;
   activeOwnerKey: string | null;
   leasedAt: number | null;
@@ -296,6 +299,12 @@ function preparedLayer(value: unknown): string[] | null {
   }
 }
 
+function leaseEnvCopies(value: unknown): WorktreeSlotRow["leaseEnvCopies"] {
+  if (value == null) return null;
+  const paths = preparedLayer(value);
+  return paths?.every(isLeaseEnvPath) ? paths : "invalid";
+}
+
 function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
   const storedRoots = nullableString(row.deps_installed_roots);
   const depsRequireSelectiveReset = storedRoots?.startsWith(SELECTIVE_INSTALL) === true;
@@ -310,6 +319,7 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     returnCleanupIgnored: nullableString(row.return_cleanup_ignored),
     currentHeadSha: row.current_head_sha === null ? null : String(row.current_head_sha),
     activeLeaseId: row.active_lease_id === null ? null : String(row.active_lease_id),
+    leaseEnvCopies: leaseEnvCopies(row.lease_env_copies),
     activeOwnerKind: row.active_owner_kind === null ? null : String(row.active_owner_kind),
     activeOwnerKey: row.active_owner_key === null ? null : String(row.active_owner_key),
     leasedAt: row.leased_at === null ? null : Number(row.leased_at),
@@ -584,6 +594,14 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
+  /** Record env paths only for the reservation that is installing them. */
+  recordLeaseEnvCopies(slotId: string, version: number, leaseId: string, paths: readonly string[] | null): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET lease_env_copies = ?
+      WHERE id = ? AND version = ? AND state = 'provisioning' AND active_lease_id = ?`)
+      .run(paths === null ? null : JSON.stringify(paths), slotId, version, leaseId);
+    return Number(changed.changes) === 1;
+  }
+
   /** Only the lease grant can establish this identity. Legacy grants have no proof. */
   matchesLeaseRegistration(slot: WorktreeSlotRow, registration: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM worktree_slots
@@ -659,7 +677,7 @@ export class WorktreeStore {
            last_released_lease_id = active_lease_id,
            last_released_owner_kind = active_owner_kind,
            last_released_owner_key = active_owner_key, released_task_dispatch = ${releasedTaskDispatch},
-           active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
+           active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL, lease_env_copies = NULL,
            leased_at = NULL, last_used_at = ?, quarantine_reason = NULL, quarantine_category = NULL,
            quarantined_at = NULL, return_cleanup_ignored = NULL, last_error = NULL,
            updated_at = ?

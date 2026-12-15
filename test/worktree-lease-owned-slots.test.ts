@@ -756,6 +756,60 @@ test("a copy inside a layer directory leaves at return even when the main checko
   assert.equal((await m.release(third)).outcome, "released");
 });
 
+test("restart removes an interrupted lease's env copy after the source is gone and keeps its preserved neighbor", async () => {
+  const fixture = repositoryWithEnv("lease-owned-env-restart-");
+  const policy = { preservePaths: ["deps"], claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) };
+  const m = manager(policy);
+  const gitignore = join(fixture.clone, ".gitignore");
+  writeFileSync(gitignore, readFileSync(gitignore, "utf8").replace("deps/\n", ""));
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  assert.equal((await m.release(first)).outcome, "released");
+  mkdirSync(join(fixture.clone, "deps"));
+  const source = join(fixture.clone, "deps/.env.local");
+  writeFileSync(source, "FROM=fixture\n");
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-2")).lease;
+  const copy = join(lease.path, "deps/.env.local");
+  const neighbor = join(lease.path, "deps/pkg/index.js");
+  assert.equal(readFileSync(copy, "utf8"), "FROM=fixture\n");
+
+  const interrupted = await m.release(lease, { beforeLeaseCleanup: async () => "cleanup was interrupted" });
+  assert.deepEqual(interrupted, { outcome: "refused", reason: "cleanup was interrupted" });
+  unlinkSync(source);
+
+  const restarted = manager(policy);
+  const returning = onlySlot(restarted);
+  assert.deepEqual(returning.leaseEnvCopies, ["deps/.env.local"]);
+  const observed = await restarted.release({ ...lease, slotVersion: returning.version }, { accountingOnly: true });
+  assert.equal(observed.outcome, "refused");
+  assert.equal(onlySlot(restarted).state, "returning");
+  assert.equal(readFileSync(copy, "utf8"), "FROM=fixture\n");
+
+  await restarted.reconcile();
+  assert.equal(onlySlot(restarted).state, "available");
+  assert.equal(onlySlot(restarted).leaseEnvCopies, null);
+  assert.equal(existsSync(copy), false);
+  assert.equal(readFileSync(neighbor, "utf8"), "installed");
+  const next = leased(await acquire(restarted, fixture.clone, fixture.sha, "manual", "manual-3")).lease;
+  assert.equal(next.slotId, lease.slotId);
+  assert.equal(existsSync(copy), false);
+  assert.equal(readFileSync(neighbor, "utf8"), "installed");
+});
+
+test("opting out before return still removes copies made by the active lease", async (t) => {
+  const fixture = repositoryWithEnv("lease-owned-env-opt-out-return-");
+  const m = manager({ preservePaths: [".env.local"] });
+  const source = join(fixture.clone, ".env.local");
+  writeFileSync(source, "FROM=fixture\n");
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  const copy = join(lease.path, ".env.local");
+  assert.equal(readFileSync(copy, "utf8"), "FROM=fixture\n");
+
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+  unlinkSync(source);
+  assert.equal((await m.release(lease)).outcome, "released");
+  assert.equal(existsSync(copy), false);
+});
+
 /** Installs `deps/a` with a shipped `deps/a/.env.example`, and `deps/newpkg` too while `lock.txt` says v2. */
 const INSTALL_SHIPPED_ENV = node(
   `const fs=require("fs");fs.mkdirSync("deps/a",{recursive:true});fs.writeFileSync("deps/a/index.js","a");` +

@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, realpath, unlink } from "node:fs/promises";
-import { basename, join, sep } from "node:path";
+import { join, sep } from "node:path";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 
 /**
@@ -43,11 +43,20 @@ export interface EnvProvisionOptions {
   layer?: readonly string[];
   /** The main checkout's env files, already listed by `mainCheckoutEnvFiles`. */
   candidates?: readonly string[];
+  /** Remember an eligible destination before it is copied, so an interrupted copy can be cleaned up. */
+  beforeCopy?: (path: string) => void;
 }
 
 /** `.env` or `.env.<anything>`, matched on the basename at any depth. */
 export function isEnvFileName(name: string): boolean {
   return name === ".env" || name.startsWith(".env.");
+}
+
+/** A persisted env copy can only name an env file inside the checkout. */
+export function isLeaseEnvPath(path: string): boolean {
+  const parts = path.split("/");
+  return !path.includes("\0") && parts.every(part => part && part !== "." && part !== "..") &&
+    isEnvFileName(parts.at(-1)!);
 }
 
 function bounded(value: string): string {
@@ -98,7 +107,7 @@ async function ignoredEnvFiles(mainCheckout: string): Promise<string[]> {
     throw new Error(`git ls-files could not list the main checkout's ignored files: ${result.stderr.slice(0, 256)}`);
   }
   return result.stdout.split("\0")
-    .filter((entry) => entry && !entry.endsWith("/") && !entry.includes("�") && isEnvFileName(basename(entry)))
+    .filter((entry) => !entry.includes("�") && isLeaseEnvPath(entry))
     .sort();
 }
 
@@ -234,9 +243,10 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
         if (!layer.some((path) => within(relative, path)) || present.isDirectory()) continue;
         await unlink(destination);
       }
+      options.beforeCopy?.(relative);
       await copyFile(source, destination, constants.COPYFILE_EXCL);
-      await chmod(destination, info.mode & 0o7777);
       copied.push(relative);
+      await chmod(destination, info.mode & 0o7777);
     } catch (error) {
       failed.push({ path: relative, reason: message(error) });
     }
@@ -246,8 +256,8 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
 
 /**
  * Find the ignored copies that remain in the slot and, in delete mode, remove them. `paths`
- * are the copies this lease made or, when the record was lost, the main checkout's env files
- * a lease would copy. Checked-in files and directories are left in place. Each parent must
+ * are the copies this lease made or, for an older lease without a record, the main checkout's
+ * env files a lease would copy. Checked-in files and directories are left in place. Each parent must
  * be a real directory inside the slot. Symbolic links are never followed.
  */
 export async function cleanupEnvCopies(slot: string, paths: readonly string[], mode: "delete" | "observe"): Promise<{

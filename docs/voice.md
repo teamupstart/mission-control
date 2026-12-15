@@ -1722,7 +1722,7 @@ never wrote needs no migration.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `listeningMode` | `always-on` | Select `push-to-talk` for held capture |
-| `muted` | `false` | Always-on manual mute, by the tray, the hotkey or the dashboard. Operational: a settings restore leaves it alone |
+| `muted` | `false` | Always-on manual microphone mute, by the tray, the hotkey or the dashboard. Controls listening only and does not silence spoken playback. Operational: a settings restore leaves it alone |
 | `hotkey` | `cmd+ctrl+alt+v` | The shared desktop shortcut in the format the Keyboard panel records, or null for none |
 | `autoMuteDuringCalls` | `true` | Stop listening while another app uses the microphone |
 | `endOfSpeechMs` | `2000` | Silence before automatic submission, in milliseconds (500, 800, 1000, 1500, 2000, 3000 or 5000) |
@@ -1934,8 +1934,9 @@ from another resident run remain silent.
 An eligible answer plays at most once. It uses the responder's takeaway of up to
 two sentences and 25 words, or “My reply is ready.” if the takeaway is missing,
 unsafe, or over budget. With [**Always say the agent's call sign**](#saying-the-call-sign-preview)
-on, the speaker's call sign comes first. The source mute, Voice mute, call detection, **Speak replies
-aloud**, and availability of that speaker's downloaded voice all apply at handoff. An answer that a
+on, the speaker's call sign comes first. The source mute, call detection, **Speak replies
+aloud**, and availability of that speaker's downloaded voice all apply at handoff. Microphone mute
+controls listening only and does not silence spoken answers. An answer that a
 detected call silences is [held for after the call](#holding-spoken-replies-during-a-call-preview).
 While you hold push-to-talk, a verified answer waits for release and is checked again.
 Reading the conversation in another window or reconnecting does not repeat it.
@@ -2115,9 +2116,10 @@ samples.
 
 **Silencing.** The session toolbar's speaker menu shows the session's voice and mutes that
 session; a resident's session shows and mutes its resident, which the resident editor also
-offers. A mute applies at once to lines waiting and playing, and lasts across launches. Manual
-mute, a detected call (even with call auto-mute off), turning Speak replies aloud or the preview
-off, or turning a switch off stops a line that is playing and drops what waits. A detected call
+offers. A source mute applies at once to lines waiting and playing, and lasts across launches. A
+detected call (even with call auto-mute off), turning **Speak replies aloud** or the preview
+off, or turning a switch off stops a line that is playing and drops what waits. Manual microphone
+mute controls listening only and does not stop or suppress announcements. A detected call
 keeps those lines instead while [**Hold spoken replies during calls**](#holding-spoken-replies-during-a-call-preview) is on. While the
 push-to-talk key is held a new line waits instead of starting, including one whose audio was
 being prepared when the key went down, and plays when the key is released if it is still fresh
@@ -2191,8 +2193,8 @@ function decides this from the written text alone (`replyComplete` in
 | Takeaway played to the end, fully spoken | No with **Only when not fully spoken**; yes with **Every reply** |
 | Takeaway played to the end, not fully spoken | Yes |
 | Generic cue, or a filtered, expired or over-budget takeaway | Yes |
-| Stop, a talk-key press, mute, a call, a source mute or a setting change mid-line | Yes |
-| Playback off, Voice muted, a missing voice, no listener, a stale line, a refused admission | Yes |
+| Stop, a talk-key press, a call, a source mute or a setting change mid-line | Yes |
+| Playback off, a missing voice, no listener, a stale line, a refused admission | Yes |
 | Daemon restart while the line's outcome was pending | Yes, at startup |
 | The agent posted a report bound to this request | No; the report stands in |
 | Request cancelled or never confirmed | No |
@@ -2235,7 +2237,7 @@ requests** or **All operator requests** stores that selection.
 
 **On a Reply.** **Play** speaks the stored takeaway again in the voice recorded on the Reply,
 through the speech manager's `reply` purpose: interactive, repeatable, and with no announcement
-claim, so it never stops a later Play. **Speak replies aloud**, Voice mute, a call, the speaker's
+claim, so it never stops a later Play. **Speak replies aloud**, a call, the speaker's
 mute and the voice's availability apply, and a disabled Play says why ("No spoken version was
 written." when there is none). Press it again to stop. Play never marks a Reply read. **Mark read**
 (Cmd+Enter) removes it. "Finch, mark read" works the way it does for reports: the open card first,
@@ -2394,8 +2396,8 @@ runs late ends the answer after the last good part. The tail "More is in your in
 part when [Replies in the inbox](#replies-in-the-inbox-preview) files the rest.
 
 **Interruptions.** Pressing the talk key during a long answer, or during Play, stops it at once
-(see [Push-to-talk and spoken replies](#push-to-talk-and-spoken-replies)). Stop, Voice mute, a
-call, the speaker's mute and turning a setting off end the remaining parts. A routing question,
+(see [Push-to-talk and spoken replies](#push-to-talk-and-spoken-replies)). Stop, a
+call, the speaker's mute and turning **Speak replies aloud** or a category off end the remaining parts. A routing question,
 a voice sample or a focus confirmation admitted mid-answer waits for the part playing now, then
 the answer ends and that line plays: it needs the speaker and the microphone. Every one of these
 leaves the answer not fully spoken, so with Replies in the inbox on, its written reply files. A
@@ -2430,8 +2432,8 @@ switch decides only whether listening turns off too.
 Completion acknowledgment, inbox question and decision form announcements, and report
 announcements. A line already playing when the call starts stops through the listener's stop
 handshake and is held whole; lines waiting behind it are held too. A line its producer would no
-longer speak (stale, muted, switched off, over the spoken-line budget) is not held, and nothing is
-held while you have muted Voice, since mute drops every line. Each line
+longer speak (stale, speaker muted, switched off, over the spoken-line budget) is not held, and nothing is
+held while **Speak replies aloud** is off. Microphone mute does not prevent holding replies during a call. Each line
 keeps the speaker's call sign (or display name), the time, a kind, its words and an estimated play
 length:
 
@@ -2463,7 +2465,7 @@ call and nothing after it.
 
 A line played to the end leaves the count and stays listed as read; a line stopped or cut off
 stays unread. Played and read lines are removed when the next call starts. Playing is refused
-during a call, while Voice is muted, while Speak replies aloud is off, or while the speaker's voice
+during a call, while Speak replies aloud is off, or while the speaker's voice
 is not ready, and the panel says why.
 
 **Bound and restart.** The list keeps the newest 50 lines. Past that, a line already played or
@@ -4095,7 +4097,7 @@ ten short lines in Mission Control's own voice, never the one said last: “You'
 “Focused on Steve.”, “Switched to Steve.”, “Now on Steve.”, “Over to Steve.”, “Here's Steve.”,
 “Opened Steve's conversation.”, “Ready for Steve.”, “Talking with Steve now.”, “Go ahead with
 Steve.” A focus prepared in the background says “Ready for Steve. Switch to Mission Control to
-type.” The line needs **Speak replies aloud**, a listener that plays speech, no mute, no held talk
+type.” The line needs **Speak replies aloud**, a listener that plays speech, no held talk
 key and no call; a focus at a push-to-talk release speaks after the release. It pauses capture
 while it plays, as every spoken line does.
 

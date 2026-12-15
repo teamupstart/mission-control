@@ -228,7 +228,6 @@ export class VoiceStateStore {
   private rosterSource: (() => readonly SpokenName[]) | null = null;
 
   private manager?: VoiceSpeechManager;
-  private muted = false;
   private playbackOff = false;
   /** Whether the last publication was holding lines for a call, so each start and end is seen once. */
   private holdingCall = false;
@@ -284,7 +283,7 @@ export class VoiceStateStore {
             ? { instance, voice, parts: this.speechParts() } : null;
         }
         if (!instance || !state.speech.voice || (purpose === "ask" && !askAloudPossible(this.deps.config(), state))) return null;
-        // Checked again once the audio is prepared: a mute or a call that starts meanwhile silences it.
+        // Checked again once the audio is prepared: turning playback off or a call that starts meanwhile silences it.
         if (purpose === "confirmation" && !focusLinePossible(this.deps.config(), state, this.callActive())) return null;
         return { instance, voice: state.speech.voice };
       },
@@ -305,7 +304,8 @@ export class VoiceStateStore {
   /**
    * Why a session or resident's built-in voice cannot speak now, or null when it can. A speaker
    * never falls back to the global choice or a system voice: it stays silent until its own voice
-   * is ready. A detected call or a manual mute silences it whatever auto-mute says.
+   * is ready. A detected call silences it whatever auto-mute says; microphone mute controls
+   * listening only and does not block spoken playback.
    *
    * `queueDuringTalk` asks for a line that may wait instead of playing at once: holding the talk
    * key does not make the speaker unavailable then, and neither does a call that holds lines,
@@ -316,7 +316,6 @@ export class VoiceStateStore {
     if (!this.deps.config().speech.playback) return SPEECH_PLAYBACK_OFF.reason;
     const failure = this.manager?.listenerFailure;
     if (failure) return failure.reason;
-    if (state.mode === "muted") return "Voice is muted.";
     if (this.callActive() && !(queueDuringTalk && this.holdingForCall())) return "A call is in progress.";
     if (!queueDuringTalk && state.mode === "push-to-talk") return "You are holding the talk key.";
     const listener = this.liveHello();
@@ -370,15 +369,14 @@ export class VoiceStateStore {
 
   /**
    * Keep an announcement the call silenced, in the words it would have spoken. Only a line that
-   * would have played now is kept: one its producer no longer wants (stale, muted, switched off)
-   * or one over the spoken-line budget is not, and nothing is while the operator muted Voice, which
-   * drops every line whatever produced it. A replay of a held line is already held.
+   * would have played now is kept: one its producer no longer wants (stale, speaker muted,
+   * switched off) or one over the spoken-line budget is not, and nothing is while Speak replies
+   * aloud is off. Microphone mute controls listening only and does not prevent holding replies
+   * during a call. A replay of a held line is already held.
    */
   private holdLine(announcement: AnnouncementJob, alreadyDelivered = false): boolean {
     if (announcement.heldLineId) return true;
-    // Read the saved mute itself: without a live listener the mode reads unavailable, not muted.
-    const config = this.deps.config();
-    if (config.listeningMode !== "push-to-talk" && config.muted) return false;
+    if (!this.deps.config().speech.playback) return false;
     announcement.refreshPolicy?.();
     if (!announcement.valid(alreadyDelivered)) return false;
     const text = boundedSpokenLine(announcement.render());
@@ -1337,13 +1335,11 @@ export class VoiceStateStore {
     const config = enabled ? this.deps.config() : undefined;
     const automatic = config?.listeningMode === "always-on";
     const muted = automatic && config.muted;
-    const becomingMuted = muted && !this.muted;
-    this.muted = muted;
     const playbackOff = config?.speech.playback === false;
     const becomingOff = playbackOff && !this.playbackOff;
     this.playbackOff = playbackOff;
-    if (becomingMuted || becomingOff) this.manager?.stopAll();
-    else if (config?.listeningMode === "push-to-talk" || (automatic && config.autoMuteDuringCalls &&
+    if (becomingOff) this.manager?.stopAll();
+    else if (muted || config?.listeningMode === "push-to-talk" || (automatic && config.autoMuteDuringCalls &&
         this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS)) {
       this.manager?.stopAll("ask");
     }
@@ -1359,20 +1355,23 @@ export class VoiceStateStore {
     if (holding) {
       this.manager?.holdAnnouncementsForCall((announcement, delivered) => { this.holdLine(announcement, delivered); });
       this.manager?.stopAll();
-    } else if (enabled && this.callActive()) {
-      // Without the hold, a detected call still silences announcements even with call auto-mute
-      // off, and a focus confirmation whatever its stage: one already handed to the listener stops
-      // through the listener's stop handshake. Holding the talk key silences a confirmation too.
-      this.manager?.stopAll("announcement");
-      this.manager?.stopAll("reply");
-      this.manager?.stopAll("confirmation");
-    } else if (enabled && this.state().mode === "push-to-talk") {
-      this.manager?.stopAll("confirmation");
-      // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
-      const press = this.report?.keyChangedHostUs;
-      if (press != null && this.interruptedPress?.press !== press && this.manager?.interruptForPress()) {
-        this.interruptedPress = { session: this.pushToTalkSession, press };
-        console.warn(`[voice] talk key interrupted a spoken reply pressUs=${press}`);
+    } else {
+      if (enabled && this.callActive()) {
+        // Without the hold, a detected call still silences announcements even with call auto-mute
+        // off, and a focus confirmation whatever its stage: one already handed to the listener stops
+        // through the listener's stop handshake. Holding the talk key silences a confirmation too.
+        this.manager?.stopAll("announcement");
+        this.manager?.stopAll("reply");
+        this.manager?.stopAll("confirmation");
+      }
+      if (enabled && this.state().mode === "push-to-talk") {
+        this.manager?.stopAll("confirmation");
+        // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
+        const press = this.report?.keyChangedHostUs;
+        if (press != null && this.interruptedPress?.press !== press && this.manager?.interruptForPress()) {
+          this.interruptedPress = { session: this.pushToTalkSession, press };
+          console.warn(`[voice] talk key interrupted a spoken reply pressUs=${press}`);
+        }
       }
     }
     this.manager?.revalidate();
@@ -1522,7 +1521,6 @@ export class VoiceStateStore {
     if (this.manager) this.manager.dispose();
     else this.deps.speechBackend?.synthesizer.stop();
     this.manager = undefined;
-    this.muted = false;
     this.playbackOff = false;
     this.held?.stopPlayback(false);
     this.held = undefined;

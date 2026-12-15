@@ -11,7 +11,7 @@ export function operatorAnswerPolicy(text: string, channel: "typed" | "voice", c
   if (!featureEnabled("voice") || !featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)) return null;
   const config = getVoiceConfig();
   const replies = config.spokenReplies;
-  return config.speech.playback && !config.muted && replies.directAnswers
+  return config.speech.playback && replies.directAnswers
     ? directAnswerPolicy(text, channel, choice, replies.scope, replies.intent) : null;
 }
 

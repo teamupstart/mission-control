@@ -113,9 +113,9 @@ test("a filed question and a posted report reach the listener once, in the sessi
   assert.equal(synthesized.length, 2);
 });
 
-test("private mode keeps the title out of synthesis, and manual mute stops the line and drops what waits", async t => {
+test("private mode keeps the title out of synthesis; manual mic mute preserves playback while turning playback off stops and drops waiting lines", async t => {
   enable(true);
-  t.after(() => { enable(false); setVoiceConfig({ muted: false, spokenReplies: { privateAnnouncements: false } }); });
+  t.after(() => { enable(false); setVoiceConfig({ muted: false, speech: { playback: true }, spokenReplies: { privateAnnouncements: false } }); });
   setVoiceConfig({ muted: false, speech: { playback: true }, spokenReplies: { inboxQuestions: true, reports: true, privateAnnouncements: true } });
   const { synthesized, player, store } = rig(t);
   await player.start();
@@ -130,11 +130,27 @@ test("private mode keeps the title out of synthesis, and manual mute stops the l
   await player.event(directive.speak.id, "started");
   setVoiceConfig({ muted: true });
   store.publish();
-  assert.deepEqual((await player.poll()).speak, { id: directive.speak.id, stop: true });
+  assert.equal(store.state().mode, "muted");
+  const afterMute = await player.poll();
+  assert.equal(afterMute.capture, false);
+  assert.equal(afterMute.speak.id, directive.speak.id);
+  assert.equal(afterMute.speak.kind, "audio", "muting the microphone does not stop the playing announcement");
   await player.event(directive.speak.id, "ended");
   await flush();
-  assert.equal(store.speech.live, null, "the second report was dropped, not replayed after mute");
-  assert.equal(synthesized.length, 1);
+  const second = await player.poll();
+  assert.equal(second.capture, false);
+  assert.equal(second.speak.kind, "audio", "the waiting report still plays while the microphone is muted");
+  assert.equal(synthesized.length, 2);
+  await player.event(second.speak.id, "started");
+  await reports.post(session, { title: "Third report", body: "Dropped when playback turns off." });
+  await flush();
+  setVoiceConfig({ speech: { playback: false } });
+  store.publish();
+  assert.deepEqual((await player.poll()).speak, { id: second.speak.id, stop: true }, "turning Speak replies aloud off stops playback");
+  await player.event(second.speak.id, "ended");
+  await flush();
+  assert.equal(store.speech.live, null, "the third report was dropped when playback turned off");
+  assert.equal(synthesized.length, 2);
 });
 
 test("speaker routes read identity and mute separately, gate on the preview, and a mute silences the source", async t => {

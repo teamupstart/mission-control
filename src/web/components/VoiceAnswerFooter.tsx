@@ -46,13 +46,15 @@ export function QuestionVoiceHint({ name, decision, mode }: {
     return <CardVoiceFoot>{prefix}{say(name ? "my answer is …" : "…")} to answer in your own words.</CardVoiceFoot>;
   }
   if (!decision.options.length) return null;
-  if (mode === "practice" && decision.options.length > 1) return <CardVoiceFoot>Say {say("option B")}.</CardVoiceFoot>;
+  // Dictating into the focused field bypasses option matching.
+  const other = decision.allowOther && " Focus the Other field to dictate your answer.";
+  if (mode === "practice" && decision.options.length > 1) return <CardVoiceFoot>Say {say("option B")}.{other}</CardVoiceFoot>;
   const multi = supportsMultiple(decision) && checkboxExample(decision);
   // A named list needs the explicit answer opener to reach the question instead of the agent.
   const choice = multi
     ? <>{say(name && !unnamed ? "my answer is " + multi.letters : multi.letters)} to choose {multi.choices}</>
     : <>{say("pick A")} or {say("select A")}</>;
-  return <CardVoiceFoot>{prefix}{choice}.{unnamed && CALL_SIGN_NOTE}</CardVoiceFoot>;
+  return <CardVoiceFoot>{prefix}{choice}.{unnamed && CALL_SIGN_NOTE}{other}</CardVoiceFoot>;
 }
 
 export function PlanVoiceHint({ address, decisions, answered, missing, refused, unnamed = false }: {

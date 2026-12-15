@@ -77,7 +77,7 @@ test("with card fill on, unnamed speech answers the focused question after a str
   const card = dialog.locator(".review").filter({ has: page.getByRole("heading", { name: title }) });
   const hint = card.locator(".vh-foot");
   await expect(hint).toContainText("Say pick A or select A.");
-  await expect(hint).not.toContainText("own words");
+  await expect(hint).toContainText("Focus the Other field to dictate your answer.");
   await expect(hint).not.toContainText("Steve");
   await captureCard(card, "card-fill-question-hint");
 
@@ -86,6 +86,32 @@ test("with card fill on, unnamed speech answers the focused question after a str
   await expect.poll(async () => (await (await page.request.get(daemon.baseURL + "/api/reviews/" + id)).json()).status).toBe("answered");
   const review = await (await page.request.get(daemon.baseURL + "/api/reviews/" + id)).json();
   expect(review.selections[0].selected).toEqual(["sqlite"]);
+});
+
+test("the Other hint leads to direct dictation without selecting an option or starting submission", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  const steve = await runningAgent(page, daemon, "Steve");
+  const title = "Which platforms should we test?";
+  const posted = await page.request.post(daemon.baseURL + "/mcp/reviews", { headers: { "x-harness-token": voiceToken(daemon) },
+    data: { kind: "input", env: {}, cwd: steve.cwd, title, body: title, decisions: [
+      { id: "q", question: title, multiSelect: true, allowOther: true,
+        options: [{ id: "mac", label: "macOS" }, { id: "linux", label: "Linux" }] },
+    ] } });
+  expect(posted.ok(), await posted.text()).toBe(true);
+  const id = (await posted.json()).id as string;
+  const card = (await openInbox(page, id)).locator(".review-input");
+  const hint = card.locator(".vh-foot");
+  await expect(hint).toContainText("Say Steve, my answer is A B to choose macOS and Linux.");
+  await expect(hint).toContainText("Focus the Other field to dictate your answer.");
+  const other = card.getByRole("textbox", { name: /Other answer or context/ });
+  await other.focus();
+  await say(daemon, "Windows on ARM");
+  await expect(other).toHaveValue("Windows on ARM");
+  await expect(card.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Submit now" })).toHaveCount(0);
+  await expect(hint).toBeVisible();
+  expect((await (await page.request.get(daemon.baseURL + "/api/reviews/" + id)).json()).status).toBe("pending");
+  await captureCard(card, "quiet-other-dictation");
 });
 
 test("with card fill off, unnamed speech still leaves a real agent's focused question alone", async ({ dashboard: page, daemon }) => {

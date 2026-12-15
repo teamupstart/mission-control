@@ -3843,7 +3843,8 @@ On an ordinary single-choice question, the footer shows “Steve, pick A” or �
 when a call sign is required. A checkbox question can take
 “Steve, my answer is A C” to choose the first and third options together. With two options,
 the example uses A and B. A question without a spoken name uses “reply” instead of the name.
-Only a question without choices shows a dictation hint.
+When the question allows **Other**, the footer also explains how to dictate a custom answer.
+Focus the Other field before speaking to enter text directly, without matching an option.
 
 On Echo’s [voice practice](#voice-practice) card, follow the footer and say “option B” without
 a call sign. The command stays the same whether

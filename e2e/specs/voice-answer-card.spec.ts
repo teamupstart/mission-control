@@ -51,6 +51,7 @@ test("answer, correct, cancel and submit through a question card or its countdow
   const a = card.getByRole("radio", { name: /SQLite/ });
   const b = card.getByRole("radio", { name: /Postgres/ });
   await expect(card.locator(".vh-foot q")).toHaveText(["Steve, pick A", "Steve, select A"]);
+  await expect(card.locator(".vh-foot")).toContainText("Focus the Other field to dictate your answer.");
   const row = page.locator(".inbox-item").filter({ has: card });
   await expectStyle(card.locator(".vh-foot"), hintStyle);
   const sqliteBadge = card.locator("label").filter({ hasText: "SQLite" }).locator(".av-key");

@@ -207,17 +207,22 @@ test("practice mode always omits the name and teaches option B only when availab
   assert.doesNotMatch(hint(), /Echo|<q>/);
 });
 
-test("question examples use only fixed phrases, even with Other, and require a list for multiple picks", async () => {
+test("questions keep fixed commands alongside direct dictation guidance only when Other is available", async () => {
   const { QuestionVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
   const hint = (decision: PlanDecision, mode: "named" | "unnamed", name?: string) =>
     renderToStaticMarkup(createElement(QuestionVoiceHint, { name, mode, decision }));
   const checkbox = decisions[1]!;
   const radio = { ...checkbox, multiSelect: false };
   assert.match(hint(radio, "unnamed", "Steve"), /Say <q>pick A<\/q> or <q>select A<\/q>/);
+  assert.match(hint(radio, "unnamed", "Steve"), /A call sign starts a message\. Focus the Other field to dictate your answer\./);
   assert.doesNotMatch(hint(radio, "unnamed", "Steve"), /Steve|own words|A B/);
   assert.match(hint(checkbox, "unnamed"), /<q>A B<\/q> to choose Google and GitHub/);
   assert.match(hint(checkbox, "named", "Steve"), /<q>Steve, my answer is A B<\/q>/);
   assert.match(hint(checkbox, "named"), /<q>reply, A B<\/q>/);
+  for (const mode of ["named", "unnamed"] as const) {
+    assert.match(hint(checkbox, mode), /Focus the Other field to dictate your answer\./);
+    assert.doesNotMatch(hint({ ...checkbox, allowOther: false }, mode), /dictate your answer/);
+  }
   const one = { ...checkbox, options: checkbox.options.slice(0, 1) };
   assert.doesNotMatch(hint(one, "unnamed"), /A [BC]/);
   assert.match(hint(one, "unnamed"), /pick A/);

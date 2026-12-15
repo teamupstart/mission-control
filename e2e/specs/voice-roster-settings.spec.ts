@@ -57,7 +57,7 @@ const rosterTable = (page: Page) => page.getByRole("table", { name: "Agents that
 const rowFor = (page: Page, say: string) =>
   rosterTable(page).getByRole("row").filter({ has: page.getByRole("cell", { name: say, exact: true }) });
 
-test("the roster comes last, lists residents and running sessions only, and scrolls past twenty rows", async ({ dashboard: page, daemon }) => {
+test("the roster follows the routing settings, lists residents and running sessions only, and scrolls past twenty rows", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1400, height: 1500 });
   await enableVoice(daemon);
@@ -79,9 +79,9 @@ test("the roster comes last, lists residents and running sessions only, and scro
   await openVoiceTab(page, "Names & routing", daemon.baseURL);
   const routing = page.getByRole("tabpanel", { name: "Names & routing", exact: true });
 
-  // Every other setting on the tab sits above "Who you can address".
+  // The routing settings sit above "Who you can address"; Custom words, on by default, follows it.
   const groupLabels = routing.locator(".settings-group-label");
-  await expect(groupLabels).toHaveText(["When a sentence is unclear", "Who you can address"]);
+  await expect(groupLabels).toHaveText(["When a sentence is unclear", "Who you can address", "Custom words"]);
   const unclearBox = await routing.getByRole("group", { name: "When a sentence is unclear" }).boundingBox();
   const rosterBox = await routing.locator('[data-anchor="voice/roster"]').boundingBox();
   expect(unclearBox!.y + unclearBox!.height).toBeLessThanOrEqual(rosterBox!.y);

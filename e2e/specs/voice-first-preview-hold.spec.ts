@@ -8,6 +8,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { beListener, enableVoice, listenerDirective } from "../fixtures/voice.ts";
 import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import { filmOverlay, overlayGif, type Frame } from "../fixtures/overlay-film.ts";
 import { humanRecording, synthesizedPlaylist, type PreviewWindow } from "../fixtures/voice-preview-fixtures.ts";
 
@@ -21,15 +22,17 @@ async function setFlag(daemon: DaemonHandle, id: string, enabled: boolean) {
   expect(response.ok).toBe(true);
 }
 
-test("the first-preview hold is an off-by-default preview that reaches the Always-on listener directive live", async ({ dashboard: page, daemon }) => {
+test("the first-preview hold, switched off and back on, reaches the Always-on listener directive live", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
+  // The hold is on by default. The directive starts without it only for an operator who switched it off.
+  await setFlag(daemon, FLAG, false);
   const listener = await beListener(daemon);
   try {
     const before = await listenerDirective(daemon);
     expect(before.capture).toBe(true);
     expect(before).not.toHaveProperty("firstPreviewVoicedMs");
 
-    await page.goto(daemon.baseURL + "/#/settings/feature-flags");
+    await openFeatureFlagsAdvanced(page, daemon.baseURL);
     await page.getByRole("textbox", { name: "Filter feature flags" }).fill("phantom");
     const toggle = page.getByRole("button", { name: /^Voice first-preview hold:/ });
     await expect(toggle).toHaveAccessibleName("Voice first-preview hold: off");

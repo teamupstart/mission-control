@@ -603,10 +603,21 @@ test("released push-to-talk fills once and keeps follow-up speech through autofo
   } finally { listener.stop(); }
 });
 
+/**
+ * The next applied form patch. Bounded, and on failure it says what each take answered: once,
+ * under heavy load, no patch arrived and the test only hit its overall timeout, which left no
+ * way to tell a provider that fell back to manual from a take that never came.
+ */
 async function nextFormPatch(page: Page) {
-  const response = await page.waitForResponse(async response =>
-    response.url().endsWith("/api/voice/forms") && response.request().postDataJSON().kind === "take" &&
-    (await response.json()).kind === "apply");
+  const takes: string[] = [];
+  const response = await page.waitForResponse(async response => {
+    if (!response.url().endsWith("/api/voice/forms") || response.request().postDataJSON().kind !== "take") return false;
+    const kind = (await response.json()).kind as string;
+    takes.push(kind);
+    return kind === "apply";
+  }, { timeout: 45_000 }).catch((error: unknown) => {
+    throw new Error(`No form patch was applied. Takes answered: ${JSON.stringify(takes)}`, { cause: error });
+  });
   return (await response.json()).patch;
 }
 

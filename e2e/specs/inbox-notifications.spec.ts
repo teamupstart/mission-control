@@ -209,6 +209,16 @@ async function setup(page: Page, daemon: DaemonHandle, title: string): Promise<S
   return session;
 }
 
+/**
+ * The name a notification gives the session. Voice addressing is on by default, so an agent is
+ * named by the call sign its task was given at dispatch, ahead of the task's title.
+ */
+function spokenName(session: Session): string {
+  const callSign = session.task?.callSign;
+  expect(callSign, "the dispatched task was given a call sign").toBeTruthy();
+  return callSign!;
+}
+
 async function flipSwitch(page: Page, name: string, to: boolean): Promise<Locator> {
   await page.getByRole("button", { name: /^Alerts & away mode/ }).click();
   const panel = page.getByRole("dialog", { name: "Alert settings" });
@@ -228,8 +238,9 @@ const reportRows = (inbox: Locator) =>
 
 test("a report toast says who is back or still working, opens its row, and its switch silences only it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
-  const name = "Diagnose the flaky build";
-  const session = await setup(page, daemon, name);
+  const title = "Diagnose the flaky build";
+  const session = await setup(page, daemon, title);
+  const name = spokenName(session);
 
   const panel = await flipSwitch(page, "Agent reports notify", true);
   await expect(panel.getByText("What notifies you")).toBeVisible();
@@ -286,8 +297,9 @@ test("a report toast says who is back or still working, opens its row, and its s
 
 test("with reports unlisted the toast still arrives and opens its report on its own; read and replaced reports open too", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
-  const name = "Audit the dependency tree";
-  const session = await setup(page, daemon, name);
+  const title = "Audit the dependency tree";
+  const session = await setup(page, daemon, title);
+  const name = spokenName(session);
 
   await flipSwitch(page, "Agent reports are listed in the inbox", false);
   await page.keyboard.press("Escape");
@@ -386,8 +398,9 @@ test("with reports unlisted the toast still arrives and opens its report on its 
 
 test("a notification whose report this window no longer holds is fetched, and a failed lookup says so", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  const name = "Profile the slow build";
-  const session = await setup(page, daemon, name);
+  const title = "Profile the slow build";
+  const session = await setup(page, daemon, title);
+  const name = spokenName(session);
   const report = await postAndStop(daemon, session, { title: "Linker is the bottleneck", body: "LTO doubles link time." });
   await expect.poll(() => toastTitles(page)).toContain(`${name}'s back: Linker is the bottleneck`);
 
@@ -424,8 +437,9 @@ test("a notification whose report this window no longer holds is fetched, and a 
 
 test("a report stamped while the page is still loading Away mode waits for it: quiet while away, delivered at the desk", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  const name = "Bisect the regression";
-  const session = await setup(page, daemon, name);
+  const title = "Bisect the regression";
+  const session = await setup(page, daemon, title);
+  const name = spokenName(session);
 
   /** Reload with the Away mode read held back, so the event stream is ready first. */
   async function reloadHoldingAway(): Promise<() => void> {
@@ -476,8 +490,9 @@ test("a report stamped while the page is still loading Away mode waits for it: q
 
 test("at the desk, a report posted while this window was disconnected keeps its own notification on reconnect", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  const name = "Chase the timeout";
-  const session = await setup(page, daemon, name);
+  const title = "Chase the timeout";
+  const session = await setup(page, daemon, title);
+  const name = spokenName(session);
 
   await page.evaluate(() => {
     const w = window as unknown as ToastWindow;
@@ -503,8 +518,9 @@ test("at the desk, a report posted while this window was disconnected keeps its 
 
 test("a report stamped after Away mode ended elsewhere, while this window still reads it as on, notifies once the window learns", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  const name = "Shrink the bundle";
-  const session = await setup(page, daemon, name);
+  const title = "Shrink the bundle";
+  const session = await setup(page, daemon, title);
+  const name = spokenName(session);
   await api(daemon, "/api/away", { away: true }, "PUT");
   await expect(page.getByRole("button", { name: /^Alerts & away mode - away$/ })).toBeVisible({ timeout: 15_000 });
 
@@ -534,8 +550,9 @@ test("a report stamped after Away mode ended elsewhere, while this window still 
 
 test("a report held while away and counted by the digest stays quiet on return, even before the window hears the mark", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  const name = "Tune the slow query";
-  const session = await setup(page, daemon, name);
+  const title = "Tune the slow query";
+  const session = await setup(page, daemon, title);
+  const name = spokenName(session);
   await page.getByRole("button", { name: /^Alerts & away mode/ }).click();
   await page.getByRole("switch", { name: "Away mode" }).click();
   await expect(page.getByRole("switch", { name: "Away mode" })).toHaveAttribute("aria-checked", "true");
@@ -570,8 +587,9 @@ test("a report held while away and counted by the digest stays quiet on return, 
 
 test("a report stamped while away and this window was disconnected stays quiet when it reconnects after the digest", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  const name = "Trace the memory leak";
-  const session = await setup(page, daemon, name);
+  const title = "Trace the memory leak";
+  const session = await setup(page, daemon, title);
+  const name = spokenName(session);
 
   await page.getByRole("button", { name: /^Alerts & away mode/ }).click();
   await page.getByRole("switch", { name: "Away mode" }).click();
@@ -610,8 +628,9 @@ test("a report stamped while away and this window was disconnected stays quiet w
 
 test("while away a report does not interrupt, and the return digest counts the reports waiting as you return", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
-  const name = "Sweep the flaky tests";
-  const session = await setup(page, daemon, name);
+  const title = "Sweep the flaky tests";
+  const session = await setup(page, daemon, title);
+  const name = spokenName(session);
   const buffered = async () => (await api<{ rollup: string; lines: string[] }>(daemon, "/api/away/buffer"));
 
   await page.getByRole("button", { name: /^Alerts & away mode/ }).click();

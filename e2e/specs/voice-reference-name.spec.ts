@@ -9,7 +9,8 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { beListener, enableVoice, say } from "../fixtures/voice.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openVoiceTab } from "../fixtures/voice-settings.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // The roster includes stopped residents, so these fixtures only need profiles.
 
@@ -88,6 +89,8 @@ test("a voice practice call sign is refused as a reference name, with the reason
 test("a reference name set on a resident's profile is checked as it is typed, survives a restart, and the roster says it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1500, height: 1100 });
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", description: "Cuts the weekly release" },
     persona: { personaId: PERSONA_ID },
@@ -304,7 +307,7 @@ test("Recently Heard quotes only the reference name after exact resident matches
     await expect(resident.getByRole("cell", { name: "Running", exact: true })).toBeVisible();
     expect(await (await say(daemon, utterance)).json()).toEqual({ accepted: true });
     await openVoiceTab(page, "Recently heard");
-    const row = history.getByRole("row").filter({ has: page.getByRole("cell", { name: utterance, exact: true }) });
+    const row = history.getByRole("row").filter({ has: page.getByRole("cell", { name: heardCellName(utterance) }) });
     await expect(row.getByRole("cell", { name: `${label}, exactly`, exact: true })).toBeVisible();
     await expect(row.getByRole("cell", { name: `Routed to ${label}`, exact: true })).toBeVisible();
   }

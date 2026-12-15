@@ -165,8 +165,12 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
   await test.step("narrow cards place the illustration above the text and keep actions reachable", async () => {
     const desktop = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: 844 });
-    const art = (await tours.locator("svg").boundingBox())!;
-    expect(art.y + art.height).toBeLessThan((await tours.getByRole("heading").boundingBox())!.y);
+    // Read once the narrow layout has settled: a box read in the resize's first frame can still
+    // hold the wide card's geometry.
+    await expect.poll(async () => {
+      const art = (await tours.locator("svg").boundingBox())!;
+      return art.y + art.height < (await tours.getByRole("heading").boundingBox())!.y;
+    }, { message: "the illustration sits above the heading" }).toBe(true);
     expect(await stack.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     const open = tours.getByRole("button", { name: "Open Setup" });
     await open.scrollIntoViewIfNeeded();

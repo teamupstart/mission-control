@@ -9,6 +9,7 @@ import { openVoiceTab, type VoiceSettingsTab } from "../fixtures/voice-settings.
 import { voiceRoutingWithoutProvider } from "../../src/shared/voice-decide.ts";
 import type { HeardEntry, VoiceCard } from "../../src/shared/voice-routing.ts";
 import type { Task } from "../../src/shared/types.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // The model step's settings and rungs (voice plan, Phase 4), end to end. Voice settings' "Faster
 // routing" group saves a decision-model key per provider and never shows it again, says where each
@@ -1037,6 +1038,8 @@ test.describe("with OPENAI_API_KEY in the daemon's environment", () => {
 });
 
 test("the voice preview gates the routing controls and background job live", async ({ dashboard: page, daemon }) => {
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   await page.setViewportSize({ width: 1280, height: 1400 });
   await page.goto(`${daemon.baseURL}/#/settings/models`);
   const goal = page.getByRole("combobox", { name: "Goal provider", exact: true });

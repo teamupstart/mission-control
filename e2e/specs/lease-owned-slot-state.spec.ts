@@ -314,6 +314,7 @@ test("by default a manual lease returns without its copied .env.local even when 
 
   const pool = await openPool(dashboard, daemon.baseURL);
   const settings = pool.getByRole("group", { name: "Prepared layer", exact: true });
+  await expect(settings.getByText("Env files copied from the main checkout leave with the lease, even when a rule matches.")).toBeVisible();
   const paths = settings.getByRole("textbox", { name: /Preserved dependency paths/ });
   await paths.fill(".env.local");
   const [saved] = await Promise.all([
@@ -321,6 +322,13 @@ test("by default a manual lease returns without its copied .env.local even when 
     settings.getByRole("button", { name: "Save paths" }).click(),
   ]);
   expect(saved.ok()).toBe(true);
+
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await dashboard.mouse.move(0, 0);
+    await paths.focus();
+    await settings.screenshot({ path: `${EVIDENCE}env-copy-preservation-help.png`, animations: "disabled" });
+  }
 
   const returned = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/return`, { data: { leaseId: lease.leaseId } });
   expect(returned.ok()).toBe(true);

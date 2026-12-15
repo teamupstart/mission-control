@@ -547,7 +547,7 @@ function PoolRow({
             <legend>{leaseOwned ? "Prepared layer" : "Ignored file sweep"}</legend>
             <p className="settings-hint">
               {leaseOwned
-                ? "These paths join the prepared layer. Other ignored files outside the layer are deleted when a lease returns."
+                ? "Save paths to keep in the prepared layer. Env files copied from the main checkout leave with the lease, even when a rule matches. Other ignored files outside the layer are deleted when a lease returns."
                 : "When a slot is not leased, other ignored output moves to the pool’s evidence folder and the setup argv runs again at the slot’s next lease. List paths here only to keep tools warm across resets."}
             </p>
             <label>Preserved dependency paths (one glob per line)

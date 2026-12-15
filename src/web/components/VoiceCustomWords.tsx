@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { SpokenName } from "@shared/voice-names.ts";
 import {
   applyCustomWords,
@@ -26,6 +26,20 @@ export interface CustomWordDraft { heardAs: string; request: number }
  * of the editor this is, so a save that lands later finds the editor it came from.
  */
 interface Editor { session: number; editing: string | null; word: string; heardAs: string; boost: VoiceCustomWordBoost }
+
+/** Unsaved Custom words input preserved across Names & routing section switches. */
+export interface CustomWordsDraftCache {
+  editor: Editor | null;
+  problem: string | null;
+  transfer: string | null;
+  transferResult: { text: string; failed: boolean } | null;
+  trial: string;
+  sessions: number;
+}
+
+export function emptyCustomWordsDraft(): CustomWordsDraftCache {
+  return { editor: null, problem: null, transfer: null, transferResult: null, trial: "", sessions: 0 };
+}
 
 /** Where the edited word is in `list` now, or -1 for a new word or one no longer listed. */
 function editedIndex(editor: Editor | null, list: readonly VoiceCustomWord[]): number {
@@ -67,7 +81,7 @@ function Warnings({ warnings }: { warnings: readonly string[] }) {
  * form with its word, whole words only, in dictation, routed messages and the live preview. The
  * list is saved as one replacement, like every other voice setting, and stays on this machine.
  */
-export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded = false }: {
+export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded = false, draftCache }: {
   state: VoiceConfigState;
   roster: readonly SpokenName[];
   draft?: CustomWordDraft | null;
@@ -75,19 +89,45 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded
   onDraftOpened?: (request: number) => void;
   /** True when rendered inside its own Names & routing section panel. */
   embedded?: boolean;
+  /** Optional parent-owned cache so unsaved drafts survive switching sections. */
+  draftCache?: React.RefObject<CustomWordsDraftCache>;
 }): React.JSX.Element {
   const list = state.config?.customWords ?? [];
   const separator = state.config?.separatorWord ?? null;
-  const [editor, setEditor] = useState<Editor | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [editor, setEditorState] = useState<Editor | null>(() => draftCache?.current.editor ?? null);
+  const [problem, setProblemState] = useState<string | null>(() => draftCache?.current.problem ?? null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [transfer, setTransfer] = useState<string | null>(null);
-  const [transferResult, setTransferResult] = useState<{ text: string; failed: boolean } | null>(null);
-  const [trial, setTrial] = useState("");
+  const [transfer, setTransferState] = useState<string | null>(() => draftCache?.current.transfer ?? null);
+  const [transferResult, setTransferResultState] = useState<{ text: string; failed: boolean } | null>(() => draftCache?.current.transferResult ?? null);
+  const [trial, setTrialState] = useState(() => draftCache?.current.trial ?? "");
   const groupRef = useRef<HTMLDivElement>(null);
   const wordRef = useRef<HTMLInputElement>(null);
   const handled = useRef<number | null>(null);
-  const sessions = useRef(0);
+  const sessions = useRef(draftCache?.current.sessions ?? 0);
+
+  const setEditor = useCallback((next: Editor | null | ((current: Editor | null) => Editor | null)): void => {
+    if (draftCache) {
+      draftCache.current.editor = typeof next === "function" ? next(draftCache.current.editor) : next;
+      draftCache.current.sessions = sessions.current;
+    }
+    setEditorState(next);
+  }, [draftCache]);
+  const setProblem = useCallback((next: string | null): void => {
+    if (draftCache) draftCache.current.problem = next;
+    setProblemState(next);
+  }, [draftCache]);
+  const setTransfer = (next: string | null): void => {
+    if (draftCache) draftCache.current.transfer = next;
+    setTransferState(next);
+  };
+  const setTransferResult = (next: { text: string; failed: boolean } | null): void => {
+    if (draftCache) draftCache.current.transferResult = next;
+    setTransferResultState(next);
+  };
+  const setTrial = (next: string): void => {
+    if (draftCache) draftCache.current.trial = next;
+    setTrialState(next);
+  };
   // Opening the editor asks for the Word field; the request is served once the field is drawn.
   const [focusWord, setFocusWord] = useState(0);
   useEffect(() => {
@@ -103,7 +143,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded
     groupRef.current?.scrollIntoView?.({ block: "nearest" });
     setFocusWord(count => count + 1);
     onDraftOpened?.(draft.request);
-  }, [draft, onDraftOpened]);
+  }, [draft, onDraftOpened, setEditor, setProblem]);
 
   const save = async (next: VoiceCustomWord[]): Promise<boolean> => {
     setSaveError(null);

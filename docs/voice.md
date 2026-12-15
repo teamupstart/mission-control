@@ -3009,8 +3009,8 @@ absolute bound:
   clock again and the name can stay listed for longer than a day.
 
 **Settings > Voice** draws the roster under **Names & routing > Addressable names**. Above the
-table, a summary strip counts residents, running sessions, any name warnings, and call-sign
-coverage (whether every running session has a call sign, or how many do not). The table shows the
+table, a summary strip counts residents, running sessions, any name warnings, and spoken-name
+coverage (whether every running session has a spoken name, or how many do not). The table shows the
 agent (a resident's profile name in its board colour, a session's task title), its kind, what to
 say, its state, and its check, "Distinct" or each warning. It lists every resident and only the
 sessions running now; a hibernated or stopped session stays on the roster voice routes by but is

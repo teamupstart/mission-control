@@ -273,6 +273,22 @@ test("Names & routing section pills support keyboard navigation, remember the op
   await expect(routingTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("radiogroup", { name: "When routing is unsure" })).toBeVisible();
 
+  // Unsaved drafts in Custom words and Decision model survive switching between sections.
+  await openNamesAndRoutingSection(page, "Custom words");
+  await page.getByRole("button", { name: "Add word" }).click();
+  await page.getByRole("textbox", { name: "Word", exact: true }).fill("PostgreSQL");
+  await page.getByRole("textbox", { name: "Heard as", exact: true }).fill("post gress");
+  await page.getByRole("textbox", { name: "Try a word", exact: true }).fill("post gress check");
+  await openNamesAndRoutingSection(page, "Decision model");
+  await page.getByLabel("OpenAI Decisions key", { exact: true }).fill("sk-draft-unsaved-1234");
+  await openNamesAndRoutingSection(page, "Addressable names");
+  await openNamesAndRoutingSection(page, "Custom words");
+  await expect(page.getByRole("textbox", { name: "Word", exact: true })).toHaveValue("PostgreSQL");
+  await expect(page.getByRole("textbox", { name: "Heard as", exact: true })).toHaveValue("post gress");
+  await expect(page.getByRole("textbox", { name: "Try a word", exact: true })).toHaveValue("post gress check");
+  await openNamesAndRoutingSection(page, "Decision model");
+  await expect(page.getByLabel("OpenAI Decisions key", { exact: true })).toHaveValue("sk-draft-unsaved-1234");
+
   // Responsive check: narrow viewport fits without horizontal overflow across every section.
   await page.setViewportSize({ width: 760, height: 1000 });
   for (const name of ["Routing", "Addressable names", "Custom words", "Decision model"] as const) {

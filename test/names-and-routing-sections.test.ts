@@ -182,6 +182,44 @@ test("pill badges reflect roster warnings, custom word count, and active provide
   const optInHtml = render({ keys: optInKeys });
   assert.match(optInHtml, /voice-section-badge is-warn" aria-hidden="true">Opt in</);
   assert.ok(panel(optInHtml).includes("Model routing is off until you allow it."));
+
+  const noKeyKeys: VoiceDecisionKeyState = {
+    ...baseKeys,
+    report: {
+      snapshotOrder: 3,
+      serverTime: 3,
+      provider: null,
+      selection: null,
+      providerRevision: "rev-3",
+      keyRevisions: { openai: "k-1", jev: "k-2" },
+      keys: { openai: { source: null }, jev: { source: null } },
+    },
+  };
+  const noKeyHtml = render({ keys: noKeyKeys });
+  assert.match(noKeyHtml, /voice-section-badge is-neutral" aria-hidden="true">Not set</);
+  assert.ok(panel(noKeyHtml).includes("Codex"), "Routing summary accounts for Codex when no key provider is set");
+  assert.ok(panel(noKeyHtml).includes("Unresolved sentences fall back to Show."));
+
+  const offKeys: VoiceDecisionKeyState = {
+    ...noKeyKeys,
+    report: { ...noKeyKeys.report!, selection: "off" },
+  };
+  const offHtml = render({ keys: offKeys });
+  assert.match(offHtml, /voice-section-badge is-neutral" aria-hidden="true">Off</);
+  assert.ok(panel(offHtml).includes("Decision model is Off."));
+  assert.ok(panel(offHtml).includes("Codex"), "Routing summary accounts for Codex when provider is Off");
+
+  const unavailableKeys: VoiceDecisionKeyState = {
+    ...noKeyKeys,
+    report: { ...noKeyKeys.report!, savedKeysUnavailable: true },
+  };
+  const unavailableHtml = render({ keys: unavailableKeys });
+  assert.match(unavailableHtml, /voice-section-badge is-warn" aria-hidden="true">Unavailable</);
+  assert.ok(panel(unavailableHtml).includes("Saved key status unavailable."));
+  assert.ok(panel(unavailableHtml).includes("Codex"));
+
+  const rosterHtml = render({ voice, anchor: "voice/roster" });
+  assert.ok(panel(rosterHtml).includes("Every running session has a spoken name"));
 });
 
 test("each section carries a one-line description and the decision model select is described", () => {

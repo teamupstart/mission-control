@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { ResidentProfile } from "@shared/residents.ts";
 import type { Session, Task } from "@shared/types.ts";
@@ -39,9 +39,10 @@ import { residentAccentStyle } from "../residents/marker.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import type { VoiceConfigState, VoiceDecisionKeyState } from "../useVoiceConfig.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
 import { PracticeNameHolders, practiceNameHolders } from "./PracticeNameHolders.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import { VoiceCustomWords, type CustomWordDraft } from "./VoiceCustomWords.tsx";
+import { emptyCustomWordsDraft, VoiceCustomWords, type CustomWordDraft, type CustomWordsDraftCache } from "./VoiceCustomWords.tsx";
 
 const UNSURE_CHOICES: readonly { id: VoiceWhenUnsure; label: string; description: string }[] = [
   { id: "ask", label: "Ask", description: "Ask aloud which agent you meant, and answer by name." },
@@ -74,8 +75,7 @@ export function fasterRoutingLine(provider: VoiceKeyProvider | null, savedKeysUn
 }
 
 /** One roster row's Check cell: "Distinct", or each warning in a few words. */
-function RosterCheck({ entry, roster }: { entry: SpokenName; roster: readonly SpokenName[] }): React.JSX.Element {
-  const warnings = validateSpokenName(entry.name, rosterWithout(roster, entry.key));
+function RosterCheck({ entry, warnings }: { entry: SpokenName; warnings: ReturnType<typeof validateSpokenName> }): React.JSX.Element {
   if (warnings.length === 0) return <span className="voice-roster-ok">Distinct</span>;
   return (
     <Tooltip label={warnings.map((warning) => spokenNameWarningText(warning, entry.name, entry.isReferenceName)).join(" ")}>
@@ -131,6 +131,7 @@ function useRosterCap(rows: number): { scrollRef: React.RefObject<HTMLDivElement
 function RosterSection({
   roster,
   shown,
+  warningsByKey,
   warningCount,
   sessions,
   residentProfiles,
@@ -138,6 +139,7 @@ function RosterSection({
 }: {
   roster: readonly SpokenName[];
   shown: readonly SpokenName[];
+  warningsByKey: ReadonlyMap<string, ReturnType<typeof validateSpokenName>>;
   warningCount: number;
   sessions: readonly Session[];
   residentProfiles: readonly ResidentProfile[];
@@ -163,8 +165,8 @@ function RosterSection({
         </div>
         <span className="voice-roster-summary-note">
           {unaddressed === 0
-            ? "Every running session has a call sign"
-            : `${unaddressed} ${unaddressed === 1 ? "session" : "sessions"} without a call sign`}
+            ? "Every running session has a spoken name"
+            : `${unaddressed} ${unaddressed === 1 ? "session" : "sessions"} without a spoken name`}
         </span>
       </div>
       {shown.length === 0 ? (
@@ -202,7 +204,7 @@ function RosterSection({
                   <td className="voice-roster-kind">{entry.kind === "resident" ? "Resident" : "Session"}</td>
                   <td className="voice-roster-say">{spokenNameLabel(entry)}</td>
                   <td className={`voice-roster-state voice-roster-state-${entry.state}`}>{SPOKEN_NAME_STATE_LABEL[entry.state]}</td>
-                  <td><RosterCheck entry={entry} roster={roster} /></td>
+                  <td><RosterCheck entry={entry} warnings={warningsByKey.get(entry.key) ?? []} /></td>
                 </tr>
               ))}
             </tbody>
@@ -212,7 +214,7 @@ function RosterSection({
       <p className="settings-hint">
         {unaddressed === 0
           ? "Every running session can be addressed by name."
-          : `${sessionsHave(unaddressed)} no call sign. Answer one through its open card by starting with “reply”.`}
+          : `${sessionsHave(unaddressed)} no spoken name. Answer one through its open card by starting with “reply”.`}
         {" "}A resident's reference name is set on its profile, and a session's call sign in Dispatch under Advanced.
       </p>
       <PracticeNameHolders tasks={tasks} />
@@ -220,11 +222,12 @@ function RosterSection({
   );
 }
 
-function DecisionKeyRow({ provider, keys }: {
+function DecisionKeyRow({ provider, keys, draft, onDraftChange }: {
   provider: VoiceKeyProvider;
   keys: VoiceDecisionKeyState;
+  draft: string;
+  onDraftChange(value: string): void;
 }): React.JSX.Element {
-  const [draft, setDraft] = useState("");
   const { busy } = keys;
   const canWrite = !busy && !!keys.report?.keyRevisions?.[provider];
   const label = VOICE_KEY_PROVIDER_LABEL[provider];
@@ -237,7 +240,7 @@ function DecisionKeyRow({ provider, keys }: {
     const key = draft.trim();
     if (!key) return;
     // Keep the draft for correction only when the daemon explicitly rejects the key.
-    if (await keys.save(provider, key) !== "refused") setDraft("");
+    if (await keys.save(provider, key) !== "refused") onDraftChange("");
   };
   return (
     <div className="kb-row voice-key-row" data-anchor={`voice/key-${provider}`} role="group" aria-label={label}>
@@ -265,7 +268,7 @@ function DecisionKeyRow({ provider, keys }: {
           value={draft}
           disabled={busy}
           aria-label={`${label} key`}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => onDraftChange(event.target.value)}
         />
         <Tooltip label="Save this key on this Mac. It is never shown again.">
           <button className="btn" type="submit" disabled={!canWrite || !draft.trim()}>Save</button>
@@ -288,10 +291,12 @@ function DecisionKeyRow({ provider, keys }: {
  * and each provider's API key. The status line at the top names the provider in use and says what
  * is sent to it, so a key picked up from the environment is visible and one choice from Off.
  */
-function DecisionModelSection({ state, keys, flags }: {
+function DecisionModelSection({ state, keys, flags, keyDrafts, onKeyDraftChange }: {
   state: VoiceConfigState;
   keys: VoiceDecisionKeyState;
   flags?: FeatureFlagsSettings;
+  keyDrafts: Readonly<Record<VoiceKeyProvider, string>>;
+  onKeyDraftChange(provider: VoiceKeyProvider, value: string): void;
 }): React.JSX.Element {
   const { config, update, confirmedDecisionProvider } = state;
   // A key report observes the selection and effective provider together, even if the
@@ -359,7 +364,13 @@ function DecisionModelSection({ state, keys, flags }: {
       <div className="spoken-replies-subgroup" role="group" aria-labelledby="voice-provider-keys-heading">
         <h4 className="settings-group-label" id="voice-provider-keys-heading">Provider API keys</h4>
         {VOICE_KEY_PROVIDERS.map((id) => (
-          <DecisionKeyRow key={id} provider={id} keys={keys} />
+          <DecisionKeyRow
+            key={id}
+            provider={id}
+            keys={keys}
+            draft={keyDrafts[id]}
+            onDraftChange={(value) => onKeyDraftChange(id, value)}
+          />
         ))}
       </div>
     </div>
@@ -384,10 +395,22 @@ function routingModelSummary(
     };
   }
   if (stored === "off") {
-    return { tone: "neutral", text: `Decision model is Off. Unclear sentences fall back to ${fallback}.` };
+    return {
+      tone: "neutral",
+      text: `Decision model is Off. ${voiceRoutingWithoutProvider()} Unresolved sentences fall back to ${fallback}.`,
+    };
+  }
+  if (keys.report?.savedKeysUnavailable) {
+    return {
+      tone: "warn",
+      text: `Saved key status unavailable. ${voiceRoutingWithoutProvider()} Unresolved sentences fall back to ${fallback}.`,
+    };
   }
   if (keys.report) {
-    return { tone: "neutral", text: `No decision model key is set. Unclear sentences fall back to ${fallback}.` };
+    return {
+      tone: "neutral",
+      text: `No decision model key is set. ${voiceRoutingWithoutProvider()} Unresolved sentences fall back to ${fallback}.`,
+    };
   }
   if (keys.report === null) {
     return { tone: "neutral", text: "Decision model status is unavailable right now." };
@@ -521,16 +544,23 @@ export function NamesAndRouting({
   onSectionChange?: (section: NamesAndRoutingSectionId) => void;
 }): React.JSX.Element {
   const flags = useContext(FeatureFlagsContext);
+  const customWordsEnabled = resolveFeatureFlag(VOICE_CUSTOM_WORDS_FLAG, flags);
   const sections = NAMES_AND_ROUTING_SECTIONS.filter((entry) => entry.flags.every((id) => resolveFeatureFlag(id, flags)));
   // A section whose flag was turned off while it was open falls back to the first one offered.
   const current = sections.find((entry) => entry.id === section) ?? sections[0]!;
   const tabRefs = useRef(new Map<NamesAndRoutingSectionId, HTMLButtonElement>());
+  const [keyDrafts, setKeyDrafts] = useState<Record<VoiceKeyProvider, string>>({ openai: "", jev: "" });
+  const customWordsDraftRef = useRef<CustomWordsDraftCache>(emptyCustomWordsDraft());
+  useEffect(() => {
+    if (!customWordsEnabled) customWordsDraftRef.current = emptyCustomWordsDraft();
+  }, [customWordsEnabled]);
   const choose = (next: NamesAndRoutingSectionId, focus = false): void => {
     onSectionChange(next);
     if (focus) tabRefs.current.get(next)?.focus();
   };
   const onTabKey = (event: React.KeyboardEvent): void => {
-    const index = sections.findIndex((entry) => entry.id === current.id);
+    const focused = sections.findIndex((entry) => tabRefs.current.get(entry.id) === event.currentTarget);
+    const index = focused >= 0 ? focused : sections.findIndex((entry) => entry.id === current.id);
     if (event.key === "Home") {
       event.preventDefault();
       choose(sections[0]!.id, true);
@@ -547,9 +577,19 @@ export function NamesAndRouting({
     choose(sections[(index + step + sections.length) % sections.length]!.id, true);
   };
 
-  const roster = voice?.roster ?? [];
-  const shownRoster = rosterShownInSettings(roster);
-  const warningCount = shownRoster.filter((entry) => validateSpokenName(entry.name, rosterWithout(roster, entry.key)).length > 0).length;
+  const roster = voice?.roster;
+  const { shownRoster, warningsByKey, warningCount } = useMemo(() => {
+    const entries = roster ?? [];
+    const shown = rosterShownInSettings(entries);
+    const warnings = new Map<string, ReturnType<typeof validateSpokenName>>();
+    let count = 0;
+    for (const entry of shown) {
+      const entryWarnings = validateSpokenName(entry.name, rosterWithout(entries, entry.key));
+      warnings.set(entry.key, entryWarnings);
+      if (entryWarnings.length > 0) count += 1;
+    }
+    return { shownRoster: shown, warningsByKey: warnings, warningCount: count };
+  }, [roster]);
   const practiceHolderCount = practiceNameHolders(tasks).length;
   const customWordCount = state.config ? state.config.customWords.length : null;
   const storedProvider = state.pendingDecisionProvider !== undefined ? state.pendingDecisionProvider
@@ -583,6 +623,9 @@ export function NamesAndRouting({
         if (storedProvider === "off") {
           return { text: "Off", tone: "neutral", detail: "Decision model is off." };
         }
+        if (keys.report?.savedKeysUnavailable) {
+          return { text: "Unavailable", tone: "warn", detail: "Saved key status is unavailable." };
+        }
         if (keys.report) {
           return { text: "Not set", tone: "neutral", detail: "No decision model key is set." };
         }
@@ -605,8 +648,9 @@ export function NamesAndRouting({
       case "roster":
         return (
           <RosterSection
-            roster={roster}
+            roster={roster ?? []}
             shown={shownRoster}
+            warningsByKey={warningsByKey}
             warningCount={warningCount}
             sessions={sessions}
             residentProfiles={residentProfiles}
@@ -617,14 +661,23 @@ export function NamesAndRouting({
         return (
           <VoiceCustomWords
             state={state}
-            roster={roster}
+            roster={roster ?? []}
             draft={wordDraft}
             onDraftOpened={onDraftOpened}
+            draftCache={customWordsDraftRef}
             embedded
           />
         );
       case "decision-model":
-        return <DecisionModelSection state={state} keys={keys} flags={featureFlagsSettings} />;
+        return (
+          <DecisionModelSection
+            state={state}
+            keys={keys}
+            flags={featureFlagsSettings}
+            keyDrafts={keyDrafts}
+            onKeyDraftChange={(provider, value) => setKeyDrafts((current) => ({ ...current, [provider]: value }))}
+          />
+        );
     }
   }
 

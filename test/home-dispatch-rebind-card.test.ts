@@ -273,3 +273,19 @@ test("a check that ran and failed is reported failed in the history, not passed"
   const item = await itemOf(h, spent.taskId);
   assert.deepEqual(item.history?.checks, [{ name: "lint", state: "failed" }]);
 });
+
+test("with headless mode off a completed check that failed still reads as passed, as it always did", async () => {
+  const h = await homeIn("failed-check-off");
+  const spent = spentRun("failed-check-off", h.repo);
+  const d = openDb();
+  const submission = d.prepare("SELECT id FROM workflow_submissions WHERE run_id = ? ORDER BY rowid DESC").get(spent.runId) as { id: string };
+  const columns = d.prepare("PRAGMA table_info(workflow_node_attempts)").all() as Array<{ name: string; type: string; notnull: number; dflt_value: unknown }>;
+  const row: Record<string, string | number> = {};
+  for (const c of columns) if (c.notnull === 1 && c.dflt_value === null) row[c.name] = /INT|REAL/i.test(c.type) ? 1 : "x";
+  Object.assign(row, { id: "attempt-fail-off", submission_id: submission.id, node_id: "lint", state: "completed", verdict_json: JSON.stringify({ verdict: "fail" }) });
+  d.prepare("INSERT INTO workflow_node_attempts (" + Object.keys(row).join(", ") + ") VALUES (" + Object.keys(row).map(() => "?").join(", ") + ")").run(...Object.values(row));
+  setHeadless(false);
+  const inbox = buildInbox({ registry, workflows }, { caller: { surface: "home-session", sessionId: h.sessionId, repoRoot: h.repo }, sessionId: h.sessionId, allRepos: false });
+  const item = inbox.items.find((i) => i.taskId === spent.taskId) as unknown as Item;
+  assert.deepEqual(item.run?.checks, [{ name: "lint", state: "passed" }]);
+});

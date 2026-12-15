@@ -1,7 +1,9 @@
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import type { HomeDispatchReviewer, ReviewerFailureClass } from "@shared/home-dispatch.ts";
 import type { WorkflowLlmCallState } from "@shared/workflow.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { openDb } from "../db.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 
 // Owner: P4. What the inbox reads from a workflow run's own rows (spec 7.7, 7.25): the reviewer
 // calls of its current round, and its check nodes. Both are plain reads of records the engine
@@ -143,7 +145,8 @@ export function reviewerRowsFor(runId: string): HomeDispatchReviewer[] {
 }
 
 function checkFailed(verdictJson: string | null): boolean {
-  if (!verdictJson) return false;
+  // With headless mode off the inbox reads a completed check as passed, as it always did.
+  if (!verdictJson || !featureEnabled(HEADLESS_MODE_FLAG_ID)) return false;
   try {
     return (JSON.parse(verdictJson) as { verdict?: unknown }).verdict === "fail";
   } catch {

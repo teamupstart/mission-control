@@ -2221,6 +2221,21 @@ then visible either way, so the default-off admission of pipeline workers is cov
 `test/discovery-admission.test.ts` rather than by that spec. `external-sessions-setting.spec.ts`
 covers the setting itself.
 
+**The `daemon` fixture also seeds an off for the three inbox flags** (`inbox-title-bar`,
+`inbox-file-previews` and `inbox-launch-failures`, listed as `LEGACY_INBOX_FLAGS` in
+`fixtures/test.ts`), through the same `MISSION_FEATURE_FLAGS_SEED` as Copilot and Achievements
+above. They ship on by default, but the suite was written while they were previews: about sixty
+specs open the inbox through the `to answer` and `to read` title-bar segments the Inbox mark
+replaces, or expect a checkout link in a question to open Files. Each test therefore starts as an
+operator who switched them off, and a spec that turns one on says so with its own write. A spec
+that owns the new inbox sets `test.use({ legacyInbox: false })`, or `shippedFlagDefaults: true`
+when it also asserts that no choice is stored at all. `inbox-default-on.spec.ts` covers that
+shipped default: the Inbox mark, <kbd>i</kbd>, Settings > Inbox, the three rows under Advanced, a
+live off, and an upgraded install keeping reports out of the inbox. The seed is stored before the
+first page loads, so it holds for the `dashboard` fixture, a raw `page` and a desktop window
+alike; it applies only to a fresh database, so a spec that rewrites the stored flags replaces it.
+When the flags are retired, the pin goes and those specs move to the Inbox mark.
+
 `startDaemon()` then verifies two things before any test runs, because the whole isolation
 story is worthless if the daemon under test is not the one it thinks it is:
 

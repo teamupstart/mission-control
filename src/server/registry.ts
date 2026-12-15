@@ -1181,7 +1181,7 @@ function composeGoal(
 
 /**
  * Whether an event changes what `reportCountsNow` returns. The session, task and pipeline events
- * move the fleet counts. Under the `inbox-title-bar` preview, every other input of the Inbox fold
+ * move the fleet counts. Under the `inbox-title-bar` flag, every other input of the Inbox fold
  * does too: reviews (a snoozed question the sweep wakes comes back as `review_upsert`), ensemble
  * decisions and stuck finalizations, resident runs, workflow runs (which hold sessions in Idle),
  * reports, dismissals and Stuck snoozes (an expired snooze the sweep clears comes back as

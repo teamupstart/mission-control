@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
-// Settings > Inbox, under the `inbox-title-bar` preview: every category is on unless the operator
+// Settings > Inbox, under the `inbox-title-bar` flag: every category is on unless the operator
 // turned it off, and the Reports category starts from the old "Agent reports are listed in the
 // inbox" switch, copied once, in the daemon, so every window agrees.
 

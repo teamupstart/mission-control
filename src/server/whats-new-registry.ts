@@ -1,4 +1,4 @@
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, SETUP_TOURS_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SETUP_TOURS_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
@@ -33,5 +33,14 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     body: "Help & tours has moved from the Settings sidebar to a Guided tours tab in Settings > Setup, with a card and a Start button for each tour. Browse tours in the command palette still opens the picker.",
     illustration: "setup",
     action: { label: "Open Setup", target: "settings/setup" },
+  },
+  {
+    id: "inbox-title-bar-default-on",
+    introducedIn: "2.6.0",
+    featureFlag: INBOX_TITLE_BAR_FLAG_ID,
+    title: "One Inbox in the title bar",
+    body: "The to answer, snoozed and to read counts are now one Inbox mark at the end of the title bar: click it or press i to open the Inbox. Choose what reaches it in Settings > Inbox, or switch Inbox in the title bar off under Settings > Feature flags > Advanced.",
+    illustration: "review",
+    action: { label: "Open Inbox settings", target: "settings/inbox" },
   },
 ];

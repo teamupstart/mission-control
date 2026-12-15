@@ -86,16 +86,16 @@ export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
 
 /**
- * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
- * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
- * stays off until switched on. See `docs/attention-and-alerts.md#inbox-categories-preview`.
+ * The one owner of the title-bar Inbox flag's id. Default-on: an install that never chose gets
+ * the Inbox mark and Settings > Inbox, and only a stored off turns it off. See
+ * `docs/attention-and-alerts.md#inbox-categories`.
  */
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 
 /**
- * The one owner of the inbox's Did not start preview: one inbox row per open launch failure,
- * saying why it did not start and what Mission Control will do next. See
- * `docs/attention-and-alerts.md#did-not-start-preview`.
+ * The one owner of the inbox's Did not start flag (default-on): one inbox row per open launch
+ * failure, saying why it did not start and what Mission Control will do next. See
+ * `docs/attention-and-alerts.md#did-not-start`.
  */
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
@@ -171,7 +171,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_TITLE_BAR_FLAG_ID,
     label: "Inbox in the title bar",
     description: "Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "badge", "title bar", "questions"],
   },
@@ -179,7 +179,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_FILE_PREVIEWS_FLAG_ID,
     label: "Inbox file previews",
     description: "Open linked checkout files over the inbox so you can return to your unfinished answer.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["mockups", "plans", "questions", "links"],
   },
@@ -187,7 +187,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_LAUNCH_FAILURES_FLAG_ID,
     label: "Did not start in the inbox",
     description: "List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
   },

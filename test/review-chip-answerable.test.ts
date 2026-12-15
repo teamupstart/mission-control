@@ -70,7 +70,7 @@ test("the fold is handed that one list, and the count and the click are both the
   const relay = topbar.slice(topbar.indexOf("<FleetPulse"));
   assert.match(
     relay.slice(0, relay.indexOf("/>")),
-    // Under the `inbox-title-bar` preview the Inbox mark draws the total and the pulse none.
+    // Under the `inbox-title-bar` flag the Inbox mark draws the total and the pulse none.
     /inbox=\{props\.inboxMark \? 0 : props\.inbox\}/,
     "the pulse must be handed the bar's own total, untouched",
   );

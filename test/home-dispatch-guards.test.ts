@@ -139,7 +139,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // a trusted loopback JSON request with 403 before reading its body.
   // Workflow decisions add the session decision-history read and the operator recording route.
   // Inbox rules add GET and POST /api/attention/snoozes and DELETE /api/attention/snoozes/:itemId,
-  // which answer 404 with `inbox-title-bar` off, and GET /api/ui/config's default body gains
+  // which answer 404 only with `inbox-title-bar` switched off (it is default-on, so the oracle
+  // records them answering, and GET /api/report/counts carrying `inbox`), and GET /api/ui/config's default body gains
   // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`. Guarded checkout return adds
   // POST /api/managed-episodes/:id/return, which refuses a request that is not a trusted loopback
   // JSON request with 403.
@@ -233,8 +234,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The automation spend validator now lists voice:form-fill among its accepted roles.
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
+  // `inbox-title-bar` moved to default-on, so the three /api/attention/snoozes routes answer and
+  // GET /api/report/counts carries the daemon's `inbox` figures.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "b881dcc4c5c52c4d22dd8404dc902392cfc911628e4d9eec008314d9412a18a4");
+    "f6a745179b3b46c35972a799e226279a0abd7ce7f519d735ad71fad007922758");
 });
 
 function sourceFiles(dir: string): string[] {

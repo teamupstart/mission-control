@@ -1,7 +1,23 @@
 import { test as base, expect, type Page } from "@playwright/test";
 
 import { startBrowserCoverage } from "./coverage.ts";
-import { startDaemon, type DaemonHandle } from "./daemon.ts";
+import { FIXTURE_FEATURE_FLAGS_SEED, startDaemon, type DaemonHandle } from "./daemon.ts";
+
+/** The default-on inbox flags the `daemon` fixture seeds off unless a spec sets `legacyInbox: false`. */
+export const LEGACY_INBOX_FLAGS = ["inbox-title-bar", "inbox-file-previews", "inbox-launch-failures"] as const;
+
+/**
+ * The fixture daemon's `MISSION_FEATURE_FLAGS_SEED`: `FIXTURE_FEATURE_FLAGS_SEED`, plus an off for
+ * `LEGACY_INBOX_FLAGS` unless a spec opts out, and nothing at all under `shippedFlagDefaults`.
+ * A seed is stored once, when the fresh database is made, as an operator's off is; an id a
+ * substituted registry does not declare is kept and enables nothing.
+ */
+function fixtureFlagSeed(shippedFlagDefaults: boolean, legacyInbox: boolean): string {
+  if (shippedFlagDefaults) return "";
+  const seed = JSON.parse(FIXTURE_FEATURE_FLAGS_SEED) as { overrides: Record<string, boolean> };
+  if (legacyInbox) for (const id of LEGACY_INBOX_FLAGS) seed.overrides[id] = false;
+  return JSON.stringify(seed);
+}
 
 /**
  * The suite's own `test`, with a daemon attached.
@@ -53,6 +69,16 @@ export const test = base.extend<{
    * or about the Feature flags panel and its Enable all, sets this.
    */
   shippedFlagDefaults: boolean;
+  /**
+   * Add an off for the three inbox flags (`LEGACY_INBOX_FLAGS`) to that seed. They ship on by
+   * default, but the suite was written while they were previews: about sixty specs open the inbox
+   * through the `to answer` and `to read` title-bar segments the Inbox mark replaces, or expect a
+   * checkout link in a question to open Files. Seeded off, those go on saying what they always
+   * said. A spec that owns the new inbox sets `test.use({ legacyInbox: false })`, or
+   * `shippedFlagDefaults: true` when it also asserts that no choice is stored at all;
+   * `inbox-default-on.spec.ts` covers the shipped default.
+   */
+  legacyInbox: boolean;
   daemon: DaemonHandle;
   dashboard: Page;
 }>({
@@ -61,9 +87,10 @@ export const test = base.extend<{
   setupReminder: [false, { option: true }],
   outsideSessions: [false, { option: true }],
   shippedFlagDefaults: [false, { option: true }],
+  legacyInbox: [true, { option: true }],
 
-  daemon: async ({ daemonEnv, startupPicker, setupReminder, outsideSessions, shippedFlagDefaults }, provide, info) => {
-    const daemon = await startDaemon(shippedFlagDefaults ? { MISSION_FEATURE_FLAGS_SEED: "", ...daemonEnv } : daemonEnv);
+  daemon: async ({ daemonEnv, startupPicker, setupReminder, outsideSessions, shippedFlagDefaults, legacyInbox }, provide, info) => {
+    const daemon = await startDaemon({ MISSION_FEATURE_FLAGS_SEED: fixtureFlagSeed(shippedFlagDefaults, legacyInbox), ...daemonEnv });
     try {
       if (!startupPicker) {
         const pinned = await fetch(`${daemon.baseURL}/api/ui/config`, {

@@ -10,7 +10,7 @@ import type { Stall } from "../../src/shared/stall.ts";
 import type { MissionReport, Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with the `inbox-title-bar` preview on, the daemon computes the Inbox figure
+ * What is at stake: with the `inbox-title-bar` flag on, the daemon computes the Inbox figure
  * itself, so the desktop tray and dock can show it with no dashboard window open, and it is the
  * same number the dashboard's Inbox counts.
  *

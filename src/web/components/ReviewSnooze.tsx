@@ -320,7 +320,7 @@ export function SnoozedInboxRow({ review, session }: { review: ReviewItem; sessi
 
 /**
  * A Stuck row set aside with Remind me later, on the inbox's Snoozed tab, under the
- * `inbox-title-bar` preview: who, under which rule, when it comes back, and **Show now**. Show now
+ * `inbox-title-bar` flag: who, under which rule, when it comes back, and **Show now**. Show now
  * clears the snooze through the daemon's sweep path, so the row returns the way an expired one
  * does: the change event, then the refetch.
  */

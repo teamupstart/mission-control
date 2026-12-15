@@ -245,9 +245,13 @@ test("counts HTTP and SSE match the full report without snapshots, title present
   const { buildApp } = await import("../src/server/routes.ts");
   const { featureEnabled } = await import("../src/server/feature-flags/index.ts");
   const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-  // The counts read the `inbox-title-bar` flag, whose config is read from SQLite once per
-  // connection and cached. A running daemon has long since loaded it; load it here before the
-  // observation starts, so what is asserted is the per-request path.
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  // These are the counts without the daemon's Inbox figure: the `inbox-title-bar` flag is on by
+  // default, so this switches it off the way an operator does (`inbox-figures.test.ts` covers it
+  // on). The config is read from SQLite once per connection and cached. A running daemon has long
+  // since loaded it; load it here before the observation starts, so what is asserted is the
+  // per-request path.
+  overrideFeatureFlag(t, INBOX_TITLE_BAR_FLAG_ID, false);
   assert.equal(featureEnabled(INBOX_TITLE_BAR_FLAG_ID), false);
   const registry = new Registry();
   const app = buildApp({

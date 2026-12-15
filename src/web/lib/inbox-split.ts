@@ -86,7 +86,7 @@ export type InboxSplitEntry =
       aliases: readonly string[];
     })
   | (EntryBase & { type: "snoozed"; group: "snoozed"; snoozed: SnoozedQuestion })
-  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` preview. The fold lists
+  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` flag. The fold lists
   // it (`snoozedStuck`) only while its stall persists and the Stuck category is on.
   | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
@@ -452,7 +452,7 @@ export function initialSplitKey(
 
 /**
  * The question whose heading takes focus when the Inbox opens: the focused session's first
- * question, as the Inbox has always done, only with the `inbox-title-bar` preview off. Under the
+ * question, as the Inbox has always done, only with the `inbox-title-bar` flag off. Under the
  * preview no heading takes focus; `InboxSplitView` focuses the selected row or the pane instead.
  */
 export function initialQuestionFocusId(

@@ -51,6 +51,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
 import { ensureResidentState, readResidentStateFile } from "./residents/state.ts";
@@ -6803,11 +6804,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     const by = sessionControlActor(c.req.raw) ?? parsed.data.by;
     const id = c.req.param("id");
+    const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
+    const target = registry.getReview(id);
+    const native = voiceClaim && target && target.status === "pending" && by === "human" && isIntentOperator(c)
+      && trustedLoopbackJsonRequest(c) && parsed.data.action === "answer" && parsed.data.response?.trim()
+      && (target.kind === "input" || (target.kind === "plan-decisions" && parsed.data.voiceSubmitId))
+      ? registry.voiceRouter?.formOwner?.beginNativeSubmission("inbox", voiceClaim, (_, binding) =>
+        binding?.id === id && binding.revision === inboxPin(target).revision &&
+        binding.submissionDigest === inboxDigest(parsed.data.response, parsed.data.selections, parsed.data.approveFutureBundles === true))
+      : undefined;
+    if (voiceClaim !== undefined && !native) return c.json({ error: "This voice answer is no longer available." }, 409);
     if (parsed.data.voiceSubmitId) {
       const review = registry.getReview(id);
       if (!featureEnabled(VOICE_FLAG) || !getVoiceConfig().planFormsByVoice || by !== "human" ||
           parsed.data.action !== "answer" || review?.kind !== "plan-decisions" || review.status !== "pending" ||
-          !registry.voiceRouter?.forms.take(parsed.data.voiceSubmitId, id)) {
+          !registry.voiceRouter?.forms.take(parsed.data.voiceSubmitId, id, voiceClaim)) {
         return c.json({ error: "The voice submit request expired." }, 409);
       }
       const complete = review.decisions?.every(d => {
@@ -6847,6 +6858,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         requestId: intentClick, enabled: true, sessionId: review.sessionId, intentClick: true,
       }) ? "desktop" : "browser") as IntentSurface,
     };
+    if (native) {
+      if (review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable) &&
+          !parsed.data.selections?.every(a => a.chat) && !workflowDecisionVerified) {
+        return c.json({ error: "Confirm this workflow decision in the desktop app." }, 403);
+      }
+      if (!native.commit()) return c.json({ error: "The voice answer changed. Review and submit it again." }, 409);
+    }
     const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified, intent });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });

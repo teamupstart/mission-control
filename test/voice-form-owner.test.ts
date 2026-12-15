@@ -65,7 +65,7 @@ function rig(t: TestContext, unavailable = false) {
 test("unique leading keywords, opt-in targets and standalone action labels only", () => {
   assert.throws(() => formRegistry([dispatchForm, { ...dispatchForm, id: "other", keywords: ["Dispatch!"] }]));
   assert.equal(voiceForms.match("DISPATCH, fix dispatch now")?.suffix, "fix dispatch now");
-  for (const other of ["dispatching", "dispatch-me", "please dispatch", "Steve dispatch", "Inbox"]) assert.equal(voiceForms.match(other), undefined);
+  for (const other of ["dispatching", "dispatch-me", "please dispatch", "Steve dispatch", "inboxes"]) assert.equal(voiceForms.match(other), undefined);
   for (const text of ["Send it.", "submit", "SCHEDULE after dependencies", "Add to backlog"]) {
     assert.equal(voiceForms.command(dispatchForm.id, text, actions)?.kind, "send");
   }

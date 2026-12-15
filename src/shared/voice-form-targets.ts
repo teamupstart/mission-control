@@ -1,5 +1,6 @@
+import { InboxClaim, InboxPin, STANDING_LABEL } from "./voice-form-inbox.ts";
 import { z } from "zod";
-import { VoiceFormSnapshotSchema, type VoiceFormPatch, type VoiceFormSnapshot } from "./voice-form-fill.ts";
+import { MAX_INBOX_FIELDS, VoiceFormSnapshotSchema, type VoiceFormPatch, type VoiceFormSnapshot } from "./voice-form-fill.ts";
 import { canonicalJson } from "./shaping.ts";
 import { sha256Hex } from "./file-comment-anchor.ts";
 import type { Dispatch } from "./protocol.ts";
@@ -8,6 +9,7 @@ interface Target {
   id: string;
   keywords: readonly string[];
   fields: Record<string, { type: "enum" | "text" | "multi"; label: string; required: boolean }>;
+  acceptsFields?(fields: VoiceFormSnapshot["fields"]): boolean;
   actions: readonly string[];
   defaultActionId?: string;
   reservedActionLabels?: readonly string[];
@@ -49,6 +51,21 @@ export const dispatchForm = {
   },
 } as const satisfies Target;
 
+export const inboxForm = {
+  id: "inbox", keywords: ["inbox"], fields: {}, actions: ["answer"], defaultActionId: "answer",
+  reservedActionLabels: ["Send answer", "Submit"],
+  acceptsAction: (action: VoiceFormAction) => !action.operation &&
+    (action.label === "Send answer" || /^Submit(?: & chat \(\d+\))?$/.test(action.label)),
+  acceptsFields: fields => fields.every(f => f.type === "text"
+    ? f.id === "answer" || /^(other|note)\./.test(f.id) : f.id.startsWith("choice.")),
+  acceptsClaimBinding: binding => InboxClaim.safeParse(binding).success,
+} as const satisfies Target;
+
+export type DeliberateSelection = { key: string; source: "pointer" | "keyboard" | "speech" };
+export function resolveFormTarget<T extends { key: string }>(choices: readonly T[], deliberate?: DeliberateSelection) {
+  return choices.find(choice => choice.key === deliberate?.key) ?? (choices.length === 1 ? choices[0] : undefined);
+}
+
 function normalize(text: string) {
   return text.normalize("NFKC").toLowerCase().replace(/^[\s.,!?;:…]+|[\s.,!?;:…]+$/gu, "").replace(/\s+/gu, " ");
 }
@@ -83,6 +100,7 @@ export function formRegistry(targets: readonly Target[]) {
     defaultAction,
     command(formId: string, text: string, actions: readonly VoiceFormAction[]) {
       const words = commandWords(text);
+      if (formId === inboxForm.id && words === commandWords(STANDING_LABEL)) return { kind: "standing" } as const;
       if (stopCommands.has(words)) return { kind: "stop", close: words === "cancel" } as const;
       const target = forms.get(formId);
       if (target?.defaultActionId !== undefined && sendAliases.has(words)) {
@@ -100,11 +118,13 @@ export function formRegistry(targets: readonly Target[]) {
     },
     accepts(snapshot: VoiceFormSnapshot, actions: VoiceFormAction[]) {
       const target = forms.get(snapshot.formId);
-      return !!target && Object.keys(target.fields).length === snapshot.fields.length &&
+      if (!target) return false;
+      const validFields = target.acceptsFields?.(snapshot.fields) ?? (Object.keys(target.fields).length === snapshot.fields.length &&
         snapshot.fields.every(field => {
           const definition = target.fields[field.id];
           return definition?.type === field.type && definition.label === field.label && definition.required === field.required;
-        }) && actions.every(action => target.actions.includes(action.id) &&
+        }));
+      return validFields && actions.every(action => target.actions.includes(action.id) &&
           (target.acceptsAction?.(action) ?? action.operation === undefined)) &&
         new Set(actions.map(a => a.id)).size === actions.length;
     },
@@ -116,7 +136,7 @@ export function formRegistry(targets: readonly Target[]) {
   };
 }
 
-export const voiceForms = formRegistry([dispatchForm]);
+export const voiceForms = formRegistry([dispatchForm, inboxForm]);
 
 export function dispatchOperation(primary: boolean, waitingForDependencies: boolean): DispatchOperation {
   return primary ? (waitingForDependencies ? "schedule" : "dispatch") : "backlog";
@@ -151,10 +171,11 @@ export type FormRequestChannel = "submission";
 
 const scope = { windowId: z.uuid(), instance: z.uuid() };
 const draftState = {
+  review: InboxPin.optional(),
   snapshot: VoiceFormSnapshotSchema,
   actions: z.array(Action).max(16),
   editVersion: z.int().nonnegative().optional(),
-  unsure: z.array(z.string().max(64)).max(16).optional(),
+  unsure: z.array(z.string().max(64)).max(MAX_INBOX_FIELDS).optional(),
 };
 // The target validates the binding fields after the exchange identifies the live form.
 const ClaimBinding = z.looseObject({ target: z.string().min(1).max(64) });
@@ -200,7 +221,10 @@ export interface FormCountdownStarted {
 }
 
 export type FormInstruction = { instance: string; formId: string; finalOnly: boolean } & (
-  | { kind: "open" | "read" | "manual" | "idle" | "close" }
+  | { kind: "open"; inboxGeneration?: string }
+  | { kind: "read" | "manual" | "idle" | "close" }
+  | { kind: "choose"; index: number }
+  | { kind: "standing" }
   | FormSubmissionNotice
   | { kind: "restore" | "rewind"; capture: number }
   | { kind: "apply"; patch: Pick<VoiceFormPatch, "unsure" | "set">; versions: Record<string, number>;

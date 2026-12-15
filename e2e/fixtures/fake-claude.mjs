@@ -1039,7 +1039,7 @@ function runHeadlessSdk() {
     answered = true;
     // A private form subscription inherits only the fixture HOME. Record the
     // exact projection there and let a spec hold a turn across an edit or opt-out.
-    if (prompt.startsWith('{"form":{"formId":"dispatch"')) {
+    if (prompt.startsWith('{"form":{"formId":"dispatch"') || prompt.startsWith('{"form":{"formId":"inbox"')) {
       const { form, speech } = JSON.parse(prompt);
       appendFileSync(join(homedir(), "form-turns.jsonl"), prompt + "\n");
       const last = speech.at(-1).text;
@@ -1048,14 +1048,18 @@ function runHeadlessSdk() {
         while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
       }
       const repo = form.fields.find(field => field.id === "repository");
-      const set = last.startsWith("submission fixture ")
+      const inbox = form.formId === "inbox";
+      const set = inbox ? last.includes("approve this bundle") ? { "choice.approve-final-bundle": "approve" }
+        : last.includes("other answer") ? { "other.db": "Local disk", "note.db": "Keep the index" }
+        : last.includes("uncertain") ? {} : { answer: last.replace(/ and send it$/, "") }
+        : last.startsWith("submission fixture ")
         ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }
         : last.includes("switch repository")
         ? { repository: repo.options.find(option => option.id !== repo.value)?.id, intent: "Fix login" }
         : last.includes("kind chat") ? { kind: "chat", intent: "Review the login flow" }
         : last.includes("label") ? { labels: "auth", intent: "Model description", repository: repo.options[0]?.id }
         : last.includes("scout") ? { kind: "scout" } : { intent: last };
-      const patch = { set, unsure: last.includes("label") ? ["kind"] : [],
+      const patch = { set, unsure: inbox ? (last.includes("uncertain") ? ["choice.db"] : []) : last.includes("label") ? ["kind"] : [],
         submitIntent: { wants: last.endsWith(" and send it"), confidence: 1 } };
       emit({ type: "result", subtype: "success", is_error: false, session_id: SESSION_ID,
         result: JSON.stringify(patch), structured_output: patch, modelUsage: { "fixture-haiku": {} } });

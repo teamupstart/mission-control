@@ -733,7 +733,9 @@ export function registerVoiceUtteranceRoutes(
     const owner = router.formOwner = new VoiceFormOwner({
       enabled: () => enabled() && !["off", "unavailable", "muted"].includes(voiceStateStore.state().mode),
       current: () => router.openCards.current,
-      protected: text => router.formSpeechProtected(text),
+      review: id => router.inboxReview(id),
+      reserveReview: id => router.reserveReview(id),
+      protected: (text, openingForm) => router.formSpeechProtected(text, openingForm),
       editorClaimed: () => finalHasEditor || router.formEditorClaimed(),
       async confirm(windowId) {
         const [field, focused] = await Promise.all([
@@ -775,6 +777,15 @@ export function registerVoiceUtteranceRoutes(
     const parsed = await parseBody(c, VoiceFormExchange);
     if (!parsed.ok) return parsed.res;
     const result = router.formOwner?.exchange(parsed.data);
+    const input = parsed.data;
+    if (result === true && input.kind === "claim" && input.review) {
+      const review = router.inboxReview(input.review.id);
+      if (!review || router.forms.isMatching(review.id)) return c.json({ error: "Review unavailable." }, 409);
+      if (review.kind === "plan-decisions") {
+        const submitId = router.forms.request(review.id, performance.now(), () => {}, input.reference);
+        return c.json({ submitId });
+      }
+    }
     return result ? c.json(result) : c.json({ error: "Expired form request." }, 409);
   });
   // The text of what voice heard, kept on this machine while Settings > Voice keeps the log on.

@@ -13947,6 +13947,32 @@ button.dispatch-guided-rung .dispatch-guided-num {
   border-top: 1px solid var(--border);
   justify-content: space-between;
 }
+.inbox-form-chooser {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-height: 32%;
+  overflow: auto;
+  padding-block: 8px;
+}
+.inbox-form-chooser .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.inbox-form-chooser strong { flex-basis: 100%; }
+.inbox-form-feedback {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel);
+  padding-inline: 8px;
+  border-left: 3px solid var(--attention);
+  margin-bottom: 10px;
+}
+.attention-inbox [data-voice-unsure],
 .dispatch-modal [data-voice-unsure] {
   outline: 2px solid var(--attention);
   outline-offset: 3px;

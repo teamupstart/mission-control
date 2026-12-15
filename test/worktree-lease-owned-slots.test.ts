@@ -265,10 +265,10 @@ test("an upgraded idle slot keeps a configured path before its first prepared la
   assert.equal((await m.release(upgraded)).outcome, "released");
 });
 
-test("an upgraded idle slot replaces a preserved env file with the current main checkout copy", async (t) => {
+test("an upgraded idle slot keeps its preserved env file through acquisition, return and reuse", async (t) => {
   const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const fixture = repositoryWithEnv("lease-owned-upgraded-env-");
-  const m = manager({ preservePaths: [".env.local"] });
+  const m = manager({ preservePaths: [".env.*"] });
   const old = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "old-manual")).lease;
   const env = join(old.path, ".env.local");
   writeFileSync(env, "FROM=old-slot\n");
@@ -276,14 +276,21 @@ test("an upgraded idle slot replaces a preserved env file with the current main 
   assert.equal(readFileSync(env, "utf8"), "FROM=old-slot\n");
   assert.equal(onlySlot(m).preparedLayer, null);
   writeFileSync(join(fixture.clone, ".env.local"), "FROM=main\n");
+  writeFileSync(join(fixture.clone, ".env.shared"), "SHARED=main\n");
 
   setLeaseOwned(true);
-  const upgraded = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "upgraded-manual")).lease;
-  assert.equal(upgraded.slotId, old.slotId);
-  assert.equal(readFileSync(env, "utf8"), "FROM=main\n");
-  assert.deepEqual(onlySlot(m).leaseEnvCopies, [".env.local"]);
-  assert.equal((await m.release(upgraded)).outcome, "released");
-  assert.equal(existsSync(env), false);
+  for (const key of ["upgraded-manual", "reused-manual"]) {
+    const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", key)).lease;
+    const shared = join(lease.path, ".env.shared");
+    assert.equal(lease.slotId, old.slotId);
+    assert.equal(readFileSync(env, "utf8"), "FROM=old-slot\n");
+    assert.equal(readFileSync(shared, "utf8"), "SHARED=main\n");
+    assert.deepEqual(onlySlot(m).preparedLayer, [".env.local"]);
+    assert.deepEqual(onlySlot(m).leaseEnvCopies, [".env.shared"]);
+    assert.equal((await m.release(lease)).outcome, "released");
+    assert.equal(readFileSync(env, "utf8"), "FROM=old-slot\n");
+    assert.equal(existsSync(shared), false);
+  }
 });
 
 test("an upgraded active slot keeps a configured path when it returns with an unknown layer", async (t) => {

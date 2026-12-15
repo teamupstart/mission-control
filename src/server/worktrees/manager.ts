@@ -42,7 +42,7 @@ import {
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
-import { cleanupEnvCopies, hasUnrecordedEnvFiles, mainCheckoutEnvFiles, provisionEnvFiles } from "./lease-env.ts";
+import { cleanupEnvCopies, hasUnrecordedEnvFiles, mainCheckoutEnvFiles, provisionEnvFiles, type EnvProvisionOptions } from "./lease-env.ts";
 import { ignoredSweepMode, leaseOwnedSlotState, type NativeReturnTarget, type NativeReturnRetention } from "./native-lease-return.ts";
 import {
   deleteLeaseOutput,
@@ -1738,11 +1738,10 @@ export class WorktreeManager {
    * 3. the main checkout's Git-ignored env files are copied in (`provisionEnvFiles`);
    * 4. the slot's ignored entries are listed as `before`.
    *
-   * Because the env files arrive before `before`, they are lease output and never layer, so
-   * the return deletes them and no later lease inherits them. At a path at or inside a layer
-   * path, the main checkout's file replaces the one the slot holds; the return removes that copy
-   * (`cleanupEnvCopies`), and the layer is recorded whole, never with a copy as one of its paths.
-   * Their copy never fails a lease.
+   * Because env copies arrive before `before`, they are lease output. Provisioning keeps existing
+   * files covered by saved preservation rules, including during an upgrade. A copy may replace
+   * other files in the prepared layer. Return removes copies (`cleanupEnvCopies`), and a copy
+   * never fails a lease.
    *
    * A failure of any other step quarantines through today's categories and is settled like a
    * sweep refusal.
@@ -1783,7 +1782,9 @@ export class WorktreeManager {
     if (previous === null && !this.store.clearPreparedLayer(reservation.id, reservation.version)) {
       return refuse("transition", "prepared layer state could not be recorded");
     }
-    const envCopies = await this.provisionLeaseEnv(reservation, leaseId, pool.mainCheckoutRoot, [...(previous ?? []), ...keptBefore], envFiles);
+    const envCopies = await this.provisionLeaseEnv(reservation, leaseId, pool.mainCheckoutRoot, {
+      layer: previous ?? [], preservedPaths: keptBefore, candidates: envFiles,
+    });
     let before: string[];
     try {
       before = await listIgnoredTopLevel(reservation.path);
@@ -1815,7 +1816,7 @@ export class WorktreeManager {
    * are logged, never what a file holds. A lease needs a durable record of the paths it wrote.
    */
   private async provisionLeaseEnv(reservation: WorktreeSlotRow, leaseId: string, mainCheckoutRoot: string,
-    layer: readonly string[], candidates: readonly string[]): Promise<string[]> {
+    options: Omit<EnvProvisionOptions, "beforeCopy">): Promise<string[]> {
     const record = (paths: readonly string[]) => {
       if (!this.store.recordLeaseEnvCopies(reservation.id, reservation.version, leaseId, paths)) {
         throw new Error("the env copy paths could not be recorded");
@@ -1823,7 +1824,7 @@ export class WorktreeManager {
     };
     const attempted: string[] = [];
     const provisioned = await provisionEnvFiles(mainCheckoutRoot, reservation.path, {
-      layer, candidates,
+      ...options,
       beforeCopy: (path) => {
         attempted.push(path);
         record(attempted);

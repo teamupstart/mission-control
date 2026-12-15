@@ -5,14 +5,13 @@ import { listIgnoredTopLevel } from "./lease-output.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 
 /**
- * Lease-owned slot state: every native lease starts with the main checkout's current
- * Git-ignored env files, with nothing to configure.
+ * Lease-owned slot state: native leases copy the main checkout's current Git-ignored env files.
  *
  * The copies are placed after the slot's last lease output is deleted and before the slot's
  * `before` listing, so a copy outside the prepared layer is lease output by the layer's own diff
- * rule: it never enters the layer. A copy at or inside a layer path replaces the slot's file
- * there, because the main checkout's file always wins at its paths. Return removes copied
- * files before matching preservation paths, including copies inside prepared directories.
+ * rule: it never enters the layer. At or inside a layer path, a copy can replace a file that
+ * a saved preservation rule does not cover. Return removes copied files before matching
+ * preservation paths, including copies inside prepared directories.
  *
  * File contents are never read into the daemon and never logged; only relative paths are.
  */
@@ -36,11 +35,10 @@ export interface EnvProvisionResult {
 }
 
 export interface EnvProvisionOptions {
-  /**
-   * The slot's prepared layer and saved preservation paths. A main checkout env file at or
-   * inside one of these paths replaces the existing file. Other existing paths are skipped.
-   */
+  /** Prepared layer paths in which an existing env file is eligible for replacement. */
   layer?: readonly string[];
+  /** Paths matched by saved preservation rules. Existing files at or inside them stay in place. */
+  preservedPaths?: readonly string[];
   /** The main checkout's env files, already listed by `mainCheckoutEnvFiles`. */
   candidates?: readonly string[];
   /** Remember an eligible destination before it is copied, so an interrupted copy can be cleaned up. */
@@ -213,14 +211,15 @@ async function slotParent(slot: string, slotReal: string, relative: string): Pro
  * - Selected: ignored files whose basename is `.env` or starts with `.env.`, at any depth,
  *   never inside an ignored directory.
  * - Skipped: a symbolic link or anything else that is not a regular file, a file over 1 MiB,
- *   one the slot's commit does not ignore, and an existing destination outside the supplied paths.
- * - At or inside a `layer` path, the file the slot holds is replaced.
+ *   one the slot's commit does not ignore, and an existing destination outside the prepared layer
+ *   or covered by a preservation rule.
  * - Copied with `COPYFILE_EXCL`, then given the source's mode.
  *
  * Never throws. A file that could not be copied is reported in `failed` and skipped.
  */
 export async function provisionEnvFiles(mainCheckout: string, slot: string, options: EnvProvisionOptions = {}): Promise<EnvProvisionResult> {
   const layer = options.layer ?? [];
+  const preservedPaths = options.preservedPaths ?? [];
   const copied: string[] = [];
   const failed: EnvProvisionFailure[] = [];
   let candidates: string[];
@@ -249,8 +248,8 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
       await slotParent(slot, slotReal, relative);
       const present = await lstatOrNull(destination);
       if (present) {
-        // A prepared or preserved path can be replaced by the current main checkout's file.
-        if (!layer.some((path) => within(relative, path)) || present.isDirectory()) continue;
+        if (present.isDirectory() || preservedPaths.some((path) => within(relative, path)) ||
+            !layer.some((path) => within(relative, path))) continue;
         await unlink(destination);
       }
       options.beforeCopy?.(relative);

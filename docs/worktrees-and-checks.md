@@ -1870,9 +1870,9 @@ and historical Treehouse checks keep it too.
 
 ### Env files
 
-While the flag is on, every native lease starts with the main checkout's current Git-ignored env
-files. Nothing has to be configured. When a lease is granted, the pool asks Git for the ignored
-files in the pool's main checkout (`git ls-files --others --ignored --exclude-standard
+While the flag is on, the pool automatically copies eligible Git-ignored env files from its main
+checkout when it grants a native lease. It asks Git for the ignored files
+(`git ls-files --others --ignored --exclude-standard
 --directory`) and keeps those whose name is `.env` or starts with `.env.`, at any depth. Git
 collapses an ignored directory into one entry, so a `.env` inside `node_modules` or any other
 ignored directory is never copied. Each file is copied to the same relative path in the slot and
@@ -1900,17 +1900,14 @@ directory.
 
 The prepared layer is recorded whole, by the paths described above. Env files that setup or the
 claim put inside a layer directory, such as a `.env` a setup command generates or a `.env.example`
-a package ships in `node_modules`, are setup output and stay with the layer, like any other file
-there. Where the main checkout has an env file at the same path, the main checkout's file wins:
+a package ships in `node_modules`, stay with the layer as setup output.
 
-- At the grant, the main checkout's file replaces the one the slot holds at that path, including
-  files covered by the prepared layer or a saved preservation rule. If setup wrote an env file
-  at a layer path before the main checkout had one, the new copy leaves with the lease. Where
-  the lease skips the main checkout's file, setup's file stays.
-- At return, the pool uses the lease's saved copy paths. A skipped copy leaves setup's file at
-  that path in place. The record survives a restart and still identifies a copy if the source
-  has been removed. Cleanup leaves tracked files and neighboring dependencies in place and
-  requires real directories along the path to each copy. A failure logs `env_provision_failed`
+- At the grant, an existing env file covered by **Preserved dependency paths** takes precedence
+  over the main checkout's file. This protection applies whether the slot is upgrading or already
+  has a prepared layer. The main checkout's file can replace other env files in the prepared layer.
+- At return, the pool uses the lease's saved copy paths. The record survives a restart and still
+  identifies a copy if the source has been removed. Cleanup leaves tracked files and neighboring
+  dependencies in place and requires real directories along the path to each copy. A failure logs `env_provision_failed`
   and keeps the slot unavailable. An interrupted return without exclusive access checks for
   remaining copies and keeps the slot unavailable while they remain.
 - For leases granted before the copy record existed, return under lease-owned slot state checks
@@ -1920,8 +1917,8 @@ there. Where the main checkout has an env file at the same path, the main checko
   the check, the pool holds the slot for recovery without deleting the file or rebuilding the
   slot. Inspect and save any files you need outside the slot before retrying return.
 
-Each lease gets the main checkout's current env files. With the flag off, new leases skip env
-provisioning, and any copies made for an existing lease still leave on return.
+With the flag off, new leases skip env provisioning, and any copies made for an existing lease
+still leave on return.
 
 ## Ignored file sweep
 

@@ -320,6 +320,17 @@ test("a trusted-when-unsearched mark is cleared only by a walk that started afte
   assert.equal(later.trustedWhenUnsearchedSince, undefined);
 });
 
+test("a raised depth limit that meets a blocked directory leaves what is below it unsearched", () => {
+  // Walked one level deep: `/w/locked` itself was searched, nothing inside it.
+  const stored = { arrivals: {}, known: [], reached: [{ root: "/w", maxDepth: 1 }] };
+  // The limit is raised, and this walk cannot read `/w/locked`.
+  const blocked = nextArrivalState(stored, [], W, 100, () => true, ["/w/locked"])!;
+  assert.deepEqual(blocked.unsearched, ["/w/locked"]);
+  // Readable again: an old repository two levels below it is the baseline, not an arrival.
+  const readable = nextArrivalState(blocked, ["/w/locked/team/old"], W, 200)!;
+  assert.deepEqual(readable.arrivals, {});
+});
+
 test("a shallow walk keeps a directory unsearched until a walk reaches as deep as walks have gone below it", () => {
   const stored = { arrivals: {}, known: [], reached: [{ root: "/w", maxDepth: null }], unsearched: ["/w/locked"] };
   // Readable now, but walked one level deep: nothing below `/w/locked` was searched.
@@ -872,6 +883,31 @@ test("a walk is recorded at the roots it listed from, even if a symlinked root m
     delete process.env.MISSION_WORKSPACE_DIRS;
     t.mock.restoreAll();
     syncBuiltinESMExports();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a baseline seeded from the previous walk uses the roots it walked, not where a symlinked root points now", async () => {
+  const base = realpathSync(tempDir("mission-first-seen-seed-"));
+  const before = join(base, "before");
+  const after = join(base, "after");
+  makeRepo(join(before, "one"));
+  mkdirSync(after);
+  const alias = join(base, "alias");
+  fs.symlinkSync(before, alias);
+  process.env.MISSION_WORKSPACE_DIRS = alias;
+  try {
+    await settled(await rescan());
+    // No record now, so the next walk is compared with the one before it, which walked `before`.
+    clearArrivalState();
+    fs.unlinkSync(alias);
+    fs.symlinkSync(after, alias);
+    const two = join(after, "two");
+    makeRepo(two);
+    await settled(await rescan());
+    assert.equal(repoFirstSeen()[two], undefined, "no earlier walk searched `after`: the baseline, not an arrival");
+  } finally {
+    delete process.env.MISSION_WORKSPACE_DIRS;
     rmSync(base, { recursive: true, force: true });
   }
 });

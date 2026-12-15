@@ -410,7 +410,9 @@ export function nextArrivalState(
     // Cleared only by a walk that searched it as deep as walks have gone below it: a shallower one
     // read the directory but not what an earlier, deeper walk would have found inside.
     ...(stored.unsearched ?? []).filter((dir) => !searchedNow(dir) || depthBelow(walked, dir) < depthBelow(stored.reached, dir)),
-    ...blocked.filter((dir) => !searchedBefore(stored, dir)),
+    // Also one searched before only shallower than this walk reaches: what the raised limit now
+    // reaches below it was never searched, and is the baseline when it first is.
+    ...blocked.filter((dir) => !searchedBefore(stored, dir) || depthBelow(walked, dir) > depthBelow(stored.reached, dir)),
   ];
   const next = compact({
     arrivals,

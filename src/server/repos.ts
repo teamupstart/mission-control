@@ -325,7 +325,7 @@ function noteWalk(previous: Snapshot | null, snapshot: Snapshot): void {
   // scan the previous daemon persisted, so a clone made since then is still an arrival. Until a
   // save succeeds it stays the baseline: a walk whose save failed lists the clone already, and
   // seeding the retry from it would hide the arrival it was meant to record.
-  const seed = pendingSeed ?? (previous ? { repos: previous.repos, walked: walkedRoots(previous.key) } : null);
+  const seed = pendingSeed ?? (previous ? { repos: previous.repos, walked: previous.walked ?? walkedRoots(previous.key) } : null);
   try {
     recordWalk(snapshot.repos, snapshot.walked ?? walkedRoots(snapshot.key), snapshot.startedAt, seed, snapshot.stopped ?? []);
     pendingSeed = null;
@@ -384,6 +384,8 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
   const seen = new Set<string>();
   /** Whether every walk ran to an answer of its own, so `seen` is what is on disk now. */
   let complete = true;
+  /** Where the walks stopped searching: what is below one is out of sight, not gone. */
+  const stops = new Set<string>();
   /** A record that cannot be saved refuses a change that trusts a folder, and is only logged otherwise. */
   const unsaved = (error: unknown): void => {
     if (adding) throw new ArrivalRecordUnavailableError(error);
@@ -401,6 +403,9 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
       return arrivalState();
     }
   };
+  // Whether a part was searched before is judged against the record as it stood before this
+  // change: its own walks may record a part they could not search as never searched.
+  const before = recordNow();
   const floor = lastStamp;
   try {
     const scan = await listReposScan({ rescan: true });
@@ -418,6 +423,7 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
   // that stops answering would stall the daemon. As spelled when no walk of them is held.
   const indexed = cache?.key === key && cache.walked ? cache.walked : spelledRoots(key);
   const indexedStopped = cache?.key === key ? cache.stopped ?? [] : [];
+  for (const dir of indexedStopped) stops.add(dir);
   // Placed after every walk, so nothing awaits between a mark and the write that follows.
   const toMark: string[] = [];
   // One walk per folder and direction: a folder trusted in all three lists arrives as three
@@ -442,6 +448,7 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
       if (found === "missing") continue;
       for (const repo of found.repos) seen.add(repo);
       stopped.push(...found.stopped);
+      for (const dir of found.stopped) stops.add(dir);
       try {
         recordWalk(found.repos, [target], startedAt, null, found.stopped);
       } catch (error) {
@@ -458,9 +465,7 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
       if (insideTrustedFolder(folder, state)) toMark.push(folder);
       continue;
     }
-    // Read again: this change's walks are recorded by now.
-    const recorded = recordNow();
-    const searched = stopped.filter((dir) => searchedBefore(recorded, dir));
+    const searched = stopped.filter((dir) => searchedBefore(before, dir));
     // Inside the folder, each unreadable directory; above it, one unreadable directory leaves the
     // whole folder unsearched.
     const inside = searched.filter((dir) => dir === folder || dir.startsWith(`${folder}/`));
@@ -474,13 +479,15 @@ export async function walkBeforeTrustChange(changes: readonly TrustChange[]): Pr
       unsaved(error);
     }
   }
-  return { repos: [...seen].sort(), complete };
+  return { repos: [...seen].sort(), complete, stopped: [...stops].sort() };
 }
 
 /** What the walks ahead of a trust change found, and whether every one of them ran to an answer. */
 export interface WalkResult {
   repos: string[];
   complete: boolean;
+  /** Directories the walks could not search below: a repository known there is hidden, not gone. */
+  stopped: string[];
 }
 
 /**

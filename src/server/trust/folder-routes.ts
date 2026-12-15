@@ -93,12 +93,17 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     // the walk keeps its own grant rather than losing trust with the folder.
     const read = parsed.data.keepRepositories ? await indexedRepos(c, { fresh: true }) : [];
     if (read instanceof Response) return read;
-    const found: WalkResult = { repos: [], complete: false };
+    const found: WalkResult = { repos: [], complete: false, stopped: [] };
     const refused = await walkUnderCurrentTrust(c, [{ folder: stripTrailingSlash(expandHome(parsed.data.path.trim())), adding: false }], found);
     if (refused) return refused;
-    // A walk that ran in full lists what is on disk now: keep exactly that, never a repository the
-    // earlier read held but the walk no longer finds. Otherwise keep what either one found.
-    const repos = !parsed.data.keepRepositories ? [] : found.complete ? found.repos : [...new Set([...read, ...found.repos])].sort();
+    // A walk that ran in full lists what is on disk now: keep that, never a repository the earlier
+    // read held but the walk searched for and no longer finds - though one below a directory the
+    // walk could not search is out of sight, not gone, and keeps its grant. Otherwise keep what
+    // either one found.
+    const hidden = (repo: string) => found.stopped.some((dir) => repo === dir || repo.startsWith(`${dir}/`));
+    const repos = !parsed.data.keepRepositories ? []
+      : found.complete ? [...new Set([...found.repos, ...read.filter(hidden)])].sort()
+      : [...new Set([...read, ...found.repos])].sort();
     const before = getForemanConfig();
     return answer(c, untrustFolder(parsed.data.path, { keepRepositories: parsed.data.keepRepositories, repos }), before);
   });

@@ -1373,6 +1373,55 @@ test("stopping trust with Keep each never keeps a grant for a repository the wal
   assert.ok(!getForemanConfig().repoAllowlist.includes(stale), "no grant for a path the walk found gone");
 });
 
+test("trusting a folder is refused for a part searched before at a lower depth limit that cannot be read now", async () => {
+  clearArrivalState();
+  const shallow = join(home, "shallow-root");
+  const part = join(shallow, "part");
+  mkdirSync(join(part, "deeper"), { recursive: true });
+  const saved = process.env.MISSION_REPOS_MAX_DEPTH;
+  try {
+    // Walked one level deep: `part` itself was searched.
+    process.env.MISSION_REPOS_MAX_DEPTH = "1";
+    setRepoIndexConfig({ directories: [{ path: "~/shallow-root" }] });
+    await listRepos({ rescan: true });
+    // The limit is raised, and `part` cannot be read: this change's own walk records what is below
+    // it as never searched, but `part` was searched before, so trusting the folder is refused.
+    delete process.env.MISSION_REPOS_MAX_DEPTH;
+    chmodSync(part, 0o000);
+    const res = await folders("POST", { path: shallow });
+    chmodSync(part, 0o755);
+    assert.equal(res.status, 409);
+    assert.match(((await res.json()) as { error: string }).error, /could not be read just now/);
+  } finally {
+    chmodSync(part, 0o755);
+    if (saved === undefined) delete process.env.MISSION_REPOS_MAX_DEPTH;
+    else process.env.MISSION_REPOS_MAX_DEPTH = saved;
+    clearArrivalState();
+  }
+});
+
+test("stopping trust with Keep each keeps the grant of a repository below a directory the walk cannot read", async () => {
+  clearArrivalState();
+  const area = join(code, "locked-area");
+  const hiddenRepo = join(area, "r");
+  git("init", "-q", hiddenRepo);
+  try {
+    setRepoIndexConfig({ directories: [{ path: "~/code" }] });
+    assert.equal((await folders("POST", { path: code })).status, 200);
+    assert.ok((await listRepos({ rescan: true })).includes(hiddenRepo));
+    // Out of sight, not gone: the walk before the removal stops at the directory above it.
+    chmodSync(area, 0o000);
+    const res = await folders("DELETE", { path: code, keepRepositories: true });
+    chmodSync(area, 0o755);
+    assert.equal(res.status, 200);
+    assert.ok(getForemanConfig().repoAllowlist.includes(hiddenRepo), "it keeps its own grant");
+  } finally {
+    chmodSync(area, 0o755);
+    rmSync(area, { recursive: true, force: true });
+    clearArrivalState();
+  }
+});
+
 test("a grant change adding a folder that cannot be listed just now walks for it and is refused", async () => {
   const u5 = join(home, "u5");
   mkdirSync(join(u5, "sub"), { recursive: true });

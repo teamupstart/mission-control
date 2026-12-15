@@ -6,7 +6,7 @@ import { Codex } from "@openai/codex-sdk";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import {
   REPOSITORY_OPERATION_IDS,
-  PersonaWorkloadProviderResultSchema, InspectorWorkloadProviderResultSchema,
+  repositoryResultContract,
   PersonaWorkloadResultSchema, parseRepositoryWorkloadVerdict,
   type PersonaWorkloadRequest, type PersonaWorkloadResult,
   type RepositoryCapabilityReason,
@@ -53,13 +53,19 @@ export function repositoryProviderError(error: unknown): Extract<PersonaWorkload
 export const REPOSITORY_TOOL_NAMES = REPOSITORY_OPERATION_IDS.map(
   (name) => `mcp__repository__${name}`,
 );
-const personaSchema = providerJsonSchema(PersonaWorkloadProviderResultSchema);
-const inspectorSchema = providerJsonSchema(InspectorWorkloadProviderResultSchema);
+const outputSchemas = new WeakMap<z.ZodType, ReturnType<typeof providerJsonSchema>>();
+export function repositoryOutputSchema(request: PersonaWorkloadRequest) {
+  const { providerSchema } = repositoryResultContract(request);
+  let schema = outputSchemas.get(providerSchema);
+  if (!schema) {
+    schema = providerJsonSchema(providerSchema);
+    outputSchemas.set(providerSchema, schema);
+  }
+  return schema;
+}
 
 function providerVerdict(request: PersonaWorkloadRequest, value: unknown): unknown {
-  const contract = request.accounting.purpose === "inspector_review"
-    ? InspectorWorkloadProviderResultSchema : PersonaWorkloadProviderResultSchema;
-  const parsed = contract.safeParse(value);
+  const parsed = repositoryResultContract(request).providerSchema.safeParse(value);
   return parsed.success ? parsed.data.result.verdict : undefined;
 }
 
@@ -248,7 +254,7 @@ export async function runCodexRepositoryWorkload(
       })),
       { type: "text", text: launch.request.prompt },
     ],
-    { signal: launch.signal, outputSchema: launch.request.accounting.purpose === "inspector_review" ? inspectorSchema : personaSchema },
+    { signal: launch.signal, outputSchema: repositoryOutputSchema(launch.request) },
     "await_terminal",
   );
   // The provider has returned its reply. A reply that is not JSON, or a usage report that is
@@ -320,7 +326,7 @@ export const runClaudeRepositoryWorkload: RepositoryProvider = async (
       effort: launch.request.execution.effort,
       maxTurns: launch.request.budgets.attemptCalls + 3,
       abortController: controller,
-      outputFormat: { type: "json_schema", schema: launch.request.accounting.purpose === "inspector_review" ? inspectorSchema : personaSchema },
+      outputFormat: { type: "json_schema", schema: repositoryOutputSchema(launch.request) },
     },
   });
   try {
@@ -375,7 +381,7 @@ export const runClaudeRepositoryWorkload: RepositoryProvider = async (
  * `invalid_verdict`, which the daemon charges, never as a provider failure, which it refunds.
  */
 export function repositoryWorkerResult(request: PersonaWorkloadRequest, output: RepositoryProviderResult): PersonaWorkloadResult {
-  const verdict = parseRepositoryWorkloadVerdict(request.accounting.purpose, output.verdict);
+  const verdict = parseRepositoryWorkloadVerdict(request, output.verdict);
   const accounting = { usage: output.usage, ...(output.providerRunId ? { providerRunId: output.providerRunId } : {}) };
   const reported = PersonaWorkloadResultSchema.safeParse(verdict.success
     ? { status: "completed", result: verdict.data, ...accounting }

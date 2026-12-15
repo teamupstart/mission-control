@@ -1,0 +1,151 @@
+import { INSPECTOR_UNIT_SATURATION, InspectorUnitSchema, type LocalInspectorFinding } from "@shared/inspector-review.ts";
+import { INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryOperationSchemas, type RepositoryQueryAuditMetadata as Audit } from "@shared/repository-access.ts";
+import { approvedPath } from "@shared/repository-policy.ts";
+import { holdsSecretShape } from "@shared/secret-shapes.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
+import type { Anchor, Assignment, Source } from "./local-inspector-assignment.ts";
+import { digest, ReviewGap } from "./local-inspector-ledger.ts";
+
+export function safeText(raw: string) {
+  if (holdsSecretShape(raw) || scrubSecrets(raw) !== raw) throw new ReviewGap("redaction");
+  return raw;
+}
+
+function matchesAnchor(audits: Audit[], anchor: Anchor, ref: string) {
+  const { path, byte } = anchor;
+  if (byte === "absence") return audits.some(a => a.operationId === ref && a.absentWorktreePath === path);
+  if (byte === "empty") return !/[*?]/.test(path) && audits.some(a =>
+    a.operation === "glob" && a.operationId === ref && a.items === 1 && a.inputHash === digest({ glob: path }));
+  return audits.some(a => a.readLayer === "worktree" && a.handles.some(h =>
+    h.evidenceHandleId === ref && h.path === path && h.range.kind === "byte" &&
+    h.range.startByte === byte && h.range.endByteExclusive === byte + 1));
+}
+
+export function verifyInspectorUnit(input: {
+  unit: string; call: string; attempt: string; snapshot: string; items: Assignment[];
+  raw: string; audits: Audit[]; changed: ReadonlySet<string>; prior: readonly LocalInspectorFinding[];
+}) {
+  const { unit, items, changed } = input;
+  const reply = InspectorUnitSchema.parse(JSON.parse(safeText(input.raw)));
+  if (reply.unitId !== unit || reply.items.length !== items.length ||
+      new Set(reply.items.map(item => item.id)).size !== items.length) throw new ReviewGap("assignment", unit);
+  if (reply.saturated || [reply.findings, reply.resolved, reply.interactions].some(list => list.length >= INSPECTOR_UNIT_SATURATION))
+    throw new ReviewGap("saturation", unit);
+  for (const finding of reply.findings) {
+    safeText(finding.title);
+    safeText(finding.body);
+    if (!changed.has(finding.path)) throw new ReviewGap("finding_path", unit);
+  }
+  const assigned = new Map(items.map(item => [item.id, item]));
+  for (const gap of reply.gaps) if (!assigned.has(gap.item)) throw new ReviewGap("assignment", unit);
+  if (reply.gaps.length) throw new ReviewGap("requested", reply.gaps[0]!.item, reply.gaps);
+  if (input.audits.length > REPOSITORY_DEFAULT_BUDGETS.attemptCalls ||
+      input.audits.reduce((sum, a) => sum + a.bytes, 0) > INSPECTOR_UNIT_QUERY_BYTES)
+    throw new ReviewGap("query_budget", unit);
+  // Only later, complete evidence for the same operation and normalized inputs
+  // can discharge a failure in this ordered, sealed journal.
+  const searches = new Map<string, string[]>();
+  const reads = new Map<string, string[]>();
+  const audits: Audit[] = [];
+  for (const audit of input.audits) {
+    if (audit.workloadId !== input.call || audit.attemptId !== input.attempt ||
+        audit.snapshotDigest !== input.snapshot || audit.truncated || audit.hasNextPage || audit.continued)
+      throw new ReviewGap("audit", unit);
+    const ok = audit.status === "ok" && !audit.code;
+    if (audit.readLayer === "base" && (!ok || !audit.items || audit.handles.length !== audit.items))
+      throw new ReviewGap("old_evidence", unit, { operation: audit.operationId });
+    const pending = audit.operation === "search" ? searches : audit.readLayer === "worktree" ? reads : undefined;
+    if (pending) {
+      const covered = audit.handles.length === audit.items || !!audit.absentWorktreePath;
+      if (!ok || !covered) {
+        const failed = pending.get(audit.inputHash) ?? [];
+        failed.push(audit.operationId);
+        pending.set(audit.inputHash, failed);
+        continue;
+      }
+      // An empty page cannot replace a refused read of a worktree window.
+      if (audit.operation === "search" || audit.items > 0) pending.delete(audit.inputHash);
+    }
+    if (ok) audits.push(audit);
+  }
+  for (const [code, pending] of [["search", searches], ["worktree_evidence", reads]] as const) {
+    if (pending.size) throw new ReviewGap(code, unit, [...pending].map(([hash, operations]) => ({ hash, operations })));
+  }
+
+  const reported = new Set<string>();
+  for (const link of reply.interactions) {
+    const key = link.source + link.consumer;
+    if (reported.has(key)) throw new ReviewGap("duplicate", link.source);
+    reported.add(key);
+  }
+  for (const { id, evidence, confirmed } of reply.items) {
+    const item = assigned.get(id);
+    if (!item || !matchesAnchor(audits, item.anchor, evidence)) throw new ReviewGap("anchor", id);
+    const inherited = new Set(item.edges?.map(edge => edge.id));
+    if (confirmed.some(key => !inherited.delete(key)) || inherited.size) throw new ReviewGap("disagreement", id);
+    for (const query of item.searches) {
+      const hash = digest(RepositoryOperationSchemas.search.parse({ query, caseSensitive: true }));
+      // Equal search terms can produce separate handles for different assignments.
+      // Require a whole result for this source, never a union of partial reports.
+      const matches = audits.filter(a => a.operation === "search" && a.inputHash === hash);
+      if (!matches.length) throw new ReviewGap("search", id, { hash });
+      const search = matches.find(a => a.handles.every(h => reported.has(id + h.evidenceHandleId)));
+      if (!search) {
+        const missing = matches.map(a => a.handles.map(h => id + h.evidenceHandleId).filter(key => !reported.has(key)));
+        throw new ReviewGap("missing_consumer", unit, missing.reduce((a, b) => a.length <= b.length ? a : b).slice(0, 16));
+      }
+    }
+  }
+
+  // Additional searches are discoveries too. Do not let the model omit
+  // their hits simply because the daemon did not suggest the search term.
+  const discovered = new Set(audits.filter(a => a.operation === "search")
+    .flatMap(a => a.handles.map(h => h.evidenceHandleId)));
+  // Top-level receipts own confirmations and anchors. Only their verified
+  // content leaves identify a particular edit for a newly discovered link.
+  const sources = new Map<string, Anchor>();
+  function indexSource(item: Source) {
+    if (item.sources) {
+      for (const child of item.sources) indexSource(child);
+    } else {
+      if (sources.has(item.id)) throw new ReviewGap("assignment", item.id);
+      sources.set(item.id, item.anchor);
+    }
+  }
+  for (const item of items) indexSource(item);
+  const edges = reply.interactions.map(link => {
+    const source = sources.get(link.source);
+    const query = audits.find(a => a.handles.some(h => h.evidenceHandleId === link.consumer));
+    const handle = query?.handles.find(h => h.evidenceHandleId === link.consumer);
+    if (!source || !handle || handle.range.kind === "diff" ||
+        (query?.operation !== "search" && query?.readLayer !== "worktree") || !approvedPath(handle.path))
+      throw new ReviewGap("interaction", link.source);
+    // Coverage is per hit. A hit remains evidence for other distinct source links.
+    discovered.delete(link.consumer);
+    if (link.disposition === "uncertain") throw new ReviewGap("uncertain", link.source, link);
+    if (link.disposition === "defect" && !reply.findings.some(f => f.path === source.path || f.path === handle.path))
+      throw new ReviewGap("unsupported_defect", link.source);
+    return { id: digest([unit, link.source, link.consumer]), assignmentId: link.source, source: source.path,
+      path: handle.path, range: handle.range, disposition: link.disposition, reason: link.reason };
+  });
+  if (discovered.size) throw new ReviewGap("missing_consumer", unit, [...discovered].slice(0, 16));
+
+  const resolutions = reply.resolved.map(({ fingerprint, evidence }) => {
+    const prior = input.prior.find(p => p.fingerprint === fingerprint);
+    if (!prior) throw new ReviewGap("resolution", unit);
+    const source = { fingerprint, evidence, path: prior.path, unit, call: input.call };
+    for (const audit of audits) {
+      if (audit.operation !== "read" || audit.readLayer !== "worktree") continue;
+      const { operationId } = audit;
+      if (operationId === evidence && audit.absentWorktreePath === prior.path)
+        return { ...source, operationId, range: "absence" as const };
+      const handle = audit.handles.find(h => h.evidenceHandleId === evidence && h.path === prior.path);
+      const range = handle?.range;
+      if (range?.kind === "line" && (prior.line === null ||
+          (range.startLine <= prior.line && range.endLineExclusive > prior.line)))
+        return { ...source, operationId, range };
+    }
+    throw new ReviewGap("resolution", unit);
+  });
+  return { reply, edges, resolutions };
+}

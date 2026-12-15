@@ -1,0 +1,62 @@
+import { INSPECTOR_UNIT_REPLY_BYTES } from "@shared/inspector-review.ts";
+import { INSPECTOR_UNIT_TOOL_BYTES, PERSONA_WORKLOAD_PROMPT_CHARS, REPOSITORY_DEFAULT_BUDGETS } from "@shared/repository-access.ts";
+import type { Core, Entry } from "./local-inspector-inventory.ts";
+import { requiredSearches } from "./local-inspector-edits.ts";
+import { digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
+
+export interface ReviewCapacity { window: number }
+
+export function serialCapacity(override?: ReviewCapacity) {
+  return { window: override?.window ?? 128_000, tools: INSPECTOR_UNIT_TOOL_BYTES,
+    reasoning: 16_000, reply: INSPECTOR_UNIT_REPLY_BYTES };
+}
+
+// The root and unit hashes depend on the completed plan. Their hex encodings
+// have the same length and escaping as this placeholder during packing.
+export const sizingDigest = "0".repeat(64);
+
+interface ContentUnit {
+  root: string;
+  n: number;
+  ranges: Core[];
+  worktreeAnchors?: Record<string, number>;
+}
+
+export interface Anchor {
+  path: string;
+  byte: number | "absence" | "empty";
+}
+export interface Source {
+  id: string;
+  anchor: Anchor;
+  sources?: readonly Source[];
+}
+
+export interface Assignment extends Source {
+  searches: string[];
+  edges?: { id: string }[];
+}
+
+export function contentItem(unit: ContentUnit, entry: Entry) {
+  if (!entry.path || entry.gap) throw new ReviewGap(entry.gap ?? "policy", entry.id);
+  const ranges = unit.ranges.filter(r => r.entryId === entry.id);
+  const byte = unit.worktreeAnchors?.[entry.id] ?? ranges.find(r => r.side === "new")?.start ?? 0;
+  const anchor: Anchor = { path: entry.path, byte: entry.status === "D" ? "absence" : entry.newBytes ? byte : "empty" };
+  return {
+    id: digest([unit.root, unit.n, entry.id, ranges]), anchor, searches: requiredSearches(entry.path, entry, ranges),
+    group: entry.group, checks: entry.checks, modes: [entry.oldMode, entry.newMode],
+    ranges: ranges.map(r => [r.side, r.start, r.end, r.digest] as const),
+  };
+}
+
+export function renderAssignment(promptBytes: number, frame: string, role: Role, items: Assignment[], unitId = sizingDigest) {
+  const prompt = frame + "\n<assignment>\n" + JSON.stringify({ unitId, role, items })
+    .replaceAll("<", "\\u003c") + "\n</assignment>";
+  const sizing = { promptChars: prompt.length, transportBytes: Buffer.byteLength(JSON.stringify({ prompt })),
+    tokenBound: Buffer.byteLength(prompt) };
+  const calls = items.reduce((n, item) => n + item.searches.length + 1, 0);
+  const gap = calls > REPOSITORY_DEFAULT_BUDGETS.attemptCalls ? "query_budget"
+    : sizing.tokenBound > promptBytes || sizing.promptChars > PERSONA_WORKLOAD_PROMPT_CHARS ||
+      sizing.transportBytes > 256 * 1024 ? "capacity" : null;
+  return { prompt, sizing, gap };
+}

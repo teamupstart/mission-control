@@ -12,6 +12,8 @@ import { reviewChangedPaths, type ReviewComparison } from "./review-comparison.t
 import type { CheckResult, RunCheckInput } from "./checks.ts";
 
 export interface LocalInspectorInput {
+  serial?: (input: import("./local-inspector-serial.ts").SerialReviewInput) =>
+    ReturnType<typeof import("./local-inspector-serial.ts").runSerialInspector>;
   preview: boolean;
   enabled: boolean;
   localReview: boolean;
@@ -131,7 +133,7 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
     if (reservation && !reservation.granted) {
       const note = `Local Inspector execution allowance is exhausted (${reservation.spent}/${command.maxRuns}).`;
       const knownBlockers = previous.some(finding => SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[threshold]);
-      if (command.onBudgetExhausted === "skip" && !knownBlockers && !incomplete) return skip(`${note} Review skipped.`, "budget_spent");
+      if (!local.serial && command.onBudgetExhausted === "skip" && !knownBlockers && !incomplete) return skip(`${note} Review skipped.`, "budget_spent");
       const blockers = knownBlockers ? " Earlier blocking findings remain unresolved." : "";
       const unfinished = incomplete ? " An earlier review could not be completed." : "";
       return block(`${note}${blockers}${unfinished} Raise the allowance in Library > Commands and retry.`, previous.length);
@@ -149,27 +151,39 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
     if (!provenance.publicationTree || !local.hasArtifact()) {
       return block("Local Inspector requires the submitted checkout. Submit again to capture an active repository artifact.");
     }
-    const diff = await submittedDiff(input.repoRoot, comparison.mergeBase, comparison.head, await local.resolveModel?.());
-    const changedPaths = new Set(diff.paths);
-    const { prompt, prompted } = buildLocalReviewPrompt({
-      goal: local.goal, diff: diff.text, changedPaths: diff.paths, open: previous, round: local.round,
-    });
-    const offDiffFindings = new Map(previous.filter(finding => prompted.has(finding.fingerprint) && !changedPaths.has(finding.path))
-      .map(finding => [finding.fingerprint, finding.path]));
-    const raw = await local.review(prompt, timeoutMs, offDiffFindings);
-    reviewReturned = true;
-    const verdict = InspectorVerdictSchema.parse(JSON.parse(raw));
-    const plan = planLocalReview({
-      verdict, changedPaths, previous, prompted,
-      blockingSeverity: threshold,
-    });
-    const artifacts = local.retain(plan.findings);
-    if (plan.findings.length > 0 && !artifacts.some(a => a.kind === "findings" && a.availability === "retained")) {
-      return block("Local Inspector findings could not be retained. Check workflow artifact storage and retry.");
+    let review: { plan: ReturnType<typeof planLocalReview>; artifacts: WorkflowCheckOutcome["artifacts"]; canPublish?: () => boolean };
+    if (local.serial) {
+      const result = await local.serial({ goal: local.goal, previous, comparison, publicationTree: provenance.publicationTree,
+        threshold, timeoutMs });
+      if (result.kind === "incomplete")
+        return block(`Local Inspector review incomplete (${result.reason}). Gap ${result.gapIds.join(", ")}.`);
+      reviewReturned = true;
+      review = result;
+    } else {
+      const diff = await submittedDiff(input.repoRoot, comparison.mergeBase, comparison.head, await local.resolveModel?.());
+      const changedPaths = new Set(diff.paths);
+      const { prompt, prompted } = buildLocalReviewPrompt({
+        goal: local.goal, diff: diff.text, changedPaths: diff.paths, open: previous, round: local.round,
+      });
+      const offDiffFindings = new Map(previous.filter(finding => prompted.has(finding.fingerprint) && !changedPaths.has(finding.path))
+        .map(finding => [finding.fingerprint, finding.path]));
+      const raw = await local.review(prompt, timeoutMs, offDiffFindings);
+      reviewReturned = true;
+      const verdict = InspectorVerdictSchema.parse(JSON.parse(raw));
+      const plan = planLocalReview({
+        verdict, changedPaths, previous, prompted,
+        blockingSeverity: threshold,
+      });
+      const artifacts = local.retain(plan.findings);
+      if (plan.findings.length > 0 && !artifacts.some(a => a.kind === "findings" && a.availability === "retained")) {
+        return block("Local Inspector findings could not be retained. Check workflow artifact storage and retry.");
+      }
+      review = { plan, artifacts };
     }
+    const { plan, artifacts, canPublish } = review;
     const status = plan.blocked ? "failed" : "passed";
     const count = plan.findings.length;
-    return { kind: "outcome", outcome: {
+    return { kind: "outcome", ...(canPublish && { canPublish }), outcome: {
       slot: "inspector", status, command: null, exitCode: null, artifacts, timeoutMs,
       localInspector: { ...provenance, status, findingCount: count },
       output: localInspectorFindingsText(plan.findings, 3000),

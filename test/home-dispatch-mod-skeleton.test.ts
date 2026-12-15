@@ -1,8 +1,9 @@
 // Headless mode phase 2: the mod skeleton. Flows and pane tabs are stubs behind `ModHost`, the
 // `$.state` contract mirrors the shared schemas, and `build:mod` produces an installable folder.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -116,6 +117,49 @@ test("the packaged launch context follows changes to the shared section type", a
   assert.doesNotMatch(updated, /"first"/);
   writeFileSync(shared, "export {};");
   assert.throws(() => renderPluginState(contract), /Cannot inline plugin state type/);
+});
+
+test("watch mode restages the plugin declaration when only the shared launch type changes", async t => {
+  const dir = tempDir("mission-modv2-watch-");
+  for (const file of [
+    "package.json", "scripts/build-modv2.ts", "scripts/mod-calls.mjs",
+    "src/mod/constants.ts", "src/mod/allowed-calls.json", "src/shared/mod-plugins.ts",
+    "src/modv2/.claude-plugin/plugin.json", "src/modv2/types/index.d.ts",
+  ]) cpSync(join(root, file), join(dir, file));
+  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+  // Keep the shared file out of esbuild's dependency graph so only the declaration watcher sees it.
+  const hooks = join(dir, "src/modv2/hooks");
+  mkdirSync(hooks);
+  for (const hook of ["register", "pulse-dot", "working-glyph"]) writeFileSync(join(hooks, hook + ".ts"), "export {};");
+  const shared = join(dir, "src/shared/home-dispatch.ts");
+  const staged = join(dir, "dist/modv2/mission-controller/types/index.d.ts");
+  writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "initial" };');
+
+  const watcher = spawn(process.execPath, ["--import", "tsx", "scripts/build-modv2.ts", "--watch"], {
+    cwd: dir, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000,
+  });
+  const closed = once(watcher, "close");
+  let log = "";
+  watcher.stdout.on("data", chunk => { log += chunk; });
+  watcher.stderr.on("data", chunk => { log += chunk; });
+  try {
+    await t.waitFor(() => {
+      assert.match(log, /watching src\/modv2/);
+      assert.match(log, /bundle verified/);
+    }, { timeout: 15_000 });
+    assert.match(readFileSync(staged, "utf8"), /state: "initial"/);
+    writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "updated"; extra: boolean };');
+    await t.waitFor(() => {
+      const updated = readFileSync(staged, "utf8");
+      assert.match(updated, /state: "updated"; extra: boolean/, log);
+      assert.doesNotMatch(updated, /"initial"/);
+    }, { timeout: 10_000 });
+    assert.equal(watcher.exitCode, null, log);
+    assert.equal(watcher.signalCode, null, log);
+  } finally {
+    watcher.kill();
+    await closed;
+  }
 });
 
 test("the v2 mod builds on its own, under the size Claude Code will load, and is the only mod in the shipped marketplace", async () => {

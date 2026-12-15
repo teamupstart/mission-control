@@ -3845,7 +3845,11 @@ verbs count before option letters, a number or an ordinal, so “Steve, pick a n
 open question, “Steve, pick B” goes to Steve as a message instead of showing a notice. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
 For checkbox questions, “select A B C D” or “choose B and D” checks exactly the named options
 without dictating into Other. Use “reply, select B and D” on the focused card, or omit “reply”
-when filling the card without a name is enabled.
+when filling the card without a name is enabled. With a call sign, a letter list stays a message
+unless the agent's possible answer targets were all checkbox questions when speech began. If
+the only question closes during transcription, the dashboard reports that there are no open
+questions. Use “reply” to select on the focused checkbox card if that agent also has a pending
+radio question.
 Other wording uses the option matcher. If the lookup fails, the card asks you to try again and the question stays pending.
 Asking for an unavailable option or a recommendation without a single recommended choice
 shows “No matching option.” The Other field stays as you left it and no countdown starts.

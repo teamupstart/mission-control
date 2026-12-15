@@ -2,7 +2,7 @@ import { namedInboxCommand, spokenInboxAction } from "@shared/voice-inbox.ts";
 import { cardFillText, choiceLike, VoicePlanForms, formChoices, isFormChoice, withoutRepeatedCallSign } from "./plan-forms.ts";
 import { addressedCards, focusedVoiceCard, planVoiceTarget, spokenOrdinal, VOICE_DASHBOARD_CONFIRM_MS, VOICE_INBOX_ACTION_TIMEOUT_MS, voiceFocusClockSkewMs, type VoiceAnswer } from "@shared/voice-answers.ts";
 import type { ReviewItem } from "@shared/types.ts";
-import { explicitAnswerText, matchAnswer, requestedChoice, spokenIndex, verbChoice, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
+import { explicitAnswerText, matchAnswer, requestedChoice, singleOptionVerbChoice, spokenIndex, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
 import {
   fillerOnlyCapture,
   isUnaddressedInboxCommand,
@@ -1713,7 +1713,7 @@ export class VoiceRouter {
       }).finally(match.finish);
     }
     // Explicit question-answer phrases retain their phase 13 meaning even beside an inbox reply box.
-    if (target && (requestedChoice(body) !== undefined || explicitAnswerText(body) !== undefined)) return false;
+    if (target && (explicitAnswerText(body) !== undefined || this.isQuestionChoice(body, [target], time))) return false;
     let actionCard = card;
     if (target) {
       // A named command identifies its control across the agent's open cards. Plain
@@ -1837,7 +1837,7 @@ export class VoiceRouter {
       : ambiguous!.text.trim();
     if (!body) return false;
     const answer = explicitAnswerText(body);
-    const choiceCommand = requestedChoice(body) !== undefined;
+    const choiceCommand = this.isQuestionChoice(body, target ? [target] : ambiguous?.candidates ?? [], time);
     const explicit = !reply && (answer !== undefined || choiceCommand);
     if (!explicit && !(reply && this.openCards.replyWindows().length)) return false;
     const monotonicMs = this.questionTime(time);
@@ -1861,22 +1861,39 @@ export class VoiceRouter {
     return this.routeCapturedAnswer(item, target, content, choiceCommand, true);
   }
 
-  /** `messageFallback`: the utterance is still unrouted, so returning false delivers it as a message. */
-  private routeCapturedAnswer(item: OpenCard, target: SpokenName | null, content: string, choiceCommand: boolean,
-    messageFallback = false): boolean | Promise<boolean> {
-    const monotonicMs = item.answerCapture!.monotonicMs;
+  private capturedQuestions(target: SpokenName | null, monotonicMs: number): ReviewItem[] {
     const reviews = target ? (target.sessionId ? this.questions!.forSession(target.sessionId) : []) : this.questions!.pending();
-    const candidates = reviews.filter(review => {
+    return reviews.filter(review => {
       const times = this.questionTimes.get(review);
       // Restored pending questions predate this listener. A question that closed
       // during transcription still counts, so its answer cannot move to a neighbor.
       return (times?.created === undefined || times.created <= monotonicMs) &&
         (review.status === "pending" || (times?.closed !== undefined && times.closed >= monotonicMs));
     });
+  }
+
+  private isQuestionChoice(words: string, targets: readonly SpokenName[], time: ActionTime): boolean {
+    const choice = requestedChoice(words);
+    if (!Array.isArray(choice)) return choice !== undefined;
+    if (!targets.length) return false;
+    const capturedAt = this.questionTime(time);
+    // A named badge list can claim an answer only when every possible question takes checkboxes.
+    // An explicit reply uses the confirmed card and matches its options after choosing the target.
+    return targets.every(target => {
+      const candidates = this.capturedQuestions(target, capturedAt);
+      return candidates.length > 0 && candidates.every(q => q.decisions?.[0]?.multiSelect === true);
+    });
+  }
+
+  /** `messageFallback`: the utterance is still unrouted, so returning false delivers it as a message. */
+  private routeCapturedAnswer(item: OpenCard, target: SpokenName | null, content: string, choiceCommand: boolean,
+    messageFallback = false): boolean | Promise<boolean> {
+    const candidates = this.capturedQuestions(target, item.answerCapture!.monotonicMs);
     const pending = candidates.filter(q => q.status === "pending");
     recordMatchedName(item.entry, target);
     if (!target && !pending.length) return false;
-    if (!pending.length && messageFallback && choiceCommand && verbChoice(content)) return false;
+    // A badge list that took the answer route had a checkbox question at capture time.
+    if (!pending.length && messageFallback && choiceCommand && singleOptionVerbChoice(content)) return false;
     if (!pending.length) {
       this.questionNotice(item, spokenNameLabel(target!) + " has no open questions");
       return true;

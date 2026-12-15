@@ -498,10 +498,10 @@ function verbSelection(selector: string): number | string[] | undefined {
   return isBadge(bare) ? spokenIndex(bare, true) : spokenIndex(selector, true, false);
 }
 
-/** A choice verb ("pick B") reads as a message when its agent has no question to answer. */
-export function verbChoice(words: string): boolean {
+/** A single-option verb ("pick B") reads as a message when its agent has no question to answer. */
+export function singleOptionVerbChoice(words: string): boolean {
   const selector = choiceVerb.exec(words)?.[1];
-  return !!selector && verbSelection(selector) !== undefined;
+  return !!selector && typeof verbSelection(selector) === "number";
 }
 
 function selectionText(decision: PlanDecision, selection: PlanDecisionAnswer, badges = false): string {
@@ -523,7 +523,7 @@ export async function matchAnswer(review: ReviewItem, words: string, allowText: 
   const normalized = normalizedLabel(words);
   const spoken = words.trim().replace(/[.!?]+$/u, "");
   const choice = requestedChoice(words);
-  const badges = Array.isArray(choice) ? choice : decision.multiSelect ? badgeLetters(spoken) : null;
+  const badges = decision.multiSelect && (Array.isArray(choice) ? choice : badgeLetters(spoken));
   if (badges && badges.length > 1) {
     const selection = badgeSelection(decision, badges);
     return selection && { selections: [selection], text: selectionText(decision, selection), label: selectionText(decision, selection, true) };

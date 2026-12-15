@@ -194,6 +194,30 @@ test("an unavailable badge in a spoken Inbox checkbox command leaves the draft u
   await capture(dialog, "checkbox-question-unavailable-badge");
 });
 
+test("an exact Inbox radio label can look like a checkbox command", async ({ dashboard: page, daemon }) => {
+  const session = await runningAgent(page, daemon, "Luna");
+  const title = "Which preset should run?";
+  const id = await ask(daemon, session, title, { decisions: [{ id: "preset", question: title, allowOther: true, options: [
+    { id: "named-preset", label: "Select A B" }, { id: "default-preset", label: "Keep defaults" },
+  ] }] });
+  const { dialog, say, status } = await start(page, daemon);
+
+  await say("Inbox select A B");
+  await expectContentClearsBorder(dialog);
+  await expect(status).toContainText("Local shortcut");
+  await expect(dialog.getByRole("radio", { name: /Select A B/ })).toBeChecked();
+  await expect(dialog.getByRole("radio", { name: /Keep defaults/ })).not.toBeChecked();
+  await expect(dialog.getByRole("textbox", { name: /Other answer or context/ })).toHaveValue("");
+  expect(formTurns(daemon)).toHaveLength(0);
+  await capture(dialog, "radio-question-exact-label");
+
+  const sent = resolved(page, id);
+  await say("submit");
+  const response = await sent;
+  expect(response.ok(), await response.text()).toBe(true);
+  expect((await review(daemon, id)).selections).toEqual([{ decisionId: "preset", selected: ["named-preset"], other: null }]);
+});
+
 test("a local badge correction keeps the withdrawn preview out of the next provider turn", async ({ dashboard: page, daemon }) => {
   const session = await runningAgent(page, daemon, "Luna");
   const id = await ask(daemon, session, "Storage plan", { kind: "plan-decisions", decisions: [

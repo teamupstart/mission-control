@@ -109,6 +109,50 @@ test("with card fill off, unnamed speech still leaves a real agent's focused que
   expect((await (await page.request.get(daemon.baseURL + "/api/reviews/" + id)).json()).status).toBe("pending");
 });
 
+test("a named checkbox command stays a message beside a radio question", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  const steve = await runningAgent(page, daemon, "Steve");
+  const title = "Which color for the banner?";
+  const posted = await page.request.post(daemon.baseURL + "/mcp/reviews", { headers: { "x-harness-token": voiceToken(daemon) },
+    data: { kind: "input", env: {}, cwd: steve.cwd, title, body: title, decisions: [{ id: "q", question: title, allowOther: true,
+      options: [{ id: "red", label: "Red" }, { id: "blue", label: "Blue" }] }] } });
+  expect(posted.ok(), await posted.text()).toBe(true);
+  const id = (await posted.json()).id as string;
+  const dialog = await openInbox(page, id);
+
+  await sayAccepted(daemon, "Steve, select A B");
+  const message = page.getByRole("status").filter({ hasText: "select A B" });
+  await expect(message.getByRole("button", { name: "Send now" })).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: /Red/ })).not.toBeChecked();
+  await expect(dialog.getByRole("radio", { name: /Blue/ })).not.toBeChecked();
+  await expect(dialog.getByRole("textbox", { name: /Other answer or context/ })).toHaveValue("");
+  await captureCard(page, "radio-question-letter-list-message");
+  await message.getByRole("button", { name: "Send now" }).click();
+  await expect(page.getByText("Held for Steve")).toBeVisible();
+  expect((await (await page.request.get(daemon.baseURL + "/api/reviews/" + id)).json()).status).toBe("pending");
+});
+
+test("a named checkbox answer stays an answer when the question closes during transcription", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  const steve = await runningAgent(page, daemon, "Steve");
+  const title = "Which checks should run?";
+  const posted = await page.request.post(daemon.baseURL + "/mcp/reviews", { headers: { "x-harness-token": voiceToken(daemon) },
+    data: { kind: "input", env: {}, cwd: steve.cwd, title, body: title, decisions: [{ id: "checks", question: title,
+      multiSelect: true, options: [{ id: "build", label: "Build" }, { id: "lint", label: "Lint" }] }] } });
+  expect(posted.ok(), await posted.text()).toBe(true);
+  const id = (await posted.json()).id as string;
+  const dialog = await openInbox(page, id);
+
+  const capturedAt = Date.now();
+  const closed = await page.request.post(`${daemon.baseURL}/api/reviews/${id}/resolve`, { data: { action: "dismiss" } });
+  expect(closed.ok(), await closed.text()).toBe(true);
+  await expect(dialog.getByRole("heading", { name: title })).toHaveCount(0);
+  await sayAccepted(daemon, "Steve, select A B", { capturedAt });
+  await expect(page.getByText("Steve has no open questions", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send now" })).toHaveCount(0);
+  await captureCard(page, "checkbox-question-closed-during-transcription");
+});
+
 test("spoken select commands fill checkbox questions without dictating into Other", async ({ dashboard: page, daemon }) => {
   await enableCardFill(page, daemon, 30);
   const steve = await runningAgent(page, daemon, "Steve");

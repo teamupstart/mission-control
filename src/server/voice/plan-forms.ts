@@ -35,7 +35,9 @@ export function fixedInboxPatch(review: ReviewItem, snapshot: VoiceFormSnapshot,
   const decisions = review.decisions;
   if (!decisions?.length) return;
   const cleaned = cardFillText(words);
-  if (cleaned?.fixed) words = cleaned.text;
+  // Strip speech before an unpositioned pick/choose/select list only for a single checkbox decision.
+  const singleCheckbox = decisions.length === 1 && decisions[0]?.multiSelect;
+  if (cleaned?.fixed && (singleCheckbox || !Array.isArray(requestedChoice(cleaned.text)))) words = cleaned.text;
   const starts = clauses(words);
   const parts = starts[0]?.index === 0 ? starts.map((start, i) => ({
     index: positions.get(start[1]!.toLowerCase().replaceAll("-", " "))!,
@@ -45,7 +47,8 @@ export function fixedInboxPatch(review: ReviewItem, snapshot: VoiceFormSnapshot,
   const unsure = new Set<string>();
   for (const { index, answer } of parts) {
     const d = decisions[index];
-    const choice = isBadge(answer) ? spokenIndex(answer, true) : requestedChoice(answer);
+    const parsedChoice = isBadge(answer) ? spokenIndex(answer, true) : requestedChoice(answer);
+    const choice = Array.isArray(parsedChoice) && !d?.multiSelect ? undefined : parsedChoice;
     const badges = Array.isArray(choice) ? choice : badgeLetters(answer);
     const exact = d?.options.filter(o => answerText(o.label).toLowerCase() === answer.toLowerCase());
     if (!badges && choice === undefined && !exact?.length) return;

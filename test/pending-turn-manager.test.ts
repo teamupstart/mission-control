@@ -234,6 +234,35 @@ const { openDb } = await import("../src/server/db.ts");
 const { parseReviewEnvelope } = await import("../src/shared/review-message-envelope.ts");
 
 for (const runtime of ["sdk", "terminal"] as const) {
+  for (const rotateAt of ["queue", "write"] as const) {
+    test(`a queued conversation cannot reach a later ${runtime} episode at ${rotateAt} without a live grant`, async t => {
+      applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false }));
+      const name = "rotated-" + runtime + "-" + rotateAt;
+      let identity = "first";
+      let prepared = 0;
+      const beforeBoundary = async () => { prepared++; identity = "second"; };
+      const sent: string[] = [];
+      const f = runtime === "sdk" ? sdkFixture(name, async text => {
+        sent.push(text);
+        return "started";
+      }, { beforeBoundary }) : terminalFixture(name, async text => {
+        sent.push(text);
+        return { ok: true, pasted: true, submitVerified: true };
+      }, 15, beforeBoundary);
+      t.after(() => f.manager.stop());
+      t.mock.method(f.registry, "operatorReplyIdentity", () => identity);
+      if (runtime === "sdk") idle(f.registry, f.id);
+      const row = f.manager.submitSpoken(f.id, "Check the build", name, undefined, "conversation").pendingTurn;
+      assert.ok(row);
+      if (rotateAt === "queue") identity = "second";
+      await until(() => listPendingTurns(f.key).length === 0, "old episode row settled");
+      assert.deepEqual(sent, []);
+      assert.equal(prepared, rotateAt === "queue" ? 0 : 1);
+      assert.equal(openDb().prepare("SELECT 1 FROM operator_request_deliveries WHERE request_id = ?").get(row.id), undefined);
+    });
+  }
+
   test(`Push-to-talk hangup after preparation blocks the stale ${runtime} write and delivers the original turn once`, async t => {
     const { conversationRequest } = await import("./helpers/conversation-request.ts");
     const { deferred } = await import("./helpers/deferred.ts");

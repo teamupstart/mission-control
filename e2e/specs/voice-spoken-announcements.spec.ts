@@ -160,11 +160,55 @@ test("inbox announcements: switches, session voice and mute, private mode, and s
     await page.getByRole("menuitemradio", { name: "Announce" }).click();
     await expect(page.getByRole("menu").getByRole("alert")).toContainText("Speaker unavailable");
     await expect(page.getByRole("menuitemradio", { name: "Announce" })).toBeChecked();
+    // Another client refreshes the speaker while this window's mute is being rejected.
+    const summaryUrl = `${daemon.baseURL}/api/voice/speakers?session=${encodeURIComponent(steve.id)}`;
+    const releaseRefresh = Promise.withResolvers<void>();
+    await page.route(summaryUrl, async route => {
+      await releaseRefresh.promise;
+      await route.continue();
+    });
+    await page.route("**/api/voice/speakers/mute", async route => {
+      await Promise.all([
+        page.waitForRequest(summaryUrl),
+        api(daemon, "/api/voice/speakers/mute", { sourceKey: identity.sourceKey, muted: false }, "PUT"),
+      ]);
+      await route.fulfill({ status: 503, json: { error: "Mute failed" } });
+    }, { times: 1 });
+    const muteError = page.getByRole("menu").getByRole("alert");
+    const mute = page.getByRole("menuitemradio", { name: "Mute" });
+    try {
+      await mute.click();
+      await expect(muteError).toHaveText("Mute failed");
+      await expect(mute).toBeDisabled();
+    } finally {
+      releaseRefresh.resolve();
+    }
+    await expect(mute).toBeEnabled();
+    await page.unroute(summaryUrl);
+    await expect(mute).not.toBeChecked();
+    await expect(muteError).toHaveText("Mute failed");
     await capture(page.getByRole("menu", { name: "Spoken announcements" }), "mute-error");
-    await page.getByRole("menuitemradio", { name: "Mute" }).click();
+    // Let the daemon's mute broadcast refresh the speaker before the PUT response arrives.
+    const releaseMute = Promise.withResolvers<void>();
+    await page.route("**/api/voice/speakers/mute", async route => {
+      const response = await route.fetch();
+      await releaseMute.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      const [refreshed] = await Promise.all([
+        page.waitForResponse(summaryUrl),
+        mute.click(),
+      ]);
+      expect((await refreshed.json()).muted).toBe(true);
+      await expect(page.getByRole("menu", { name: "Spoken announcements" })).toBeVisible();
+    } finally {
+      releaseMute.resolve();
+    }
     // A choice closes the menu and the trigger names the new state.
     await expect(page.getByRole("menu", { name: "Spoken announcements" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Spoken announcements: Muted" })).toBeVisible();
+    await capture(page.locator("body"), "mute-confirmed");
     await expect.poll(async () => (await api<SpeakerSummary>(daemon, `/api/voice/speakers?session=${encodeURIComponent(steve.id)}`)).muted).toBe(true);
     const before = heard(speaker.lastAudio);
     await postReport(daemon, steve, "Muted report");

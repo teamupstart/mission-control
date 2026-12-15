@@ -174,6 +174,12 @@ export class VoiceStateStore {
   private modeRevision = 0;
   private lastOverlayCaptions?: boolean;
   private overlaySettingsRevision = 0;
+  private speakerMuteRevision?: string;
+
+  speakerMuteChanged() {
+    this.speakerMuteRevision = randomUUID();
+    this.publish();
+  }
   private hello: { at: number; ownerId: string | null; speechInstance?: string; captureProof?: { pid: number; offset: number }; hello: VoiceListenerHello; formActivity: boolean } | null = null;
   /** The latest hello refused for its protocol version, which the `listener` capability names. */
   private refused: { at: number; reason: string } | null = null;
@@ -1161,7 +1167,9 @@ export class VoiceStateStore {
       ...(mode === "push-to-talk" && this.pushToTalkSession && this.holdBlock?.press === this.report?.keyChangedHostUs &&
         { pushToTalkBlocked: this.holdBlock!.reason }),
       planFormsByVoice: config.planFormsByVoice,
-      ...(this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) && { callHold: this.callHolds.summary() }),
+      ...(this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) && {
+        callHold: this.callHolds.summary(), speakerMuteRevision: this.speakerMuteRevision,
+      }),
       muted: config.muted,
       mode,
       speech: { ...resolved, job, overlaySettingsRevision: this.overlaySettingsRevision, ...(overlay && { overlay }),

@@ -237,6 +237,7 @@ interface SentRequest {
   url: string;
   method: string;
   body: unknown;
+  redirect?: RequestRedirect;
 }
 
 async function withScriptedJiraRest<T>(
@@ -252,6 +253,7 @@ async function withScriptedJiraRest<T>(
       url: String(input),
       method: init?.method ?? "GET",
       body: raw ? JSON.parse(raw) : null,
+      redirect: init?.redirect,
     });
     const reply = replies[idx++] ?? { status: 500, body: { errorMessages: ["unscripted request"] } };
     if (reply.throwError) {
@@ -2344,6 +2346,8 @@ test("unknown outcomes require explicit retry-unknown, completed replays survive
   assert.equal(ghFull.supported, false);
   assert.equal(ghFull.reasonCode, "credentials_unavailable");
   assert.match(ghFull.unsupportedReason!, /gh auth login/);
+  const authCall = readGhCalls().at(-1)!;
+  assert.deepEqual(authCall.argv, ["auth", "status", "--active", "--hostname", "github.com"]);
   setGhScript({});
 
   // 4. Jira `skip-comment` records comment as `done` so a subsequent failed close never re-posts it,
@@ -2423,4 +2427,71 @@ test("unknown outcomes require explicit retry-unknown, completed replays survive
   );
   assert.equal(unchangedAcli.ok, false);
   assert.equal(unchangedAcli.kind, "unknown-outcome");
+
+  // 6. Jira REST sets `redirect: "manual"` and refuses a 302 login redirect instead of claiming success.
+  const tRedirect = seedTask(registry, {
+    id: "task-jira-302",
+    source: { sourceId: "src-jira", externalId: "MC-805", url: "https://acme.atlassian.net/browse/MC-805" },
+  });
+  const { result: redirectRes, sent: redirectSent } = await withScriptedJiraRest(
+    [
+      {
+        status: 200,
+        body: {
+          fields: { status: { name: "In Review", statusCategory: { key: "indeterminate" } } },
+          transitions: [{ id: "41", name: "Close", to: { name: "Done", statusCategory: { key: "done" } } }],
+        },
+      },
+      { status: 302, body: "" },
+    ],
+    () =>
+      deleteTaskWithSourceClose(
+        tRedirect.id,
+        { operationKey: "op-jira-302", jiraTransitionId: "41", jiraTargetStatus: "Done", reason: "Redirect check" },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(redirectRes.ok, false);
+  assert.match(redirectRes.error, /HTTP 302/);
+  assert.ok(redirectSent.every((s) => s.redirect === "manual"), "all Jira REST calls must pass redirect: 'manual'");
+  assert.ok(getTask(tRedirect.id), "302 redirect refusal must keep task in backlog");
+
+  // 7. Jira observed non-done-category closure ("Accepted") is preserved on comment retry, and
+  //    re-verified even after the comment has already posted (e.g. local removal failure retry).
+  const tAccepted = seedTask(registry, {
+    id: "task-jira-accepted",
+    source: { sourceId: "src-jira", externalId: "MC-806", url: "https://acme.atlassian.net/browse/MC-806" },
+  });
+  const acceptedReply: ScriptedReply = {
+    status: 200,
+    body: {
+      fields: { status: { name: "Accepted", statusCategory: { key: "indeterminate" } } },
+      transitions: [],
+    },
+  };
+  const firstAccepted = await withScriptedJiraRest([acceptedReply, { status: 403, body: "forbidden" }], () =>
+    deleteTaskWithSourceClose(
+      tAccepted.id,
+      { operationKey: "op-accepted", jiraTargetStatus: "Accepted", reason: "Verify accepted" },
+      tasks,
+      registry,
+    ),
+  );
+  assert.equal(firstAccepted.result.ok, false);
+  assert.equal(firstAccepted.result.recovery?.closeState, "already-closed");
+  assert.equal(firstAccepted.result.recovery?.closeTarget, "Accepted");
+
+  const retryAccepted = await withScriptedJiraRest([acceptedReply, { status: 201, body: { id: "c-806" } }], () =>
+    deleteTaskWithSourceClose(
+      tAccepted.id,
+      { operationKey: "op-accepted", reason: "Verify accepted" },
+      tasks,
+      registry,
+    ),
+  );
+  assert.equal(retryAccepted.result.ok, true);
+  assert.equal(retryAccepted.result.alreadyClosed, true);
+  assert.equal(retryAccepted.result.commentPosted, true);
+  assert.equal(getTask(tAccepted.id), undefined);
 });

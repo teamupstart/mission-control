@@ -955,12 +955,19 @@ async function inspectDeleteClose(
       },
     };
   }
-  // Verify `gh` CLI authentication for the target host before offering live upstream closure,
-  // so an unsigned-in host fails cleanly during opt-in while leaving local deletion available.
-  const authRes = await run(ghBin(), ["auth", "status", "--hostname", host], {
+  // Verify `gh` CLI authentication for the active account on the target host before offering
+  // live upstream closure, so an unsigned-in host fails cleanly during opt-in while a revoked
+  // inactive account on the same host does not block an otherwise valid active session.
+  let authRes = await run(ghBin(), ["auth", "status", "--active", "--hostname", host], {
     cwd: ctx.repoRoot,
     timeoutMs: GH_TIMEOUT_MS,
   });
+  if (authRes.code !== 0 && /unknown flag:.*--active/i.test(authRes.stderr || authRes.stdout)) {
+    authRes = await run(ghBin(), ["auth", "status", "--hostname", host], {
+      cwd: ctx.repoRoot,
+      timeoutMs: GH_TIMEOUT_MS,
+    });
+  }
   const gone = repoRootGone(authRes);
   if (gone) {
     return {

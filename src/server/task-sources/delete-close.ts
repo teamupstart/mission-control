@@ -658,14 +658,20 @@ export async function deleteTaskWithSourceClose(
     } else {
       // Comment-first (Jira): validate target & already-closed state READ-ONLY before posting
       // any comment, so invalid transitions, 404s, read-403s, or already-closed issues never
-      // leave an orphan comment. Also re-verify a prior `already-closed` observation when
-      // retrying unfinished work so an issue reopened upstream is never silently skipped.
-      if (closeState === "already-closed" && commentState === "pending") {
+      // leave an orphan comment. Also re-verify a prior `already-closed` observation on every
+      // retry (even if the reason already posted or was absent) against the original accepted
+      // closure target, so an issue reopened upstream is never silently deleted locally.
+      if (closeState === "already-closed") {
         let recheck: DeleteClosePreflightResult;
         try {
           recheck = await preflight(
             inst,
-            { ...actionInput(), jiraTransitionId: null, jiraTargetStatus: null, confirmAlreadyClosed: true },
+            {
+              ref,
+              jiraTransitionId: null,
+              jiraTargetStatus: prior?.closeTarget || null,
+              confirmAlreadyClosed: true,
+            },
             ctx,
           );
         } catch (err) {

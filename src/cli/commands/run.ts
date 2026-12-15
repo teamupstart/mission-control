@@ -30,6 +30,7 @@ import {
   type RunTask,
 } from "../../shared/home-dispatch-run.ts";
 import { PRIORITY_LABELS, TASK_KIND_INFO, TASK_PRIORITIES } from "../../shared/task.ts";
+import { deriveTitle } from "../../shared/title.ts";
 import { TASK_KINDS, type TaskKind, type TaskPriority } from "../../shared/types.ts";
 import { editorCommand } from "../present/prompt.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
@@ -190,13 +191,12 @@ const namesOf = (list: ReadonlyArray<{ name: string }>): string => list.map((ent
 /** The summary, one setting a line, each marked when nobody chose it. */
 export function summaryLines(plan: RunPlan, task: RunTask | undefined, preview: boolean, prompt: string, notes: RunOutcomeNotes = {}): string[] {
   const where = task?.branch ? `${plan.repo.name} @ ${task.branch}` : plan.repo.name;
-  const firstLine = prompt.split("\n")[0]!.slice(0, 80);
   const called = task?.callSign ? ` as ${task.callSign}` : "";
-  const title = task?.title ?? firstLine;
+  const title = task?.title ?? deriveTitle(prompt);
   let heading: string;
   // With dependencies the daemon decides at creation whether the task waits, so a preview does not predict a start.
   const verb = notes.shelved ? "save to the backlog" : plan.dependsOn?.length ? "create" : "start";
-  if (preview) heading = `Preview: would ${verb} "${firstLine}". Nothing was created.`;
+  if (preview) heading = `Preview: would ${verb} "${title}". Nothing was created.`;
   else if (notes.shelved) heading = `Saved "${title}" to the backlog${called}. Nothing was started`;
   else if (notes.waitingOn?.length) heading = `Created "${title}"${called}, waiting on ${namesOf(notes.waitingOn)}. It starts when they finish`;
   else heading = `Started "${title}"${called}`;

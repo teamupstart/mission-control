@@ -390,7 +390,7 @@ On success it prints a short summary on stdout: the task's title and call sign, 
 
 A saved task reads `Saved "<title>" to the backlog`, and a waiting one reads `Created "<title>", waiting on <names>`. Attached repositories, a Persona, a priority, labels and a call sign each add a line when they were set.
 
-`--dry-run` prints the same summary under a `Preview:` line and exits 0 without creating anything.
+`--dry-run` prints the same summary under a `Preview:` line and exits 0 without creating anything. The heading shows the initial title that the daemon would derive from the prompt.
 
 `--json` prints one object on one line and nothing else on stdout, once the daemon has answered the request: for a preview, a created task, a saved or waiting task, a launch that was refused or is still starting, or a refusal before anything was created (`refused` with `reason`, and `fix` for a trust refusal, and no `plan`). A failure before the daemon answered (an unreachable daemon, a refused token, a usage error, an unknown name) prints no JSON: stdout is empty, the reason is on stderr, and the exit code says which kind of failure it was. A script reads the exit code first and the object only on a result exit. The shape is `RunResultSchema` in `src/shared/home-dispatch-run.ts`; a later release only adds fields:
 
@@ -399,7 +399,7 @@ A saved task reads `Saved "<title>" to the backlog`, and a waiting one reads `Cr
 | `outcome` | `running`, `finished` (it launched and has already ended), `starting`, `refused`, `preview`, `saved` (shelved) or `waiting` (created, waiting on other tasks). A request refused before the daemon resolved anything is `refused` with `reason` (and `fix` for a trust refusal) and no `plan`. |
 | `name` | The call sign, else the task's title. Absent for a preview. |
 | `task` | `{ id, title, callSign?, branch? }`. Absent for a preview. |
-| `plan` | Absent only for a refusal before resolution. The resolved `kind`, `repo`, `afterWork`, `provider`, `model` and `effort`. Each setting has `value`, `label` and `default` (true when nobody chose it). It also carries `attached`, `priority`, `labels`, `persona`, `callSign` and `dependsOn` when they were set. |
+| `plan` | Absent only for a refusal before resolution. The resolved `kind`, `afterWork`, `provider`, `model` and `effort` each have `value`, `label` and `default` (true when nobody chose the setting). The primary repository is `plan.repo`, serialized as `{ path, name }`. The plan also carries `attached`, `priority`, `labels`, `persona`, `callSign` and `dependsOn` when they were set. |
 | `waitingOn` | `[{ id, name }]`, the tasks a `saved` or `waiting` task waits on. |
 | `reason` | The daemon's reason, as it gave it, when the outcome is `refused`. With outcome `starting` and exit 1, why the status reads kept failing: the task was accepted, so its `task` is here for the script to check. |
 | `step` | The launch step in progress when the outcome is `starting`. |

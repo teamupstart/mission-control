@@ -99,11 +99,34 @@ export interface TrustedRepositoryOffer {
   folder: TrustedFolderOffer | null;
 }
 
-/** One indexed repository a trusted folder covers. `firstSeenAt` stays null until phase 5. */
+/** One indexed repository a trusted folder covers. */
 export interface TrustedFolderCoveredRepo {
   path: string;
+  /**
+   * When a repository walk first found it arriving, in epoch milliseconds (the walk's start), while
+   * the operator has not marked that arrival seen. Null when it was already there the first time
+   * its indexed directories were walked, or once it has been marked seen. Trust tags it **new**
+   * while this is a time.
+   */
   firstSeenAt: number | null;
 }
+
+/** The most arrivals one `POST /api/trust/folders/arrivals/seen` marks; Mark seen sends more in batches. */
+export const TRUSTED_FOLDER_ARRIVALS_SEEN_MAX = 10_000;
+
+/**
+ * `POST /api/trust/folders/arrivals/seen`: the arrivals the pane showed tagged **new**, each with
+ * the `firstSeenAt` it was drawn with. The daemon marks seen only an arrival still recorded at
+ * that time, so one that has since left and arrived again stays new.
+ */
+export const TrustedFolderArrivalsSeenSchema = z.strictObject({
+  arrivals: z.array(z.strictObject({
+    // Untrimmed: matched exactly against the record, and a directory's name may end in a space.
+    path: z.string().min(1).max(4096),
+    firstSeenAt: z.number().int().nonnegative(),
+  })).min(1).max(TRUSTED_FOLDER_ARRIVALS_SEEN_MAX),
+});
+export type TrustedFolderArrivalsSeen = z.infer<typeof TrustedFolderArrivalsSeenSchema>;
 
 /** One folder entry found in the Foreman, Workflows or GitHub Inspector allowlist. */
 export interface TrustedFolderView {

@@ -1,4 +1,10 @@
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, SETUP_TOURS_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  ACHIEVEMENTS_FLAG_ID,
+  COPILOT_FLAG_ID,
+  SETUP_TOURS_FLAG_ID,
+  TRUSTED_FOLDERS_FLAG_ID,
+  WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
+} from "@shared/feature-flag-registry.ts";
 import { VOICE_FORM_FILL_FLAG } from "@shared/voice.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
@@ -42,5 +48,13 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     illustration: "voice",
     title: "Answer Inbox questions by voice",
     body: "Say “Inbox” outside a text field, choose a question or plan if prompted, then speak your answers. Say “send it” to submit or “stop” to cancel the two-second countdown.",
+  },
+  {
+    id: "trusted-folders-new-arrivals-preview",
+    introducedIn: "2.6.0",
+    featureFlag: TRUSTED_FOLDERS_FLAG_ID,
+    title: "See what lands in a trusted folder",
+    body: "A repository that appears in a trusted folder, whether you cloned it or an agent did, is tagged new in Settings > Trust. It is already trusted, so the tag stays until you choose Mark seen.",
+    action: { label: "Open Trust", target: "settings/trust" },
   },
 ];

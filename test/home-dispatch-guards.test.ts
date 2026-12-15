@@ -225,10 +225,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` off.
   // The Dispatch trust card adds GET and POST /api/trust/repositories, which answer 404 with
   // `trusted-folders` off.
+  // The Trust pane's grant changes add POST /api/trust/grants, which answers 404 with
+  // `trusted-folders` off.
+  // Trust's Mark seen adds POST /api/trust/folders/arrivals/seen, which answers 404 with
+  // `trusted-folders` off.
   // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
   // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 609);
+  assert.equal(others.length, 610);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -237,7 +241,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c428b14ca67e462a17d54f60a6611505cae4e6a316ec258130b6fb7d195b163b");
+    "964680d735495263c50c5e9466ac1a1b309b90034dee1a86ec715a18793915c0");
 });
 
 function sourceFiles(dir: string): string[] {

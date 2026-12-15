@@ -112,19 +112,40 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
     db.prepare("SELECT spoken_words FROM session_spoken_turns ORDER BY rowid").all().map((row) => row.spoken_words),
   )).toEqual(["deliver half second"]);
 
-  // 0.5 s: spoken cancel stops delivery.
+  // 0.5 s: spoken cancel stops delivery without an intermediate DOM await inside the 500 ms window.
   await say(daemon, "Steve, cancel half second");
-  await expect(pending).toContainText("cancel half second");
   await say(daemon, "cancel");
   await expect(pending).toHaveCount(0);
   await expect(page.getByRole("status").filter({ hasText: "Cancelled" }).last()).toBeVisible();
 
-  // 0.5 s floating pill: rendered digits stay within the .vc-ring inner span box.
+  // 0.5 s floating pill: cancel immediately after arming, while holding the pill's outcome frame
+  // and pausing its clock so text, geometry, and evidence capture never race the 500 ms deadline.
   const pill = await context.newPage();
   try {
+    await pill.addInitScript(() => {
+      const NativeEventSource = window.EventSource;
+      window.EventSource = class extends NativeEventSource {
+        constructor(url: string | URL, init?: EventSourceInit) {
+          super(url, init);
+          this.addEventListener("message", (event) => {
+            if (!event.isTrusted) return;
+            const frame = JSON.parse(event.data);
+            if (frame.type === "voice_card" && frame.card.id === "pill-half" && frame.card.state !== "pending") {
+              event.stopImmediatePropagation();
+              window.addEventListener("release-pill-outcome", () => {
+                this.dispatchEvent(new MessageEvent("message", { data: event.data }));
+              }, { once: true });
+            }
+          });
+        }
+      };
+    });
+    await pill.clock.install();
     await pill.goto(`${daemon.baseURL}/#/voice/pill`);
     await expect(pill.locator(".voice-pill")).toBeVisible();
-    await say(daemon, "Steve, pill half second");
+    await pill.clock.pauseAt(Date.now());
+    await say(daemon, "Steve, pill half second", { id: "pill-half" });
+    await say(daemon, "cancel");
     const ring = pill.locator(".vc-ring");
     await expect(ring).toHaveText("0.5");
     await expect(ring).toHaveAttribute("data-fractional", "");
@@ -141,7 +162,7 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
     });
     expect(fits).toBe(true);
     await capture(pill.locator(".voice-card[data-pill]"), "pill-half-second");
-    await say(daemon, "cancel");
+    await pill.evaluate(() => window.dispatchEvent(new Event("release-pill-outcome")));
     await expect(pill.getByRole("status").filter({ hasText: "Cancelled" })).toBeVisible();
   } finally {
     await pill.close();
@@ -168,7 +189,6 @@ test("0.5-second, 1-second and Off cancel windows drive countdown display, spoke
   const answerFooter = reviewCard.getByRole("status");
 
   await say(daemon, "Steve, answer: cancel this answer");
-  await expect(answerFooter).toBeVisible();
   await say(daemon, "cancel");
   await expect(answerFooter).toHaveCount(0);
   await page.waitForTimeout(600);

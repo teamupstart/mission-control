@@ -183,6 +183,14 @@ test("A result is one Dismiss button under its card, and a notice with no card i
   assert.ok(sent.some((node) => node.kind === "button" && node.button.key === "notice:dismiss"));
 });
 
+test("With Headless mode off a notice stays the plain text line it was, with no Dismiss button", () => {
+  const off = snapshot([blocked([PLAIN])], { tab: "sessions", shortcuts: null, notice: { tone: "ok", text: "Sent to Steve." } });
+  const nodes = inboxNodes(off, 60, actions);
+  assert.ok(!buttons(nodes).some((button) => button.key === "notice:dismiss"), "no dismiss control");
+  assert.ok(read(nodes).includes("Sent to Steve."), "the text is still there");
+  assert.ok(!read(nodes).some((line) => line.includes("Dismiss")));
+});
+
 test("A spent budget on a cancelled run shows its result and no warning, and a fix-less card draws nothing extra", () => {
   const cancelled = item({ taskId: "t2", title: "old", state: "blocked", run: run({ status: "cancelled", step: 3, of: 3 }) });
   const lines = needsYouCard(cancelled, 60, 10_000, true).lines.map((line) => spansText(line));

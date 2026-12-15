@@ -188,6 +188,8 @@ function noticeNodes(snapshot: InboxSnapshot, actions: Pick<InboxActions, "dismi
   const notice = snapshot.notice;
   if (!notice) return [];
   const role = notice.tone === "error" ? "blocked" : "ready";
+  // With headless-mode off the pane keeps the plain line it always drew.
+  if (!fixAware(snapshot)) return [text([span(notice.text, role)])];
   return [button({ key: "notice:dismiss", label: "Dismiss", group: "nav", plain: true, spans: [span(notice.text, role), span("  Dismiss", "meta")], press: () => actions.dismissNotice() })];
 }
 

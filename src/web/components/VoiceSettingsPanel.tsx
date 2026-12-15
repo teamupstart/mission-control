@@ -846,34 +846,8 @@ export function VoiceSettingsPanel({
     {customWords && <VoiceCustomWords state={state} roster={voice?.roster ?? []} draft={wordDraft} onDraftOpened={draftOpened} />}
   </>;
 
-  const replies = <>
-    <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} />
-    <div className="settings-group" role="group" aria-labelledby="voice-answering-heading">
-      <p className="settings-group-label" id="voice-answering-heading">Answering by voice</p>
-      <div className="kb-row" data-anchor="voice/plan-forms">
-        <div className="kb-row-text">
-          <span className="kb-row-label">Plan forms by voice</span>
-          <span className="kb-row-desc">
-            Let speech fill a plan-decision form. A form still waits for you to say submit or
-            to click it. Voice keeps working everywhere else when this is off.
-          </span>
-        </div>
-        <div className="kb-row-controls">
-          <Tooltip label="Let speech fill a plan-decision form, which still waits for submit">
-            <label className="skill-switch">
-              <input
-                type="checkbox"
-                checked={config?.planFormsByVoice ?? true}
-                disabled={!config}
-                onChange={(e) => void update({ planFormsByVoice: e.target.checked })}
-                aria-label="Plan forms by voice"
-              />
-            </label>
-          </Tooltip>
-        </div>
-      </div>
-    </div>
-  </>;
+  // The Spoken replies tab opens its own sections, so the jump that opened the tab is passed on.
+  const replies = <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} jumpAnchor={jumpAnchor} jumpRequestId={jumpRequestId} />;
 
   const screen = <>
     <div className="settings-group" role="group" aria-labelledby="voice-transcript-heading" data-anchor="voice/transcript">

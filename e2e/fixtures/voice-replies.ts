@@ -9,7 +9,7 @@ import type { DaemonHandle } from "./daemon.ts";
 import { expect, test as base } from "./test.ts";
 import { runningAgent } from "./voice-cards.ts";
 import { enableVoice, startModelServer, type ModelServer } from "./voice.ts";
-import { openVoiceTab } from "./voice-settings.ts";
+import { downloadSpeakerVoices, openSpokenRepliesSection } from "./voice-settings.ts";
 
 // Voice replies in the inbox (`voice-inbox-replies`): what the Replies specs share. A daemon whose
 // supervised fixture listener speaks through the pinned test models and tags each WAV with the
@@ -71,13 +71,12 @@ export async function enable(daemon: DaemonHandle) {
 
 /** Completion acknowledgment on and the voices downloaded, then a running Claude session called Finch and the voice it speaks in. */
 export async function prepare(page: Page, daemon: DaemonHandle) {
-  await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+  await openSpokenRepliesSection(page, "Announcements", daemon.baseURL);
   const settings = page.getByRole("region", { name: "Spoken replies" });
   const completion = settings.getByRole("checkbox", { name: "Completion acknowledgment", exact: true });
   await completion.check();
   await expect(completion).toBeChecked();
-  await settings.getByRole("button", { name: /^Download/ }).click();
-  await expect(settings).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+  await downloadSpeakerVoices(page);
   const session = await runningAgent(page, daemon, "Finch");
   const identity = await api<SpeakerSummary>(daemon, "/api/voice/speakers?session=" + encodeURIComponent(session.id));
   return { settings, session, identity };

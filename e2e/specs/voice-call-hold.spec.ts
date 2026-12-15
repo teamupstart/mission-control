@@ -9,7 +9,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test as base } from "../fixtures/test.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { beSpeaker, enableVoice, startModelServer, voiceToken, type ModelServer } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { downloadSpeakerVoices, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // Spoken replies held during a call (`voice-spoken-replies` preview): a call reported the way the
 // desktop shell reports it holds every line a session would speak, the held list in Settings >
@@ -108,8 +108,7 @@ test("a call holds spoken replies silently, the held list shows the call and aft
     const hold = replies.getByRole("group", { name: "During a call" }).getByRole("checkbox", { name: "Hold spoken replies during calls" });
     await expect(hold).toBeChecked();
     await expect(replies.getByRole("group", { name: "During a call" })).toContainText("Nothing is spoken while a call is detected.");
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    await downloadSpeakerVoices(page);
     const steve = await runningAgent(page, daemon, "Steve");
 
     // A call with nothing held shows the hold while it lasts and leaves nothing behind.

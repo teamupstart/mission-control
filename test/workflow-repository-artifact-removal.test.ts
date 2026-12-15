@@ -2644,6 +2644,8 @@ test("a republished candidate that reuses a removed reservation's inode number s
   const recycled = lstatSync(path, { bigint: true });
   f.db.prepare("UPDATE workflow_repository_digest_removals SET device=?, inode=? WHERE id=?")
     .run(String(recycled.dev), String(recycled.ino), removed.id);
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=?, published_inode=? WHERE digest=?")
+    .run(String(recycled.dev), String(recycled.ino), snapshot.digest);
   await f.discardAndWait(candidate);
   assert.equal(existsSync(path), false);
   assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });

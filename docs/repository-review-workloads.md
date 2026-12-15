@@ -138,6 +138,8 @@ at the published name stays in place. Recovery verifies the original files befor
 moving them into a vacant pending slot. The charge survives a deferred move.
 If another claim adopts the same published directory, its verified device and inode
 transfer the charge to that claim. A distinct copy keeps a separate charge.
+A confirmed removal rules out adoption against the old publication record even
+if a later directory reuses the inode before the final parent sync.
 After restart, capture and materialization wait for reconciliation. It measures the
 payload left in each owned candidate or lease that cleanup could not remove. If it
 cannot measure that payload, new writes wait for a successful measurement or cleanup.

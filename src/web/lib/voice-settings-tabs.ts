@@ -42,7 +42,7 @@ export const VOICE_SETTINGS_TABS = [
     id: "replies",
     label: "Spoken replies",
     hint: "What is spoken aloud, in which voice, when agents answer and announce, and where replies are filed",
-    anchors: ["voice/spoken-replies", "voice/speech-speed", "voice/focus-spoken", "voice/hold-during-calls", "voice/answer-length", "voice/inbox-announcements", "voice/replies-in-inbox", "voice/plan-forms"],
+    anchors: ["voice/spoken-replies", "voice/speech-playback", "voice/speech-speed", "voice/focus-spoken", "voice/hold-during-calls", "voice/answer-length", "voice/inbox-announcements", "voice/replies-in-inbox", "voice/plan-forms"],
   },
   {
     id: "screen",
@@ -79,7 +79,7 @@ export const SPOKEN_REPLIES_SECTIONS = [
     id: "playback",
     label: "Playback",
     description: "Whether replies are spoken, in which voice and how fast.",
-    anchors: ["voice/speech-speed", "voice/hold-during-calls"],
+    anchors: ["voice/speech-playback", "voice/speech-speed", "voice/hold-during-calls"],
     flags: [],
   },
   {

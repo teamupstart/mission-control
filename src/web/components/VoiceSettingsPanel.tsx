@@ -22,6 +22,7 @@ import {
   VOICE_MODE_LABEL,
   VOICE_RECORDING_ID_HEADER,
   VOICE_REASON_TEXT,
+  type VoiceConfig,
   type VoiceDecisionProvider,
   type VoiceMode,
   type VoiceState,
@@ -484,9 +485,11 @@ function FasterRoutingGroup({ state, keys, flags, children }: {
  * Settings > Voice's Listening mode control. Voice practice draws this same row on its first step,
  * so switching to Push-to-talk there is the setting itself, not a copy of it.
  */
-export function ListeningModeRow({ state }: { state: VoiceConfigState }) {
-  const { config, update } = state;
-  const dedicated = config?.listeningMode === "push-to-talk";
+export function ListeningModeRow({ mode, update }: {
+  mode?: VoiceConfig["listeningMode"];
+  update?: VoiceConfigState["update"];
+}) {
+  const dedicated = mode === "push-to-talk";
   return (
     <div className="kb-row" data-anchor="voice/listening-mode">
       <div className="kb-row-text">
@@ -497,9 +500,9 @@ export function ListeningModeRow({ state }: { state: VoiceConfigState }) {
       </div>
       <div className="kb-row-controls">
         <Tooltip label="Choose when Voice opens the microphone">
-          <select className="settings-select" id="voice-listening-mode" disabled={!config}
-            value={config?.listeningMode ?? VOICE_CONFIG_DEFAULTS.listeningMode}
-            onChange={event => void update({ listeningMode: event.target.value === "push-to-talk" ? "push-to-talk" : "always-on" })}>
+          <select className="settings-select" id="voice-listening-mode" disabled={!mode || !update}
+            value={mode ?? VOICE_CONFIG_DEFAULTS.listeningMode}
+            onChange={event => void update?.({ listeningMode: event.target.value === "push-to-talk" ? "push-to-talk" : "always-on" })}>
             <option value="always-on">Always-on</option>
             <option value="push-to-talk">Push-to-talk</option>
           </select>
@@ -695,7 +698,7 @@ export function VoiceSettingsPanel({
   const listening = <>
     <div className="settings-group" role="group" aria-labelledby="voice-microphone-heading">
       <p className="settings-group-label" id="voice-microphone-heading">Microphone</p>
-      <ListeningModeRow state={state} />
+      <ListeningModeRow mode={config?.listeningMode} update={update} />
       <div className="kb-row" data-anchor="voice/input-device">
         <div className="kb-row-text">
           <span className="kb-row-label">Input device</span>

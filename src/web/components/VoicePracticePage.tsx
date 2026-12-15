@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { launchFailureOutcome } from "@shared/launch-failure.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ReviewItem, Task, TranscriptMessage } from "@shared/types.ts";
-import { VOICE_MODE_LABEL, type VoiceState } from "@shared/voice.ts";
+import { listenerMicrophoneBlocked, VOICE_MODE_LABEL, type VoiceState } from "@shared/voice.ts";
 import { parseWrittenReply } from "@shared/voice-direct-answers.ts";
-import { isPracticeAnsweredText, VOICE_PRACTICE_TOUR_ID, voicePracticeRole, type VoicePracticeAgent } from "@shared/voice-practice.ts";
+import { isPracticeAnsweredText, VOICE_PRACTICE_TOUR_ID, voicePracticeRole, type VoicePracticeAgent, type VoicePracticePreferences } from "@shared/voice-practice.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
 import { VOICE_SEPARATOR_DEFAULT } from "@shared/voice-separator.ts";
 import { tourClosed, tourOpened } from "../achievements/tour-signal.ts";
 import { api, fetchRecentlyHeard, fetchReposAnswer, fetchTranscriptTail, VOICE_PRACTICE_REQUEST_MS } from "../lib/api.ts";
+import { SavedPracticePreferences } from "./VoiceActivation.tsx";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
 import { formatChord } from "../lib/keybindings.ts";
 import {
@@ -16,6 +17,7 @@ import {
   PRACTICE_MISSES_BEFORE_HELP, PRACTICE_NO_HOTKEY, practiceStepBack, practiceStepForward, readPracticeProgress, settlePracticeStep, writePracticeProgress,
   type PracticeNames, type VoicePracticeProgress,
 } from "../lib/voice-practice.ts";
+import { practiceRequirement, type PracticeReturn, type usePracticeClosure } from "../lib/voice-practice-entry.ts";
 import { tourStageContent } from "../tour/content.ts";
 import { VOICE_PRACTICE_STEPS, type VoicePracticeStepId } from "../tour/tours/voice-practice.ts";
 import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
@@ -71,12 +73,6 @@ type Run =
   | { state: "failed"; error: string }
   | { state: "closed" };
 
-/** Closing the agents this page launched, as the finished screen reports it. */
-type Closure =
-  | { state: "closing" }
-  | { state: "closed" }
-  | { state: "failed"; error: string; taskIds: readonly string[]; runId: string };
-
 /** The written reply without the receipt Mission Control asked the agent to append. */
 function replyText(message: TranscriptMessage): string {
   return (parseWrittenReply(message.text)?.answer ?? message.text).trim();
@@ -99,7 +95,30 @@ function missSentence(entry: HeardEntry, names: PracticeNames): string {
   return "That did not do what this step asks.";
 }
 
-export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOpenQuestion, onCloseQuestion, onOpenVoiceSettings, onExit }: {
+type OpenVoicePreference = (anchor: "voice/listening-mode" | "voice/speech-playback") => void;
+
+function PreferenceLinks({ listeningMode, playback, open }: VoicePracticePreferences & { open: OpenVoicePreference }) {
+  return (
+    <div className="vp-options">
+      <button type="button" className="btn" onClick={() => open("voice/listening-mode")}>
+        Listening mode · {listeningMode === "push-to-talk" ? "Push-to-talk" : "Always-on"}
+      </button>
+      <button type="button" className="btn" onClick={() => open("voice/speech-playback")}>
+        Speak replies aloud · {playback ? "On" : "Off"}
+      </button>
+    </div>
+  );
+}
+
+export function VoicePracticePage({
+  enabled, returnTo, practiceClosure, onStepChange, voice, voiceSettings, tasks, questions, onOpenQuestion, onCloseQuestion,
+  onOpenVoiceSetup, onOpenVoiceSettings, onExit,
+}: {
+  enabled: boolean | null;
+  returnTo: PracticeReturn | null;
+  practiceClosure: ReturnType<typeof usePracticeClosure>;
+  onStepChange: (step: PracticeReturn) => void;
+  onOpenVoiceSetup: () => void;
   voice: VoiceState | null;
   /**
    * Settings > Voice as App reads it while this page is open, so an edit in another window shows
@@ -113,7 +132,7 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
   onOpenQuestion: (sessionId: string, reviewId: string) => void;
   /** Close the inbox if it is still open on this session. */
   onCloseQuestion: (sessionId: string) => void;
-  onOpenVoiceSettings: () => void;
+  onOpenVoiceSettings: OpenVoicePreference;
   onExit: () => void;
 }): React.JSX.Element {
   const voiceConfig = voiceSettings.config;
@@ -122,10 +141,15 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
     setProgressState(next);
     writePracticeProgress(storage(), next);
   }, []);
-  const [shown, setShown] = useState<VoicePracticeStepId | null>(() => currentPracticeStep(progress));
+  const [shown, setShown] = useState<VoicePracticeStepId | null>(() =>
+    returnTo === "finished" ? null : returnTo ?? currentPracticeStep(progress));
+  useEffect(() => { onStepChange(shown ?? "finished"); }, [shown, onStepChange]);
   const [openedAt, setOpenedAt] = useState(() => Date.now());
-  const active = shown !== null;
-  const [run, setRun] = useState<Run>({ state: "starting" });
+  // Gate entry only. A lost listener or a shortcut being recorded mid-step keeps the
+  // same agents and typed fallback. Switching Voice off still closes the run.
+  const [run, setRun] = useState<Run>({ state: "closed" });
+  const requirement = run.state === "closed" || enabled === false ? practiceRequirement(enabled, voice) : null;
+  const active = shown !== null && !requirement;
   const [heard, setHeard] = useState<readonly HeardEntry[]>([]);
   // The separator word and the cancel window, as Settings > Voice has them; null until read.
   const separator = voiceConfig?.separatorWord ?? null;
@@ -144,7 +168,7 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
   const launched = useRef<readonly VoicePracticeAgent[] | null>(null);
   /** This page's run (`newRunId`), for a stop sent outside the effect that started it. */
   const runRef = useRef<string | null>(null);
-  const [closure, setClosure] = useState<Closure>({ state: "closed" });
+  const [closure, setClosure] = practiceClosure;
 
   // The repository the other tours open in: a task's, else the first one Mission Control knows.
   const repoHint = useMemo(
@@ -156,7 +180,11 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
 
   // Launch the agents while a step is left, and close them when the page goes or the last step ends.
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      setRun({ state: "closed" });
+      return;
+    }
+    setOpenedAt(Date.now());
     let gone = false;
     const runId = newRunId();
     runRef.current = runId;
@@ -188,6 +216,8 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
         setRun({ state: "failed", error: started.error ?? "The practice agents could not start." });
         return;
       }
+      // A successful start also closed any agents left over from the previous run.
+      setClosure(previous => previous.state === "closed" ? previous : { state: "closed" });
       setRun({ state: "ready", agents: started.agents });
       tourOpened(VOICE_PRACTICE_TOUR_ID);
     });
@@ -197,19 +227,21 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
       gone = true;
       listing.abort();
       window.removeEventListener("pagehide", unload);
-      setClosure({ state: "closing" });
+      const didFinish = finished.current;
+      if (didFinish) setClosure({ state: "closing", runId, taskIds: (launched.current ?? []).map(agent => agent.taskId) });
       void inOrder(async () => {
         // Always the run, even with no agent IDs: a start whose answer never came may have launched some.
         const taskIds = (launched.current ?? []).map((agent) => agent.taskId);
         launched.current = null;
-        return { stopped: await api.stopVoicePractice(taskIds, runId), taskIds };
-      }).then(({ stopped, taskIds }) => setClosure(stopped.ok ? { state: "closed" }
-        : { state: "failed", error: stopped.error ?? "The practice agents could not be closed.", taskIds, runId }));
+        const stopped = await api.stopVoicePractice(taskIds, runId);
+        if (didFinish) setClosure(stopped.ok ? { state: "closed" }
+          : { state: "failed", error: stopped.error ?? "The practice agents could not be closed.", taskIds, runId });
+      });
       // Finishing already closed the window as `finished`; any other way out is an exit. Only this
       // tour's run: a tour opened on the way out (from the palette) keeps its own.
-      if (!finished.current) tourClosed("exited", VOICE_PRACTICE_TOUR_ID);
+      if (!didFinish) tourClosed("exited", VOICE_PRACTICE_TOUR_ID);
     };
-  }, [active]);
+  }, [active, setClosure]);
 
   const agents = run.state === "ready" ? run.agents : [];
   const agent = agents.find((entry) => entry.role === "agent") ?? null;
@@ -287,8 +319,12 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
   const lastReply = transcript.findLast(writtenReply) ?? null;
   const replies = useMemo(() => practiceReplies(transcript, writtenReply), [transcript]);
   const answeredAt = transcript.findLast((message) => writtenReply(message) && isPracticeAnsweredText(replyText(message)))?.ts ?? null;
+  // A hold can report a different blocker while the listener still lacks microphone access.
+  const mode = voice?.mode ?? "off";
+  const typeOnly = mode === "unavailable" || listenerMicrophoneBlocked(voice) || voice?.pushToTalkBlocked === "microphone";
   const check = shown && agent && absent
-    ? checkPracticeStep(shown, { since: openedAt, heard, agentTaskId: agent.taskId, absentTaskId: absent.taskId, focusedAt, draftSentAt, replies, answeredAt })
+    ? checkPracticeStep(shown, { since: openedAt, heard, agentTaskId: agent.taskId, absentTaskId: absent.taskId, focusedAt, draftSentAt, replies, answeredAt },
+      typeOnly ? "typing" : "speech")
     : null;
   const passed = shown !== null && (progress.passed.includes(shown) || check?.passed === true);
   const short = check && !check.passed ? check : null;
@@ -336,7 +372,7 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
   const retryClose = () => {
     if (closure.state !== "failed") return;
     const { taskIds, runId } = closure;
-    setClosure({ state: "closing" });
+    setClosure({ state: "closing", runId, taskIds });
     void inOrder(() => api.stopVoicePractice(taskIds, runId)).then((stopped) => setClosure(stopped.ok ? { state: "closed" }
       : { state: "failed", error: stopped.error ?? "The practice agents could not be closed.", taskIds, runId }));
   };
@@ -396,12 +432,11 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
 
   const index = shown ? VOICE_PRACTICE_STEPS.indexOf(shown) : VOICE_PRACTICE_STEPS.length;
   const content = shown ? tourStageContent(VOICE_PRACTICE_TOUR_ID, shown) : null;
-  const mode = voice?.mode ?? "off";
-  const cannotHear = mode === "off" || mode === "unavailable" || mode === "muted" || mode === "auto-muted";
+  const cannotHear = typeOnly || mode === "off" || mode === "muted" || mode === "auto-muted";
   const showTyping = typing || cannotHear;
   // Dedicated Push-to-talk, between holds or during one. A hold during an Always-on call auto-mute
   // also reads `push-to-talk`, but only the dedicated mode carries a session.
-  const pushToTalk = mode === "waiting-for-key" || (mode === "push-to-talk" && !!voice?.pushToTalkSession);
+  const pushToTalk = !typeOnly && (mode === "waiting-for-key" || (mode === "push-to-talk" && !!voice?.pushToTalkSession));
   // Steps this voice setup cannot do at all; their notes say to skip them.
   const unsupported = (shown === "separator" && pushToTalk) || (shown === "cancel" && cancelWindow?.enabled === false);
   // Next is always there; it is put forward once the step passed, or when the operator needs a way on.
@@ -437,7 +472,8 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
           {closure.state === "closed" && <p className="vp-status" role="status">The practice agents are closed.</p>}
           {closure.state === "failed" && (
             <p className="vp-status is-error" role="alert">
-              The practice agents could not all be closed: {closure.error}
+              {closure.error === null ? "Closing the practice agents could not be confirmed."
+                : `The practice agents could not all be closed: ${closure.error}`}
             </p>
           )}
           <div className="vp-actions">
@@ -450,7 +486,7 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
               <button type="button" className={closure.state === "failed" ? "btn" : "btn btn-primary"} onClick={reset}>Practise again</button>
             </Tooltip>
             <Tooltip label="Open Settings > Voice">
-              <button type="button" className="btn" onClick={onOpenVoiceSettings}>Voice settings</button>
+              <button type="button" className="btn" onClick={() => onOpenVoiceSettings("voice/listening-mode")}>Voice settings</button>
             </Tooltip>
             <Tooltip label="Leave voice practice for the fleet">
               <button type="button" className="btn btn-ghost" onClick={onExit}>Back to the fleet</button>
@@ -461,7 +497,54 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
     );
   }
 
-  const description = content ? practiceCopy(content.description, names) : "";
+  if (requirement) {
+    const { showListeningModeCheck } = requirement;
+    return (
+      <main className="workflow-page vp-page" aria-labelledby="vp-title">
+        <section className="vp-stage vp-setup">
+          <p className="vp-kicker">Practice voice · step {index + 1} of {VOICE_PRACTICE_STEPS.length}</p>
+          <h1 id="vp-title" className="vp-title">Get ready for voice</h1>
+          <div className="vp-coach">
+            <p className="vp-requirement">Required for speaking</p>
+            <div role="status">
+              <h2>{requirement.title}</h2>
+              <p>{requirement.detail}</p>
+            </div>
+            {enabled !== null && (
+              <div className="vp-actions">
+                {showListeningModeCheck && (
+                  <button type="button" className="btn btn-primary" onClick={() => onOpenVoiceSettings("voice/listening-mode")}>Check listening mode</button>
+                )}
+                <button type="button" className={showListeningModeCheck ? "btn" : "btn btn-primary"} onClick={onOpenVoiceSetup}>Open Voice setup</button>
+              </div>
+            )}
+          </div>
+          <div className="vp-preferences">
+            <h2>Optional preferences</h2>
+            <p>Skip these to keep your saved choices. Select a preference to open it in Voice settings.</p>
+            {enabled && voiceConfig ? (
+              <PreferenceLinks listeningMode={voiceConfig.listeningMode} playback={voiceConfig.speech.playback} open={onOpenVoiceSettings} />
+            ) : enabled !== null && (
+              <SavedPracticePreferences>
+                {saved => <PreferenceLinks {...saved} open={onOpenVoiceSettings} />}
+              </SavedPracticePreferences>
+            )}
+          </div>
+          <p className="vp-status">In Settings, choose <strong>Return to voice practice</strong> to come back to step {index + 1}.</p>
+          <div className="vp-actions">
+            <button type="button" className="btn btn-ghost" onClick={onExit}>Exit practice</button>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  const title = typeOnly && shown === "address" ? "Type the name first"
+    : typeOnly && shown === "focus" ? "Focus, then type" : content?.title;
+  const description = cannotHear && shown === "settings"
+    ? "Voice cannot hear you right now. You can finish practice without speaking. Choose Voice settings to review your preferences or Finish to close the practice agents."
+    : typeOnly && !confirmed ? "Voice cannot hear you right now. Type each line below and choose Send line. Your typed messages stay with the practice agents."
+    : content ? practiceCopy(content.description, names) : "";
   const say = practiceLines(content?.details, pushToTalk ? "push-to-talk" : "always-on");
   const sequence = isPushToTalkSequence(say);
   const spoken = say.filter((line) => line.kind === "speech");
@@ -470,7 +553,7 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
       <section className={shown === "heard" ? "vp-stage is-heard-step" : "vp-stage"}>
         {bars}
         <p className="vp-kicker">Practice voice · step {index + 1} of {VOICE_PRACTICE_STEPS.length}</p>
-        <h1 id="vp-title" className="vp-title">{content?.title}</h1>
+        <h1 id="vp-title" className="vp-title">{title}</h1>
         {run.state === "starting" && <p className="vp-status" role="status">Starting {names.agent} and {names.absent}…</p>}
         {run.state === "failed" && <p className="vp-status is-error" role="alert">{run.error}</p>}
         {run.state === "ready" && !agentReady && <p className="vp-status" role="status">Waiting for {names.agent} to join the fleet…</p>}
@@ -484,6 +567,7 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
             <h2 id="vp-listen-title" className="vp-listen-title">How voice listens</h2>
             <p className="vp-listen-now" role="status">
               {listeningMode === null ? "Reading your listening mode from Settings > Voice…"
+                : typeOnly ? <>You are in <strong>{listeningMode === "push-to-talk" ? "Push-to-talk" : "Always-on"}</strong>. Check Settings &gt; Setup &gt; Voice to resume speaking.</>
                 : listeningMode === "push-to-talk"
                   ? <>You are in <strong>Push-to-talk</strong>. {hotkey
                     ? <>Hold <kbd>{hotkey}</kbd> while you say each line, and release it when you finish.</>
@@ -491,7 +575,7 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
                   : <>You are in <strong>Always-on</strong>. Voice hears you whenever it is unmuted, so just speak. To hold a key while you talk instead, choose Push-to-talk and record its key.</>}
             </p>
             <div className="vp-listen-rows">
-              <ListeningModeRow state={voiceSettings} />
+              <ListeningModeRow mode={voiceConfig?.listeningMode} update={voiceSettings.update} />
               {listeningMode === "push-to-talk" && <MuteHotkey state={voiceSettings} voice={voice} />}
             </div>
           </section>
@@ -515,17 +599,17 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
         )}
         {say.length > 0 && !(shown === "separator" && separator === null) && (() => {
           // The copy says what each line is (`kind`); the page never guesses it from the wording.
-          const items = say.map((line) => (
+          const items = say.map((line, index) => (
             <li key={line.label}>
-              <span>{practiceCopy(line.label, names, hotkey)}</span>
+              <span>{typeOnly && line.kind === "speech" ? (index === 0 ? "Type" : "Then type") : practiceCopy(line.label, names, hotkey)}</span>
               {line.kind === "speech" ? <q>{practiceCopy(line.description, names, hotkey)}</q> : <b>{practiceCopy(line.description, names, hotkey)}</b>}
             </li>
           ));
           return sequence
             ? <ol className="vp-say is-sequence" aria-label="What to say">{items}</ol>
-            : <ul className="vp-say" aria-label="What to say">{items}</ul>;
+            : <ul className="vp-say" aria-label={typeOnly ? "What to type" : "What to say"}>{items}</ul>;
         })()}
-        {cannotHear && (
+        {cannotHear && !typeOnly && shown !== "settings" && (
           <p className="vp-note" role="status">
             Voice is {VOICE_MODE_LABEL[mode].toLowerCase()}, so it cannot hear you right now. Type each line instead: it is routed the same way.
           </p>
@@ -541,7 +625,7 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
               rows={2}
               value={draft}
               disabled={!agentSessionId}
-              placeholder={`Say “focus ${names.agent}” to put the caret here`}
+              placeholder={typeOnly ? "Type your draft here" : `Say “focus ${names.agent}” to put the caret here`}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={onDraftKey}
             />
@@ -609,15 +693,13 @@ export function VoicePracticePage({ voice, voiceSettings, tasks, questions, onOp
             </Tooltip>
           )}
           {shown === "settings" && (
-            <>
-              <Tooltip label="Finish voice practice and close the practice agents">
-                <button type="button" className="btn btn-primary" onClick={confirm}>Finish</button>
-              </Tooltip>
-              <Tooltip label="Open Settings > Voice">
-                <button type="button" className="btn" onClick={onOpenVoiceSettings}>Voice settings</button>
-              </Tooltip>
-            </>
+            <Tooltip label="Finish voice practice and close the practice agents">
+              <button type="button" className="btn btn-primary" onClick={confirm}>Finish</button>
+            </Tooltip>
           )}
+          <Tooltip label="Review preferences in Settings > Voice and return to this step">
+            <button type="button" className="btn" onClick={() => onOpenVoiceSettings("voice/listening-mode")}>Voice settings</button>
+          </Tooltip>
           {!passed && !confirmed && !cannotHear && (
             <Tooltip label={typing ? "Hide the typing box" : "Type the lines instead of saying them"}>
               <button type="button" className="btn btn-ghost" aria-pressed={typing} onClick={() => setTyping((on) => !on)}>

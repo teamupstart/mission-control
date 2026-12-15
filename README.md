@@ -102,7 +102,9 @@ again after you leave that tour midway.
 
 Choose **Browse tours** in Settings or the command palette to reopen the picker at any time.
 See [Guided tours](docs/ui.md#guided-tours) for where to find it in Settings.
-Spotlight tours start at their first stop. Practice voice resumes where you left off.
+Spotlight tours start at their first stop. [Practice voice](docs/voice.md#voice-practice) resumes
+where you left off. If Voice needs setup, **Get ready for voice** links to the missing requirements
+and shows optional preferences. Use **Return to voice practice** in Settings to resume your step.
 
 ## Your name
 

@@ -1226,7 +1226,59 @@ be widened from real data.
 
 Voice practice is a hands-on tour of everything voice does with an agent, on a page of its own at
 `#/voice/practice`. Start it from **Explore Mission Control**, from the tour shortcuts in Settings, or
-with **Start Practice voice** in the palette. The page asks for one thing at a time:
+with **Start Practice voice** in the palette. All four paths check the same live Voice state before
+starting the practice agents.
+
+### Get ready for voice
+
+If something is missing, **Get ready for voice** shows what to do next. **Open Voice setup**
+takes you directly to **Settings > Setup > Voice**, even when Voice is off. Choose **Turn on
+Voice addressing** there to enable it in all windows with your saved listening mode. The same
+pane then shows **Download** for a missing speech model and the **Microphone access** check.
+You can also return to practice without changing anything. Live desktop capture uses FluidAudio on Apple silicon
+with macOS 14 or later. [Sherpa](#the-speech-model) accepts recordings only.
+
+The page waits for the dashboard snapshot, model verification, a listener with the model
+loaded and microphone permission, and a confirmed shortcut if you use Push-to-talk. The
+listener reports its own microphone permission in `VoiceState.listenerMicrophone`. When the
+daemon blocks capture because the desktop app reports a denial, the card shows the System
+Settings remedy alongside any separate listener requirement. Otherwise the desktop report
+is a fallback when the listener has no permission report. A desktop grant alone cannot
+authorize capture.
+If macOS has yet to ask for permission, choose **Ask macOS** in Voice setup. A device
+restriction requires an administrator. For a denial, allow access in **System Settings**.
+While the listener is waiting for microphone access, the status line shows **Not listening**
+and opens Setup. The composer hides its spoken-name hint until the listener has access
+and Voice is listening again.
+A download, a slow check and a listener still loading
+the model each have their own status. The page follows live updates and starts practice when
+ready. Opening the card makes no changes, requests no permissions and launches no agents.
+
+You can skip **Optional preferences** to keep your saved choices. Select **Listening mode**
+or **Speak replies aloud** to open and highlight that control in **Settings > Voice**, even
+when Voice is off. If the saved choices can’t be read, choose **Try again** or continue
+with required setup. You can return without making changes. To edit a choice while Voice is
+off, select **Turn on Voice addressing** there. The same control opens for editing.
+A muted microphone or a call pause keeps typing available in a configured tour. If the
+listener disconnects or loses microphone access during practice, the instructions switch
+to typing. During a Push-to-talk hold, the status line can show another reason the hold
+is blocked. Practice keeps the typing box open while permission is pending. When access
+returns, the speaking prompts resume on the current step with the same practice agents
+and saved progress. On **Make it yours**, you can choose **Finish** without speaking.
+
+**Return to voice practice** stays in the Settings sidebar across categories and a reload in
+the same tab, even after the tour picker closes. It returns you to the exact step you were
+viewing, including a step you revisited with **Back**. The tab keeps this destination in
+`sessionStorage` separately from saved progress. Leaving for the fleet clears the return
+button. **Voice settings** is available from every step.
+Returning after **Finish** keeps the tour finished. If the agents couldn’t be closed,
+the warning and **Close them again** remain available after a Settings visit or reload
+in the same tab. If you reload before cleanup finishes, the page reports that it could
+not confirm closure. A retry targets only that run and its agents.
+
+### Practice steps
+
+The page asks for one thing at a time.
 
 1. **Say the name first.** "Echo, hello". The step first shows how voice listens, Always-on or
    Push-to-talk, with Settings > Voice's own Listening mode control and, in Push-to-talk, its
@@ -1254,7 +1306,7 @@ with **Start Practice voice** in the palette. The page asks for one thing at a t
 
 ### The practice agents
 
-Opening the page launches two real chat tasks. Both carry the `tour-demo` and `voice-practice`
+Starting a ready practice run launches two real chat tasks. Both carry the `tour-demo` and `voice-practice`
 labels, a fixed title for their role, and an intent that starts with
 `[Mission Control voice practice]`. All three marks must agree (`voicePracticeRole` in
 `src/shared/voice-practice.ts`). They run on the Claude Agent SDK runtime, but the binary the SDK
@@ -1324,11 +1376,11 @@ reply step also waits for Echo's answer in its transcript, and the question step
 thanks you for the answer, however it was given (`isPracticeAnsweredText`). See what voice heard
 and Make it yours are confirmed with a button. **Next** and **Back** are on every step but the
 last and the first: Next leaves a step that has not passed as skipped, and Back changes no
-progress. After three misses on a step, or while voice cannot hear (off, not listening or muted),
+progress. After three misses on a step, or while voice cannot hear (not listening or muted),
 Next is the primary button. Progress is kept in this
 browser's `localStorage` under `mission-control.voice-practice.progress`, and **Reset progress**
-clears it. Coming back to the page launches the agents again and resumes at the first step neither
-passed nor skipped.
+clears it. Reopening a ready tour after exiting launches the agents again and resumes at the first
+step neither passed nor skipped.
 
 **Type instead**, and the typing box that is always shown while voice cannot hear, sends a line
 to `POST /api/voice/practice/utterance { text }`. The line goes through the same router as speech,
@@ -1349,6 +1401,10 @@ name reaches that real agent, so the preview promises no tokens only for the pra
 the fleet.
 
 ### Starting and stopping
+
+`GET /api/tours/voice-practice/preferences` returns only the saved listening mode and playback
+switch for the setup card. It works while Voice is off, when the full Voice configuration is
+unavailable. Reading it never starts practice.
 
 `POST /api/tours/voice-practice/start { repoRoot, runId }` closes whatever an earlier run left
 open, picks the call signs and creates both tasks. The page sends the repository of the first task
@@ -1380,13 +1436,15 @@ it, because a new agent beside it would share its call sign.
 
 Voice practice is gated only by the `voice` flag, not by a preview flag of its own; see the
 [recorded exception](feature-flags.md#voice-practice-ships-behind-the-voice-flag-alone). While voice
-is off the page, its picker row, palette row and Settings shortcut are gone,
-`#/voice/practice` lands on the fleet, and the start route answers 404. Voice practice is listed in
+is off the picker row, palette row and Settings shortcut are gone, the direct link shows
+setup guidance, and the start route answers 404. Voice practice is listed in
 `ANNOUNCED_TOURS`, so a profile saved before it shipped sees the startup picker once with
 **Practice voice** featured. While voice is off the announcement stays owed, and it is made the
-first time the picker opens with voice on. Opening the page opens the
+first time the picker opens with voice on. Starting the agents opens the
 [achievements tour window](achievements.md#the-tour-window), and Finish counts toward Tour guide.
 
+`test/voice-practice-entry.test.ts` covers readiness and `e2e/specs/voice-model-setup.spec.ts`
+covers deep links, model download, permission, platform limits and return to practice.
 `test/voice-practice.test.ts` covers the identity, call signs, the scripted replies and every
 step's check; `test/voice-practice-http.test.ts` the typed route and the roster;
 `test/voice-practice-start.test.ts` the start and stop routes, including Echo and Nova taken
@@ -1402,8 +1460,9 @@ tasks the notice lists and its markup.
 ## Turning voice on
 
 **Voice addressing** is on by default. An explicit off under **Settings > Feature flags >
-Advanced** stays off. The Setup panel re-reads the machine when the flag changes in any window,
-so the **Settings > Setup > Voice** family appears or leaves as soon as the flag is switched.
+Advanced** stays off until you enable it again. Setup normally hides the Voice family while
+it is off. [Voice practice](#get-ready-for-voice) can still open that pane to offer activation.
+Setup re-reads the machine when the flag changes in any window.
 
 The family has two rows, both optional, so neither raises the Setup banner:
 

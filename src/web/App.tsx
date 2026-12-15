@@ -232,6 +232,7 @@ import { SessionActionLibrary } from "./workflows/SessionActionLibrary.tsx";
 import { CommandLibrary } from "./workflows/CommandLibrary.tsx";
 import { WorkflowLibrary } from "./workflows/WorkflowLibrary.tsx";
 import { AppPageShell } from "./components/AppPageShell.tsx";
+import { readPracticeReturn, savePracticeReturn, usePracticeClosure, type PracticeReturn } from "./lib/voice-practice-entry.ts";
 import { VoicePracticePage } from "./components/VoicePracticePage.tsx";
 import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { ExecutionPage } from "./workflows/ExecutionPage.tsx";
@@ -514,9 +515,8 @@ export function App(): React.JSX.Element {
   const repliesOn = announcementsOn && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
   const speakerOverlayOn = spokenNames && SPEAKER_OVERLAY_FLAGS.every(id => resolveFeatureFlag(id, featureFlags));
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
-  // Voice practice rides the same flag: it exists only while voice does.
-  const disabledVoiceRoute = (requestedRoute.page === "voice-card" || requestedRoute.page === "voice-practice")
-    && hasSnapshot && !spokenNames;
+  // A practice deep link can still explain how to turn Voice back on.
+  const disabledVoiceRoute = requestedRoute.page === "voice-card" && hasSnapshot && !spokenNames;
   // The Achievements page exists only while its preview flag is on, decided live rather than by
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
@@ -562,7 +562,7 @@ export function App(): React.JSX.Element {
   );
   // Call signs and reference names are voice's names: they name an agent only while it is on.
   // Read while Settings > Voice or voice practice is open: practice shows the separator word and cancel window.
-  const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || route.page === "voice-practice"));
+  const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || (hasSnapshot && route.page === "voice-practice")));
   // Muted report authors: left out of the fold and its to read figure, and never notified.
   const mutedReportAuthors = useMemo(() => mutedAuthorKeys(reportMutes), [reportMutes]);
   // Muted Reply speakers: left out of the Replies section and the to read figure, never read.
@@ -1154,6 +1154,13 @@ export function App(): React.JSX.Element {
     child.addEventListener("keydown", escape);
     return () => { child.removeEventListener("blur", closeTrayHistory); child.removeEventListener("keydown", escape); };
   }, [historyOpen, popRoot, closeTrayHistory]);
+  // Remember a detour independently of the picker and of passed/skipped progress.
+  const [practiceReturn, setPracticeReturn] = useState<PracticeReturn | null>(readPracticeReturn);
+  const practiceClosure = usePracticeClosure();
+  useEffect(() => {
+    savePracticeReturn(route.page === "settings" ? practiceReturn : null);
+    if (route.page !== "settings" && route.page !== "voice-practice") setPracticeReturn(null);
+  }, [route.page, practiceReturn]);
   const openVoiceSetup = useCallback(() => openSettingsAnchor("setup", "setup/family-voice"), [openSettingsAnchor]);
   const openForemanTrust = useCallback(
     (): void => openSettingsAnchor("trust", "trust/matrix"),
@@ -6091,16 +6098,24 @@ export function App(): React.JSX.Element {
           achievements={route.page === "achievements" && achievementsFlag ? (
             <AchievementsPage {...(route.item ? { item: route.item } : {})} />
           ) : null}
-          voice-practice={route.page === "voice-practice" && spokenNames ? (
+          voice-practice={route.page === "voice-practice" ? (
             <VoicePracticePage
+              enabled={hasSnapshot ? spokenNames : null}
+              returnTo={practiceReturn}
+              practiceClosure={practiceClosure}
+              onStepChange={setPracticeReturn}
+              onOpenVoiceSetup={openVoiceSetup}
               voice={voice}
               voiceSettings={voiceConfig}
               tasks={tasks}
               questions={pendingReviews}
               onOpenQuestion={openInboxOn}
               onCloseQuestion={closeInboxOn}
-              onOpenVoiceSettings={() => navigate({ page: "settings", category: "voice" })}
-              onExit={() => navigate({ page: "fleet" })}
+              onOpenVoiceSettings={(anchor) => openSettingsAnchor("voice", anchor)}
+              onExit={() => {
+                setPracticeReturn(null);
+                navigate({ page: "fleet" });
+              }}
             />
           ) : null}
           shipped={
@@ -6113,6 +6128,7 @@ export function App(): React.JSX.Element {
           }
           settings={(
             <SettingsPage
+              onReturnToPractice={practiceReturn ? () => navigate({ page: "voice-practice" }) : undefined}
               voiceConfig={voiceConfig}
               featureFlagsSettings={featureFlagsSettings}
               shapingSettings={shapingSettings}

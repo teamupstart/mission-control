@@ -1,5 +1,4 @@
 import { SessionListSchema, type SessionRow } from "../../shared/home-dispatch-sessions.ts";
-import { ENDED_REASON } from "../../shared/session-end-actions.ts";
 import type { CliIo, PickItem } from "../commands/types.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { nearest } from "../present/suggest.ts";
@@ -36,14 +35,15 @@ export interface TargetRule {
    * sessions of one task as one target. For a command that acts on a task, not a session.
    */
   tasks?: boolean;
-  /** Explain a match in settled task history if no session matches an explicit target. */
-  endedTasksOnMiss?: boolean;
+  /** Handle a missed explicit target, or return undefined to show the usual suggestion. */
+  onMiss?: (input: string) => Promise<TargetFailureCode | undefined>;
 }
 
 /** Exit codes the shared contract gives a target: refusal 1, usage 2, cancelled 130. */
+type TargetFailureCode = 1 | 2 | 130;
 export type Targeted =
   | { ok: true; row: SessionRow }
-  | { ok: false; code: 1 | 2 | 130 };
+  | { ok: false; code: TargetFailureCode };
 
 const lower = (value: string): string => value.trim().toLowerCase();
 
@@ -101,7 +101,7 @@ function onePerTask(rows: SessionRow[]): SessionRow[] {
 }
 
 /** Reads the sessions the daemon holds, ended ones included so a full id of one still resolves. */
-async function readRows(io: CliIo, tasks: boolean): Promise<{ ok: true; rows: SessionRow[] } | { ok: false; problem: string }> {
+export async function readTargetRows(io: CliIo, tasks: boolean): Promise<{ ok: true; rows: SessionRow[] } | { ok: false; problem: string }> {
   const reading = await readDaemon(io, tasks ? "/dispatch/sessions?all=1&tasks=1" : "/dispatch/sessions?all=1", TARGET_TIMEOUT_MS);
   if (!reading.ok) return { ok: false, problem: reading.problem };
   const list = SessionListSchema.safeParse(reading.body);
@@ -120,7 +120,7 @@ export async function resolveTarget(io: CliIo, rule: TargetRule, input: string |
     io.stderr(`mctl ${rule.command}: missing ${rule.argument}. Name a ${rule.noun ?? "session"} by call sign, name or id\nusage: ${rule.usage}\n`);
     return { ok: false, code: 2 };
   }
-  const read = await readRows(io, rule.tasks === true);
+  const read = await readTargetRows(io, rule.tasks === true);
   if (!read.ok) {
     io.stderr(`mctl ${rule.command}: ${read.problem}\n`);
     return { ok: false, code: 1 };
@@ -158,21 +158,8 @@ export async function resolveTarget(io: CliIo, rule: TargetRule, input: string |
   if (named.length === 1) return acceptOrRefuse(io, rule, named[0]!);
   if (named.length > 1) return ambiguous(io, rule, input, named, now);
 
-  if (rule.endedTasksOnMiss) {
-    const history = await readRows(io, true);
-    if (!history.ok) {
-      io.stderr(`mctl ${rule.command}: ${history.problem}\n`);
-      return { ok: false, code: 1 };
-    }
-    const settled = history.rows.filter((row) => row.taskSettlement !== undefined);
-    const ids = rowsWithId(settled, input);
-    const matches = ids.length > 0 ? ids : rowsNamed(settled, input, true);
-    const latest = matches.sort((a, b) => b.taskSettlement!.endedAt - a.taskSettlement!.endedAt)[0];
-    if (latest?.taskSettlement) {
-      io.stderr(`mctl ${rule.command}: ${latest.name} ${ENDED_REASON}. Its task is ${latest.taskSettlement.status}.\n`);
-      return { ok: false, code: 1 };
-    }
-  }
+  const missCode = await rule.onMiss?.(input);
+  if (missCode !== undefined) return { ok: false, code: missCode };
 
   const close = nearest(input, eligible, (row) => [row.name, row.callSign ?? "", row.sessionName ?? "", rule.tasks === true ? (row.task ?? "") : ""].filter((n) => n !== ""));
   io.stderr(

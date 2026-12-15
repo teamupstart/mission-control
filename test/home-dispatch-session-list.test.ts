@@ -189,12 +189,14 @@ test("the real route exposes settlement only for sessionless terminal task rows"
   setFlag(true);
   t.mock.method(registry, "listTasks", () => [
     mkTask({ id: "settled-task", status: "failed", completedAt: 300, updatedAt: 400 }),
+    mkTask({ id: "legacy-task", status: "cancelled", completedAt: null, updatedAt: 500 }),
     mkTask({ id: "saved-task", status: "backlog" }),
   ]);
   const rows = await listed("?all=1&tasks=1");
   const settled = rows.find((row) => row.taskId === "settled-task");
   assert.equal(settled?.state, "ended");
   assert.deepEqual(settled?.taskSettlement, { status: "failed", endedAt: 300 });
+  assert.deepEqual(rows.find((row) => row.taskId === "legacy-task")?.taskSettlement, { status: "cancelled", endedAt: 500 });
   const saved = rows.find((row) => row.taskId === "saved-task");
   assert.equal(saved?.state, "backlog");
   assert.equal(saved?.taskSettlement, undefined);

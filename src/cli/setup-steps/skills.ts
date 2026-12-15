@@ -64,9 +64,15 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   }
 }
 
+/**
+ * The fix the `retro-skill` check names when `mctl setup` can repair it. The readiness view compares against
+ * this same constant to offer the `skills` step, so rewording it cannot silently drop that button.
+ */
+export const RETRO_SKILL_SETUP_FIX = "Run `mctl setup`.";
+
 /** Doctor's check: the retro skill is delivered to sessions. It reads and never writes. */
 export async function checkRetroSkill(deps: SetupDeps): Promise<DoctorCheck> {
-  const fix = "Run `mctl setup`.";
+  const fix = RETRO_SKILL_SETUP_FIX;
   try {
     const view = await readView(deps);
     if (retroOn(view)) return { name: "retro-skill", status: "ok", message: "Skills and the retro skill are on" };

@@ -2673,6 +2673,11 @@ rl.on("line", (line) => {
     const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
     if (spokenRequest && prompt.includes("Push-to-talk conversation.") && prompt.includes("fixture build status")) {
       const report = withMissionMcp(async request => {
+        // Let the listener finish the work-start cue before proposing a held answer.
+        if (recordDir) {
+          const hold = join(recordDir, "hold-conversation-build-reply");
+          while (existsSync(hold)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const line = prompt.includes("second fixture") ? "The second build passed." : "The build passed.";
         if (liveBuild) {
           const send = async update => (await request("tools/call", { name: "spoken_reply", arguments: {

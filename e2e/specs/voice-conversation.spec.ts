@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { setupListener, enableConversation, holdOrdinaryWork } from "../fixtures/voice-conversation.ts";
@@ -19,6 +19,18 @@ function spokenTurnIds(daemon: DaemonHandle) {
 
 function expectNoSpokenTurns(daemon: DaemonHandle) {
   expect(spokenTurnIds(daemon)).toEqual([]);
+}
+
+// Quick finals can beat the work-start timer. Hold these builds through the
+// start cue so the tests always interrupt or switch during the verified reply.
+async function holdBuildReply(daemon: DaemonHandle, throughStart: () => Promise<void>) {
+  const hold = join(daemon.recordDir, "hold-conversation-build-reply");
+  writeFileSync(hold, "");
+  try {
+    await throughStart();
+  } finally {
+    unlinkSync(hold);
+  }
 }
 
 test("Enable all without a conversation override starts Sidekick with both “talk to Sidekick” and “Sidekick, let’s talk”", async ({ dashboard: page, daemon, request }) => {
@@ -482,8 +494,13 @@ for (const mutedOnLoad of [true, false]) {
         await keys.set(true);
         await expect.poll(() => speaker.capturing).toBe(true);
         const hold = await speaker.beginHold();
-        expect(await hold.finish("Check the fixture build status", await keys.set(false))).toBe(true);
-        await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(2);
+        await holdBuildReply(daemon, async () => {
+          expect(await hold.finish("Check the fixture build status", await keys.set(false))).toBe(true);
+          await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(2);
+          expect(heard(speaker.lastAudio)?.text).toBe("I’m on it.");
+          await speaker.end();
+        });
+        await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(3);
         expect(heard(speaker.lastAudio)?.text).toBe("The build passed.");
         const reply = (await state()).speech.job!;
         expect(reply.state).toBe("speaking");
@@ -515,8 +532,8 @@ for (const mutedOnLoad of [true, false]) {
       expect(mutations).toEqual(mutedOnLoad ? [] : [startLuna]);
       expect(after.conversation).toEqual(before);
       expect(after.speech.job).toBeNull();
-      expect(speaker.acceptedStarts).toBe(mutedOnLoad ? 1 : 2);
-      expect(speaker.audioCount).toBe(mutedOnLoad ? 1 : 2);
+      expect(speaker.acceptedStarts).toBe(mutedOnLoad ? 1 : 3);
+      expect(speaker.audioCount).toBe(mutedOnLoad ? 1 : 3);
       await setLunaMuted(false);
       await expect(toggle).toBeEnabled();
       await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
@@ -526,7 +543,7 @@ for (const mutedOnLoad of [true, false]) {
       expect((await state()).conversation).toMatchObject({ status: "connected", target: { sessionId: luna.id } });
       expect(mutations).toEqual(mutedOnLoad ? [startLuna] : [startLuna, startLuna]);
       await capture("voice-conversation", page.locator("body"), mutedOnLoad ? "remote-unmute" : "muted-switch-retry");
-      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(mutedOnLoad ? 2 : 3);
+      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(mutedOnLoad ? 2 : 4);
       expect(heard(speaker.lastAudio)?.text).toBe("Luna here. Ready to listen.");
       await speaker.end();
     } finally {
@@ -854,8 +871,13 @@ for (const detectedCall of [false, true]) {
       await keys.set(true);
       await expect.poll(() => speaker.capturing).toBe(true);
       const hold = await speaker.beginHold();
-      expect(await hold.finish("Check the fixture build status", await keys.set(false))).toBe(true);
-      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(2);
+      await holdBuildReply(daemon, async () => {
+        expect(await hold.finish("Check the fixture build status", await keys.set(false))).toBe(true);
+        await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(2);
+        expect(heard(speaker.lastAudio)?.text).toBe("I’m on it.");
+        await speaker.end();
+      });
+      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(3);
       expect(heard(speaker.lastAudio)?.text).toBe("The build passed.");
       const playing = await state();
       const reply = playing.speech.job!;
@@ -897,10 +919,10 @@ for (const detectedCall of [false, true]) {
       }
       expect((await speaker.poll()).speak).toBeNull();
       expect(speaker.playing).toBe(false);
-      expect(speaker.acceptedStarts).toBe(2);
-      expect(speaker.audioCount).toBe(2);
+      expect(speaker.acceptedStarts).toBe(3);
+      expect(speaker.audioCount).toBe(3);
       if (detectedCall) console.log("Detected call stopped Finch’s verified reply", reply.id,
-        "with holding active. Held list empty during and after the call. Only the greeting and reply played.");
+        "with holding active. Held list empty during and after the call. Only the greeting, start and reply played.");
     } finally {
       keys.stop();
       await speaker.exit();
@@ -924,11 +946,13 @@ test("the talk key stops a verified reply for one follow-up and switching sessio
       expect(heard(speaker.lastAudio)?.text).toBe(line);
       audio.push(line);
     };
-    const release = async (text: string) => {
+    const release = (text: string) => holdBuildReply(daemon, async () => {
       await expect.poll(() => speaker.capturing).toBe(true);
       const capture = await speaker.beginHold();
       expect(await capture.finish(text, await keys.set(false))).toBe(true);
-    };
+      await playing("I’m on it.");
+      await speaker.end();
+    });
     await put("voice/conversation", { action: "start", sessionId: finch.id, generation: (await state()).conversation!.generation });
     await playing("Finch here. Ready to listen.");
     await speaker.end();
@@ -961,15 +985,15 @@ test("the talk key stops a verified reply for one follow-up and switching sessio
     await put("voice/conversation", { action: "start", sessionId: luna.id, generation: before.conversation!.generation });
     expect(await speaker.poll()).toMatchObject({ capture: false, speak: { id: reply.id, stop: true } });
     expect(speaker.playing).toBe(true);
-    expect(speaker.acceptedStarts).toBe(3);
-    expect(speaker.audioCount).toBe(3);
+    expect(speaker.acceptedStarts).toBe(5);
+    expect(speaker.audioCount).toBe(5);
     await speaker.end("stopped");
     await playing("Luna here. Ready to listen.");
     expect((await state()).conversation?.target?.sessionId).toBe(luna.id);
     await speaker.end();
     await expect.poll(async () => (await state()).speech.job).toBeNull();
-    expect(speaker.acceptedStarts).toBe(4);
-    expect(speaker.audioCount).toBe(4);
+    expect(speaker.acceptedStarts).toBe(6);
+    expect(speaker.audioCount).toBe(6);
     console.log("The talk key delivered one follow-up. Switching stopped Finch's exact reply job before Luna greeted the operator. Playback order", audio);
   } finally {
     keys.stop();
@@ -1053,7 +1077,10 @@ test("two windows share one Push-to-talk conversation, a protected draft and one
     await expect(status).toContainText("Listening");
     await message.preview("Steve, retry");
     await expect(draft).toHaveValue("Keep this draft");
-    expect(await message.finish(words, await keys.set(false))).toBe(true);
+    await holdBuildReply(daemon, async () => {
+      expect(await message.finish(words, await keys.set(false))).toBe(true);
+      await hear("I’m on it.");
+    });
     await hear("The build passed.");
     await expect(page.getByText(words, { exact: true }).first()).toBeVisible();
     await expect(page.getByText(/The fixture finished all four checks/).first()).toBeVisible();

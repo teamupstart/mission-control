@@ -107,8 +107,11 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded
 
   const setEditor = useCallback((next: Editor | null | ((current: Editor | null) => Editor | null)): void => {
     if (draftCache) {
-      draftCache.current.editor = typeof next === "function" ? next(draftCache.current.editor) : next;
+      const resolved = typeof next === "function" ? next(draftCache.current.editor) : next;
+      draftCache.current.editor = resolved;
       draftCache.current.sessions = sessions.current;
+      setEditorState(resolved);
+      return;
     }
     setEditorState(next);
   }, [draftCache]);

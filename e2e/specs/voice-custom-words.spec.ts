@@ -208,6 +208,10 @@ test("custom words are added, warned about, edited, tried, imported, exported an
     { word: "Hono", heardAs: ["ho no", "hoe no"], boost: "normal" },
   ]);
   await expect(editHono).toHaveCount(0);
+  // Switching sections after the second save must not reopen the already-saved editor.
+  await openNamesAndRoutingSection(page, "Routing");
+  await openNamesAndRoutingSection(page, "Custom words");
+  await expect(group.getByRole("form")).toHaveCount(0);
 
   // Cancelled while its save is pending, the editor stays closed once the save lands.
   release = await holdSave();

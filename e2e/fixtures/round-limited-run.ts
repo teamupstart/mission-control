@@ -40,6 +40,8 @@ const statusOf = async (daemon: DaemonHandle, runId: string): Promise<string> =>
 export interface RoundLimitedRun {
   runId: string;
   sessionId: string;
+  /** The binding the run belongs to, for a spec that rebinds the task. */
+  bindingId: string;
 }
 
 /** Seeds a run blocked at its repair limit (`maxRepairRounds` 1, both rounds spent). */
@@ -95,5 +97,5 @@ export async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Pro
   });
   expect(refused.status).toBe(409);
   await expect.poll(async () => statusOf(daemon, runId), { message: "the refusal should block the run" }).toBe("blocked");
-  return { runId, sessionId };
+  return { runId, sessionId, bindingId: binding.id };
 }

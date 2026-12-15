@@ -307,9 +307,52 @@ test("--dry-run creates nothing, prints a summary marked as a preview and exits 
   assert.equal(state.creates.length, 1);
   assert.equal(state.creates[0]!.dryRun, true);
   assert.equal(state.urls.some((u) => u.startsWith("/dispatch/runs/")), false, "nothing to wait for");
-  assert.match(stdout(), /^Preview: would start "fix it"\. Nothing was created\./);
+  assert.match(stdout(), /^Preview: would start "Fix It"\. Nothing was created\./);
   assert.match(stdout(), /model {7}Opus 5\.5\n/);
   assert.match(stdout(), /effort {6}high \(default\)/);
+});
+
+test("--dry-run previews the title that an untitled task is created with", async (t) => {
+  const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
+  const { QueueManager } = await import("../src/server/queue.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+  for (const runner of Object.values(LLM_RUNNERS)) {
+    t.mock.method(runner, "run", async () => { throw new Error("model unavailable in test"); });
+  }
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const app = new Hono().post("/dispatch/run", runHandler(
+    { registry, tasks, reviews: new ReviewManager(registry), queues: new QueueManager(registry) },
+    {
+      check: async (data) => ({ ok: true, agent: "claude", repoRoot: data.repoRoot }),
+      create: async (data) => ({ ok: true, task: tasks.create({ ...data, enabled: false }) }),
+    },
+  ));
+  const catalogs = fetcher(daemon());
+  const fetch: NonNullable<CliIo["fetch"]> = async (url, init) =>
+    new URL(url).pathname === "/dispatch/run" ? app.request(url, init) : catalogs(url, init);
+
+  for (const [name, prompt] of [
+    ["preamble", "Could you please fix the login redirect"],
+    ["over 60 characters", "Document All Supported Authentication Flows for Local Development and CI"],
+    ["multi-line", "Fix   Login Redirects\nUse the saved destination after signing in."],
+  ] as const) {
+    await t.test(name, async () => {
+      const preview = harness(daemon(), { fetch });
+      const created = harness(daemon(), { fetch });
+      const args = [prompt, "--shelve", "--after-work", "none"];
+      assert.equal(await run.run([...args, "--dry-run"], preview.io), 0, preview.stderr());
+      assert.equal(await run.run([...args, "--json"], created.io), 0, created.stderr());
+      const result = RunResultSchema.parse(JSON.parse(created.stdout()));
+      assert.ok(result.task);
+      const task = registry.getTask(result.task.id);
+      assert.ok(task);
+      assert.equal(result.task.title, task.title);
+      assert.equal(preview.stdout().split("\n")[0], `Preview: would save to the backlog "${task.title}". Nothing was created.`);
+    });
+  }
 });
 
 test("--dry-run exits with the validation code when the request is invalid", async () => {

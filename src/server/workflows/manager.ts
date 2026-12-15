@@ -117,6 +117,7 @@ import type {
   WorkflowStagedEvidenceList,
   WorkflowSessionEvidenceList,
   WorkflowLocalReviewMatch,
+  WorkflowRunEndedReason,
 } from "@shared/workflow.ts";
 import {
   externalWorkflowModeIssue,
@@ -1595,6 +1596,11 @@ export class WorkflowManager {
 
   runs(): WorkflowRunSummary[] {
     return this.store.listRunSummaries();
+  }
+
+  /** Why one run was ended by something other than its own result (a rebind), or null. */
+  runEndedReason(runId: string): WorkflowRunEndedReason | null {
+    return this.store.runEndedReason(runId);
   }
 
   /**

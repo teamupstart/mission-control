@@ -27,6 +27,10 @@ interface Feedback {
 }
 interface Adapter {
   id: string;
+  review?: FormState["review"];
+  choose?(index: number): void;
+  standing?(): void;
+  manual?(): void;
   ready: boolean;
   resumed: boolean;
   fields(): Projection[];
@@ -36,7 +40,7 @@ interface Adapter {
   feedback(value: Feedback | null): void;
   countdownVisible?(): boolean;
   identity?: object;
-  submit?(action: VoiceFormAction, authorize: (binding?: FormClaimBinding) => Promise<string | undefined>): Promise<void>;
+  submit?(action: VoiceFormAction, authorize: (binding?: FormClaimBinding, planToken?: (id: string) => void) => Promise<string | undefined>): Promise<void>;
   close?(): void;
 }
 
@@ -113,7 +117,8 @@ type Binding = {
 /** Window-local registration. A binding survives the target's autofocus, never
  * an unmount, blur, transport change or second opening. */
 export class VoiceFormClient {
-  private targets = new Map<string, () => void>();
+  private targets = new Map<string, (instance: string) => void>();
+  private onEnd = new Map<string, () => void>();
   private adapter?: Adapter;
   private binding?: Binding;
   private versions = new FormVersions();
@@ -124,17 +129,24 @@ export class VoiceFormClient {
 
   constructor(private readonly windowId: string) {}
 
-  offer(id: string, open: () => void) {
+  offer(id: string, open: (instance: string) => void, end?: () => void) {
+    if (end) this.onEnd.set(id, end);
     this.targets.set(id, open);
     window.dispatchEvent(new Event("voice-targets"));
     return () => {
       this.targets.delete(id);
       window.dispatchEvent(new Event("voice-targets"));
       if (this.binding?.id === id) this.close();
+      this.onEnd.delete(id);
     };
   }
 
-  available = () => Array.from(this.targets.keys());
+  private inboxGeneration?: string;
+  setInboxGeneration(generation: string | undefined) {
+    this.inboxGeneration = generation;
+    window.dispatchEvent(new Event("voice-targets"));
+  }
+  available = () => ({ formTargets: Array.from(this.targets.keys()), inboxGeneration: this.inboxGeneration });
 
   connect() {
     const receive = (event: Event) => {
@@ -174,6 +186,8 @@ export class VoiceFormClient {
     clearTimeout(this.timer);
     if (!b) return;
     this.clearCountdown(b);
+    if (manual) this.adapter?.manual?.();
+    this.onEnd.get(b.id)?.();
     this.adapter?.feedback(manual ? { ...b.feedback, status: "manual", submission: undefined } : null);
     void exchange({ kind: "close", windowId: this.windowId, instance: b.instance }).catch(() => {});
   }
@@ -182,7 +196,8 @@ export class VoiceFormClient {
     if (this.latest === reference) this.close(true);
   }
 
-  detach() {
+  detach(id?: string) {
+    if (id && id !== this.adapter?.id) return;
     this.close();
     this.adapter = undefined;
   }
@@ -192,6 +207,7 @@ export class VoiceFormClient {
     this.adapter = adapter;
     const b = this.binding;
     if (!b || b.id !== adapter.id) return;
+    if (b.pending && adapter.ready && !previous?.ready) adapter.feedback(b.feedback);
     const actions = JSON.stringify(adapter.actions());
     const edited = previous?.identity !== adapter.identity || b.actions !== undefined && b.actions !== actions;
     b.actions = actions;
@@ -210,7 +226,7 @@ export class VoiceFormClient {
   }
 
   private read(adapter: Adapter) {
-    return { ...this.versions.read(adapter.id, adapter.fields(), adapter.actions()),
+    return { review: adapter.review, ...this.versions.read(adapter.id, adapter.fields(), adapter.actions()),
       editVersion: this.binding?.editVersion, unsure: this.binding?.feedback.unsure };
   }
 
@@ -226,21 +242,22 @@ export class VoiceFormClient {
     const { instance, kind, formId: id, finalOnly } = message;
     if (kind === "open") {
       const open = this.targets.get(id);
-      if (!open || focusedDictationField() || this.binding) {
+      if (!open || focusedDictationField() || this.binding || (id === "inbox" && message.inboxGeneration !== this.inboxGeneration)) {
         await exchange({ kind: "close", windowId: this.windowId, instance });
         return;
       }
       this.versions = new FormVersions();
       // An already mounted target may still need to leave a guided picker.
-      flushSync(open);
+      flushSync(() => open(instance));
       const adapter = this.adapter;
       if (!adapter || adapter.id !== id) {
+        this.onEnd.get(id)?.();
         await exchange({ kind: "close", windowId: this.windowId, instance });
         return;
       }
       const feedback: Feedback = { resumed: adapter.resumed, finalOnly, status: "listening", unsure: [] };
       this.binding = { id, instance, feedback, undo: new Map(), pending: reference, editVersion: 0 };
-      this.timer = setTimeout(() => this.fail(reference), 4500);
+      this.timer = setTimeout(() => this.fail(reference), id === "inbox" ? 59_000 : 4500);
       adapter.feedback(feedback);
       this.attach(adapter);
       return;
@@ -370,6 +387,15 @@ export class VoiceFormClient {
     const adapter = this.adapter;
     if (!message || message === true || this.latestSubmission !== reference || !b || !adapter ||
         b.instance !== message.instance || adapter.id !== b.id || !document.hasFocus() || document.hidden) return;
+    if (message.kind === "choose") return adapter.choose?.(message.index);
+    if (message.kind === "standing") {
+      this.clearCountdown(b);
+      b.stopKey = undefined;
+      b.feedback = { ...b.feedback, submission: undefined };
+      adapter.feedback(b.feedback);
+      adapter.standing?.();
+      return;
+    }
     if (message.kind === "submission") {
       if (message.stopKey && message.stopKey === b.stopped) return;
       this.clearCountdown(b);
@@ -426,12 +452,14 @@ export class VoiceFormClient {
     };
     let claimed = false;
     try {
-      if (live()) await adapter.submit(action, async binding => {
+      if (live()) await adapter.submit(action, async (binding, planToken) => {
         if (claimed) return;
         const state = live();
         if (!state) return;
-        claimed = await exchange({ kind: "claim", windowId: this.windowId, instance: b.instance, reference: attempt,
-          ...state, binding }) === true;
+        const result = await exchange<true | { submitId: string }>({ kind: "claim", windowId: this.windowId, instance: b.instance, reference: attempt,
+          ...state, binding });
+        claimed = !!result;
+        if (result && result !== true) planToken?.(result.submitId);
         if (!claimed || !live()) return;
         b.awaitingWrite = true;
         return attempt;
@@ -469,8 +497,8 @@ export function useVoiceFormAdapter(client: VoiceFormClient | undefined, adapter
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   useLayoutEffect(() => {
     if (!client) setFeedback(null);
-    return () => client?.detach();
-  }, [client]);
+    return () => client?.detach(adapter.id);
+  }, [client, adapter.id]);
   useLayoutEffect(() => client?.attach({ ...adapter, feedback: setFeedback }), [adapter, client]);
   return client ? feedback : null;
 }

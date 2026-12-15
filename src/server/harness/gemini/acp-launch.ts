@@ -3,8 +3,9 @@ import type { MissionMcpDescriptor } from "../../mission-mcp.ts";
 import type { AcpAntigravitySessionMeta, AcpMcpServer, AcpStdioMcpServer } from "./acp-protocol.ts";
 
 // What one Gemini launch adds to `agy acp --disable-telemetry` and its sessions, beyond the bare
-// agent. Everything is per launch or per session (decision D4): Mission Control never writes
-// agy's settings or the operator's `~/.gemini`.
+// agent. Launches write nothing into agy's settings or the operator's `~/.gemini`; opting into
+// default Mission Control MCP trust is an explicit Setup action (`src/server/setup/mcp-trust.ts`)
+// that adds `mcp(mission-control/*)` to `~/.gemini/antigravity-cli/settings.json`.
 //
 // Measured on agy 1.5.28 (`spike-findings.md`):
 //

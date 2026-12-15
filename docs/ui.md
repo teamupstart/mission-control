@@ -2372,18 +2372,9 @@ With Voice addressing enabled, the bottom status line shows the live mode. Setti
 
 ### Inbox voice hint placement
 
-The operator compared three mockups on the same single-choice question, checkbox
-question and three-decision plan. The operator selected **B · Quiet footer** and
-then requested its implementation on both question and plan cards.
-
-| Design reviewed | Reading order | Tradeoff |
-| --- | --- | --- |
-| A · Above the choices | Prompt → spoken examples → choices → actions | Commands are easy to spot, but longer examples push the choices down. |
-| B · Quiet footer (selected) | Prompt → choices → actions → spoken examples | Choices come first and examples stay visible without an extra click. Long plans may require scrolling to the footer. |
-| C · Expandable examples | Prompt → expandable command → choices → actions | The first command stays visible. Expanding it reveals alternative commands and what they select. |
-
-See the Voice guide for [question examples](voice.md#answer-a-question-by-voice)
-and [the setting for plan hints](voice.md#fill-a-plan-form-by-voice).
+On Inbox question and plan cards, voice hints appear below the action buttons. The Voice guide covers
+[answering questions](voice.md#answer-a-question-by-voice) and
+[filling out plans](voice.md#fill-a-plan-form-by-voice).
 
 ### Voice confirmation cards
 

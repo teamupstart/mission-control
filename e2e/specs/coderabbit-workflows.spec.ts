@@ -85,7 +85,7 @@ test.describe("pooled CodeRabbit cleanup", () => {
   });
   await expect(handBackNotice).toBeVisible();
   await expect(main).toContainText("Complete CodeRabbit review");
-  if (process.env.MC_E2E_EVIDENCE) {
+  if (process.env.MC_E2E_EVIDENCE === "1") {
    await dashboard.setViewportSize({ width: 1280, height: 1024 });
    await handBackNotice.scrollIntoViewIfNeeded();
    await expect(handBackNotice).toBeInViewport({ ratio: 1 });

@@ -3895,7 +3895,19 @@ a separate hold remains until all possible launches can be accounted for.
 With a question card open in the focused dashboard, say “Steve, option B” or “Steve, my answer is Postgres”.
 “Reply, neither yet” fills the text field of the focused question, including a question from an
 agent without a spoken name. If several cards from one agent are open, focus the one you mean.
-Choice-only cards show an option example in the footer. Cards that accept text also show how to dictate it.
+
+With voice on, the footer below the actions shows fixed commands for the choices on the card.
+On an ordinary single-choice question, the footer shows “Steve, pick A” or “Steve, select A”
+when a call sign is required. A checkbox question can take
+“Steve, my answer is A C” to choose the first and third options together. With two options,
+the example uses A and B. A question without a spoken name uses “reply” instead of the name.
+When the question allows **Other**, the footer also explains how to dictate a custom answer.
+Focus the Other field before speaking to enter text directly, without matching an option.
+
+On Echo’s [voice practice](#voice-practice) card, follow the footer and say “option B” without
+a call sign. The command stays the same whether
+[Voice card fill without a name](#card-fill-without-a-name-preview) is on or off.
+
 A bare answer matches a unique option label first. “Option two” always selects the second option.
 “Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. These
 verbs count before option letters, a number or an ordinal, so “Steve, pick a name for the branch” stays a message. With no
@@ -4002,12 +4014,22 @@ settles nothing, the card shows “No matching decision” and the draft stays. 
 a plan still sends only on a plain “submit” or a click.
 
 With the preview on, a call sign always starts a message: “Steve, option B”, “Steve, first one A”
-and “Steve, submit” go to Steve as messages and answer nothing. The footer hints drop the name and
-say so. `cardFill` in `src/server/voice/router.ts` makes the choice, `cardFillText` in
+and “Steve, submit” go to Steve as messages and answer nothing. The footer hints drop the name.
+Say “pick A” or “select A” for one choice, or “A C” for two checkboxes.
+On a plan, say “first A, second C, third B” to fill three decisions in order. If the second
+allows several choices, “second A C” selects A and C together. The footer uses only letters
+available on each decision. These commands match locally without a model.
+`cardFill` in `src/server/voice/router.ts` makes the choice, `cardFillText` in
 `src/server/voice/plan-forms.ts` strips the leading words, and `modelCardFill` in
 `src/server/voice/card-fill.ts` asks the model.
 
 ### Fill a plan form by voice
+
+To see plan hints and answer by voice, enable Voice and check **Plan forms by voice**
+under **Settings > Voice > Spoken replies**. This setting is on by default.
+Turning it off hides the plan’s voice hints, ordinal badges and option letters. You keep your
+manual selections and can still answer plans by hand, send addressed messages and use
+other [spoken Inbox actions](#act-on-an-inbox-card-by-voice).
 
 Open the plan form in the foreground dashboard. Say “Steve, first one B, second one A”.
 The badges count decisions in display order, including a final approval question when present.
@@ -4030,8 +4052,6 @@ draft. With the plan still pending, a named choice or submit while the form is c
 you to reopen it. The draft stays as it was, even if a Report reply box has focus.
 The daemon must receive the dashboard’s submission before the five-second submit ID expires.
 If it arrives too late, the plan stays pending.
-Turn off **Plan forms by voice** in Settings > Voice to
-use addressed speech for messages while filling plans by hand. It starts on.
 
 ### Act on an inbox card by voice
 

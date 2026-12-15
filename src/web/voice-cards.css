@@ -269,6 +269,9 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .review-actions > .av-foot { width: 100%; }
 .av-foot-sub b { font: 600 11px var(--mono); color: var(--working); }
 .vh-foot q { white-space: nowrap; }
+.review .vh-foot { color: var(--muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.review .vh-foot .vc-icon { width: 14px; height: 14px; color: var(--working); align-self: flex-start; margin-top: 2px; }
+.review .vh-foot q { white-space: normal; color: var(--fg); font-weight: 550; }
 .review[data-voice-question] .decision { padding: 9px 10px; gap: 6px; }
 .review[data-voice-question] .decisions { gap: 10px; }
 .review[data-voice-question] .decision-option { align-items: flex-start; }

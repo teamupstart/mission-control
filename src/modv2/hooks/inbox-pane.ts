@@ -63,6 +63,11 @@ export async function refreshInboxChords($: EngineInterface): Promise<void> {
   controller?.setChords(chords);
 }
 
+/** Reads the inbox list now, as after a pane action; nothing when the pane is not polling. */
+export function refreshInbox(): void {
+  controller?.refresh();
+}
+
 export function stopInbox(): void {
   controller?.stop();
   controller = null;

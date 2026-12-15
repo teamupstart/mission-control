@@ -1902,9 +1902,9 @@ a package ships in `node_modules`, are setup output and stay with the layer, lik
 there. Where the main checkout has an env file at the same path, the main checkout's file wins:
 
 - At the grant, the main checkout's file replaces the one the slot holds at that path, including
-  inside a layer directory. If that path is itself a layer path, such as a `.env` setup wrote
-  before the main checkout had one, the copy is not recorded as layer again. Where the lease skips
-  the main checkout's file, setup's file stays.
+  files covered by the prepared layer or a saved preservation rule. If setup wrote an env file
+  at a layer path before the main checkout had one, the new copy leaves with the lease. Where
+  the lease skips the main checkout's file, setup's file stays.
 - At return, the pool uses the lease's saved copy paths. A skipped copy leaves setup's file at
   that path in place. The record survives a restart and still identifies a copy if the source
   has been removed. Cleanup leaves tracked files and neighboring dependencies in place and
@@ -1912,10 +1912,11 @@ there. Where the main checkout has an env file at the same path, the main checko
   and keeps the slot unavailable. An interrupted return without exclusive access checks for
   remaining copies and keeps the slot unavailable while they remain.
 - For leases granted before the copy record existed, return under lease-owned slot state checks
-  the slot for untracked env files, including inside ignored directories. A matching file in the
-  main checkout cannot establish who wrote the slot's file. If any such file is present or Git
-  cannot complete the check, the pool holds the slot for recovery without deleting the file or
-  rebuilding the slot. Inspect and save any files you need outside the slot before retrying return.
+  the slot for untracked env files. Files named `.env.example` inside directories Git ignores
+  follow the normal preservation rules. A file at the same path in the main checkout cannot
+  establish who wrote the slot's file. If any other env file is present or Git cannot complete
+  the check, the pool holds the slot for recovery without deleting the file or rebuilding the
+  slot. Inspect and save any files you need outside the slot before retrying return.
 
 Each lease gets the main checkout's current env files. With the flag off, new leases skip env
 provisioning, and any copies made for an existing lease still leave on return.

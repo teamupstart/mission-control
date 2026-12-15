@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, realpath, unlink } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
+import { listIgnoredTopLevel } from "./lease-output.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
 
 /**
@@ -36,9 +37,8 @@ export interface EnvProvisionResult {
 
 export interface EnvProvisionOptions {
   /**
-   * The slot's prepared layer. A main checkout env file at or inside a layer path replaces the
-   * file the slot holds there, which setup, a claim or an earlier copy left; anywhere else, a
-   * path the slot already holds is its commit's and is skipped.
+   * The slot's prepared layer and saved preservation paths. A main checkout env file at or
+   * inside one of these paths replaces the existing file. Other existing paths are skipped.
    */
   layer?: readonly string[];
   /** The main checkout's env files, already listed by `mainCheckoutEnvFiles`. */
@@ -137,13 +137,31 @@ async function copyableSource(mainCheckout: string, mainReal: string, relative: 
   return resolved.startsWith(mainReal + sep) ? info : null;
 }
 
-/** Look inside ignored directories too: a copy made by an older lease may be hidden there. */
-export async function hasUntrackedEnvFiles(slot: string): Promise<boolean> {
+/** Look for legacy env files without treating dependency examples as lease configuration. */
+export async function hasUnrecordedEnvFiles(slot: string): Promise<boolean> {
   const result = await isolatedGit(["ls-files", "--others", "-z", "--", ":(glob)**/.env", ":(glob)**/.env.*"], slot);
-  if (!answered(result) || result.stderr || (result.stdout && !result.stdout.endsWith("\0"))) {
+  if (!answered(result) || result.stderr || result.stdout.includes("�") ||
+      (result.stdout && !result.stdout.endsWith("\0"))) {
     throw new Error("Git could not verify the slot's untracked env files");
   }
-  return result.stdout.length > 0;
+  const paths = result.stdout.split("\0").filter(Boolean);
+  if (paths.length === 0) return false;
+  if (paths.some(path => !path.endsWith("/.env.example"))) return true;
+
+  // Git can collapse a directory whose files are all ignored even if the directory itself
+  // is not ignored. Check the enclosing directory once, so an ordinary project directory's
+  // env example still needs review and a whole dependency tree needs only one Git check.
+  const ignored = new Set(await listIgnoredTopLevel(slot));
+  const verifiedDirectories = new Set<string>();
+  for (const path of paths) {
+    let directory = dirname(path);
+    while (directory !== "." && !ignored.has(directory)) directory = dirname(directory);
+    if (!verifiedDirectories.has(directory)) {
+      if (directory === "." || !(await slotIgnores(slot, `${directory}/`))) return true;
+      verifiedDirectories.add(directory);
+    }
+  }
+  return false;
 }
 
 /**
@@ -195,8 +213,7 @@ async function slotParent(slot: string, slotReal: string, relative: string): Pro
  * - Selected: ignored files whose basename is `.env` or starts with `.env.`, at any depth,
  *   never inside an ignored directory.
  * - Skipped: a symbolic link or anything else that is not a regular file, a file over 1 MiB,
- *   one the slot's commit does not ignore, and a destination outside the layer that already
- *   exists, which the slot's commit tracks.
+ *   one the slot's commit does not ignore, and an existing destination outside the supplied paths.
  * - At or inside a `layer` path, the file the slot holds is replaced.
  * - Copied with `COPYFILE_EXCL`, then given the source's mode.
  *
@@ -232,8 +249,7 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
       await slotParent(slot, slotReal, relative);
       const present = await lstatOrNull(destination);
       if (present) {
-        // Outside the layer, the slot's commit has it: not the main checkout's to give. Inside
-        // it, setup, a claim or an earlier copy left it, and the main checkout's file wins.
+        // A prepared or preserved path can be replaced by the current main checkout's file.
         if (!layer.some((path) => within(relative, path)) || present.isDirectory()) continue;
         await unlink(destination);
       }

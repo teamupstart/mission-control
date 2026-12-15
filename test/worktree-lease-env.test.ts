@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { cleanupEnvCopies, ENV_FILE_LIMIT_BYTES, isEnvFileName, provisionEnvFiles } from "../src/server/worktrees/lease-env.ts";
+import { cleanupEnvCopies, ENV_FILE_LIMIT_BYTES, hasUnrecordedEnvFiles, isEnvFileName, provisionEnvFiles } from "../src/server/worktrees/lease-env.ts";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -40,6 +40,19 @@ test("matches .env and .env.* by basename only", () => {
   assert.equal(isEnvFileName(".envrc"), false);
   assert.equal(isEnvFileName("app.env"), false);
   assert.equal(isEnvFileName("env"), false);
+});
+
+test("the legacy env scan skips examples only inside ignored directories", async () => {
+  const { slot } = fixture("lease-env-legacy-example-", { ".gitignore": IGNORES.replace("!.env.example\n", "") });
+  write(slot, "node_modules/pkg/.env.example", "PLACEHOLDER=example\n");
+  assert.equal(await hasUnrecordedEnvFiles(slot), false);
+
+  // Git may collapse a directory with only ignored files without ignoring that directory.
+  const example = write(slot, "config/.env.example", "FROM=config\n");
+  assert.equal(await hasUnrecordedEnvFiles(slot), true);
+  rmSync(example);
+  write(slot, "node_modules/pkg/.env.local", "FROM=lease\n");
+  assert.equal(await hasUnrecordedEnvFiles(slot), true);
 });
 
 test("copies .env, .env.local and a nested .env.test.local with their modes", async () => {

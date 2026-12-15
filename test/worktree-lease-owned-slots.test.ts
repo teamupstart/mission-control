@@ -265,6 +265,27 @@ test("an upgraded idle slot keeps a configured path before its first prepared la
   assert.equal((await m.release(upgraded)).outcome, "released");
 });
 
+test("an upgraded idle slot replaces a preserved env file with the current main checkout copy", async (t) => {
+  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+  const fixture = repositoryWithEnv("lease-owned-upgraded-env-");
+  const m = manager({ preservePaths: [".env.local"] });
+  const old = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "old-manual")).lease;
+  const env = join(old.path, ".env.local");
+  writeFileSync(env, "FROM=old-slot\n");
+  assert.equal((await m.release(old)).outcome, "released");
+  assert.equal(readFileSync(env, "utf8"), "FROM=old-slot\n");
+  assert.equal(onlySlot(m).preparedLayer, null);
+  writeFileSync(join(fixture.clone, ".env.local"), "FROM=main\n");
+
+  setLeaseOwned(true);
+  const upgraded = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "upgraded-manual")).lease;
+  assert.equal(upgraded.slotId, old.slotId);
+  assert.equal(readFileSync(env, "utf8"), "FROM=main\n");
+  assert.deepEqual(onlySlot(m).leaseEnvCopies, [".env.local"]);
+  assert.equal((await m.release(upgraded)).outcome, "released");
+  assert.equal(existsSync(env), false);
+});
+
 test("an upgraded active slot keeps a configured path when it returns with an unknown layer", async (t) => {
   const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const fixture = repository("lease-owned-upgraded-active-");
@@ -856,6 +877,24 @@ test("first return of a pre-upgrade preview-off lease holds an unrecorded env fi
   assert.equal((await m.release({ ...lease, slotVersion: held.version }, { ownerAuthorized: true })).outcome, "released");
   assert.equal(readFileSync(saved, "utf8"), "FROM=legacy-lease\n");
   assert.equal(readFileSync(neighbor, "utf8"), "preserved dependency");
+});
+
+test("an upgraded lease returns with its env example in an ignored dependency tree", async (t) => {
+  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+  const fixture = repository("lease-owned-env-example-upgrade-");
+  const m = manager({ preservePaths: ["node_modules"] });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "check", "legacy-check")).lease;
+  db.prepare("UPDATE worktree_slots SET lease_env_copies = NULL WHERE id = ?").run(lease.slotId);
+  const example = join(lease.path, "node_modules/pkg/.env.example");
+  mkdirSync(join(lease.path, "node_modules/pkg"), { recursive: true });
+  writeFileSync(example, "PLACEHOLDER=example\n");
+
+  setLeaseOwned(true);
+  assert.equal((await m.release(lease, { ownerAuthorized: true })).outcome, "released");
+  assert.equal(onlySlot(m).state, "available");
+  const next = leased(await acquire(m, fixture.clone, fixture.sha, "check", "next-check")).lease;
+  assert.equal(next.slotId, lease.slotId);
+  assert.equal(readFileSync(example, "utf8"), "PLACEHOLDER=example\n");
 });
 
 /** Installs `deps/a` with a shipped `deps/a/.env.example`, and `deps/newpkg` too while `lock.txt` says v2. */

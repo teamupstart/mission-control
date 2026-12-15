@@ -42,7 +42,7 @@ import {
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
-import { cleanupEnvCopies, hasUntrackedEnvFiles, mainCheckoutEnvFiles, provisionEnvFiles } from "./lease-env.ts";
+import { cleanupEnvCopies, hasUnrecordedEnvFiles, mainCheckoutEnvFiles, provisionEnvFiles } from "./lease-env.ts";
 import { ignoredSweepMode, leaseOwnedSlotState, type NativeReturnTarget, type NativeReturnRetention } from "./native-lease-return.ts";
 import {
   deleteLeaseOutput,
@@ -1783,7 +1783,7 @@ export class WorktreeManager {
     if (previous === null && !this.store.clearPreparedLayer(reservation.id, reservation.version)) {
       return refuse("transition", "prepared layer state could not be recorded");
     }
-    const envCopies = await this.provisionLeaseEnv(reservation, leaseId, pool.mainCheckoutRoot, previous ?? [], envFiles);
+    const envCopies = await this.provisionLeaseEnv(reservation, leaseId, pool.mainCheckoutRoot, [...(previous ?? []), ...keptBefore], envFiles);
     let before: string[];
     try {
       before = await listIgnoredTopLevel(reservation.path);
@@ -1879,7 +1879,7 @@ export class WorktreeManager {
       reason = "The slot has an invalid env copy record";
     } else {
       try {
-        if (!(await hasUntrackedEnvFiles(slot.path))) return null;
+        if (!(await hasUnrecordedEnvFiles(slot.path))) return null;
         reason = "This older lease has untracked env files with unknown ownership. Inspect and preserve them outside the slot before retrying return.";
       } catch {
         reason = "The slot's untracked env files could not be verified. Retry return after checking the checkout.";

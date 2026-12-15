@@ -12,12 +12,13 @@ import type {
   WorkflowJudgeRepairPolicy,
   WorkflowDraftGraph,
   WorkflowMissingPrAction,
-  WorkflowEvidenceReadinessPolicy,
 } from "@shared/workflow.ts";
 import {
   CODERABBIT_COMMAND_STATUS_NOTE,
   DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
   WORKFLOW_LIMITS,
+  WORKFLOW_EVIDENCE_READINESS_POLICIES,
+  WORKFLOW_JUDGE_EXHAUSTION_ACTIONS,
   personaChoiceLabel,
   personaChoicesForDisplay,
   sessionActionChoiceLabel,
@@ -67,11 +68,7 @@ import type { WorkflowConfirmRequest } from "./WorkflowConfirmModal.tsx";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { DeleteButton } from "../components/DeleteButton.tsx";
 import { personaRoutingLabel } from "../library/library-model.ts";
-
-type WorkflowPatch = Partial<Pick<
-  WorkflowDefinition,
-  "name" | "description" | "draft" | "completionPolicy" | "bindingDefaults" | "evidenceReadinessPolicy"
->>;
+import type { WorkflowPatch } from "./useWorkflowDraft.ts";
 
 /** How a built-in's round limit is saved, or absent where the workflow cannot take one. */
 export interface WorkflowRoundLimitControl {
@@ -90,6 +87,35 @@ export function parseRoundLimit(value: string): number | null {
     : null;
 }
 
+function WorkflowPolicyChoices<T extends string>({ legend, choices, labels, value, onChange, disabled }: {
+  legend: string;
+  choices: readonly T[];
+  labels: Record<T, { title: string; detail: string }>;
+  value: T;
+  onChange: (choice: T) => void;
+  disabled: boolean;
+}): React.JSX.Element {
+  const groupId = useId();
+  return (
+    <fieldset className="workflow-policy-choices" disabled={disabled}>
+      <legend>{legend}</legend>
+      {choices.map(choice => {
+        const { title, detail } = labels[choice];
+        const detailId = `${groupId}-${choice}`;
+        return (
+          <label key={choice}>
+            <input type="radio" name={groupId} value={choice} checked={value === choice}
+              onChange={() => onChange(choice)} aria-label={title} aria-describedby={detailId} />
+            <span>{title}
+              <small className="decision-option-detail" id={detailId}>{detail}</small>
+            </span>
+          </label>
+        );
+      })}
+    </fieldset>
+  );
+}
+
 function JudgeRepairFields({ rounds, onRounds, onRoundsBlur, exhaustion, onExhaustion, disabled }: {
   rounds: string;
   onRounds: (rounds: string) => void;
@@ -98,7 +124,6 @@ function JudgeRepairFields({ rounds, onRounds, onRoundsBlur, exhaustion, onExhau
   onExhaustion: (action: WorkflowJudgeRepairPolicy["exhaustion"]) => void;
   disabled: boolean;
 }): React.JSX.Element {
-  const detailId = useId();
   return (
     <>
       <label>Maximum repair rounds per judge
@@ -111,25 +136,17 @@ function JudgeRepairFields({ rounds, onRounds, onRoundsBlur, exhaustion, onExhau
           Enter a whole number from {WORKFLOW_LIMITS.repairRoundsMin} through {WORKFLOW_LIMITS.repairRoundsMax}.
         </p>
       )}
-      <fieldset className="workflow-judge-exhaustion" disabled={disabled}>
-        <legend>When a judge reaches its limit</legend>
-        <label>
-          <input type="radio" name="judge-exhaustion" checked={exhaustion === "skip"}
-            onChange={() => onExhaustion("skip")} aria-label="Skip this judge and continue"
-            aria-describedby={`${detailId}-skip`} />
-          <span>Skip this judge and continue
-            <small className="decision-option-detail" id={`${detailId}-skip`}>Leave this judge out for the rest of the run.</small>
-          </span>
-        </label>
-        <label>
-          <input type="radio" name="judge-exhaustion" checked={exhaustion === "pause"}
-            onChange={() => onExhaustion("pause")} aria-label="Pause and let me decide"
-            aria-describedby={`${detailId}-pause`} />
-          <span>Pause and let me decide
-            <small className="decision-option-detail" id={`${detailId}-pause`}>Wait for your decision before continuing.</small>
-          </span>
-        </label>
-      </fieldset>
+      <WorkflowPolicyChoices
+        legend="When a judge reaches its limit"
+        choices={WORKFLOW_JUDGE_EXHAUSTION_ACTIONS}
+        labels={{
+          skip: { title: "Skip this judge and continue", detail: "Leave this judge out for the rest of the run." },
+          pause: { title: "Pause and let me decide", detail: "Wait for your decision before continuing." },
+        }}
+        value={exhaustion}
+        onChange={onExhaustion}
+        disabled={disabled}
+      />
     </>
   );
 }
@@ -275,20 +292,20 @@ export function WorkflowSettingsFields({
             {judgeLimits && <DraftJudgeRepairFields workflow={workflow} readOnly={readOnly} onUpdate={onUpdate} />}
           </>
         )}
-      <label>Evidence preflight
-        <Tooltip label="Criterion mapped pauses structurally incomplete evidence before any Persona or Check attempt">
-          <select
-            disabled={readOnly}
-            value={workflow.evidenceReadinessPolicy}
-            onChange={(event) => onUpdate({
-              evidenceReadinessPolicy: event.target.value as WorkflowEvidenceReadinessPolicy,
-            })}
-          >
-            <option value="off">Off</option>
-            <option value="criterion_mapped_v1">Criterion mapped</option>
-          </select>
-        </Tooltip>
-      </label>
+      <WorkflowPolicyChoices
+        legend="Evidence preflight"
+        choices={WORKFLOW_EVIDENCE_READINESS_POLICIES}
+        labels={{
+          off: { title: "Off", detail: "Evidence gaps are advisory. Review can start." },
+          criterion_mapped_v1: {
+            title: "Criterion mapped",
+            detail: "Pause before any Persona or Check runs if a criterion lacks required evidence.",
+          },
+        }}
+        value={workflow.evidenceReadinessPolicy}
+        onChange={evidenceReadinessPolicy => onUpdate({ evidenceReadinessPolicy })}
+        disabled={readOnly}
+      />
       <label>Final gate
         <Tooltip label="An extra approval this workflow must clear before it completes">
           <select disabled={readOnly} value={workflow.completionPolicy.kind} onChange={(event) => onUpdate({ completionPolicy: event.target.value === "none" ? { kind: "none" } : { kind: "inspector", onFindings: "restart_workflow", missingPrAction: "wait" } })}>

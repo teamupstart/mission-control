@@ -1,8 +1,6 @@
 // The mod's `$.state` contract, named in `plugin.json` as `types`. The engine holds every `$.state`
-// key the hooks module names to it. A script file with no top-level import or export, so it ships
-// beside the bundle as it is. The shapes are structural copies of `MissionStatus` (hooks/status.ts)
-// and `Visibility` (hooks/visibility.ts); `atom(...)` in hooks/register.ts takes values of those types,
-// so the compiler fails there if the two drift.
+// key the hooks module names to it. The build expands inline type imports because Claude validates
+// the packaged declaration in isolation.
 //
 // Each key is `Shaped`: bump the atom's `shape` tag when a value's shape changes, and a hot reload
 // reads the old value as absent instead of handing new code an old shape.

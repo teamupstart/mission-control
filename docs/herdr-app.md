@@ -97,7 +97,7 @@ colours), `repo #number` and, while the pull request is open, its CI ("checks pa
 failing", "checks running"). A merged or closed pull request says so instead. A click opens it in the
 browser and leaves the terminal alone. The tree's `prs` come from the inbox item's `prs`, which the
 daemon reads from the task's per-repository records and the session's live state. An older daemon
-sends only `pr`, which is listed without a state.
+sends only `pr`; `mctl` then takes its state from the live session that watches it (`/api/sessions`), or calls it open when it reports checks, and lists it without a state otherwise (a merged or closed pull request of an ended session).
 
 A task with an after-work run then shows one folded line: the Workflow, "Round 2 of 3" and the
 stage it is on ("Review (2/4)"). A click unfolds it into the round meter (a pip per round the run may

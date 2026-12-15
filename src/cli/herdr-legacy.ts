@@ -71,6 +71,7 @@ export async function readResidents(io: Pick<CliIo, "env" | "fetch">): Promise<L
   return { residents: treeResidents(profiles.sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : 1))), canStart: false };
 }
 
+type PullRequestState = "open" | "merged" | "closed";
 type RunStages = Pick<NonNullable<HomeDispatchInboxItem["run"]>, "stages" | "stageIndex">;
 
 /** Tasks whose run is looked up for its stages: a handful of rows, so a tree read stays a few calls. */
@@ -118,6 +119,36 @@ export function withRunStages(inbox: HomeDispatchInbox, stages: ReadonlyMap<stri
   return { ...inbox, items: inbox.items.map((item) => (item.run && stages.has(item.taskId) ? { ...item, run: { ...item.run, ...stages.get(item.taskId) } } : item)) };
 }
 
+/**
+ * The state of each pull request a live session is watching, by its URL, from `GET /api/sessions`.
+ * An older inbox names a task's pull request and its checks but not whether it is open, merged or
+ * closed; the session that watches it does. A pull request no live session watches stays unknown.
+ */
+export async function readPullRequestStates(io: Pick<CliIo, "env" | "fetch">): Promise<Map<string, PullRequestState>> {
+  const found = new Map<string, PullRequestState>();
+  const listed = await readDaemon(io, "/api/sessions", READ_TIMEOUT_MS);
+  const rows = listed.ok ? listed.body : null;
+  if (!Array.isArray(rows)) return found;
+  for (const row of rows as Array<{ prUrl?: unknown; prState?: unknown }>) {
+    if (typeof row.prUrl === "string" && (row.prState === "open" || row.prState === "merged" || row.prState === "closed")) found.set(row.prUrl, row.prState);
+  }
+  return found;
+}
+
+/** The inbox with each single pull request's state put on its item as `prs`, as an up-to-date daemon sends it. */
+export function withPullRequestStates(inbox: HomeDispatchInbox, states: ReadonlyMap<string, PullRequestState>): HomeDispatchInbox {
+  return {
+    ...inbox,
+    items: inbox.items.map((item) => {
+      if (!item.pr || item.prs) return item;
+      // The daemon reports checks only while the pull request is open, so checks alone say "open".
+      const state = states.get(item.pr.url) ?? (item.pr.checks ? "open" : undefined);
+      if (!state) return item;
+      return { ...item, prs: [{ number: item.pr.number, url: item.pr.url, repoName: item.repoName ?? "", state, checks: item.pr.checks }] };
+    }),
+  };
+}
+
 /** A small stable counter from the tree's content, so two separate `mctl` runs agree on "unchanged". */
 function seqOf(tree: Omit<HerdrTree, "seq">): number {
   const text = JSON.stringify(tree);
@@ -148,7 +179,8 @@ export async function readLegacyTree(io: Pick<CliIo, "env" | "fetch">, since: nu
     const inbox = await readInbox(io);
     if (!inbox.ok) return inbox;
     stages ??= await readRunStages(io, inbox.value);
-    const tree = legacyTree(withRunStages(inbox.value, stages), dashboardUrl, await readResidents(io));
+    const withStages = withRunStages(inbox.value, stages);
+    const tree = legacyTree(withPullRequestStates(withStages, await readPullRequestStates(io)), dashboardUrl, await readResidents(io));
     if (since === null || tree.seq !== since || Date.now() + POLL_MS >= deadline) return { ok: true, value: tree };
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }

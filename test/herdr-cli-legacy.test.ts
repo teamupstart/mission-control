@@ -209,3 +209,31 @@ test("a task with no session, or whose run cannot be read, has no pipeline and n
   assert.equal(await runCli(["herdr", "tree"], broken.io), 0);
   assert.deepEqual(HerdrTreeSchema.parse(JSON.parse(broken.out.join(""))).groups[0]!.tasks[0]!.stages, []);
 });
+
+const PR_URL = "https://github.com/acme/app/pull/7";
+const prTask = (pr: { checks: string | null }) => ({ ...WAITING_ITEM, pending: undefined, state: "running", pr: { number: 7, url: PR_URL, ...pr } });
+
+/** The older daemon, serving the live sessions the way `GET /api/sessions` does. */
+function daemonWithPrs(item: unknown, sessions: unknown) {
+  const run = olderDaemon({ ...INBOX, items: [item], needsYou: [] });
+  const base = run.io.fetch!;
+  run.io.fetch = async (url, init) => (new URL(url).pathname === "/api/sessions" ? new Response(JSON.stringify(sessions), { status: 200 }) : base(url, init));
+  return run;
+}
+
+async function pullRequestsOf(run: ReturnType<typeof olderDaemon>) {
+  assert.equal(await runCli(["herdr", "tree"], run.io), 0);
+  return HerdrTreeSchema.parse(JSON.parse(run.out.join(""))).groups[0]!.tasks[0]!.prs;
+}
+
+test("a pull request takes its state from the live session that watches it", async () => {
+  for (const state of ["open", "merged", "closed"]) {
+    const prs = await pullRequestsOf(daemonWithPrs(prTask({ checks: null }), [{ prUrl: PR_URL, prState: state }]));
+    assert.deepEqual(prs.map((pr) => pr.state), [state]);
+  }
+});
+
+test("with no session watching it, a pull request that reports checks is open, and one without stays unknown", async () => {
+  assert.deepEqual((await pullRequestsOf(daemonWithPrs(prTask({ checks: "passing" }), []))).map((pr) => pr.state), ["open"]);
+  assert.deepEqual((await pullRequestsOf(daemonWithPrs(prTask({ checks: null }), []))).map((pr) => pr.state), [null]);
+});

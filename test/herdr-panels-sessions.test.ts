@@ -352,13 +352,13 @@ test("a click on a pull request opens it in the browser and not the session; onl
 test("a healthy run is one folded line; a click unfolds the round meter and the stages, and the fold is remembered", async () => {
   const shared = new Map<string, unknown>();
   const p = await open([group("mc", "/w/mc", [runTask("a1")])], { shared });
-  assert.ok(p.texts().includes("no-mistakes · r2 of r3 · Review (2/3)"));
+  assert.ok(p.texts().includes("no-mistakes · Round 2 of 3 · Review (2/3)"));
   assert.equal(p.drawn.includes("pipeline-a1"), false);
 
   p.handlers.get("fold-a1")!({}, p.cx);
   p.render();
   assert.ok(p.drawn.includes("pipeline-a1"));
-  assert.ok(p.texts().includes("r2 of r3"));
+  assert.ok(p.texts().includes("Round 2 of 3"));
   assert.deepEqual(p.drawn.filter((id) => id.startsWith("pip-a1-")), ["pip-a1-0", "pip-a1-1", "pip-a1-2"]);
   assert.deepEqual(p.drawn.filter((id) => id.startsWith("arrow-a1-")), ["arrow-a1-1", "arrow-a1-2"], "an arrow joins each stage to the next");
   const texts = p.texts();

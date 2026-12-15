@@ -113,7 +113,7 @@ export function taskLine(item: HomeDispatchInboxItem): string {
 }
 
 /**
- * The third line of a Sessions row: the after-work Workflow and its round, "r1 of r15", out of the
+ * The third line of a Sessions row: the after-work Workflow and its round, "Round 1 of 15", out of the
  * repair budget as the dashboard's round line counts it. Round 1 is shown too: it is the number
  * that says how much of the budget a run has left.
  */
@@ -121,7 +121,7 @@ export function afterWorkLine(item: HomeDispatchInboxItem): string {
   const run = item.run;
   const name = run?.slug ? run.slug : "No after-work";
   if (!run?.step) return name;
-  return [name, run.of ? `r${run.step} of r${run.of}` : `r${run.step}`].join(" · ");
+  return [name, run.of ? `Round ${run.step} of ${run.of}` : `Round ${run.step}`].join(" · ");
 }
 
 /** The after-work run's stages for the row's pipeline; none until a run with a stage list starts. */
@@ -138,7 +138,7 @@ export function taskStages(item: HomeDispatchInboxItem): HerdrTreeStage[] {
 
 /**
  * The after-work run's place in its repair budget, counted as the dashboard's round line is: the
- * denominator is the budget itself ("r1 of r15"), since a run is blocked once its round passes it,
+ * denominator is the budget itself ("Round 1 of 15"), since a run is blocked once its round passes it,
  * so the last round it can spend is that number.
  */
 export function taskRounds(item: HomeDispatchInboxItem): HerdrTreeRounds | null {

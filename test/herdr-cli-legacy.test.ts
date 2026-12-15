@@ -187,13 +187,13 @@ function daemonWithRun(sessions: unknown) {
   return run;
 }
 
-test("a finished run's pipeline is read the way the dashboard reads it, and its round reads r1 of r15", async () => {
+test("a finished run's pipeline is read the way the dashboard reads it, and its round reads Round 1 of 15", async () => {
   const run = daemonWithRun([{ sessionId: "s-1", taskId: "task-1" }]);
   assert.equal(await runCli(["herdr", "tree"], run.io), 0);
   const task = HerdrTreeSchema.parse(JSON.parse(run.out.join(""))).groups[0]!.tasks[0]!;
   assert.deepEqual(task.stages.map((stage) => stage.tone), ["passed", "passed", "passed"], "the inbox sent none, the run's detail has three");
   assert.deepEqual(task.rounds, { current: 1, total: 15 });
-  assert.equal(task.afterWork, "no-mistakes-review-high-rigor · r1 of r15");
+  assert.equal(task.afterWork, "no-mistakes-review-high-rigor · Round 1 of 15");
 });
 
 test("a task with no session, or whose run cannot be read, has no pipeline and no error", async () => {

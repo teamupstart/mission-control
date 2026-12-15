@@ -91,19 +91,23 @@ draft and fills **Repo**, **Task**, **Kind** (also called “ship type”) and e
 **Labels**. Say “label it auth” to add a new label. Only indexed primary repositories are
 offered. Additional repositories, attachments and advanced controls stay manual.
 
-A highlighted field needs clarification. Say the correction or edit it yourself. Manual
-changes take precedence over a reply already in flight. Say “send it” on its own for
-**Dispatch now** or **Schedule after dependencies**, whichever the draft shows. Say
-“Add to backlog” on its own when that button is available. The normal keyboard shortcut
-and buttons still work.
+A request like “Dispatch fix login in demo repo using GPT Sol 6.2 at high effort” also
+sets **Model** and **Effort**. Dispatch looks up the spoken name in the same catalog as
+the Model picker and selects the compatible agent when the match is unique. Include
+the harness in the request if it offers a model also available on another harness,
+for example “GPT 5.6 Sol on Codex”. Effort must be available for the model that will
+launch. Follow up with “actually use medium effort” to change only **Effort**.
 
-“Dispatch fix login in demo repo, kind bugfix, and send it” can start a two-second
-countdown when the draft is ready. See
-[how to stop or correct a voice submission](voice.md#stopping-or-correcting-a-submission).
+**Check Model** or **Check Effort** means Dispatch needs clarification. A rejected
+model-and-effort pair leaves both selections in place. Repeat the pair to correct both
+together. If a highlighted field blocks a voice send, say the correction or edit the
+field in the retained draft, then send again. Manual changes take precedence over a
+reply already in flight. See [Sending Dispatch by voice](voice.md#sending-dispatch-by-voice)
+for the spoken commands and countdown.
 
-If Dispatch cannot confirm a submission, the retained draft
-cannot submit again. Check Fleet and the backlog for the original task, then clear the draft
-before starting a new one. A confirmed refusal leaves the draft available to retry.
+If Dispatch attempts a task write and cannot confirm its outcome, it keeps the draft and
+disables resubmission. Check Fleet and the backlog for the original task before clearing
+the draft. A confirmed refusal leaves the draft available to retry.
 Voice fill remains scoped to the ordinary single-task draft.
 
 ## The guided pass

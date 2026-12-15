@@ -30,7 +30,7 @@ interface Adapter {
   resumed: boolean;
   fields(): Projection[];
   actions(): VoiceFormAction[];
-  apply(changes: Changes, speech: string | null, preview?: string): string[];
+  apply(changes: Changes, speech: string | null, preview?: string, uncertain?: readonly string[]): string[];
   reveal(fields: string[]): void;
   feedback(value: Feedback | null): void;
   countdownVisible?(): boolean;
@@ -262,7 +262,7 @@ export class VoiceFormClient {
         if (undo.version === field.version) rollback[field.id] = undo.before;
         b.undo.delete(field.id);
       }
-      this.apply(() => { adapter.apply(rollback, null); });
+      this.apply(() => { adapter.apply(rollback, null, `${instance}:${message.capture}`); });
       if (kind === "restore") return this.close();
       if (this.binding !== b || !this.adapter) return;
       b.feedback = { ...b.feedback, finalOnly, status: "listening", unsure: [] };
@@ -287,12 +287,13 @@ export class VoiceFormClient {
     const { changes, unsure } = currentFormChanges(before, message);
     this.apply(() => {
       const preview = message.speculative === null ? undefined : `${instance}:${message.speculative}`;
-      unsure.push(...adapter.apply(changes, message.speech, preview));
+      unsure.push(...adapter.apply(changes, message.speech, preview, unsure));
       adapter.reveal([...Object.keys(changes), ...unsure]);
     });
     if (this.binding !== b || !this.adapter) return;
     const after = this.read(this.adapter);
     const warnings = new Set(b.feedback.unsure);
+    for (const id of Object.keys(changes)) warnings.delete(id);
     for (const field of after.snapshot.fields) {
       const old = before.snapshot.fields.find(candidate => candidate.id === field.id);
       if (!old || field.version === old.version) continue;
@@ -438,11 +439,12 @@ export class VoiceFormClient {
     }
   }
 
-  edited(id: string) {
+  edited(id: string, related: readonly string[] = []) {
     const b = this.binding;
     if (!b) return;
     this.stop();
     this.versions.edited(id);
+    for (const key of related) this.versions.edited(key);
     if (!b.feedback.unsure.includes(id)) return;
     b.feedback = { ...b.feedback, unsure: b.feedback.unsure.filter(key => key !== id) };
     this.adapter?.feedback(b.feedback);

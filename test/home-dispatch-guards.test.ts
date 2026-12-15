@@ -246,7 +246,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The oracle pins Voice off for stable listener state. GET /api/feature-flags reflects that
   // override. The default-on spoken replies flag exposes the two speaker routes and /mcp/spoken-reply.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "02ac214a3340e4276aed8c301ecc0f0ce23147b4b157fb3efe3efcbfe85b721e");
+    "821120d8186c968aa576f11ce098fadfa603888204e0dbd8ac13c72d149b8551");
 });
 
 function sourceFiles(dir: string): string[] {

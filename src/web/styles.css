@@ -16333,7 +16333,7 @@ select:not([multiple]) option:focus-visible {
   background: var(--panel-2);
 }
 
-/* The title bar's Inbox mark (the `inbox-title-bar` preview): the bar's last control, a 30px
+/* The title bar's Inbox mark (the `inbox-title-bar` flag): the bar's last control, a 30px
    round button whose ring splits the asks into blocking (amber) and still working (blue), with
    the action total badged at its top right and the unread reports at its bottom right. Never
    compacted by the ladder: it has no words to shed, and the badges are what it is for. */
@@ -46616,7 +46616,7 @@ button.vi { cursor: pointer; }
 .headless-setup-foot p { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 11.5px; }
 .headless-setup > div > .setup-launch-notice { margin: 0 12px 10px; }
 
-/* The `inbox-title-bar` preview's pointer from the alert popover to Settings > Inbox, in the
+/* The `inbox-title-bar` flag's pointer from the alert popover to Settings > Inbox, in the
    place of the "Agent reports are listed in the inbox" switch it replaces. */
 .alert-inbox-link {
   margin: 0;

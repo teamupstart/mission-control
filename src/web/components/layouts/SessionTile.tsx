@@ -130,7 +130,7 @@ export function SessionTile({
   /**
    * Open what this session is asking, from its ask flags (`review`, `N questions open`). The
    * caller decides where: the Inbox on the session's first pending item under the
-   * `inbox-title-bar` preview, the session's review queue without it. Absent, the flags are labels.
+   * `inbox-title-bar` flag, the session's review queue without it. Absent, the flags are labels.
    */
   onOpenAsks?: () => void;
   onComplete?: () => void;

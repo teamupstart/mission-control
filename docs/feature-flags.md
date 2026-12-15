@@ -9,19 +9,17 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
-[Workflow recovery from sessions](workflows.md#recovery-from-a-session-preview) (`workflow-session-recovery`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
 [Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`) and
 [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) (`lease-owned-slot-state`) and
-[Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) and
 [Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
 [Achievements](achievements.md) (`achievements`), [Copilot](copilot.md) (`copilot`),
-[Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`),
-[Workflow history retention](workflows.md#retention-history-exports-and-workflow-health),
-[Voice addressing](voice.md) (`voice`),
+[Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`) and
+[Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
+The voice flags [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`),
 [Voice card fill without a name](voice.md#card-fill-without-a-name-preview) (`voice-card-fill`),
@@ -31,13 +29,23 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Speaker overlay](voice.md#speaker-overlay-preview) (`voice-speaker-overlay`) and
 [Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) are on by default.
 See [Voice is on by default](#voice-is-on-by-default) for what that does and does not start.
+The inbox flags [Inbox in the title bar](attention-and-alerts.md#inbox-in-the-title-bar) (`inbox-title-bar`),
+[Inbox file previews](attention-and-alerts.md) (`inbox-file-previews`) and
+[Did not start in the inbox](attention-and-alerts.md#did-not-start) (`inbox-launch-failures`) are on by default.
+The workflow flags [Live review for ensemble winners](ensembles.md#the-workflow-handoff) (`ensemble-live-review`),
+[Workflow decision recording](workflows.md#operator-decision-cutoff) (`workflow-decision-recording`),
+[Workflow recovery from sessions](workflows.md#recovery-from-a-session) (`workflow-session-recovery`),
+**Workflow Persona model fallback** (`workflow-persona-model-fallback`),
+[Persona repository access](#persona-repository-access) (`persona-repository-access`) and
+[Inspector review recovery](inspector-and-shipping.md#recover-an-exhausted-review-allowance) (`inspector-review-recovery`)
+are on by default. See [Inbox and workflow flags on by default](#inbox-and-workflow-flags-on-by-default).
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
 are always on.
 
 **Local Inspector** (`local-inspector-opt-in`) exposes the pre-PR workflow stage, its Command
 tuning and the Local review setting in GitHub Inspector. It uses the repository workload
-independently of the Persona repository access preview. Turning the flag off hides its authoring
+independently of the Persona repository access flag. Turning the flag off hides its authoring
 controls and skips the stage when a saved workflow reaches it. It is an
 [opt-in flag](#opt-in-flags): only its own switch turns it on. Its id moved from
 `local-inspector`, now retired, so the upgrade that introduced it switched it off for every
@@ -324,6 +332,49 @@ runs that are eligible for cleanup. Operators can select the legacy policy by tu
 **Workflow history retention** under **Settings > Feature flags > Advanced**.
 See [workflow retention safeguards](workflows.md#retention-history-exports-and-workflow-health).
 
+### Inbox and workflow flags on by default
+
+In December 2026 the operator moved nine previews to `default-on`: the inbox flags
+`inbox-title-bar`, `inbox-file-previews` and `inbox-launch-failures`, and the workflow flags
+`ensemble-live-review`, `workflow-decision-recording`, `workflow-session-recovery`,
+`workflow-persona-model-fallback`, `persona-repository-access` and `inspector-review-recovery`.
+Each keeps its flag and its off switch, now under **Settings > Feature flags > Advanced**. There is
+no migration: resolution reads the new stage.
+
+- **An install that never chose** gets all nine on the first start after the upgrade, whether or
+  not **Enable all feature flags** or **Alpha updates** is on. For operators on alpha or with
+  Enable all on, only `inspector-review-recovery` changes, because it was the one opt-in preview.
+- **An explicit off stays off.** A flag switched off before the upgrade, including one switched
+  off while Enable all was on, keeps its stored off and still counts in Advanced's **turned off**.
+- **The inbox on first open.** The title bar's **to answer**, **snoozed** and **to read** segments
+  give way to the [Inbox mark](attention-and-alerts.md#inbox-in-the-title-bar), <kbd>i</kbd> opens
+  the Inbox, Settings > Inbox appears, checkout links in questions open over the inbox, and open
+  launch failures are listed in a **Did not start** section. The daemon copies the old **Agent
+  reports are listed in the inbox** switch into the Reports category once, at that first start,
+  so turning reports out of the inbox carries over. A mute does not: under the flag a mute
+  silences notifications only, so the unread reports of agents muted before the upgrade are
+  listed again. Dismiss them or turn the Reports category off. The operator chose this over a
+  one-time migration of mutes. A [What's new card](ui.md#whats-new-cards), **One Inbox in the title
+  bar**, announces the change from 2.6.0 while the flag is on, says that muted agents' reports are
+  listed again, and offers a shortcut to Settings > Inbox; a new installation skips it.
+- **Workflow Persona model fallback** resumes, at that first start, submissions already blocked
+  by a confirmed Claude usage limit, so those reviews continue on Codex, with Codex's
+  configured Persona model, without a click. Switch the flag off before upgrading to keep them
+  blocked.
+- **Workflow recovery from sessions** sends one hidden note to the live session that owns a run
+  blocked with a recovery move the next time that run is evaluated, once per stop.
+- **Persona repository access** grants nothing by itself: every Persona stays at **No repository
+  access** until an operator chooses **Read-only repository access** and publishes a new workflow
+  version. A read grant that was published while the flag resolved on (through Enable all, say)
+  and later left blocked because the flag resolved off becomes live again, so a retried run of
+  that version reads the captured checkout. A read-enabled reviewer gets read-only, scrubbed
+  access to the submission's captured checkout through the repository MCP tools only, and its
+  content reaches that reviewer's model provider. Switch the flag off to keep every reviewer
+  prompt-only.
+- **Inspector review recovery**, **Live review for ensemble winners** and **Workflow decision
+  recording** only make a control available. Nothing runs until the operator uses it, and a Live
+  handoff still needs Live delivery and **Workflows act** trust.
+
 ### Recorded exception: 23 previews retired without a default-on release
 
 In December 2026 the operator retired 23 previews straight from `preview`, without a
@@ -441,23 +492,25 @@ authority require an operator. Each new feature flag declares its session policy
 | `achievements` | default-on | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
 | `copilot` | default-on | The Copilot system resident and its docs lookup routes. On, the daemon's supervisor starts Copilot's one live run when the daemon starts, relaunches it when it ends, and restarts it on new settings. The `builtin:copilot` profile is listed and launchable by that supervisor alone, the Residents page shows its **Copilot** section, and its overrides routes (`/api/residents/profiles/builtin:copilot/overrides`) serve it. The lookup routes are `POST /mcp/copilot/docs/search` and `POST /mcp/copilot/docs/read`, behind `copilot_search_docs` and `copilot_read_doc`. Off, the supervisor stops relaunching and ends the live run when it is next idle, the profile is neither listed nor launchable, the section is not shown, and the overrides and lookup routes answer 404. `GET /api/copilot/status` answers either way and reports whether the flag is on. Not gated: the generated knowledge digest and `dist/copilot/docs-index.json`, which every build carries. Copilot itself can never switch the flag off | [Copilot](copilot.md) |
 | `outcome-ledger` | preview | The outcome ledger's completion write (one `task_outcomes` row per task completion, from both writers of `done`), the durable `session_retro_corrections` signal and its 180-day startup prune, the retro report route (`POST /mcp/retros/outcome`, behind `report_retro_outcome`), and `GET /api/outcomes`, `GET /api/outcomes/:id` and `GET /api/lessons`. Off, nothing is written, the routes answer 404, and completion behaves as before. Not gated: the schema 121 and 122 migrations that create the empty tables, the `report_retro_outcome` tool and its launch grant, the retro skill's reporting step, and the review id on a waited `request_plan_decisions` result | [Outcome ledger](outcome-ledger.md) |
-| `inbox-title-bar` | preview | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview), [Inbox in the title bar (preview)](attention-and-alerts.md#inbox-in-the-title-bar-preview) |
+| `inbox-title-bar` | default-on | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories](attention-and-alerts.md#inbox-categories), [Inbox in the title bar](attention-and-alerts.md#inbox-in-the-title-bar) |
 | `enterprise-packages` | preview | The Recommended packages section under each agent in Settings > Setup > Agent CLIs, read from `MISSION_HOME/enterprise-packages.json` or the bundled `config/enterprise-packages.json`, and the catalog error line. Off, no section or error renders and the catalog is not read. Nothing is fetched over the network either way | [Enterprise package recommendations](enterprise-packages.md) |
-| `inbox-file-previews` | preview | Opens checkout links in questions and plans over the inbox. Off, links open the session’s Files tab. | [Attention inbox](attention-and-alerts.md) |
-| `inbox-launch-failures` | preview | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start (preview)](attention-and-alerts.md#did-not-start-preview) |
+| `inbox-file-previews` | default-on | Opens checkout links in questions and plans over the inbox. Off, links open the session’s Files tab. | [Attention inbox](attention-and-alerts.md) |
+| `inbox-launch-failures` | default-on | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start](attention-and-alerts.md#did-not-start) |
 | `session-scoped-skills` | default-on | The private per-session skill folder for Claude, Codex, Pi and Gemini sessions Mission Control launches or resumes: Claude's `--add-dir` on terminal launch and resume and `additionalDirectories` on SDK launch, relaunch and restore, with the one-time Claude folder-trust record for the folder root; Codex's `skills/extraRoots/set` call on SDK launch and restore, and its private `CODEX_HOME` on terminal launch and resume; Pi's `--skill` on terminal launch and resume and `additionalSkillPaths` on SDK launch; Antigravity's private `--gemini-dir` with a real `skills` folder; the required-skill gate's per-session answer; the removal of Mission Control's links from the global skills folders of every harness with per-session delivery, with the one-time attention-inbox notice; and the Settings > Skills switch that writes them back. Off, no folder is made, the global links are written as before, and launches and gates are unchanged; a running session keeps the folder it started with. Not gated: updating and sweeping folders that already exist | [Session-scoped skills](skills-and-settings.md#session-scoped-skills) |
 | `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
 | `lease-owned-slot-state` | preview | Native pool slots keep only their prepared layer between leases: every other top-level ignored entry is deleted at return and before a reused slot's next lease, the prepared-layer record and its self-healing, the skipped legacy Go scan for checks, the main checkout's Git-ignored `.env` files copied into every lease as lease output, and **Rebuild layer** with each slot's layer in Settings > Worktrees; automatic rebuild and replacement of lease-free quarantined slots, quarantined slots left out of pool capacity, the archive hold for task slots and the pool rebuild notice; and proved check runs reporting their own result when hand-back fails. On, it takes precedence over `pooled-ignored-sweep` for native slots; disposable Git checkouts keep the sweep. Off, native slots follow the sweep, quarantines wait for an operator, stored layer records and rebuild history are kept | [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) |
 | `automatic-worktree-cleanup` | preview | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the settings keys `worktrees.automaticCleanup.mode`, `.holdDays` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) |
-| `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
-| `workflow-session-recovery` | preview | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session-preview) |
+| `workflow-decision-recording` | default-on | Direct decision recording in the desktop run's Intent tab and its write endpoint. Off, the control is hidden and the endpoint answers 403 | [Workflow decisions](workflows.md#operator-decision-cutoff) |
+| `workflow-session-recovery` | default-on | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
-| `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
+| `inspector-review-recovery` | default-on | One operator grant per exhausted GitHub pull request. Off, the grant route answers 404 | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance) |
+| `ensemble-live-review` | default-on | The **Live** delivery mode for the Workflow handoff to a confirmed ensemble winner, in Ensemble dispatch and on external bindings. Off, Live is refused and Preview with Manual remains | [The Workflow handoff](ensembles.md#the-workflow-handoff) |
+| `persona-repository-access` | default-on | The Persona editor's **Read-only repository access** control, saving and publishing a read grant, and dispatching a read-enabled reviewer against the captured checkout. Off, a read grant is refused and a read-enabled reviewer blocks before it can read the checkout; published grants and audit history stay readable | [Persona repository access](#persona-repository-access) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
-| `workflow-persona-model-fallback` | preview | Continue a workflow Persona review on Codex after Claude account usage exhaustion, including eligible blocked submissions | [Workflows](workflows.md) |
+| `workflow-persona-model-fallback` | default-on | Continue a workflow Persona review on Codex after Claude account usage exhaustion, including eligible blocked submissions | [Workflows](workflows.md) |
 | `resident-model-fallback` | preview | The fallback harness, model and effort in the resident profile editor, the launch-time move to the fallback when the primary harness is missing or signed out, and the mid-run move when the primary reports usage exhaustion. Off, a stored fallback is kept but ignored at launch and turn end; a run already on its fallback keeps its chip and still returns to its primary | [Residents](residents.md#model-fallback-preview) |
 | `voice` | default-on | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, the Setup panel's Voice family, and [voice practice](voice.md#voice-practice) (`#/voice/practice`, its tour rows and its start route; its stop route stays open). A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
 | `voice-local-holds` | default-on | The macOS desktop sends dedicated Push-to-talk edges to its native listener over stdin. The daemon checks the completed hold against its current capture grant. | [Voice addressing](voice.md#direct-push-to-talk) |
@@ -489,7 +542,14 @@ the tabs, and the list and pane stacking below 800 px.
 `e2e/specs/inbox-stuck.spec.ts` checks the Stuck section: a stalled session's row, its count in
 **to answer**, Continue reaching the agent, Mark done opening the Complete dialog, the row leaving when the session works,
 Dismiss holding across a reload, and a queue-only row without Mark done.
-`e2e/specs/inbox-rules.spec.ts` checks the `inbox-title-bar` preview: a category turned off leaving the list and its counts, a Stuck row snoozed onto Snoozed, coming back on its own and through **Show now**, a Stuck rule dismissed for good, and a report dismissed with its replacements. `e2e/specs/inbox-title-bar.spec.ts` checks the Inbox mark, its figures and held state, the bubbles against the Board's columns, the <kbd>i</kbd> key and its stand-downs, focus on open and close, and every route into an ask.
+`e2e/specs/inbox-default-on.spec.ts` checks the inbox flags' shipped default: an untouched install
+has the Inbox mark, <kbd>i</kbd> and Settings > Inbox, Advanced lists the three on, an off reaches a
+second window without a reload, and an upgraded install keeps reports out of the inbox.
+`test/inbox-flags-default-on.test.ts` and `test/workflow-flags-default-on.test.ts` check that an
+untouched install resolves each of the nine flags on and an explicit off resolves off, with or
+without Enable all. The e2e `daemon` fixture seeds an off for the three inbox flags so older
+specs keep the title bar they were written against; see [e2e/README.md](../e2e/README.md).
+`e2e/specs/inbox-rules.spec.ts` checks the `inbox-title-bar` flag: a category turned off leaving the list and its counts, a Stuck row snoozed onto Snoozed, coming back on its own and through **Show now**, a Stuck rule dismissed for good, and a report dismissed with its replacements. `e2e/specs/inbox-title-bar.spec.ts` checks the Inbox mark, its figures and held state, the bubbles against the Board's columns, the <kbd>i</kbd> key and its stand-downs, focus on open and close, and every route into an ask.
 `e2e/specs/task-shaping-settings.spec.ts` covers its Settings category, which follows the flag
 in every open window.
 `e2e/specs/reports-noise-controls.spec.ts` checks the report noise controls: guidance saved in
@@ -531,9 +591,9 @@ and the palette.
 
 ## Persona repository access
 
-The `persona-repository-access` preview enables the Persona editor control and repository
-review dispatch. If the preview is off when a queued or retried read-enabled reviewer is
-dispatched, the run blocks before that reviewer can access the checkout. Published grants
+The `persona-repository-access` flag is on by default. It enables the Persona editor control and
+repository review dispatch. If an operator switches it off, a queued or retried read-enabled
+reviewer that is dispatched blocks before it can access the checkout. Published grants
 and audit history remain readable. Publish a new workflow version after granting or
 removing read access. [Workflow instructions](workflows.md#give-a-persona-read-access-to-the-submitted-checkout)
 

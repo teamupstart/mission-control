@@ -199,7 +199,7 @@ export type AttentionItem =
   | {
       /**
        * A dispatch that did not start: one open launch-failure group (`openLaunchFailureGroups`),
-       * under the `inbox-launch-failures` preview. Claims no session and is never in `total`: the
+       * under the `inbox-launch-failures` flag. Claims no session and is never in `total`: the
        * top bar already counts it as `did not start`, and an answer is not what it is owed.
        */
       kind: "launch_failure";
@@ -423,7 +423,7 @@ export interface AttentionInput {
    */
   stalls?: readonly Stall[];
   /**
-   * The `inbox-launch-failures` preview: one Did not start row per open launch-failure group in
+   * The `inbox-launch-failures` flag: one Did not start row per open launch-failure group in
    * `tasks`. Absent, the fold has no such rows and is the fold every other caller already gets.
    */
   launchFailures?: boolean;
@@ -439,7 +439,7 @@ export interface AttentionInput {
    */
   categories?: InboxCategories;
   /**
-   * The `inbox-title-bar` preview's rules. On, a Stuck row set aside by a snooze or a dismissal
+   * The `inbox-title-bar` flag's rules. On, a Stuck row set aside by a snooze or a dismissal
    * still claims its session, whatever its tone, so the Waiting on you backstop never redraws it,
    * and `snoozes` apply. Off (absent), a dismissed Stuck row on an amber session lapses to the
    * backstop as it always did, and no snooze hides anything.
@@ -545,7 +545,7 @@ export function stallDismissalKey(
 export const FOREVER_OCCURRENCE = "forever";
 
 /**
- * The key a Stuck row's Dismiss writes under the `inbox-title-bar` preview: this session and
+ * The key a Stuck row's Dismiss writes under the `inbox-title-bar` flag: this session and
  * this rule, for good. One row per session and rule, so dismissing a second rule never
  * overwrites the first (`attention_dismissals.item_id` is unique).
  */
@@ -572,7 +572,7 @@ export function isReportDismissed(report: Pick<ReportItem, "rootId">, dismissed:
 }
 
 /**
- * Whether a stall is dismissed: under the `inbox-title-bar` preview (`rules`), for its rule on its
+ * Whether a stall is dismissed: under the `inbox-title-bar` flag (`rules`), for its rule on its
  * session (`stallRuleDismissalKey`); and always by the legacy `stuck:<sessionId>` row at its kind
  * and fingerprint, so a dismissal stored before the preview keeps working. Without the preview a
  * rule row is not read, so turning the flag off restores today's kind-plus-fingerprint rule. Pre-upgrade reason hashes are read only for stalls that arrived without
@@ -1043,10 +1043,10 @@ const NOTHING_DISMISSED: ReadonlyMap<string, string> = new Map();
  * over "nothing dismissed" would bring back rows the operator hid. Session control requests and reports have their
  * own resolution actions and stay available while dismissals load.
  *
- * `rules` is the `inbox-title-bar` preview's: its `categories` leave out a category that is off,
+ * `rules` is the `inbox-title-bar` flag's: its `categories` leave out a category that is off,
  * as the full fold does, and with `inboxRules` a report can be dismissed by its root, so reports
  * are held back with every other dismissible row. Without `rules` the result is unchanged.
- * `launchFailureTasks`, under the `inbox-launch-failures` preview, keeps the Did not start rows:
+ * `launchFailureTasks`, under the `inbox-launch-failures` flag, keeps the Did not start rows:
  * their dismissal is the failure's own, so nothing about them is unknown. `voiceReplies` keeps the
  * Replies rows for the same reason: Mark read is their only way out, so no dismissal can hide one.
  */

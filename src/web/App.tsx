@@ -659,7 +659,7 @@ export function App(): React.JSX.Element {
   // The entry point can ask for initial focus on a conversation's question. The inbox still
   // renders the live attention fold.
   const [inbox, setInbox] = useState<InboxOpen | null>(null);
-  // The `inbox-title-bar` preview: the title-bar Inbox mark, the `i` key, and the per-session
+  // The `inbox-title-bar` flag: the title-bar Inbox mark, the `i` key, and the per-session
   // entry points (the conversation's question badge and Answer, the Residents drawer's ask row)
   // opening Inbox on their item instead of the review modal. This is the one switch the modal's
   // retirement removes.
@@ -3414,11 +3414,11 @@ export function App(): React.JSX.Element {
   // rows and their counts. Idle shows stalled cards so a delayed or failed read still leaves
   // their fixes reachable. A previously dismissed card can appear briefly after a reload.
   const attentionDismissals = useAttentionDismissals(attentionDismissalsRevision, stalls);
-  // The `inbox-title-bar` preview: Settings → Inbox categories, Stuck Remind me later and
+  // The `inbox-title-bar` flag: Settings → Inbox categories, Stuck Remind me later and
   // rule-scoped Dismiss, report Dismiss, and mutes that silence notifications only. With the flag
   // off none of these reach the fold, so it is exactly the fold it was.
   const inboxRules = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
-  // The `inbox-launch-failures` preview: a Did not start row per open launch failure, and the
+  // The `inbox-launch-failures` flag: a Did not start row per open launch failure, and the
   // `did not start` figure opening the inbox on the newest one instead of the board.
   const inboxLaunchFailures = resolveFeatureFlag(INBOX_LAUNCH_FAILURES_FLAG_ID, featureFlags);
   const inboxCategories = useUiConfig().inbox.categories;
@@ -4850,7 +4850,7 @@ export function App(): React.JSX.Element {
         residentActionsRef.current.toggleSurface();
         return;
       }
-      // `i` toggles the Inbox (the `inbox-title-bar` preview), from every page, as the title-bar
+      // `i` toggles the Inbox (the `inbox-title-bar` flag), from every page, as the title-bar
       // mark it stands for does. It stands down while typing, while renaming, and under any other
       // overlay; `onlyOpen` is the Sitrep chord's pattern, which lets it close its own. In a
       // conversation it opens on that session's first pending item (a session-targeted open);

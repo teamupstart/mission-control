@@ -3528,7 +3528,7 @@ export interface MissionReport {
     /**
      * The Inbox's figures, computed by the daemon with the dashboard's own fold
      * (`src/server/inbox-figures.ts`). Present only on `/api/report/counts` and the counts
-     * stream, and only while the `inbox-title-bar` preview is on; a daemon that understands it
+     * stream, and only while the `inbox-title-bar` flag is on; a daemon that understands it
      * advertises `inbox-figures`. Only Electron main reads it: the dashboard folds for itself.
      */
     inbox?: {

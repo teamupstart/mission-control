@@ -905,7 +905,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
 }
 
 /**
- * The Needs you header's ask dots (the `inbox-title-bar` preview): one 6px dot per ask held by the
+ * The Needs you header's ask dots (the `inbox-title-bar` flag): one 6px dot per ask held by the
  * column's sessions, amber for blocking and blue for still working, at most eight and then `+n`.
  * Sessions stay a number and asks stay marks, so the two units never share a figure. The dots
  * are `aria-hidden`; the header's accessible text carries the count in words.

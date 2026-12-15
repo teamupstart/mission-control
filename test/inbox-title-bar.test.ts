@@ -1,5 +1,5 @@
 /**
- * The `inbox-title-bar` preview's title bar: the Orbit ring Inbox mark (its badges, ring, held
+ * The `inbox-title-bar` flag's title bar: the Orbit ring Inbox mark (its badges, ring, held
  * state, accessible name and tooltip), the Needs you header's ask dots, and the `need you` and
  * `working` bubbles counted by the Board's own columns. The browser behaviour (opening, `i`,
  * focus, routing) is `e2e/specs/inbox-title-bar.spec.ts`.
@@ -243,18 +243,18 @@ test("the title bar under the preview: the mark is the last control, and the thr
   assert.ok(actions.indexOf("tb-tools") < actions.indexOf('class="inbox-mark'), "the mark follows the tools group");
 });
 
-test("the Inbox key's settings entry is offered only with the preview on", () => {
+test("the Inbox key's settings entry is offered unless the flag is switched off", () => {
   const ids = (flags: Parameters<typeof settingsControls>[0]) => settingsControls(flags).map((control) => control.id);
-  // Off with no choice and Enable all off, and off under a stored off even with Enable all on.
-  assert.equal(ids({ enableAll: false, overrides: {} }).includes("keyboard-inbox"), false);
+  // Default-on: offered with no choice stored, with or without Enable all.
+  assert.equal(ids({ enableAll: false, overrides: {} }).includes("keyboard-inbox"), true);
+  assert.equal(ids({ enableAll: true, overrides: {} }).includes("keyboard-inbox"), true);
+  // A stored off hides it, even with Enable all on.
   assert.equal(ids({ enableAll: false, overrides: { "inbox-title-bar": false } }).includes("keyboard-inbox"), false);
   assert.equal(ids({ enableAll: true, overrides: { "inbox-title-bar": false } }).includes("keyboard-inbox"), false);
-  // An ordinary preview: Enable all (as Alpha updates sets it) offers the entry with no choice stored.
-  assert.equal(ids({ enableAll: true, overrides: {} }).includes("keyboard-inbox"), true);
   // On: the entry is searchable beside every other shortcut, none of which the flag hides.
   const keyboard = (all: string[]) => all.filter((id) => id.startsWith("keyboard-"));
-  const on = keyboard(ids({ enableAll: false, overrides: { "inbox-title-bar": true } }));
+  const on = keyboard(ids({ enableAll: false, overrides: {} }));
   assert.equal(on.includes("keyboard-inbox"), true);
-  const off = keyboard(ids({ enableAll: false, overrides: {} }));
+  const off = keyboard(ids({ enableAll: false, overrides: { "inbox-title-bar": false } }));
   assert.deepEqual(on.filter((id) => id !== "keyboard-inbox"), off);
 });

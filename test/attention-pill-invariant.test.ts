@@ -217,7 +217,7 @@ test("App's `summarize` is still the derivation this file re-implements", () => 
   assert.match(app, /inbox=\{attention\.total\}/);
 });
 
-// ---- Under the `inbox-title-bar` preview ----
+// ---- Under the `inbox-title-bar` flag ----
 //
 // One rule, stated in counted amber actions: `asks >=` the number of Needs you sessions (the
 // Board's own column count) holding at least one counted action. A counted action is a row the

@@ -107,6 +107,50 @@ test("a named checkbox selection takes precedence over an eligible Inbox reply b
   assert.deepEqual(queued("Steve"), []);
 });
 
+test("a named checkbox choice with an indeterminate clock stays out of message and Inbox reply routing", async t => {
+  const now = Date.now();
+  let elapsed = performance.now();
+  t.mock.method(performance, "now", () => elapsed);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+  const router = registry.voiceRouter!;
+  router.reset();
+  const checkbox = reviews.create("sdk:Steve", "input", "Which checks?", "Which checks?", [{ id: "checks", question: "Which checks?",
+    multiSelect: true, options: [{ id: "build", label: "Build" }, { id: "lint", label: "Lint" }] }]);
+
+  t.mock.timers.tick(20);
+  elapsed += 20;
+  const capturedAt = Date.now();
+  elapsed += 100;
+  t.mock.timers.setTime(now - 200);
+  t.mock.timers.tick(251);
+  elapsed += 251;
+
+  const actions: VoiceInboxEvent[] = [];
+  t.after(registry.subscribe(event => { if (event.type === "voice_inbox_action") actions.push(event); }));
+  const speak = async (id: string) => {
+    await router.accept({ id, capturedAt, text: "Steve, select A B", backend: "fluidaudio", words: [] });
+    assert.equal(cards.at(-1)?.id, id);
+    assert.equal(cards.at(-1)?.detail, "The clock changed during capture. Say your answer again.");
+    assert.equal((await act(id, "send-now")).status, 409);
+    const heard = (await readHeard()).find(entry => entry.id === id);
+    assert.ok(heard);
+    assert.equal(heard.message, undefined);
+  };
+  await speak("clock-step-message");
+
+  const windowId = "clock-step-inbox";
+  t.after(router.openCards.connect(windowId));
+  assert.equal((await put("/api/voice/open-cards", { windowId, focused: true, cards: [
+    { kind: "question", id: checkbox.id, sessionId: "sdk:Steve", focused: false },
+    { kind: "report", id: "clock-step-report", sessionId: "sdk:Steve", focused: true, actions: ["reply"] },
+  ] })).status, 200);
+  await speak("clock-step-reply");
+  assert.deepEqual(actions, []);
+  assert.deepEqual(queued("Steve"), []);
+  assert.deepEqual(router.activeAnswers(), []);
+  assert.equal(registry.getReview(checkbox.id)?.status, "pending");
+});
+
 test("mark read cancels, refuses ambiguity, requests the drawn button, and reads the sole report with the inbox closed", async t => {
   mockCaptureClock(t);
   const originalDelay = voiceStateStore.directive().endOfSpeechMs;

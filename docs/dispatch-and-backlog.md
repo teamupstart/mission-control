@@ -96,14 +96,16 @@ sets **Model** and **Effort**. Dispatch looks up the spoken name in the same cat
 the Model picker and selects the compatible agent when the match is unique. Include
 the harness in the request if it offers a model also available on another harness,
 for example “GPT 5.6 Sol on Codex”. Effort must be available for the model that will
-launch. Follow up with “actually use medium effort” to change only **Effort**.
+launch. Follow up with “actually use medium effort” to change only **Effort**. Say
+“clear the model override” or “clear the effort override” to restore that field's default.
 
 **Check Model** or **Check Effort** means Dispatch needs clarification. A rejected
-model-and-effort pair leaves both selections in place. Repeat the pair to correct both
-together. If a highlighted field blocks a voice send, say the correction or edit the
-field in the retained draft, then send again. Manual changes take precedence over a
-reply already in flight. See [Sending Dispatch by voice](voice.md#sending-dispatch-by-voice)
-for the spoken commands and countdown.
+model-and-effort pair leaves both selections in place and marks both for clarification.
+Repeat the pair to correct both together. If a highlighted field blocks a voice send,
+say the correction or edit the field in the retained draft, then send again. Manual
+changes take precedence over a reply already in flight.
+See [Sending Dispatch by voice](voice.md#sending-dispatch-by-voice) for the spoken commands
+and countdown.
 
 If Dispatch attempts a task write and cannot confirm its outcome, it keeps the draft and
 disables resubmission. Check Fleet and the backlog for the original task before clearing

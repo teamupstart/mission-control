@@ -245,11 +245,11 @@ test("ambiguous names and unsupported selections ask for clarification and keep 
 
   await listener.nextCapture();
   await listener.final("use GPT 5.4 with max effort");
-  await expect(status).toContainText(/Check .*Effort/);
+  await expect(status).toContainText("Check Model, Effort");
   expect(await agent.inputValue()).toBe("codex");
   expect(await model.inputValue()).toBe("gpt-5.6-sol");
   expect(await effort.inputValue()).toBe("high");
-  await test.step("An unsupported effort blocks standalone send", async () => {
+  async function expectVoiceSendBlocked() {
     await expect(dialog.getByRole("button", { name: "Dispatch now" })).toBeEnabled();
     // Wait for this command's notice even if the earlier ambiguous-model refusal is still visible.
     const refused = page.waitForResponse(async response => {
@@ -263,10 +263,10 @@ test("ambiguous names and unsupported selections ask for clarification and keep 
     await refused;
     await expect(submission).toContainText("Review your draft");
     await expect(dialog).toBeVisible();
-    await expect(status).toContainText("Check Effort");
     expect(taskPosts).toBe(0);
     expect(await (await page.request.get(daemon.baseURL + "/api/tasks")).json()).toEqual([]);
-  });
+  }
+  await test.step("An unsupported effort blocks standalone send", expectVoiceSendBlocked);
   if (process.env.MC_E2E_EVIDENCE) {
     await dialog.screenshot({ path: join(artifactsDir("voice-form-model"), "unsupported.png"), animations: "disabled" });
   }
@@ -274,41 +274,83 @@ test("ambiguous names and unsupported selections ask for clarification and keep 
   await listener.nextCapture();
   await listener.final("actually use medium effort");
   await expect(effort).toHaveValue("medium");
+  await expect(status).toContainText("Check Model.");
+  expect(await model.inputValue()).toBe("gpt-5.6-sol");
+  await test.step("An effort-only correction leaves the rejected model blocking send", expectVoiceSendBlocked);
+
+  await listener.nextCapture();
+  await listener.final("actually use GPT 5.4");
+  await expect(model).toHaveValue("gpt-5.4");
   await expect(status).not.toContainText("Check");
   await listener.nextCapture();
   await listener.final("fix login using GPT 7 Sol");
   await expect(status).toContainText("Check Model");
-  expect(await model.inputValue()).toBe("gpt-5.6-sol");
+  expect(await model.inputValue()).toBe("gpt-5.4");
   expect(await effort.inputValue()).toBe("medium");
 });
 
-test("manual crew edits win over a delayed spoken Model and Effort while Task still fills", async ({ dashboard: page, daemon }) => {
-  const config = await page.request.put(daemon.baseURL + "/api/harnesses/config", {
-    data: { kindDefaults: { scout: { agent: "codex", model: null, effort: null } } },
-  });
-  expect(config.ok()).toBe(true);
+test("explicit spoken clear requests restore the default model and effort independently", async ({ dashboard: page, daemon }) => {
   const ready = offered(page);
   const listener = await activityListener(daemon);
   await ready;
-  await listener.final("Dispatch");
+  await listener.final("Dispatch use GPT 5.6 Sol on Codex at high effort");
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expectContentClearsBorder(dialog);
   const agent = dialog.getByRole("combobox", { name: "Agent" });
   const model = dialog.getByRole("combobox", { name: "Model" });
   const effort = dialog.getByRole("combobox", { name: /Effort for dispatched/ });
-  await expect(agent).toHaveValue("claude");
-  await model.selectOption("claude-sonnet-5-5");
+  await expect(model).toHaveValue("gpt-5.6-sol");
+  await expect(effort).toHaveValue("high");
+
   await listener.nextCapture();
-  await listener.final("use GPT 5.4 at high effort to scout the slow login");
-  await expect.poll(() => formTurns(daemon).length).toBe(1);
-  await effort.selectOption("low");
-  releaseTurn(daemon);
-  await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("Scout the slow login");
-  await expect(dialog.getByRole("combobox", { name: "Kind" })).toHaveValue("scout");
-  expect(await agent.inputValue()).toBe("claude");
-  expect(await model.inputValue()).toBe("claude-sonnet-5-5");
-  expect(await effort.inputValue()).toBe("low");
+  await listener.final("clear the model override");
+  await expect(model).toHaveValue("");
+  expect(await effort.inputValue()).toBe("high");
+
+  await listener.nextCapture();
+  await listener.final("clear the effort override");
+  await expect(effort).toHaveValue("");
+  expect(await model.inputValue()).toBe("");
+  expect(await agent.inputValue()).toBe("codex");
+  await expect(dialog.getByRole("status", { name: "Voice form fill" })).not.toContainText("Check");
+  if (process.env.MC_E2E_EVIDENCE) {
+    await dialog.screenshot({ path: join(artifactsDir("voice-form-model"), "cleared-overrides.png"), animations: "disabled" });
+  }
 });
+
+for (const edited of ["Model", "Effort"] as const) {
+  test(`a manual ${edited} edit wins over a delayed crew reply while Task and Kind fill`, async ({ dashboard: page, daemon }) => {
+    const config = await page.request.put(daemon.baseURL + "/api/harnesses/config", {
+      data: { kindDefaults: { scout: { agent: "codex", model: null, effort: null } } },
+    });
+    expect(config.ok()).toBe(true);
+    const ready = offered(page);
+    const listener = await activityListener(daemon);
+    await ready;
+    await listener.final("Dispatch");
+    const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+    await expectContentClearsBorder(dialog);
+    const agent = dialog.getByRole("combobox", { name: "Agent" });
+    const model = dialog.getByRole("combobox", { name: "Model" });
+    const effort = dialog.getByRole("combobox", { name: /Effort for dispatched/ });
+    await expect(agent).toHaveValue("claude");
+    if (edited === "Effort") await model.selectOption("claude-sonnet-5-5");
+    await listener.nextCapture();
+    await listener.final("use GPT 5.4 at high effort to scout the slow login");
+    await expect.poll(() => formTurns(daemon).length).toBe(1);
+    if (edited === "Model") await model.selectOption("claude-sonnet-5-5");
+    else await effort.selectOption("low");
+    releaseTurn(daemon);
+    await expect(dialog.getByPlaceholder("What should this agent do?")).toHaveValue("Scout the slow login");
+    await expect(dialog.getByRole("combobox", { name: "Kind" })).toHaveValue("scout");
+    expect(await agent.inputValue()).toBe("claude");
+    expect(await model.inputValue()).toBe("claude-sonnet-5-5");
+    expect(await effort.inputValue()).toBe(edited === "Effort" ? "low" : "");
+    if (edited === "Model" && process.env.MC_E2E_EVIDENCE) {
+      await dialog.screenshot({ path: join(artifactsDir("voice-form-model"), "manual-model.png"), animations: "disabled" });
+    }
+  });
+}
 
 test("retracting a spoken model preview restores the earlier harness and overrides", async ({ dashboard: page, daemon }) => {
   const ready = offered(page);

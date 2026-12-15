@@ -3169,7 +3169,7 @@ function DispatchModal({
           options: offeredKinds.map(id => ({ id, label: TASK_KIND_INFO[id].label })) },
         { id: "labels", ...fields.labels, value: draft.labels },
         { id: "model", ...fields.model, value: `${draft.agent}: ${draft.model || "Default"}` },
-        { id: "effort", ...fields.effort, value: draft.effort ? `Selected: ${draft.effort}` : null },
+        { id: "effort", ...fields.effort, value: draft.effort ? `Selected: ${draft.effort}` : "Inherited" },
       ];
     },
     actions() {
@@ -3276,8 +3276,9 @@ function DispatchModal({
     if (TASK_KIND_BEHAVIOR[next.kind].launch !== "harness") return requested;
     const kindAgent = defaults && !next.agentPinned ? taskKindAgent(defaults, next.kind) : next.agent;
     const baseAgent = baseSelectableAgents.includes(kindAgent) ? kindAgent : next.agent;
-    const selection = changes.model !== undefined && modelCatalog.phase !== "loading"
-      ? spokenDispatchModel(changes.model, speech, baseAgent, baseSelectableAgents, resolveModels) : undefined;
+    const modelAgents = modelCatalog.phase === "loading" ? [] : baseSelectableAgents;
+    const selection = changes.model !== undefined
+      ? spokenDispatchModel(changes.model, speech, baseAgent, modelAgents, resolveModels) : undefined;
     if (changes.model !== undefined && !selection) return requested;
     if (uncertain.includes("model") || uncertain.includes("effort")) return requested;
 
@@ -3289,7 +3290,7 @@ function DispatchModal({
       ? spokenDispatchEffort(changes.effort, speech, agent, effectiveModel, resolveModels) : previousEffort;
     // Apply an explicitly requested pair together. Also keep a prior effort pin
     // when a model-only correction would make it invalid on the same harness.
-    if (effort === undefined) return ["effort"];
+    if (effort === undefined) return requested;
     if (effort && !dispatchVoiceEfforts(agent, effectiveModel, resolveModels).includes(effort)) return ["model"];
     if (preview && voiceCrewUndo.current?.preview !== preview) {
       const { agent, agentPinned, model, effort, advisorModel } = draft;

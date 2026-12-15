@@ -1057,6 +1057,8 @@ function runHeadlessSdk() {
         "use GPT 5.6 Sol on Codex at high effort": { model: "GPT 5.6 Sol on Codex", effort: "high" },
         "actually use GPT 5.4": { model: "GPT 5.4" },
         "actually use medium effort": { effort: "medium" },
+        "clear the model override": { model: null },
+        "clear the effort override": { effort: null },
         "use GPT 5.4 at high effort to scout the slow login": { model: "GPT 5.4", effort: "high", kind: "scout", intent: "Scout the slow login" },
       }[last];
       const set = crew ?? (last.startsWith("submission fixture ")

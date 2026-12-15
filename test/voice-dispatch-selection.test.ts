@@ -40,3 +40,13 @@ test("requires a spoken effort level that will survive native launch resolution"
   assert.equal(spokenDispatchEffort("xhigh", "at extra high effort", "gemini", "gemini-3.1-pro-preview", models), undefined);
   assert.equal(spokenDispatchEffort("default", "use default effort", "codex", "gpt-5.4", models), "");
 });
+
+test("honors null clears only when the speaker explicitly requests that override be cleared", () => {
+  assert.deepEqual(spokenDispatchModel(null, "actually clear the model override", "codex", agents, models),
+    { agent: "codex", model: "" });
+  assert.equal(spokenDispatchModel(null, "don't clear the model override", "codex", agents, models), undefined);
+  assert.equal(spokenDispatchModel(null, "clear the effort override", "codex", agents, models), undefined);
+  assert.equal(spokenDispatchEffort(null, "reset reasoning effort to default", "codex", "gpt-5.4", models), "");
+  assert.equal(spokenDispatchEffort(null, "fix login", "codex", "gpt-5.4", models), undefined);
+  assert.equal(spokenDispatchEffort(null, "clear the model override", "codex", "gpt-5.4", models), undefined);
+});

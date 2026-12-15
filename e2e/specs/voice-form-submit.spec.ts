@@ -78,7 +78,7 @@ test("the preview discloses provider use and the stoppable countdown", async ({ 
   await page.goto(daemon.baseURL + "/#/settings/feature-flags");
   await page.getByRole("textbox", { name: "Filter feature flags" }).fill("Voice form fill");
   await expect(page.getByRole("button", { name: "Voice form fill: on" })).toBeVisible();
-  await expect(page.getByText(/model providers can receive.+two-second countdown you can stop/)).toBeVisible();
+  await expect(page.getByText(/model providers can receive.+selected model and effort.+two-second countdown you can stop/)).toBeVisible();
 });
 
 test("standalone send it dispatches immediately and stores exactly one task", async ({ dashboard: page, daemon }) => {

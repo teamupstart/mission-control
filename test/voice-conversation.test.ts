@@ -440,6 +440,25 @@ test("hangup cancels a pending correction and silences its deadline and late fin
   assert.deepEqual(call.projection(null), connected);
 });
 
+test("a refused follow-up preserves the previous correction grant and deadline", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { call, start, input, events, ports } = fixture(t);
+  assert.equal(start("a"), null);
+  assert.ok(call.accept(input("first"), null));
+  assert.ok(call.requestCorrection("a", "first", "Missing the summary."));
+  t.mock.timers.tick(29_999);
+  const before = events.length;
+  ports.submit = () => "failed";
+  assert.equal(call.accept(input("second"), null), false);
+  assert.ok(call.hasGrant("a", "first"));
+  assert.equal(call.hasGrant("a", "second"), false);
+  t.mock.timers.tick(1);
+  assert.equal(call.hasGrant("a", "first"), false);
+  assert.deepEqual(events.slice(before).map(job => job.render()), [
+    "I couldn’t send that message.", "I couldn’t get a spoken answer.",
+  ]);
+});
+
 test("a new committed turn cancels an unanswered correction without a timeout cue and keeps its grant in the same generation", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { call, start, input, events, rows } = fixture(t);

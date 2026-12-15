@@ -46,12 +46,14 @@ export class VoiceConversationCoordinator {
   private target: Readonly<Target> | null = null;
   private readonly requests = new Map<string, { retry?: ReturnType<typeof setTimeout> }>();
   private readonly observers = new Set<(event: PlaybackObservation) => void>();
-  private readonly unsubscribe: () => void;
+  private unsubscribe?: () => void;
   private transitioning = false;
   private available = false;
 
-  constructor(private readonly ports: ConversationPorts) {
-    this.unsubscribe = ports.registry.subscribe(event => {
+  constructor(private readonly ports: ConversationPorts) {}
+
+  private watchTarget() {
+    this.unsubscribe ??= this.ports.registry.subscribe(event => {
       if (!this.target) return;
       if (event.type === "session_remove" && event.id === this.target.sessionId) this.retire();
       else if (event.type === "session_upsert" || event.type === "voice_roster" || event.type === "resident_run_upsert" || event.type === "resident_run_remove") this.revalidate();
@@ -107,7 +109,13 @@ export class VoiceConversationCoordinator {
     this.requests.clear();
     try {
       this.ports.speech().stopAll();
-      if (next) this.ports.retract();
+      if (next) {
+        this.ports.retract();
+        this.watchTarget();
+      } else {
+        this.unsubscribe?.();
+        this.unsubscribe = undefined;
+      }
       this.target = next;
     } finally {
       this.transitioning = false;
@@ -116,7 +124,7 @@ export class VoiceConversationCoordinator {
   }
 
   retire() { if (this.target) this.transition(null); }
-  dispose() { this.unsubscribe(); this.retire(); this.observers.clear(); }
+  dispose() { this.retire(); this.observers.clear(); }
 
   change({ action, sessionId, generation }: ConversationMutation): string | null {
     if (this.transitioning || generation !== this.generation) return "The conversation changed. Try again.";
@@ -163,12 +171,12 @@ export class VoiceConversationCoordinator {
       return true;
     }
     if (!target) return false;
-    // An answer correction in progress is superseded by the operator's next input.
-    for (const [id, request] of this.requests) if (request.retry) this.forget(id);
     let committed = false;
     const queued = (id: string) => {
       committed = true;
       if (this.target !== target) return;
+      // Only a committed follow-up supersedes an outstanding correction.
+      for (const [previous, request] of this.requests) if (request.retry) this.forget(previous);
       if (this.requests.size >= 128) this.forget(this.requests.keys().next().value!);
       this.requests.set(id, {});
     };

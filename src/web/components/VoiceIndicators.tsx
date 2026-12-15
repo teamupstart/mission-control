@@ -249,9 +249,11 @@ export function VoiceIndicator({ id }: { id: VoiceIndicatorId }): React.JSX.Elem
       : voice.state.speech.job?.state === "speaking" ? "Speaking" : "Hold to talk";
     return <div className="vi-status-line vi-conversation">
       <span role="status">Conversation with <strong>{name}</strong> · {status}</span>
-      <button type="button" className="vi-action" onClick={() => void api.changeConversation({
-        action: "end", sessionId, generation: call.generation,
-      })}>End conversation</button>
+      <Tooltip label={`End the conversation with ${name}`}>
+        <button type="button" className="vi-action" onClick={() => void api.changeConversation({
+          action: "end", sessionId, generation: call.generation,
+        })}>End conversation</button>
+      </Tooltip>
     </div>;
   }
   if (!ui.voice.indicators.includes(id)) return null;

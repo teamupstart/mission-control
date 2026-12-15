@@ -265,13 +265,13 @@ export class VoiceStateStore {
   }
 
   connectConversation(ports: Pick<ConversationPorts, "registry" | "operatorName" | "submit" | "retract">) {
+    // Route construction only wires ports. Listener and shortcut reports publish availability.
     this.conversation?.dispose();
     this.conversation = new VoiceConversationCoordinator({
       ...ports, state: () => this.state(), listener: () => this.conversationListener(),
       unavailable: id => this.replyPlayUnavailable(id), hostNowUs: () => this.hostNowUs(),
       publish: () => this.publish(), speech: () => this.speech,
     });
-    this.publish();
   }
 
   get speech(): VoiceSpeechManager {

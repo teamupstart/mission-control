@@ -807,6 +807,8 @@ for (const detectedCall of [false, true]) {
       if (!detectedCall) {
         await expect(statusLine.getByText("Finch", { exact: true })).toBeVisible();
         await expect(end).toBeVisible();
+        await end.hover();
+        await expect(page.locator(".tooltip").filter({ hasText: "End the conversation with Finch" })).toBeVisible();
       }
       await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(1);
       expect(heard(speaker.lastAudio)?.text).toBe("Finch here. Ready to listen.");

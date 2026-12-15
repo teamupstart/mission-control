@@ -998,9 +998,9 @@ test("release rechecks occupancy after target validation before recording reset 
       return super.list(identity);
     }
 
-    override async reset(path: string, commit: string) {
+    override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
       this.resetCalls++;
-      return super.reset(path, commit);
+      return super.reset(...args);
     }
   }
   const git = new OccupiedDuringValidationGit();
@@ -1057,9 +1057,9 @@ test("release revalidates a physical registered slot after fetch before reset", 
       return result;
     }
 
-    override async reset(path: string, commit: string) {
+    override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
       this.resetCalls++;
-      return super.reset(path, commit);
+      return super.reset(...args);
     }
   }
   const git = new SwapAfterFetchGit();
@@ -1150,10 +1150,10 @@ test("unknown Git add, lease commit, and return reset outcomes quarantine instea
 
   class ReturnUnknownGit extends NativeWorktreeGit {
     failReset = false;
-    override async reset(path: string, commit: string) {
+    override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
       return this.failReset
         ? { ok: false as const, reason: "reset timed out", outcomeUnknown: true }
-        : super.reset(path, commit);
+        : super.reset(...args);
     }
   }
   const returnRepo = repository("mission-native-return-unknown-");

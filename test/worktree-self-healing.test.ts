@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { openDb } from "../src/server/db.ts";
@@ -103,9 +103,34 @@ test("the card's outlook names what ends each quarantine: a rebuild, its task, o
   assert.equal(rebuildOutlook(slotRow({ lastReleasedOwnerKind: "task" }), true), "rebuild");
   assert.equal(rebuildOutlook(slotRow({ activeLeaseId: "x", activeOwnerKind: "manual", activeOwnerKey: "m" })), "operator");
   assert.equal(rebuildOutlook(slotRow({ activeLeaseId: "x", activeOwnerKind: "check", activeOwnerKey: "c" })), "rebuild");
+  assert.equal(rebuildOutlook(slotRow({}), false, true), "operator", "dirty work in a returned slot is held");
   assert.equal(neverProvisioned(slotRow({ lastReleasedLeaseId: null })), true);
   assert.equal(neverProvisioned(slotRow({})), false);
   assert.equal(neverProvisioned(slotRow({ lastReleasedLeaseId: null, activeLeaseId: "x", activeOwnerKind: "check" })), false);
+});
+
+test("maintenance holds dirty work written into a returned idle slot after acquisition quarantines it", async () => {
+  const repo = repository("self-heal-dirty-idle-");
+  const { manager } = harness(1);
+  const input = { repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "manual" as const, key: "operator" } };
+  const old = acquired(await manager.acquire(input));
+  assert.deepEqual(await manager.release(old), { outcome: "released" });
+  const unfinished = join(old.path, "unfinished.txt");
+  writeFileSync(unfinished, "keep this work\n");
+
+  const fresh = acquired(await manager.acquire(input));
+  assert.notEqual(fresh.slotId, old.slotId);
+  assert.deepEqual(await manager.release(fresh), { outcome: "released" });
+  assert.equal(manager.store.slot(old.slotId)?.quarantineReason, "available slot has dirty or untracked work");
+  await manager.reconcile();
+  await manager.rebuildQuarantined();
+  await manager.settleReplacements();
+
+  assert.equal(manager.store.slot(old.slotId)?.state, "quarantined");
+  assert.equal(manager.store.slot(fresh.slotId)?.state, "available");
+  assert.equal(readFileSync(unfinished, "utf8"), "keep this work\n");
+  assert.ok(gitIn(repo.clone, "worktree", "list", "--porcelain").includes(`worktree ${old.path}\n`));
+  assert.equal(manager.store.pool(old.poolId)?.replacementsOwed, 0);
 });
 
 test("a replacement whose setup fails stays one request owed: its slot is removed each pass, never rebuilt again", async () => {
@@ -210,11 +235,10 @@ test("a mount made while a rebuild waits for its slot lock still refuses the rem
 });
 
 for (const category of ["state", "transition", null] as const) {
-  test(`a ${category ?? "legacy uncategorized"} quarantine is rebuilt with the flag on and replaced at the next ordinal`, async () => {
+  test(`a clean ${category ?? "legacy uncategorized"} quarantine is rebuilt and replaced at the next ordinal`, async () => {
     const repo = repository(`self-heal-${category}-`);
     const { manager, clock } = harness(1);
     const slot = await quarantinedSlot(manager, repo, category, clock.now);
-    writeFileSync(join(slot.path, "README.md"), "dirty tracked work the rebuild discards\n");
 
     await manager.rebuildQuarantined();
 
@@ -420,14 +444,14 @@ test("an observation quarantine recovers on its own first, and is rebuilt only a
   await manager.rebuildQuarantined();
   assert.equal(manager.store.slot(transient.id)?.state, "available");
 
-  // Not recoverable: a dirty tracked file fails the recovery proof on every pass.
+  // Not recoverable: an attached but clean checkout fails the recovery proof on every pass.
   const lease = acquired(await manager.acquire({ repositoryPath: repo.clone, baseSha: repo.sha,
-    owner: { kind: "check", key: "dirty" } }));
-  writeFileSync(join(lease.path, "README.md"), "dirty\n");
+    owner: { kind: "check", key: "attached" } }));
+  gitIn(lease.path, "checkout", "-qb", "attached-idle-slot");
   const leased = manager.store.slot(lease.slotId)!;
   assert.ok(manager.store.quarantine(leased.id, "observation", "slot Git state is unknown", null, clock.now, leased.version));
   db.prepare(`UPDATE worktree_slots SET active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
-    last_released_lease_id = ?, last_released_owner_kind = 'check', last_released_owner_key = 'dirty' WHERE id = ?`)
+    last_released_lease_id = ?, last_released_owner_kind = 'check', last_released_owner_key = 'attached' WHERE id = ?`)
     .run(lease.leaseId, leased.id);
   clock.now += OBSERVATION_REBUILD_AFTER_MS - 1;
   await manager.reconcile();

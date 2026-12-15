@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { remoteDefaultRef } from "../actions.ts";
-import { resetWorktreeToCommit, verifyHeadIs } from "../git/ensemble-snapshot.ts";
+import { verifyHeadIs } from "../git/ensemble-snapshot.ts";
 import { freshRemoteDefaultSha } from "../git/remote-default.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { isConductorScratchPath } from "../pipelines/conductor/scratch.ts";
@@ -13,7 +13,10 @@ import {
   pauseFor,
 } from "./observation-retry.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
-import { leaseResetPreservation, matchPreservedPaths, pathsCoveredByPreservation, verifyResetKeepsPaths } from "./lease-output.ts";
+import {
+  leaseResetPreservation, listOrdinaryTopLevel, matchPreservedPaths, pathsCoveredByPreservation,
+  resetMayChangeLayer, verifyResetKeepsPaths,
+} from "./lease-output.ts";
 import { trackOwnWorktreeProcess } from "./own-processes.ts";
 import {
   worktreeRepositoryIdentity,
@@ -72,13 +75,14 @@ export interface LeaseReset extends LeasePreservation {
   recordCleanup?: () => void;
   resumeCleanup?: boolean;
   completeCleanup?: () => void;
+  preparedLayer?: { paths: readonly string[]; invalidate: () => void };
 }
 
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
   inspect(path: string, preserve?: LeasePreservation, returningEnvCopies?: readonly string[]): Promise<GitResult<WorktreeInspection>>;
   add(identity: WorktreeRepositoryIdentity, path: string, commit: string): Promise<GitResult<void>>;
-  reset(path: string, commit: string, lease?: LeaseReset): Promise<GitResult<void>>;
+  reset(path: string, commit: string, lease: LeaseReset): Promise<GitResult<void>>;
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   fetchDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   mergedInto(path: string, targetSha: string, commitSha?: string): Promise<GitResult<boolean>>;
@@ -459,7 +463,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: undefined };
   }
 
-  async reset(path: string, commit: string, lease?: LeaseReset): Promise<GitResult<void>> {
+  async reset(path: string, commit: string, lease: LeaseReset): Promise<GitResult<void>> {
     try {
       const [stat, physical] = await Promise.all([lstat(path), realpath(path)]);
       if (!stat.isDirectory() || stat.isSymbolicLink() || physical !== resolve(path)) {
@@ -492,9 +496,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     // commits under it are somebody's finished work, and dropping the name here would be a
     // deletion nothing asked for and nothing recorded.
     try {
-      const reset = lease
-        ? await withWorktreeCleanupLock(() => this.resetLease(path, commit, lease))
-        : await this.resetUnprotected(path, commit);
+      const reset = await withWorktreeCleanupLock(() => this.resetLease(path, commit, lease));
       if (!reset.ok) return reset;
       // Prove the cleanup left the slot detached before granting or releasing its lease.
       const detached = await this.detachedAt(path);
@@ -521,13 +523,6 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: undefined };
   }
 
-  private async resetUnprotected(path: string, commit: string): Promise<GitResult<void>> {
-    const detached = await this.detachCheckout(path, commit);
-    if (!detached.ok) return detached;
-    await resetWorktreeToCommit(path, commit);
-    return detached;
-  }
-
   /** Protect saved work and the exact env-copy record on both fresh and interrupted returns. */
   private async resetLease(path: string, commit: string, lease: LeaseReset): Promise<GitResult<void>> {
     const refuse = (reason: string): GitResult<void> => lease.resumeCleanup
@@ -547,6 +542,10 @@ export class NativeWorktreeGit implements WorktreeGit {
         await verifyResetKeepsPaths(path, commit, omittedCopies, "a recorded env copy omitted from the archive");
         await verifyResetKeepsPaths(path, commit, preservation.protectedPaths, "a saved preservation path");
       }
+      const layer = lease.preparedLayer;
+      // Git's ordinary directory listing can include a directory containing only ignored files.
+      const invalidateLayer = layer && await resetMayChangeLayer(path, commit, layer.paths,
+        await listOrdinaryTopLevel(path, { includeEmptyDirectories: false }), saved, lease.resumeCleanup === true);
       const access = await lease.beforeCheckout();
       if (access) return refuse(access);
       if (!lease.resumeCleanup) {
@@ -564,6 +563,8 @@ export class NativeWorktreeGit implements WorktreeGit {
       }
       const blocker = lease.checkRetention();
       if (blocker) return refuse(blocker);
+      // Write the invalidation before either Git mutation, including on a resumed clean.
+      if (invalidateLayer) layer.invalidate();
     } catch (error) {
       return refuse(`Saved preservation paths could not be protected: ${String(error)}`);
     }

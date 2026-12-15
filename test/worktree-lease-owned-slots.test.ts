@@ -155,11 +155,59 @@ test("a matching fingerprint skips the claim, keeps the layer and deletes the re
   assert.equal(existsSync(join(first.path, "dist")), false);
   assert.equal(readFileSync(join(first.path, "deps/pkg/index.js"), "utf8"), "installed");
 
-  const second = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-2")).lease;
+  const unrelated = advance(fixture, { "notes.txt": "unrelated commit\n" });
+  const second = leased(await acquire(m, fixture.clone, unrelated, "task", "task-2")).lease;
   assert.equal(runs(second.path), 1, "same fingerprint and a recorded layer skip the claim");
   assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
   assert.equal((await m.release(second)).outcome, "released");
 });
+
+for (const change of ["ignore rules at return", "tracked content at acquisition"] as const) {
+  test(`a reset that changes ${change} invalidates an unchanged claim fingerprint`, async () => {
+    const fixture = repository("lease-owned-reset-layer-");
+    const install = node(
+      `const fs=require("fs");fs.mkdirSync("deps/pkg",{recursive:true});` +
+      `if(!fs.existsSync("target.txt"))fs.writeFileSync("deps/pkg/index.js","old dependency");` +
+      `fs.writeFileSync("deps/pkg/generated.js",fs.existsSync("target.txt")?"new install":"old install");`,
+    );
+    const m = manager({ preservePaths: ["deps/saved"], claim: claimOf({ steps: [{ argv: install }], fingerprintPaths: ["lock.txt"] }) });
+    const first = leased(await acquire(m, fixture.clone, fixture.sha, "check", "original")).lease;
+    mkdirSync(join(first.path, "deps/saved"));
+    writeFileSync(join(first.path, "deps/saved/cache"), "saved dependency");
+    assert.deepEqual(onlySlot(m).preparedLayer, ["deps"]);
+    assert.ok(onlySlot(m).depsFingerprint);
+    assert.equal(readFileSync(join(first.path, "deps/pkg/index.js"), "utf8"), "old dependency");
+
+    let target: string;
+    if (change === "ignore rules at return") {
+      const rules = readFileSync(join(fixture.origin, ".gitignore"), "utf8");
+      target = advance(fixture, {
+        ".gitignore": rules.replace("deps/\n", "deps/pkg/generated.js\ndeps/saved/\n"),
+        "target.txt": "target",
+      });
+      assert.deepEqual(await m.release(first), { outcome: "released" });
+      assert.equal(gitIn(first.path, "rev-parse", "HEAD"), target);
+      assert.equal(existsSync(join(first.path, "deps/pkg/index.js")), false);
+      assert.equal(onlySlot(m).preparedLayer, null);
+      assert.equal(onlySlot(m).depsFingerprint, null);
+    } else {
+      assert.deepEqual(await m.release(first), { outcome: "released" });
+      mkdirSync(join(fixture.origin, "deps/pkg"), { recursive: true });
+      writeFileSync(join(fixture.origin, "deps/pkg/index.js"), "tracked replacement");
+      gitIn(fixture.origin, "add", "-f", "deps/pkg/index.js");
+      target = advance(fixture, { "target.txt": "target" });
+    }
+    assert.equal(readFileSync(join(first.path, "deps/saved/cache"), "utf8"), "saved dependency");
+    const second = leased(await acquire(m, fixture.clone, target, "check", "after-reset")).lease;
+    assert.equal(second.slotId, first.slotId);
+    assert.equal(readFileSync(join(second.path, "deps/pkg/generated.js"), "utf8"), "new install");
+    assert.equal(readFileSync(join(second.path, "deps/saved/cache"), "utf8"), "saved dependency");
+    if (change === "tracked content at acquisition") {
+      assert.equal(readFileSync(join(second.path, "deps/pkg/index.js"), "utf8"), "tracked replacement");
+    }
+    assert.deepEqual(await m.release(second), { outcome: "released" });
+  });
+}
 
 test("a deleted layer path forces a reinstall around configured preservation paths", async () => {
   const fixture = repository("lease-owned-heal-");
@@ -996,6 +1044,25 @@ test("task retention protects both copies through Git clean and checks the full 
   assert.deepEqual(slot.leaseEnvCopies, [".env.local"]);
   assert.equal(slot.state, "returning");
   assert.equal(slot.activeLeaseId, lease.leaseId);
+});
+
+test("return keeps a saved ignored path when the return target stops ignoring it", async () => {
+  const fixture = repository("lease-owned-preserve-clean-");
+  const m = manager({ preservePaths: [".tools/cache"] });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  const saved = join(lease.path, ".tools/cache/data");
+  const output = join(lease.path, ".tools/lease-output");
+  mkdirSync(join(lease.path, ".tools/cache"), { recursive: true });
+  writeFileSync(saved, "keep cache\n");
+  writeFileSync(output, "remove lease output\n");
+  const ignores = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
+  const target = advance(fixture, { ".gitignore": ignores });
+
+  assert.deepEqual(await m.release(lease), { outcome: "released" });
+  assert.equal(onlySlot(m).state, "available");
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), target);
+  assert.equal(readFileSync(saved, "utf8"), "keep cache\n");
+  assert.equal(existsSync(output), false);
 });
 
 test("return refuses a target that would overwrite a saved path during checkout", async () => {

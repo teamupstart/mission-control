@@ -2274,9 +2274,10 @@ class CountingGit extends NativeWorktreeGit {
   resets = 0;
   interrupt = false;
   interruptedAfterCheckout = false;
-  override async reset(path: string, commit: string) {
+  override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
     this.resets++;
-    if (!this.interrupt) return super.reset(path, commit);
+    if (!this.interrupt) return super.reset(...args);
+    const [path, commit] = args;
     git(path, "checkout", "--force", "--detach", commit);
     this.interruptedAfterCheckout = true;
     return new Promise<never>(() => {}); // The daemon died before Git clean or lease output deletion.
@@ -2364,8 +2365,8 @@ test("with lease-owned slot state on, exclusion that lapses after the reset keep
   const exclusion = testExclusion();
   // The reset itself succeeds, then exclusion lapses before the lease output would be deleted.
   class LapsingGit extends CountingGit {
-    override async reset(path: string, commit: string) {
-      const result = await super.reset(path, commit);
+    override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
+      const result = await super.reset(...args);
       exclusion.revoke();
       return result;
     }

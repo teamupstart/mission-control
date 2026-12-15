@@ -607,7 +607,7 @@ export class WorktreeOperationsService {
     // a maintenance rebuild, or a task slot's once its archive is captured, which refuses too.
     const mountBlocked = await this.manager.rebuildsBlockedByMounts(shown
         .flatMap((pool) => pool.slots.slice(0, WORKTREE_INVENTORY_LIMITS.slotsPerRepository))
-        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)) !== "operator")
+        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot, taskOwnerGone(entry.slot), entry.dirty === true) !== "operator")
         .map((entry) => entry.slot.path));
     const repositories: WorktreeRepositoryView[] = [];
     for (const pool of shown) {
@@ -676,7 +676,7 @@ export class WorktreeOperationsService {
             ...(entry.slot.state === "quarantined" && entry.slot.heldReason !== null && !taskOwnerGone(entry.slot) &&
               { heldReason: compact(entry.slot.heldReason) ?? entry.slot.heldReason }),
             ...(entry.slot.state === "quarantined" && {
-              rebuildOutlook: mountBlocked.has(entry.slot.path) ? "operator" as const : rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)),
+              rebuildOutlook: mountBlocked.has(entry.slot.path) ? "operator" as const : rebuildOutlook(entry.slot, taskOwnerGone(entry.slot), entry.dirty === true),
             }),
             dependencies: slotDependencies({
               hasClaim: Boolean(pool.policy.claim),

@@ -1312,7 +1312,7 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   await expect(dirtyRow.getByText("quarantined", { exact: true })).toBeVisible();
   await expect(dirtyRow.getByText("available slot has dirty or untracked work")).toBeVisible();
   await expect(dirtyRow.getByText(/^Quarantined (just now|\d+s ago)$/)).toBeVisible();
-  await expect(dirtyRow.getByText("Rebuilt automatically in the background", { exact: true })).toBeVisible();
+  await expect(dirtyRow.getByText("Needs operator action", { exact: true })).toBeVisible();
   const dirtyAt = Date.parse(await dirtyRow.locator("time").getAttribute("datetime") ?? "");
   expect(dirtyAt).toBeGreaterThanOrEqual(quarantinedFrom - 1_000);
   expect(dirtyAt).toBeLessThanOrEqual(Date.now());
@@ -1338,14 +1338,14 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   // The dirty one stays, and observing it again did not move the moment it entered.
   await expect(dirtyRow.getByText("quarantined", { exact: true })).toBeVisible();
   await expect(dirtyRow.locator("time")).toHaveAttribute("datetime", new Date(dirtyAt).toISOString());
-  await expect(dirtyRow.getByText("Rebuilt automatically in the background", { exact: true })).toBeVisible();
-  expect(existsSync(join(dirty.path, "unfinished.txt"))).toBe(true);
+  await expect(dirtyRow.getByText("Needs operator action", { exact: true })).toBeVisible();
+  expect(readFileSync(join(dirty.path, "unfinished.txt"), "utf8")).toBe("someone's work\n");
   // An uncategorized legacy quarantine is never recovered, and Reconcile records no time for it.
   await expect(legacyRow.getByText("quarantined", { exact: true })).toBeVisible();
   await expect(legacyRow.getByText("Quarantine time not recorded", { exact: true })).toBeVisible();
   await dashboard.getByRole("heading", { name: "Worktrees", exact: true }).click();
   await dirtyRow.scrollIntoViewIfNeeded();
-  await shoot(dashboard, "26-transient-recovered-dirty-kept", true);
+  await shoot(dashboard, "inspector-dirty-idle-held", true);
 
   expect((await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/return`, {
     data: { leaseId: fresh.leaseId },

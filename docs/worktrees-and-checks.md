@@ -1954,6 +1954,7 @@ The layer repairs itself without a person:
 | What happens | What the pool does |
 | --- | --- |
 | A commit changes the lockfile or another fingerprint path | The next lease based on that commit computes a different fingerprint, so its claim reinstalls. |
+| A reset can replace a path in the layer or change the ignore rules that protect it | The pool clears the layer record and claim fingerprint before the reset. Cleanup keeps configured preservation paths, and the next lease runs setup and the claim again. |
 | A recorded layer path is missing | The layer is cleared around configured preservation paths before the claim runs, then its output becomes the new layer. |
 | The claim fails | The layer is cleared around configured preservation paths and the current lease's env copies, and its record is dropped. The lease carries the claim warning, and the next lease installs again. An install failure does not quarantine the slot. |
 | The record is unknown, as in a slot from an older installation | Cleanup keeps configured preservation paths. Setup and the claim run again and a fresh layer is recorded. |
@@ -2005,9 +2006,11 @@ background. This applies to old uncategorized quarantines as well as current one
   the pool marker, the exact slot path, the Git registration or a proved orphan, and no domain
   owner still referencing a lease on the slot. A check lease whose row has settled is stale and
   is cleared; a manual lease is its operator's and is never cleared. Process occupancy must be
-  known and empty, so a rebuild never runs beside a process and waits for it to leave. Dirty,
-  unmerged and unverifiable files are discarded without observing the remote, as a return would
-  discard them. Removing a slot crosses mount points, so a slot with another volume mounted at
+  known and empty, so a rebuild never runs beside a process and waits for it to leave. An idle
+  slot with local work written after its lease returned stays quarantined. The operator can save
+  the work before using **Destroy**, and new leases can use other slots. An abandoned check lease
+  can be rebuilt without observing the remote, as a return would discard its files. Removing a
+  slot crosses mount points, so a slot with another volume mounted at
   or below its path is never rebuilt, and neither is any slot while the mount table cannot be
   read; such a slot stays quarantined for an operator's **Destroy**. The mount table is read
   under the slot lock, after the removal's Git checks and just before it commits to removing the

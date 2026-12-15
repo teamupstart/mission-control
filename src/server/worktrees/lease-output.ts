@@ -56,6 +56,29 @@ export async function verifyResetKeepsPaths(path: string, commit: string, kept: 
   }
 }
 
+/** Detect what checkout or clean can change without walking the prepared directories. */
+export async function resetMayChangeLayer(path: string, commit: string, layer: readonly string[],
+  ordinary: readonly string[], saved: readonly string[], resuming: boolean): Promise<boolean> {
+  // Be conservative about aliases on case-insensitive and Unicode-normalizing filesystems.
+  const fold = (entry: string) => entry.normalize("NFD").toUpperCase();
+  const roots = layer.map(fold);
+  const intersects = (entry: string) => {
+    const name = fold(entry);
+    return roots.some(root => within(name, root) || within(root, name));
+  };
+  const kept = pathsCoveredByPreservation(ordinary, saved);
+  if (ordinary.some(entry => !kept.has(entry) && intersects(entry))) return true;
+  if (resuming) return false;
+
+  // Root and nested ignore rules can change which contents Git clean removes. Read only names
+  // from Git's tracked diff, including changes made by the lease itself.
+  const diffs = await Promise.all([["HEAD", commit], [commit]].map(revisions =>
+    isolatedGit(["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", ...revisions, "--"], path)));
+  return diffs.some(result => !answered(result) || result.stderr || result.stdout.includes("\uFFFD") ||
+    (result.stdout && !result.stdout.endsWith("\0")) || result.stdout.split("\0").filter(Boolean).some(entry =>
+      intersects(entry) || (fold(basename(entry)) === ".GITIGNORE" && (dirname(entry) === "." || intersects(dirname(entry))))));
+}
+
 /**
  * Lease-owned slot state: what a native pool slot keeps between leases.
  *
@@ -212,12 +235,13 @@ export function listIgnoredTopLevel(path: string): Promise<string[]> {
   return listUntrackedEntries(path, "ignored");
 }
 
-export function listOrdinaryTopLevel(path: string): Promise<string[]> {
-  return listUntrackedEntries(path, "non-ignored");
+export function listOrdinaryTopLevel(path: string, { includeEmptyDirectories = true } = {}): Promise<string[]> {
+  return listUntrackedEntries(path, "non-ignored", includeEmptyDirectories);
 }
 
-async function listUntrackedEntries(path: string, kind: "ignored" | "non-ignored"): Promise<string[]> {
+async function listUntrackedEntries(path: string, kind: "ignored" | "non-ignored", includeEmptyDirectories = true): Promise<string[]> {
   const extra = kind === "ignored" ? ["--ignored"] : [];
+  if (!includeEmptyDirectories) extra.push("--no-empty-directory");
   const result = await isolatedGit(["ls-files", "--others", ...extra, "--exclude-standard", "--directory", "-z"], path);
   if (!answered(result) || result.stderr || result.stdout.includes("�") ||
       (result.stdout && !result.stdout.endsWith("\0"))) {

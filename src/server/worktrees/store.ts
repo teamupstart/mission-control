@@ -113,15 +113,23 @@ export function quarantineAutoRecoverable(slot: Pick<WorktreeSlotRow,
  * maintenance rebuilds the slot in the background; `task` when it waits for its task to end and
  * its archive to be saved (`TaskManager.destroyTerminalQuarantines`), unless the task is gone and
  * there is no archive left to capture; `operator` while a manual lease holds it, because a manual
- * lease is its operator's until they return it, or an env file needs an ownership decision.
+ * lease is its operator's until they return it, an env file needs an ownership decision, or
+ * an idle slot contains local work that no active lease owns.
  */
 export function rebuildOutlook(slot: Pick<WorktreeSlotRow,
-  "activeLeaseId" | "activeOwnerKind" | "lastReleasedOwnerKind" | "quarantineCategory">, taskOwnerGone = false): "rebuild" | "task" | "operator" {
+  "activeLeaseId" | "activeOwnerKind" | "lastReleasedLeaseId" | "lastReleasedOwnerKind" | "quarantineCategory">,
+  taskOwnerGone = false, dirty = false): "rebuild" | "task" | "operator" {
   if (slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) return "operator";
   if (slot.activeLeaseId !== null && slot.activeOwnerKind === "manual") return "operator";
   const lastOwnerKind = slot.activeLeaseId !== null ? slot.activeOwnerKind : slot.lastReleasedOwnerKind;
   if (lastOwnerKind === "task" && !taskOwnerGone) return "task";
+  if (dirty && rebuildPreservesLocalWork(slot)) return "operator";
   return "rebuild";
+}
+
+/** A slot used by an earlier lease can gain local work after it is returned. */
+export function rebuildPreservesLocalWork(slot: Pick<WorktreeSlotRow, "activeLeaseId" | "lastReleasedLeaseId">): boolean {
+  return slot.activeLeaseId === null && slot.lastReleasedLeaseId !== null;
 }
 
 /**

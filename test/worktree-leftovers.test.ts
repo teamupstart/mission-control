@@ -372,6 +372,7 @@ test("an automatic sweep is asked right before each empty pool folder's rmdir, a
   );
   assert.equal(asked, 2, "asked before each removal, and stopped at the second");
   assert.deepEqual(gone, [preview.affected[0]!.path]);
+  assert.equal(existsSync(preview.affected[0]!.path), false, "the first folder really went from disk");
   for (const target of preview.affected.slice(1)) assert.ok(existsSync(target.path), `${target.path} was kept`);
 });
 

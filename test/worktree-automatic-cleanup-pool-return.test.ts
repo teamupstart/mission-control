@@ -20,7 +20,7 @@ const { openDb, closeDb, getTaskWorktreeRetention } = await import("../src/serve
 const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
-const { createDaemonRetentionObserver, subscribeNativeLeaseReturns } = await import("../src/server/task-worktree-retention.ts");
+const { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } = await import("../src/server/task-worktree-retention.ts");
 const { createDaemonWorktreeSweep } = await import("../src/server/worktrees/automatic-cleanup-daemon.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
@@ -84,7 +84,8 @@ test("a task that ends gets its clean pool slot back in the pool with no Run now
     async (result, trigger) => { swept.push({ trigger, summary: await sweep.run(trigger, result.reclaimed) }); });
   t.after(() => observer.stop());
   observer.start();
-  t.after(subscribeNativeLeaseReturns(registry, observer));
+  // The daemon's own predicate, exactly as src/server/index.ts subscribes with it.
+  t.after(subscribeNativeLeaseReturns(registry, observer, retentionNudgesEnabled));
   await until("the startup pass and its sweep", () => swept.length > 0);
 
   const slotOf = (path: string) => manager.store.slots().find((slot) => slot.path === path);
@@ -122,4 +123,20 @@ test("a task that ends gets its clean pool slot back in the pool with no Run now
   // The returned slot is leasable again.
   const next = await lease("pool-return-next");
   assert.equal(next.path, finished.path, "the next dispatch gets the returned slot");
+});
+
+test("the daemon's nudge predicate listens for the cleanup flag alone, even while pool returns are report-only", (t) => {
+  const previous = process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+  t.after(() => {
+    if (previous === undefined) delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+    else process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = previous;
+  });
+  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
+  assert.equal(retentionNudgesEnabled(), false, "returns report-only and the flag off: nothing to nudge for");
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
+  assert.equal(retentionNudgesEnabled(), true, "the flag alone keeps the task-end sweep's nudge");
+  delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, false);
+  assert.equal(retentionNudgesEnabled(), true, "enforced returns nudge without the flag");
 });

@@ -943,6 +943,15 @@ interface DueCleanup {
 }
 
 /**
+ * Whether the daemon's retention nudger listens: for native pool returns, or for automatic
+ * worktree cleanup's task-end sweep, which needs the nudge even while returns are report-only.
+ * The daemon and its tests share this one predicate.
+ */
+export function retentionNudgesEnabled(): boolean {
+  return nativeLeaseAutoReturnEnabled() || featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+}
+
+/**
  * Schedule quarantine scans and early native lease returns when checkout ownership or use changes.
  */
 export function subscribeNativeLeaseReturns(

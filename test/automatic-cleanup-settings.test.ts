@@ -33,7 +33,7 @@ function view(over: Partial<AutomaticCleanupView> = {}): AutomaticCleanupView {
 }
 
 const render = (value: AutomaticCleanupView) => renderToStaticMarkup(createElement(AutomaticCleanupSettings, {
-  view: value, save: async () => {}, refresh: async () => {}, now: NOW,
+  view: value, save: async () => ({ ok: true }), refresh: async () => {}, now: NOW,
 }));
 
 test("the last sweep says what it reclaimed, what it skipped and which skips need the operator", () => {

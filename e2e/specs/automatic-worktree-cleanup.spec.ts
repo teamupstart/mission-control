@@ -184,6 +184,16 @@ test("automatic cleanup reports in Dry run, holds leftovers when On, restores on
   await expect(hold).toHaveValue("7");
   await expect(group.getByText(/each purged 7 days after/)).toBeVisible();
 
+  // A save the daemon refuses is reported in this section, not only in the page's error line.
+  await dashboard.route("**/api/worktrees/config", async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "the holding period was refused" }) });
+  }, { times: 1 });
+  await hold.fill("9");
+  await group.getByRole("button", { name: "Save holding period" }).click();
+  await expect(group.getByRole("alert")).toContainText("the holding period was refused");
+  await expect(group.getByText(/each purged 7 days after/)).toBeVisible();
+
   // Off the preview, the group leaves the open window and its routes answer 404.
   expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
     data: { kind: "flag", id: "automatic-worktree-cleanup", enabled: false },

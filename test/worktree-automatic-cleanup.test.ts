@@ -13,7 +13,7 @@ import {
   classifyOwnedCheckouts, planKey, planLeftovers, planRegisteredLeftovers, sanitizeReason, SWEEP_MODE_CHANGED, SweepTallies, WorktreeSweep, type SweepFacts, type WorktreeSweepDeps,
 } from "../src/server/worktrees/automatic-cleanup.ts";
 import { HoldingRefusal, WorktreeHolding } from "../src/server/worktrees/holding.ts";
-import { automaticRegisteredLeftover } from "../src/server/worktrees/registered-leftover.ts";
+import { automaticRegisteredLeftover, linkEscaping } from "../src/server/worktrees/registered-leftover.ts";
 import { reserveWorktreeUse } from "../src/server/worktrees/use-reservation.ts";
 import { worktreeReturnBlocker } from "../src/server/git/worktree-return-safety.ts";
 import { LegacyTreehouseService } from "../src/server/worktrees/legacy-treehouse.ts";
@@ -253,6 +253,25 @@ function leftoverWorld(t: TestContext, over: Partial<LeftoverDeps> = {}) {
   };
 }
 
+test("a leftover's own last checks run at the move, after the holding area's preparation: a file written then refuses it", async (t) => {
+  const w = leftoverWorld(t);
+  const path = w.orphan("task-written-late");
+  let prepared = false;
+  const disposal = async (source: string, original: string, kind: "folder" | "registration", beforeMove?: () => Promise<string | null>) => {
+    // A file arrives while the holding area measures and records the folder.
+    const late = new WorktreeHolding({
+      root: join(w.dir, "holding-late"), now: () => Date.now(), remove: async (at) => rmSync(at, { recursive: true }),
+      measure: async (at) => { if (!prepared) { prepared = true; writeFileSync(join(at, "late.txt"), "written during preparation\n"); } return 1; },
+    });
+    await late.hold({ source, originalPath: original, kind, class: "leftover", holdMs: 3 * DAY, beforeMove });
+  };
+  const outcome = await w.operations.automaticLeftover({ action: "removeLeftovers", entries: ["task/task-written-late"] }, disposal);
+  assert.equal(prepared, true);
+  assert.equal(outcome.kind, "skipped", JSON.stringify(outcome));
+  assert.ok(existsSync(join(path, "late.txt")), "the folder is back under its own name, with the late file");
+  assert.deepEqual(readdirSync(join(w.dir, "holding-late")), [], "no holding entry is left behind");
+});
+
 test("an orphaned checkout with uncommitted files is skipped untouched, and needs the operator", async (t) => {
   const w = leftoverWorld(t);
   const path = w.orphan("task-orphan", { "notes.md": "unfinished thought\n" });
@@ -412,10 +431,6 @@ test("a registered leftover that changes during the final occupancy scan is prov
       gitIn(path, "add", "late.txt");
       gitIn(path, "commit", "-q", "-m", "only here");
     }, "it changed while it was being checked: its HEAD moved"],
-    ["attempt-linked-late", (path) => {
-      mkdirSync(join(path, "node_modules"));
-      symlinkSync(w.dir, join(path, "node_modules", "outside"));
-    }, "it changed while it was being checked: a link escapes it: node_modules/outside"],
   ];
   for (const [name, change, reason] of cases) {
     const path = w.register(name);
@@ -434,6 +449,19 @@ test("a registered leftover that changes during the final occupancy scan is prov
     assert.ok(existsSync(join(path, name === "attempt-linked-late" ? "node_modules" : "late.txt")), `${name}: its change is intact`);
   }
   assert.deepEqual(await w.area.list(), [], "nothing was held");
+  // A link added while the holding area prepares is caught by the walk at the move.
+  w.occupy(idle);
+  const linked = w.register("attempt-linked-late");
+  w.whilePreparing((path) => {
+    if (existsSync(join(path, "node_modules"))) return;
+    mkdirSync(join(path, "node_modules"));
+    symlinkSync(w.dir, join(path, "node_modules", "outside"));
+  });
+  const outcome = await w.run(linked);
+  w.whilePreparing(null);
+  assert.deepEqual(outcome.kind === "skipped" && [outcome.reasons[0], outcome.needsOperator],
+    ["it changed while it was being checked: a link escapes it: node_modules/outside", true]);
+  assert.ok(existsSync(join(linked, ".git")), "the checkout is where it was");
 });
 
 test("the last proofs run at the move itself, after the holding area's preparation: a change or a process arriving then refuses it", async (t) => {
@@ -594,6 +622,96 @@ test("a switch to Dry run or Off while a registered checkout's final proofs run 
   assert.deepEqual(readdirSync(join(dir, "holding")), [], "no holding entry is left behind");
 });
 
+test("a purge asks again after journaling its intent, and a switch then puts the entry back as held", async (t) => {
+  const dir = root(t, "purge-after-intent-");
+  const clock = { now: 1_900_000_000_000 };
+  const area = holding(dir, clock);
+  const folder = join(dir, "worktrees", "due");
+  mkdirSync(folder, { recursive: true });
+  await area.hold({ source: folder, originalPath: folder, kind: "folder", class: "leftover", holdMs: 0 });
+  clock.now += 1;
+  let asked = 0;
+  const result = await area.purgeDue(() => ++asked === 1);
+  assert.equal(asked, 2, "asked before the entry and again after its intent was journaled");
+  assert.equal(result.count, 0);
+  assert.equal((await area.list()).length, 1, "the entry is held again, untouched");
+});
+
+test("reconcile keeps a restoring entry whose original path cannot be read, rather than dropping its only record", async (t) => {
+  const dir = root(t, "restoring-unreadable-");
+  const area = holding(dir);
+  const locked = join(dir, "locked");
+  mkdirSync(locked);
+  const entry = join(dir, "holding", "1900000000000-cccccccc");
+  mkdirSync(entry, { recursive: true });
+  writeFileSync(join(entry, "manifest.json"), JSON.stringify({
+    version: 1, id: "1900000000000-cccccccc", kind: "folder", class: "leftover", originalPath: join(locked, "inside"),
+    source: join(locked, "inside"), repoRoot: null, heldAt: 1, purgeAt: 2, bytes: 1, state: "restoring",
+  }));
+  chmodSync(locked, 0o000);
+  let result;
+  try {
+    result = await area.reconcile();
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+  assert.equal(result.unrepaired, 1, "an unreadable side is not an empty side");
+  assert.ok(existsSync(join(entry, "manifest.json")), "the manifest that can finish the restore is kept");
+  const after = await area.reconcile();
+  assert.equal(existsSync(entry), false, "once both sides answer, the entry is resolved");
+  assert.equal(after.unrepaired, 0);
+});
+
+test("a link that escapes through another link is caught, as the kernel resolves it", async (t) => {
+  const dir = root(t, "link-hops-");
+  const checkout = join(dir, "checkout");
+  mkdirSync(join(checkout, "sub"), { recursive: true });
+  mkdirSync(join(dir, "outside"));
+  symlinkSync("..", join(checkout, "sub", "up"));
+  assert.equal(await linkEscaping(checkout), null, "sub/up -> .. stays inside on its own");
+  // Lexically sub/up/../outside is checkout/sub/outside; the kernel follows up first and lands outside.
+  symlinkSync("sub/up/../outside", join(checkout, "x"));
+  assert.equal(await linkEscaping(checkout), "a link escapes it: x");
+  rmSync(join(checkout, "x"));
+  // A dangling target that walks back with .. cannot be vouched for.
+  symlinkSync("sub/up/../missing", join(checkout, "dangling"));
+  assert.equal(await linkEscaping(checkout), "a link could not be resolved: dangling");
+  rmSync(join(checkout, "dangling"));
+  symlinkSync("sub/not-yet", join(checkout, "inside-dangling"));
+  assert.equal(await linkEscaping(checkout), null, "a dangling link that stays inside is fine");
+});
+
+test("a refused Restore records nothing as restored, and a Dry run never uses up On's first notice", async (t) => {
+  const clock = { now: 1_900_000_000_000 };
+  const dir = root(t, "restore-refused-");
+  const area = holding(dir, clock);
+  const w = sweepWorld(t, "on", { now: () => clock.now, holding: area });
+  await w.sweep.run("manual");
+  const [held] = await area.list();
+  mkdirSync(held!.originalPath, { recursive: true }); // something now stands where it came from
+  await assert.rejects(w.sweep.restore(held!.id), /something already exists/);
+  assert.deepEqual(w.state().restored, [], "nothing was restored, so nothing is the operator's");
+
+  let mode: "on" | "dry-run" = "dry-run";
+  const notices: string[] = [];
+  const v = sweepWorld(t, "dry-run", { config: () => ({ mode, holdDays: 3, pauseRetention: false }), notice: (n) => notices.push(n.body) });
+  await v.sweep.run("manual");
+  assert.equal(v.state().noticeDigest, null, "Dry run notices nothing and records nothing as noticed");
+  mode = "on";
+  clock.now += 61_000;
+  await v.sweep.run("manual");
+  assert.equal(notices.length, 1, "On's first sight of the operator-only skip notices");
+});
+
+test("paths, spaces and all, never reach a sweep's stored reasons", () => {
+  assert.equal(sanitizeReason("a link escapes it: /Users/me/Client Alpha/repo/node_modules/x (see /tmp/a)"),
+    "a link escapes it: … (see …)");
+  assert.equal(sanitizeReason("could not read ~/work/Client Alpha/repo"), "could not read …");
+  assert.equal(sanitizeReason("checkout has unpublished commits"), "checkout has unpublished commits");
+  assert.equal(sanitizeReason("Symlink escapes checkout: .evidence/bin/pnpm"), "Symlink escapes checkout: .evidence/bin/pnpm",
+    "a path inside the checkout is the operator's clue, not a home path");
+});
+
 test("a purge asks before every entry, so it stops where it is told to", async (t) => {
   const dir = root(t, "purge-stops-");
   const clock = { now: 1_900_000_000_000 };
@@ -605,7 +723,8 @@ test("a purge asks before every entry, so it stops where it is told to", async (
   }
   clock.now += 1;
   let asked = 0;
-  const result = await area.purgeDue(() => ++asked <= 1);
+  // Two asks per entry: before it, and again once its purge intent is journaled.
+  const result = await area.purgeDue(() => ++asked <= 2);
   assert.equal(result.count, 1, "one purged before the stop");
   assert.equal((await area.list()).length, 2, "the rest are still held");
 });
@@ -1351,7 +1470,8 @@ test("a running task whose session is provably gone is settled through its owner
   assert.deepEqual(settled, ["gone"], "the unproved one is never settled");
   const reasons = Object.fromEntries(on!.skipped.filter((skip) => skip.class === "pool-lease").map((skip) => [skip.reason, skip.needsOperator]));
   assert.equal(reasons["its task's session is gone, so the task was settled; retention returns the slot once it is proved clean and published"], false);
-  assert.equal(reasons["its task is still running with no live session in it, and its departure is not proved: the task's session is still tracked"], true);
+  // Waiting, not "needs you": an unproved departure resolves on its own or through session removal.
+  assert.equal(reasons["its task is still running with no live session in it, and its departure is not proved: the task's session is still tracked"], false);
 
   settled.length = 0;
   const dry = await sweepWorld(t, "dry-run", deps).sweep.run("manual");

@@ -39,6 +39,16 @@ const dbPath = realpathSync(values.db!);
 const live = join(state, "harness.db");
 if (existsSync(live) && statSync(live).ino === statSync(dbPath).ino) throw new Error("refusing the live database: pass a copy");
 if (dbPath.startsWith(`${state}/`)) throw new Error("refusing a database inside the live state directory: pass a copy");
+// The report is the one file written, and it never replaces anything but an earlier report: a
+// database path is refused outright, and an existing file only if it starts with the report's
+// own heading. A new path is created exclusively, so nothing appears there meanwhile.
+const REPORT_HEADING = "# Automatic worktree cleanup: read-only dry run";
+const outPath = join(realpathSync(dirname(resolve(values.out!))), basename(resolve(values.out!)));
+if (outPath === dbPath || outPath === live) throw new Error("refusing to write the report over a database");
+const outExists = existsSync(outPath);
+if (outExists && (!statSync(outPath).isFile() || !readFileSync(outPath, "utf8").startsWith(REPORT_HEADING))) {
+  throw new Error("refusing to overwrite a file that is not an earlier dry-run report: choose a new --out");
+}
 // Nothing below may resolve the operator's state as its own: daemon modules read MISSION_HOME.
 process.env.MISSION_HOME = mkdtempSync(join(tmpdir(), "mc-dry-run-"));
 
@@ -199,6 +209,11 @@ for (const slot of slots) {
     continue;
   }
   if (slot.state !== "leased") continue;
+  // A manual, check or other non-task lease is its owner's to return; it names no task.
+  if (slot.active_owner_kind !== "task") {
+    add("leased slots", `leased by a ${String(slot.active_owner_kind ?? "unknown")} owner, not a task: not a sweep candidate; its owner returns it`);
+    continue;
+  }
   const key = String(slot.active_owner_key ?? "");
   const task = tasks.get(key.slice(0, key.lastIndexOf(":")));
   if (!task) { add("leased slots", "reported, needs you: its owning task no longer exists"); continue; }
@@ -287,7 +302,7 @@ for (const skip of tallies.skipped()) {
 
 // ---- the report -------------------------------------------------------------------------------
 const out: string[] = [
-  "# Automatic worktree cleanup: read-only dry run",
+  REPORT_HEADING,
   "",
   `Snapshots taken ${values.at}: a copy of the database (\`VACUUM INTO\` from a read-only connection), \`GET /api/sessions\` (${sessions.length} live sessions), and the cwd of every running agent process (${agentCwds.length}, ${hidden.length} with no session card).`,
   `Retention window read from the copy: ${retentionDays} days. Nothing was moved, released or deleted, and no Git command ran.`,
@@ -307,6 +322,6 @@ for (const [group, lines] of groups) {
   }
   out.push("");
 }
-writeFileSync(resolve(values.out!), `${out.join("\n")}\n`);
+writeFileSync(outPath, `${out.join("\n")}\n`, { flag: outExists ? "w" : "wx" });
 console.log(out.join("\n"));
 db.close();

@@ -452,7 +452,7 @@ function PoolRow({
   /** Empty `<pool>/<n>/` folders no slot row names; null while Leftover checkouts is off. */
   emptyOrdinals: readonly EmptyPoolOrdinalView[] | null;
   overridden: boolean;
-  updateConfig: (patch: WorktreesConfigPatch) => Promise<void>;
+  updateConfig: WorktreesState["updateConfig"];
   pendingBySlot: ReadonlyMap<string, WorktreeOperationView>;
   selected: ReadonlySet<string>;
   onSelect: (slotIds: string[], selected: boolean) => void;

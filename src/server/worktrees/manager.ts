@@ -636,7 +636,7 @@ export class WorktreeManager {
     ref: TaskRepoRef, slotPath: string, expectedDigest: string | undefined,
     occupied: (path: string) => Promise<string | null>, guard: OrphanRemovalGuard,
     /** Automatic worktree cleanup's holding area, in place of the delete. */
-    remove?: (path: string) => Promise<void>,
+    remove?: (path: string, beforeMove?: () => Promise<string | null>) => Promise<void>,
   ) {
     const result = await removeOrphanedTaskCheckout(ref, slotPath, expectedDigest, occupied, guard, remove);
     if (result === "removed") this.reportCheckoutChange(slotPath, "removed");

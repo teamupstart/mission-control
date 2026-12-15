@@ -6,7 +6,7 @@ import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
 import type { LeftoverCheckoutView, WorktreeLeftoversView } from "@shared/worktrees.ts";
 import {
-  emptyClassTally, HELD_PAGE_SIZE, recordSweep, RESTORED_BY_OPERATOR, RESTORED_PATH_LIMIT, sweepDay, totalReclaimed, type RestoredPath,
+  emptyClassTally, HELD_PAGE_SIZE, recordSweep, RESTORED_BY_OPERATOR, RESTORED_PATH_LIMIT, sweepDay, totalReclaimed,
   type AutomaticCleanupConfig, type AutomaticCleanupView, type HeldCheckoutView, type HeldPage, type SweepClass, type SweepSkip, type SweepState,
   type SweepSummary, type SweepTally, type SweepTrigger,
 } from "@shared/worktree-automatic-cleanup.ts";
@@ -14,7 +14,7 @@ import { RETENTION_DAY_MS } from "@shared/worktree-retention.ts";
 import type { TaskWorktreeRetentionRow } from "../db.ts";
 import type { AutomaticLeftoverOutcome } from "./operations.ts";
 import type { LeftoverDisposal, LeftoverRequest } from "./leftovers.ts";
-import type { WorktreeHolding } from "./holding.ts";
+import { HoldingRefusal, type WorktreeHolding } from "./holding.ts";
 import type { WorktreeSlotRow } from "./store.ts";
 import { pathContains } from "./occupancy.ts";
 
@@ -113,7 +113,16 @@ export class SweepTallies {
 
 /** Reasons are stored and shown: keep them bounded and free of absolute paths. */
 export function sanitizeReason(reason: string): string {
-  return reason.replace(/(^|[\s(:'"`])\/[^\s'"`),;:]+/g, "$1…").replace(/\s+/g, " ").trim().slice(0, 200) || "no reason was given";
+  // An absolute or home path goes. A path with spaces in it is several runs, so a run holding a
+  // slash that continues one goes too, and no folder name survives into history, the summary or
+  // a notice. A relative path inside a checkout, such as `.evidence/bin/pnpm`, is the operator's
+  // clue and stays.
+  let out = reason.replace(/(^|[\s(:'"`])[/~][^\s'"`),;:]*/g, "$1…");
+  for (let previous = ""; previous !== out;) {
+    previous = out;
+    out = out.replace(/…\s+[^\s'"`(),;:]*\/[^\s'"`(),;:]*/g, "…");
+  }
+  return out.replace(/\s+/g, " ").trim().slice(0, 200) || "no reason was given";
 }
 
 function holdsOnlyPoolSlots(task: Task): boolean {
@@ -341,7 +350,7 @@ export class WorktreeSweep {
     if (trigger === "task-end" && this.owed.length === 0 && wait > 0) {
       this.cancelDeferred ??= this.deps.schedule(() => {
         this.cancelDeferred = null;
-        void this.run("task-end");
+        this.run("task-end").catch((error) => console.error("[worktrees] deferred automatic cleanup sweep failed:", error));
       }, wait);
       return Promise.resolve(null);
     }
@@ -353,7 +362,7 @@ export class WorktreeSweep {
       this.running = null;
       const next = this.pending;
       this.pending = null;
-      if (next) void this.run(next);
+      if (next) this.run(next).catch((error) => console.error("[worktrees] follow-up automatic cleanup sweep failed:", error));
     });
     return this.running;
   }
@@ -370,8 +379,8 @@ export class WorktreeSweep {
         await this.deps.holding.hold({ source: path, originalPath: path, kind: "checkout", class: "task-checkout", repoRoot,
           holdMs: holdMs(), beforeMove });
       },
-      holdFolder: async (source: string, originalPath: string) => {
-        await this.deps.holding.hold({ source, originalPath, kind: "folder", class: "task-checkout", holdMs: holdMs() });
+      holdFolder: async (source: string, originalPath: string, beforeMove?: () => Promise<string | null>) => {
+        await this.deps.holding.hold({ source, originalPath, kind: "folder", class: "task-checkout", holdMs: holdMs(), beforeMove });
       },
     };
   }
@@ -382,10 +391,25 @@ export class WorktreeSweep {
     // the move and a later write must not leave it for the next sweep to take again.
     const entry = (await this.deps.holding.list()).find((item) => item.id === id);
     if (entry) this.noteRestored(entry.originalPath);
-    const restored = await this.deps.holding.restore(id);
+    let restored: HeldCheckoutView;
+    try {
+      restored = await this.deps.holding.restore(id);
+    } catch (error) {
+      // A refusal before anything moved: nothing was restored, so nothing is the operator's.
+      // A checkout that moved back with Git unfinished is restored; its record stays.
+      const movedBack = error instanceof HoldingRefusal && error.moved;
+      if (entry && !movedBack) this.forgetRestored(entry.originalPath);
+      throw error;
+    }
     console.info(`[worktrees] ${JSON.stringify({ event: "automatic_cleanup_restored", kind: restored.kind, class: restored.class })}`);
     this.deps.changed();
     return restored;
+  }
+
+  private forgetRestored(path: string): void {
+    const state = this.deps.readState();
+    const key = resolve(path);
+    this.deps.writeState({ ...state, restored: state.restored.filter((item) => resolve(item.path) !== key) });
   }
 
   private noteRestored(path: string): void {
@@ -401,14 +425,17 @@ export class WorktreeSweep {
    * restore that never happened) is dropped once it is an hour old, so a restore in flight keeps it.
    */
   private async restoredPaths(): Promise<Set<string>> {
-    const state = this.deps.readState();
     const now = this.deps.now();
-    const kept: RestoredPath[] = [];
-    for (const item of state.restored) {
+    const stale = new Set<string>();
+    for (const item of this.deps.readState().restored) {
       const present = await lstat(item.path).then(() => true, () => false);
-      if (present || now - item.at < RESTORED_PRUNE_MS) kept.push(item);
+      if (!present && now - item.at >= RESTORED_PRUNE_MS) stale.add(`${item.path}\0${item.at}`);
     }
-    if (kept.length !== state.restored.length) this.deps.writeState({ ...this.deps.readState(), restored: kept });
+    // Read again after the awaits: a restore recorded meanwhile is kept, and only the records
+    // found stale above are dropped from what is current now.
+    const latest = this.deps.readState();
+    const kept = latest.restored.filter((item) => !stale.has(`${item.path}\0${item.at}`));
+    if (kept.length !== latest.restored.length) this.deps.writeState({ ...latest, restored: kept });
     return new Set(kept.map((item) => resolve(item.path)));
   }
 
@@ -478,7 +505,9 @@ export class WorktreeSweep {
     for (const taskId of departed) {
       const blocker = this.deps.departedBlocker(taskId);
       if (blocker) {
-        tallies.skip("pool-lease", `its task is still running with no live session in it, and its departure is not proved: ${blocker}`, true);
+        // Waiting, not "needs you": these resolve on their own (a launch registering, a settle in
+        // flight, a transfer or provider finishing) or are settled by session removal.
+        tallies.skip("pool-lease", `its task is still running with no live session in it, and its departure is not proved: ${blocker}`, false);
       } else if (mode === "dry-run") {
         tallies.skip("pool-lease", "its task's session is gone; On settles the task so retention can return the slot", false);
       } else if (!stillActing("pool-lease")) {
@@ -487,7 +516,7 @@ export class WorktreeSweep {
         const refused = this.deps.settleDeparted(taskId);
         tallies.skip("pool-lease", refused
           ? `its task is still running with no live session in it, and its departure is not proved: ${refused}`
-          : "its task's session is gone, so the task was settled; retention returns the slot once it is proved clean and published", refused !== null);
+          : "its task's session is gone, so the task was settled; retention returns the slot once it is proved clean and published", false);
       }
     }
     for (const { taskId } of reclaimed) this.sizes.delete(taskId);
@@ -497,9 +526,11 @@ export class WorktreeSweep {
     // What the holding area measured as it took each item: the summary's sizes are the held sizes.
     let heldBytes: number[] = [];
     const disposal: LeftoverDisposal | null = mode === "on"
-      ? async (source, original, kind) => {
+      ? async (source, original, kind, ownChecks) => {
         const held = await this.deps.holding.hold({ source, originalPath: original, kind, class: currentClass,
-          holdMs: holdDays * RETENTION_DAY_MS, beforeMove: atMove });
+          holdMs: holdDays * RETENTION_DAY_MS,
+          // The mode, then the leftover's own checks, then the mode again: those checks take time.
+          beforeMove: async () => (await atMove()) ?? (ownChecks ? await ownChecks() : null) ?? atMove() });
         heldBytes.push(held.bytes ?? 0);
       }
       : null;
@@ -632,7 +663,10 @@ export class WorktreeSweep {
     if (digest !== null && digest !== state.noticeDigest && summary.mode === "on") {
       this.deps.notice({ title: "Worktree cleanup needs you", body: noticeBody(operator) });
     }
-    this.deps.writeState({ ...state, runs, recent: recordSweep(state.recent, summary), noticeDigest: digest });
+    // The digest records what was last noticed. Only On notices, so only On moves it: a Dry run
+    // that sees an operator-only skip leaves it, and On's first sight of that skip still notices.
+    const noticeDigest = summary.mode === "on" ? digest : state.noticeDigest;
+    this.deps.writeState({ ...state, runs, recent: recordSweep(state.recent, summary), noticeDigest });
   }
 }
 

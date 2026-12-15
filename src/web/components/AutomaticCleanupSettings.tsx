@@ -55,7 +55,7 @@ export function AutomaticCleanupPending({ loading }: { loading: boolean }): Reac
  */
 export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now() }: {
   view: AutomaticCleanupView;
-  save: (patch: WorktreesConfigPatch) => Promise<void>;
+  save: (patch: WorktreesConfigPatch) => Promise<{ ok: boolean; error?: string }>;
   refresh: () => Promise<void>;
   now?: number;
 }): React.JSX.Element {
@@ -115,7 +115,7 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
                   return;
                 }
                 setAskingFor(null);
-                void act("mode", async () => { await save({ automaticCleanup: { mode } }); return { ok: true }; });
+                void act("mode", () => save({ automaticCleanup: { mode } }));
               }}>
               {(["on", "dry-run", "off"] as const).map((mode) => <option key={mode} value={mode}>{MODE_LABELS[mode]}</option>)}
             </select>
@@ -134,13 +134,13 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
           <div className="wt-sweep-ask-actions">
             <Tooltip label="Save this mode, and hold task worktree retention's returns in Dry run and Off too">
               <button type="button" className="btn btn-secondary" disabled={pending !== null}
-                onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", async () => { await save({ automaticCleanup: { mode, pauseRetention: true } }); return { ok: true }; }); }}>
+                onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", () => save({ automaticCleanup: { mode, pauseRetention: true } })); }}>
                 Pause retention too
               </button>
             </Tooltip>
             <Tooltip label="Save this mode, and let task worktree retention keep returning checkouts on its own window">
               <button type="button" className="btn btn-secondary" disabled={pending !== null}
-                onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", async () => { await save({ automaticCleanup: { mode, pauseRetention: false } }); return { ok: true }; }); }}>
+                onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", () => save({ automaticCleanup: { mode, pauseRetention: false } })); }}>
                 Leave retention running
               </button>
             </Tooltip>
@@ -160,7 +160,7 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
             value={holdDraft} onChange={(event) => setHoldDraft(event.target.value)} disabled={pending !== null} />
           <Tooltip label="Save how long removed leftovers stay restorable; applies to leftovers removed from now on">
             <button className="btn btn-secondary" type="button" disabled={pending !== null || !holdValid || hold === view.holdDays}
-              onClick={() => void act("hold", async () => { await save({ automaticCleanup: { holdDays: hold } }); return { ok: true }; })}>
+              onClick={() => void act("hold", () => save({ automaticCleanup: { holdDays: hold } }))}>
               {pending === "hold" ? "Saving…" : "Save holding period"}
             </button>
           </Tooltip>
@@ -183,7 +183,7 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
               disabled={pending !== null}
               onChange={(event) => {
                 const answer = event.target.value === "" ? null : event.target.value === "yes";
-                void act("pause", async () => { await save({ automaticCleanup: { pauseRetention: answer } }); return { ok: true }; });
+                void act("pause", () => save({ automaticCleanup: { pauseRetention: answer } }));
               }}>
               <option value="" disabled={view.mode !== "on"}>Not answered yet</option>
               <option value="yes">Yes, pause it</option>

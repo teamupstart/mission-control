@@ -2390,7 +2390,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // Automatic worktree cleanup: run a sweep now, and put a held leftover back. Both 404 while
   // the preview is off. A sweep already running is joined, never doubled.
+  // Both are browser writes: a cross-site simple request is refused before anything else.
   app.post("/api/worktrees/automatic-cleanup/run", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
     const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
     if (disabled) return disabled;
     if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
@@ -2414,6 +2416,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   app.post("/api/worktrees/automatic-cleanup/held/:id/restore", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
     const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
     if (disabled) return disabled;
     if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);

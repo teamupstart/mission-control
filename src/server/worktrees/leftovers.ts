@@ -159,7 +159,11 @@ export type LeftoverRequest = Extract<WorktreeActionRequest, { action: "removeLe
  * a disposal is given, local files are not archived first, because the holding area keeps every
  * byte of the folder until its hold ends.
  */
-export type LeftoverDisposal = (source: string, original: string, kind: "folder" | "registration") => Promise<void>;
+export type LeftoverDisposal = (
+  source: string, original: string, kind: "folder" | "registration",
+  /** The leftover's own last checks, to run at the move itself, after the holding area's preparation. */
+  beforeMove?: () => Promise<string | null>,
+) => Promise<void>;
 
 export function isLeftoverRequest(request: WorktreeActionRequest): request is LeftoverRequest {
   return request.action === "removeLeftovers" || request.action === "pruneRegistrations" ||
@@ -1040,18 +1044,22 @@ export class WorktreeLeftovers {
     })().catch((error: unknown) => `${path} could not be checked again after it was set aside: ${String(error).slice(0, 200)}`);
     if (refusal) return restore(refusal);
     let finished = false;
+    // Processes, owners, then Git and content a last time: the hold can take a while, and what
+    // is deleted must be what was archived and previewed.
+    const lastChecks = async (): Promise<string | null> => {
+      const last = await this.occupied(aside);
+      if (last) return last;
+      const claimed = owner();
+      if (claimed) return claimed;
+      return await this.stateChanged(entry, aside, content) ?? null;
+    };
     const finish = async (): Promise<void> => {
       finished = true;
-      const last = await this.occupied(aside);
-      if (last) throw new Error(last);
-      const claimed = owner();
-      if (claimed) throw new Error(claimed);
-      // Git and content a last time: the hold can take a while, and what is deleted must be what
-      // was archived and previewed.
-      const drifted = await this.stateChanged(entry, aside, content);
-      if (drifted) throw new Error(drifted);
+      const blocked = await lastChecks();
+      if (blocked) throw new Error(blocked);
       try {
-        if (disposal) await disposal(aside, path, "folder");
+        // A hold runs the same checks again at the move itself, after its own preparation.
+        if (disposal) await disposal(aside, path, "folder", lastChecks);
         else await this.deps.remove(aside);
       } catch (error) {
         throw new Error(disposal && error instanceof Error

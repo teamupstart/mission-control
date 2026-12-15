@@ -1,5 +1,5 @@
-import { lstat, opendir, readlink } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { lstat, opendir, readlink, realpath } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { LeftoverCheckoutView, WorktreeLeftoversView } from "@shared/worktrees.ts";
 import { worktreeReturnBlocker } from "../git/worktree-return-safety.ts";
 import { LEFTOVER_SETTLE_MS } from "./leftovers.ts";
@@ -56,10 +56,48 @@ export type RegisteredLeftoverProof =
 export const LINK_WALK_LIMIT = 500_000;
 
 /**
+ * Where a link really leads, as the kernel resolves it: hop by hop, with `..` applied after each
+ * link is followed, never before. A link that resolves is answered by `realpath`. A dangling one
+ * is answered from its deepest existing ancestor, unless its target walks back with `..`, which
+ * cannot be vouched for without the missing hops. Null when it cannot be told (a loop, an
+ * unreadable hop, or a dangling `..`).
+ */
+async function physicalDestination(link: string): Promise<string | null> {
+  try {
+    return await realpath(link);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") return null;
+  }
+  const target = await readlink(link).catch(() => null);
+  if (target === null || target.split("/").includes("..")) return null;
+  let probe = resolve(await realpath(dirname(link)).catch(() => dirname(link)), target);
+  const rest: string[] = [];
+  for (let depth = 0; depth < 4096; depth += 1) {
+    try {
+      return join(await realpath(probe), ...rest.reverse());
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return null;
+    }
+    const parent = dirname(probe);
+    if (parent === probe) return null;
+    rest.push(basename(probe));
+    probe = parent;
+  }
+  return null;
+}
+
+/**
  * The first link under `root` that resolves outside it, as a path relative to `root`, or a
- * reason the walk could not finish. Null when every link stays inside. Never follows a link.
+ * reason the walk could not finish. Null when every link stays inside. Each link is checked
+ * twice: its target as written, against the folder it sits in, and where the kernel really takes
+ * it (`physicalDestination`), so a link that escapes through another link, such as
+ * `x -> sub/up/../outside` beside `sub/up -> ..`, is caught. The walk never descends a link.
  */
 export async function linkEscaping(root: string, limit = LINK_WALK_LIMIT): Promise<string | null> {
+  const realRoot = await realpath(root).catch(() => null);
+  if (realRoot === null) return ". could not be read";
   const pending = [root];
   let seen = 0;
   while (pending.length > 0) {
@@ -78,6 +116,9 @@ export async function linkEscaping(root: string, limit = LINK_WALK_LIMIT): Promi
         if (target === null || !pathContains(root, resolve(dirname(path), target))) {
           return `a link escapes it: ${relative(root, path)}`;
         }
+        const destination = await physicalDestination(path);
+        if (destination === null) return `a link could not be resolved: ${relative(root, path)}`;
+        if (!pathContains(realRoot, destination)) return `a link escapes it: ${relative(root, path)}`;
       } else if (entry.isDirectory()) {
         pending.push(path);
       }
@@ -135,14 +176,22 @@ function returnProof(path: string, deps: RegisteredLeftoverDeps, fetch: boolean)
  * The proof again, at the move: local only, so it is quick and leaves the least time for a
  * change. Null when the tree is still exactly what was proved, or why it is not.
  */
-export async function reproveAtMove(path: string, proof: { head: string }, deps: RegisteredLeftoverDeps): Promise<string | null> {
-  const head = await deps.git(path, ["rev-parse", "HEAD"]);
-  if (!head.ok) return "its HEAD could not be read again";
-  if (head.stdout.trim() !== proof.head) return "it changed while it was being checked: its HEAD moved";
-  const blocker = await returnProof(path, deps, false);
-  if (blocker) return `it changed while it was being checked: ${blocker}`;
+export async function reproveAtMove(
+  path: string, proof: { head: string }, deps: RegisteredLeftoverDeps,
+  /** Run between the slow link walk and the quick Git reads: the occupancy scan. */
+  between: () => Promise<string | null> = async () => null,
+): Promise<{ reason: string; changed: boolean } | null> {
+  // Slowest first, so the reads the move relies on most are the newest: the link walk, then the
+  // occupancy scan, then the Git reads, with nothing awaited after them but the move.
   const escaping = await linkEscaping(path);
-  if (escaping) return `it changed while it was being checked: ${escaping}`;
+  if (escaping) return { reason: `it changed while it was being checked: ${escaping}`, changed: true };
+  const busy = await between();
+  if (busy) return { reason: busy, changed: false };
+  const head = await deps.git(path, ["rev-parse", "HEAD"]);
+  if (!head.ok) return { reason: "its HEAD could not be read again", changed: true };
+  if (head.stdout.trim() !== proof.head) return { reason: "it changed while it was being checked: its HEAD moved", changed: true };
+  const blocker = await returnProof(path, deps, false);
+  if (blocker) return { reason: `it changed while it was being checked: ${blocker}`, changed: true };
   return null;
 }
 
@@ -180,10 +229,8 @@ export async function automaticRegisteredLeftover(input: {
   const beforeMove = async (): Promise<string | null> => {
     checkedAtMove = true;
     if (!(await stillLeftover())) refusal = gone();
-    const busy = refusal ? null : await occupied(entry.path, input.deps);
-    if (busy) refusal = { kind: "skipped", reasons: [busy], targets: [] };
-    const changed = refusal ? null : await reproveAtMove(entry.path, proof, input.deps);
-    if (changed) refusal = { kind: "skipped", reasons: [changed], targets: [], needsOperator: true };
+    const failed = refusal ? null : await reproveAtMove(entry.path, proof, input.deps, () => occupied(entry.path, input.deps));
+    if (failed) refusal = { kind: "skipped", reasons: [failed.reason], targets: [], needsOperator: failed.changed };
     return refusal?.kind === "skipped" ? refusal.reasons[0] ?? "it no longer passes its proofs" : null;
   };
   try {

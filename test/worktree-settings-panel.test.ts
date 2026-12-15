@@ -106,7 +106,7 @@ const state: WorktreesState = {
   busy: false,
   operations: [],
   refresh: noop,
-  updateConfig: noop,
+  updateConfig: async () => ({ ok: true as const }),
   requestPreview: noop,
   executePreview: async () => true,
   discardPreview: () => {},

@@ -56,7 +56,12 @@ const ManifestSchema = z.object({
 }).strict();
 type Manifest = z.infer<typeof ManifestSchema>;
 
-export class HoldingRefusal extends Error {}
+export class HoldingRefusal extends Error {
+  /** True when the item already left the holding area (a restore Git did not finish), so it is no longer held. */
+  constructor(message: string, readonly moved = false) {
+    super(message);
+  }
+}
 
 /** What one reconcile finished, undid, purged, renamed back, or could not yet repair. */
 export interface ReconcileResult {
@@ -215,8 +220,16 @@ export class WorktreeHolding {
         if (purge() && await this.purgeEntry(entry, manifest)) result.purged += 1;
         else result.unpurged += 1;
       } else if (manifest.state === "restoring") {
-        const here = await present(join(entry, CONTENT));
-        const back = await present(manifest.originalPath);
+        const hereSeen = await seen(join(entry, CONTENT));
+        const backSeen = await seen(manifest.originalPath);
+        const here = hereSeen === "present";
+        const back = backSeen === "present";
+        if (!here && !back && (hereSeen === "unknown" || backSeen === "unknown")) {
+          // A side that cannot be read is not a side that is empty: the manifest is the only
+          // record that can finish this, so it stays until both sides answer.
+          result.unrepaired += 1;
+          continue;
+        }
         if (here) {
           // The move back never happened (it is one rename): still held.
           await this.writeManifest(entry, { ...manifest, state: "held" });
@@ -238,7 +251,13 @@ export class WorktreeHolding {
           await this.drop(entry);
         }
       } else if (manifest.state === "moving") {
-        if (await present(join(entry, CONTENT))) {
+        const contentSeen = await seen(join(entry, CONTENT));
+        if (contentSeen === "unknown") {
+          // Unreadable is not absent: the content may well be here. Keep the entry and retry.
+          result.unrepaired += 1;
+          continue;
+        }
+        if (contentSeen === "present") {
           // `git worktree move` renames the folder and then rewrites the two links between it and
           // its repository. Stopped in between, the files are here and Git still names the old
           // path; `git worktree repair` points both links at where the files are now.
@@ -300,6 +319,12 @@ export class WorktreeHolding {
       const manifest = await this.readManifest(entry);
       if (!manifest || manifest.state !== "held" || manifest.purgeAt > now) continue;
       await this.writeManifest(entry, { ...manifest, state: "purging" });
+      // Asked again after the intent is journaled: a switch to Dry run or Off during those
+      // awaits puts the entry back as held, untouched.
+      if (!allowed()) {
+        await this.writeManifest(entry, { ...manifest, state: "held" });
+        break;
+      }
       if (await this.purgeEntry(entry, manifest)) {
         result.count += 1;
         result.bytes += manifest.bytes ?? 0;
@@ -342,7 +367,7 @@ export class WorktreeHolding {
           throw new HoldingRefusal(`Git could not move the checkout back (${moved.detail.slice(0, 120)})`);
         }
         // The files moved and Git did not finish: reconcile repairs its links at the next sweep.
-        throw new HoldingRefusal("the checkout moved back but Git did not finish; the next sweep repairs it");
+        throw new HoldingRefusal("the checkout moved back but Git did not finish; the next sweep repairs it", true);
       }
     } else {
       try {
@@ -433,6 +458,17 @@ async function provablyAbsent(path: string): Promise<boolean> {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
+/** Whether a path is there, provably not there, or cannot be told (an error other than not-found). */
+async function seen(path: string): Promise<"present" | "absent" | "unknown"> {
+  try {
+    await lstat(path);
+    return "present";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unknown";
   }
 }
 

@@ -1298,7 +1298,8 @@ export interface CheckoutHolding {
   enabled: () => boolean;
   /** `beforeMove` is the caller's last proof, run at the move itself; a reason refuses it. */
   hold: (path: string, repoRoot: string, beforeMove: () => Promise<string | null>) => Promise<void>;
-  holdFolder: (source: string, originalPath: string) => Promise<void>;
+  /** `beforeMove` is the remover's own last checks, run at the move itself. */
+  holdFolder: (source: string, originalPath: string, beforeMove?: () => Promise<string | null>) => Promise<void>;
 }
 
 export class TaskManager {
@@ -3131,6 +3132,9 @@ export class TaskManager {
     if (task.hibernation) return "the task is hibernated";
     if (this.completing.has(task.id) || this.pipelineRecoveries.has(task.id)) return "the task is already settling";
     if (transferForTask(task.id)) return "a session transfer still owns the task";
+    // `agentWentAway` declines while a local plan's validation owns completion, so settling it
+    // would report a settle that never happened. Checked here, before anything is called.
+    if (localPlanRecoveryPending(this.registry, task)) return "a local plan's validation still owns the task's completion";
     // Departure is proved, never assumed: an answer that is missing or unknown blocks. The
     // proof names the agent (the task's recorded session), has the supervisor answer that the
     // task's embedded agent is not live (a definite false: null means it cannot tell), finds the
@@ -7977,7 +7981,7 @@ export class TaskManager {
             return this.archives.withCheckoutFilesHeld(this.checkoutPreservation(task, ref, proof), finish);
           },
           // An orphan Git no longer knows is held as a plain folder, under the slot it came from.
-          this.checkoutHolding?.enabled() ? (aside) => this.checkoutHolding!.holdFolder(aside, slot) : undefined);
+          this.checkoutHolding?.enabled() ? (aside, beforeMove) => this.checkoutHolding!.holdFolder(aside, slot, beforeMove) : undefined);
   }
 
   async backgroundWorktreeSafety(

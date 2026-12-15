@@ -43,12 +43,16 @@ export interface WorktreesState {
   /** Background cleanups: queued, running, or failed and not yet dismissed. */
   operations: WorktreeOperationView[];
   refresh: () => Promise<void>;
-  updateConfig: (patch: WorktreesConfigPatch) => Promise<void>;
+  /** Resolves with the outcome, so a section can say why its own save did not stick. */
+  updateConfig: (patch: WorktreesConfigPatch) => Promise<WorktreeSaveResult>;
   requestPreview: (request: WorktreeActionRequest) => Promise<void>;
   executePreview: (acks: WorktreeRiskKey[]) => Promise<boolean>;
   discardPreview: () => void;
   dismissOperation: (id: string) => Promise<void>;
 }
+
+/** What a configuration save came to: saved, or refused with the daemon's reason. */
+export type WorktreeSaveResult = { ok: true } | { ok: false; error: string };
 
 /** An accepted Execute, shown until an inventory read that began after it lands. */
 interface SubmittedOperation {
@@ -116,9 +120,10 @@ export function useWorktrees(revision = 0, enabled = true): WorktreesState {
   // operator had moved on to would make queueing the next one impossible. The preview is
   // not trusted anyway: Execute rebuilds it from fresh state and refuses if it moved.
 
-  const updateConfig = useCallback(async (patch: WorktreesConfigPatch): Promise<void> => {
+  const updateConfig = useCallback(async (patch: WorktreesConfigPatch): Promise<WorktreeSaveResult> => {
     const before = inventoryRef.current;
-    if (!before) return;
+    if (!before) return { ok: false, error: "the worktree inventory has not loaded yet" };
+    let outcome: WorktreeSaveResult = { ok: true };
     const optimistic = { ...before, config: mergeConfig(before.config, patch) };
     setInventory(optimistic);
     setPreview(null);
@@ -129,6 +134,7 @@ export function useWorktrees(revision = 0, enabled = true): WorktreesState {
       if (!result.ok) {
         if (inventoryRef.current === optimistic) setInventory(before);
         setError(`That policy change did not stick: ${result.error}`);
+        outcome = { ok: false, error: result.error };
         return;
       }
       setError(null);
@@ -136,6 +142,7 @@ export function useWorktrees(revision = 0, enabled = true): WorktreesState {
     });
     writeChain.current = operation.catch(() => {});
     await operation;
+    return outcome;
   }, [refresh, setInventory]);
 
   const requestPreview = useCallback(async (request: WorktreeActionRequest): Promise<void> => {

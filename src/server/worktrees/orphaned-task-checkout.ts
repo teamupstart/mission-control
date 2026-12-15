@@ -679,7 +679,7 @@ export async function removeOrphanedTaskCheckout(
    * `removeTree`, never `fs.rm`, which under Electron cannot delete the `default_app.asar` a
    * checkout with dependencies installed holds.
    */
-  remove: (path: string) => Promise<void> = (path) => removeTree(path, { allowMissing: false }),
+  remove: (path: string, beforeMove?: () => Promise<string | null>) => Promise<void> = (path) => removeTree(path, { allowMissing: false }),
 ): Promise<"removed" | "absent"> {
   const changed = "orphaned checkout changed before its removal";
   const before = await classifyTaskCheckout(ref, slotPath);
@@ -737,16 +737,20 @@ export async function removeOrphanedTaskCheckout(
       // The guard's own work (its proof, the archive lock) took time. Sample occupancy, re-read
       // the content - tracked, untracked and the ignored-file rule - so nothing written in the
       // meantime is deleted unseen, and sample occupancy once more as the last step.
-      const inside = await occupied(aside);
-      if (inside) throw new Error(inside);
-      const content = unchanged(await compareOrphanedCheckout(aside, before.commonDir, ref.baseSha ?? ""));
-      if (content) throw new Error(content);
-      const last = await occupied(aside);
-      if (last) throw new Error(last);
+      const lastChecks = async (): Promise<string | null> => {
+        const inside = await occupied(aside);
+        if (inside) return inside;
+        const content = unchanged(await compareOrphanedCheckout(aside, before.commonDir, ref.baseSha ?? ""));
+        if (content) return content;
+        return await occupied(aside);
+      };
+      const blocked = await lastChecks();
+      if (blocked) throw new Error(blocked);
       try {
-        await remove(aside);
-      } catch {
-        throw new Error("orphaned checkout removal failed");
+        // A remover that holds instead of deleting runs the same checks at the move itself.
+        await remove(aside, lastChecks);
+      } catch (error) {
+        throw new Error(error instanceof Error && error.message ? `orphaned checkout removal failed: ${error.message.slice(0, 160)}` : "orphaned checkout removal failed");
       }
     });
   } catch (error) {

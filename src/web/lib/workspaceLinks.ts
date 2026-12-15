@@ -446,6 +446,18 @@ function listedFragment(
  * still wins over reading those characters as a fragment or query. Inside a preview,
  * a listed sibling takes precedence over a checkout-root link of the same name.
  */
+/**
+ * Whether `href` could name a checkout file once a listing is known: false for what no listing
+ * can make one, which is an empty href, an in-page `#anchor` (a `#checkout:` link aside), a
+ * query, a protocol-relative URL and anything with a scheme (`https:`, `mailto:`). A caller with
+ * no listing yet waits only on the hrefs this keeps.
+ */
+export function couldBeCheckoutLink(href: string): boolean {
+  if (href.startsWith(CHECKOUT_FRAGMENT_PREFIX)) return true;
+  if (!href || href.startsWith("#") || href.startsWith("?") || href.startsWith("//")) return false;
+  return !/^[a-z][a-z0-9+.-]*:/i.test(href);
+}
+
 export function checkoutLinkTarget(
   href: string,
   paths: ReadonlySet<string>,

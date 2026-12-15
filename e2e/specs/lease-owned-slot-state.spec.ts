@@ -60,7 +60,7 @@ async function leaseAndReturn(dashboard: Page, baseURL: string, repo: string): P
   return lease.path;
 }
 
-test("by default a returned slot keeps only its layer, lists it, and Rebuild layer empties it", async ({ dashboard, daemon }) => {
+test("by default Rebuild layer clears the recorded install and keeps saved paths", async ({ dashboard, daemon }) => {
   await configureSetup(dashboard, daemon.baseURL, daemon.repo);
   const path = await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
   expect(existsSync(join(path, ".local"))).toBe(false);
@@ -75,6 +75,14 @@ test("by default a returned slot keeps only its layer, lists it, and Rebuild lay
   const card = pool.getByRole("article", { name: "Slot 1" });
   const layer = card.getByRole("list", { name: "Prepared layer of slot 1" });
   await expect(layer.getByRole("listitem")).toHaveText([".tools"]);
+  const savedPath = join(path, ".tools/saved");
+  writeFileSync(savedPath, "keep this file");
+  await layerSettings.getByRole("textbox", { name: /Preserved dependency paths/ }).fill(".tools/saved");
+  const [saved] = await Promise.all([
+    dashboard.waitForResponse(response => response.url().endsWith("/api/worktrees/config") && response.request().method() === "PUT"),
+    layerSettings.getByRole("button", { name: "Save paths" }).click(),
+  ]);
+  expect(saved.ok()).toBe(true);
   const rebuild = card.getByRole("button", { name: "Rebuild layer" });
   await expect(rebuild).toBeVisible();
   await card.scrollIntoViewIfNeeded();
@@ -83,7 +91,7 @@ test("by default a returned slot keeps only its layer, lists it, and Rebuild lay
   await rebuild.click();
   const preview = dashboard.getByRole("dialog", { name: "rebuildLayer worktree preview" });
   await expect(preview.getByRole("heading", { name: "Rebuild prepared layer" })).toBeVisible();
-  await expect(preview).toContainText("Removes the prepared layer (.tools).");
+  await expect(preview).toContainText("Clears the prepared layer (.tools) and keeps saved preservation paths.");
   await expectContentClearsBorder(preview);
   await shoot(dashboard, "rebuild-preview");
   await preview.getByRole("button", { name: "Execute" }).click();
@@ -91,7 +99,8 @@ test("by default a returned slot keeps only its layer, lists it, and Rebuild lay
   await expect(layer).toHaveCount(0, { timeout: 30_000 });
   await expect(card.getByLabel("Prepared layer of slot 1")).toContainText("Not recorded");
   await expect(rebuild).toHaveCount(0);
-  expect(existsSync(join(path, ".tools"))).toBe(false);
+  expect(existsSync(join(path, ".tools/compiler"))).toBe(false);
+  expect(readFileSync(savedPath, "utf8")).toBe("keep this file");
   await shoot(dashboard, "layer-rebuilt");
 
   const sweep = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {

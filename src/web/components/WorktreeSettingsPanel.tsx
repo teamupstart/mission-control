@@ -411,7 +411,7 @@ function SlotCard({
           </Tooltip>
         )}
         {!pending && leaseOwned && slot.actions.includes("rebuildLayer") && (
-          <Tooltip label="Preview removing this slot's prepared layer so its next lease runs setup and the dependency claim again">
+          <Tooltip label="Preview clearing this slot's prepared layer while keeping saved preservation paths">
             <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "rebuildLayer", slotId: slot.id }, event.currentTarget)}>
               Rebuild layer
             </button>

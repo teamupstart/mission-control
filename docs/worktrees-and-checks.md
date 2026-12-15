@@ -2041,14 +2041,14 @@ The layer repairs itself without a person:
 A lease that changes the layer without a committed fingerprint change leaves that change for the
 next lease with the same fingerprint. That includes a lease that edits the lockfile and reinstalls:
 the return resets the lockfile, but the recorded fingerprint still matches it, so the next lease
-skips the claim and inherits the other install. **Rebuild layer** clears it.
+skips the claim and inherits the other install. **Rebuild layer** clears the install around
+saved preservation paths.
 
 Settings > Worktrees lists each slot's layer while the flag is on. **Rebuild layer**, on an
-available slot holding no lease, previews and then removes the layer and clears its record, so
-the slot's next lease runs setup and the claim again. It is needed only for a change made inside
-the layer during a lease, as above. It first proves the slot is its pool's registered worktree at
-its exact physical path, and it refuses, removing nothing, when a layer path holds a file the
-slot's commit tracks or a volume is mounted at or below one.
+available slot holding no lease, previews and then clears its layer around the current
+**Preserved dependency paths**. Clearing the layer record makes the slot's next lease run setup
+and the claim again. The pool first proves the slot is registered at its exact physical path.
+It refuses to remove a layer path holding a tracked file or a mounted volume.
 
 Before deleting anything, the pool checks each entry with `lstat` and the mount table. An entry on
 another volume, a volume mounted anywhere below an entry, or a symbolic link where a directory

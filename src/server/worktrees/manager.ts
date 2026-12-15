@@ -2006,9 +2006,8 @@ export class WorktreeManager {
   }
 
   /**
-   * Rebuild layer, for an available slot holding no lease: remove its prepared layer and forget
-   * it, with the claim fingerprint that could skip reinstalling it. The slot's next lease runs
-   * its setup and claim again. A convenience only: a layer heals itself without it.
+   * Rebuild the layer of an idle slot around its saved preservation paths and forget the
+   * claim fingerprint. The slot's next lease runs its setup and claim again.
    */
   async rebuildLayer(slotId: string, expectedVersion: number): Promise<void> {
     await this.withSlot(slotId, async () => {
@@ -2030,12 +2029,15 @@ export class WorktreeManager {
       }
       const physical = await this.validateResetTarget(pool, identity, slot);
       if (!physical.ok) throw new Error(physical.reason);
-      const blocker = await this.occupancyBlocker(slot.path);
-      if (blocker) throw new Error(blocker);
-      const removed = await removeLayer(slot.path, slot.preparedLayer ?? []);
-      if (!removed.ok) throw new Error(removed.reason);
-      if (!this.store.clearPreparedLayer(slot.id, slot.version)) throw new Error("the slot changed before its layer was cleared");
-      this.logSlot(slot, "layer_rebuilt", "the operator removed the prepared layer; the next lease reinstalls it");
+      await withWorktreeCleanupLock(async () => {
+        const keep = await this.configuredPreservation(slot.path, pool.gitCommonDirectory);
+        const blocker = await this.occupancyBlocker(slot.path);
+        if (blocker) throw new Error(blocker);
+        const removed = await removeLayer(slot.path, slot.preparedLayer ?? [], { keep });
+        if (!removed.ok) throw new Error(removed.reason);
+        if (!this.store.clearPreparedLayer(slot.id, slot.version)) throw new Error("the slot changed before its layer was cleared");
+      });
+      this.logSlot(slot, "layer_rebuilt", "the operator cleared the layer around saved paths; the next lease reinstalls it");
       this.publish();
     });
   }

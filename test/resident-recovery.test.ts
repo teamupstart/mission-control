@@ -133,7 +133,7 @@ test("unconfirmed departure waits until a deadline from the first check, then re
   await subject.recover();
   subject.stop();
   assert.equal(checks, 3);
-  assert.deepEqual(scans, [[SESSION], [SESSION], []], "only scheduled departure retries keep startup reviews open");
+  assert.deepEqual(scans, [["task-a"], ["task-a"], []], "only scheduled departure retries keep startup reviews open");
   assert.deepEqual(recorded.reopened, [], "never reopened while the old runtime might still be there");
   assert.equal(recorded.launched.length, 1, "the deadline, not a number of scans, ends the wait");
   assert.equal(recorded.completed.length, 1);
@@ -158,13 +158,37 @@ test("a failed departure check keeps startup reviews through the next retry", as
   await subject.recover();
   t.mock.timers.tick(15_000);
   await settled();
-  assert.deepEqual(scans, [[SESSION], [SESSION]]);
+  assert.deepEqual(scans, [["task-a"], ["task-a"]]);
   assert.deepEqual(recorded.reopened, []);
   t.mock.timers.tick(15_000);
   await settled();
   assert.deepEqual(recorded.reopened, [SESSION]);
-  assert.deepEqual(scans, [[SESSION], [SESSION], []]);
+  assert.deepEqual(scans, [["task-a"], ["task-a"], []]);
   assert.deepEqual(recorded.launched, []);
+});
+
+test("a failed recovery lookup protects only the affected task and retries it", async (t) => {
+  seedEpisode();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const scans: string[][] = [];
+  let failing = true;
+  const { subject, recorded } = recovery({
+    openRuns: () => [run(), run({ id: "other-run", taskId: "other-task" })],
+    episodeForTask: () => {
+      if (failing) throw new Error("database unavailable");
+      return managedEpisode(EPISODE);
+    },
+    departureRetryMs: 15_000,
+    afterScan: waiting => scans.push([...waiting]),
+  });
+  t.after(() => subject.stop());
+  await subject.recover();
+  assert.deepEqual(scans, [["task-a"]]);
+  failing = false;
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(scans, [["task-a"], []]);
+  assert.deepEqual(recorded.reopened, [SESSION]);
 });
 
 test("many scans while departure is unconfirmed neither spend the wait nor stack retry timers", async (t) => {

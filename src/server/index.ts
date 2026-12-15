@@ -482,7 +482,10 @@ directAnswerScan.unref();
 const reviews = new ReviewManager(registry, {
   announcements: inboxAnnouncer,
   // SDK restore leaves crashed residents for the post-discovery recovery scan.
-  startupRecoveryPending: id => registry.taskForSession(id, null)?.kind === "resident" && sdkSessions.endedUnexpectedly(id),
+  startupRecoveryTask: id => {
+    const task = registry.taskForSession(id, null);
+    return task?.kind === "resident" ? task.id : undefined;
+  },
 });
 // Embedded (SDK-runtime) sessions. Constructed HERE, above `TaskManager`, because the
 // dispatcher branches on it and the startup reconciliation below asks it whether an
@@ -784,7 +787,7 @@ const residentRecovery = new ResidentRecovery({
   departureBlocker: (episode) => tasks.managedRuntimeDepartureBlocker(episode, "Original runtime departure is unconfirmed"),
   reopen: (id) => sdkSessions.reopenAfterExit(id),
   afterReopen: (runId) => residents.rewatchGrantForReopen(runId),
-  afterScan: waiting => reviews.reconcileStartupReviews(waiting),
+  afterScan: waitingTasks => reviews.reconcileStartupReviews(waitingTasks),
   complete: (id, expected) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows)),
   launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
 });

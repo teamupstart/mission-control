@@ -163,9 +163,9 @@ test("startup keeps reviews through a resident reopen but orphans the replaced s
   const dead = first.reviews.create("replace", "input", "old conversation", "body");
 
   const registry = new Registry();
-  const reviews = new ReviewManager(registry, { startupRecoveryPending: () => true });
+  const reviews = new ReviewManager(registry, { startupRecoveryTask: id => `task-${id}` });
   registry.applyDiscovery([]);
-  reviews.reconcileStartupReviews(new Set(["reopen"]));
+  reviews.reconcileStartupReviews(new Set(["task-reopen"]));
   assert.equal(registry.getReview(dead.id)?.status, "orphaned");
   assert.equal(registry.getReview(live.id)?.status, "pending");
   registry.applyDiscovery([mkDiscovered("reopen")]);

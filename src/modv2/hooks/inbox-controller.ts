@@ -23,7 +23,7 @@ import {
   type InboxTab,
   type ResidentAction,
 } from "./inbox-model.ts";
-import { answersToSend, canSubmit, formOf, isAnswered, type FormAnswer, type FormTarget } from "./inbox-form.ts";
+import { answersToSend, canSubmit, formOf, isAnswered, unappliedRewrite, type FormAnswer, type FormTarget } from "./inbox-form.ts";
 import type { LaunchCardState } from "./inbox-launch.ts";
 import { isLaunchTurn } from "./inbox-transcript.ts";
 import type { AnswerTarget, ChatSnapshot, FollowTarget, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
@@ -328,6 +328,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     const index = live.form.decisions.findIndex((decision) => decision.id === decisionId);
     if (index === -1) return;
     live.progress.answers.set(decisionId, answer);
+    // Choosing an option drops wording typed but never applied; applying wording makes it the answer.
+    if (answer.text === undefined) live.progress.drafts.delete(decisionId);
     live.progress.rewriting = false;
     live.progress.step = Math.min(index + 1, live.form.decisions.length - 1);
     notice = null;
@@ -621,6 +623,11 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       if (answering !== null) return;
       const live = liveForm(target, "submit");
       if (!live) return;
+      const unapplied = unappliedRewrite(live.form, live.progress.answers, live.progress.drafts);
+      if (unapplied !== null) {
+        notice = { tone: "error", text: `Press "Use this" for your wording on ${plain(unapplied)}, or clear it, before submitting. Nothing was sent.` };
+        return deps.redraw();
+      }
       if (!canSubmit(live.form, live.progress.answers)) {
         const left = live.form.decisions.filter((decision) => !isAnswered(live.progress.answers.get(decision.id))).length;
         notice = { tone: "error", text: `Answer every memory first: ${left} left. Nothing was sent.` };

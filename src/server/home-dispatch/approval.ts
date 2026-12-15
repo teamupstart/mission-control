@@ -95,6 +95,8 @@ export function decisionFormOf(review: ReviewItem): HomeDispatchDecisionForm | n
   const decisions = review.decisions ?? [];
   if (review.kind !== "plan-decisions" || decisions.length < 2) return null;
   if (decisions.some((d) => d.multiSelect || d.id === PLAN_APPROVAL_DECISION)) return null;
+  // Two decisions with one id could not be told apart in an answer, so one reply would settle both.
+  if (new Set(decisions.map((d) => d.id)).size !== decisions.length) return null;
   if (review.body.length > DECISION_FORM_BODY_LIMIT || managedPlanFor(review.id)) return null;
   return {
     revisionHash: sha256(["decisions", review.title, review.body, JSON.stringify(decisions)].join("\u0000")),

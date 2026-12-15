@@ -913,6 +913,14 @@ test("the form is offered at 60,000 characters of body and withheld at 60,001, w
   assert.equal(res.status, 400);
 });
 
+test("a review that repeats a decision id is never offered, and an answer for it is refused", async () => {
+  const dup = await retroForm("form-dup", [MEMORY("memory-one"), MEMORY("memory-one"), MEMORY("memory-two")]);
+  assert.equal(dup.form, undefined, "one answer could not tell the two apart");
+  const res = await answer(dup.h, { action: "answer_decisions", taskId: dup.taskId, reviewId: dup.review.id, revisionHash: "a".repeat(64), answers: [{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", option: "add" }] });
+  assert.equal(res.status, 400);
+  assert.equal(row(dup.review.id).status, "pending");
+});
+
 test("a review carrying the final-bundle decision id is never offered as a form", async () => {
   const h = await homeIn("form-reserved");
   const worker = addTask("t-form-reserved", h.repo, "home-session");

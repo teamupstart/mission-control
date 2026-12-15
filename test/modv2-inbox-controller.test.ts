@@ -819,6 +819,47 @@ test("A form is walked one decision at a time; going back keeps every answer; Su
   assert.equal(ctl.snapshot().forms?.has("rf"), false);
 });
 
+test("Wording typed but not applied blocks Submit; applying it, choosing an option or clearing it unblocks", async () => {
+  const { ctl, calls } = formHarness();
+  ctl.setShown(true);
+  await settle();
+  for (const id of ["memory-one", "memory-two", "memory-three"]) ctl.formChoose(TARGET(), id, "add");
+  ctl.formStep(TARGET(), -1);
+  ctl.formStep(TARGET(), -1);
+  ctl.formWriting(TARGET(), true);
+  ctl.setFormDraft(TARGET(), "memory-two", "my replacement");
+  await ctl.formSubmit(TARGET());
+  assert.match(ctl.snapshot().notice?.text ?? "", /Use this.*memory-two/);
+  assert.deepEqual(sentAnswers(calls), [], "the earlier choice is not sent over the unapplied wording");
+
+  ctl.setFormDraft(TARGET(), "memory-two", "");
+  await ctl.formSubmit(TARGET());
+  await settle();
+  assert.equal(sentAnswers(calls).length, 1, "a cleared field is not an edit in progress");
+});
+
+test("Applying typed wording sends it; choosing an option drops wording that was never applied", async () => {
+  const one = formHarness();
+  one.ctl.setShown(true);
+  await settle();
+  for (const id of ["memory-one", "memory-two", "memory-three"]) one.ctl.formChoose(TARGET(), id, "add");
+  one.ctl.setFormDraft(TARGET(), "memory-two", "my replacement");
+  await one.ctl.formRewrite(TARGET(), "memory-two", "my replacement");
+  await one.ctl.formSubmit(TARGET());
+  await settle();
+  assert.deepEqual(sentAnswers(one.calls)[0].answers[1], { decisionId: "memory-two", text: "my replacement" });
+
+  const two = formHarness();
+  two.ctl.setShown(true);
+  await settle();
+  for (const id of ["memory-one", "memory-two", "memory-three"]) two.ctl.formChoose(TARGET(), id, "add");
+  two.ctl.setFormDraft(TARGET(), "memory-two", "abandoned");
+  two.ctl.formChoose(TARGET(), "memory-two", "skip");
+  await two.ctl.formSubmit(TARGET());
+  await settle();
+  assert.deepEqual(sentAnswers(two.calls)[0].answers[1], { decisionId: "memory-two", option: "skip" });
+});
+
 test("A blank rewrite is refused; Dismiss sends only a dismissal", async () => {
   const { ctl, calls } = formHarness();
   ctl.setShown(true);

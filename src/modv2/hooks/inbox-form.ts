@@ -66,6 +66,22 @@ export function canSubmit(form: HomeDispatchDecisionForm, answers: ReadonlyMap<s
   return answeredCount(form, answers) === form.decisions.length;
 }
 
+/**
+ * The first decision whose rewrite has text typed but not applied with "Use this", or null. Such a
+ * decision still holds its earlier answer, so Submit would send that and drop the new wording.
+ */
+export function unappliedRewrite(
+  form: HomeDispatchDecisionForm,
+  answers: ReadonlyMap<string, FormAnswer>,
+  drafts: ReadonlyMap<string, string>,
+): string | null {
+  for (const decision of form.decisions) {
+    const draft = drafts.get(decision.id) ?? "";
+    if (draft.trim() !== "" && draft !== (answers.get(decision.id)?.text ?? "")) return decision.id;
+  }
+  return null;
+}
+
 /** What the form sends: every decision's answer in the form's own order. Only valid once `canSubmit`. */
 export function answersToSend(form: HomeDispatchDecisionForm, answers: ReadonlyMap<string, FormAnswer>): { decisionId: string; option?: string; text?: string }[] {
   return form.decisions.map((decision) => {
@@ -215,13 +231,17 @@ export function formNodes(
     out.push({ kind: "button", button: { key: `form:${item.taskId}:next`, label: "Next memory →", group: "action", ...dim, press: () => actions.formStep(target, 1) } });
   }
 
-  const ready = canSubmit(form, answers);
+  const unapplied = unappliedRewrite(form, answers, current?.drafts ?? new Map());
+  const ready = canSubmit(form, answers) && unapplied === null;
   const left = form.decisions.length - answeredCount(form, answers);
+  if (unapplied !== null) {
+    out.push(text([span(`Press "Use this" for your wording on ${plain(unapplied)}, or clear it, before submitting.`, "waiting")]));
+  }
   out.push({
     kind: "button",
     button: {
       key: `form:${item.taskId}:submit`,
-      label: ready ? "Submit answers" : `Submit answers (${left} left to answer)`,
+      label: ready ? "Submit answers" : left > 0 ? `Submit answers (${left} left to answer)` : "Submit answers (apply your wording first)",
       group: "action",
       primary: true,
       ...(sending || !ready ? { dim: true as const } : {}),

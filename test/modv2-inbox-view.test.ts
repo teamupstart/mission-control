@@ -610,6 +610,18 @@ test("a slug that is the start of another heading's slug never shows that other 
   assert.equal(sectionFor(twice, { id: "alpha", question: "Commit alpha?" }), twice, "an ambiguous heading shows the whole review");
 });
 
+test("Submit is dim and says why while wording is typed but not applied", () => {
+  const answers = new Map<string, { option?: string; text?: string }>(RETRO_FORM.decisions.map((d) => [d.id, { option: "add" }]));
+  const progress = { revisionHash: "h1", step: 0, answers, rewriting: true, drafts: new Map([["memory-one", "a new wording"]]) };
+  const nodes = inboxNodes(snapshot({ tab: "needs-you", sections: formSections(RETRO_FORM), forms: new Map([["rf", progress]]) }), 60, actions);
+  const card = nodes.find((n) => n.kind === "card");
+  const controls = card?.kind === "card" ? card.controls ?? [] : [];
+  const submit = controls.flatMap((n) => (n.kind === "button" && n.button.key?.endsWith(":submit") ? [n.button] : []))[0]!;
+  assert.equal(submit.dim, true);
+  assert.match(submit.label, /apply your wording first/);
+  assert.ok(read(controls).some((l) => l.includes('Press "Use this" for your wording on memory-one')));
+});
+
 test("a heading inside a code block never ends or starts a memory, including past a shorter fence inside a longer one", async () => {
   const { sectionFor } = await import("../src/modv2/hooks/inbox-form.ts");
   const body = ["## alpha", "Evidence:", "````md", "```", "## beta", "```", "## beta", "````", "After the block.", "", "## beta", "Beta text"].join("\n");

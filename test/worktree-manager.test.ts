@@ -12,7 +12,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import type { WorktreeProvider } from "../src/shared/types.ts";
 import {
   WorktreesConfigPatchSchema,
@@ -44,7 +43,6 @@ import {
   CheckLeaseManager,
   CheckLeaseStore,
 } from "../src/server/workflows/check-lease.ts";
-import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 
@@ -865,8 +863,7 @@ test("an exact active lease can be released after a transient observation quaran
   assert.equal(m.store.slot(held.slotId)?.state, "available");
 });
 
-test("the sweep removes nonignored work while preserving ignored warm caches", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+test("return removes local work while preserving configured dependency paths", async () => {
   const { origin, clone } = mkOriginAndClone("mission-native-reset-");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
   writeFileSync(join(origin, "package.json"), "{}\n");
@@ -875,7 +872,7 @@ test("the sweep removes nonignored work while preserving ignored warm caches", a
   gitIn(clone, "fetch", "-q", "origin");
   gitIn(clone, "reset", "-q", "--hard", "origin/main");
   const sha = gitIn(clone, "rev-parse", "HEAD");
-  const m = manager({ resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null }) });
+  const m = manager({ resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, preservePaths: ["node_modules"] }) });
   const first = lease(await acquire(m, clone, sha, "task-cache-1"));
   const cache = join(first.path, "node_modules", "cache.txt");
   const scratch = join(first.path, "scratch.txt");
@@ -884,7 +881,7 @@ test("the sweep removes nonignored work while preserving ignored warm caches", a
   writeFileSync(scratch, "discard\n");
 
   assert.equal((await m.release(first)).outcome, "released");
-  assert.equal(existsSync(cache), true, "the sweep must preserve the installed dependency root");
+  assert.equal(existsSync(cache), true, "return preserves the configured dependency root");
   assert.equal(existsSync(scratch), false, "nonignored untracked work is removed on release");
   assert.equal(detachedOnDisk(first.path), true, "a returned slot holds no branch");
   const second = lease(await acquire(m, clone, sha, "task-cache-2"));
@@ -1243,8 +1240,7 @@ test("a reused slot attached to the previous occupant's branch is leased detache
   assert.equal(gitIn(clone, "rev-parse", "codex/settings-status-hermetic-path"), branchSha);
 });
 
-test("a warm slot left attached by an older build is repaired on its next acquisition", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+test("a warm slot left attached by an older build is repaired on its next acquisition", async () => {
   const { origin, clone } = mkOriginAndClone("mission-native-legacy-attached-");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
   writeFileSync(join(origin, "package.json"), "{}\n");
@@ -1253,7 +1249,7 @@ test("a warm slot left attached by an older build is repaired on its next acquis
   gitIn(clone, "fetch", "-q", "origin");
   gitIn(clone, "reset", "-q", "--hard", "origin/main");
   const sha = gitIn(clone, "rev-parse", "HEAD");
-  const policy = { resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null }) };
+  const policy = { resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, preservePaths: ["node_modules"] }) };
 
   const old = manager({ ...policy, git: new PreDetachGit() });
   const first = lease(await acquire(old, clone, sha, "task-legacy-1"));

@@ -155,7 +155,6 @@ export interface NativeWorktreeSlotView {
   provider: "mission";
   ordinal: number;
   state: string;
-  returnCleanupPending?: true;
   version: number;
   path: string;
   owner: WorktreeOwnerView | null;

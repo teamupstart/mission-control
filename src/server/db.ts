@@ -4849,6 +4849,7 @@ function migrate(d: DatabaseSync): void {
   migrateWorktreeOrdinalHighWater(d);
   // Retired: the sweep no longer waits for a setup review. Kept because columns are append-only.
   addColumn(d, "worktree_pools", "setup_history_known", "INTEGER NOT NULL DEFAULT 0");
+  // Retired native ignored-file cleanup inventory. Keep the column for existing databases.
   addColumn(d, "worktree_slots", "return_cleanup_ignored", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_dispatch", "INTEGER");
@@ -4869,10 +4870,10 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "deps_last_error", "TEXT");
   migrateWorktreeQuarantineCategory(d);
   addColumn(d, "worktree_slots", "quarantined_at", "INTEGER");
-  // Set when the ignored-file sweep moved output out of a slot, so its setup command runs again.
+  // Retired setup invalidation bit. The prepared layer now controls setup retries.
   addColumn(d, "worktree_slots", "setup_stale", "INTEGER NOT NULL DEFAULT 0");
   // The prepared layer: a sorted JSON array of repository-relative paths the slot keeps between
-  // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
+  // leases. Null is "unknown": every ignored entry is then
   // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
   addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
   // Lease-owned slot state's one hold: why a quarantined slot whose last lease was a task waits

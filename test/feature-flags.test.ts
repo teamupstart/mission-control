@@ -70,10 +70,6 @@ test("Guided tours in Setup default on and keep an explicit off", () => {
   assertDefaultOn(registry.SETUP_TOURS_FLAG_ID);
 });
 
-test("Lease-owned slot state defaults on and keeps an explicit off", () => {
-  assertDefaultOn(registry.LEASE_OWNED_SLOT_STATE_FLAG_ID);
-});
-
 test("Enterprise package recommendations stay a preview: off on an untouched install, on only when chosen", () => {
   // The operator kept it a preview: its bundled catalog is Upstart's, and the repository is public.
   const id = ENTERPRISE_PACKAGES_FLAG;
@@ -230,7 +226,7 @@ test("schemas bound keys and entries while accepting future ids", () => {
 });
 test("shipped registry is data-only, well formed, and disjoint from append-only tombstones", () => {
   assert.deepEqual(Object.keys(registry).sort(), [
-    "ACHIEVEMENTS_FLAG_ID", "BACKGROUND_SERVICE_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "COPILOT_FLAG_ID", "EDITABLE_INTENT_FLAG_ID", "ENSEMBLE_LIVE_REVIEW_FLAG_ID", "FACTORY_DROID_PREVIEW_FLAG_ID", "FEATURE_FLAGS", "GEMINI_INTEGRATION_FLAG_ID", "HEADLESS_MODE_FLAG_ID", "INBOX_FILE_PREVIEWS_FLAG_ID", "INBOX_LAUNCH_FAILURES_FLAG_ID", "INBOX_TITLE_BAR_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LEASE_OWNED_SLOT_STATE_FLAG_ID", "LEFTOVER_CHECKOUTS_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "OUTCOME_LEDGER_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "POOLED_SWEEP_FLAG_ID", "PULL_REQUEST_WRITING_FLAG_ID", "RELAYED_GOAL_FLAG", "RESIDENT_CARD_NAMES_FLAG_ID", "RESIDENT_LOOP_SETTINGS_FLAG_ID", "RESIDENT_MODEL_FALLBACK_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSION_SCOPED_SKILLS_FLAG_ID", "SETUP_TOURS_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "TRUSTED_FOLDERS_FLAG_ID", "WORKFLOW_DECISION_RECORDING_FLAG", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID", "WORKFLOW_SESSION_RECOVERY_FLAG_ID",
+    "ACHIEVEMENTS_FLAG_ID", "BACKGROUND_SERVICE_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "COPILOT_FLAG_ID", "EDITABLE_INTENT_FLAG_ID", "ENSEMBLE_LIVE_REVIEW_FLAG_ID", "FACTORY_DROID_PREVIEW_FLAG_ID", "FEATURE_FLAGS", "GEMINI_INTEGRATION_FLAG_ID", "HEADLESS_MODE_FLAG_ID", "INBOX_FILE_PREVIEWS_FLAG_ID", "INBOX_LAUNCH_FAILURES_FLAG_ID", "INBOX_TITLE_BAR_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LEFTOVER_CHECKOUTS_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "OUTCOME_LEDGER_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "PULL_REQUEST_WRITING_FLAG_ID", "RELAYED_GOAL_FLAG", "RESIDENT_CARD_NAMES_FLAG_ID", "RESIDENT_LOOP_SETTINGS_FLAG_ID", "RESIDENT_MODEL_FALLBACK_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSION_SCOPED_SKILLS_FLAG_ID", "SETUP_TOURS_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "TRUSTED_FOLDERS_FLAG_ID", "WORKFLOW_DECISION_RECORDING_FLAG", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID", "WORKFLOW_SESSION_RECOVERY_FLAG_ID",
   ]);
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.BUG_FIX_INSPECTOR_FLAG_ID)?.stage, "preview");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.LOCAL_INSPECTOR_FLAG_ID)?.stage, "preview");
@@ -247,6 +243,7 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   // Retired features are unconditional: their ids are tombstones, never definitions.
   assert.deepEqual(registry.RETIRED_FEATURE_FLAG_IDS, [
     "codex-resident-native-mcp", "local-inspector", "headless-pane-extras", ...RETIRED_ALWAYS_ON, "modv2-launcher", "modv2-keys",
+    "lease-owned-slot-state", "pooled-ignored-sweep",
   ]);
   const flags: readonly FeatureFlagDefinition[] = registry.FEATURE_FLAGS;
   const ids = flags.map((flag) => flag.id);

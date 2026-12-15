@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, test, type TestContext } from "node:test";
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { afterEach, test } from "node:test";
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
 import { openDb } from "../src/server/db.ts";
-import { reloadFeatureFlags } from "../src/server/feature-flags/index.ts";
 import { buildClaimEnvironment } from "../src/server/worktrees/claim.ts";
 import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
 import {
@@ -15,7 +13,6 @@ import {
 } from "../src/server/worktrees/manager.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import type { WorktreePolicy } from "../src/server/worktrees/config.ts";
-import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -96,18 +93,12 @@ function runs(path: string): number {
   return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").length : 0;
 }
 
-function on(t: TestContext): void {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
-}
-
-test("a check that recreates a large node_modules and .yarn cache returns its slot available every time", async (t) => {
-  on(t);
+test("a check that recreates a large node_modules and .yarn cache returns its slot available every time", async () => {
   const fixture = repository("lease-owned-check-");
-  let scans = 0;
-  const m = manager({}, { inspectCheckInputs: async () => { scans++; return { ok: true }; } });
+  const m = manager();
   for (const attempt of [1, 2]) {
     const lease = leased(await acquire(m, fixture.clone, fixture.sha, "check", `check-${attempt}`)).lease;
-    // What `yarn install --immutable` leaves: thousands of files, and a cache the sweep never knew.
+    // What `yarn install --immutable` leaves: dependencies and a separate cache.
     for (let directory = 0; directory < 40; directory++) {
       const parent = join(lease.path, "node_modules", `pkg-${directory}`);
       mkdirSync(parent, { recursive: true });
@@ -122,66 +113,9 @@ test("a check that recreates a large node_modules and .yarn cache returns its sl
     assert.equal(existsSync(join(lease.path, "node_modules")), false);
     assert.equal(existsSync(join(lease.path, ".yarn")), false);
   }
-  assert.equal(scans, 0, "the legacy Go scan never runs while the flag is on");
 });
 
-/**
- * The sweep's real budget is 250,000 visits or 30 seconds per pass; a 141,000-file install plus a
- * `.yarn` cache it walks file by file, twice, exhausts it. The same shape is reproduced here at a
- * test's scale by giving the sweep a 2,000-visit budget, so its failure is not a matter of speed.
- */
-function tightBudget() {
-  let visited = 0;
-  return (visits = 1) => {
-    visited += visits;
-    if (visited > 2_000) throw new Error("Ignored entry inventory exceeded its observation budget");
-  };
-}
-
-/** What a check command running `yarn install --immutable` leaves in its slot. */
-function reinstall(path: string): void {
-  for (let directory = 0; directory < 20; directory++) {
-    const parent = join(path, "node_modules", `pkg-${directory}`);
-    mkdirSync(parent, { recursive: true });
-    for (let file = 0; file < 100; file++) writeFileSync(join(parent, `f${file}.js`), "");
-  }
-  mkdirSync(join(path, ".yarn/cache"), { recursive: true });
-  for (let file = 0; file < 3_000; file++) writeFileSync(join(path, ".yarn/cache", `pkg-${file}.zip`), "zip");
-}
-
-test("a saved explicit off keeps the ignored-file sweep on check return", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
-  reloadFeatureFlags();
-  const fixture = repository("lease-owned-repro-off-");
-  const m = manager({}, { sweepObservation: { createBudget: tightBudget } });
-  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "check", "check-off")).lease;
-  reinstall(lease.path);
-  const result = await m.release(lease);
-  assert.equal(result.outcome, "outcomeUnknown");
-  assert.match("reason" in result ? result.reason : "", /exceeded its observation budget/);
-  const slot = onlySlot(m);
-  assert.equal(slot.state, "quarantined");
-  assert.equal(slot.quarantineCategory, "observation");
-  // The next attempt has no slot: capacity 1 is held by the quarantine.
-  assert.notEqual((await acquire(m, fixture.clone, fixture.sha, "check", "check-off-retry")).outcome, "acquired");
-});
-
-test("with untouched flags, the same check and budget return the slot available on every retry", async () => {
-  const fixture = repository("lease-owned-repro-on-");
-  const m = manager({}, { sweepObservation: { createBudget: tightBudget } });
-  for (const attempt of [1, 2, 3]) {
-    const lease = leased(await acquire(m, fixture.clone, fixture.sha, "check", `check-on-${attempt}`)).lease;
-    reinstall(lease.path);
-    assert.equal((await m.release(lease)).outcome, "released", `attempt ${attempt}`);
-    const slot = onlySlot(m);
-    assert.equal(slot.state, "available");
-    assert.equal(slot.quarantineReason, null);
-    assert.equal(existsSync(join(lease.path, "node_modules")), false);
-    assert.equal(existsSync(join(lease.path, ".yarn")), false);
-  }
-});
-
-test("by default a matching fingerprint skips the claim, keeps the layer and deletes the rest at return", async () => {
+test("a matching fingerprint skips the claim, keeps the layer and deletes the rest at return", async () => {
   const fixture = repository("lease-owned-skip-");
   const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
   const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
@@ -199,8 +133,7 @@ test("by default a matching fingerprint skips the claim, keeps the layer and del
   assert.equal((await m.release(second)).outcome, "released");
 });
 
-test("a deleted layer path forces a reinstall around configured preservation paths", async (t) => {
-  on(t);
+test("a deleted layer path forces a reinstall around configured preservation paths", async () => {
   const fixture = repository("lease-owned-heal-");
   const m = manager({ preservePaths: ["deps/saved"], claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
   const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
@@ -221,16 +154,15 @@ test("a deleted layer path forces a reinstall around configured preservation pat
   assert.equal((await m.release(third)).outcome, "released");
 });
 
-test("an unknown layer deletes every ignored entry, runs the claim and records a fresh layer", async (t) => {
-  on(t);
+test("an unknown layer deletes every ignored entry, runs the claim and records a fresh layer", async () => {
   const fixture = repository("lease-owned-unknown-");
   const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
   const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
   assert.equal((await m.release(first)).outcome, "released");
-  // As every slot reads on the first lease after the flag is turned on.
+  // As a slot from an older installation reads on its first lease.
   db.prepare("UPDATE worktree_slots SET prepared_layer = NULL").run();
   mkdirSync(join(first.path, ".tools"));
-  writeFileSync(join(first.path, ".tools/stale"), "from before the flag");
+  writeFileSync(join(first.path, ".tools/stale"), "from an older lease");
 
   const second = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-2")).lease;
   assert.equal(existsSync(join(second.path, ".tools")), false);
@@ -239,8 +171,7 @@ test("an unknown layer deletes every ignored entry, runs the claim and records a
   assert.equal((await m.release(second)).outcome, "released");
 });
 
-test("an upgraded idle slot keeps a configured path before its first prepared layer is recorded", async (t) => {
-  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+test("an upgraded idle slot keeps a configured path before its first prepared layer is recorded", async () => {
   const fixture = repository("lease-owned-upgraded-idle-");
   const m = manager({ preservePaths: [".tools/cache"], claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
   const old = leased(await acquire(m, fixture.clone, fixture.sha, "task", "old-task")).lease;
@@ -249,11 +180,10 @@ test("an upgraded idle slot keeps a configured path before its first prepared la
   writeFileSync(saved, "existing cache\n");
   assert.equal((await m.release(old)).outcome, "released");
   assert.equal(readFileSync(saved, "utf8"), "existing cache\n");
-  assert.equal(onlySlot(m).preparedLayer, null);
+  db.prepare("UPDATE worktree_slots SET prepared_layer = NULL").run();
   const leftover = join(old.path, ".tools/leftover.txt");
   writeFileSync(leftover, "unrelated output\n");
 
-  setLeaseOwned(true);
   const upgraded = leased(await acquire(m, fixture.clone, fixture.sha, "task", "upgraded-task")).lease;
   assert.equal(upgraded.slotId, old.slotId);
   assert.equal(readFileSync(saved, "utf8"), "existing cache\n");
@@ -263,19 +193,17 @@ test("an upgraded idle slot keeps a configured path before its first prepared la
   assert.equal((await m.release(upgraded)).outcome, "released");
 });
 
-test("an upgraded active slot keeps a configured path when it returns with an unknown layer", async (t) => {
-  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+test("an upgraded active slot keeps a configured path when it returns with an unknown layer", async () => {
   const fixture = repository("lease-owned-upgraded-active-");
   const m = manager({ preservePaths: [".tools/cache"] });
   const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "old-manual")).lease;
-  assert.equal(onlySlot(m).preparedLayer, null);
+  db.prepare("UPDATE worktree_slots SET prepared_layer = NULL").run();
   const saved = join(lease.path, ".tools/cache/saved.txt");
   const leftover = join(lease.path, ".tools/leftover.txt");
   mkdirSync(join(lease.path, ".tools/cache"), { recursive: true });
   writeFileSync(saved, "existing cache\n");
   writeFileSync(leftover, "unrelated output\n");
 
-  setLeaseOwned(true);
   assert.equal((await m.release(lease)).outcome, "released");
   assert.equal(readFileSync(saved, "utf8"), "existing cache\n");
   assert.equal(existsSync(leftover), false);
@@ -306,8 +234,7 @@ test("return keeps a newly created ignored path covered by a preservation rule s
   assert.equal((await m.release(reused)).outcome, "released");
 });
 
-test("a failing claim clears the layer around configured paths and grants the lease with its warning", async (t) => {
-  on(t);
+test("a failing claim clears the layer around configured paths and grants the lease with its warning", async () => {
   const fixture = repository("lease-owned-fail-");
   const m = manager({ preservePaths: ["deps/saved"], claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
   const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
@@ -331,8 +258,7 @@ test("a failing claim clears the layer around configured paths and grants the le
   assert.equal(readFileSync(join(second.lease.path, "deps/saved/cache"), "utf8"), "keep after failure");
 });
 
-test("setup output is layer, and an unknown layer runs setup again", async (t) => {
-  on(t);
+test("setup output is layer, and an unknown layer runs setup again", async () => {
   const fixture = repository("lease-owned-setup-");
   const setupArgv = node(`const fs=require("fs");fs.mkdirSync(".tools",{recursive:true});fs.appendFileSync(".tools/runs","setup\\n");`);
   const m = manager({ setupArgv, preservePaths: ["deps"] });
@@ -351,8 +277,7 @@ test("setup output is layer, and an unknown layer runs setup again", async (t) =
   assert.equal((await m.release(third)).outcome, "released");
 });
 
-test("Rebuild layer removes an idle slot's layer, and its next lease reinstalls it", async (t) => {
-  on(t);
+test("Rebuild layer removes an idle slot's layer, and its next lease reinstalls it", async () => {
   const fixture = repository("lease-owned-rebuild-");
   const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
   const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
@@ -368,17 +293,6 @@ test("Rebuild layer removes an idle slot's layer, and its next lease reinstalls 
   assert.equal(runs(second.path), 1);
   assert.deepEqual(onlySlot(m).preparedLayer, [".claim-cache", "deps"]);
   assert.equal((await m.release(second)).outcome, "released");
-});
-
-test("with the flag off, nothing records a layer and the sweep keeps its own rules", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
-  const fixture = repository("lease-owned-off-");
-  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }), preservePaths: ["deps", ".claim-cache"] });
-  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
-  assert.equal(onlySlot(m).preparedLayer, null);
-  assert.equal((await m.release(first)).outcome, "released");
-  assert.equal(onlySlot(m).preparedLayer, null);
-  await assert.rejects(m.rebuildLayer(onlySlot(m).id, onlySlot(m).version), /Lease-owned slot state is off/);
 });
 
 /**
@@ -405,8 +319,7 @@ function occupiedAfterReset() {
   };
 }
 
-test("a process that enters a returning slot during its reset stops the deletion: nothing is deleted", async (t) => {
-  on(t);
+test("a process that enters a returning slot during its reset stops the deletion: nothing is deleted", async () => {
   const fixture = repository("lease-owned-return-occupied-");
   const occupied = occupiedAfterReset();
   const m = manager({}, { git: occupied.git, occupancy: occupied.occupancy });
@@ -447,8 +360,7 @@ test("a retention claim invalidated after reset leaves lease output in the retur
   assert.equal(onlySlot(m).state, "returning");
 });
 
-test("a process that enters a reused slot during its reset cancels the reservation: nothing is deleted", async (t) => {
-  on(t);
+test("a process that enters a reused slot during its reset cancels the reservation: nothing is deleted", async () => {
   const fixture = repository("lease-owned-acquire-occupied-");
   const occupied = occupiedAfterReset();
   const m = manager({}, { git: occupied.git, occupancy: occupied.occupancy });
@@ -468,8 +380,7 @@ test("a process that enters a reused slot during its reset cancels the reservati
   assert.equal(slot.activeLeaseId, null);
 });
 
-test("a resume whose exclusive access lapsed only observes: lease output that appeared since is kept", async (t) => {
-  on(t);
+test("a resume whose exclusive access lapsed only observes: lease output that appeared since is kept", async () => {
   const fixture = repository("lease-owned-resume-observe-");
   const m = manager();
   const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
@@ -499,7 +410,6 @@ test("a resume whose exclusive access lapsed only observes: lease output that ap
 });
 
 test("Rebuild layer refuses a slot path replaced by a link to another directory, and removes nothing there", async (t) => {
-  on(t);
   const fixture = repository("lease-owned-rebuild-link-");
   const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
   const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
@@ -529,7 +439,7 @@ function repositoryWithEnv(prefix: string) {
   return { ...fixture, sha };
 }
 
-test("by default every lease starts with the main checkout's current env files, and none outlives its lease", async () => {
+test("every lease starts with the main checkout's current env files, and none outlives its lease", async () => {
   const fixture = repositoryWithEnv("lease-owned-env-");
   const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
   writeFileSync(join(fixture.clone, ".env.local"), "VALUE=first\n", { mode: 0o600 });
@@ -561,17 +471,7 @@ test("by default every lease starts with the main checkout's current env files, 
   assert.equal(existsSync(join(second.path, ".env.local")), false);
 });
 
-test("with the flag off, no env file is copied into a lease", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
-  const fixture = repositoryWithEnv("lease-owned-env-off-");
-  const m = manager();
-  writeFileSync(join(fixture.clone, ".env.local"), "VALUE=1\n");
-  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
-  assert.equal(existsSync(join(lease.path, ".env.local")), false);
-});
-
-test("an env file setup writes is lease output: the next lease gets the main checkout's file at that path", async (t) => {
-  on(t);
+test("an env file setup writes is lease output: the next lease gets the main checkout's file at that path", async () => {
   const fixture = repositoryWithEnv("lease-owned-env-setup-");
   // Setup writes `.env` after the lease's `before` listing, beside its real layer `.tools`.
   const setupArgv = node(`const fs=require("fs");fs.mkdirSync(".tools",{recursive:true});fs.writeFileSync(".tools/bin","x");` +
@@ -592,8 +492,7 @@ test("an env file setup writes is lease output: the next lease gets the main che
   assert.equal((await m.release(second)).outcome, "released");
 });
 
-test("an env file an older layer record names is deleted as lease output and replaced by the main checkout's", async (t) => {
-  on(t);
+test("an env file an older layer record names is deleted as lease output and replaced by the main checkout's", async () => {
   const fixture = repositoryWithEnv("lease-owned-env-record-");
   const m = manager();
   writeFileSync(join(fixture.clone, ".env"), "FROM=main\n");
@@ -611,8 +510,7 @@ test("an env file an older layer record names is deleted as lease output and rep
   assert.equal(existsSync(join(second.path, ".env")), false);
 });
 
-test("inside a layer directory, the main checkout's env file wins every lease, and its copy leaves at return", async (t) => {
-  on(t);
+test("inside a layer directory, the main checkout's env file wins every lease, and its copy leaves at return", async () => {
   const fixture = repository("lease-owned-env-in-layer-");
   // `.tools` itself is not ignored, so the main checkout's `.tools/.env` is listed on its own.
   const gitignore = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
@@ -646,8 +544,7 @@ test("inside a layer directory, the main checkout's env file wins every lease, a
   assert.equal((await m.release(third)).outcome, "released");
 });
 
-test("a copy inside a layer directory leaves at return even when the main checkout dropped its file meanwhile", async (t) => {
-  on(t);
+test("a copy inside a layer directory leaves at return even when the main checkout dropped its file meanwhile", async () => {
   const fixture = repositoryWithEnv("lease-owned-env-dropped-");
   const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
   // The main checkout's `deps` is not ignored there, so it lists `deps/config/.env` on its own.
@@ -677,8 +574,7 @@ const INSTALL_SHIPPED_ENV = node(
     `if(fs.readFileSync("lock.txt","utf8").includes("v2")){fs.mkdirSync("deps/newpkg",{recursive:true});fs.writeFileSync("deps/newpkg/index.js","new");}`,
 );
 
-test("a reinstall that adds a package beside a shipped .env file keeps it, so the next lease's skipped claim is complete", async (t) => {
-  on(t);
+test("a reinstall that adds a package beside a shipped .env file keeps it, so the next lease's skipped claim is complete", async () => {
   const fixture = repositoryWithEnv("lease-owned-env-shipped-");
   const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL_SHIPPED_ENV }], fingerprintPaths: ["lock.txt"] }) });
   const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
@@ -698,8 +594,7 @@ test("a reinstall that adds a package beside a shipped .env file keeps it, so th
   assert.equal((await m.release(third)).outcome, "released");
 });
 
-test("a main checkout env file the lease skipped never removes setup's file at that path", async (t) => {
-  on(t);
+test("a main checkout env file the lease skipped never removes setup's file at that path", async () => {
   const fixture = repository("lease-owned-env-skipped-");
   const gitignore = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
   const sha = advance(fixture, { ".gitignore": `${gitignore}/.tools/bin\n.env\n.env.*\n` });

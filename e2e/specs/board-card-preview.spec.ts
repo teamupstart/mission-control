@@ -43,6 +43,10 @@ test("the preview redraws as items are toggled, and never navigates", async ({
   });
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  // The event stream carries this daemon's feature-flag choices. Until it is live the page draws
+  // with the registry defaults, where Voice is on, so the preview briefly holds a second,
+  // call-sign card that the fixture's Voice-off seed takes away. Count tiles only once live.
+  await expect(page.getByRole("button", { name: /^Keep awake/ }).getByText(/^live( · |$)/)).toBeVisible();
 
   const panel = page.locator('[data-anchor="display/board-card"]');
   await expect(panel).toBeVisible();

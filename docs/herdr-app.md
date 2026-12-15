@@ -96,8 +96,8 @@ layout and a `daemon.json` naming this daemon are present.
 Three tabs, each with its count: **Running** (running work, plus what waits on you, is blocked or
 failed), **Backlog** (queued and shelved) and **Residents**. Ready work is finished and has no tab.
 Running shows an accent dot while something waits on you, and the panel opens on the tab you used last.
-The tab bar sits at the panel's foot, under the list. At the top, **New resident** (a person icon)
-and **New task** (a plus) are green buttons with white text, larger than the panel's other buttons.
+The tab bar sits at the panel's foot, under the list. At the top, **New resident** (a person icon,
+blue) and **New task** (a plus, green) have white text and are larger than the panel's other buttons.
 A hairline separates neighbouring rows in every list.
 
 A row leads with its harness's icon (Herdr's own `icons/claude.svg`, `codex.svg`, `gemini.svg` and

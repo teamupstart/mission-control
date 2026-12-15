@@ -295,13 +295,14 @@ function ruled(t, key, items, draw) {
   return out;
 }
 
-// The panel's two calls to action: green with white text and icon, whatever the theme, so they
-// read as the way in. Larger than the panel's other buttons.
+// The panel's two calls to action: a fixed fill with white text and icon, whatever the theme, so
+// they read as the way in. Green starts a task, blue a resident. Larger than the panel's other buttons.
 const ACTION_GREEN = "#1f9d55";
+const ACTION_BLUE = "#2563eb";
 const ACTION_WHITE = "#ffffff";
-function actionButton(id, label, icon, onClick) {
+function actionButton(id, label, icon, fill, onClick) {
   return h_flex().id(id).h(32).px(14).gap(6).flex_none().items_center().rounded(8).cursor_pointer()
-    .text_size(13).font_medium().bg(ACTION_GREEN).text_color(ACTION_WHITE)
+    .text_size(13).font_medium().bg(fill).text_color(ACTION_WHITE)
     .accessibility_label(label)
     .hover((s) => s.opacity(0.88))
     .on_click((_e, cx) => onClick(cx))
@@ -632,11 +633,11 @@ export default class MissionControlSessions extends View {
       .size_full()
       .min_h(0)
       .bg(t.surface)
-      .child(h_flex().flex_none().px(12).pb(8).items_center()
+      .child(h_flex().flex_none().px(12).pt(12).pb(8).items_center()
         .child(div().flex_1())
         .child(h_flex().gap(8)
-          .child(actionButton("new-resident", "New resident", "user.svg", (cx) => { this.picking = true; cx.notify(); }))
-          .child(actionButton("new-task", "New task", "plus.svg", () => openNewTask()))))
+          .child(actionButton("new-resident", "New resident", "user.svg", ACTION_BLUE, (cx) => { this.picking = true; cx.notify(); }))
+          .child(actionButton("new-task", "New task", "plus.svg", ACTION_GREEN, () => openNewTask()))))
       .when(!tree, (el) => el.child(treeProblem(t, this.daemon, state)))
       .child(v_flex().id("sessions-list").flex_1().min_h(0).px(8).overflow_y_scrollbar().children(rows))
       .when(Boolean(tree) && !this.picking, (el) => el.child(this.tabBar(t, counts, waiting)));

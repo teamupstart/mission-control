@@ -8,7 +8,7 @@ import type { WorkflowRunDetail } from "@shared/workflow.ts";
 import { isRecoveryRequestOfRun, recoveryChoicesFor, type RecoveryChoice } from "@shared/workflow-recovery-moves.ts";
 import type { Task } from "@shared/types.ts";
 import { parseBody } from "../http-body.ts";
-import { repairRoundsGrantedBy, type WorkflowManager } from "../workflows/manager.ts";
+import { type WorkflowManager } from "../workflows/manager.ts";
 import { isCliRequest, resolveCaller } from "./caller.ts";
 import { runForTask, runsBySession, sameRepo, taskRepoRoots } from "./inbox.ts";
 import { grantRange } from "./fix-offer.ts";
@@ -58,7 +58,7 @@ export function phraseRefusal(
 /** A grant's count: the suggested one when the request names none, else a whole number in range. */
 function grantCount(asked: unknown, detail: WorkflowRunDetail): number | { refusal: Refusal } {
   const { suggested, min, max } = grantRange(detail);
-  if (asked === undefined || asked === null) return suggested;
+  if (asked === undefined) return suggested;
   if (typeof asked !== "number" || !Number.isInteger(asked) || asked < min || asked > max) {
     return refuse(400, "bad_count",
       `Rounds must be a whole number from ${min} to ${max}; this run's workflow limit leaves ${max}. Nothing was changed.`);
@@ -66,23 +66,26 @@ function grantCount(asked: unknown, detail: WorkflowRunDetail): number | { refus
   return asked;
 }
 
+/** What the first headless request for this id recorded: the fix, the task and the result it answered with. */
+interface RecordedFix { fixId: string; taskId: string; rounds?: number; status: HomeDispatchFixResult["status"]; phase: string | null }
+
 /**
- * What the first request for this id did, read back from the run's own history. A replay applies
- * nothing, so it answers from here and never from the (now different) current offer.
+ * The headless run of this request id, read back from the run's own history, or null when none
+ * was recorded here (the id may still have been applied by another surface). A replay answers from
+ * this record and never from the current offer or run state, which have moved on since.
  */
-function priorResult(manager: WorkflowManager, runId: string, requestId: string):
-  { fixId: string | null; rounds?: number } {
-  let fixId: string | null = null;
-  let rounds: number | undefined;
-  for (const event of manager.store.listEvents(runId)) {
-    const payload = event.payload;
-    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) continue;
-    const body = payload as Record<string, unknown>;
-    if (body.requestId !== requestId) continue;
-    if (event.kind === HEADLESS_FIX_EVENT && typeof body.fixId === "string") fixId = body.fixId;
-    if (event.kind === "repair_rounds_granted") rounds = repairRoundsGrantedBy(body) ?? rounds;
+function recordedFix(manager: WorkflowManager, runId: string, requestId: string): RecordedFix | null {
+  for (const event of manager.store.runEventsOfKind(runId, HEADLESS_FIX_EVENT)) {
+    const body = event.payload;
+    if (typeof body !== "object" || body === null || Array.isArray(body) || body.requestId !== requestId) continue;
+    if (typeof body.fixId !== "string" || typeof body.taskId !== "string" || typeof body.status !== "string") continue;
+    return {
+      fixId: body.fixId, taskId: body.taskId, status: body.status as RecordedFix["status"],
+      phase: typeof body.phase === "string" ? body.phase : null,
+      ...(typeof body.rounds === "number" ? { rounds: body.rounds } : {}),
+    };
   }
-  return { fixId, ...(rounds !== undefined ? { rounds } : {}) };
+  return null;
 }
 
 export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
@@ -94,7 +97,7 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
     return c.json({ code: "refused", error: "Workflow fixes are run from a session's inbox pane, not the command line." }, 403);
   }
   const outcome = await resolveCaller(deps, c, { sessionId: body.sessionId, cwd: body.cwd });
-  if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+  if (!outcome.ok) return c.json({ code: "refused", error: outcome.error }, outcome.status);
   const { caller, sessionId } = outcome.resolved;
   if (sessionId === null) return c.json({ code: "refused", error: "A fix is run by a registered session." }, 403);
   const manager = deps.workflows;
@@ -114,6 +117,26 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
     if (!inCallersRepository(task, caller.repoRoot)) {
       return refuse(403, "outside_repository", "That task belongs to a different repository than this session, so its workflow cannot be fixed from here.");
     }
+    const run = manager!.store.getRun(body.runId);
+    if (!run) return refuse(404, "not_offered", "There is no such workflow run.");
+
+    // A request this run already took is answered with what the first headless call did, before the
+    // inbox's run selection or any offer is read: after a grant the run offers something else, and
+    // another run may now win the task's inbox slot, and a repeat must be neither stale nor lost.
+    if (manager!.runRecordedRequest(body.runId, body.requestId)) {
+      const first = recordedFix(manager!, body.runId, body.requestId);
+      // Applied by another surface (the dashboard, a session): this client did not run it.
+      if (!first) return refuse(409, "stale", STALE);
+      if (first.taskId !== body.taskId || first.fixId !== body.fixId
+        || manager!.store.getBinding(run.bindingId)?.sessionId !== task.sessionId) {
+        return refuse(409, "not_offered", "That request id already ran a different fix.");
+      }
+      return { result: {
+        ok: true, fixId: first.fixId, runId: body.runId, idempotent: true,
+        ...(first.rounds !== undefined ? { rounds: first.rounds } : {}), status: first.status, phase: first.phase,
+      } };
+    }
+
     const owned = task.sessionId ? runForTask(task, runsBySession(deps).get(task.sessionId)) : undefined;
     if (!owned || owned.id !== body.runId) {
       return refuse(404, "not_offered", "That workflow run does not belong to this task.");
@@ -121,16 +144,6 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
     const found = manager!.run(body.runId);
     if (found.kind !== "found") return refuse(404, "not_offered", "There is no such workflow run.");
     const detail = found.detail;
-
-    // A request this run already took is answered with what it did, before any offer is read:
-    // after a grant the run offers something else, and a repeat must not be called stale.
-    if (manager!.runRecordedRequest(body.runId, body.requestId)) {
-      const prior = priorResult(manager!, body.runId, body.requestId);
-      if (prior.fixId !== null && prior.fixId !== body.fixId) {
-        return refuse(409, "not_offered", "That request id already ran a different fix.");
-      }
-      return { result: resultOf(detail, body.fixId, true, prior.rounds) };
-    }
 
     const offer = fixOfferSource.choicesFor(detail);
     const choices = offer?.choices ?? [];
@@ -172,17 +185,22 @@ export const workflowFixHandler: AppHandler = (deps, app) => async (c) => {
       return refuse(reply.status === 404 ? 404 : 409, "refused", `${reason} Nothing was changed.`);
     }
     const idempotent = replyBody.idempotent === true;
+    const after = manager!.run(body.runId);
+    const result = resultOf(after.kind === "found" ? after.detail : detail, choice.id, idempotent, rounds);
+    // The record carries the result, so a replay returns exactly this.
     if (!idempotent) {
       manager!.store.appendEvent(body.runId, HEADLESS_FIX_EVENT, {
         requestId: body.requestId,
         fixId: choice.id,
+        taskId: body.taskId,
         surface: "headless",
         sessionId,
+        status: result.status,
+        phase: result.phase,
         ...(rounds !== undefined ? { rounds } : {}),
       });
     }
-    const after = manager!.run(body.runId);
-    return { result: resultOf(after.kind === "found" ? after.detail : detail, choice.id, idempotent, rounds) };
+    return { result };
   }
 
   function resultOf(detail: WorkflowRunDetail, fixId: string, idempotent: boolean, rounds?: number): HomeDispatchFixResult {

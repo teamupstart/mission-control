@@ -3111,8 +3111,9 @@ does server-side, permissions and the set of moves are unchanged.
 
 ### Recovery from a headless client
 
-With `headless-mode` on, a run that is **blocked** also lists its fixes in the headless inbox, so
-the operator can unblock it from the Claude Code pane without the desktop app. This needs no
+With `headless-mode` on, a run that is **blocked** also lists its fixes in the headless inbox, and
+a registered home session can run one through the daemon's `POST /dispatch/workflow-fixes`, so a
+run can be unblocked without the desktop app. The pane control for it ships separately. This needs no
 preview of its own and does not depend on the session recovery preview above. The offer is the
 same one: `recoveryChoicesFor` (`src/shared/workflow-recovery-moves.ts`) builds it for the
 dashboard's Runs page, for `get_workflow_run` and for the inbox, so the labels, explanations,

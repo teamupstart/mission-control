@@ -210,7 +210,8 @@ test("a grant with no count adds the suggested rounds, and the history records w
   assert.equal(budget(runId), 3);
   const [event] = headlessEvents(runId);
   assert.deepEqual(event!.payload, {
-    requestId: grant.requestId, fixId: "grant-rounds", surface: "headless", sessionId: h.sessionId, rounds: 2,
+    requestId: grant.requestId, fixId: "grant-rounds", taskId, surface: "headless", sessionId: h.sessionId,
+    status: result.status, phase: result.phase, rounds: 2,
   });
 });
 
@@ -442,4 +443,95 @@ test("an unknown task and an unregistered session are refused", async () => {
   });
   assert.equal(stranger.status, 403);
   assert.equal(budget(runId), 1);
+});
+
+// ---- review repairs ---------------------------------------------------------------------
+
+test("an id another surface already applied is stale here, never a replay of whichever fix the client names", async () => {
+  const h = await homeIn("elsewhere-id");
+  const { taskId, runId } = stoppedRun("elsewhere-id", h.repo);
+  const grant = (await fixesOfItem(h, taskId)).find((f) => f.id === "grant-rounds")!;
+  // The dashboard applies this very id (the id is shared by every surface that reads the offer).
+  assert.equal(workflows.grantRepairRounds(runId, { requestId: grant.requestId!, rounds: 2 }).ok, true);
+  for (const fixId of ["grant-rounds", "retry"]) {
+    const res = await runFix(h, { taskId, runId, fixId, requestId: grant.requestId });
+    assert.equal(res.status, 409, fixId);
+    assert.equal((await refusal(res)).code, "stale");
+  }
+  assert.equal(headlessEvents(runId).length, 0);
+  assert.equal(budget(runId), 3);
+});
+
+test("a replay returns the recorded result even after the run advanced and another run took the inbox slot", async () => {
+  const h = await homeIn("advanced");
+  const { taskId, runId } = stoppedRun("advanced", h.repo);
+  const grant = (await fixesOfItem(h, taskId)).find((f) => f.id === "grant-rounds")!;
+  const base = { taskId, runId, fixId: "grant-rounds", requestId: grant.requestId };
+  const first = HomeDispatchFixResultSchema.parse(await (await runFix(h, { ...base, rounds: 2 })).json());
+  // The run moves on, and a second, blocked run in the same session now wins the task's inbox selection.
+  assert.equal(workflows.cancel(runId, "advance-1").ok, true);
+  const task = registry.getTask(taskId)!;
+  const version = store.getWorkflowVersionById(BUILTIN_WORKFLOWS[0]!.definition.currentVersionId!)!;
+  const key = randomUUID();
+  const binding = store.insertBinding({
+    id: `binding-${key}`, workflowVersionId: version.id, noteKey: key, sessionId: task.sessionId!, sessionAgent: "claude",
+    sessionName: "later", sessionCwd: h.repo, sessionRepoRoot: h.repo, repoRoot: h.repo, triggerMode: "manual",
+    deliveryMode: "preview", maxRepairRounds: 1, now: Date.now(),
+  });
+  const { run: later } = store.createInitialSubmission({
+    id: key, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: key, now: Date.now() + 10,
+  }, { id: `submission-${key}`, triggerSource: "manual", triggerKey: key, context: {}, evidence: {}, now: Date.now() + 10 });
+  store.blockForRoundLimit(store.getRun(later.id)!);
+  const again = await runFix(h, base);
+  assert.equal(again.status, 200, await again.clone().text());
+  const repeat = HomeDispatchFixResultSchema.parse(await again.json());
+  assert.deepEqual(
+    [repeat.idempotent, repeat.rounds, repeat.status, repeat.phase, repeat.runId],
+    [true, first.rounds, first.status, first.phase, runId],
+  );
+});
+
+test("an explicit null count is refused, not read as the default", async () => {
+  const h = await homeIn("nullcount");
+  const { taskId, runId } = stoppedRun("nullcount", h.repo);
+  const grant = (await fixesOfItem(h, taskId)).find((f) => f.id === "grant-rounds")!;
+  const res = await runFix(h, { taskId, runId, fixId: "grant-rounds", requestId: grant.requestId, rounds: null });
+  assert.equal(res.status, 400);
+  assert.equal((await refusal(res)).code, "bad_count");
+  assert.equal(budget(runId), 1);
+});
+
+test("an unregistered session is refused with the refused code", async () => {
+  const h = await homeIn("nocode");
+  const { taskId, runId } = stoppedRun("nocode", h.repo);
+  const res = await app.request("/dispatch/workflow-fixes", {
+    method: "POST", headers,
+    body: JSON.stringify({ sessionId: "not-registered", taskId, runId, fixId: "grant-rounds", requestId: "x" }),
+  });
+  assert.equal(res.status, 403);
+  assert.equal((await refusal(res)).code, "refused");
+});
+
+test("a real non-grant offer (retry the failed call) runs through the endpoint and changes the workflow", async () => {
+  const h = await homeIn("retry");
+  const { taskId, runId } = stoppedRun("retry", h.repo, { maxRepairRounds: 3, block: false });
+  const version = store.getWorkflowVersionById(store.getRun(runId)!.workflowVersionId)!;
+  const node = version.graph.nodes.find((item) => item.kind === "persona");
+  assert.ok(node?.kind === "persona");
+  const latest = store.latestSubmission(runId)!;
+  const failed = store.insertAttempt({
+    id: randomUUID(), submissionId: latest.id, nodeId: node.id, attempt: 1, state: "error",
+    persona: node.persona, inputFingerprint: "failed-input", now: Date.now(),
+  });
+  store.setSubmissionState(latest.id, "failed");
+  store.setRunState(runId, "blocked", "infrastructure_error", { nodeId: node.id, error: "fixture provider failure" });
+  const retry = (await fixesOfItem(h, taskId)).find((f) => f.id === "retry")!;
+  assert.ok(retry?.runnable, JSON.stringify(await fixesOfItem(h, taskId)));
+  const res = await runFix(h, { taskId, runId, fixId: "retry", requestId: retry.requestId });
+  assert.equal(res.status, 200, await res.clone().text());
+  const next = store.latestAttemptForNode(latest.id, node.id)!;
+  assert.notEqual(next.id, failed.id);
+  assert.equal(next.attempt, 2);
+  assert.ok(store.listEvents(runId).some((event) => event.kind === "manual_infrastructure_retry"));
+  assert.equal(headlessEvents(runId).length, 1);
 });

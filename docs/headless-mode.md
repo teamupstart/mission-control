@@ -132,7 +132,7 @@ nothing is changed:
 | `refused` | 409, 403, 503 | The workflow itself refused, the caller is the command line, or the manager is unavailable. |
 
 Sending the same request again returns the first result with `idempotent: true` and applies
-nothing more, even when the repeat asks for another count. The run's history records the call as a
+nothing more, even when the repeat asks for another count. The first result is read from the run's `headless_fix_run` record, so a repeat gets it even after the run has moved on; an id another surface applied was not run here and is `stale`. The run's history records the call as a
 `headless_fix_run` event, see [recovery from a headless client](workflows.md#recovery-from-a-headless-client).
 Only a registered home session runs a fix; the command line and `mctl` do not.
 

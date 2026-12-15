@@ -26,7 +26,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
 import { getUiConfig } from "../ui-config.ts";
 import { activeAgentCount } from "../foreman/backlog-machine.ts";
-import { pendingFor, reviewBelongsTo, taskOwningSession } from "./approval.ts";
+import { pendingFor, reviewBelongsTo, taskOwningSession, type InboxPending } from "./approval.ts";
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
 import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
 import { canMessageTask, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
@@ -308,8 +308,14 @@ function unattributedItem(
     canMessage: false,
     agent: (session?.agent ?? holder?.agent)!,
     runtime: session?.runtime ?? null,
-    pending: { ...pendingFor(review, false), dashboardOnly: true, allowsText: false },
+    pending: { ...withoutForm(pendingFor(review, false)), dashboardOnly: true, allowsText: false },
   };
+}
+
+/** A request no task owns cannot be answered from the pane, so it carries no form to walk. */
+function withoutForm(pending: InboxPending): InboxPending {
+  const { form: _form, ...rest } = pending;
+  return rest;
 }
 
 /**

@@ -109,7 +109,7 @@ It tells the session to read itself back from
 `GET /api/sessions/:id/transcript` rather than from recollection, to look for the corrections
 a human had to type and the wrong paths a single fact would have prevented, to propose at most
 three memories through the `request_plan_decisions` MCP tool, and to commit only what came
-back approved. A dismissal writes nothing at all.
+back approved. A dismissal writes nothing at all. With the `headless-mode` preview on, a retro's review can be answered in the Claude Code pane one memory at a time, without opening the app; see [the inbox pane](headless-mode.md#the-v2-mods-inbox-pane). The reply is one answer to the same review, so the memories carry the same `approval` id and the outcome report is accepted as it is for the dashboard.
 
 Mission Control's half is one route:
 
@@ -170,7 +170,7 @@ Every retro, in a session or as a follow-up, ends by reporting its result to the
 [outcome ledger](outcome-ledger.md#retro-reports) with the `report_retro_outcome` MCP tool:
 `committed` with the review and the memory commit shas, `none-approved`, `dismissed`, or
 `nothing-to-propose`. The daemon checks that the review is the session's own and was resolved by
-the human, reads what the commits changed under `.agents/memory/` itself, and settles the task's
+the human (the dashboard's answer, or the person's own answer at the headless pane), reads what the commits changed under `.agents/memory/` itself, and settles the task's
 ledger row.
 
 Each memory's decision in the retro's `request_plan_decisions` form has the memory's slug as its

@@ -112,6 +112,15 @@ export function isHomeDispatchResolvedReview(review: ReviewItem): boolean {
 }
 
 /**
+ * Whether the person at a home session's pane answered or dismissed this review themselves
+ * (`home-approval:`), which is how they answer a form of several decisions in place. The outcome
+ * ledger accepts it beside the dashboard's own `human` answer.
+ */
+export function isHomeApprovedReview(review: ReviewItem): boolean {
+  return review.resolvedBy?.startsWith("home-approval:") === true && HUMAN_REVIEW_STATUSES.has(review.status);
+}
+
+/**
  * The one list of who counts as a home-session or command-line actor: an exact name (`mctl`) or a
  * prefix (`home:{sessionId}`, `home-approval:{sessionId}`). The predicate below and the SQL in
  * `db.ts` both read it, so a new actor is added here and nowhere else.

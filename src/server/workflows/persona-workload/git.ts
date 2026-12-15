@@ -121,6 +121,8 @@ async function withRepositoryGit<T>(
   }
 }
 
+export class RepositoryGitOutputLimit extends RangeError {}
+
 /** Stream bounded inventory output. Any stderr, failed exit or expired deadline invalidates all chunks. */
 export function streamRepositoryGit(
   executable: string,
@@ -137,7 +139,8 @@ export function streamRepositoryGit(
       ...options,
       env: { ...options.env, GIT_ALLOC_LIMIT: String(REPOSITORY_MAX_BLOB_BYTES + 1) },
     });
-    let closed = false, failed = false;
+    let closed = false, sawStderr = false;
+    let failure: Error | undefined;
     let escalation: NodeJS.Timeout | undefined;
     const terminate = () => {
       if (closed || escalation) return;
@@ -149,21 +152,27 @@ export function streamRepositoryGit(
       clearTimeout(escalation);
       resolve(code);
     }));
-    child.on("error", () => { failed = true; });
-    child.stderr.on("data", () => { failed = true; terminate(); });
+    child.on("error", error => { failure ??= error; });
     stop.addEventListener("abort", terminate, { once: true });
     try {
+      // A failed spawn can report its error asynchronously without creating pipes.
+      if (!child.stdin || !child.stdout || !child.stderr) {
+        await done;
+        throw failure ?? new Error("Inventory Git pipes unavailable");
+      }
+      child.stderr.on("data", () => { sawStderr = true; terminate(); });
       child.stdin.end();
       for await (const chunk of child.stdout) {
         stop.throwIfAborted();
         maxBytes -= chunk.length;
-        if (maxBytes < 0) throw new RangeError("Inventory output limit");
+        if (maxBytes < 0) throw new RepositoryGitOutputLimit("Inventory output limit");
         consume(chunk);
       }
       const code = await done;
       // A child may handle SIGTERM and exit successfully after the deadline.
       stop.throwIfAborted();
-      if (code !== 0 || failed) throw new Error("Inventory Git command failed");
+      if (failure) throw failure;
+      if (code !== 0 || sawStderr) throw new Error("Inventory Git command failed");
     } finally {
       stop.removeEventListener("abort", terminate);
       terminate();

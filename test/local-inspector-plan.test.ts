@@ -14,7 +14,7 @@ import { buildLocalReviewPrompt } from "../src/server/inspector/prompt.ts";
 import { planLocalInspector } from "../src/server/workflows/local-inspector-plan.ts";
 import { enumerate, nulRecords, openInventory } from "../src/server/workflows/local-inspector-inventory.ts";
 import { indexEdits } from "../src/server/workflows/local-inspector-edits.ts";
-import { streamRepositoryGit } from "../src/server/workflows/persona-workload/git.ts";
+import { repositoryGit, RepositoryGitOutputLimit, streamRepositoryGit } from "../src/server/workflows/persona-workload/git.ts";
 import { resolveReviewComparison } from "../src/server/workflows/review-comparison.ts";
 
 async function collect<T>(items: AsyncIterable<T>) {
@@ -56,6 +56,14 @@ async function plan(t: TestContext, input: Options) {
   assert.ok(p.kind !== "refused", JSON.stringify(p));
   t.after(p.close);
   return p;
+}
+
+async function referencePatch(f: Repo, input: Options) {
+  const git = await locateExecutable("git");
+  assert.ok(git);
+  return repositoryGit(git.path, join(f.checkout, ".git"), ["diff", "--minimal", "--text", "--no-ext-diff", "--no-textconv",
+    "--unified=" + (input.context ?? 3), "--inter-hunk-context=0", input.comparison.mergeBase!, input.reviewedCommit, "--"],
+    signal, 5000, 2 << 20);
 }
 
 for (const empty of [true, false]) {
@@ -196,6 +204,35 @@ test("Git stdout counts chunks cumulatively and withholds the first chunk exceed
         assert.deepEqual(consumed, ["abc", "def"]);
       }
     }
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("streaming Git preserves a launch error without pipes and waits for close", async t => {
+  const f = fixture(t);
+  const git = await locateExecutable("git");
+  assert.ok(git);
+  const failure = Object.assign(new Error("no file descriptors"), { code: "EMFILE" });
+  let closed = false;
+  const hook = t.mock.method(childProcess, "spawn", () => {
+    const child = Object.assign(new EventEmitter(), { kill: () => false });
+    process.nextTick(() => {
+      child.emit("error", failure);
+      setImmediate(() => {
+        closed = true;
+        child.emit("close", -1);
+      });
+    });
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    const read = streamRepositoryGit(git.path, join(f.checkout, ".git"), ["version"], signal, 5000, 64,
+      () => assert.fail("failed launch produced output"));
+    await assert.rejects(read, error => error === failure);
+    assert.ok(closed);
   } finally {
     hook.mock.restore();
     syncBuiltinESMExports();
@@ -563,6 +600,23 @@ for (const fault of ["a forged removal", "a forged addition", "an omitted final 
   });
 }
 
+test("the root and rendered units use the same prior findings across asynchronous planning", async t => {
+  const f = fixture(t);
+  f.write("app.ts", "added\n");
+  const finding = { fingerprint: "prior", path: "app.ts", line: 1, severity: "major" as const,
+    title: "Earlier finding", body: "Check the caller." };
+  const input = { ...await capture(t, f, baseCommit(f)), open: [finding] };
+  const baseline = await plan(t, input);
+  const pending = plan(t, input);
+  finding.body = "Updated during enumeration.";
+  const result = await pending;
+  assert.equal(result.root, baseline.root);
+  const units = await collect(result.units());
+  assert.ok(units[0]!.prompt.includes("Check the caller."));
+  assert.ok(baseline.matchesPlan(units));
+  assert.notEqual((await plan(t, input)).root, baseline.root);
+});
+
 test("a byte-eligible Git patch fits its exact prompt budget and repacks one token below it", async t => {
   const f = fixture(t);
   // Many small edits make the per-range framing larger than the compact Git patch.
@@ -572,8 +626,7 @@ test("a byte-eligible Git patch fits its exact prompt budget and repacks one tok
   const input: Options = { ...await capture(t, f, base), context: 0, model: "unknown",
     open: [{ fingerprint: "prior", path: "app.ts", line: 1, severity: "major", title: "Earlier finding", body: "Check the caller." }] };
   // Budget the verified coordinates and edits without the fixture's optional oldN labels.
-  const diff = execFileSync("git", ["diff", "--minimal", "--unified=0", "--inter-hunk-context=0", base, input.reviewedCommit, "--"],
-    { cwd: f.checkout, encoding: "utf8" }).replace(/ @@ old\d+\n/g, " @@\n");
+  const diff = (await referencePatch(f, input)).toString().replace(/ @@ old\d+\n/g, " @@\n");
   assert.ok(Buffer.byteLength(diff) < 400_000);
   const { prompt } = buildLocalReviewPrompt({ ...input, diff, changedPaths: ["app.ts"] });
   const reserved = capacity.tools + capacity.reasoning + capacity.reply;
@@ -720,7 +773,8 @@ test("stale comparison, missing synthetic proof, normalization mismatch, quota a
     { publicationTree: input.lease.descriptor.worktreeTree }, { artifactDigest: "0".repeat(64) }]) {
     assert.equal((await planLocalInspector({ ...input, ...fields })).kind, "refused");
   }
-  for (const [reason, fields] of [["deadline", { signal: AbortSignal.abort() }], ["capacity", { capacity: { ...capacity, window: 1 } }],
+  for (const [reason, fields] of [["deadline", { signal: AbortSignal.abort() }], ["deadline", { signal: AbortSignal.abort(null) }],
+    ["capacity", { capacity: { ...capacity, window: 1 } }],
     ["quota", { goal: "x".repeat(2_000_001) }]] as const) {
     const result = await planLocalInspector({ ...input, ...fields });
     assert.equal(result.kind === "refused" && result.reason, reason);
@@ -765,7 +819,7 @@ for (const [model, limit] of [["unknown", 400_000], ["gpt-6.1-terra", 1_000_000]
       const bytes = limit + delta - prefix.length - 1;
       f.write(path, "é".repeat(Math.floor(bytes / 2)) + "a".repeat(bytes % 2) + "\n");
       const input = await capture(t, f, baseCommit(f));
-      const patch = execFileSync("git", ["diff", input.comparison.mergeBase!, input.reviewedCommit], { cwd: f.checkout });
+      const patch = await referencePatch(f, input);
       assert.equal(patch.length, limit + delta);
       const p = await plan(t, { ...input, model });
       const units = await collect(p.units());
@@ -911,6 +965,52 @@ for (const delta of [-1, 0, 1]) {
     ]);
   });
 }
+
+for (const path of ["many.ts", "many-α.ts"]) {
+  const renderer = path === "many.ts" ? "aggregate" : "per-file";
+  test(renderer + " zero-context patch over 12 MiB uses both sealed replacement extents", async t => {
+    const f = fixture(t);
+    const old = "keep\n".repeat(4097);
+    const next = "insert\nkeep\n".repeat(4097);
+    const base = baseCommit(f, { [path]: old });
+    f.write(path, next);
+    const input = { ...await capture(t, f, base), context: 0 as const };
+    // Exercise the stream limit without making Git compute hundreds of thousands of hunks.
+    const result = await withGitFault(t, input, "--patch", patch => {
+      assert.equal(patch.startsWith("diff --git a/" + path + " "), renderer === "aggregate");
+      assert.equal(patch.match(/^@@ /gm)?.length, 4097);
+      return { stdout: patch.padEnd((12 << 20) + 1, "x") };
+    });
+    assert.equal(result.kind, "planned");
+    const [entry] = [...result.pages()].flat();
+    assert.equal(entry!.replacement, true);
+    assert.deepEqual(entry!.ranges.map(r => [r.side, r.start, r.end]), [["old", 0, old.length], ["new", 0, next.length]]);
+    const units = await collect(result.units());
+    assert.ok(result.matchesPlan(units));
+    assert.deepEqual(units.flatMap(u => u.ranges), entry!.ranges);
+  });
+}
+
+test("aggregate overflow preserves precise edits for files whose own patches fit", async t => {
+  const f = fixture(t);
+  const base = baseCommit(f, { "a.ts": "old\nkeep\n", "b.ts": "old\nkeep\n" });
+  f.write("a.ts", "first\nkeep\n");
+  f.write("b.ts", "second\nkeep\n");
+  const input = await capture(t, f, base);
+  const store = openInventory(input);
+  t.after(store.close);
+  const source = await enumerate(input, store);
+  const first = [...source.pairs()][0]!;
+  const result = await indexEdits({ ...source, run: async (args, max, consume) => {
+    if (args.includes(source.tree) || args.includes(first.newId)) throw new RepositoryGitOutputLimit();
+    await source.run(args, max, consume);
+  } }, store, 0, signal);
+  assert.equal(result.patch, undefined);
+  assert.deepEqual([...store.entries()].map(e => [e.path, e.replacement, e.ranges.map(r => r.end)]), [
+    ["a.ts", true, [9, 11]],
+    ["b.ts", false, [4, 7]],
+  ]);
+});
 
 for (const count of [4096, 4097]) {
   test(count + " disjoint insertions yield " + (count === 4096 ? "precise ranges" : "full replacement extents"), async t => {

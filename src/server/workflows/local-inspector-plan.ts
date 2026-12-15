@@ -48,7 +48,7 @@ function framing(input: Options) {
     if (scrubSecrets(prompt) !== prompt) throw new InventoryGap("redaction");
     return { n, prompt, sizing, ids, ranges };
   };
-  return { unit, cap, budget, capacity: { window, tools, reasoning, reply }, frame };
+  return { unit, cap, budget, capacity: { window, tools, reasoning, reply }, frame, prior };
 }
 type Frame = ReturnType<typeof framing>;
 type Packed = ReturnType<Frame["unit"]>;
@@ -203,12 +203,13 @@ export async function planLocalInspector(input: Options) {
     const frame = framing(input);
     signal.throwIfAborted();
     const index = store = openInventory(input);
-    const source = await enumerate({ ...input, signal }, index);
-    const { gaps, patch } = await indexEdits(source, index, input.context ?? 3, signal);
+    const context = input.context ?? 3;
     const hash = createHash("sha256").update(JSON.stringify([1, input.submissionId, input.artifactDigest,
       input.comparison.baseRef, input.comparison.baseTip, input.comparison.mergeBase, input.reviewedCommit,
       input.publicationTree, input.lease.descriptor.policyVersion, input.model, frame.capacity, frame.cap,
-      input.context ?? 3, input.goal, input.round, frame.frame, input.open]));
+      context, frame.prior.goal, frame.prior.round, frame.frame, frame.prior.open]));
+    const source = await enumerate({ ...input, signal }, index);
+    const { gaps, patch } = await indexEdits(source, index, context, signal);
     for (const entry of index.entries()) hash.update(sha256(JSON.stringify(entry)));
     async function* generate(abort: AbortSignal) {
       abort.throwIfAborted();
@@ -227,8 +228,9 @@ export async function planLocalInspector(input: Options) {
       () => generate(AbortSignal.any([input.signal, AbortSignal.timeout(600_000)])));
   } catch (error) {
     store?.close();
-    const gap = error instanceof InventoryGap ? error :
-      new InventoryGap(error instanceof RangeError || (error as { errcode?: number }).errcode === 13 ? "quota" : "enumeration");
-    return { kind: "refused" as const, reason: signal.aborted ? "deadline" as const : gap.reason, entryId: gap.entryId };
+    const gap = signal.aborted ? new InventoryGap("deadline", error instanceof InventoryGap ? error.entryId : undefined) :
+      error instanceof InventoryGap ? error :
+      new InventoryGap(error instanceof RangeError || (error as { errcode?: number } | null)?.errcode === 13 ? "quota" : "enumeration");
+    return { kind: "refused" as const, reason: gap.reason, entryId: gap.entryId };
   }
 }

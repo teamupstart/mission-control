@@ -758,7 +758,9 @@ inventory before exposing any unit. Replaying a unit verifies its exact digest.
   holds metadata only, with a 128 MiB limit and a 2 MiB page cache. Pages hold up to 128
   entries. No workflow database schema changes or durable checkpoints are involved.
 - At most 4 MiB of paired source enters a Git patch operation with at most 12 MiB of output.
-  Large modifications use replacement extents. Packing takes whole edits, then lines,
+  If a multi-file patch exceeds the output cap, the planner discards it and checks each
+  modification separately. A modification over either cap uses both sealed replacement
+  extents. Packing takes whole edits, then lines,
   then UTF-8 code points, with a positive advance or a refusal. At most 100,000 units
   are admitted. A unit uses the existing model byte cap for a fitting single patch,
   otherwise the lower of that cap and 400,000 bytes.

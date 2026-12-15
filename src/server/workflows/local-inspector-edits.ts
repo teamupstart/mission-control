@@ -3,6 +3,7 @@ import { holdsSecretShape } from "@shared/secret-shapes.ts";
 import { REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
+import { RepositoryGitOutputLimit } from "./persona-workload/git.ts";
 import { InventoryGap, type Inventory, type Pair, type Core, type Entry, type enumerate } from "./local-inspector-inventory.ts";
 
 type Bodies = Record<Core["side"], Buffer>;
@@ -182,8 +183,13 @@ async function replay(source: Source, entry: Entry, data: Bodies, patch: string)
 const diffLimit = 4 << 20;
 async function patchText(source: Source, ids: string[], context: 0 | 3) {
   const parts: Buffer[] = [];
-  await source.run([...editDiff(source), "--patch", "--unified=" + context,
-    "--inter-hunk-context=0", ...ids, "--"], 12 << 20, chunk => parts.push(chunk));
+  try {
+    await source.run([...editDiff(source), "--patch", "--unified=" + context,
+      "--inter-hunk-context=0", ...ids, "--"], 12 << 20, chunk => parts.push(chunk));
+  } catch (error) {
+    if (error instanceof RepositoryGitOutputLimit) return null;
+    throw error;
+  }
   const patch = Buffer.concat(parts);
   if (!isUtf8(patch)) throw new InventoryGap("patch");
   // Only coordinates are verified. Drop Git's optional function labels before
@@ -231,6 +237,7 @@ async function singlePatch(source: Source, context: 0 | 3, entries: Iterable<Ent
   const expected = new Map<string, Entry>();
   for (const entry of entries) expected.set("diff --git a/" + entry.path + " b/" + entry.path, entry);
   const text = await patchText(source, [source.oldTree, source.tree], context);
+  if (text === null) return null;
   const sections = new Map<string, string>();
   for (const section of text.split(/(?<=\n)(?=diff --git )/)) {
     const key = section.slice(0, section.indexOf("\n"));
@@ -278,9 +285,15 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
     if (entry.gap || (entry.oldId === entry.newId && entry.status !== "T")) continue;
     const data = await bodies(store, entry, signal);
     if (patch) await replay(source, entry, data, patch.sections.get(entry.id)!);
-    else if (entry.status === "M" && data.old.length + data.new.length <= diffLimit)
-      await replay(source, entry, data, await patchText(source, [entry.oldId, entry.newId], context));
-    else replacement(entry, data);
+    else {
+      // If the aggregate overflowed, keep precise edits for other files. Do not
+      // regenerate an over-limit patch when this was its only file.
+      const perFile = entry.status === "M" && data.old.length + data.new.length <= diffLimit &&
+        !(single && source.count === 1);
+      const text = perFile ? await patchText(source, [entry.oldId, entry.newId], context) : null;
+      if (text === null) replacement(entry, data);
+      else await replay(source, entry, data, text);
+    }
     // Small, bounded hints for the later consumer search. Never treat a failed
     // lexical match (including unsupported languages) as evidence of absence.
     for (const r of entry.ranges) {

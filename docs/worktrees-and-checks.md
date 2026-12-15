@@ -1730,9 +1730,9 @@ is quarantined with nothing deleted. A check whose command runs `yarn install --
 and recreates a 141,000-file `node_modules` and a `.yarn` cache returns its slot available on
 every attempt. A new dependency package never needs a marker or an allowlist.
 
-Each lease runs these steps in order: the previous lease's output is deleted, the layer is checked,
-the main checkout's env files are copied in, the slot's ignored entries are listed, setup and the
-claim run, and the entries are listed again.
+On acquisition, the pool deletes the previous lease's output and checks the layer. It then copies
+eligible [env files](#env-files) from the main checkout and lists the slot's ignored entries. After
+setup and the claim run, the slot's ignored entries are listed again.
 The new layer is the previous layer that still exists, plus what appeared between the two
 listings, plus the paths matching **Preserved dependency paths**. Cleanup at acquisition and
 return checks the saved paths before deleting ignored output. A matching ignored path survives

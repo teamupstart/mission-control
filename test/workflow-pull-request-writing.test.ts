@@ -7,6 +7,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { Task } from "../src/shared/types.ts";
 import type { PullRequestDraft } from "../src/shared/pull-request-writing.ts";
+import { withInspectorGate } from "../src/shared/workflow-lifecycle.ts";
 import { BUILTIN_SESSION_ACTION_SOURCES } from "../src/server/workflows/builtin-session-actions.generated.ts";
 import { LEGACY_PULL_REQUEST_PROMPT } from "../src/server/workflows/pull-request-guidance-snapshot.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
@@ -1302,7 +1303,7 @@ for (const kind of ["stacked", "non-stacked"] as const) {
   });
 }
 
-test("signed publication adopts a remote-only PR head with the reviewed tree", async t => {
+test("signed publication adopts a remote-only PR head with the reviewed tree despite an upstream poll", async t => {
   const checkout = tempDir("signed-publication-review-");
   const publishingCheckout = tempDir("signed-publication-publisher-");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
@@ -1312,6 +1313,8 @@ test("signed publication adopts a remote-only PR head with the reviewed tree", a
   git(checkout, "add", "reviewed.txt");
   git(checkout, ...author, "commit", "--quiet", "-m", "Reviewed work");
   git(checkout, "remote", "add", "origin", "https://github.com/owner/repo.git");
+  git(checkout, "remote", "add", "upstream", "https://github.com/org/parent.git");
+  git(checkout, "config", "remote.upstream.gh-resolved", "base");
   const reviewedHead = git(checkout, "rev-parse", "HEAD");
   const reviewedTree = git(checkout, "rev-parse", "HEAD^{tree}");
 
@@ -1362,6 +1365,47 @@ test("signed publication adopts a remote-only PR head with the reviewed tree", a
   assert.deepEqual(h.store.listSubmissions(runId), [original]);
 
   github.write({ ...pr, commits: { nodes: [{ commit: { oid: publishedHead, tree: { oid: publishedTree } } }] } });
+  const session = h.registry.getSession(h.sessionId)!;
+  const episode = h.registry.workEpisodeForSession(h.sessionId)!;
+  const pollObservation = (repository: string, prNumber: number, state: "open" | "closed" = "open") => ({
+    url: `https://github.com/${repository}/pull/${prNumber}`, state, headSha: publishedHead, branch: "feature",
+    agentSessionId: session.agentSessionId, episodeId: episode.episodeId, observedAt: Date.now(), checks: null,
+  });
+  const assertRefusedBeforeGitHubRead = async () => {
+    const calls = github.calls();
+    const refused = await verify();
+    assert.equal(refused.isError, true);
+    assert.match((refused.content as { text: string }[])[0]!.text, /could not be verified on this handoff/);
+    assert.deepEqual(github.calls(), calls);
+    assert.equal(getInspectorPr(key), null);
+  };
+  await t.test("a conflicting origin PR or cached closure still vetoes the signed URL", async t => {
+    const poll = t.mock.method(h.registry, "prObservationFor", () => pollObservation("owner/repo", number + 1));
+    await assertRefusedBeforeGitHubRead();
+    poll.mock.mockImplementation(() => pollObservation("owner/repo", number, "closed"));
+    await assertRefusedBeforeGitHubRead();
+  });
+  await t.test("an explicit Inspector binding still takes precedence over a matching poll", async t => {
+    t.mock.method(h.registry, "prObservationFor", () => pollObservation("owner/repo", number));
+    const run = h.store.getRun(runId)!;
+    assert.partialDeepStrictEqual(run, { status: "waiting_for_action", currentPhase: "session_action" });
+    h.store.setRunState(runId, "waiting_for_action", "session_action", withInspectorGate({}, {
+      prKey: "org/parent#3130", prUrl: "https://github.com/org/parent/pull/3130",
+      targetHeadSha: publishedHead, failedHeadSha: null, enteredAt: Date.now(), lastObservedAt: null,
+      observedHeadSha: null, reviewPosture: null, waitReason: null, findingFingerprints: [],
+    }));
+    try {
+      await assertRefusedBeforeGitHubRead();
+    } finally {
+      h.store.setRunState(runId, "waiting_for_action", "session_action", run.gateState);
+    }
+  });
+
+  const upstreamPoll = pollObservation("org/parent", 3130);
+  h.registry.reconcilePrs(new Map([[h.sessionId, {
+    ...upstreamPoll, number: 3130, worktreeHeadSha: reviewedHead, createdAt: upstreamPoll.observedAt, mergedAt: null,
+  }]]), new Set());
+  assert.partialDeepStrictEqual(h.registry.prObservationFor(h.sessionId), upstreamPoll);
   const verified = await verify();
   assert.notEqual(verified.isError, true, JSON.stringify(verified));
   const response = JSON.parse((verified.content as { text: string }[])[0]!.text);
@@ -1369,6 +1413,7 @@ test("signed publication adopts a remote-only PR head with the reviewed tree", a
     repoSlot: scope.repoSlot, workflow: true, writing: reviewed.pullRequestDraft!.writing, candidate,
   });
   assert.partialDeepStrictEqual(getInspectorPr(key), { source: "workflow", observedHeadSha: publishedHead });
+  assert.equal(getInspectorPr("org/parent#3130"), null);
   assert.ok(!github.calls().some(call => call.startsWith("pr list")), "signed verification uses the supplied URL");
 
   h.runActionTurn();

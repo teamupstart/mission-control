@@ -465,9 +465,9 @@ export class WorkflowPullRequestWriting {
     if (intendedBase.kind === "unknown") throw refuse();
     const repository = await checkoutGitHubOrigin(scope.checkout);
     if (!repository) throw refuse();
-    // Branch discovery uses origin. The general poller may be following a different remote.
+    // Both adoption paths use origin. The general poller may be following a different remote.
     const scopedTarget = (target: KnownPublicationTarget | null) =>
-      policy.kind === "branch_lookup" && target?.kind === "poll" && target.repository !== repository ? null : target;
+      target?.kind === "poll" && target.repository !== repository ? null : target;
     const known = scopedTarget(initialTarget);
     const url = policy.kind === "session_request" ? policy.url
       : await queryUniqueOpenPrUrl(scope.checkout, branch, repository, intendedBase.kind === "branch" ? intendedBase.name : undefined);

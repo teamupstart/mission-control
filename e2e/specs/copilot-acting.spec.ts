@@ -135,6 +135,33 @@ test("Copilot's filed questions reach the Inbox, can be replaced and wake it wit
   }).toBe(true);
 });
 
+test("a report from running Copilot can be answered from the Inbox", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await daemonApi(daemon, "/api/feature-flags", { kind: "flag", id: "inbox-title-bar", enabled: true }, "PUT");
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  const console = await openConsole(page);
+  const title = "Repository setup checked";
+  await send(console, CALL("post_report", { title, body: "The repository is ready for dispatch." }));
+  await expect(console.getByText(/post_report answered:/)).toBeVisible();
+  await console.getByRole("button", { name: "Close Copilot" }).click();
+
+  await page.getByRole("button", { name: /^Inbox, .*1 unread report/ }).click();
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  await expectContentClearsBorder(inbox);
+  const card = inbox.getByRole("article", { name: `Report: ${title}, from Copilot` });
+  const box = card.getByRole("textbox", { name: "Reply to Copilot" });
+  await expect(box).toBeVisible();
+  await box.fill("Please explain how to dispatch the first task.");
+  await capture(card, "copilot-report-reply-box");
+  await card.getByRole("button", { name: "Send reply" }).click();
+  await expect(card).toHaveCount(0);
+  if (await inbox.isVisible()) await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+  await expect(console.getByText(/Please explain how to dispatch the first task\./).first()).toBeVisible();
+});
+
 test("asked to schedule work, Copilot creates the task with no confirmation and it is next up on the backlog", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1400, height: 900 });

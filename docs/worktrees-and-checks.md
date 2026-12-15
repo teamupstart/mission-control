@@ -954,10 +954,11 @@ removes links, never what they point at.
 - the holding period;
 - the last sweep's time, what started it and what it reclaimed per class, as a count and size.
   A returned pool slot frees no disk, because the slot stays in its pool;
-- the last 24 hours, exactly: each sweep keeps its own end time and totals, so the figure
-  counts every sweep that finished in the 24 hours before now, however many ran. Past 4,096
-  sweeps in a day, far beyond what a sweep's own process scans allow, the oldest fold into the
-  next, so a sweep just outside the window may be counted and none inside it is dropped;
+- the last 24 hours: each sweep keeps its own end time and totals, so the figure counts exactly
+  the sweeps that finished in the 24 hours before now. The one exception is a day of more than
+  4,096 sweeps, far beyond what a sweep's own process scans allow. Then the oldest records fold
+  into the next, so the figure may also count a sweep that finished just outside the window,
+  but never drops one inside it;
 - what it skipped, grouped by class and reason, with **needs you** on what only the operator
   can resolve;
 - the quarantined slots;
@@ -972,8 +973,11 @@ finished tasks' checkouts on its own window in Dry run and Off. A sweep reads th
 every destructive step: each settle, each move into the holding area (at the move itself, both
 before and after a registered checkout's final proofs), each
 empty pool folder's removal (immediately before its `rmdir`) and each purged entry. Switching to Dry run or Off, or turning the preview off, while a sweep runs
-therefore stops it at the next step. What it had already done stays done and restorable, and
-its summary lists "the sweep stopped acting" among what it skipped.
+therefore stops it at the next step. What it had already done stays done. Whatever it had already
+moved into the holding area stays restorable there. Two kinds of action never pass through the
+holding area, so neither can be restored: an empty pool folder it already removed, and a pool
+slot retention already returned, which was reset in place and stays in its pool. Its summary
+lists "the sweep stopped acting" among what it skipped.
 
 Whether Dry run and Off also pause task worktree retention's returns is the operator's decision,
 and nothing makes it for them. **Dry run and Off also pause task worktree retention** starts

@@ -257,6 +257,7 @@ export function SettingsPage({
   sessions = NO_SESSIONS,
   residentProfiles = NO_RESIDENT_PROFILES,
   tasks = NO_TASKS,
+  voiceNavigation,
   jump = null,
 }: {
   /** Settings > Reports' muted agents, App's because the event stream holds them (`report_mutes`). */
@@ -368,6 +369,7 @@ export function SettingsPage({
    * grammar is deliberately category-only - an anchor is a transient pointer at a control,
    * not a location worth a history entry.
    */
+  voiceNavigation?: React.ReactNode;
   jump?: { anchor: string; nonce: number } | null;
 }): React.JSX.Element {
   // A category this build does not offer (Conductor, while the ai-conductor integration is
@@ -950,6 +952,7 @@ export function SettingsPage({
       </div>
 
       <div className="settings-pane" role="tabpanel" aria-labelledby={tabDomId(shown)}>
+        {voiceNavigation}
         {/* The precise claim, beside the panel it is about. The rail's badge is its
             group's - a summary that can be gentler than a member's own, which is why the
             header repeats it rather than trusting the nav to have said it. */}

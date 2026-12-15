@@ -27,6 +27,7 @@ import { clearReportDraft } from "./lib/reportDrafts.ts";
 import { ResidentNamesContext } from "./lib/agent-names.ts";
 import { LiveSessionsContext } from "./lib/inbox-subject.ts";
 import { voiceReviewEligible } from "@shared/voice-form-inbox.ts";
+import { useVoiceNavigation } from "./components/VoiceNavigation.tsx";
 import { useVoiceForms } from "./lib/voice-forms.ts";
 import { useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
 import { VoiceHintsContext } from "./lib/agent-names.ts";
@@ -3785,6 +3786,8 @@ export function App(): React.JSX.Element {
     [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
       inboxLaunchFailures, tasks, inboxReplies],
   );
+  const voiceNavigation = useVoiceNavigation(!activeTour && !overlays.anyOpen && !workflowDirty ? formClient : undefined,
+    confirmedFlags, achievementsOn && tourPreferenceHydrated, navigate, openSettingsAnchor);
   const [voiceInbox, setVoiceInbox] = useState<string>();
   // If a review leaves while focus confirmation is in flight, its replacement
   // must not become the sole destination of speech captured before it arrived.
@@ -6174,6 +6177,7 @@ export function App(): React.JSX.Element {
                 shelf: "personas",
                 assetId: "foreman",
               })}
+              voiceNavigation={voiceNavigation}
               jump={settingsJump}
             />
           )}

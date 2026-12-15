@@ -744,6 +744,14 @@ test("chat_first is accepted for any task in the global inbox, and refused to th
   const muted = await answer(other, { action: "chat_first", taskId: "t-chatfirst-mute", reviewId: muteReview.id });
   assert.equal(muted.status, 409);
   assert.equal(row(muteReview.id).status, "pending");
+  // A retry of a chat_first that already settled returns its receipt even once the session cannot take a message.
+  const kept = addTask("t-chatfirst-kept", h.repo, "home-session");
+  const keptReview = reviews.create(kept, "input", "Q", "Keep?", [QUESTION]);
+  const first = await answer(other, { action: "chat_first", taskId: "t-chatfirst-kept", reviewId: keptReview.id });
+  assert.equal(first.status, 200);
+  discovered.find((d) => d.syntheticId === kept)!.terminals = [];
+  registry.applyDiscovery(discovered);
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-kept", reviewId: keptReview.id })).status, 200, "the retry replays the receipt");
   const dash = addTask("t-chatfirst-dash", h.repo, null);
   const dashReview = reviews.create(dash, "input", "Q", "Keep?", [QUESTION]);
   assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-dash", reviewId: dashReview.id })).status, 200, "a dashboard task");

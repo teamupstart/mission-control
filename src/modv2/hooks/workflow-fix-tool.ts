@@ -19,7 +19,7 @@ export const WORKFLOW_FIX_TOOL_DESCRIPTION = [
   "Call it only when the person asks, in any words, to unblock, fix, retry or give more rounds to a named Mission Control task. Never offer or run a fix unprompted, including when you notice a blocked run yourself.",
   "First call: pass `task` (the task's title, as the person said it) and what they asked for: `fix` (a fix's name, as they said it) or just `rounds` when they asked for more rounds. With no `fix` and no `rounds` the call only lists the fixes on offer and proposes nothing. Pass `rounds` only for a grant, and only the count the person named; never choose one for them.",
   "The first call runs nothing. It answers with the task, the fix and the count, and a confirmation code. Tell the person that in one or two lines, ask whether to go ahead, and end your turn to wait for their reply. If the fix asks for a typed phrase, tell them the exact phrase and ask them to type it themselves; you cannot supply it.",
-  "When they approve it, call again with only `confirm` set to the code. When they change anything, make the first call again and ask them again. Never confirm without a message the person typed after the proposal.",
+  "When they approve it, call again with only `confirm` set to the code. When they change anything, make the first call again and ask them again. Never confirm without a message the person typed after the proposal that clearly says yes; if they only discuss it, answer and wait.",
   "Only propose fixes the first call lists as on offer. When a request matches none, or the count is outside the range, or the fix is for the dashboard, tell the person the call's explanation; never try another way.",
   "The confirmed call answers with what happened or why nothing did. Tell the person in plain English. If either call fails, say so; never run the fix another way.",
 ].join(" ");
@@ -58,9 +58,38 @@ export interface PendingFix {
   offer: FixOffer;
   /** The person submitted a prompt after the proposal. */
   replied: boolean;
-  /** Each message the person typed since the proposal: the only place a typed phrase can come from. */
-  replies: string[];
+  /** Their latest reply said yes. "Leave it blocked" is a reply, but not an approval. */
+  approved: boolean;
+  /** One of their messages contained the exact phrase; only the fact is kept, never their text. */
+  phraseTyped: boolean;
 }
+
+const NEGATIVE = /\b(no|nope|nah|don'?t|do not|dont|not|never|cancel|stop|wait|hold|leave|skip|instead|rather|change|abort|undo)\b/i;
+const AFFIRMATIVE = /\b(yes|yeah|yep|yup|y|ok|okay|sure|go ahead|go for it|do it|proceed|confirm|confirmed|approve|approved|please do|run it|sounds good|lgtm|ship it)\b/i;
+
+/**
+ * Folds one of the person's own messages into a proposal. Only an affirmative message approves it
+ * (a negative word anywhere withdraws approval, and a message that says neither leaves it unapproved),
+ * and the exact phrase counts only when typed without a negative. Nothing the person typed is kept.
+ */
+export function noteReply(pending: PendingFix, message: string): void {
+  pending.replied = true;
+  const phrase = pending.offer.phrase;
+  const negative = NEGATIVE.test(message);
+  const phraseHit = phrase !== undefined && message.includes(phrase);
+  if (negative) {
+    pending.approved = false;
+    pending.phraseTyped = false;
+    return;
+  }
+  if (phraseHit) pending.phraseTyped = true;
+  pending.approved = phraseHit || AFFIRMATIVE.test(message);
+}
+
+export const FIX_NOT_APPROVED = "The person's reply did not clearly approve the fix (it needs a yes, such as \"go ahead\"). Ask them to confirm or change it. Nothing was run.";
+
+/** Why a confirm may not run though the person replied: their reply was not an approval. */
+export const fixApprovalRefusal = (pending: Pick<PendingFix, "approved">): string | null => (pending.approved ? null : FIX_NOT_APPROVED);
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() !== "" ? value.trim() : undefined);
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -90,6 +119,9 @@ export function offeredFixes(item: HomeDispatchInboxItem): { runId: string; fixe
   return run?.runId !== undefined && run.fixes !== undefined && run.fixes.length > 0 ? { runId: run.runId, fixes: run.fixes } : null;
 }
 
+const elsewhereLine = (wanted: string): string =>
+  `${quoted(wanted)} belongs to a different repository than this session, so its workflow cannot be fixed from here. Tell the person to open it in the Mission Control dashboard. Nothing was run.`;
+
 /** The task named by its title: an exact match wins, else the one title that contains (or is contained by) the words. */
 export function resolveFixTask(inbox: InboxItems, named: unknown): { item: HomeDispatchInboxItem } | { refusal: string } {
   const wanted = text(named);
@@ -97,14 +129,16 @@ export function resolveFixTask(inbox: InboxItems, named: unknown): { item: HomeD
   const items = itemsOf(inbox);
   const lower = wanted.toLowerCase();
   const exact = items.filter((item) => same(item.title, wanted));
+  // An exact title elsewhere is the task the person named: a partial match here must not stand in for it.
+  if (exact.length === 0 && inbox.items.some((item) => item.inThisRepo !== true && same(item.title, wanted))) {
+    return { refusal: elsewhereLine(wanted) };
+  }
   const loose = items.filter((item) => {
     const title = item.title.trim().toLowerCase();
     return title !== "" && (title.includes(lower) || lower.includes(title));
   });
   const found = exact.length > 0 ? exact : loose;
-  if (found.length === 0 && elsewhere(inbox, wanted)) {
-    return { refusal: `${quoted(wanted)} belongs to a different repository than this session, so its workflow cannot be fixed from here. Tell the person to open it in the Mission Control dashboard. Nothing was run.` };
-  }
+  if (found.length === 0 && elsewhere(inbox, wanted)) return { refusal: elsewhereLine(wanted) };
   if (found.length === 0) return { refusal: `No task called ${quoted(wanted)} is in the inbox. Ask the person which task they mean. Nothing was run.` };
   if (found.length > 1) return { refusal: `More than one task matches ${quoted(wanted)}: ${found.map((item) => quoted(item.title)).join(", ")}. Ask the person which one. Nothing was run.` };
   return { item: found[0]! };
@@ -162,10 +196,13 @@ export function proposeFix(inbox: InboxItems, input: Record<string, unknown>): {
   if (fix.grant) {
     const { min, max, suggested } = fix.grant;
     if (max < min) return { answer: `${quoted(item.title)} cannot take more repair rounds: the workflow's limit is already reached. Nothing was run.` };
-    if (asked === undefined) rounds = suggested;
-    else if (typeof asked !== "number" || !Number.isInteger(asked) || asked < min || asked > max) {
+    if (asked === undefined) {
+      return { answer: `${fix.label} needs a count: ask the person how many rounds, from ${min} to ${max} (${suggested} is suggested, but only a count they name is proposed). Nothing was run.` };
+    }
+    if (typeof asked !== "number" || !Number.isInteger(asked) || asked < min || asked > max) {
       return { answer: `Rounds must be a whole number from ${min} to ${max} for ${quoted(item.title)}; the workflow's limit leaves ${max}. Nothing was run. Tell the person the range and ask for a count in it.` };
-    } else rounds = asked;
+    }
+    rounds = asked;
   } else if (asked !== undefined) {
     return { answer: `${fix.label} does not take a count, so ${String(asked)} rounds does not apply. Nothing was run.` };
   }
@@ -217,7 +254,7 @@ export function confirmedRequest(
   const phrase = fix.confirmation?.requirePhrase;
   if (phrase !== offer.phrase) return moved;
   // The phrase is read from what the person typed, never from Claude's call: Claude has no way to supply it.
-  if (phrase !== undefined && !pending.replies.some((reply) => reply.includes(phrase))) {
+  if (phrase !== undefined && !pending.phraseTyped) {
     return { refusal: `This fix needs the person to type the exact phrase "${phrase}" in their own message. Ask them to; nothing was run.` };
   }
   return {

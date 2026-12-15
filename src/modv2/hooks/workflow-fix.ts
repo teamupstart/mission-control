@@ -12,6 +12,8 @@ import {
   confirmedRequest,
   fixConfirmCodeFrom,
   fixProposalText,
+  noteReply,
+  fixApprovalRefusal,
   proposeFix,
   type PendingFix,
 } from "./workflow-fix-tool.ts";
@@ -79,12 +81,11 @@ export async function workflowFixRegistered($: EngineInterface, answer: HomeSess
 
 /**
  * A prompt the person submitted. Their own message after a proposal is their reply to it, which a confirm
- * needs, and what they typed is kept: it is the only place a confirmation phrase can come from.
+ * needs. Whether it approved, and whether it held the confirmation phrase, is noted; the text is not kept.
  */
 export function workflowFixPromptSubmitted(prompt: SubmittedPrompt & { text?: unknown }): void {
   if (!pending || !isPersonReply(prompt)) return;
-  pending.replied = true;
-  if (typeof prompt.text === "string") pending.replies.push(prompt.text);
+  noteReply(pending, typeof prompt.text === "string" ? prompt.text : "");
 }
 
 /** Claude's `workflow_fix` call: a first call proposes, a confirm runs the proposal the person replied to. */
@@ -116,13 +117,15 @@ async function proposeFixCall($: EngineInterface, current: WorkflowFixWiring, in
   // A request that proposes nothing leaves any earlier proposal as it was: only a new proposal replaces it.
   if ("answer" in proposed) return proposed.answer;
   proposals += 1;
-  pending = { code: `mcfix-${proposals}`, offer: proposed.offer, replied: false, replies: [] };
+  pending = { code: `mcfix-${proposals}`, offer: proposed.offer, replied: false, approved: false, phraseTyped: false };
   return fixProposalText(proposed.offer, proposed.fix, pending.code);
 }
 
 async function confirmFixCall($: EngineInterface, current: WorkflowFixWiring, code: string): Promise<string> {
   const refused = confirmRefusal(pending, code, "run");
   if (refused !== null) return refused;
+  const unapproved = fixApprovalRefusal(pending!);
+  if (unapproved !== null) return unapproved;
   const mine = generation;
   const proposal = pending!;
   const live = await headlessState(current);
@@ -135,6 +138,8 @@ async function confirmFixCall($: EngineInterface, current: WorkflowFixWiring, co
   const inbox = await fetchInbox(fetcher, { repoRoot: null, sessionId: current.session.sessionId }).catch(() => ({ kind: "down" as const }));
   if (mine !== generation) return FIX_ENDED;
   if (inbox.kind !== "ok") return unreadable(inbox);
+  // Claude may have proposed another fix while the inbox was read: the one the person was shown stands.
+  if (pending !== proposal) return FIX_NOT_PENDING;
   const checked = confirmedRequest(proposal, inbox.value, current.session);
   if ("refusal" in checked) {
     // A run that moved on leaves nothing to confirm; a missing phrase leaves the proposal for the person to type it.

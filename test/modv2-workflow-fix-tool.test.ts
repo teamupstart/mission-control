@@ -7,7 +7,9 @@ import {
   WORKFLOW_FIX_TOOL_SCHEMA,
   confirmedRequest,
   fixConfirmCodeFrom,
+  fixApprovalRefusal,
   fixProposalText,
+  noteReply,
   proposeFix,
   type PendingFix,
 } from "../src/modv2/hooks/workflow-fix-tool.ts";
@@ -42,7 +44,11 @@ function answered(input: Record<string, unknown>, inbox = inboxOf(AUTH)): string
   assert.ok("answer" in out, "expected no proposal");
   return out.answer;
 }
-const pendingOf = (offer: PendingFix["offer"], replies: string[] = ["yes"]): PendingFix => ({ code: "mcfix-1", offer, replied: replies.length > 0, replies });
+function pendingOf(offer: PendingFix["offer"], replies: string[] = ["yes"]): PendingFix {
+  const pending: PendingFix = { code: "mcfix-1", offer, replied: false, approved: false, phraseTyped: false };
+  for (const reply of replies) noteReply(pending, reply);
+  return pending;
+}
 
 test("two more rounds proposes the grant by the task's title, with the count, and runs nothing", () => {
   const { offer, fix } = proposed({ task: "auth refactor", rounds: 2 });
@@ -54,8 +60,9 @@ test("two more rounds proposes the grant by the task's title, with the count, an
   assert.doesNotMatch(words, /t-auth|run-1|req-1/, "the task is named by title, never an id");
 });
 
-test("a grant with no count proposes the suggested one, and says so in the proposal", () => {
-  assert.equal(proposed({ task: "Auth refactor", fix: "Give it more repair rounds" }).offer.rounds, 2);
+test("a grant with no count asks for one, with the range, and proposes nothing", () => {
+  const words = answered({ task: "Auth refactor", fix: "Give it more repair rounds" });
+  assert.match(words, /needs a count[\s\S]*from 1 to 3[\s\S]*Nothing was run/);
 });
 
 test("only a fix the daemon offers is proposed; anything else is explained", () => {
@@ -159,4 +166,33 @@ test("a task in another repository is neither proposed nor run, even if the daem
   // An item the daemon did not mark as this repository's is treated as elsewhere.
   const unmarked = { ...AUTH, inThisRepo: undefined } as unknown as HomeDispatchInboxItem;
   assert.match(answered({ task: "Auth refactor", rounds: 1 }, inboxOf(unmarked)), /different repository|No task called/);
+});
+
+test("an exact title in another repository is not replaced by a partial match here", () => {
+  const inbox = inboxOf(item("Billing rewrite docs", "t-docs", [GRANT]), item("Billing rewrite", "t-bill", [GRANT], "run-9", false));
+  assert.match(answered({ task: "Billing rewrite", rounds: 1 }, inbox), /different repository/);
+  // A real local exact match still wins over a longer local title.
+  assert.equal(proposed({ task: "Billing rewrite docs", rounds: 1 }, inbox).offer.taskId, "t-docs");
+});
+
+test("only an affirmative reply approves, and the latest reply governs", () => {
+  const { offer } = proposed({ task: "Auth refactor", rounds: 2 });
+  for (const no of ["leave it blocked", "no", "don't", "wait, make it 3", "not yet", "cancel that", "hmm what does it do?"]) {
+    const pending = pendingOf(offer, [no]);
+    assert.ok(pending.replied, no);
+    assert.notEqual(fixApprovalRefusal(pending), null, `"${no}" is a reply but not an approval`);
+  }
+  for (const yes of ["yes", "Yes, go ahead", "ok do it", "sounds good", "please do"]) assert.equal(fixApprovalRefusal(pendingOf(offer, [yes])), null, yes);
+  assert.notEqual(fixApprovalRefusal(pendingOf(offer, ["yes", "actually wait"])), null, "a later no withdraws it");
+  assert.equal(fixApprovalRefusal(pendingOf(offer, ["leave it", "yes go ahead"])), null, "a later yes approves");
+});
+
+test("a phrase counts without a negative, and no message text is kept on the proposal", () => {
+  const { offer } = proposed({ task: "Auth refactor", fix: "Force it through" });
+  assert.equal(pendingOf(offer, ["FORCE IT"]).approved, true, "typing the phrase is itself the approval");
+  const withdrawn = pendingOf(offer, ["FORCE IT", "no, don't FORCE IT"]);
+  assert.equal(withdrawn.phraseTyped, false);
+  assert.equal(withdrawn.approved, false);
+  assert.deepEqual(Object.keys(pendingOf(offer, ["secret words FORCE IT"])).sort(), ["approved", "code", "offer", "phraseTyped", "replied"]);
+  assert.ok(!JSON.stringify(pendingOf(offer, ["secret words FORCE IT"])).includes("secret words"));
 });

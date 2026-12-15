@@ -38,6 +38,7 @@ function inboxWith(fixes: unknown[]) {
 }
 
 /** What the daemon answers, which a test changes mid-conversation: the offer, and the fix route's reply. */
+const hold: { inbox: Promise<void> | null; reached: () => void } = { inbox: null, reached: () => undefined };
 const daemon = { fixes: [GRANT, FORCE, RESTART] as unknown[], registration: REGISTRATION as unknown, fixReply: { status: 200, body: { ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: 2, status: "running", phase: "repair" } } };
 
 function world(on: On) {
@@ -57,13 +58,22 @@ function world(on: On) {
   on("ui.open", () => ({ value: { isPlaced: true } }));
   on("prompt.read", () => ({ value: { text: "", cursor: 0 } }));
   on("prompt.submit", (_, e) => ({ text: e.text }));
-  on("http.fetch", (_, e) => {
+  on("http.fetch", async (_, e) => {
     const path = e.url.slice(DAEMON.length);
     seen.gets.push(path);
     if (e.init?.body) seen.posts.push({ path, body: JSON.parse(e.init.body), headers: e.init.headers ?? {} });
     const ok = (body: unknown, status = 200) => ({ value: { status, ok: status === 200, headers: {}, text: JSON.stringify(body) } });
     if (path.startsWith("/dispatch/sessions")) return ok(daemon.registration);
-    if (path.startsWith("/dispatch/inbox")) return ok(inboxWith(daemon.fixes));
+    if (path.startsWith("/dispatch/inbox")) {
+      // A test may hold the next inbox read, once, to act while a confirm is waiting on it.
+      const held = hold.inbox;
+      hold.inbox = null;
+      if (held) {
+        hold.reached();
+        await held;
+      }
+      return ok(inboxWith(daemon.fixes));
+    }
     if (path === "/dispatch/workflow-fixes") return ok(daemon.fixReply.body, daemon.fixReply.status);
     return ok({ residents: [] });
   });
@@ -246,4 +256,55 @@ test("Headless mode turned off after a proposal: the confirm is declined with th
   await clock.settle();
   expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-1" }))).toMatch(/not the latest proposal/);
   expect(fixPosts(seen).length).toBe(0);
+});
+
+test("a reply that is not a yes does not unlock the confirm", async ($, on) => {
+  reset();
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.tool.run({ tool: TOOL, task: "Auth refactor", rounds: 2 });
+  await $.prompt.submit({ text: "leave it blocked", origin: { kind: "composer" } });
+  await clock.settle();
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-1" }))).toMatch(/did not clearly approve/);
+  expect(fixPosts(seen).length).toBe(0);
+  // A later yes approves the same proposal.
+  await $.prompt.submit({ text: "yes, go ahead", origin: { kind: "composer" } });
+  await clock.settle();
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-1" }))).toMatch(/Added 2 repair rounds/);
+  expect(fixPosts(seen).length).toBe(1);
+});
+
+test("a rounds request with no count asks for one and proposes nothing", async ($, on) => {
+  reset();
+  const { clock, seen } = world(on);
+  await start($, clock);
+  expect(resultText(await $.tool.run({ tool: TOOL, task: "Auth refactor", fix: "Give it more repair rounds" }))).toMatch(/needs a count[\s\S]*from 1 to 3/);
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-1" }))).toMatch(/not the latest proposal/);
+  expect(fixPosts(seen).length).toBe(0);
+});
+
+test("a newer proposal made while a confirm reads the inbox is not discarded by it", async ($, on) => {
+  reset();
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.tool.run({ tool: TOOL, task: "Auth refactor", rounds: 2 });
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  await clock.settle();
+  let release: () => void = () => undefined;
+  const reached = new Promise<void>((resolve) => { hold.reached = resolve; });
+  hold.inbox = new Promise<void>((resolve) => { release = resolve; });
+  const confirming = $.tool.run({ tool: TOOL, confirm: "mcfix-1" });
+  await reached;
+  // Claude proposes a different count in the same turn, while the confirm waits on the daemon.
+  expect(resultText(await $.tool.run({ tool: TOOL, task: "Auth refactor", rounds: 3 }))).toContain('confirm: "mcfix-2"');
+  release();
+  expect(resultText(await confirming)).toMatch(/no longer pending/);
+  expect(fixPosts(seen).length).toBe(0);
+  // The proposal the person was last shown is still there, and runs after their reply to it.
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  await clock.settle();
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-2" }))).toMatch(/Added 3 repair rounds/);
+  expect(fixPosts(seen).length).toBe(1);
+  expect(fixPosts(seen)[0].body.rounds).toBe(3);
 });

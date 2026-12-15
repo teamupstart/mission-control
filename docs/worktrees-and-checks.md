@@ -2087,14 +2087,14 @@ and historical Treehouse checks keep it too.
 
 ### Env files
 
-Every native lease starts with the main checkout's current Git-ignored env
-files. Nothing has to be configured. When a lease is granted, the pool asks Git for the ignored
-files in the pool's main checkout (`git ls-files --others --ignored --exclude-standard
---directory`) and keeps those whose name is `.env` or starts with `.env.`, at any depth. Git
-collapses an ignored directory into one entry, so a `.env` inside `node_modules` or any other
-ignored directory is never copied. Each file is copied to the same relative path in the slot and
-keeps its mode, so `.env`, `.env.local` and `apps/web/.env.test.local` all arrive where a command
-expects them. A missing parent directory is created inside the slot.
+Each native lease receives fresh copies of the main checkout's eligible Git-ignored env files
+that provisioning can copy. Provisioning runs automatically. When a lease is granted, the pool
+asks Git for the ignored files in the main checkout (`git ls-files --others --ignored
+--exclude-standard --directory`) and looks for files named `.env` or starting with `.env.` at any
+depth. Git collapses an ignored directory into one entry, so a `.env` inside `node_modules` or
+any other ignored directory is never copied. Copies keep their mode and relative path, such as
+`.env`, `.env.local` or `apps/web/.env.test.local`. If a copy needs a parent directory, the pool
+creates it inside the slot.
 
 A file is skipped when it is a symbolic link or anything other than a regular file, when it is
 over 1 MiB, when the slot already holds that path because the lease's commit tracks it, when the
@@ -2151,9 +2151,8 @@ a package ships in `node_modules`, stay with the layer as setup output.
   save any files you need outside the slot before retrying return. Unattended removal checks
   registered slots with no copy record and holds unregistered directories for operator review.
 
-So every lease gets the main checkout's env files, with whatever values they hold then. No lease
-inherits another lease's env file or its edits to one, and fixing a wrong value in the main
-checkout fixes every later lease.
+When you correct a value in the main checkout, later leases that receive a copy of that file
+get the corrected value.
 
 ### Ignored files in disposable Git checkouts
 

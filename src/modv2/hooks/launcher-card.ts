@@ -37,7 +37,7 @@ export const cardStateOf = (stored: Stored): CardState => stored as CardState;
 export const EMPTY_CARD_STATE: CardState = { proposals: {}, calls: {}, open: [] };
 
 /** Records kept, so a long session does not grow the state without end. */
-const KEEP = 40;
+export const KEEP = 40;
 
 function capped<T>(record: Readonly<Record<string, T>>, key: string, value: T): Record<string, T> {
   const next = { ...record, [key]: value };

@@ -280,6 +280,72 @@ const HomeDispatchDecisionFormSchema = z.object({
 });
 export type HomeDispatchDecisionForm = z.infer<typeof HomeDispatchDecisionFormSchema>;
 
+/**
+ * One recovery fix a blocked workflow run offers, as the dashboard words it (the label,
+ * explanation and confirmation come from `recoveryChoicesFor`, never from a copy). `requestId` is
+ * the identity the daemon offered: a client runs a fix by sending back its `id` and `requestId`,
+ * and nothing else names it. `runnable` is false for a move only the dashboard can perform, with
+ * the plain-English `reason`.
+ */
+export const HomeDispatchFixSchema = z.object({
+  id: Text,
+  /** Absent for a fix only the dashboard can run, which has nothing to send. */
+  requestId: Text.optional(),
+  role: z.enum(["primary", "alternative"]),
+  label: Text,
+  explanation: z.string(),
+  confirmation: z.object({
+    title: z.string(),
+    body: z.string(),
+    confirmLabel: z.string(),
+    confirmHint: z.string(),
+    danger: z.boolean().optional(),
+    /** The exact phrase the person must type before the fix runs. */
+    requirePhrase: z.string().optional(),
+  }).nullable(),
+  runnable: z.boolean(),
+  reason: z.string().optional(),
+  /** A grant fix only: the rounds it adds by default, and the range a client may ask for. */
+  grant: z.object({ suggested: Count, min: Count, max: Count }).optional(),
+});
+export type HomeDispatchFix = z.infer<typeof HomeDispatchFixSchema>;
+
+/**
+ * Why a fix request was refused. `stale` is its own code on purpose: the run moved on since the
+ * offer was read (another stop, or it was fixed elsewhere), so a client re-reads the inbox
+ * instead of reporting a failure.
+ */
+export const HOME_DISPATCH_FIX_REFUSALS = [
+  "stale", "not_offered", "dashboard_only", "outside_repository", "bad_count", "phrase_required", "refused",
+] as const;
+export type HomeDispatchFixRefusal = (typeof HOME_DISPATCH_FIX_REFUSALS)[number];
+
+/** `POST /dispatch/workflow-fixes`: run one fix the inbox offered. The count is a grant's only option. */
+export const HomeDispatchFixRequestSchema = z.object({
+  ...HomeDispatchCallerSchema.shape,
+  taskId: Text,
+  runId: Text,
+  fixId: Text,
+  requestId: Text,
+  /** Read as a count only for a grant. Validated by the route so a bad one gets a plain reason. */
+  rounds: z.unknown().optional(),
+  confirmPhrase: z.string().optional(),
+});
+export type HomeDispatchFixRequest = z.infer<typeof HomeDispatchFixRequestSchema>;
+
+export const HomeDispatchFixResultSchema = z.object({
+  ok: z.literal(true),
+  fixId: Text,
+  runId: Text,
+  /** True when this request had already run: nothing was applied a second time. */
+  idempotent: z.boolean(),
+  /** The rounds a grant added, as recorded by the first request. */
+  rounds: Count.optional(),
+  status: z.enum(WORKFLOW_RUN_STATUSES),
+  phase: z.string().nullable(),
+});
+export type HomeDispatchFixResult = z.infer<typeof HomeDispatchFixResultSchema>;
+
 export const HomeDispatchInboxItemSchema = z.object({
   taskId: Text,
   title: z.string(),
@@ -351,6 +417,12 @@ export const HomeDispatchInboxItemSchema = z.object({
     })),
     blockedReason: z.string().nullable(),
     reviewers: z.array(HomeDispatchReviewerSchema),
+    /**
+     * The run's id and the fixes it offers, present only while headless mode is on and the run is
+     * blocked on the operator with something to run or to read. Optional and additive.
+     */
+    runId: Text.optional(),
+    fixes: z.array(HomeDispatchFixSchema).optional(),
   }).optional(),
   pending: z.object({
     reviewId: Text,
@@ -920,4 +992,6 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/intent-stop-asking", owner: "editable-intent" },
   // Phase 3: Apply to this run, for every run in progress of the task's conversation that is behind.
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
+  // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
+  { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
 ] as const;

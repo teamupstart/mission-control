@@ -608,6 +608,8 @@ live from the moment it boots.
 
 ## Settings
 
+With **Voice form fill** enabled, you can [jump to a setting by voice](voice.md#navigating-by-voice).
+
 Settings is a **page**, not a modal: `#/settings/<category>` in the URL, reached from the ⚙
 gear in the top bar, from **Mission Control → Settings…** / <kbd>⌘</kbd><kbd>,</kbd> in the
 desktop app, or by opening the link directly. <kbd>Esc</kbd> returns you to the fleet, the

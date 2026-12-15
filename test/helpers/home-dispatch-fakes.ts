@@ -33,6 +33,8 @@ import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSc
 import {
   HOME_DISPATCH_ROUTES,
   HomeDispatchAnswerRequestSchema,
+  HomeDispatchFixRequestSchema,
+  HomeDispatchFixResultSchema,
   HomeDispatchConfigSchema,
   HomeDispatchConfirmResultSchema,
   HomeDispatchDraftConfirmSchema,
@@ -352,6 +354,9 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/tasks/:taskId/adopt-intent": json({
     adoptions: [{ runId: "run-1", adoption: { sequence: 1, objectiveVersion: 2, afterRound: 1 } }],
   }),
+  "POST /dispatch/workflow-fixes": json({
+    ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: 2, status: "waiting_for_session", phase: "pr_handoff",
+  }),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */
@@ -392,6 +397,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/tasks/:taskId/intent": HomeDispatchIntentEditResultSchema,
   "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": HomeDispatchIntentAdoptResultSchema,
+  "POST /dispatch/workflow-fixes": HomeDispatchFixResultSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */
@@ -408,6 +414,7 @@ export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/tasks/:taskId/intent": IntentEditSchema,
   "POST /dispatch/tasks/:taskId/intent-stop-asking": DispatchIntentStopAskingSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": DispatchIntentAdoptSchema,
+  "POST /dispatch/workflow-fixes": HomeDispatchFixRequestSchema,
 };
 
 /**

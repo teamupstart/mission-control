@@ -64,6 +64,15 @@ export async function activityListener(daemon: DaemonHandle) {
       sequence = 0;
       await activity("start");
     },
+    // Follow a roster revision or opt-out without replacing the authenticated listener.
+    async phrase(text: string) {
+      const directive = await fetch(daemon.baseURL + "/voice/listener/directive", { headers });
+      const { revision } = await directive.json();
+      const result = await post("utterances?revision=" + encodeURIComponent(revision), {
+        id: crypto.randomUUID(), capturedAt: Date.now(), text, backend: LISTENER_HELLO.backend,
+      });
+      expect((await result.json()).accepted, text).toBe(true);
+    },
     async final(text: string) {
       const result = await post("utterances" + query, { id: crypto.randomUUID(), capturedAt, text, backend: LISTENER_HELLO.backend },
         { "x-voice-capture-start-host-us": String(onsetUs), "x-voice-capture-end-host-ms": String(Math.ceil(voiceHostTimeUs() / 1000)),

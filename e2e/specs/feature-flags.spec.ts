@@ -2,6 +2,9 @@ import { mkdirSync } from "node:fs";
 import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 
+// The panel as an untouched install shows it: no flag switched off, so Enable all asks nothing.
+test.use({ shippedFlagDefaults: true });
+
 /** A desktop update bridge whose alpha switch starts off and publishes each change. */
 function fakeAlphaBridge(): void {
   let snapshot = { phase: "up-to-date", alpha: false, currentVersion: "1.2.3" };
@@ -28,7 +31,12 @@ function fakeAlphaBridge(): void {
 test("the operator can enable workflow Persona model fallback", async ({ dashboard, daemon }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Workflow Persona model fallback");
-  await dashboard.getByRole("button", { name: "Workflow Persona model fallback: off" }).click();
+  // The switch flips at once; the reload below must follow the write it sent, not race it.
+  const [written] = await Promise.all([
+    dashboard.waitForResponse((res) => res.request().method() === "PUT" && res.url().endsWith("/api/feature-flags")),
+    dashboard.getByRole("button", { name: "Workflow Persona model fallback: off" }).click(),
+  ]);
+  expect(written.ok()).toBe(true);
   await expect(dashboard.getByRole("button", { name: "Workflow Persona model fallback: on" })).toHaveAttribute("aria-pressed", "true");
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(artifactsDir("workflow-fallback"), { recursive: true });

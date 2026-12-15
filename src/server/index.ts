@@ -16,8 +16,8 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { CopilotSupervisor } from "./copilot/supervisor.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
 import { CopilotMemory } from "./copilot/memory.ts";
 import { readCopilotMemorySettings } from "./copilot/settings.ts";
 import { copilotDailyWakeAt } from "@shared/copilot.ts";
@@ -37,7 +37,7 @@ import { VOICE_FLAG } from "@shared/voice.ts";
 import { onUiSkinChanged, onVoiceIndicatorsChanged, seedInboxCategories, storedSkin, syncWindowBackground } from "./ui-config.ts";
 import { renderDashboardDocument } from "./dashboard-document.ts";
 import { ResidentLoop } from "./residents/loop.ts";
-import { ResidentFallback } from "./residents/fallback.ts";
+import { defaultResidentHarnessAvailability, ResidentFallback, residentHarnessesUnavailable } from "./residents/fallback.ts";
 import { SessionTransferCoordinator } from "./session-transfers/coordinator.ts";
 import { maintainScoutSessionCredentials } from "./scouts/session-credentials.ts";
 import { getRequestListener, serve } from "@hono/node-server";
@@ -154,7 +154,7 @@ import { ResidentManager } from "./residents/manager.ts";
 import { ResidentRecovery } from "./residents/recovery.ts";
 import { transferForSource } from "./session-transfers/store.ts";
 import { BUILTIN_RESIDENTS } from "./residents/builtin-residents.ts";
-import { listLiveResidentProfiles, reconcileBuiltinResidentProfiles } from "./residents/store.ts";
+import { getAvailableResidentProfile, listLiveResidentProfiles, reconcileBuiltinResidentProfiles } from "./residents/store.ts";
 import { ResidentMcpCatalogCache, readGlobalMcp } from "./residents/mcp-catalog.ts";
 import { startScheduleManager } from "./schedules/loop.ts";
 import { sweepUploads } from "./uploads.ts";
@@ -804,6 +804,14 @@ const copilot = new CopilotSupervisor({
   completeTask: (taskId, outcome) => tasks.complete(taskId, outcome),
   enabled: () => featureEnabled(COPILOT_FLAG_ID),
   onFlagsChanged: (listener) => onFeatureFlagsChanged(() => listener()),
+  // Asked before every launch, so a machine with neither Claude Code nor (with its preview on) the
+  // Codex fallback pauses Copilot with the reason instead of failing a launch on every start.
+  unavailable: async () => {
+    const profile = getAvailableResidentProfile(COPILOT_PROFILE_ID);
+    return profile
+      ? residentHarnessesUnavailable(profile.settings, defaultResidentHarnessAvailability, featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID))
+      : null;
+  },
   // Copilot always runs on the SDK runtime; a state reset stops the ended run's session first.
   stopSession: async (sessionId) => { if (registry.getSession(sessionId)?.runtime === "sdk") await sdkSessions.stop(sessionId); },
 });

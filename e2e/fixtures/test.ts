@@ -46,6 +46,13 @@ export const test = base.extend<{
    * (`session-driven-by-engine.spec.ts`); see "outsideSessions" in `e2e/README.md`.
    */
   outsideSessions: boolean;
+  /**
+   * Start the daemon with the shipped feature-flag defaults. Every other fixture daemon starts with
+   * Copilot and Achievements switched off (`FIXTURE_FEATURE_FLAGS_SEED` in `daemon.ts`), because
+   * both run background work every spec would share. A spec about what an untouched install gets,
+   * or about the Feature flags panel and its Enable all, sets this.
+   */
+  shippedFlagDefaults: boolean;
   daemon: DaemonHandle;
   dashboard: Page;
 }>({
@@ -53,9 +60,10 @@ export const test = base.extend<{
   startupPicker: [false, { option: true }],
   setupReminder: [false, { option: true }],
   outsideSessions: [false, { option: true }],
+  shippedFlagDefaults: [false, { option: true }],
 
-  daemon: async ({ daemonEnv, startupPicker, setupReminder, outsideSessions }, provide, info) => {
-    const daemon = await startDaemon(daemonEnv);
+  daemon: async ({ daemonEnv, startupPicker, setupReminder, outsideSessions, shippedFlagDefaults }, provide, info) => {
+    const daemon = await startDaemon(shippedFlagDefaults ? { MISSION_FEATURE_FLAGS_SEED: "", ...daemonEnv } : daemonEnv);
     try {
       if (!startupPicker) {
         const pinned = await fetch(`${daemon.baseURL}/api/ui/config`, {

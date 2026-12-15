@@ -455,11 +455,11 @@ the provider registry behind the palette is built to take.
 
 ### Guided tours
 
-Open **Settings > Help & tours** to browse or start a tour. With the
-[Guided tours in Setup preview](feature-flags.md#guided-tours-in-setup) on, those links move to
-**Settings > Setup > Guided tours**. Setup opens on **Machine checks**. Select **Guided tours**
-or find it in the command palette to see an illustrated card for each available tour, its
-description and length. **Start** launches that tour directly. **Browse tours** opens the
+Open **Settings > Setup > Guided tours** to browse or start a tour. Setup opens on **Machine
+checks**. Select **Guided tours** or find it in the command palette to see an illustrated card for
+each available tour, its description and length. With
+[Guided tours in Setup](feature-flags.md#guided-tours-in-setup) switched off, the same links are
+under **Help & tours** at the foot of the Settings sidebar instead. **Start** launches that tour directly. **Browse tours** opens the
 picker with learning goals and the startup preference. Switching tabs keeps the selected
 machine checks in place.
 

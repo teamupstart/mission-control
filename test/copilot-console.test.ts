@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   COPILOT_CONSOLE_DEFAULTS,
   COPILOT_GREETING,
-  COPILOT_PRIVACY_NOTE,
   COPILOT_STARTERS,
+  copilotPrivacyNote,
   type CopilotConsoleConfig,
 } from "../src/shared/copilot-console.ts";
 import { COPILOT_SHOW_NOT_FOUND, type CopilotShowOutcome } from "../src/shared/copilot-show.ts";
@@ -154,12 +154,24 @@ test("a voice focus on Copilot opens the console where it is, without moving to 
 
 test("the first-run greeting is static: the greeting, the privacy line and three starters", () => {
   // createElement, not JSX: the runner's glob matches only .test.ts.
-  const html = renderToStaticMarkup(createElement(CopilotGreeting, { disabled: false, onSend: () => {} }));
+  const note = copilotPrivacyNote({ dailyWake: true, spendCapUsd: 10 });
+  const html = renderToStaticMarkup(createElement(CopilotGreeting, { disabled: false, note, onSend: () => {} }));
   assert.ok(html.includes(COPILOT_GREETING.replace("'", "&#x27;")));
-  assert.ok(html.includes(COPILOT_PRIVACY_NOTE.replace(/'/g, "&#x27;")));
+  assert.ok(html.includes(note.replace(/'/g, "&#x27;")));
   for (const starter of COPILOT_STARTERS) assert.ok(html.includes(starter), starter);
   assert.equal(COPILOT_STARTERS.length, 3);
   assert.match(html, /aria-label="Message Copilot"/);
+});
+
+test("the privacy note states the run's own cap and wake, and no cadence it cannot vouch for", () => {
+  const reads = "Copilot reads Mission Control's own records, never the content of your sessions.";
+  assert.equal(copilotPrivacyNote({ dailyWake: true, spendCapUsd: 10 }),
+    `${reads} It starts with Mission Control and checks in once a day, within a $10 cap per rolling 24 hours.`);
+  assert.equal(copilotPrivacyNote({ dailyWake: true, spendCapUsd: 2.5 }),
+    `${reads} It starts with Mission Control and checks in once a day, within a $2.50 cap per rolling 24 hours.`);
+  assert.equal(copilotPrivacyNote({ dailyWake: true, spendCapUsd: null }), `${reads} It starts with Mission Control and checks in once a day.`);
+  assert.equal(copilotPrivacyNote({ dailyWake: false, spendCapUsd: 10 }), `${reads} It starts with Mission Control, then waits for you.`);
+  assert.equal(copilotPrivacyNote({ dailyWake: null, spendCapUsd: 10 }), `${reads} It starts with Mission Control.`);
 });
 
 test("only a person's own message ends the first run", () => {

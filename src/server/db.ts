@@ -33,6 +33,7 @@ import { dirname } from "node:path";
 import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
+import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
 import {
   APP_CONFIG_ENTRIES,
   type AppConfigEntry,
@@ -641,6 +642,13 @@ function createAppConfig(d: DatabaseSync): void {
   // this runs first inside, so it opens none of its own.
   d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
     .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live" }));
+  // A deployment's first-run feature-flag choices (`MISSION_FEATURE_FLAGS_SEED`), stored as the
+  // panel would store them. Only here, so an existing install's choices are never touched.
+  const flagsSeed = freshFeatureFlagsSeed();
+  if (flagsSeed) {
+    d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.featureFlags.key, JSON.stringify(flagsSeed));
+  }
   // Even hidden features predate this install. Leave future releases unseen.
   const seen = RELEASED_CARDS.map(card => card.id);
   if (seen.length) {
@@ -9193,13 +9201,20 @@ function rowsToTasks(rows: TaskRow[]): Task[] {
  */
 export function systemResidentTaskIds(): Set<string> {
   const rows = openDb().prepare(
-    `SELECT DISTINCT u.task_id AS task_id
-       FROM resident_runs u
-       JOIN resident_profile_revisions r ON r.profile_id = u.profile_id AND r.revision = u.profile_revision
-      WHERE u.profile_id LIKE 'builtin:%' AND json_extract(r.settings_json, '$.identity.system') = 1`,
+    `SELECT DISTINCT task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL})`,
   ).all() as Array<{ task_id: string }>;
   return new Set(rows.map((row) => row.task_id));
 }
+
+/**
+ * Every run a system resident (Copilot) launched, as `id` and `task_id`, read from the revision
+ * each run pinned. The one SQL test for it, for queries that must leave Mission Control's own
+ * resident out, such as the achievements a person earns (`achievements/sources/outcomes.ts`).
+ */
+export const SYSTEM_RESIDENT_RUNS_SQL = `SELECT u.id AS id, u.task_id AS task_id
+       FROM resident_runs u
+       JOIN resident_profile_revisions r ON r.profile_id = u.profile_id AND r.revision = u.profile_revision
+      WHERE u.profile_id LIKE 'builtin:%' AND json_extract(r.settings_json, '$.identity.system') = 1`;
 
 /** `task` with `systemResident` set when `system` holds its id, and without the key otherwise. */
 export function withSystemResidentMark(task: Task, system: ReadonlySet<string>): Task {

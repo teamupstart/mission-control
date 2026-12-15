@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { pinSidebarTourLinks } from "../fixtures/tours.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectSpotlight } from "../fixtures/tour-spotlight.ts";
@@ -137,6 +138,8 @@ test("both entry points are drawn from the tour registry, and start the same one
   daemon,
 }) => {
   await dashboard.emulateMedia({ reducedMotion: "reduce" });
+  // The sidebar footer is the entry point with Guided tours in Setup switched off.
+  await pinSidebarTourLinks(daemon);
   await dashboard.goto(`${daemon.baseURL}/#/settings/keyboard`);
 
   // The Settings footer draws one row per registered tour - a list, not hardcoded buttons
@@ -194,6 +197,8 @@ test("a second activation while a tour is running does not start a second tour",
   daemon,
 }) => {
   await dashboard.emulateMedia({ reducedMotion: "reduce" });
+  // From the sidebar's Help & tours links, so Guided tours in Setup (on by default) is switched off.
+  await pinSidebarTourLinks(daemon);
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
   const start = dashboard.getByRole("button", { name: "Start See the work tour" });
   await start.click();

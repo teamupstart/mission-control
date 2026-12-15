@@ -67,6 +67,7 @@ function supervisionLine(status: CopilotStatus | null, live: boolean, unavailabl
     return unavailable ? "Could not read whether Copilot is running. Trying again…" : "Checking whether Copilot is running…";
   }
   if (status.stoppedReason) return `${status.stoppedReason} Save a change or restart Mission Control to try again.`;
+  if (status.unavailableReason) return `Paused: ${status.unavailableReason}. Copilot checks again every 15 minutes and whenever Setup checks this machine.`;
   if (status.waitingForIdle === "restart") return "Restarting on its new settings as soon as it is idle.";
   if (status.waitingForIdle === "complete") return "Turned off: ending its run as soon as it is idle.";
   if (live) return "Running. Mission Control relaunches it a minute after its run ends.";

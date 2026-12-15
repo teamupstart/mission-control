@@ -5,8 +5,8 @@ import {
   COPILOT_HEIGHT_MIN_PERCENT,
   COPILOT_LEFT_WIDTH_MAX,
   COPILOT_LEFT_WIDTH_MIN,
-  COPILOT_PRIVACY_NOTE,
   COPILOT_STARTERS,
+  copilotPrivacyNote,
   type CopilotConsoleSize,
 } from "@shared/copilot-console.ts";
 import {
@@ -416,7 +416,7 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
           tip={local.pendingTip !== null}
           dock={effective.dock}
           fallback={run?.fallback ? copilotModelChip(run, null)!.text : null}
-          paused={session === null && status?.stoppedReason ? status.stoppedReason : null}
+          paused={session === null ? status?.stoppedReason ?? status?.unavailableReason ?? null : null}
         />
         <div id={announceId} className="sr-only" aria-live="polite">{announcement}</div>
       </>
@@ -552,6 +552,7 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
             <CopilotGreeting
               boxRef={starterBoxRef}
               disabled={!canMessage(session)}
+              note={copilotPrivacyNote({ dailyWake: learner?.dailyWakeOn ?? null, spendCapUsd: cap })}
               onSend={send}
             />
           ) : (
@@ -867,6 +868,24 @@ function SupervisorState({ status, onTryAgain }: { status: CopilotStatus | null;
   if (status && !status.enabled) {
     return <div className="copilot-state" role="status"><p className="copilot-state-title">Copilot is turned off</p></div>;
   }
+  if (status?.unavailableReason) {
+    return (
+      <div className="copilot-state" role="status">
+        <p className="copilot-state-title">Copilot is paused</p>
+        <p className="copilot-state-detail">It cannot start: {status.unavailableReason}.</p>
+        <p className="copilot-state-detail">
+          Set up what it needs in{" "}
+          <Tooltip label="Open Settings > Setup to check Claude Code and Codex">
+            <a href="#/settings/setup">Settings &gt; Setup</a>
+          </Tooltip>
+          . Copilot checks again on its own every 15 minutes and whenever Setup checks this machine.
+        </p>
+        <Tooltip label="Check again and start Copilot">
+          <button type="button" className="btn" onClick={onTryAgain}>Try again</button>
+        </Tooltip>
+      </div>
+    );
+  }
   const restarting = status !== null && (status.waitingForIdle === "restart" || status.failures > 0 || status.runId !== null);
   return (
     <div className="copilot-state" role="status">
@@ -903,9 +922,11 @@ function restoreOnFailure(sent: Promise<boolean> | void, text: string, setDraft:
  * greeting, the privacy line and three starters, with a plain box to ask in. Nothing here calls
  * a model; the first chip or message is the first turn the person pays for.
  */
-export function CopilotGreeting({ boxRef, disabled, onSend }: {
+export function CopilotGreeting({ boxRef, disabled, note, onSend }: {
   boxRef?: React.Ref<HTMLTextAreaElement>;
   disabled: boolean;
+  /** The privacy and spend line, from the live run's values (`copilotPrivacyNote`). */
+  note: string;
   onSend: CopilotSend;
 }): React.JSX.Element {
   const [draft, setDraft] = useState("");
@@ -918,7 +939,7 @@ export function CopilotGreeting({ boxRef, disabled, onSend }: {
   return (
     <div className="copilot-greeting">
       <p className="copilot-greeting-text">{COPILOT_GREETING}</p>
-      <p className="copilot-privacy">{COPILOT_PRIVACY_NOTE}</p>
+      <p className="copilot-privacy">{note}</p>
       <p className="copilot-privacy">{COPILOT_MEMORY_PRIVACY_NOTE}</p>
       <div className="copilot-starters" role="group" aria-label="Starter questions">
         {COPILOT_STARTERS.map((starter) => (

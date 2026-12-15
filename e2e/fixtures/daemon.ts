@@ -167,6 +167,13 @@ const BOOT_TIMEOUT_MS = 30_000;
 const POLL_MS = 100;
 
 /**
+ * The feature-flag choices every fixture daemon's fresh database starts with
+ * (`MISSION_FEATURE_FLAGS_SEED`, `docs/configuration.md`). An empty value seeds nothing, so the
+ * shipped defaults apply: that is `shippedFlagDefaults` in `test.ts`.
+ */
+export const FIXTURE_FEATURE_FLAGS_SEED = JSON.stringify({ overrides: { copilot: false, achievements: false } });
+
+/**
  * A terminal identity for the daemon to leak, seeded so that "it did not leak" can fail.
  *
  * `sdkSubprocessEnv` strips these three before launching an agent, and the launch spec
@@ -667,6 +674,12 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // managed panel opts in through `daemonEnv` with `MISSION_ORGANIZATION=upstart` and a
     // loopback `MISSION_ORGANIZATION_ENDPOINT`.
     MISSION_ORGANIZATION: "none",
+    // Copilot and Achievements are on by default, and each runs background work every spec would
+    // otherwise share: Copilot a (fake) model session whose task and session every spec would see,
+    // Achievements a tracker whose celebrations can land over what a spec clicks. A fixture daemon
+    // starts with both switched off, stored the way an operator's off is. A spec about either
+    // switches it on; one about the untouched defaults uses `shippedFlagDefaults` in `test.ts`.
+    MISSION_FEATURE_FLAGS_SEED: FIXTURE_FEATURE_FLAGS_SEED,
     // No spec reads the real managed Claude Code policy on the Mac that runs the suite. This
     // root holds no policy, so Settings > Cost reads as it does on an unmanaged machine. A
     // spec that drives the managed-policy warning points it at a fixture through `daemonEnv`.

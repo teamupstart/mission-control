@@ -8,6 +8,7 @@ import {
   FeatureFlagIntentSchema, FeatureFlagsConfigSchema, resolveFeatureFlag, resolveFeatureFlags,
   type FeatureFlagDefinition, type FeatureFlagIntent, type FeatureFlagsConfig,
 } from "../src/shared/feature-flags.ts";
+import { ENTERPRISE_PACKAGES_FLAG } from "../src/shared/enterprise-packages.ts";
 import { VOICE_FLAG } from "../src/shared/voice.ts";
 
 // The previews made permanent by deleting their gates. Each id is a tombstone: a stored choice
@@ -45,6 +46,37 @@ test("session-scoped skills default on and preserve an explicit opt-out", () => 
   for (const enableAll of [false, true]) {
     assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false);
   }
+});
+
+/** An untouched install gets a default-on flag, and an explicit off stays off with or without Enable all. */
+function assertDefaultOn(id: string): void {
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === id)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), true, "an install that never chose gets it");
+  for (const enableAll of [false, true]) {
+    assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false, "an explicit off stays off");
+    assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: true } }), true);
+  }
+}
+
+test("Achievements default on and keep an explicit off", () => {
+  assertDefaultOn(registry.ACHIEVEMENTS_FLAG_ID);
+});
+
+test("Copilot defaults on and keeps an explicit off", () => {
+  assertDefaultOn(registry.COPILOT_FLAG_ID);
+});
+
+test("Guided tours in Setup default on and keep an explicit off", () => {
+  assertDefaultOn(registry.SETUP_TOURS_FLAG_ID);
+});
+
+test("Enterprise package recommendations stay a preview: off on an untouched install, on only when chosen", () => {
+  // The operator kept it a preview: its bundled catalog is Upstart's, and the repository is public.
+  const id = ENTERPRISE_PACKAGES_FLAG;
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === id)?.stage, "preview");
+  assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), false, "an install that never chose does not get it");
+  assert.equal(resolveFeatureFlag(id, { enableAll: false, overrides: { [id]: true } }), true);
+  assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: { [id]: false } }), false);
 });
 
 test("resolution: explicit choice, stage, then master; unknown ids stay off", () => {

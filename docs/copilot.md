@@ -1,8 +1,9 @@
 # Copilot
 
 Copilot is Mission Control's built-in guide: an agent that answers "how do I" questions about
-Mission Control and cites the docs it answers from. It is being built in phases behind the
-`copilot` preview flag; the plan is in [`docs/plans/copilot/`](plans/copilot/plan.md).
+Mission Control and cites the docs it answers from. It is on by default, behind the `copilot`
+flag: see [On by default](#on-by-default). It was built in phases; the plan is in
+[`docs/plans/copilot/`](plans/copilot/plan.md).
 
 The first phase shipped the knowledge Copilot reads and the two tools it looks things up with. The
 second runs Copilot as an always-on resident that Mission Control starts and keeps running: see
@@ -154,8 +155,9 @@ voice status line, and the floating voice button moves onto the left of its head
 left, it ends above the floating voice button, and an open Residents drawer stays on the right.
 
 **First run.** Until you send Copilot a message, the body shows a fixed greeting, a one-line note
-on what Copilot can see, one on what it remembers, and three starter questions. The greeting costs nothing; a starter is sent
-as your message. Once you have spoken in a run, every window remembers it, so a long conversation
+on what Copilot can see and what it spends, one on what it remembers, and three starter questions.
+The greeting itself is fixed text and costs nothing, though Copilot's launch has already run its
+opening turn (see [On by default](#on-by-default)); a starter is sent as your message. Once you have spoken in a run, every window remembers it, so a long conversation
 never falls back to the greeting. A message Mission Control could not deliver stays in its box with
 a notice, and the greeting stays until one gets through.
 
@@ -404,8 +406,19 @@ the old one. Copilot returns to Claude Code at its next wake once Claude is usab
 
 While Copilot runs on its fallback, the console's model chip reads **GPT-6.1 Terra (fallback)**, its
 tooltip names the reason, and the collapsed tab carries the same words. When Copilot cannot run at
-all, because neither model is usable or it failed three times in a row, its tab reads **Paused**
-and the console names the reason with a link to **Settings > Setup**.
+all, its tab reads **Paused** and the console names the reason with a link to **Settings > Setup**:
+
+- **No harness can run it.** Before every launch the supervisor checks Claude Code, and Codex too
+  while the fallback preview is on, with the same checks a launch makes (installed, then signed
+  in). If neither can run it, nothing is launched, no task is created and no failure is counted.
+  The console reads **Copilot is paused** with the reason, such as "Claude Code not installed".
+  It checks again every 15 minutes, whenever Setup checks the machine, on **Try again**, and when
+  a flag changes, and launches as soon as one can. Codex counts as signed out only when
+  `codex login status` says "Not logged in"; a timeout or any other answer lets the launch go
+  ahead. The check covers only installed and signed in, so a launch it lets through can still be
+  refused, for example when a managed Codex configuration keeps web search on, which the
+  fallback refuses. Such a launch counts as a failure, and three in a row pause Copilot as below.
+- **It failed three times in a row.** See [Lifecycle and cost](#lifecycle-and-cost).
 
 Codex cannot remove its built-in tools the way Claude Code does, so on its fallback Copilot runs
 inside a read-only sandbox instead. Its shell and other tools stay available to it there, but they
@@ -441,10 +454,44 @@ cites; each trap is something Mission Control does not do, and its expected answ
 - **By hand**, `scripts/copilot-eval.ts` asks a running Copilot each question and scores the
   answers. It spends model tokens, so it runs only with the operator's approval and never in CI.
   It passes when at least 90% of the answers are correct and every answer cites a doc anchor.
-  Copilot is proposed for default-on only after it passes.
+  The plan made a passing run the condition for proposing default-on. The operator promoted
+  Copilot to default-on in 2.6.0 before a by-hand run was recorded; the run is still owed.
 
 Acting and refusals are not in the set: the authorization tests and the `copilot-acting` spec cover
 them.
+
+## On by default
+
+`copilot` is a `default-on` flag. An installation that never chose gets Copilot on upgrade, with no
+Settings change, and one that switched it off keeps it off. Its switch, **Copilot**, is under
+**Advanced** in **Settings > Feature flags**; Copilot itself can never switch it off. A **What's
+new** card announces it.
+
+What an untouched installation sees and spends:
+
+- **The tab** appears on the bottom edge of every page, with the free first-run greeting until the
+  person sends a message (see [The console](#the-console)).
+- **Tokens before the person opens Copilot.** The daemon starts Copilot when it starts, whether or
+  not a dashboard is open, so each daemon start runs one opening turn (about $0.19 at the plan's
+  figures), and so does each restart on an upgrade that changes the version, the digest or the
+  Persona. The [daily wake](#the-daily-wake) then runs one short turn a day, even with no tip
+  waiting. The spend cap is $10 per rolling 24 hours. **Daily wake** in the console menu turns the
+  wake off; the flag turns everything off.
+- **No Claude Code.** When Claude Code is missing or signed out, Copilot pauses with the reason
+  and launches nothing, unless the model fallback preview is on and Codex is installed and not
+  reported signed out, in which case it tries Codex (see [Model fallback](#model-fallback)). A
+  Codex launch can still be refused after that check, for example by a managed configuration that
+  keeps web search on; it then counts as a failed launch, and Copilot pauses with the reason after
+  three. It never retries in a loop.
+- **Acting** still needs the person's own message: a wake turn can only suggest, settings writes
+  still need **Settings > Trust**, and Copilot never holds `read_sessions`, `control_session` or
+  any other session-control tool (see [Acting for you](#acting-for-you)).
+- **Headless mode and the background service.** Copilot runs in the daemon, so it starts, and
+  spends its opening turn, with a daemon that has no dashboard window open. Its console is a
+  dashboard surface, and the [Mission Control pane](headless-mode.md#the-mission-control-pane)'s
+  Residents tab leaves it out, as the dashboard's drawer, dock and Board do.
+- **Linux.** The supervisor, the console and the tools are the same. Only the voice tip differs: it
+  is offered on Apple silicon Macs alone, where voice runs.
 
 ## Lifecycle and cost
 

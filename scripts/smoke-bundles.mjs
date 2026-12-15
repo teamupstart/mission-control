@@ -123,7 +123,11 @@ async function smokeDaemon() {
   const child = spawn(process.execPath, ["dist/server/index.mjs"], {
     env: { ...process.env, MISSION_HOME: home, MISSION_PORT: String(PORT),
       // Explicit, so an operator's MISSION_LOOP_STALL_MS=0 cannot turn the watchdog probe below off.
-      MISSION_LOOP_STALL_MS: "5000" },
+      MISSION_LOOP_STALL_MS: "5000",
+      // Copilot is on by default and its supervisor launches it at daemon start. This boot runs on
+      // the machine's real PATH and sign-ins, so without this a smoke run would start a real Copilot
+      // and spend tokens. The fresh state dir takes the seed (docs/configuration.md).
+      MISSION_FEATURE_FLAGS_SEED: JSON.stringify({ overrides: { copilot: false } }) },
     stdio: ["ignore", "pipe", "pipe"],
   });
 

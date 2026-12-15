@@ -4,8 +4,6 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Bug Fix Inspector](residents.md#built-in-residents),
 **Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
-[Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
-[Resident model fallback](residents.md#model-fallback-preview) (`resident-model-fallback`),
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice addressing](voice.md) (`voice`),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
@@ -21,13 +19,16 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Workflow recovery from sessions](workflows.md#recovery-from-a-session-preview) (`workflow-session-recovery`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
 [Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
-[Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
-[Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) (`lease-owned-slot-state`) and
 [Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) and
 [Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
 [Achievements](achievements.md) (`achievements`), [Copilot](copilot.md) (`copilot`),
-[Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`) and
+[Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`),
+[Managed session completion](#managed-session-completion) (`managed-session-completion`),
+[Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) (`leftover-checkouts`),
+[Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state) (`lease-owned-slot-state`),
+[Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
+[Resident model fallback](residents.md#model-fallback) (`resident-model-fallback`) and
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
@@ -297,6 +298,52 @@ runs that are eligible for cleanup. Operators can select the legacy policy by tu
 **Workflow history retention** under **Settings > Feature flags > Advanced**.
 See [workflow retention safeguards](workflows.md#retention-history-exports-and-workflow-health).
 
+### Five previews on by default
+
+In December 2026 the operator moved five previews to `default-on`. Each keeps its flag and its
+switch under **Settings > Feature flags > Advanced**. An installation with no stored choice gets the
+feature on upgrade, with no restart; one that stored an off, including by turning a flag on and
+then off again, keeps it off until it is switched on there or Enable all's **Turn them on too**
+clears it. What an installation that never chose sees on upgrade:
+
+- **Managed session completion** (`managed-session-completion`) was opt-in, so Enable all and
+  Alpha updates never turned it on. Running sessions enroll as the daemon next observes them, and
+  an enrolled session offers Complete in place of Kill.
+- **Leftover checkouts** (`leftover-checkouts`) lists ownerless folders, dead registrations and
+  empty slot folders in Settings > Worktrees. It removes nothing until an operator previews and
+  executes a removal, and it never offers a folder a process is in.
+- **Lease-owned slot state** (`lease-owned-slot-state`) replaces the sweep on native slots. An
+  installation that already ran it, through Enable all or Alpha updates, sees no change. On one that
+  did not, the first maintenance pass, within `MISSION_WORKTREE_SWEEP_MS` (five minutes by default), rebuilds
+  each quarantined slot that holds no active lease and that no domain owner references,
+  discarding its dirty and unmerged files, where those slots used to wait for an operator. A slot a
+  manual lease holds, one with another volume mounted at or below it, and every slot while the
+  mount table cannot be read are never rebuilt and keep waiting for an operator; one a process
+  occupies is rebuilt only after the process leaves. A task's slot is rebuilt only once its task's
+  completion archive is saved, except that a slot whose task was deleted is rebuilt with no
+  archive, because there is none left to capture. A slot with no prepared-layer record yet, which
+  is every existing slot on such an installation, has every ignored entry deleted at its first
+  lease, where the sweep would have moved them to the pool's evidence, and installs its
+  dependencies cold once; from then on its recorded layer is kept between leases. A cache a lease writes at a
+  saved **Preserved dependency paths** path is deleted at that lease's return, where the sweep
+  kept it, so such caches start cold on every lease until a follow-up keeps them.
+- **Resident names on cards** (`resident-card-names`) shows the two Display checkboxes. Both start
+  unchecked; a style saved earlier shows again.
+- **Resident model fallback** (`resident-model-fallback`) applies every saved fallback, including
+  the ones the built-in residents ship with. Sidekick, Agent Shepherd and Bug Fix Inspector move
+  to GPT-6.1 Terra on Codex at extra-high effort when a turn ends because Claude reached its usage
+  or spend limit. Copilot moves to the same fallback then too, and also at launch while Claude Code
+  is missing or signed out. Nothing moves when the flag changes: a resident moves at its next
+  launch or at the next turn that ends on usage exhaustion, only when Codex is installed and
+  signed in, and within its loop's caps. From then on the run spends on your Codex account. Every
+  move shows the fallback chip on the resident's card. A resident that uses all native MCP
+  sources, as Sidekick, Agent Shepherd and Copilot do, also files an informational Inbox report,
+  "<name> switched to Codex"; one on pinned sources, as Bug Fix Inspector is, posts no notice for a
+  move that succeeds, so the chip is its only sign. A move that is refused leaves the run on its
+  primary and shows "Fallback blocked" with the reason in the resident's console and the Residents
+  dock. The off switch is under Advanced; what it does to a run already on its fallback is in
+  [Model fallback](residents.md#model-fallback).
+
 ### Recorded exception: 23 previews retired without a default-on release
 
 In December 2026 the operator retired 23 previews straight from `preview`, without a
@@ -348,7 +395,7 @@ access Mission Control settings** in **Settings > Trust** in the desktop app. Tr
 when there is no saved choice.
 
 A permitted session can change individual flags whose registry entries allow session writes.
-For example, setting `featureFlags.resident-card-names` to `true` updates every open
+For example, setting `featureFlags.resident-card-names` to `false` updates every open
 dashboard. Enable all, override resets, workstation capture flags and flags that confer
 authority require an operator. Each new feature flag declares its session policy in the
 [flag registry](../src/shared/feature-flag-registry.ts).
@@ -367,7 +414,9 @@ authority require an operator. Each new feature flag declares its session policy
 | `inbox-launch-failures` | preview | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start (preview)](attention-and-alerts.md#did-not-start-preview) |
 | `session-scoped-skills` | default-on | The private per-session skill folder for Claude, Codex, Pi and Gemini sessions Mission Control launches or resumes: Claude's `--add-dir` on terminal launch and resume and `additionalDirectories` on SDK launch, relaunch and restore, with the one-time Claude folder-trust record for the folder root; Codex's `skills/extraRoots/set` call on SDK launch and restore, and its private `CODEX_HOME` on terminal launch and resume; Pi's `--skill` on terminal launch and resume and `additionalSkillPaths` on SDK launch; Antigravity's private `--gemini-dir` with a real `skills` folder; the required-skill gate's per-session answer; the removal of Mission Control's links from the global skills folders of every harness with per-session delivery, with the one-time attention-inbox notice; and the Settings > Skills switch that writes them back. Off, no folder is made, the global links are written as before, and launches and gates are unchanged; a running session keeps the folder it started with. Not gated: updating and sweeping folders that already exist | [Session-scoped skills](skills-and-settings.md#session-scoped-skills) |
 | `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
-| `lease-owned-slot-state` | preview | Native pool slots keep only their prepared layer between leases: every other top-level ignored entry is deleted at return and before a reused slot's next lease, the prepared-layer record and its self-healing, the skipped legacy Go scan for checks, the main checkout's Git-ignored `.env` files copied into every lease as lease output, and **Rebuild layer** with each slot's layer in Settings > Worktrees; automatic rebuild and replacement of lease-free quarantined slots, quarantined slots left out of pool capacity, the archive hold for task slots and the pool rebuild notice; and proved check runs reporting their own result when hand-back fails. On, it takes precedence over `pooled-ignored-sweep` for native slots; disposable Git checkouts keep the sweep. Off, native slots follow the sweep, quarantines wait for an operator, stored layer records and rebuild history are kept | [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) |
+| `lease-owned-slot-state` | default-on | Native pool slots keep only their prepared layer between leases: every other top-level ignored entry is deleted at return and before a reused slot's next lease, the prepared-layer record and its self-healing, the skipped legacy Go scan for checks, the main checkout's Git-ignored `.env` files copied into every lease as lease output, and **Rebuild layer** with each slot's layer in Settings > Worktrees; automatic rebuild and replacement of lease-free quarantined slots, quarantined slots left out of pool capacity, the archive hold for task slots and the pool rebuild notice; and proved check runs reporting their own result when hand-back fails. On, it takes precedence over `pooled-ignored-sweep` for native slots; disposable Git checkouts keep the sweep. Off, native slots follow the sweep, quarantines wait for an operator, stored layer records and rebuild history are kept | [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state) |
+| `leftover-checkouts` | default-on | The Leftover checkouts group in Settings > Worktrees, `leftovers` in `GET /api/worktrees` and `GET /api/worktrees/leftovers`, the `removeLeftovers`, `pruneRegistrations` and `removeEmptyOrdinals` previews and their execution, a pool's **Remove N empty folders**, and Storage's link to the group. Listing reads only; a folder, registration or slot folder is removed only by an operator's Preview and then Execute, which rechecks owners, occupancy and Git state. Off, the group, the pool control and the link are hidden, the route answers 404, previews and accepted executions are refused, and nothing is deleted | [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) |
+| `managed-session-completion` | default-on | Enrolling new and observed sessions in managed work episodes, the Board's Session history with Resume and Complete, Complete in place of Kill for an enrolled session, recovery diffs and guarded checkout return for ended episodes. Off, no new episode is enrolled and Kill is offered as before; enrolled episodes and their return obligations are kept and still processed | [Managed session completion](#managed-session-completion) |
 | `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `workflow-session-recovery` | preview | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session-preview) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
@@ -375,9 +424,9 @@ authority require an operator. Each new feature flag declares its session policy
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
-| `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
+| `resident-card-names` | default-on | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
 | `workflow-persona-model-fallback` | preview | Continue a workflow Persona review on Codex after Claude account usage exhaustion, including eligible blocked submissions | [Workflows](workflows.md) |
-| `resident-model-fallback` | preview | The fallback harness, model and effort in the resident profile editor, the launch-time move to the fallback when the primary harness is missing or signed out, and the mid-run move when the primary reports usage exhaustion. Off, a stored fallback is kept but ignored at launch and turn end; a run already on its fallback keeps its chip and still returns to its primary | [Residents](residents.md#model-fallback-preview) |
+| `resident-model-fallback` | default-on | The fallback harness, model and effort in the resident profile editor, the launch-time move to the fallback when the primary harness is missing or signed out, and the mid-run move when the primary reports usage exhaustion. Off, a stored fallback is kept but ignored at launch and turn end; a run already on its fallback keeps its chip and still returns to its primary | [Residents](residents.md#model-fallback) |
 | `voice` | preview | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, the Setup panel's Voice family, and [voice practice](voice.md#voice-practice) (`#/voice/practice`, its tour rows and its start route; its stop route stays open). A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
 | `voice-local-holds` | default-on | The macOS desktop sends dedicated Push-to-talk edges to its native listener over stdin. The daemon checks the completed hold against its current capture grant. | [Voice addressing](voice.md#direct-push-to-talk) |
 | `voice-first-preview-hold` | preview | The `firstPreviewVoicedMs` field of the Always-on listener directive, which makes the macOS listener hold a phrase's first live words, in the transcript overlay and a focused editor's dictation preview, until it holds 300 ms of voiced audio. Final decoding, routing, delivery, Push-to-talk and the overlay's expiry are unchanged. Turning it off or on is a live directive edit that keeps the open microphone | [Voice addressing](voice.md#first-preview-hold-preview) |
@@ -446,8 +495,15 @@ dispatched, the run blocks before that reviewer can access the checkout. Publish
 and audit history remain readable. Publish a new workflow version after granting or
 removing read access. [Workflow instructions](workflows.md#give-a-persona-read-access-to-the-submitted-checkout)
 
-**Managed session completion** (`managed-session-completion`) preserves eligible work
-episodes across unexpected exits. The Board's Session history offers Resume or Complete.
+## Managed session completion
+
+**Managed session completion** (`managed-session-completion`) is on by default. It preserves
+eligible work episodes across unexpected exits. The Board's Session history offers Resume or Complete.
+It is no longer opt-in: an installation that never chose it gets it on upgrade, an explicit off
+stays off. Enable all and Alpha updates no longer decide it; as for every flag under Advanced,
+only Enable all's **Turn them on too** clears a stored off. A session that is already
+running enrolls the next time the daemon observes it, with no restart, and an enrolled session
+offers Complete in place of Kill. Turn it off under **Settings > Feature flags > Advanced**.
 Residents are the exception: they ship nothing, so Mission Control reopens or relaunches them itself
 ([after an unexpected exit](residents.md#after-an-unexpected-exit)) rather than leaving them in Session history.
 The history API includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
@@ -456,7 +512,7 @@ The original conversation and directory grants, including directories attached w
 History Resume uses the latest observed model and permission settings for the same conversation. If the source, task binding or directory grants change during preparation, retry Resume from history. A queued terminal rechecks the saved directory identities before starting the agent.
 Live and history confirmations show the last PR state observed for that episode. A task completion inferred from an idle session remains provisional and can reopen when work resumes. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,
 review the updated confirmation and submit it again. End without shipping leaves unresolved dependencies waiting. A stop or resume whose
-outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes.
+outcome is uncertain remains pending. Turning the flag off preserves enrolled episodes.
 Continue in terminal carries the same episode, its delivery status and its Complete action to the verified terminal successor. If an enrolled
 session later gains a task, its attached checkouts still pass through the provider admission check.
 Production checkout providers lack guarded recovery admission because none can prove write
@@ -470,7 +526,7 @@ with the precise reason and a **Retry return** action. See
 [recovery diffs](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions) and
 [guarded return](worktrees-and-checks.md#guarded-return-of-ended-managed-checkouts). Already
 enrolled episodes keep their return obligations, and those obligations keep being processed, after
-the preview is disabled.
+the flag is turned off.
 
 When discovery reports a recorded runtime PID as a zombie, the process has exited.
 History can verify its departure while its parent still has to reap it. A verified host reboot also

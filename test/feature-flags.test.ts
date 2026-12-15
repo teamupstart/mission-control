@@ -79,6 +79,29 @@ test("Enterprise package recommendations stay a preview: off on an untouched ins
   assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: { [id]: false } }), false);
 });
 
+// Graduated together in December 2026: an untouched install gets each, an explicit off keeps it
+// off, and none of them is opt-in any more. See docs/feature-flags.md#five-previews-on-by-default.
+for (const id of [
+  "managed-session-completion", registry.LEASE_OWNED_SLOT_STATE_FLAG_ID, registry.LEFTOVER_CHECKOUTS_FLAG_ID,
+  registry.RESIDENT_CARD_NAMES_FLAG_ID, registry.RESIDENT_MODEL_FALLBACK_FLAG_ID,
+] as const) {
+  test(`${id} defaults on for an untouched install and an explicit off stays off`, () => {
+    const flag = (registry.FEATURE_FLAGS as readonly FeatureFlagDefinition[]).find((entry) => entry.id === id);
+    assert.equal(flag?.stage, "default-on");
+    assert.equal(flag?.optIn, undefined, "a default-on flag carries no opt-in marker");
+    assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), true, "no stored choice resolves on");
+    for (const enableAll of [false, true]) {
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false, "an explicit off wins");
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: {} }), true, "Enable all does not decide it");
+    }
+    assert.deepEqual(explicitlyDisabledFeatureFlags({ enableAll: false, overrides: { [id]: false } }).map((entry) => entry.id), [id]);
+    // Enable all with "Turn them on too" clears the stored off, as for every flag under Advanced.
+    const cleared = applyFeatureFlagIntent({ enableAll: false, overrides: { [id]: false } }, { kind: "master", enabled: true, enableDisabled: true });
+    assert.ok(cleared.ok);
+    assert.equal(resolveFeatureFlag(id, cleared.config), true);
+  });
+}
+
 test("resolution: explicit choice, stage, then master; unknown ids stay off", () => {
   for (const flag of definitions) for (const enableAll of [false, true]) {
     for (const override of [undefined, false, true]) {

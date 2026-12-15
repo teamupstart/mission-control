@@ -241,14 +241,16 @@ export function BacklogDeleteModalView({
             <dt>Destination</dt>
             <dd>
               {externalUrl ? (
-                <a
-                  className="source-provenance-link"
-                  href={externalUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {destinationLabel}
-                </a>
+                <Tooltip label={`Open ${destinationLabel} in a new tab`}>
+                  <a
+                    className="source-provenance-link"
+                    href={externalUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {destinationLabel}
+                  </a>
+                </Tooltip>
               ) : (
                 destinationLabel
               )}
@@ -265,14 +267,16 @@ export function BacklogDeleteModalView({
         {inspectionError && (
           <div className="backlog-delete-callout is-error" role="alert">
             <p>{inspectionError}</p>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={onRecheck}
-              disabled={busy !== null || loadingInspection}
-            >
-              Re-check source
-            </button>
+            <Tooltip label="Retry inspecting the linked task source">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={onRecheck}
+                disabled={busy !== null || loadingInspection}
+              >
+                Re-check source
+              </button>
+            </Tooltip>
           </div>
         )}
 
@@ -313,14 +317,16 @@ export function BacklogDeleteModalView({
                   {inspection.unsupportedReason ??
                     "The upstream source is currently unavailable."}
                 </p>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={onRecheck}
-                  disabled={busy !== null || loadingInspection}
-                >
-                  Re-check source
-                </button>
+                <Tooltip label="Re-check whether the linked task source is available">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={onRecheck}
+                    disabled={busy !== null || loadingInspection}
+                  >
+                    Re-check source
+                  </button>
+                </Tooltip>
               </div>
             )}
 
@@ -335,22 +341,24 @@ export function BacklogDeleteModalView({
                   jira.transitions.length > 0 ? (
                     <label className="field" htmlFor={jiraTransitionSelectId}>
                       <span className="field-label">Jira transition</span>
-                      <select
-                        id={jiraTransitionSelectId}
-                        className="field-input"
-                        value={jiraTransitionId}
-                        onChange={(e) => onJiraTransitionIdChange(e.target.value)}
-                        disabled={busy !== null}
-                      >
-                        <option value="">Select a transition…</option>
-                        {jira.transitions.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.to && t.to.toLowerCase() !== t.name.toLowerCase()
-                              ? `${t.name} (to ${t.to})`
-                              : t.name}
-                          </option>
-                        ))}
-                      </select>
+                      <Tooltip label="Choose which Jira workflow transition to run on retry">
+                        <select
+                          id={jiraTransitionSelectId}
+                          className="field-input"
+                          value={jiraTransitionId}
+                          onChange={(e) => onJiraTransitionIdChange(e.target.value)}
+                          disabled={busy !== null}
+                        >
+                          <option value="">Select a transition…</option>
+                          {jira.transitions.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.to && t.to.toLowerCase() !== t.name.toLowerCase()
+                                ? `${t.name} (to ${t.to})`
+                                : t.name}
+                            </option>
+                          ))}
+                        </select>
+                      </Tooltip>
                     </label>
                   ) : (
                     <p className="field-hint">
@@ -395,9 +403,11 @@ export function BacklogDeleteModalView({
               <p className="field-hint">
                 Verify{" "}
                 {externalUrl ? (
-                  <a className="source-provenance-link" href={externalUrl} target="_blank" rel="noreferrer">
-                    {externalId}
-                  </a>
+                  <Tooltip label={`Open ${externalId} upstream to check its current state`}>
+                    <a className="source-provenance-link" href={externalUrl} target="_blank" rel="noreferrer">
+                      {externalId}
+                    </a>
+                  </Tooltip>
                 ) : (
                   externalId
                 )}{" "}
@@ -416,14 +426,16 @@ export function BacklogDeleteModalView({
                 </p>
                 {(inspection.reasonCode === "upstream_error" ||
                   inspection.reasonCode === "credentials_unavailable") && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    onClick={onRecheck}
-                    disabled={busy !== null || loadingInspection}
-                  >
-                    Re-check source
-                  </button>
+                  <Tooltip label="Re-check whether this task source can close the item now">
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={onRecheck}
+                      disabled={busy !== null || loadingInspection}
+                    >
+                      Re-check source
+                    </button>
+                  </Tooltip>
                 )}
               </div>
             )}
@@ -431,13 +443,15 @@ export function BacklogDeleteModalView({
             {inspection?.supported && (
               <div className="backlog-delete-choice">
                 <label className="backlog-delete-checkbox" htmlFor={checkboxId}>
-                  <input
-                    id={checkboxId}
-                    type="checkbox"
-                    checked={closeUpstream}
-                    onChange={(e) => onCloseUpstreamChange(e.target.checked)}
-                    disabled={busy !== null}
-                  />
+                  <Tooltip label="Opt in to close or resolve the linked upstream item alongside deleting this local task">
+                    <input
+                      id={checkboxId}
+                      type="checkbox"
+                      checked={closeUpstream}
+                      onChange={(e) => onCloseUpstreamChange(e.target.checked)}
+                      disabled={busy !== null}
+                    />
+                  </Tooltip>
                   <span>
                     {isJira
                       ? `Also resolve Jira issue ${externalId}`
@@ -455,18 +469,20 @@ export function BacklogDeleteModalView({
                     {github && (
                       <label className="field" htmlFor={ghReasonId}>
                         <span className="field-label">GitHub close state</span>
-                        <select
-                          id={ghReasonId}
-                          className="field-input"
-                          value={githubCloseReason}
-                          onChange={(e) =>
-                            onGithubCloseReasonChange(e.target.value as GithubDeleteCloseReason)
-                          }
-                          disabled={busy !== null}
-                        >
-                          <option value="not-planned">Not planned</option>
-                          <option value="completed">Completed</option>
-                        </select>
+                        <Tooltip label="Choose whether GitHub marks the issue closed as not planned or completed">
+                          <select
+                            id={ghReasonId}
+                            className="field-input"
+                            value={githubCloseReason}
+                            onChange={(e) =>
+                              onGithubCloseReasonChange(e.target.value as GithubDeleteCloseReason)
+                            }
+                            disabled={busy !== null}
+                          >
+                            <option value="not-planned">Not planned</option>
+                            <option value="completed">Completed</option>
+                          </select>
+                        </Tooltip>
                       </label>
                     )}
 
@@ -488,26 +504,28 @@ export function BacklogDeleteModalView({
                           jira.transitions.length > 0 ? (
                             <label className="field" htmlFor={jiraTransitionSelectId}>
                               <span className="field-label">Jira transition</span>
-                              <select
-                                id={jiraTransitionSelectId}
-                                className="field-input"
-                                value={jiraTransitionId}
-                                onChange={(e) => onJiraTransitionIdChange(e.target.value)}
-                                disabled={busy !== null}
-                              >
-                                <option value="">
-                                  {jira.alreadyClosed
-                                    ? `Keep current status (${jira.currentStatus ?? "already closed"})`
-                                    : "Select a transition…"}
-                                </option>
-                                {jira.transitions.map((t) => (
-                                  <option key={t.id} value={t.id}>
-                                    {t.to && t.to.toLowerCase() !== t.name.toLowerCase()
-                                      ? `${t.name} (to ${t.to})`
-                                      : t.name}
+                              <Tooltip label="Choose which Jira workflow transition to apply to the issue">
+                                <select
+                                  id={jiraTransitionSelectId}
+                                  className="field-input"
+                                  value={jiraTransitionId}
+                                  onChange={(e) => onJiraTransitionIdChange(e.target.value)}
+                                  disabled={busy !== null}
+                                >
+                                  <option value="">
+                                    {jira.alreadyClosed
+                                      ? `Keep current status (${jira.currentStatus ?? "already closed"})`
+                                      : "Select a transition…"}
                                   </option>
-                                ))}
-                              </select>
+                                  {jira.transitions.map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.to && t.to.toLowerCase() !== t.name.toLowerCase()
+                                        ? `${t.name} (to ${t.to})`
+                                        : t.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </Tooltip>
                             </label>
                           ) : !jira.alreadyClosed ? (
                             <p className="backlog-delete-callout is-warn" role="status">
@@ -578,86 +596,102 @@ export function BacklogDeleteModalView({
       <footer className="modal-foot">
         {inRecovery ? (
           <>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={onDismissRecovery}
-              disabled={busy !== null}
-            >
-              {busy === "dismiss" ? "Keeping…" : "Keep task"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger-ghost"
-              onClick={onDeleteLocalOnly}
-              disabled={busy !== null}
-            >
-              {busy === "local" ? "Deleting…" : "Delete local task only"}
-            </button>
+            <Tooltip label="Dismiss this recovery notice and keep the task in your backlog">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={onDismissRecovery}
+                disabled={busy !== null}
+              >
+                {busy === "dismiss" ? "Keeping…" : "Keep task"}
+              </button>
+            </Tooltip>
+            <Tooltip label="Delete the local backlog task without sending another upstream request">
+              <button
+                type="button"
+                className="btn btn-danger-ghost"
+                onClick={onDeleteLocalOnly}
+                disabled={busy !== null}
+              >
+                {busy === "local" ? "Deleting…" : "Delete local task only"}
+              </button>
+            </Tooltip>
             <span className="actions-spacer" />
             {recovery.status === "unknown" &&
               recovery.commentState === "unknown" &&
               recovery.closeState === "pending" && (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => onSubmitClose("skip-comment")}
-                  disabled={!canConfirmClose}
-                >
-                  Close without re-commenting
-                </button>
+                <Tooltip label="Close the upstream item without re-posting the comment, then delete the local task">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => onSubmitClose("skip-comment")}
+                    disabled={!canConfirmClose}
+                  >
+                    Close without re-commenting
+                  </button>
+                </Tooltip>
               )}
             {recovery.status === "unknown" &&
               recovery.closeState === "unknown" &&
               recovery.commentState === "pending" &&
               Boolean(recovery.reasonText) && (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => onSubmitClose("skip-close")}
-                  disabled={!canConfirmClose}
-                >
-                  Post reason &amp; delete
-                </button>
+                <Tooltip label="Post your reason comment without repeating the close, then delete the local task">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => onSubmitClose("skip-close")}
+                    disabled={!canConfirmClose}
+                  >
+                    Post reason &amp; delete
+                  </button>
+                </Tooltip>
               )}
-            <button
-              type="button"
-              className="btn btn-danger"
-              onClick={() => onSubmitClose("default")}
-              disabled={!canConfirmClose}
-            >
-              {retryButtonLabel()}
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={onClose}
-              disabled={busy !== null}
-            >
-              Cancel
-            </button>
-            <span className="actions-spacer" />
-            {closeUpstream && inspection?.supported ? (
+            <Tooltip label="Retry the remaining upstream step and delete the local task once confirmed">
               <button
                 type="button"
                 className="btn btn-danger"
                 onClick={() => onSubmitClose("default")}
                 disabled={!canConfirmClose}
               >
-                {closeActionLabel()}
+                {retryButtonLabel()}
               </button>
-            ) : (
+            </Tooltip>
+          </>
+        ) : (
+          <>
+            <Tooltip label="Cancel deletion and keep the task in your backlog">
               <button
                 type="button"
-                className="btn btn-danger"
-                onClick={onDeleteLocalOnly}
+                className="btn btn-ghost"
+                onClick={onClose}
                 disabled={busy !== null}
               >
-                {busy === "local" ? "Deleting…" : "Delete local task"}
+                Cancel
               </button>
+            </Tooltip>
+            <span className="actions-spacer" />
+            {closeUpstream && inspection?.supported ? (
+              <Tooltip label="Apply the selected upstream update and delete the local backlog task">
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => onSubmitClose("default")}
+                  disabled={!canConfirmClose}
+                >
+                  {closeActionLabel()}
+                </button>
+              </Tooltip>
+            ) : (
+              <Tooltip label="Delete the task from your Mission Control backlog without changing the source">
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={onDeleteLocalOnly}
+                  disabled={busy !== null}
+                >
+                  {busy === "local" ? "Deleting…" : "Delete local task"}
+                </button>
+              </Tooltip>
             )}
           </>
         )}

@@ -3679,13 +3679,15 @@ function DispatchModal({
                   `Could not finish closing ${editing.sourceClose.externalId}.`}
               </span>
             </div>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => setDeleteConfirmOpen(true)}
-            >
-              Finish or retry…
-            </button>
+            <Tooltip label="Open recovery options to retry, finish deleting locally, or keep the task">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setDeleteConfirmOpen(true)}
+              >
+                Finish or retry…
+              </button>
+            </Tooltip>
           </div>
         )}
         {/* The brief leads: repo and task are the dispatch, everything below them is a

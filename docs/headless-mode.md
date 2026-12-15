@@ -124,7 +124,7 @@ nothing is changed:
 | Code | Status | When |
 | --- | --- | --- |
 | `stale` | 409 | The offer was read at an earlier stop, or the run was fixed elsewhere since. Read the inbox again. |
-| `not_offered` | 403, 404 | The fix, run or request id is not on offer for this run and task. |
+| `not_offered` | 403, 404, 409 | The fix, run or request id is not on offer for this run and task. A 409 means the request id already ran a different fix, or belongs to another task or session. |
 | `dashboard_only` | 403 | The fix needs the dashboard. |
 | `outside_repository` | 403 | The task is not in the calling session's repository. |
 | `bad_count` | 400 | A grant's `rounds` is not a whole number from `min` to `max`. |

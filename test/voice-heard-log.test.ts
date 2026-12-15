@@ -37,9 +37,9 @@ let clock = START;
 let enabled = true;
 let roster = [{ name: "Sidekick" }, { name: "Steve" }];
 
-function makeLog(options: { maxEntries?: number; mode?: HeardCaptureMode | null } = {}) {
-  return new VoiceHeardLog({ enabled: () => enabled, roster: () => roster, mode: () => options.mode ?? "always-on",
-    now: () => clock, ...(options.maxEntries && { maxEntries: options.maxEntries }) });
+function makeLog(options: { maxEntries?: number; mode?: HeardCaptureMode | null; walRetryMs?: number } = {}) {
+  return new VoiceHeardLog({ ...options, enabled: () => enabled, roster: () => roster,
+    mode: () => options.mode ?? "always-on", now: () => clock });
 }
 
 /** Recently heard with the log behind it, as the voice routes wire them. */
@@ -391,8 +391,8 @@ test("with the log off nothing is inserted or updated, and rows saved earlier st
   assert.equal(log.list().entries[0]?.outcome, "sent");
 });
 
-test("Clear deletes every entry, a later card change writes nothing back, and no text is left on disk", () => {
-  const log = makeLog();
+test("Clear deletes every entry, a later card change writes nothing back, and no text is left on disk", async t => {
+  const log = makeLog({ walRetryMs: 10 });
   const heard = heardWith(log);
   const marker = `quartz heron ${serial}`;
   const settling = entry(`Steve, check the build ${marker}`, { outcome: "pending" });
@@ -411,6 +411,8 @@ test("Clear deletes every entry, a later card change writes nothing back, and no
   heard.recordCard(card(settling.id, "sent"));
   assert.equal(onDisk().length, 0);
   assert.equal(log.status().stored, 0);
+  // A concurrent checkpoint can make TRUNCATE return busy. Let Clear's retry empty the WAL.
+  await t.waitFor(() => assert.equal(statSync(join(home, "harness.db-wal")).size, 0), { timeout: 5_000 });
   assert.deepEqual(holding(), []);
 });
 

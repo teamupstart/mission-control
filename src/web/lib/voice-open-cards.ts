@@ -12,7 +12,7 @@ export const VoiceAnswersContext = createContext<{ planFormsByVoice?: boolean; a
 
 /** Read the drawn cards in the top overlay, including keyboard focus. Supersede stale requests;
  * per-window revisions also order writes that reach the daemon after a timeout. */
-export function useVoiceOpenCards(windowId: string | undefined, dashboard: boolean, targets?: () => string[]): void {
+export function useVoiceOpenCards(windowId: string | undefined, dashboard: boolean, targets?: () => Pick<OpenCardsReport, "formTargets" | "inboxGeneration">): void {
   const forms = useRef(targets);
   useLayoutEffect(() => {
     forms.current = targets;
@@ -76,7 +76,7 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
         focused = hasFocus;
         clock.focusAtUs = Math.max(clock.focusAtUs + 1, Math.round((clock.timeOrigin + performance.now()) * 1000));
       }
-      const payload: OpenCardsReport = { windowId, formTargets: dashboard ? forms.current?.() : undefined, dictationTarget, focused: hasFocus, cards: dashboard ? drawnVoiceCards() : [] };
+      const payload: OpenCardsReport = { windowId, ...(dashboard && forms.current?.()), dictationTarget, focused: hasFocus, cards: dashboard ? drawnVoiceCards() : [] };
       const state = voiceReplyState(payload);
       if (state !== observed?.state) observed = state ? { state, at: performance.now(), id: ++clock.revision } : undefined;
       const body = JSON.stringify(payload);

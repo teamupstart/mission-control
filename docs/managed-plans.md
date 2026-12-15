@@ -256,6 +256,12 @@ only the settled answer, so `publish_plan`, the workflow freeze and Local Plan V
 unchanged. The receipt is not approval: the agent ends its turn, and the answer message names the
 plan and revision it approved or did not. A withdrawn or dismissed form never approves.
 
+With [Voice form fill](voice.md#filling-an-inbox-answer), say “Approve all future bundles for this task”
+on its own when the checkbox is visible. Voice checks the box, announces the change and
+stops any pending send. Repeating the command keeps it checked. You can uncheck it by hand.
+Choose the current approval and submit separately. The five-second voice authorization
+starts after the countdown or explicit send has finished waiting for corrections.
+
 The final-bundle form also offers **Approve all future bundles for this task** beside
 Submit. When the operator approves the bundle with it checked, the daemon records a standing
 approval for the task. Choosing **Needs revision** with it checked records nothing. Every later final-bundle request for that task is then approved at creation,

@@ -216,6 +216,18 @@ test("open findings on a live-posted review earn a nudge", () => {
   assert.match(d.payload, /Do NOT open a new pull request/);
 });
 
+test("a session holding on a plan form the operator snoozed is not handed its PR feedback, though its bucket reads idle", () => {
+  // Not amber and not needs-you, but its agent is stopped on an unapproved plan.
+  for (const findings of [false, true]) {
+    const session = mkSession({ inspector: inspector({ open: 2 }), snoozedPlanForms: 1 });
+    const held = decide({ session, bucket: "idle", ...(findings ? {} : { findings: undefined }) });
+    assert.equal(held.kind, "skip", findings ? "after the read" : "before the read");
+    assert.equal(held.kind === "skip" ? held.why : "", "the session is holding on a plan you snoozed");
+  }
+  // Control: the same session with nothing snoozed earns the nudge.
+  assert.equal(decide({ session: mkSession({ inspector: inspector({ open: 2 }), snoozedPlanForms: 0 }) }).kind, "nudge");
+});
+
 test("a nudge that includes findings asks for them first, and stamps nothing", () => {
   // The decision stays zero-I/O: with no findings read yet it cannot build a payload that
   // carries their text, so it says the read is needed and leaves the mark alone.

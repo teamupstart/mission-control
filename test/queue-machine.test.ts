@@ -1713,6 +1713,18 @@ test("a blocked session holds its queue whole: no wrap-up ask until the blocker 
   assert.equal(tick({ session: { blocker: null }, items: [mkItem({ state: "verified" })] }).kind, "ask-wrapup");
 });
 
+test("a session holding on a plan form the operator snoozed holds its queue whole, though its bucket reads idle", () => {
+  // A snoozed plan form is in neither count, so the bucket is idle; its plan is unapproved, so no
+  // next item is sent and no wrap-up is asked for.
+  const held = { pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 1 };
+  assert.deepEqual(tick({ session: held, bucket: "idle", mayActLive: true, items: [mkItem({ state: "queued" })] }), { kind: "none" });
+  assert.deepEqual(tick({ session: held, bucket: "idle", items: [mkItem({ state: "verified" })] }), { kind: "none" });
+  // Control: the same session with nothing snoozed sends the next item and asks to wrap up.
+  const unheld = { ...held, snoozedPlanForms: 0 };
+  assert.equal(tick({ session: unheld, bucket: "idle", mayActLive: true, items: [mkItem({ state: "queued" })] }).kind, "send");
+  assert.equal(tick({ session: unheld, bucket: "idle", items: [mkItem({ state: "verified" })] }).kind, "ask-wrapup");
+});
+
 test("a session awaiting its own background process holds its queue until its deadline", () => {
   const awaiting = { id: "aw-fixture", what: "CI checks on PR #1612", wakeSource: "command" as const, expectedBy: NOW + 60_000, referenceUrl: null, details: null, startedAt: 1, updatedAt: 1 };
   assert.deepEqual(tick({ session: { awaiting }, items: [mkItem({ state: "verified" })] }), { kind: "none" });

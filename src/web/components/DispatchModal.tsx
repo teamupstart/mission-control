@@ -1,6 +1,8 @@
+import { VoiceFormSubmission } from "./VoiceFormSubmission.tsx";
 import { dispatchForm, dispatchOperation, dispatchOperations, dispatchSubmissionDigest, dispatchVoiceAction,
   type DispatchOperation, type DispatchClaimBinding } from "@shared/voice-form-targets.ts";
-import { useVoiceFormAdapter, type VoiceFormClient, type VoiceFormSubmissionFeedback } from "../lib/voice-forms.ts";
+import { useVoiceFormAdapter, type VoiceFormClient } from "../lib/voice-forms.ts";
+import { dispatchVoiceEfforts, spokenDispatchEffort, spokenDispatchModel } from "../lib/voice-dispatch-selection.ts";
 import { PinnedPlanChange, type PinnedPlanSelection } from "./PinnedPlanChange.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { managedPlanPreview, type TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
@@ -1398,7 +1400,7 @@ function DispatchModal({
   /** Live Personas, for the Advanced fold's Persona choice. */
   personas?: PersonaView[];
 }): React.JSX.Element {
-  const { resolve: resolveModels } = useHarnessModelCatalogs();
+  const { resolve: resolveModels, snapshot: modelCatalog } = useHarnessModelCatalogs();
   /**
    * The mode's own inputs, unpacked once.
    *
@@ -1953,6 +1955,22 @@ function DispatchModal({
     provisional: ProvisionalWorkflow | null;
     dependencies: StashedDependencies;
   } | null>(null);
+  // Model and Effort versions live in the form adapter. Keep the native
+  // harness overrides alongside them so retracting a preview can restore the crew.
+  const voiceCrewUndo = useRef<{
+    preview: string;
+    fields: Pick<DispatchDraft, "agent" | "agentPinned" | "model" | "effort" | "advisorModel">;
+  } | null>(null);
+
+  function editVoiceCrew(field?: "model" | "effort") {
+    // A manual choice can change the harness or the model an outstanding effort refers to.
+    voiceCrewUndo.current = null;
+    if (field) formClient?.edited(field, [field === "model" ? "effort" : "model"]);
+    else {
+      formClient?.edited("model");
+      formClient?.edited("effort");
+    }
+  }
 
   function update(patch: Partial<DispatchDraft>): void {
     const saved = kindUndo.current;
@@ -2063,6 +2081,7 @@ function DispatchModal({
    */
   function selectKind(kind: TaskKind): void {
     formClient?.edited("kind");
+    editVoiceCrew();
     update(kindChanges(kind));
   }
 
@@ -2318,6 +2337,7 @@ function DispatchModal({
       // And identical to the Agent `<select>`'s, `overridesForAgent` and all - including its
       // guard, which is what keeps confirming the current harness from dropping anything.
       commit: () => {
+        editVoiceCrew();
         update({ agent: a, agentPinned: true, ...overridesForAgent(a) });
       },
       ...(managedPipeline
@@ -3149,6 +3169,8 @@ function DispatchModal({
         { id: "kind", ...fields.kind, value: draft.kind,
           options: offeredKinds.map(id => ({ id, label: TASK_KIND_INFO[id].label })) },
         { id: "labels", ...fields.labels, value: draft.labels },
+        { id: "model", ...fields.model, value: `${draft.agent}: ${draft.model || "Default"}` },
+        { id: "effort", ...fields.effort, value: draft.effort ? `Selected: ${draft.effort}` : "Inherited" },
       ];
     },
     actions() {
@@ -3166,7 +3188,7 @@ function DispatchModal({
     async submit(action, authorize) {
       if (dispatchForm.acceptsAction(action)) await submit(action.operation, authorize);
     },
-    apply(changes, speech, preview) {
+    apply(changes, speech, preview, uncertain) {
       const patch: Partial<DispatchDraft> = {};
       const refused: string[] = [];
       const repository = changes.repository;
@@ -3204,9 +3226,10 @@ function DispatchModal({
           Object.assign(patch, saved.fields, { kind });
         } else if (kind !== draft.kind) {
           if (preview && kindUndo.current?.preview !== preview) {
-            const { workflowId, dependencies, agent, model, effort, advisorModel } = draft;
+            const { workflowId, dependencies, agent, agentPinned, model, effort, advisorModel } = draft;
+            const crew = voiceCrewUndo.current?.preview === preview ? voiceCrewUndo.current.fields : undefined;
             kindUndo.current = {
-              preview, fields: { workflowId, dependencies, agent, model, effort, advisorModel },
+              preview, fields: { workflowId, dependencies, agent, agentPinned, model, effort, advisorModel, ...crew },
               workflow: stashedWorkflowId.current, provisional: provisionalWorkflow.current,
               dependencies: stashedDependencies.current,
             };
@@ -3218,6 +3241,22 @@ function DispatchModal({
         delete patch.repoRoot;
         refused.push("repository");
       }
+      if (speech === null) {
+        const undo = voiceCrewUndo.current;
+        if (undo && undo.preview === preview) {
+          voiceCrewUndo.current = null;
+          const { agent, agentPinned, model, effort, advisorModel } = undo.fields;
+          if (changes.model !== undefined) {
+            patch.agent ??= agent;
+            patch.agentPinned ??= agentPinned;
+            patch.model ??= model;
+            patch.advisorModel ??= advisorModel;
+          }
+          if (changes.effort !== undefined) patch.effort ??= effort;
+        }
+      } else if (changes.model !== undefined || changes.effort !== undefined) {
+        refused.push(...applySpokenCrew(patch, changes, speech, preview, uncertain ?? []));
+      }
       if (Object.keys(patch).length) writeDraft(patch);
       return refused;
     },
@@ -3225,6 +3264,51 @@ function DispatchModal({
       if (fields.includes("labels")) setDetailsOpen(true);
     },
   });
+
+  function applySpokenCrew(
+    patch: Partial<DispatchDraft>,
+    changes: { model?: unknown; effort?: unknown },
+    speech: string,
+    preview: string | undefined,
+    uncertain: readonly string[],
+  ): string[] {
+    const requested = Object.keys(changes).filter(id => id === "model" || id === "effort");
+    const next = { ...draft, ...patch };
+    if (TASK_KIND_BEHAVIOR[next.kind].launch !== "harness") return requested;
+    const kindAgent = defaults && !next.agentPinned ? taskKindAgent(defaults, next.kind) : next.agent;
+    const baseAgent = baseSelectableAgents.includes(kindAgent) ? kindAgent : next.agent;
+    const modelAgents = modelCatalog.phase === "loading" ? [] : baseSelectableAgents;
+    const selection = changes.model !== undefined
+      ? spokenDispatchModel(changes.model, speech, baseAgent, modelAgents, resolveModels) : undefined;
+    if (changes.model !== undefined && !selection) return requested;
+    if (uncertain.includes("model") || uncertain.includes("effort")) return requested;
+
+    const agent = selection?.agent ?? baseAgent;
+    const model = selection?.model ?? (agent === next.agent ? next.model : "");
+    const effectiveModel = defaults ? launchModelFor(defaults, agent, next.kind, model || null, null) : model || null;
+    const previousEffort = agent === next.agent ? next.effort : "";
+    const effort = changes.effort !== undefined
+      ? spokenDispatchEffort(changes.effort, speech, agent, effectiveModel, resolveModels) : previousEffort;
+    // Apply an explicitly requested pair together. Also keep a prior effort pin
+    // when a model-only correction would make it invalid on the same harness.
+    if (effort === undefined) return requested;
+    if (effort && !dispatchVoiceEfforts(agent, effectiveModel, resolveModels).includes(effort)) return ["model"];
+    if (preview && voiceCrewUndo.current?.preview !== preview) {
+      const { agent, agentPinned, model, effort, advisorModel } = draft;
+      voiceCrewUndo.current = { preview, fields: { agent, agentPinned, model, effort, advisorModel } };
+    }
+    const agentPinned = next.agentPinned || Boolean(selection?.model && model !== next.model) || agent !== baseAgent;
+    Object.assign(patch, overridesForAgent(agent), { agent, agentPinned, model, effort });
+    return [];
+  }
+
+  function selectModelOrEffort(field: "model" | "effort", patch: Pick<Partial<DispatchDraft>, "model" | "effort">) {
+    editVoiceCrew(field);
+    // A pending voice Kind change may still land. It cannot clear a newer
+    // manual override by making the draft follow a different harness default.
+    update(voiceFill?.status === "processing" ? { ...patch, agentPinned: true } : patch);
+  }
+
   const uncertain = (id: string) => voiceFill?.unsure.includes(id) || undefined;
   // The brief - repo, title, task - is shared by both modes but arranged differently:
   // Single leads repo-then-task with the title folded into Backlog details, Ensemble puts
@@ -3489,11 +3573,11 @@ function DispatchModal({
           {!draft.voiceWrite && !voiceFill.submission && voiceFill.status !== "manual" && <span>Submit manually or say “send it”.</span>}
           {voiceFill.model && <small>{voiceFill.model}</small>}
           {voiceFill.unsure.length > 0 && <span className="dispatch-voice-warning">Check {voiceFill.unsure.map(id =>
-            ({ repository: "Repo", labels: "Labels", intent: "Task", kind: "Kind" })[id]).join(", ")}.</span>}
+            ({ repository: "Repo", labels: "Labels", intent: "Task", kind: "Kind", model: "Model", effort: "Effort" })[id]).join(", ")}.</span>}
         </div>
       )}
       {voiceFill?.submission && (
-        <VoiceDispatchSubmission value={voiceFill.submission} stopRef={voiceStop} stop={() => formClient?.stop()} />
+        <VoiceFormSubmission target="Dispatch" value={voiceFill.submission} stopRef={voiceStop} stop={() => formClient?.stop()} />
       )}
       {draft.voiceWrite?.status === "unknown" && (
         <p className="dispatch-error" role="alert">
@@ -3626,6 +3710,7 @@ function DispatchModal({
                         // While the pass is asking this question, using the control it is
                         // about answers it - the same write, and the pass moves on.
                         if (guidedTakeValue("harness", agent)) return;
+                        editVoiceCrew();
                         update({ agent, agentPinned: true, ...overridesForAgent(agent) });
                       }}
                     >
@@ -3683,7 +3768,7 @@ function DispatchModal({
               </label>
               {guidedPickerFor("kind", KIND_FIELD_TIP)}
             </div>
-            <label className={`field${guidedDim}`}>
+            <label data-voice-unsure={uncertain("model")} className={`field${guidedDim}`}>
               <span className="field-label">Model</span>
               <Tooltip label={tourDemo
                 ? "The model this tour launches with"
@@ -3694,7 +3779,7 @@ function DispatchModal({
                   className="field-input"
                   value={draft.model}
                   disabled={!usesHarness || Boolean(tourDemo)}
-                  onChange={(e) => update({ model: e.target.value })}
+                  onChange={(e) => selectModelOrEffort("model", { model: e.target.value })}
                 >
                   {tourDemo ? (
                     <option value={draft.model}>{draft.model}</option>
@@ -3710,7 +3795,7 @@ function DispatchModal({
                 </select>
               </Tooltip>
             </label>
-            <label className={`field${guidedDim}`}>
+            <label data-voice-unsure={uncertain("effort")} className={`field${guidedDim}`}>
               <span className="field-label">Effort</span>
               <Tooltip label={managedPipeline
                 ? "The Engineer host uses this harness's configured default; Conductor owns downstream effort selection"
@@ -3719,7 +3804,7 @@ function DispatchModal({
                   className="field-input"
                   value={draft.effort}
                   disabled={!usesHarness}
-                  onChange={(e) => update({ effort: e.target.value as ThinkingLevel | "" })}
+                  onChange={(e) => selectModelOrEffort("effort", { effort: e.target.value as ThinkingLevel | "" })}
                   aria-label={`Effort for dispatched ${AGENT_IDENTITY[draft.agent].label} session`}
                 >
                 <option value="">
@@ -4427,48 +4512,6 @@ function DispatchModal({
         )}
       </footer>
     </Overlay>
-  );
-}
-
-function VoiceDispatchSubmission({ value, stopRef, stop }: {
-  value: VoiceFormSubmissionFeedback; stopRef: React.Ref<HTMLButtonElement>; stop: () => void;
-}) {
-  const [now, setNow] = useState(() => performance.now());
-  const seconds = value.until === undefined ? 0 : Math.max(0, Math.ceil((value.until - now) / 1000));
-  useEffect(() => {
-    if (value.until === undefined) return;
-    setNow(performance.now());
-    const timer = window.setInterval(() => {
-      const current = performance.now();
-      setNow(current);
-      if (current >= value.until!) window.clearInterval(timer);
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [value.until]);
-  const status = value.status;
-  const stoppable = status === "queued" || status === "presenting" || status === "countdown" || status === "executing";
-  const text = {
-    queued: `Waiting for the last phrase before ${value.action}.`,
-    presenting: `Starting the countdown for ${value.action}.`,
-    countdown: seconds ? `${value.action} in ${seconds} ${seconds === 1 ? "second" : "seconds"}.` : `Checking speech before ${value.action}.`,
-    executing: `Preparing ${value.action}.`,
-    stopped: "Voice submission stopped. Your draft is still open.",
-    unavailable: "Voice submission could not be verified. Review your draft before sending.",
-    unconfirmed: "Voice could not confirm speech through the countdown. Review your draft and send it explicitly.",
-    unpresented: "Dispatch could not show the countdown in time. Review your draft and send it explicitly.",
-  }[status];
-  return (
-    <div className="dispatch-voice dispatch-voice-submission">
-      <strong role="status" aria-label="Dispatch voice submission">
-        {text}
-        {value.stopUnconfirmed && <span className="dispatch-voice-warning"> Stop could not be confirmed. This submission may still go through.</span>}
-      </strong>
-      {stoppable && (
-        <Tooltip label="Stop this send and keep editing the draft">
-          <button ref={stopRef} type="button" className="btn btn-ghost" onClick={stop}>Stop voice submission</button>
-        </Tooltip>
-      )}
-    </div>
   );
 }
 

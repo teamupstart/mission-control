@@ -981,6 +981,53 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
             assert.equal(h.store.listEvents(latest.id).some(e => e.kind === "duplicate_publication_recovered"), false);
             h.registry.upsertReview({ ...asked, status: "answered", response: "Confirmed", resolvedAt: Date.now(), resolvedBy: "human" });
           });
+          // A filed plan form the operator snoozed: in neither session count, so the session is
+          // idle and not needs-you, but its agent is stopped on an unapproved plan, so the merged
+          // duplicate is not recovered (which would complete the task) until the plan is settled.
+          // The recovery below, with the plan taken back, is the unheld control.
+          const { ReviewManager } = await import("../src/server/reviews.ts");
+          const snoozePlan = () => {
+            const reviews = new ReviewManager(h.registry);
+            const plan = reviews.create(h.sessionId, "plan-decisions", "Release plan", "# Release plan", [
+              { id: "q", question: "Ship now?", options: [{ id: "a", label: "Yes" }, { id: "b", label: "Wait" }] },
+            ], { waitMode: "message" });
+            reviews.snooze(plan.id, 60 * 60_000, { mode: "hold" });
+            assert.equal(h.registry.getSession(h.sessionId)?.pendingReviews, 0, "a snoozed plan is not amber");
+            assert.equal(h.registry.getSession(h.sessionId)?.snoozedPlanForms, 1);
+            return () => { reviews.withdrawQuestion(h.sessionId, plan.id, "The scope changed."); };
+          };
+          const recovered = () => h.store.listEvents(latest.id).some(e => e.kind === "duplicate_publication_recovered");
+          await t.test("Check again keeps the duplicate blocked while the session holds a snoozed plan form", async () => {
+            const takeBack = snoozePlan();
+            await recheck("snoozed-plan-before-check");
+            const held = h.store.getRun(latest.id);
+            assert.equal(held?.status, "blocked");
+            assert.equal(held.currentPhase, "inspector_pr_closed");
+            assert.equal(h.registry.getTask(taskId)?.status, "running");
+            assert.equal(recovered(), false);
+            takeBack();
+            assert.equal(h.registry.getSession(h.sessionId)?.snoozedPlanForms, 0);
+          });
+          await t.test("Check again keeps the duplicate blocked when a plan form is snoozed during the recovery probe", async () => {
+            // The first eligibility read passes on an unheld session; the plan is snoozed while the
+            // repository is probed, so only the fresh read inside the recovery can refuse it.
+            let takeBack: (() => void) | undefined;
+            let snoozedDuringProbe = false;
+            afterProbe = () => {
+              afterProbe = undefined;
+              snoozedDuringProbe = true;
+              takeBack = snoozePlan();
+            };
+            await recheck("snoozed-plan-during-probe");
+            assert.ok(snoozedDuringProbe, "the first eligibility read passed and the recovery reached its probe");
+            const held = h.store.getRun(latest.id);
+            assert.equal(held?.status, "blocked");
+            assert.equal(held.currentPhase, "inspector_pr_closed");
+            assert.equal(h.registry.getTask(taskId)?.status, "running");
+            assert.equal(recovered(), false);
+            takeBack!();
+            assert.equal(h.registry.getSession(h.sessionId)?.snoozedPlanForms, 0);
+          });
           await Promise.all([recheck("recover-a"), recheck("recover-b")]);
           assert.equal(h.store.getRun(latest.id)?.status, "completed");
           assert.equal(h.store.listEvents(latest.id).filter(e => e.kind === "duplicate_publication_recovered").length, 1);

@@ -961,7 +961,22 @@ for (const retryAge of [null, 5_000, 60_000]) test(`activity during proof read d
   } finally { release?.(); await pending; await h.stop(); }
 });
 
-for (const prompt of ["pane", "review"] as const) for (const outcome of ["complete", "block"] as const) {
+/**
+ * A filed plan form the operator snoozed: in neither session count, so the session is idle and not
+ * needs-you, but its agent is stopped on an unapproved plan, so the action waits for the operator.
+ * Withdrawn, the hold goes with it.
+ */
+async function snoozePlanForm(registry: unknown, sessionId: string): Promise<() => void> {
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  const reviews = new ReviewManager(registry as ConstructorParameters<typeof ReviewManager>[0]);
+  const plan = reviews.create(sessionId, "plan-decisions", "Repair plan", "# Repair plan", [
+    { id: "q", question: "Which fix?", options: [{ id: "a", label: "Retry" }, { id: "b", label: "Rewrite" }] },
+  ], { waitMode: "message" });
+  reviews.snooze(plan.id, 60 * 60_000, { mode: "hold" });
+  return () => { reviews.withdrawQuestion(sessionId, plan.id, "The scope changed."); };
+}
+
+for (const prompt of ["pane", "review", "snoozed-plan"] as const) for (const outcome of ["complete", "block"] as const) {
   test(`${prompt} prompt during proof read prevents ${outcome} until the operator answers`, async () => {
     let hold: { started: () => void; released: Promise<void> } | null = null;
     let release: (() => void) | undefined;
@@ -972,7 +987,13 @@ for (const prompt of ["pane", "review"] as const) for (const outcome of ["comple
         if (outcome === "block") throw new Error("Git timed out");
         return null;
       } });
-    const setPrompt = (open: boolean) => {
+    let takeBack: (() => void) | null = null;
+    const setPrompt = async (open: boolean) => {
+      if (prompt === "snoozed-plan") {
+        if (open) takeBack = await snoozePlanForm(h.registry, h.sessionId);
+        else takeBack?.();
+        return;
+      }
       if (prompt === "pane") {
         h.registry.applyDiscovery([{ ...discovered(h.sessionId), paneDialog: open ? {
           prompt: "Continue?", options: [{ number: 1, label: "Yes" }], highlighted: 1,
@@ -997,7 +1018,7 @@ for (const prompt of ["pane", "review"] as const) for (const outcome of ["comple
       hold = { started, released: new Promise<void>(resolve => { release = resolve; }) };
       pending = h.manager.sweepSessionActions(first + 60_000);
       await reading;
-      setPrompt(true);
+      await setPrompt(true);
       const asking = h.registry.getSession(h.sessionId)!;
       assert.equal(asking.state, before.state);
       assert.equal(asking.lastActivity, before.lastActivity, "operator gates can change without lifecycle activity");
@@ -1007,7 +1028,7 @@ for (const prompt of ["pane", "review"] as const) for (const outcome of ["comple
       assert.equal(h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.wait, "needs_operator");
       assert.equal(h.store.listSubmissions(runId).length, 1, "no continuation can capture through the operator gate");
       hold = null;
-      setPrompt(false);
+      await setPrompt(false);
       h.adoptPr();
       await h.manager.sweepSessionActions(first + 60_001);
       await waitFor(() => h.store.getRun(runId)?.status === "completed", "answering the prompt should allow publication to complete");
@@ -1121,6 +1142,36 @@ test("an Inbox-dismissed pending question keeps a session action waiting on need
     await h.manager.sweepSessionActions(first + 60_002);
     await waitFor(() => h.store.getRun(runId)?.status === "completed", "answering the question should allow publication to re-enter capture and complete");
   } finally { release?.(); await pending; await h.stop(); }
+});
+
+test("a plan form snoozed before the sweep holds a settled action for the operator without reading the repository; taken back, it completes", async () => {
+  let reads = 0;
+  const h = await harness("action-snoozed-plan-before", { pullRequest: true, readUnchangedRepository: async () => { reads++; return null; } });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "action not sent");
+    h.runActionTurn();
+    h.adoptPr();
+    const takeBack = await snoozePlanForm(h.registry, h.sessionId);
+    const held = h.registry.getSession(h.sessionId)!;
+    assert.equal(held.pendingReviews, 0, "a snoozed plan is not amber");
+    assert.equal(held.snoozedPlanForms, 1);
+    const first = SETTLED();
+    const readsBefore = reads;
+    await h.manager.sweepSessionActions(first);
+    const attemptId = waitingAttempt(h, runId)!.id;
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+    assert.equal(h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.wait, "needs_operator");
+    // Held at the first check: the action stops before any proof is read off the checkout.
+    assert.equal(reads, readsBefore, "the held action read the repository");
+    assert.equal(h.store.listSubmissions(runId).length, 1, "no continuation is captured around the unapproved plan");
+
+    // Control: the same settled action, with the plan taken back, goes on to complete.
+    takeBack();
+    assert.equal(h.registry.getSession(h.sessionId)?.snoozedPlanForms, 0);
+    await h.manager.sweepSessionActions(first + 60_000);
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "the unheld action should complete");
+  } finally { await h.stop(); }
 });
 
 // ---- a pull request that merged before its publication reached the Inspector gate ------------

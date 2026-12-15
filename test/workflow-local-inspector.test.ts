@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InspectorVerdictSchema, type LocalInspectorFinding } from "../src/shared/inspector-review.ts";
 import { emptyWorkflowCommandView, type WorkflowCommandArtifactDescriptor } from "../src/shared/workflow.ts";
@@ -252,7 +252,7 @@ test("Local Inspector uses the pinned diff and carries findings, while an oversi
   assert.equal(releases, 3);
 });
 
-test("Local Inspector sizes its diff cap from the review model's context window, inclusive at 1,000,000 bytes", async t => {
+test("Local Inspector on gpt-6.1-terra reviews 519,847, 597,452, 999,999 and 1,000,000 bytes and blocks 1,000,001", async t => {
   const root = tempDir("mission-local-inspector-cap-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const keys = ["INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MAX_DIFF_BYTES", "FLEET_INSPECTOR_MAX_DIFF_BYTES", "HARNESS_INSPECTOR_MAX_DIFF_BYTES"];
@@ -267,7 +267,7 @@ test("Local Inspector sizes its diff cap from the review model's context window,
   commit("-m", "base");
   const base = git("rev-parse", "HEAD");
   // `pad` bytes of padding on the module's last line move the patch by exactly `pad` bytes.
-  const body = "export const line = \"x\";\n".repeat(20_000);
+  const body = "export const line = \"x\";\n".repeat(19_000);
   let head = "";
   const submit = (pad: number, amend: boolean) => {
     writeFileSync(join(root, "large.ts"), `${body}// ${"p".repeat(pad)}\n`);
@@ -298,26 +298,25 @@ test("Local Inspector sizes its diff cap from the review model's context window,
   const blocked = (result: Awaited<ReturnType<typeof run>>) =>
     assert.match(result.kind === "action_required" ? result.reason : "", /diff exceeds the Inspector byte cap/);
 
-  // About 500 KB: over the 200k-window default and under the 1M-window default.
+  // Calibrate against Git's actual headers, then reproduce both captured patch sizes.
   submit(0, false);
-  assert.ok(patchBytes() > 400_000 && patchBytes() < 1_000_000);
-  blocked(await run("claude-sonnet-4-5"));
-  assert.equal(reviewed, 0, "a 200k-window model blocks before any review");
-  const wide = await run("claude-sonnet-5");
-  assert.equal(wide.kind === "outcome" && wide.outcome.status, "passed");
-  assert.equal(reviewed, 1, "a 1M-window model reviews the same diff");
-
-  // Exactly at the 1M-window cap the diff is reviewed; one byte over, it blocks.
-  submit(1_000_000 - patchBytes(), true);
-  assert.equal(patchBytes(), 1_000_000, "the fixture patch sits exactly on the cap");
-  const atCap = await run("claude-sonnet-5");
-  assert.equal(atCap.kind === "outcome" && atCap.outcome.status, "passed");
-  assert.equal(reviewed, 2, "a 1,000,000-byte patch is reviewed");
-  const pad = readFileSync(join(root, "large.ts"), "utf8").length - body.length - 4;
-  submit(pad + 1, true);
-  assert.equal(patchBytes(), 1_000_001, "the fixture patch is one byte over the cap");
-  blocked(await run("claude-sonnet-5"));
-  assert.equal(reviewed, 2, "a 1,000,001-byte patch blocks before any review");
+  const unpaddedBytes = patchBytes();
+  const model = "gpt-6.1-terra";
+  const acceptedSizes = [519_847, 597_452, 999_999, 1_000_000];
+  for (const bytes of acceptedSizes) {
+    submit(bytes - unpaddedBytes, true);
+    assert.equal(patchBytes(), bytes);
+    blocked(await run("gpt-6-luna"));
+    blocked(await run(model + "[200k]"));
+    const result = await run(model);
+    assert.equal(result.kind === "outcome" && result.outcome.status, "passed",
+      result.kind === "action_required" ? result.reason : String(bytes));
+  }
+  assert.equal(reviewed, acceptedSizes.length, "only bare Terra reaches review");
+  submit(1_000_001 - unpaddedBytes, true);
+  assert.equal(patchBytes(), 1_000_001);
+  blocked(await run(model));
+  assert.equal(reviewed, acceptedSizes.length, "a 1,000,001-byte patch blocks before any review");
 });
 
 function preflight(): RunCheckInput {

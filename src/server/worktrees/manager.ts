@@ -62,6 +62,7 @@ import {
   NativeWorktreeGit,
   type GitResult,
   type WorktreeGit,
+  type WorktreeInspection,
   type SelectiveReset,
   type PreparedWorktreeRemoval,
   type WorktreeRegistration,
@@ -582,6 +583,11 @@ function exactSlotPath(
     pathContains(pool.poolPath, slot.path) &&
     slot.path === join(pool.poolPath, String(slot.ordinal), identity.repositoryName)
   );
+}
+
+function matchesReturnTarget(checkout: WorktreeInspection, slot: WorktreeSlotRow, pool: WorktreePoolRow, target: string | null): boolean {
+  return checkout.path === slot.path && checkout.commonDirectory === pool.gitCommonDirectory &&
+    checkout.detached && checkout.head === target;
 }
 
 /** Native worktree sweep interval, or null when MISSION_WORKTREE_SWEEP_MS disables it. */
@@ -2267,6 +2273,8 @@ export class WorktreeManager {
       retainedUnder?: NativeReturnRetention;
       /** Task policy rechecked under the slot lock, after all provider awaits. */
       beforeReset?: () => Promise<string | null>;
+      /** Fresh lease-owned return only. Recheck task policy against the manager-verified reset. */
+      beforeLeaseCleanup?: () => Promise<string | null>;
       /**
        * Rechecked after the final Git verification and immediately before the slot is published
        * as available. A blocker leaves the slot `returning` (unavailable) with its verified
@@ -2399,8 +2407,9 @@ export class WorktreeManager {
     }
     const policyBlocker = await options.beforeReset?.();
     if (policyBlocker) return { outcome: "refused", reason: policyBlocker };
-    const recheck = async () => (options.ownerAuthorized
-      ? await this.occupancyBlocker(slot.path) : await this.releaseBlocker(reference, slot.path)) ?? await options.beforeReset?.() ??
+    const checkAccess = () => options.ownerAuthorized
+      ? this.occupancyBlocker(slot.path) : this.releaseBlocker(reference, slot.path);
+    const recheck = async () => await checkAccess() ?? await options.beforeReset?.() ??
       this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy);
     if (sweepPolicy) {
       const refusal = await this.sweepReturnSlot(slot, pool, target.value, sweepPolicy, reference, "beforeReset", recheck);
@@ -2445,7 +2454,18 @@ export class WorktreeManager {
       this.quarantineGitFailure(returning, reset, "return reset failed");
       return { outcome: "outcomeUnknown", reason: reset.reason };
     }
-    return this.finishReturning(returning, pool, target.value, sweepPolicy, reference, recheck, undefined, undefined, options,
+    const beforeLeaseCleanup = options.beforeLeaseCleanup;
+    const recheckCleanup = leaseOwned && beforeLeaseCleanup ? async () => {
+      // The pre-reset fingerprint can no longer match. Prove the checkout is at the exact
+      // reset target before invoking the caller's current-ownership guard in its place.
+      const inspected = await this.deps.git.inspect(slot.path);
+      if (!inspected.ok) return inspected.reason;
+      if (!matchesReturnTarget(inspected.value, slot, pool, target.value) || inspected.value.dirty) {
+        return "checkout changed after the return reset";
+      }
+      return await beforeLeaseCleanup() ?? await checkAccess() ?? this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy);
+    } : recheck;
+    return this.finishReturning(returning, pool, target.value, sweepPolicy, reference, recheckCleanup, undefined, undefined, options,
       leaseOwned ? "delete" : undefined);
   }
 
@@ -2479,8 +2499,7 @@ export class WorktreeManager {
       const observed = await this.deps.git.inspect(slot.path, policy?.preservePaths ?? offPreservePaths);
       if (!observed.ok) return observed.reason;
       const checkout = observed.value;
-      if (checkout.path !== slot.path || checkout.commonDirectory !== pool.gitCommonDirectory ||
-          !checkout.detached || checkout.head !== target ||
+      if (!matchesReturnTarget(checkout, slot, pool, target) ||
           (checkout.dirty && !(allowPendingCleanup && !requireClean && checkout.trackedDirty === false))) {
         return "interrupted return failed exact verification";
       }
@@ -2558,18 +2577,9 @@ export class WorktreeManager {
     }
     const policyBlocker = this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy, offPreservePaths);
     if (policyBlocker) return { outcome: "refused", reason: policyBlocker };
-    if (
-      !inspected.ok ||
-      inspected.value.path !== returning.path ||
-      inspected.value.head !== target ||
-      inspected.value.dirty ||
-      inspected.value.commonDirectory !== pool.gitCommonDirectory ||
-      // A slot goes back into the warm pool holding no branch, so the next acquisition
-      // starts from the same shape a brand-new slot does. Proved here as well as at
-      // acquisition because the two transitions are days apart in wall-clock time and
-      // either one alone would let an attached slot sit in the pool looking available.
-      !inspected.value.detached
-    ) {
+    // Prove detachment here as well as at acquisition so an attached checkout can never sit
+    // in the pool looking available.
+    if (!inspected.ok || !matchesReturnTarget(inspected.value, returning, pool, target) || inspected.value.dirty) {
       const reason = inspected.ok ? "returned slot failed exact verification" : inspected.reason;
       this.quarantineGitFailure(returning, inspected, resumeGuard && inspected.ok ? reason : "return verification failed", reason);
       return { outcome: "outcomeUnknown", reason };

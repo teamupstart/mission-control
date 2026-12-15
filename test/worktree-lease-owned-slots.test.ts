@@ -422,6 +422,31 @@ test("a process that enters a returning slot during its reset stops the deletion
   assert.equal(onlySlot(m).state, "returning", "the slot is never made available while its output remains");
 });
 
+test("a retention claim invalidated after reset leaves lease output in the returning slot", async () => {
+  const fixture = repository("lease-owned-return-claim-");
+  const m = manager();
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1:0")).lease;
+  mkdirSync(join(lease.path, "dist"));
+  const output = join(lease.path, "dist/out.js");
+  writeFileSync(output, "built");
+  const target = advance(fixture, { "next.txt": "new default" });
+
+  const released = await m.release(lease, {
+    ownerAuthorized: true,
+    beforeReset: async () => {
+      assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), fixture.sha);
+      return null;
+    },
+    beforeLeaseCleanup: async () => {
+      assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), target);
+      return "checkout retention claim was invalidated";
+    },
+  });
+  assert.deepEqual(released, { outcome: "refused", reason: "checkout retention claim was invalidated" });
+  assert.equal(readFileSync(output, "utf8"), "built");
+  assert.equal(onlySlot(m).state, "returning");
+});
+
 test("a process that enters a reused slot during its reset cancels the reservation: nothing is deleted", async (t) => {
   on(t);
   const fixture = repository("lease-owned-acquire-occupied-");

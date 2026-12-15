@@ -28,7 +28,7 @@ const { openDb, closeDb, loadActiveTasks } = await import("../src/server/db.ts")
 const { savePlan, planContext, readPlanFile, reserveTaskPlans } = await import("../src/server/plans/store.ts");
 const { planAuthority } = await import("../src/server/plans/authority.ts");
 const { buildInbox } = await import("../src/server/home-dispatch/inbox.ts");
-const { freezeLocalPlanSubmission, verifyLocalPlanEvidence, localWorkflowProblem, localPlanAuthorityContext } = await import("../src/server/plans/publication.ts");
+const { freezeLocalPlanSubmission, verifyLocalPlanEvidence, localWorkflowProblem, localPlanAuthorityContext, bindPlanReview } = await import("../src/server/plans/publication.ts");
 const { publicationReceipt, taskPlanInputProblem, taskPlanDiscovery, taskPlanDependencyRequirements } = await import("../src/server/plans/inputs.ts");
 const { applySkillsConfig } = await import("../src/server/skills/config.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
@@ -373,6 +373,32 @@ for (const insertContended of [false, true]) test(`concurrent publication return
   const edges = f.tasks.get(dependent.id)!.dependencies;
   assert.equal(edges[0]!.satisfiedAt, stored.publishedAt, "release with the persisted receipt timestamp");
   assert.equal(edges[1]!.satisfiedAt, null);
+});
+
+test("a filed final bundle the operator snoozed approves nothing: publication refuses and the phase task stays blocked", async () => {
+  {
+    const f = await fixture();
+    const form = f.reviews.create(f.id, "plan-decisions", "Approve bundle", "Inspect complete Markdown and HTML", [
+      { id: "approve-final-bundle", question: "Approve this final bundle?", options: [{ id: "approve", label: "Approve" }, { id: "revise", label: "Revise" }] },
+    ], { waitMode: "message" });
+    bindPlanReview(f.authority, f.input, form.id, f.workflows);
+    const phase = f.tasks.create({ kind: "ship", repoRoot: f.repo, title: "Implementation phase", intent: "Implement only the phase", backlog: true, workflowId: null,
+      planInputs: [{ ...f.input, files: ["plan.md", "phase-1.md"] }], dependencies: [{ type: "plan", ...f.input }, { type: "task", taskId: f.task.id }] });
+
+    f.reviews.snooze(form.id, 60 * 60_000, { mode: "hold" });
+    assert.equal(f.registry.getReview(form.id)?.status, "snoozed");
+    assert.equal(f.registry.completionHeldByQuestion(f.registry.getSession(f.id)!), true, "the plan task cannot complete");
+    await assert.rejects(f.service.publish(f.authority, f.input), /explicit human approval/);
+    assert.deepEqual(f.registry.getTask(phase.id)!.dependencies.map((edge) => edge.satisfiedAt), [null, null], "no phase edge is released");
+    assert.match(taskPlanInputProblem(f.registry.getTask(phase.id)!)!, /waiting/);
+    assert.equal(f.registry.getTask(f.task.id)!.status, "running");
+
+    // Positive control: the same bound form, approved once it comes back, does publish.
+    f.reviews.wake(form.id);
+    f.reviews.resolve(form.id, "answer", null, "human", [{ decisionId: "approve-final-bundle", selected: ["approve"], other: null }]);
+    const receipt = await f.service.publish(f.authority, f.input);
+    assert.equal(f.registry.getTask(phase.id)!.dependencies[0]!.satisfiedAt, receipt.publishedAt);
+  }
 });
 
 test("explicit final approval publishes an exact local receipt, survives restart and pruning, and leaves code merge edges blocked", async () => {

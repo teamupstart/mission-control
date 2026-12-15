@@ -1,3 +1,29 @@
+.inbox-form-chooser {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-height: 32%;
+  overflow: auto;
+  padding-block: 8px;
+}
+.inbox-form-chooser .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.inbox-form-chooser strong { flex-basis: 100%; }
+.inbox-form-feedback {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel);
+  padding-inline: 8px;
+  border-left: 3px solid var(--attention);
+  margin-bottom: 10px;
+}
+
 .voice-card-stack {
   position: fixed; right: 12px; bottom: 12px; z-index: 70;
   display: flex; flex-direction: column-reverse; align-items: flex-end; gap: 8px;

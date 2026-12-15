@@ -1,12 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { api, finalBundle } from "../fixtures/final-bundle.ts";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
-import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import type { ManagedPlanRevision } from "../../src/shared/managed-plans.ts";
-import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
  * What is at stake: a managed plan's final bundle, answered from the split inbox's pane, offers
@@ -18,18 +15,6 @@ import type { Session, Task } from "../../src/shared/types.ts";
 
 const EVIDENCE = artifactsDir("inbox-split-standing-approval");
 const STANDING = "Approve all future bundles for this task";
-
-const token = (daemon: DaemonHandle) => readFileSync(join(daemon.home, "token"), "utf8").trim();
-
-async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method?: string): Promise<T> {
-  const response = await fetch(`${daemon.baseURL}${path}`, {
-    method: method ?? (body === undefined ? "GET" : "POST"),
-    headers: { "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
-  return await response.json() as T;
-}
 
 async function openInbox(page: Page): Promise<Locator> {
   const inbox = page.getByRole("dialog", { name: "Attention inbox" });
@@ -44,35 +29,7 @@ async function openInbox(page: Page): Promise<Locator> {
 test("the split inbox offers and grants approve all future bundles on a managed final bundle, and only there", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1400, height: 900 });
-  const config = await fetch(`${daemon.baseURL}/api/skills/config`, { method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ planStorage: "local", enabled: true, skills: { "html-plans": true } }) });
-  expect(config.ok).toBe(true);
-  const task = await api<Task>(daemon, "/api/tasks", {
-    repoRoot: daemon.repo, title: "Plan a documentation update", intent: "Plan a documentation update",
-    kind: "plan", agent: "claude", runtime: "sdk", workflowId: null,
-  });
-  let session!: Session;
-  await expect.poll(async () => {
-    session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
-    return session?.agentSessionId ? session.state : null;
-  }, { timeout: 60_000 }).toBe("idle");
-
-  const post = (route: string, body: object) => fetch(`${daemon.baseURL}${route}`, { method: "POST",
-    headers: { "content-type": "application/json", "x-harness-token": token(daemon) },
-    body: JSON.stringify({ env: {}, sessionId: session.id, cwd: session.cwd, ...body }) });
-  const save = async (expectedRevision: number, heading: string, planId?: string) => {
-    const response = await post("/mcp/plans/save", { repoSlot: "repo-01", slug: "documentation", planId, requestId: randomUUID(), expectedRevision, files: [
-      { name: "plan.md", content: `# ${heading}` }, { name: "plan.html", content: `<h1>${heading}</h1>` },
-    ] });
-    expect(response.status, await response.clone().text()).toBe(200);
-    return await response.json() as ManagedPlanRevision;
-  };
-  const ask = async (planId: string, revision: number) => {
-    const response = await post("/mcp/v2/reviews", { kind: "plan-decisions", title: `Approve documentation plan revision ${revision}`,
-      body: "Review the complete bundle.", managedPlan: { repoSlot: "repo-01", planId, revision } });
-    expect(response.status, await response.clone().text()).toBe(200);
-    return await response.json() as { id: string; wait?: string };
-  };
+  const { post, save, ask } = await finalBundle(daemon);
 
   // Two questions that read like a bundle approval but cannot carry a standing grant: a
   // `request_input` question asking for an approval, and a plan form with the final-bundle question

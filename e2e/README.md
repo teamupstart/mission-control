@@ -2372,6 +2372,14 @@ npm run test:e2e -- voice-answer-length.spec.ts -g 'unspaced Japanese'
 unset MC_E2E_JAPANESE_WAV
 ```
 
+## Packaged desktop probes
+
+Use [`launchTestElectron`](../test/helpers/electron-playwright.ts) when passing an explicit
+`executablePath` to Playwright for a packaged desktop spec or local probe. On macOS, Playwright
+skips its usual mock Keychain setup for a supplied executable. The helper passes the mock
+switch at launch so tests can exercise Electron's `safeStorage` without opening the login
+Keychain. Use a disposable app profile and state home for each launch.
+
 ## What this layer still cannot see
 
 Playwright drives web contents. Native Electron shell behaviour such as drag regions,

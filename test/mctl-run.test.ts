@@ -44,6 +44,7 @@ const FACTS: RunFacts = {
   defaultModel: (agent) => (agent === "claude" ? "claude-opus-5-5" : null),
   defaultEffort: (agent) => (agent === "claude" ? "high" : null),
   agentUnavailable: () => null,
+  workflowNeedsLive: () => false,
   persona: () => null,
   taskName: () => null,
   callSignsInUse: () => [],
@@ -60,6 +61,8 @@ interface FakeDaemon {
   untrusted: Map<string, RunRefusal>;
   /** Workspace repositories the catalog lists; the default fixture's when absent. */
   repos?: string[];
+  /** The provider choices exposed by both the catalog and the run planner. */
+  models?: Awaited<ReturnType<typeof liveModelChoices>>;
   /** A refusal the daemon gives after the task exists is a poll that says so; this is the one before. */
   headlessOff: boolean;
   /** Answers a status read itself, such as one that hangs or reports the gate; the scripted polls otherwise. */
@@ -89,7 +92,7 @@ function fetcher(state: FakeDaemon): NonNullable<CliIo["fetch"]> {
     const catalog = /^\/dispatch\/catalog\/(.+)$/.exec(parsed.pathname)?.[1];
     if (catalog === "kinds") return json(kindsCatalog());
     if (catalog === "workflows") return json(workflowsCatalog({ workflows: WORKFLOWS, configured: {}, planStorage: "repository" }));
-    if (catalog === "models") return json(modelsCatalog());
+    if (catalog === "models") return json(modelsCatalog(state.models));
     if (catalog === "repos") {
       const here = parsed.searchParams.get("here");
       const listed = state.repos ?? REPOS;
@@ -101,7 +104,8 @@ function fetcher(state: FakeDaemon): NonNullable<CliIo["fetch"]> {
     if (parsed.pathname === "/dispatch/run" && init?.method === "POST") {
       const request = RunRequestSchema.parse(JSON.parse(String(init.body)));
       state.creates.push(request);
-      const planned = planRun(request, FACTS);
+      const models = state.models;
+      const planned = planRun(request, models ? { ...FACTS, modelChoices: (agent) => models[agent] } : FACTS);
       if (!planned.ok) return json(planned.refusal, 400);
       const blocked = state.untrusted.get(request.repo);
       if (blocked) return json(blocked, 409);
@@ -307,9 +311,52 @@ test("--dry-run creates nothing, prints a summary marked as a preview and exits 
   assert.equal(state.creates.length, 1);
   assert.equal(state.creates[0]!.dryRun, true);
   assert.equal(state.urls.some((u) => u.startsWith("/dispatch/runs/")), false, "nothing to wait for");
-  assert.match(stdout(), /^Preview: would start "fix it"\. Nothing was created\./);
+  assert.match(stdout(), /^Preview: would start "Fix It"\. Nothing was created\./);
   assert.match(stdout(), /model {7}Opus 5\.5\n/);
   assert.match(stdout(), /effort {6}high \(default\)/);
+});
+
+test("--dry-run previews the title that an untitled task is created with", async (t) => {
+  const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
+  const { QueueManager } = await import("../src/server/queue.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+  for (const runner of Object.values(LLM_RUNNERS)) {
+    t.mock.method(runner, "run", async () => { throw new Error("model unavailable in test"); });
+  }
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const app = new Hono().post("/dispatch/run", runHandler(
+    { registry, tasks, reviews: new ReviewManager(registry), queues: new QueueManager(registry) },
+    {
+      check: async (data) => ({ ok: true, agent: "claude", repoRoot: data.repoRoot }),
+      create: async (data) => ({ ok: true, task: tasks.create({ ...data, enabled: false }) }),
+    },
+  ));
+  const catalogs = fetcher(daemon());
+  const fetch: NonNullable<CliIo["fetch"]> = async (url, init) =>
+    new URL(url).pathname === "/dispatch/run" ? app.request(url, init) : catalogs(url, init);
+
+  for (const [name, prompt] of [
+    ["preamble", "Could you please fix the login redirect"],
+    ["over 60 characters", "Document All Supported Authentication Flows for Local Development and CI"],
+    ["multi-line", "Fix   Login Redirects\nUse the saved destination after signing in."],
+  ] as const) {
+    await t.test(name, async () => {
+      const preview = harness(daemon(), { fetch });
+      const created = harness(daemon(), { fetch });
+      const args = [prompt, "--shelve", "--after-work", "none"];
+      assert.equal(await run.run([...args, "--dry-run"], preview.io), 0, preview.stderr());
+      assert.equal(await run.run([...args, "--json"], created.io), 0, created.stderr());
+      const result = RunResultSchema.parse(JSON.parse(created.stdout()));
+      assert.ok(result.task);
+      const task = registry.getTask(result.task.id);
+      assert.ok(task);
+      assert.equal(result.task.title, task.title);
+      assert.equal(preview.stdout().split("\n")[0], `Preview: would save to the backlog "${task.title}". Nothing was created.`);
+    });
+  }
 });
 
 test("--dry-run exits with the validation code when the request is invalid", async () => {
@@ -547,6 +594,25 @@ test("a model the dashboard discovered is offered by the catalog and accepted by
   const shipped = await liveModelChoices({ modelCatalogs: { getCatalogs: async () => { throw new Error("probe failed"); } } as never });
   assert.ok(shipped.claude.length > 0, "a failed read falls back to the shipped choices");
 });
+
+for (const { id, label, discovered } of [
+  { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", discovered: true },
+  { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", discovered: false },
+]) {
+  test(`mctl run uses the ${discovered ? "discovered" : "shipped"} catalog label in text and JSON`, async () => {
+    const shipped = await liveModelChoices({});
+    const models = discovered ? { ...shipped, codex: [{ id, label }] } : shipped;
+    const args = ["run", "fix it", "--agent", "codex", "--model", label];
+    const rendered = harness(daemon({ models }));
+    assert.equal(await runCli(args, rendered.io), 0, rendered.stderr());
+    assert.equal(rendered.stdout().split("\n").map((line) => line.trimStart()).find((line) => line.startsWith("model ")), `model       ${label}`);
+
+    const json = harness(daemon({ models }));
+    assert.equal(await runCli([...args, "--json"], json.io), 0, json.stderr());
+    const result = RunResultSchema.parse(JSON.parse(json.stdout()));
+    assert.deepEqual(result.plan?.model, { value: id, label, default: false });
+  });
+}
 
 test("--json prints one refused object for a refusal before any plan exists, and keeps the exit code", async () => {
   const state = daemon({ untrusted: new Map([["/work/mission-control", { error: "not trusted", code: "refused", fix: "workflow-repo-trust" }]]) });

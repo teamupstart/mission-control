@@ -8127,7 +8127,8 @@ export class WorkflowStore {
           EXISTS (SELECT 1 FROM workflow_node_attempts a WHERE a.submission_id = s.id)
           OR EXISTS (SELECT 1 FROM workflow_events gate WHERE gate.run_id = s.run_id
             AND gate.event_kind IN ('external_submission_activated', 'evidence_readiness_waiting',
-              'evidence_reconciliation_error', 'submission_operator_decisions_stale')
+              'evidence_reconciliation_error', 'submission_operator_decisions_stale',
+              'pull_request_draft_preflight_waiting', 'pull_request_draft_preflight_exhausted')
             AND json_extract(gate.payload_json, '$.submissionId') = s.id)
         )
       UNION ALL

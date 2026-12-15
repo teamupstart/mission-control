@@ -10596,11 +10596,31 @@ export class WorkflowManager {
                 }
               : {}),
           };
+          const parkedOperatorAnswerIds = {
+            operatorAnswerReviewIds: operatorAnswers.flatMap((answer) => "reviewId" in answer ? [answer.reviewId] : []),
+            operatorDecisionIds: operatorAnswers.flatMap((answer) => "decisionId" in answer ? [answer.decisionId] : []),
+          };
           this.store.transact(() => {
             this.store.updateSubmissionCapture(submission.id, {
               ...finalPreflightCapture,
               status: "waiting_for_session",
             }, parkedAt);
+            this.store.appendEvent(run.id, "submission_captured", {
+              submissionId: submission.id,
+              ...(context.operatorAnswers?.length ? {
+                operatorAnswerCount: context.operatorAnswers.length,
+                operatorAnswersDigest: operatorAnswersDigest(context.operatorAnswers),
+                ...(Buffer.byteLength(JSON.stringify(parkedOperatorAnswerIds)) < WORKFLOW_LIMITS.eventPayloadBytes / 2
+                  ? parkedOperatorAnswerIds
+                  : {}),
+              } : {}),
+              evidenceFingerprint: fingerprint,
+              previousFingerprint: previousFingerprint ?? null,
+              compaction: context.compaction.status,
+              criteriaReused,
+              criteriaSourceSubmissionId:
+                context.compaction.reusedFromSubmissionId ?? submission.id,
+            }, parkedAt, `submission-captured:${submission.id}`);
             this.store.setRunState(
               run.id,
               exhausted ? "blocked" : "waiting_for_session",
@@ -12406,6 +12426,15 @@ export class WorkflowManager {
       return;
     }
     if (isDraftPreflightWait && !adoptionOnlyPreflight) {
+      if (
+        !unchanged
+        && currentRunForDraft
+        && !this.pullRequestWriting.stagedCandidateMatchesProbe(currentRunForDraft, binding, probe)
+      ) {
+        // The session edited tracked files without restaging the PR draft against the new tree yet.
+        // Keep the repairable preflight wait parked instead of failing capture on a stale proof.
+        return;
+      }
       const triggerKey = `pr-draft-preflight:${run.id}:${latest.id}`;
       const reserved = this.store.reservePullRequestDraftPreflightRefinement({
         id: randomUUID(),

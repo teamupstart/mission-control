@@ -121,6 +121,7 @@ test("PR draft preflight needs_changes delivers actionable findings and recovers
   const h = await harness("pr-preflight-auto", {
     pullRequest: true,
     checkout,
+    probeEvidence: true,
     resumptionPolicy: "auto",
     deliveryMode: "live",
     assessPullRequestDraft: async (prompt) => {
@@ -244,6 +245,7 @@ test("PR draft preflight preserves and reuses frozen screenshots when evidence i
   const h = await harness("pr-preflight-evidence", {
     pullRequest: true,
     checkout,
+    probeEvidence: true,
     resumptionPolicy: "auto",
     deliveryMode: "live",
     assessPullRequestDraft: async () => {
@@ -470,6 +472,7 @@ test("repeated PR draft preflight failures enforce bounded retries and escalate 
   const h = await harness("pr-preflight-exhaust", {
     pullRequest: true,
     checkout,
+    probeEvidence: true,
     resumptionPolicy: "auto",
     deliveryMode: "live",
     assessPullRequestDraft: async () => {
@@ -565,6 +568,7 @@ test("contesting an unsupported preflight finding without changing PR text trigg
   const h = await harness("pr-preflight-contest", {
     pullRequest: true,
     checkout,
+    probeEvidence: true,
     resumptionPolicy: "auto",
     deliveryMode: "live",
     assessPullRequestDraft: async (prompt) => {
@@ -1111,6 +1115,12 @@ test("attributableOperatorDecisions extracts bullet/arrow, Other/Context, verifi
         verified: true,
       },
       {
+        decision: "Answer: Yes\nShould this feature get a 'what's new' card?\nExample format:\n• Should this feature get a 'what's new' card?\n  → Skip",
+        rationale: null,
+        source: { kind: "review" as const, id: "rev-body-sample-skip" },
+        verified: true,
+      },
+      {
         decision: "Should this feature get a 'what's new' card?\nAnswer: Skip",
         rationale: null,
         source: { kind: "review" as const, id: "rev-unverified-skip" },
@@ -1134,6 +1144,9 @@ test("attributableOperatorDecisions extracts bullet/arrow, Other/Context, verifi
   const contextEntry = extracted.find((d) => d.ids.includes("review:rev-context-no"));
   assert.equal(contextEntry?.question, "Add metrics?");
   assert.equal(contextEntry?.answer, "Yes; No, skip for now");
+  const bodySampleEntries = extracted.filter((d) => d.ids.includes("review:rev-body-sample-skip"));
+  assert.equal(bodySampleEntries.length, 1, "Sample bullets inside review body must not be parsed as operator answers");
+  assert.equal(bodySampleEntries[0]?.answer, "Yes");
   assert.ok(!extractedIds.has("review:rev-unverified-skip"), "Unverified review must not be attributable");
   assert.ok(!extractedIds.has("transcript-turn-2"), "Non-operator user turn must not be attributable");
   assert.ok(extractedIds.has("transcript-turn-3"), "Operator user turn remains attributable");
@@ -1919,6 +1932,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
               findingIndex: 0,
               claimsOperatorRejection: true,
               supportedByDecisionIndex: null,
+              claimOnlyInMetadata: true,
               rationale: "evidenceRef asserts the human gave a thumbs down to the What's New card without an attributable decision.",
             }],
           },
@@ -1927,7 +1941,11 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
     },
   );
   assert.match(evidenceRefAuditPrompt, /"evidenceRef": "The human gave a thumbs down to the What's New card"/);
-  assert.equal(smuggledEvidenceRefBlocked?.verdict, "pass");
+  assert.equal(smuggledEvidenceRefBlocked?.verdict, "needs_changes");
+  assert.equal(smuggledEvidenceRefBlocked?.findings?.length, 1);
+  assert.equal(smuggledEvidenceRefBlocked?.findings?.[0]?.title, "Missing test command");
+  assert.equal(smuggledEvidenceRefBlocked?.findings?.[0]?.evidenceRef, undefined);
+  assert.doesNotMatch(JSON.stringify(smuggledEvidenceRefBlocked?.findings), /thumbs down|what's new/i);
   assert.equal(smuggledEvidenceRefBlocked?.discardedUnsupportedFindings?.length, 1);
 
   //    (g) Semantic audit preserves independent non-rejection draft requirements from a
@@ -2322,6 +2340,46 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
   assert.equal(auditMixed?.findings?.[0]?.title, "Missing focused test command");
   assert.doesNotMatch(auditMixed?.summary ?? "", /telemetry|skipped/i);
   assert.equal(auditMixed?.discardedUnsupportedFindings?.length, 1);
+
+  // 4. Mandatory requirement in summary is preserved even when the only structured finding is discarded.
+  const summaryReqPreservedWithFinding = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+    execute: async () => ({
+      kind: "ok",
+      value: {
+        verdict: "needs_changes",
+        summary: "Operator skipped the What's New card, and the PR body omits the required Migration Note.",
+        findings: [{
+          title: "Remove What's New card",
+          detail: "Operator skipped the What's New card.",
+          requiredAction: "Remove the What's New card.",
+          claimsOperatorRejection: true,
+        }],
+      },
+    }),
+    auditAttribution: async () => ({
+      kind: "ok",
+      value: {
+        summaryClaimsOperatorRejection: true,
+        summarySupportedByDecisionIndex: null,
+        summaryIndependentRequirements: [{
+          title: "Missing Migration Note",
+          detail: "The PR body omits the required Migration Note.",
+          requiredAction: "Add a Migration Note section.",
+        }],
+        findings: [{
+          findingIndex: 0,
+          claimsOperatorRejection: true,
+          supportedByDecisionIndex: null,
+          rationale: "No attributable rejection supports removing the What's New card.",
+        }],
+      },
+    }),
+  });
+  assert.equal(summaryReqPreservedWithFinding?.verdict, "needs_changes");
+  assert.equal(summaryReqPreservedWithFinding?.findings?.length, 1);
+  assert.equal(summaryReqPreservedWithFinding?.findings?.[0]?.title, "Missing Migration Note");
+  assert.doesNotMatch(summaryReqPreservedWithFinding?.summary ?? "", /what's new|skipped/i);
+  assert.equal(summaryReqPreservedWithFinding?.discardedUnsupportedFindings?.length, 1);
 });
 
 test("schema 148 upgrade backfills active running task ownership for pre-upgrade reviews and Foreman episodes", () => {
@@ -2335,6 +2393,15 @@ test("schema 148 upgrade backfills active running task ownership for pre-upgrade
     `INSERT INTO tasks (id, title, intent, kind, agent, repo_root, session_id, status, created_at, updated_at, dispatched_at)
      VALUES (?, ?, ?, 'ship', 'claude', ?, ?, 'running', ?, ?, ?)`,
   ).run("task-active-148", "Active task", "Ship change", dir, "sess-active-148", 4_500, 5_000, 5_000);
+  // Completed task whose session still holds an active workflow binding.
+  legacy.prepare(
+    `INSERT INTO tasks (id, title, intent, kind, agent, repo_root, session_id, status, created_at, updated_at, dispatched_at, completed_at)
+     VALUES (?, ?, ?, 'ship', 'claude', ?, ?, 'done', ?, ?, ?, ?)`,
+  ).run("task-completed-148", "Completed task", "Ship change", dir, "sess-completed-148", 1_900, 3_000, 2_000, 3_000);
+  legacy.prepare(
+    `INSERT INTO reviews (id, session_id, kind, title, body, status, response, created_at, resolved_at, resolved_by, task_id)
+     VALUES (?, ?, 'input', 'Completed Q', '', 'answered', 'Yes', ?, ?, 'human', NULL)`,
+  ).run("rev-completed-148", "sess-completed-148", 2_500, 2_600);
   // Pre-upgrade rows for the active task (created_at >= dispatched_at) MUST be backfilled.
   legacy.prepare(
     `INSERT INTO reviews (id, session_id, kind, title, body, status, response, created_at, resolved_at, resolved_by, task_id)
@@ -2371,6 +2438,10 @@ test("schema 148 upgrade backfills active running task ownership for pre-upgrade
   assert.equal(
     (legacy.prepare("SELECT task_id FROM foreman_episodes WHERE marker = ?").get("ep-earlier") as { task_id: string | null }).task_id,
     null,
+  );
+  assert.equal(
+    (legacy.prepare("SELECT task_id FROM reviews WHERE id = ?").get("rev-completed-148") as { task_id: string | null }).task_id,
+    "task-completed-148",
   );
   legacy.close();
 });
@@ -2450,12 +2521,27 @@ test("PR draft preflight preserves phase on unchanged resubmit, stays quiet with
     () => h.store.listDeliveries(runId).some((d) => d.kind === "pull_request_draft_preflight" && d.state === "delivered"),
     "Preflight packet should be delivered",
   );
+  // Parked preflight first submission records durable submission_captured + preflight waiting events.
+  assert.ok(
+    h.store.listEvents(runId).some((e) => e.kind === "submission_captured"),
+    "Parked preflight submission must record submission_captured for durable acceptance receipt",
+  );
 
   // 2. Quiet sweep with an already-captured operator answer MUST stay withheld and NOT spend a refinement.
   h.reportIdle();
   await h.manager.sweepResumptions(SETTLED());
   assert.equal(h.store.listSubmissions(runId).length, 1, "Quiet sweep must not treat already-captured operator answer as new work");
   assert.equal(assessmentCalls, 1);
+
+  // 2b. Tracked file edit before restaging the PR draft keeps the run parked in pull_request_draft_preflight
+  //     instead of reserving a refinement against a stale staging proof and failing into capture_error.
+  const originalTreeOid = h.contentTree.oid;
+  h.contentTree.oid = h.full("edited-before-restaging");
+  h.reportIdle();
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(runId).length, 1, "Tracked edit before restage must keep preflight parked");
+  assert.equal(h.store.getRun(runId)?.currentPhase, "pull_request_draft_preflight");
+  h.contentTree.oid = originalTreeOid;
 
   // 3. Unchanged manual resubmit over maxRepairRounds preserves pull_request_draft_preflight phase
   //    so a subsequent draft edit still takes the preflight exemption.

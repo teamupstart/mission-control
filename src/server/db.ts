@@ -4318,9 +4318,10 @@ function migrateLessonsBeforeApprovalKeys(d: DatabaseSync): void {
 }
 
 /**
- * Attribute pre-migration reviews and Foreman episodes belonging to currently running tasks so
- * active workflow runs do not lose their operator decisions across the schema 148 upgrade, while
- * rows created before the running task started stay untagged and excluded.
+ * Attribute pre-migration reviews and Foreman episodes to the task owning their session at creation
+ * time (including tasks that already left `running` while their session still holds an active
+ * workflow binding), so ongoing runs retain pre-upgrade operator decisions across schema 148 while
+ * rows from an earlier task on a reused session never leak into a later task.
  */
 function migrateActiveTaskDecisionOwnership(d: DatabaseSync): void {
   // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
@@ -4329,30 +4330,34 @@ function migrateActiveTaskDecisionOwnership(d: DatabaseSync): void {
     UPDATE reviews
        SET task_id = (
          SELECT t.id FROM tasks t
-          WHERE t.status = 'running' AND t.session_id = reviews.session_id
+          WHERE t.session_id = reviews.session_id
             AND reviews.created_at >= COALESCE(t.dispatched_at, t.created_at)
+            AND (t.completed_at IS NULL OR reviews.created_at <= t.completed_at)
           ORDER BY COALESCE(t.dispatched_at, t.created_at) DESC, t.id DESC
           LIMIT 1
        )
      WHERE task_id IS NULL
        AND EXISTS (
          SELECT 1 FROM tasks t
-          WHERE t.status = 'running' AND t.session_id = reviews.session_id
+          WHERE t.session_id = reviews.session_id
             AND reviews.created_at >= COALESCE(t.dispatched_at, t.created_at)
+            AND (t.completed_at IS NULL OR reviews.created_at <= t.completed_at)
        );
     UPDATE foreman_episodes
        SET task_id = (
          SELECT t.id FROM tasks t
-          WHERE t.status = 'running' AND t.session_id = foreman_episodes.session_id
+          WHERE t.session_id = foreman_episodes.session_id
             AND foreman_episodes.created_at >= COALESCE(t.dispatched_at, t.created_at)
+            AND (t.completed_at IS NULL OR foreman_episodes.created_at <= t.completed_at)
           ORDER BY COALESCE(t.dispatched_at, t.created_at) DESC, t.id DESC
           LIMIT 1
        )
      WHERE task_id IS NULL
        AND EXISTS (
          SELECT 1 FROM tasks t
-          WHERE t.status = 'running' AND t.session_id = foreman_episodes.session_id
+          WHERE t.session_id = foreman_episodes.session_id
             AND foreman_episodes.created_at >= COALESCE(t.dispatched_at, t.created_at)
+            AND (t.completed_at IS NULL OR foreman_episodes.created_at <= t.completed_at)
        );
   `);
 }

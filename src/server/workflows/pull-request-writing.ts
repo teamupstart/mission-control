@@ -547,6 +547,27 @@ export class WorkflowPullRequestWriting {
     return !isDeepStrictEqual(liveContestations, frozenContestations);
   }
 
+  /** Whether the run's live staged candidate checkout proof matches a live repository probe. */
+  stagedCandidateMatchesProbe(
+    run: WorkflowRun,
+    binding: WorkflowBinding,
+    probe: { headOid?: string | null; headSha?: string | null; contentTreeOid?: string | null },
+  ): boolean {
+    if (probe.contentTreeOid === undefined) return true;
+    let current = null;
+    try {
+      current = this.forRun(run, binding);
+    } catch {
+      return true;
+    }
+    if (!current?.candidateCheckout) return true;
+    const head = probe.headOid ?? probe.headSha ?? null;
+    const { headOid, treeOid } = current.candidateCheckout;
+    const matchesHead = head === headOid || (probe.headOid === undefined && !!head && !!headOid
+      && (headOid.startsWith(head) || head.startsWith(headOid)));
+    return matchesHead && treeOid === probe.contentTreeOid;
+  }
+
   needsDraftCheckout(run: WorkflowRun, binding: WorkflowBinding, version: WorkflowVersion | null, submission: WorkflowSubmission): boolean {
     if (submission.refinementReason === "evidence_recovery" || submission.refinementReason === "session_action"
       || !submission.evidenceFingerprint.startsWith("capturing:")) return false;

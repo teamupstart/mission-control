@@ -617,7 +617,7 @@ export function workflowReviewDecision(review: ReviewItem): WorkflowHumanDecisio
     decision: clip(decision, MAX_DECISION_TEXT),
     rationale: !answered && response ? clip(response, MAX_DECISION_TEXT) : null,
     source: { kind: "review", id: review.id },
-    ...(review.kind === "input" ? { verified: review.workflowDecisionVerified === true } : {}),
+    verified: review.workflowDecisionVerified === true,
   };
 }
 
@@ -730,6 +730,7 @@ export const PullRequestDraftAttributionAuditSchema = z.object({
     findingIndex: z.number().int().min(0),
     claimsOperatorRejection: z.boolean(),
     supportedByDecisionIndex: z.number().int().min(0).nullable(),
+    claimOnlyInMetadata: nullAsAbsent(z.boolean().optional()),
     independentRequirements: nullAsAbsent(z.array(z.object({
       title: z.string().trim().min(1).max(200),
       detail: z.string().trim().min(1).max(1_000),
@@ -791,14 +792,19 @@ export interface AttributableOperatorDecision {
  *     → Skip
  * Never merges separate questions into one combined record.
  */
-function parseBulletArrowQaPairs(text: string): Array<{ question: string; answer: string }> {
+function parseBulletArrowQaPairs(
+  text: string,
+  stopAfterBlock = false,
+): Array<{ question: string; answer: string }> {
   const lines = text.split(/\r?\n/);
   const pairs: Array<{ question: string; answer: string }> = [];
   let currentQuestion: string | null = null;
   let currentAnswers: string[] = [];
+  let seenCompletedPair = false;
   const flush = () => {
     if (currentQuestion && currentAnswers.length > 0) {
       pairs.push({ question: currentQuestion, answer: currentAnswers.join("; ") });
+      seenCompletedPair = true;
     }
     currentQuestion = null;
     currentAnswers = [];
@@ -820,10 +826,11 @@ function parseBulletArrowQaPairs(text: string): Array<{ question: string; answer
       if (currentAnswers.length > 0) flush();
       continue;
     }
-    // Non-bullet, non-arrow line after an answered bullet terminates the bullet Q&A block
+    // Non-bullet, non-answer line after an answered bullet terminates the bullet Q&A block
     // (e.g. trailing review title/body appended by `workflowReviewDecision`).
-    if (currentAnswers.length > 0) {
+    if (currentAnswers.length > 0 || (stopAfterBlock && seenCompletedPair)) {
       flush();
+      if (stopAfterBlock) break;
     }
   }
   flush();
@@ -840,11 +847,20 @@ function firstNonEmptyLine(text: string): string {
 
 function parseHumanDecisionEntries(decision: WorkflowHumanDecision): Array<{ question: string; answer: string }> {
   const raw = decision.decision.trim();
-  const bulletPairs = parseBulletArrowQaPairs(raw);
-  if (bulletPairs.length > 0) {
-    return bulletPairs;
+  // Multi-question Inbox response from `workflowReviewDecision` (`formatResponse`):
+  //   "Answer: Answered:\n\n• Q1\n  → A1\n<title>\n<body>"
+  // Stop strictly at the end of the answered bullet block so sample bullets in trailing review body
+  // descriptions are never parsed as operator answers.
+  const multiHeader = /^Answer:\s*Answered:\s*\r?\n([\s\S]*)$/i.exec(raw);
+  if (multiHeader) {
+    const bulletPairs = parseBulletArrowQaPairs(multiHeader[1] ?? "", true);
+    if (bulletPairs.length > 0) {
+      return bulletPairs;
+    }
   }
   // Format from `workflowReviewDecision`: "Answer: <response>\n<title>\n<body>" or "Decision: <status>\n..."
+  // Checked before generic bullet scanning so a single-line answer ("Answer: Yes") never parses
+  // sample bullet/arrow text inside the agent-authored review description.
   const leading = /^(?:Answer|Decision):\s*([^\n]+)(?:\n([\s\S]*))?$/i.exec(raw);
   if (leading) {
     const headAnswer = leading[1]?.trim() ?? "";
@@ -853,6 +869,10 @@ function parseHumanDecisionEntries(decision: WorkflowHumanDecision): Array<{ que
       question: restQuestion,
       answer: [headAnswer, decision.rationale?.trim() ?? ""].filter(Boolean).join(" ").trim(),
     }];
+  }
+  const bulletPairs = parseBulletArrowQaPairs(raw);
+  if (bulletPairs.length > 0) {
+    return bulletPairs;
   }
   // Format from `foreman_episode` / Q&A pairs: "<question>\nAnswer: <answer>"
   const trailing = /^([\s\S]+?)\nAnswer:\s*([\s\S]+)$/i.exec(raw);
@@ -927,8 +947,9 @@ export function attributableOperatorDecisions(
     // a task is known they cannot establish task ownership on a reused session; current-task
     // transcript turns are attributed below only when timestamped >= taskStartedAt.
     if (scope?.taskId && decision.source.kind === "transcript") continue;
-    // Unverified input reviews remain in `humanDecisions` for context, but must not satisfy
-    // operator-rejection attribution without desktop verification.
+    // Only desktop-verified review decisions (`verified: true`) may satisfy operator-rejection
+    // attribution. Unverified `input`, `plan-decisions`, and `plan` reviews (stamped `verified: false`
+    // by `workflowReviewDecision`) remain in `humanDecisions` for context but are excluded here.
     if (decision.source.kind === "review" && decision.verified === false) continue;
     const baseIds = [decision.source.id, `${decision.source.kind}:${decision.source.id}`] as const;
     const entries = parseHumanDecisionEntries(decision);
@@ -1293,7 +1314,7 @@ export function enforcePullRequestDraftAttribution(
             .filter((item) => !findingClaimsOperatorRejection(item));
           if (auditIndependent.length > 0) {
             kept.push(...auditIndependent);
-          } else if (metadataOnlyRejection) {
+          } else if (auditEntry?.claimOnlyInMetadata === true || metadataOnlyRejection) {
             kept.push({
               title: finding.title,
               detail: finding.detail,
@@ -1343,13 +1364,38 @@ export function enforcePullRequestDraftAttribution(
       summarySupported = summarySupportedByKeptRejections(assessment.summary, keptRejectionDecisions);
     }
   }
-  if (!summarySupported && discarded.length === 0) {
-    discarded.push({
-      title: "Unsupported operator-rejection summary",
-      detail: assessment.summary,
-      requiredAction: "Provide an attributable operator decision for this task and question.",
-      claimsOperatorRejection: true,
-    });
+  if (!summarySupported) {
+    if (discarded.length === 0) {
+      discarded.push({
+        title: "Unsupported operator-rejection summary",
+        detail: assessment.summary,
+        requiredAction: "Provide an attributable operator decision for this task and question.",
+        claimsOperatorRejection: true,
+      });
+    }
+    const summaryIndependent = audit
+      ? audit.summaryIndependentRequirements.filter((item) => !findingClaimsOperatorRejection(item))
+      : extractIndependentSummaryRequirements(assessment.summary);
+    const existingKeys = new Set(kept.map((item) => item.title.trim().toLowerCase()));
+    const existingTokenSets = kept.map((item) =>
+      extractTopicTokens(`${item.title}\n${item.detail}\n${item.requiredAction}`),
+    );
+    for (const item of summaryIndependent) {
+      const key = item.title.trim().toLowerCase();
+      if (existingKeys.has(key)) continue;
+      const itemTokens = extractTopicTokens(`${item.title}\n${item.detail}\n${item.requiredAction}`);
+      const alreadyCovered = itemTokens.size > 0 && existingTokenSets.some((keptTokens) => {
+        for (const token of itemTokens) {
+          if (!keptTokens.has(token)) return false;
+        }
+        return true;
+      });
+      if (!alreadyCovered) {
+        kept.push(item);
+        existingKeys.add(key);
+        existingTokenSets.push(itemTokens);
+      }
+    }
   }
   if (discarded.length === 0) {
     return strippedUnverifiedDecisionId ? { ...assessment, findings: kept } : assessment;
@@ -1378,8 +1424,8 @@ function attributionAuditPrompt(
 ): string {
   return [
     "Audit every finding and the summary of a pull request draft preflight needs_changes assessment for operator-rejection claims.",
-    "Return only JSON with summaryClaimsOperatorRejection (boolean), summarySupportedByDecisionIndex (0-based index into attributableDecisions or null), summaryIndependentRequirements (array of {title, detail, requiredAction}), and findings (one entry per input finding with findingIndex, claimsOperatorRejection, supportedByDecisionIndex, independentRequirements, and rationale).",
-    "When findings is empty and summaryClaimsOperatorRejection is true, extract every independent non-rejection actionable draft requirement from summary (such as a missing Migration Note or test command, with all unsupported operator-rejection claims omitted) into summaryIndependentRequirements; otherwise return an empty array for summaryIndependentRequirements. Similarly, for any finding whose claimsOperatorRejection is true and supportedByDecisionIndex is null, extract any independent non-rejection actionable draft requirements from that finding into its independentRequirements array (otherwise null or empty array).",
+    "Return only JSON with summaryClaimsOperatorRejection (boolean), summarySupportedByDecisionIndex (0-based index into attributableDecisions or null), summaryIndependentRequirements (array of {title, detail, requiredAction}), and findings (one entry per input finding with findingIndex, claimsOperatorRejection, supportedByDecisionIndex, claimOnlyInMetadata, independentRequirements, and rationale).",
+    "Whenever summaryClaimsOperatorRejection is true (whether findings is empty or non-empty), extract every independent non-rejection actionable draft requirement mentioned in summary that is not already covered by a non-rejection finding (such as a missing Migration Note or test command, with all unsupported operator-rejection claims omitted) into summaryIndependentRequirements; otherwise return an empty array. Similarly, for any finding whose claimsOperatorRejection is true and supportedByDecisionIndex is null, set claimOnlyInMetadata to true when the rejection claim appears ONLY in evidenceRef or operatorDecisionId while title/detail/requiredAction state a valid independent requirement, or extract any independent non-rejection actionable requirements from that finding into its independentRequirements array (otherwise null or empty array).",
     "An operator-rejection claim is ANY assertion - in ANY phrasing (such as skipped, declined, rejected, refused, vetoed, nixed, dismissed, blocked, disallowed, ruled out, turned down, passed on, told not to, did not want/approve, or omitted per the operator) - that the human/operator/user/developer did not want, rejected, or opted out of something.",
     "Inspect EVERY delivered field of each finding (title, detail, requiredAction, evidenceRef, operatorDecisionId) and the summary independently, even when claimsOperatorRejection is false or omitted and even when operatorDecisionId is omitted.",
     "Set supportedByDecisionIndex (or summarySupportedByDecisionIndex) to a 0-based index in attributableDecisions ONLY when that single decision genuinely answers the EXACT SAME question and records a rejection/skip/decline of the EXACT SAME item claimed. Shared vocabulary or related controls (for example, skipping a 'dispatch model selector' vs 'dispatch model effort', or skipping 'telemetry benchmarks' vs 'What's New card') are NOT the same question - return null. Never combine multiple decisions or unrelated findings to support a claim. When uncertain, return null.",

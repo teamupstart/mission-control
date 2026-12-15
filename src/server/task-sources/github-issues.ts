@@ -865,6 +865,39 @@ export function ghDeleteCommentArgs(
 }
 
 /**
+ * Classify one `gh issue comment` run for interactive backlog deletion.
+ * Accepts exit 0, preserves unknown outcomes, and treats every non-zero exit as a refusal
+ * so a failed comment whose stderr mentions "already closed" is never misread as delivery.
+ */
+export function deleteCloseCommentResultFrom(
+  res: RunResult,
+  detail: string,
+  target: GhTarget,
+): WritebackResult {
+  if (res.outcomeUnknown) {
+    return {
+      error: "gh did not report back - the closing comment may have landed; check GitHub before retrying",
+      outcomeUnknown: true,
+      detail: null,
+    };
+  }
+  const gone = repoRootGone(res);
+  if (gone) return { error: gone, outcomeUnknown: false, detail: null };
+  if (res.code !== 0) {
+    const said = (res.stderr || res.stdout).trim();
+    const why =
+      ssoRefusal(res, target) ??
+      sanitizeProviderDiagnostic((said.split("\n")[0] ?? "").slice(0, 1_000));
+    return {
+      error: `gh refused${why ? `: ${why}` : ""}`,
+      outcomeUnknown: false,
+      detail: null,
+    };
+  }
+  return { error: null, outcomeUnknown: false, detail };
+}
+
+/**
  * Classify one `gh issue close` run for interactive backlog deletion.
  * Recognizes GitHub CLI's already-closed diagnostic format on both exit-0 and non-zero `gh`
  * versions without misclassifying a newly closed issue whose title contains "already closed".
@@ -1024,8 +1057,7 @@ async function commentDeleteClose(
   });
   const gone = repoRootGone(res);
   if (gone) return { error: gone, outcomeUnknown: false, detail: null };
-  const out = writebackResultFrom(res, "commented", target);
-  return out.error ? { ...out, error: sanitizeProviderDiagnostic(out.error) } : out;
+  return deleteCloseCommentResultFrom(res, "commented", target);
 }
 
 async function closeDeleteItem(

@@ -120,8 +120,15 @@ export function hasAnyTaskSourceCloseRecord(taskId: string): boolean {
   return getTaskSourceDeleteClose(taskId) !== null;
 }
 
+function checkpointRevisionOf(
+  row: Pick<TaskSourceDeleteCloseRow, "operationKey" | "attempts" | "updatedAt" | "closeState" | "commentState">,
+): string {
+  return `${row.operationKey}:${row.attempts}:${row.updatedAt}:${row.closeState}:${row.commentState}`;
+}
+
 function recoveryOf(row: TaskSourceDeleteCloseRow | null): TaskSourceCloseRecovery | null {
   if (!row || row.status === "completed") return null;
+  const checkpointRevision = checkpointRevisionOf(row);
   if (row.status === "in_progress") {
     if (inFlight.has(row.taskId)) return null;
     const unknown = row.closeState === "unknown" || row.commentState === "unknown";
@@ -145,6 +152,7 @@ function recoveryOf(row: TaskSourceDeleteCloseRow | null): TaskSourceCloseRecove
       lastDetail: row.lastDetail,
       attempts: row.attempts,
       updatedAt: row.updatedAt,
+      checkpointRevision,
     };
   }
   return {
@@ -163,6 +171,7 @@ function recoveryOf(row: TaskSourceDeleteCloseRow | null): TaskSourceCloseRecove
     lastDetail: row.lastDetail,
     attempts: row.attempts,
     updatedAt: row.updatedAt,
+    checkpointRevision,
   };
 }
 
@@ -413,6 +422,25 @@ export async function deleteTaskWithSourceClose(
         recovery: recoveryOf(prior),
       };
     }
+    // Bind explicit unknown-outcome confirmations to the exact checkpoint the operator checked,
+    // so a stale window cannot settle or retry a newer attempt that changed the reason or target.
+    if (
+      recoveryAction === "skip-close" ||
+      recoveryAction === "skip-comment" ||
+      recoveryAction === "retry-unknown"
+    ) {
+      const expectedRevision = checkpointRevisionOf(prior!);
+      const suppliedRevision = input.recoveryRevision?.trim() ?? "";
+      if (!suppliedRevision || suppliedRevision !== expectedRevision) {
+        return {
+          ok: false,
+          kind: "conflict",
+          error:
+            "The recovery checkpoint changed in another window or attempt - check the latest upstream state before confirming.",
+          recovery: recoveryOf(prior),
+        };
+      }
+    }
     if (
       recoveryAction === "default" &&
       prior &&
@@ -568,7 +596,9 @@ export async function deleteTaskWithSourceClose(
           }),
     });
 
-    const runCommentStep = async (): Promise<DeleteWithSourceCloseOutcome | null> => {
+    const runCommentStep = async (
+      stepOpts?: { beforeClose?: boolean },
+    ): Promise<DeleteWithSourceCloseOutcome | null> => {
       if (commentState !== "pending" || !reasonText) return null;
       // Durable pre-write checkpoint: if the daemon stops while the comment request is in
       // flight, restart reconciliation restores `commentState: "unknown"` so a retry never
@@ -577,7 +607,11 @@ export async function deleteTaskWithSourceClose(
       persist("in_progress", null, lastDetail);
       let commentRes: WritebackResult;
       try {
-        commentRes = await comment(inst, { ref, reason: reasonText }, ctx);
+        commentRes = await comment(
+          inst,
+          { ref, reason: reasonText, ...(stepOpts?.beforeClose ? { beforeClose: true } : {}) },
+          ctx,
+        );
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         commentState = "unknown";
@@ -729,13 +763,24 @@ export async function deleteTaskWithSourceClose(
           if (pre.resolvedTransitionId !== null) jiraTransitionId = pre.resolvedTransitionId;
         }
       }
-      // Record any operator-supplied reason comment even when the upstream item is already
-      // closed (preflight already proved the item exists and is reachable).
-      const commentFail = await runCommentStep();
-      if (commentFail) return commentFail;
-      if (closeState === "pending") {
+      // When Jira transitions are unlisted (`jiraTransitionId === null` and still pending),
+      // preflight could not verify that the entered status is reachable - run the transition
+      // first so an unreachable status never leaves an orphan comment on Jira.
+      // When a live transition WAS verified (`jiraTransitionId !== null`), post the optional
+      // comment before transitioning while the issue is still editable, using wording that does
+      // not falsely claim closure before the transition completes.
+      if (closeState === "pending" && !jiraTransitionId) {
         const closeFail = await runCloseStep();
         if (closeFail) return closeFail;
+        const commentFail = await runCommentStep({ beforeClose: false });
+        if (commentFail) return commentFail;
+      } else {
+        const commentFail = await runCommentStep({ beforeClose: closeState === "pending" });
+        if (commentFail) return commentFail;
+        if (closeState === "pending") {
+          const closeFail = await runCloseStep();
+          if (closeFail) return closeFail;
+        }
       }
     }
 

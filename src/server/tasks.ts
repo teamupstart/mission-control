@@ -4449,6 +4449,13 @@ export class TaskManager {
       if (refusedAsDisabled(t, options.overrideDisabled)) {
         return { ok: false, error: DISABLED_REFUSAL, task: t };
       }
+      if (t.sourceClose || isTaskSourceCloseInFlight(id)) {
+        return {
+          ok: false,
+          error: "task has an unfinished upstream source close - finish or dismiss recovery before dispatching",
+          task: t,
+        };
+      }
       // The operator's launch hold (Pause all, or a priority session), by the same inversion
       // and with its own claim: only a launch that claims `overridePauseHold` gets through it.
       const held = options.overridePauseHold === true ? null : this.launchHold();
@@ -4513,6 +4520,13 @@ export class TaskManager {
           const current = this.registry.getTask(id);
           if (!current || current.status !== t.status || this.dependencyBlockers(current).length > 0) {
             return { ok: false, error: "task changed while it was being dispatched", task: current ?? t };
+          }
+          if (current.sourceClose || isTaskSourceCloseInFlight(id)) {
+            return {
+              ok: false,
+              error: "task has an unfinished upstream source close - finish or dismiss recovery before dispatching",
+              task: current,
+            };
           }
           // The plan was made on the task as it stood before GitHub answered. An edit meanwhile
           // can remove or replace the stacked dependency - or stamp one - and still leave the
@@ -5771,6 +5785,13 @@ export class TaskManager {
     if (refusedAsDisabled(t, opts.overrideDisabled)) {
       return { ok: false, error: DISABLED_REFUSAL, scope: "task" };
     }
+    if (t.sourceClose || isTaskSourceCloseInFlight(id)) {
+      return {
+        ok: false,
+        error: "task has an unfinished upstream source close - finish or dismiss recovery before assigning",
+        scope: "task",
+      };
+    }
     const held = opts.overridePauseHold === true ? null : this.launchHold();
     if (held) return { ok: false, error: held, scope: "task" };
     const dependencyBlockers = this.dependencyBlockers(t);
@@ -6137,6 +6158,21 @@ export class TaskManager {
         scope: "session",
       };
     }
+    const taskBeforeReset = this.registry.getTask(t.id);
+    if (!taskBeforeReset || taskBeforeReset.status !== "backlog") {
+      return {
+        ok: false,
+        error: taskBeforeReset ? `task is ${taskBeforeReset.status}, not in the backlog` : "no such task",
+        scope: "task",
+      };
+    }
+    if (taskBeforeReset.sourceClose || isTaskSourceCloseInFlight(t.id)) {
+      return {
+        ok: false,
+        error: "task has an unfinished upstream source close - finish or dismiss recovery before assigning",
+        scope: "task",
+      };
+    }
 
     const done = await reset(s);
     if (!done.ok) {
@@ -6177,6 +6213,13 @@ export class TaskManager {
       return {
         ok: false,
         error: ready ? `task is ${ready.status}, not in the backlog` : "no such task",
+        scope: "task",
+      };
+    }
+    if (ready.sourceClose || isTaskSourceCloseInFlight(t.id)) {
+      return {
+        ok: false,
+        error: "task has an unfinished upstream source close - finish or dismiss recovery before assigning",
         scope: "task",
       };
     }

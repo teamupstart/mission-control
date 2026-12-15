@@ -2418,6 +2418,12 @@ export const DeleteTaskWithSourceCloseSchema = z.object({
    * - `skip-close`: operator verified the item is already closed upstream; skip re-closing
    */
   recoveryAction: z.enum(["default", "retry-unknown", "skip-comment", "skip-close"]).default("default"),
+  /**
+   * Checkpoint revision from the recovery state the operator reviewed. Required for explicit
+   * unknown-outcome actions (`retry-unknown`, `skip-comment`, `skip-close`) so a stale tab
+   * cannot settle or retry a newer attempt with a different reason or target.
+   */
+  recoveryRevision: z.string().trim().min(1).max(256).optional(),
 });
 export type DeleteTaskWithSourceClose = z.infer<typeof DeleteTaskWithSourceCloseSchema>;
 

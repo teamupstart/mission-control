@@ -555,7 +555,7 @@ export async function acliCommentDeleteClose(
   const key = input.ref.externalId.trim();
   const gate = await acliSiteGate(cfg, ctx, safeDeps);
   if (gate) return writeResult(writebackRefusal(`${gate}, so nothing was written`));
-  const body = deleteCloseCommentAdf(input.reason);
+  const body = deleteCloseCommentAdf(input.reason, Boolean(input.beforeClose));
   const res = await safeDeps.run(
     acliBin(),
     ["jira", "workitem", "comment", "create", "--key", key, "--body", JSON.stringify(body)],

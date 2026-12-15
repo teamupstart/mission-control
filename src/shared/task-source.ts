@@ -365,6 +365,8 @@ export interface TaskSourceCloseRecovery {
   lastDetail: string | null;
   attempts: number;
   updatedAt: number;
+  /** Opaque revision binding explicit unknown-outcome recovery actions to this checkpoint. */
+  checkpointRevision: string;
 }
 
 /** Provider-specific inspection output for interactive close-on-delete. */
@@ -422,6 +424,12 @@ export interface DeleteCloseActionInput {
 export interface DeleteCloseCommentInput {
   ref: TaskSourceRef;
   reason: string;
+  /**
+   * True when the comment is posted before an upstream transition has run (Jira listed
+   * transitions), so the body does not falsely claim the issue is already closed if the
+   * transition later fails.
+   */
+  beforeClose?: boolean;
 }
 
 /** Read-only preflight result before mutating Jira (or any comment-first provider). */
@@ -454,9 +462,11 @@ export interface DeleteCloseActionResult extends WritebackResult {
 /**
  * Execution order for a provider's interactive close-on-delete:
  * - `close-first`: close upstream first (GitHub), so permission/404/already-closed settles
- *   before posting any reason comment; post reason comment afterwards only if we closed it.
- * - `comment-first`: validate target & already-closed read-only first (Jira), post optional
- *   reason comment while the issue is still editable, then run the transition.
+ *   before posting any reason comment; post a supplied reason comment afterwards even when
+ *   GitHub reports the issue was already closed.
+ * - `comment-first`: validate target & already-closed read-only first (Jira), post an optional
+ *   reason comment while the issue is still editable when a live transition is verified, then
+ *   run the transition (when transitions are unlisted, run the transition before commenting).
  */
 export type DeleteCloseOrder = "close-first" | "comment-first";
 

@@ -12389,12 +12389,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * source-linked backlog task. Read-only, operator-only, behind the preview flag (while
    * keeping existing pending recovery rows accessible even if the preview is later disabled).
    */
+  const isOperatorSourceCloseCaller = (c: Context): boolean =>
+    sessionControlCallerRefusal(c) === null &&
+    (c.req.header("x-mission-operation-actor") ?? "").trim().toLowerCase() !== "foreman";
+
   app.get("/api/tasks/:id/source-close", async (c) => {
     const id = c.req.param("id");
     if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
       return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
     }
-    if (sessionControlCallerRefusal(c) !== null) {
+    if (!isOperatorSourceCloseCaller(c)) {
       return c.json({ error: "Only the operator can inspect external task-source closure." }, 403);
     }
     const task = tasks.get(id);
@@ -12428,7 +12432,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (!flagOn && !hasAnyTaskSourceCloseRecord(id)) {
         return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
       }
-      if (sessionControlCallerRefusal(c) !== null) {
+      if (!isOperatorSourceCloseCaller(c)) {
         return c.json({ error: "Only the operator can close external task-source items." }, 403);
       }
       const parsed = await parseBody(c, DeleteTaskWithSourceCloseSchema);
@@ -12461,7 +12465,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
         return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
       }
-      if (sessionControlCallerRefusal(c) !== null) {
+      if (!isOperatorSourceCloseCaller(c)) {
         return c.json({ error: "Only the operator can dismiss source-close recovery." }, 403);
       }
       if (!tasks.get(id)) return c.json({ error: "no such task" }, 404);

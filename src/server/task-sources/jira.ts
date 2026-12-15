@@ -1741,9 +1741,16 @@ export function matchDeleteCloseTransition(
   const want = wantedStatus?.trim() ?? "";
   if (id) {
     // Explicit transition id never falls back to a name match: if that exact transition id
-    // disappeared from the live workflow, reject rather than moving to a different transition.
+    // disappeared from the live workflow or its destination changed, reject rather than moving
+    // to a different transition or status.
     const byId = transitions.find((t) => t.id === id);
-    if (byId) return { transition: byId };
+    if (byId) {
+      const destination = byId.to || byId.name;
+      if (!want || destination.toLowerCase() === want.toLowerCase()) return { transition: byId };
+      return {
+        problem: `${issue.key} transition ${id} moves to "${destination}", not the selected "${want}" - select the transition for "${want}" and try again`,
+      };
+    }
   } else if (want) {
     const lower = want.toLowerCase();
     const hit =
@@ -1778,12 +1785,13 @@ export function matchDeleteCloseTransition(
 }
 
 /** Blocks for an explicit operator-supplied closing reason comment on backlog deletion. */
-export function deleteCloseBlocks(reason: string): string[] {
-  return ["Closed from Mission Control.", `Reason: ${reason.trim()}`];
+export function deleteCloseBlocks(reason: string, beforeClose = false): string[] {
+  const lead = beforeClose ? "Closing note from Mission Control." : "Closed from Mission Control.";
+  return [lead, `Reason: ${reason.trim()}`];
 }
 
 /** Jira Cloud ADF v1 comment body for an operator-supplied closing reason on backlog deletion. */
-export function deleteCloseCommentAdf(reason: string): unknown {
+export function deleteCloseCommentAdf(reason: string, beforeClose = false): unknown {
   const toNodes = (raw: string): unknown[] => {
     const parts = raw.split("\n");
     const nodes: unknown[] = [];
@@ -1796,7 +1804,7 @@ export function deleteCloseCommentAdf(reason: string): unknown {
   return {
     type: "doc",
     version: 1,
-    content: deleteCloseBlocks(reason).map((block) => ({
+    content: deleteCloseBlocks(reason, beforeClose).map((block) => ({
       type: "paragraph",
       content: toNodes(block),
     })),
@@ -2585,7 +2593,7 @@ async function commentDeleteClose(
   }
   const res = await restIssueCall(cfg, rungs.rest, `/rest/api/3/issue/${target.key}/comment`, {
     method: "POST",
-    body: { body: deleteCloseCommentAdf(input.reason) },
+    body: { body: deleteCloseCommentAdf(input.reason, Boolean(input.beforeClose)) },
   });
   if (!res.ok) return sanitizeResult(deleteCloseRestFailure(res, cfg, "the comment could not be posted"));
   return writebackDone("commented");

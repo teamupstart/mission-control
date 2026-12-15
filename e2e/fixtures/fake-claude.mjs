@@ -1039,7 +1039,7 @@ function runHeadlessSdk() {
     answered = true;
     // A private form subscription inherits only the fixture HOME. Record the
     // exact projection there and let a spec hold a turn across an edit or opt-out.
-    if (prompt.startsWith('{"form":{"formId":"dispatch"')) {
+    if (prompt.startsWith('{"form":{"formId":"dispatch"') || prompt.startsWith('{"form":{"formId":"inbox"')) {
       const { form, speech } = JSON.parse(prompt);
       appendFileSync(join(homedir(), "form-turns.jsonl"), prompt + "\n");
       const last = speech.at(-1).text;
@@ -1048,7 +1048,8 @@ function runHeadlessSdk() {
         while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
       }
       const repo = form.fields.find(field => field.id === "repository");
-      const crew = {
+      const inbox = form.formId === "inbox";
+      const crew = inbox ? undefined : {
         "fix login using GPT Sol 6.2 at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.2", effort: "high" },
         "fix login using GPT Sol 6.10 at medium effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.10", effort: "medium" },
         "fix login using GPT 5.6 Sol at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT 5.6 Sol", effort: "high" },
@@ -1061,14 +1062,17 @@ function runHeadlessSdk() {
         "clear the effort override": { effort: null },
         "use GPT 5.4 at high effort to scout the slow login": { model: "GPT 5.4", effort: "high", kind: "scout", intent: "Scout the slow login" },
       }[last];
-      const set = crew ?? (last.startsWith("submission fixture ")
+      const set = inbox ? last.includes("approve this bundle") ? { "choice.approve-final-bundle": "approve" }
+        : last.includes("other answer") ? { "other.db": "Local disk", "note.db": "Keep the index" }
+        : last.includes("uncertain") ? {} : { answer: last.replace(/ and send it$/, "") }
+        : crew ?? (last.startsWith("submission fixture ")
         ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }
         : last.includes("switch repository")
         ? { repository: repo.options.find(option => option.id !== repo.value)?.id, intent: "Fix login" }
         : last.includes("kind chat") ? { kind: "chat", intent: "Review the login flow" }
         : last.includes("label") ? { labels: "auth", intent: "Model description", repository: repo.options[0]?.id }
         : last.includes("scout") ? { kind: "scout" } : { intent: last });
-      const patch = { set, unsure: last.includes("label") ? ["kind"] : [],
+      const patch = { set, unsure: inbox ? (last.includes("uncertain") ? ["choice.db"] : []) : last.includes("label") ? ["kind"] : [],
         submitIntent: { wants: last.endsWith(" and send it"), confidence: 1 } };
       emit({ type: "result", subtype: "success", is_error: false, session_id: SESSION_ID,
         result: JSON.stringify(patch), structured_output: patch, modelUsage: { "fixture-haiku": {} } });

@@ -158,6 +158,7 @@ export interface InboxRulesControls {
 
 export function AttentionInbox({
   fold,
+  voiceFill,
   focusSessionId,
   focusItemId,
   focusEntryKey,
@@ -184,6 +185,7 @@ export function AttentionInbox({
   rules,
 }: {
   fold: AttentionFold;
+  voiceFill?: import("../lib/voice-inbox.ts").InboxFill;
   /** Session whose first visible question should receive focus when the inbox opens. */
   focusSessionId?: string | null;
   /** The review an Answer stands for: a session-targeted open selects its row (`initialSplitKey`). */
@@ -491,6 +493,7 @@ export function AttentionInbox({
       )}
       <InboxSplitView
         entries={splitEntries}
+        voiceFill={preview ? undefined : voiceFill}
         initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId, {
           focusReviewId: focusItemId ?? null,
           sessionTargeted,

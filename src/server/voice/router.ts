@@ -408,9 +408,24 @@ export class VoiceRouter {
     return Array.from(this.dictationCaptures.values()).some(capture => capture.field !== undefined);
   }
 
-  formSpeechProtected(text: string) {
+  inboxReview(id: string) {
+    const inbox = this.questions?.inbox;
+    return this.questions?.pending().find(r => r.id === id) ??
+      (inbox?.formsEnabled() ? inbox.forms().find(r => r.id === id) : undefined);
+  }
+
+  reserveReview(id: string) {
+    if (this.forms.isMatching(id) || this.forms.submitting(id)) return false;
+    for (const item of this.open.values()) {
+      if (item.answerAttempt?.reviewId === id && !this.cancel(item.card.id)) return false;
+    }
+    return true;
+  }
+
+  formSpeechProtected(text: string, openingForm?: string) {
     const state = this.state();
-    if (isUnaddressedInboxCommand(text, state) || parseVoiceVerbCommand(text, state.roster)) return true;
+    if (openingForm !== "inbox" && isUnaddressedInboxCommand(text, state)) return true;
+    if (parseVoiceVerbCommand(text, state.roster)) return true;
     if (!state.backend || !state.roster.length) return false;
     const decision = routeUtterance({ text, id: "probe", words: [], capturedAt: Date.now(), backend: state.backend }, state);
     return decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest";
@@ -608,6 +623,7 @@ export class VoiceRouter {
   }
 
   reviewSettled(reviewId: string): void {
+    if (this.formOwner?.ownsReview(reviewId)) this.formOwner.dispose();
     this.forms.settled(reviewId);
     this.lastAnswer.delete(reviewId);
     for (const item of this.open.values()) {
@@ -1664,6 +1680,7 @@ export class VoiceRouter {
     }
     if (planCommand && target && !form && forms.some(f => f.sessionId === target.sessionId)) return notOpen();
     if (form && windowId) {
+      if (this.formOwner?.ownsReview(form.id)) return notice("Finish the active voice form first.", "question-notice");
       const signal = this.lifetime.signal;
       const current = () => {
         const live = this.openCards.current;
@@ -1968,6 +1985,10 @@ export class VoiceRouter {
     const capture = correction
       ? { ...correction.time, monotonicMs: this.questionTime(correction.time), sequence: ++this.answerSequence }
       : item.answerCapture!;
+    if (this.formOwner?.ownsReview(review.id)) {
+      if (this.open.get(id) === item) this.take(item);
+      return this.questionNotice(item, "Finish the active voice form first.");
+    }
     const attempt = { ...capture, reviewId: review.id };
     const accepted = this.lastAnswer.get(review.id);
     if (accepted && compareAnswerCaptures(attempt, accepted) < 0) {

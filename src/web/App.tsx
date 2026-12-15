@@ -26,6 +26,7 @@ import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
 import { ResidentNamesContext } from "./lib/agent-names.ts";
 import { LiveSessionsContext } from "./lib/inbox-subject.ts";
+import { voiceReviewEligible } from "@shared/voice-form-inbox.ts";
 import { useVoiceForms } from "./lib/voice-forms.ts";
 import { useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
 import { VoiceHintsContext } from "./lib/agent-names.ts";
@@ -3786,6 +3787,23 @@ export function App(): React.JSX.Element {
     [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
       inboxLaunchFailures, tasks, inboxReplies],
   );
+  const [voiceInbox, setVoiceInbox] = useState<string>();
+  // If a review leaves while focus confirmation is in flight, its replacement
+  // must not become the sole destination of speech captured before it arrived.
+  const inboxCandidates = formClient && !activeTour && overlays.onlyOpen(OVERLAY_IDS.attention)
+    ? attention.items.flatMap(item => item.kind === "session_reviews"
+      ? item.reviews.filter(r => voiceReviewEligible(r, voice?.planFormsByVoice !== false)).map(r => r.id) : []) : [];
+  const inboxClient = inboxCandidates.length ? formClient : undefined;
+  const inboxScope = JSON.stringify(inboxCandidates);
+  useLayoutEffect(() => {
+    inboxClient?.setInboxGeneration(crypto.randomUUID());
+    return () => inboxClient?.setInboxGeneration(undefined);
+  }, [inboxClient, inboxScope]);
+  useLayoutEffect(() => inboxClient?.offer("inbox", instance => {
+    setVoiceInbox(instance);
+    openConversationInbox();
+  }, () => setVoiceInbox(undefined)), [inboxClient, openConversationInbox]);
+
   // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
   // snooze is holding back while the Stuck category is on (`inboxFigures`).
   const inboxRulesControls = useMemo(
@@ -6503,6 +6521,7 @@ export function App(): React.JSX.Element {
 
               {inbox && (
                 <AttentionInbox
+                  voiceFill={inboxClient && voiceInbox ? { client: inboxClient, instance: voiceInbox } : undefined}
                   fold={attention}
                   focusSessionId={inbox.focusSessionId}
                   {...(inbox.focusItemId ? { focusItemId: inbox.focusItemId } : {})}

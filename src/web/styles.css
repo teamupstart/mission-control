@@ -13969,6 +13969,7 @@ button.dispatch-guided-rung .dispatch-guided-num {
   border-top: 1px solid var(--border);
   justify-content: space-between;
 }
+.attention-inbox [data-voice-unsure],
 .dispatch-modal [data-voice-unsure] {
   outline: 2px solid var(--attention);
   outline-offset: 3px;

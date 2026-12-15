@@ -9,7 +9,7 @@ const normalized = (text: string) => text.replaceAll("\r\n", "\n").trimEnd();
 export interface PullRequestPublicationSource { branch: string; repository: string; head: string }
 interface PullRequestReadbackObservation { headOid: string; state: PrSnapshot["state"] }
 export type PullRequestReadbackResult =
-  | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number })
+  | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number; headTreeOid?: string })
   | { kind: "unavailable"; detail: string }
   | { kind: "failed"; detail: string; observation?: PullRequestReadbackObservation };
 interface PullRequestSourceBranch { headRefName: string | null; headRepository?: string | null }
@@ -79,7 +79,7 @@ export async function readPullRequestPublication(
     return failed("The published title or body differs from the reviewed pull request draft.");
   }
   if (treePending) return unavailable;
-  const verified = { kind: "verified", ...observation, observedAt } as const;
+  const verified = { kind: "verified", ...observation, observedAt, headTreeOid: pr.headTreeOid } as const;
   if (candidate.comment === undefined) return verified;
 
   let page = pr.issueComments;
@@ -89,7 +89,9 @@ export async function readPullRequestPublication(
     const after = page.pageInfo.endCursor;
     if (!after || count === 2) break;
     const next = await fetchIssueCommentPage(checkout, owner, repo, number, after);
-    if (!next.ok) return unavailable;
+    if (!next.ok || next.value?.publication?.headSha !== pr.headSha || next.value.publication.state !== pr.state) {
+      return unavailable;
+    }
     page = next.value;
   }
   if (page?.error) return unavailable;

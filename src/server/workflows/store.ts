@@ -6413,7 +6413,10 @@ export class WorkflowStore {
           recoverableInspectorFeedback: this.recoverableInspectorFeedback(run) !== null,
           recoverableSessionAction: this.recoverableLostSessionAction(run) !== null,
           redeliverableSessionAction: this.recoverableRefusedSessionAction(run) !== null,
-          recheckablePullRequest: this.sessionActionPullRequestRecheck(run, { attempts, binding: recoveryBinding })?.kind === "available",
+          recheckablePullRequest: this.sessionActionPullRequestRecheck(run, {
+            submissionId: typeof row.latest_submission_id === "string" ? row.latest_submission_id : null,
+            attempts, binding: recoveryBinding,
+          })?.kind === "available",
         }),
         // `MAX(s.round)` and never a count of submissions: a repair round may now hold
         // several evidence segments, so counting rows would inflate the number the repair
@@ -10698,11 +10701,13 @@ export class WorkflowStore {
 
   sessionActionPullRequestRecheck(
     run: WorkflowRunMetadata,
-    options: { attempts?: readonly WorkflowNodeAttempt[]; attemptId?: string; binding?: Pick<WorkflowBinding, "state" | "sessionId"> } = {},
+    options: { submissionId: string | null; attempts?: readonly WorkflowNodeAttempt[]; attemptId?: string;
+      binding?: Pick<WorkflowBinding, "state" | "sessionId"> },
   ): { kind: "available"; attemptId: string } | { kind: "session_unavailable" } | null {
-    if (run.status !== "waiting_for_action" || run.currentPhase !== "session_action") return null;
-    const attempt = (options.attempts ?? this.listWaitingActionAttempts(run.id)).find(attempt =>
-      (!options.attemptId || attempt.id === options.attemptId) && attempt.state === "waiting"
+    if (run.status !== "waiting_for_action" || run.currentPhase !== "session_action" || !options.submissionId) return null;
+    const attempt = (options.attempts ?? this.listAttempts(options.submissionId)).find(attempt =>
+      attempt.submissionId === options.submissionId
+      && (!options.attemptId || attempt.id === options.attemptId) && attempt.state === "waiting"
       && attempt.sessionAction?.completion.kind === "pull_request"
       && this.sessionActionState(attempt)?.wait === "awaiting_pull_request");
     if (!attempt) return null;

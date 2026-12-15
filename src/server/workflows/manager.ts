@@ -3555,7 +3555,9 @@ export class WorkflowManager {
     if (existingEvent) {
       return { ok: true, value: { run, submission }, idempotent: true };
     }
-    const pullRequest = this.store.sessionActionPullRequestRecheck(run, { attemptId: input.nodeAttemptId });
+    const pullRequest = this.store.sessionActionPullRequestRecheck(run, {
+      submissionId: submission.id, attemptId: input.nodeAttemptId,
+    });
     if (pullRequest?.kind === "session_unavailable") {
       return { ok: false, reason: "session_unavailable", message: "The pull request action has no active session binding" };
     }
@@ -6927,6 +6929,7 @@ export class WorkflowManager {
 
     let submission = this.store.latestSubmission(run.id);
     if (!submission) return;
+    let verifiedPublication: Extract<PullRequestReadbackResult, { kind: "verified" }> | null = null;
     const baseAtReadback = ledger.baseRefName ?? null;
     const waitForReadback = (gateRun: WorkflowRun, gateState: WorkflowInspectorGateState, problem: string) => {
       const waitingForRepair = gateRun.status === "waiting_for_new_head";
@@ -6948,7 +6951,12 @@ export class WorkflowManager {
           problem = "Confirm the intended pull request base before publishing.";
         } else if (reviewed && publication?.kind === "reviewed") {
           const readback = await this.pullRequestWriting.readback(run, binding, reviewed, publication.draft, state.prUrl, state.observedHeadSha);
-          problem = readback.kind === "verified" ? null : readback.detail;
+          if (readback.kind === "verified") {
+            verifiedPublication = readback;
+            problem = null;
+          } else {
+            problem = readback.detail;
+          }
         } else {
           problem = base && (base.kind === "branch" || checkout?.selection.kind === "stacked")
             && !publicationBaseMatches(base, ledger.baseRefName, ledger.observedDefaultBranch)
@@ -7130,9 +7138,21 @@ export class WorkflowManager {
     }
     const submissionHead = submission.prHeadSha
       ?? (fullContext?.success ? capturedHead(fullContext.data.evidence) : null);
-    const submittedHead = submissionHead && repositoryRoot
+    const shippingOnlyContinuation = submission.refinementReason === "session_action"
+      && submission.continuationNodeId !== null
+      && sessionActionContinuationReachesOnlyEnd(version.graph, submission.continuationNodeId);
+    const publication = shippingOnlyContinuation ? this.completedPullRequestAction(submission) : null;
+    // The verified commit can be absent from this checkout. Its exact GitHub tree still
+    // has to match both the continuation and the parent review before the gate pins it.
+    const remotePublication = verifiedPublication && verifiedPublication.headOid !== submissionHead
+      && FULL_OBJECT_ID.test(verifiedPublication.headOid)
+      && verifiedPublication.headOid === state.observedHeadSha && publication?.kind === "pull_request"
+      && publication.pullRequestKey === state.prKey && publication.expectedHeadOid === verifiedPublication.headOid
+      && verifiedPublication.headTreeOid && verifiedPublication.headTreeOid === publication.acceptedContentTreeOid
+      ? verifiedPublication : null;
+    const submittedHead = remotePublication?.headOid ?? (submissionHead && repositoryRoot
       ? await (this.options.resolveCommit ?? resolveCapturedCommit)(repositoryRoot, submissionHead).catch(() => null)
-      : null;
+      : null);
     if (submission.mode === "inspector_only" && state.prKey) {
       // A new round is already immutable here. If the PR moved during rev-parse,
       // its normal mismatch/closed guard must see that observation before any clean verdict.
@@ -7177,18 +7197,13 @@ export class WorkflowManager {
       );
       return;
     }
-    // Compare the complete published commit tree, never a filtered remote view. This
-    // refuses both missing deliverables and unexpected committed artifacts.
-    // A missing repositoryRoot already returns through !submittedHead above, including
-    // shipping continuations. Keeping the root condition here also narrows its type.
-    const shippingOnlyContinuation = submission.refinementReason === "session_action"
-      && submission.continuationNodeId !== null
-      && sessionActionContinuationReachesOnlyEnd(version.graph, submission.continuationNodeId);
-    if (fullContext?.success && repositoryRoot
+    // Compare the complete published commit tree. A checkout can resolve it locally,
+    // or GitHub read-back can supply the exact tree of a verified remote commit.
+    if (fullContext?.success && (repositoryRoot || remotePublication)
       && (fullContext.data.evidence.publication || shippingOnlyContinuation)) {
-      const publishedTree = await (this.options.resolveCommitTree ?? resolveCommitTree)(
+      const publishedTree = remotePublication?.headTreeOid ?? (repositoryRoot ? await (this.options.resolveCommitTree ?? resolveCommitTree)(
         repositoryRoot, submittedHead,
-      ).catch(() => null);
+      ).catch(() => null) : null);
       // A shipping-only continuation has captured the author's packaging result, not a
       // new semantic review. Keep the parent's accepted content as a second obligation,
       // including children captured before publication proofs existed.

@@ -617,6 +617,7 @@ export type IssueCommentSnapshot = z.infer<typeof IssueCommentSchema>;
 export interface IssueCommentPage {
   comments: IssueCommentSnapshot[];
   pageInfo: ThreadPageInfo;
+  publication?: { headSha: string; state: PrSnapshot["state"] };
   error?: string | null;
   responseBytes?: number;
 }
@@ -671,6 +672,7 @@ const THREAD_PAGE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$afte
 
 const ISSUE_COMMENT_PAGE_QUERY = `query($owner:String!,$name:String!,$number:Int!,$after:String!){
   repository(owner:$owner,name:$name){ pullRequest(number:$number){
+    headRefOid state
     comments(first:${GITHUB_PAGE_SIZE},after:$after){ ${ISSUE_COMMENT_FIELDS} }
   } }
 }`;
@@ -1225,7 +1227,10 @@ export async function fetchIssueCommentPage(
     if (json.errors?.length) return { ok: false, error: "graphql: could not read issue comments" };
     const pr = json.data?.repository?.pullRequest;
     if (!pr) return { ok: false, error: "no such pull request" };
-    return { ok: true, value: { ...issueCommentPage(pr.comments), responseBytes: utf8Bytes(res.stdout) } };
+    const publication = typeof pr.headRefOid === "string"
+      && (pr.state === "OPEN" || pr.state === "CLOSED" || pr.state === "MERGED")
+      ? { headSha: pr.headRefOid, state: pr.state } as IssueCommentPage["publication"] : undefined;
+    return { ok: true, value: { ...issueCommentPage(pr.comments), publication, responseBytes: utf8Bytes(res.stdout) } };
   } catch {
     return { ok: false, error: "could not parse gh issue-comment output" };
   }

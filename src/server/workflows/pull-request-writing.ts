@@ -479,6 +479,7 @@ export class WorkflowPullRequestWriting {
 
     const checkoutHead = await readWorkflowRepositoryHead(scope.checkout);
     if (checkoutHead?.branch !== branch || !checkoutHead.headOid) throw refuse();
+    const observationStartedAt = Date.now();
     const match = await fetchPr(scope.checkout, target.owner, target.repo, target.number);
     const pr = match.value;
     if (!match.ok || !pr || pr.state !== "OPEN"
@@ -512,7 +513,7 @@ export class WorkflowPullRequestWriting {
     if (!adoptVerifiedPr(`https://github.com/${repository}/pull/${target.number}`, {
       sessionId: session.id, noteKey: binding.noteKey,
       cwd: binding.sessionCwd ?? scope.checkout, repoRoot: binding.sessionRepoRoot ?? scope.repoRoot,
-    }, pr, Date.now(), lineage)) throw refuse();
+    }, pr, observationStartedAt, lineage)) throw refuse();
     return current;
   }
 

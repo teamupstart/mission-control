@@ -49,10 +49,8 @@ export interface SessionActionAdapterContext {
   /**
    * Every pull request Mission Control has ADOPTED, as the ledger currently records it.
    *
-   * A read of durable local state, never a provider call: the Inspector poller remains the
-   * only thing that talks to GitHub, and this is what it wrote down. An adapter that wanted
-   * fresher facts than these has to wait for the next poll, which is the whole reason
-   * "waiting" is an arm of the decision.
+   * The adapter reads local state. The workflow manager can write a verified adoption
+   * during discovery or recheck, and the Inspector records observations of adopted PRs.
    */
   adoptedPullRequests: readonly SessionActionAdoptedPullRequest[];
   /**

@@ -110,6 +110,7 @@ function fakeGithubReadback(t: TestContext) {
   const branchMatches = join(directory, "branch-matches.json");
   const defaultBranch = join(directory, "default-branch.json");
   const baseMatches = join(directory, "base-matches.json");
+  const matchedBase = join(directory, "matched-base");
   const branchExitCode = join(directory, "branch-exit-code");
   const held = join(directory, "hold-response");
   const cursors = join(directory, "cursors.txt");
@@ -124,10 +125,13 @@ function fakeGithubReadback(t: TestContext) {
   writeFileSync(binary, `#!/bin/sh
 printf '%s\\n' "$*" >> '${calls}'
 if test "$1" = pr && test "$2" = list; then
-  for arg do
-    if test "$arg" = --base; then
-      exec cat '${baseMatches}'
+  while test "$#" -gt 0; do
+    if test "$1" = --base; then
+      if test "$2" = "$(cat '${matchedBase}')"; then exec cat '${baseMatches}'; fi
+      echo '[]'
+      exit 0
     fi
+    shift
   done
   cat '${branchMatches}' || exit 1
   read -r code < '${branchExitCode}'
@@ -171,8 +175,9 @@ cat '${response}'
     writeBranchMatches(pullRequests: unknown[]) {
       writeBranchResponse(JSON.stringify(pullRequests));
     },
-    writeDefaultBaseMatches(pullRequests: unknown[]) {
+    writeBaseMatches(pullRequests: unknown[], base = "main") {
       writeFileSync(defaultBranch, JSON.stringify({ defaultBranchRef: { name: "main" } }));
+      writeFileSync(matchedBase, base);
       writeFileSync(baseMatches, JSON.stringify(pullRequests));
     },
     write(pullRequest: unknown, cursor?: string) {
@@ -840,8 +845,10 @@ for (const [index, [scenario, name]] of ([
   ["unavailable-binding", "branch recheck refuses a waiting PR attempt without an active session binding"],
   ["poller-ambiguous", "automatic observation and branch recheck both reject ambiguous poller results"],
   ["poller-wrong-base", "branch recheck finds the sole PR on the intended base despite a wrong-base poller hint"],
+  ["named-base", "branch recheck selects the PR on a pinned non-default base"],
   ["closed-during-verification", "branch recheck honors a closure recorded during open PR verification"],
   ["head-changed-during-verification", "branch recheck rejects a stale response when the open PR head moves"],
+  ["newer-inspector", "branch recheck preserves a newer Inspector observation during adoption"],
   ["old-head-hint", "branch recheck can supersede a head observed before the lookup"],
   ["reopened", "branch recheck adopts a reopened PR despite a cached closure"],
   ["reclosed-during-verification", "branch recheck honors a fresh closure of a previously closed PR"],
@@ -860,6 +867,7 @@ for (const [index, [scenario, name]] of ([
     const lookupFailures = scenario === "lookup-failures";
     const pollerAmbiguous = scenario === "poller-ambiguous";
     const pollerWrongBase = scenario === "poller-wrong-base";
+    const namedBase = scenario === "named-base" ? "release/2.x" : null;
     const discoverAutomatically = scenario === "pinned-remote-automatic";
     const pinnedRemote = scenario === "pinned-remote" || discoverAutomatically;
     const pollerReportsOtherRepo = scenario === "other-repo-during-verification";
@@ -873,7 +881,7 @@ for (const [index, [scenario, name]] of ([
       : null;
     const completes = scenario === "matching" || lookupFailures || filtersByDefaultBase || oldHeadHint
       || scenario === "reopened" || scenario === "remote-head-reviewed" || sweepDuringRecheck || heldSweep !== null
-      || pollerReportsOtherRepo;
+      || pollerReportsOtherRepo || namedBase !== null;
     const checkout = tempDir("manual-pr-recheck-");
     const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
     const git = (...args: string[]) => gitIn(checkout, ...args);
@@ -907,6 +915,11 @@ for (const [index, [scenario, name]] of ([
     });
     t.after(() => h.stop());
     h.contentTree.oid = reviewedTree;
+    if (namedBase) {
+      const task = { id: "named-base-discovery", kind: "ship", status: "running", repoRoot: checkout,
+        worktreePath: checkout, extraRepos: [], intent: `PR base: ${namedBase}` } as unknown as Task;
+      t.mock.method(h.registry, "taskForSession", () => task);
+    }
     const runId = await runToAction(h);
     await waitFor(() => h.store.listDeliveries(runId).some(delivery => delivery.state === "delivered"),
       "the Pull Request instruction was not delivered");
@@ -968,11 +981,11 @@ for (const [index, [scenario, name]] of ([
       "poller-ambiguous": [firstCandidate, otherCandidate],
     };
     const rejectedLookup = rejectedResults[scenario];
-    github.writeBranchMatches(filtersByDefaultBase ? [otherCandidate, firstCandidate] : rejectedLookup ?? [firstCandidate]);
+    github.writeBranchMatches(filtersByDefaultBase || namedBase ? [otherCandidate, firstCandidate] : rejectedLookup ?? [firstCandidate]);
     // Even the closed-list fixture could be adopted if verification were allowed to start.
     const pr = {
       state: "OPEN", headRefName: "feature", headRefOid: publishedHead, headRepository: { nameWithOwner: "owner/repo" },
-      baseRefName: "main", repository: { defaultBranchRef: { name: "main" } },
+      baseRefName: namedBase ?? "main", repository: { defaultBranchRef: { name: "main" } },
       ...(remoteHead ? { commits: { nodes: [{ commit: {
         oid: scenario === "remote-head-unconfirmed" ? reviewedHead : publishedHead,
         tree: { oid: publishedTree },
@@ -1007,17 +1020,18 @@ for (const [index, [scenario, name]] of ([
       recordPollerMatch({ ...firstMatch, observedAt: cachedClosureAt }, "closed");
       assertStillWaiting();
     } else if (pollerAmbiguous) {
-      github.writeDefaultBaseMatches([firstCandidate, otherCandidate]);
+      github.writeBaseMatches([firstCandidate, otherCandidate]);
       recordPollerMatch(firstMatch);
       await h.manager.sweepSessionActions(SETTLED());
       assertStillWaiting();
       assert.ok(!github.calls().some(call => call.startsWith("api graphql")));
     } else if (pollerWrongBase) {
-      github.writeDefaultBaseMatches([firstCandidate]);
+      github.writeBaseMatches([firstCandidate]);
       github.writeForNumber(otherMatch.number, { ...pr, baseRefName: "release" });
       recordPollerMatch(otherMatch);
-    } else if (pinnedRemote) {
-      github.writeDefaultBaseMatches([firstCandidate]);
+    } else if (pinnedRemote || namedBase) {
+      github.writeBaseMatches([firstCandidate], namedBase ?? undefined);
+      if (namedBase) github.writeForNumber(otherMatch.number, { ...pr, baseRefName: "main" });
     } else if (oldHeadHint && movedHead) {
       recordPollerMatch({ ...firstMatch, headRefOid: movedHead, observedAt: Date.now() - 60_000 });
     } else if (knownCandidate) {
@@ -1112,6 +1126,12 @@ for (const [index, [scenario, name]] of ([
           assert.equal(h.registry.completionHeldByQuestion(held), true);
         } else if (closesInFlight) {
           recordPollerMatch(firstMatch, "closed");
+        } else if (scenario === "newer-inspector") {
+          const observedAt = Date.now();
+          assert.equal(adoptPr(url, { sessionId: "another-session", noteKey: "another-session",
+            cwd: checkout, repoRoot: checkout }, "hook", observedAt), true);
+          updateInspectorPr(key, { observedHeadSha: "c".repeat(40), observedState: "OPEN", observedAt,
+            headRefName: "feature", observedHeadRepository: "owner/repo", baseRefName: "main" }, observedAt);
         } else if (movedHead) {
           recordPollerMatch({ ...firstMatch, headRefOid: movedHead });
         }
@@ -1125,8 +1145,13 @@ for (const [index, [scenario, name]] of ([
     const lookups = github.calls().filter(call => call.startsWith("pr list"));
     const expectedLookups = pollerAmbiguous ? 4 : lookupFailures ? 3 : filtersByDefaultBase ? 2 : 1;
     assert.equal(lookups.length, expectedLookups + (checkedBeforePublication ? 1 : 0));
-    for (const lookup of lookups) {
-      assert.match(lookup, /^pr list --repo owner\/repo --head feature --state open --json url,state --limit 2(?: --base main)?$/);
+    if (namedBase) {
+      assert.deepEqual(lookups, [`pr list --repo owner/repo --head feature --state open --json url,state --limit 2 --base ${namedBase}`]);
+      assert.equal(github.calls().some(call => call.startsWith("repo view")), false);
+    } else {
+      for (const lookup of lookups) {
+        assert.match(lookup, /^pr list --repo owner\/repo --head feature --state open --json url,state --limit 2(?: --base main)?$/);
+      }
     }
     if (pollerAmbiguous || filtersByDefaultBase) assert.match(lookups.at(-1)!, /--base main$/);
     if (pinnedRemote) {
@@ -1165,12 +1190,20 @@ for (const [index, [scenario, name]] of ([
       assert.ok(github.calls().some(call => /\btree\s*\{\s*oid\s*\}/.test(call)), "the GitHub read must request the head tree");
     }
     if (!completes) {
+      if (scenario === "newer-inspector") {
+        assert.partialDeepStrictEqual(getInspectorPr(key), { source: "hook", observedHeadSha: "c".repeat(40) });
+        assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+        assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
+        assert.equal(h.store.getAttempt(attemptId)?.state, "waiting");
+        assert.deepEqual(h.store.listSubmissions(runId), [original]);
+        return;
+      }
       assertStillWaiting();
       return;
     }
     assert.partialDeepStrictEqual(getInspectorPr(key), { source: "workflow", observedHeadSha: publishedHead });
     await waitFor(() => h.store.getRun(runId)?.status === "completed", "the lookup did not advance the original run");
-    if (pollerWrongBase) assert.equal(getInspectorPr("owner/repo#3131"), null);
+    if (pollerWrongBase || namedBase) assert.equal(getInspectorPr("owner/repo#3131"), null);
     assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), {
       state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid: publishedHead, acceptedContentTreeOid: reviewedTree } },
     });
@@ -2022,17 +2055,18 @@ test("GitHub read-back verifies the exact title, body, head and planned comment"
     }
   });
 
-  const nextPage = (endCursor: string) => ({ comments: { nodes: [], pageInfo: { hasNextPage: true, endCursor } } });
+  const nextPage = (endCursor: string) => ({ headRefOid: head, state: "OPEN",
+    comments: { nodes: [], pageInfo: { hasNextPage: true, endCursor } } });
   await t.test("a matching required comment on the third page passes", async () => {
     write({ ...current, ...nextPage("page-2") });
     write(nextPage("page-3"), "page-2");
-    write({ comments: { ...current.comments, pageInfo: { hasNextPage: true, endCursor: "page-4" } } }, "page-3");
+    write({ ...current, comments: { ...current.comments, pageInfo: { hasNextPage: true, endCursor: "page-4" } } }, "page-3");
     assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }), { kind: "verified", headOid: head });
     assert.deepEqual(requestedCursors(), ["page-2", "page-3"]);
   });
   await t.test("a matching required comment on the fourth page is beyond the read-back limit", async () => {
     write(nextPage("page-4"), "page-3");
-    write({ comments: current.comments }, "page-4");
+    write(current, "page-4");
     assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
       { kind: "failed", detail: "GitHub could not confirm the reviewed pull request comment within the read-back limit." });
     assert.deepEqual(requestedCursors().slice(2), ["page-2", "page-3"]);
@@ -2045,14 +2079,26 @@ test("GitHub read-back verifies the exact title, body, head and planned comment"
   });
   await t.test("an invalid comment connection on a fetched page is retryable", async () => {
     write({ ...current, ...nextPage("invalid-page") });
-    write({ comments: { nodes: [] } }, "invalid-page");
+    write({ ...current, comments: { nodes: [] } }, "invalid-page");
     assert.equal((await readPullRequestPublication(draft, url, source, { kind: "default" })).kind, "unavailable");
     assert.equal(requestedCursors().at(-1), "invalid-page");
+  });
+  await t.test("a matching later comment on a moved or closed PR keeps verification waiting", async () => {
+    write({ ...current, ...nextPage("publication-changed") });
+    for (const change of [{ headRefOid: "b".repeat(40) }, { state: "CLOSED" }]) {
+      write({ ...current, ...change }, "publication-changed");
+      assert.equal((await readPullRequestPublication(draft, url, source, { kind: "default" })).kind, "unavailable");
+      assert.equal(requestedCursors().at(-1), "publication-changed");
+    }
+    write(current, "publication-changed");
+    assert.partialDeepStrictEqual(await readPullRequestPublication(draft, url, source, { kind: "default" }),
+      { kind: "verified", headOid: head });
   });
 });
 
 for (const [index, [scenario, name]] of ([
   ["same-tree", "Pull Request read-back advances the original attempt on a moved head with the reviewed tree"],
+  ["inspector-same-tree", "Inspector completes on the verified remote-only head of a Pull Request continuation"],
   ["changed-tree", "Pull Request read-back rejects a moved head with a different tree"],
   ["changed-comment", "Pull Request read-back still checks the reviewed comment after the head moves"],
   ["newer-poll", "Pull Request read-back waits if a newer poll contradicts the verified head"],
@@ -2069,6 +2115,7 @@ for (const [index, [scenario, name]] of ([
     const inspectorSawClosure = scenario === "adopted-head-closed";
     const staleClosure = scenario === "stale-closure";
     const staleHeadMismatch = scenario === "stale-head-mismatch";
+    const inspector = scenario === "inspector-same-tree";
     const missingExactTree = scenario === "missing-moved-tree" || scenario === "older-tree-node";
     const readAdoptedHead = pollSawMove || inspectorSawClosure || staleClosure;
     const checkout = tempDir("pr-moved-during-readback-");
@@ -2083,15 +2130,23 @@ for (const [index, [scenario, name]] of ([
     const reviewedTree = git("rev-parse", "HEAD^{tree}");
     const movedTree = scenario === "changed-tree" || pollSawMove || staleHeadMismatch
       ? execFileSync("git", ["-C", checkout, "mktree"], { input: "", encoding: "utf8" }).trim() : reviewedTree;
-    const movedHead = git(...author, "commit-tree", movedTree, "-m", "Amend the published commit");
+    const publisher = inspector ? tempDir("inspector-remote-head-") : checkout;
+    if (inspector) git("clone", "--quiet", "--no-local", checkout, publisher);
+    const movedHead = execFileSync("git", ["-C", publisher, ...author, "commit-tree", movedTree,
+      "-m", "Amend the published commit"], { encoding: "utf8" }).trim();
     assert.notEqual(movedHead, adoptedHead);
+    if (inspector) {
+      assert.equal(spawnSync("git", ["-C", checkout, "cat-file", "-e", `${movedHead}^{commit}`], { stdio: "ignore" }).status, 128);
+    }
 
     allowFixtureCheckout(t, checkout);
     preview(true);
     t.after(() => preview(false));
     const github = fakeGithubReadback(t);
     const h = await harness(`pr-moved-during-readback-${scenario}`, {
-      checkout, pullRequest: true, realLedger: true, repositoryHeadOid: adoptedHead,
+      checkout, pullRequest: true, realLedger: true, repositoryHeadOid: adoptedHead, inspector,
+      resolveCommit: inspector ? async (_root, sha) => git("rev-parse", "--verify", `${sha}^{commit}`) : undefined,
+      resolveCommitTree: inspector ? async (_root, sha) => git("rev-parse", "--verify", `${sha}^{tree}`) : undefined,
     });
     t.after(() => h.stop());
     h.contentTree.oid = reviewedTree;
@@ -2168,12 +2223,20 @@ for (const [index, [scenario, name]] of ([
     });
     assert.equal(h.store.runSummary(runId)?.round, original.round);
     assert.equal(h.injected.length, 1);
-    if (scenario === "same-tree") {
-      assert.equal(h.store.getRun(runId)?.status, "completed");
+    if (scenario === "same-tree" || inspector) {
+      assert.equal(h.store.getRun(runId)?.status, inspector ? "waiting_for_inspector" : "completed");
       assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), {
         state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid: movedHead, acceptedContentTreeOid: reviewedTree } },
       });
       assert.equal(h.store.latestSubmission(runId)?.parentSubmissionId, original.id);
+      if (inspector) {
+        assert.equal(git("rev-parse", "HEAD"), adoptedHead);
+        await observeCleanInspectorReview(h, number, movedHead, Date.now());
+        await h.settle();
+        assert.partialDeepStrictEqual(h.store.getRun(runId), { status: "completed",
+          gateState: { targetHeadSha: movedHead } });
+        assert.equal(h.store.latestSubmission(runId)?.round, original.round);
+      }
     } else if (newerObservation || missingExactTree) {
       assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
       assert.equal(h.store.getAttempt(attemptId)?.state, "waiting");

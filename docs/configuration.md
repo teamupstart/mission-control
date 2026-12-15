@@ -34,7 +34,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `TYPESAFE_API_KEY` | unset | After [explicit Voice opt-in](voice.md#the-model-step), **Automatic** can use this key for Jev. A saved key of either provider and `OPENAI_API_KEY` come first |
 | `MISSION_TASK_TITLE_TIMEOUT_MS` | `15000` | dispatch: hard cap on one titling attempt - a timeout isn't retried, so a missing or slow `claude` costs this once and the first-line title stands. Sized above Haiku's measured 7-8s; a successful call returns as soon as the model does, so lowering it only buys a faster failure |
 | `MISSION_LLM_RUNNER` | `claude` | [Models](models.md): which provider does the app's own offline work when nothing nearer has chosen - the background jobs, each of Foreman's four roles, and the GitHub Inspector's review. A provider chosen under **Settings → Models → Default provider** outranks this; left on *Default*, that control follows this variable and says so. A job, a Foreman role, or the Inspector that names its own provider outranks it; Foreman's roles have one further rung between them, its **All roles** value. An id this build does not have falls back to the default rather than failing, and the panel names what it dropped. `gemini` is accepted while the `gemini-integration` preview flag is on; while it is off a stored or environment `gemini` is treated the same way, kept as written and reported, and the next rung down runs instead |
-| `MISSION_CLAUDE_TRANSPORT` | `sdk` | Claude's headless wire protocol: `sdk` uses one fresh Agent SDK `query()` with deterministic setting sources and AbortController cancellation; `print` uses `claude -p`. Tool-less calls keep every tool disabled; GitHub Inspector reviews and replies keep their existing `Read,Grep,Glob` grant and provider-enforced deny rules. The stored `llm.claudeTransport` choice wins where set, then this environment fallback, then `sdk`. The daemon resolves that ladder and shares the result with the separate Foreman worker over `/api/llm/status`, so Foreman's review, queue verify, backlog planner, and Tier 1 triage calls follow the same choice without opening the database. Pin `print` to diagnose an SDK compatibility problem or temporarily roll back the transport while preserving every caller above it |
+| `MISSION_CLAUDE_TRANSPORT` | `sdk` | Claude's headless wire protocol: `sdk` uses one fresh Agent SDK `query()` with deterministic setting sources and AbortController cancellation; `print` uses `claude -p`. Tool-less calls keep every tool disabled, and a `print` call that names neither an MCP tool nor `ToolSearch`, in its tool list or its pre-approvals, also loads no MCP server (`--strict-mcp-config`), because `--tools ""` removes tool search and any server that loaded would send every definition on every request, and a `print` call that names an MCP tool in either always keeps tool search (`ToolSearch` is added when the caller's list leaves it out), so the native servers it loads stay deferred except for tools a server marks always-load or a server configured with `alwaysLoad: true`; the account's claude.ai connectors load only for a `print` call that names a claude.ai connector tool, so a `ToolSearch`-only call discovers user, project and plugin servers but not claude.ai connectors; GitHub Inspector reviews and replies keep their existing `Read,Grep,Glob` grant and provider-enforced deny rules. The stored `llm.claudeTransport` choice wins where set, then this environment fallback, then `sdk`. The daemon resolves that ladder and shares the result with the separate Foreman worker over `/api/llm/status`, so Foreman's review, queue verify, backlog planner, and Tier 1 triage calls follow the same choice without opening the database. Pin `print` to diagnose an SDK compatibility problem or temporarily roll back the transport while preserving every caller above it |
 | `MISSION_SKILLS_DIR` | app's `skills/` | [skills](skills-and-settings.md#skills-every-session-mixed-reload-behavior) catalog dir (the symlinks' target) |
 | `MISSION_FOREMAN_INSTRUCTIONS` | app's `personas/FOREMAN.md` | the seed for [Foreman's standing instructions](foreman.md#its-standing-instructions-foremanmd). Only the DEFAULT - once saved through the API the stored value wins, and this is what a reset restores |
 | `MISSION_MCP_SERVER` | app's `dist/mcp/server.mjs` | path to the bundled MCP server that dispatched sessions are pointed at through [the ask channel](sessions.md#the-ask-channel)'s `--mcp-config`. What a bad path costs depends on what the launch asked for. An ordinary dispatch degrades quietly: the channel is skipped entirely and the session keeps Claude's built-in menu. A launch that **requires** Mission MCP tools - every scout, every ensemble member - is refused before the agent spawns instead, because a session that cannot submit its result cannot finish its normal task contract. A human may later confirm closing a scout without its report, but dispatch does not start work expecting that exception. Both launch failures are refusals: a path that does not exist, and a bundle that exists but does not publish a required tool. The daemon also reports the second at startup - see [Adding or changing a tool means rebuilding the bundle](sessions.md#review-channel-mcp). The Pi extension bakes this resolved absolute path at build time and honors the override at runtime |
@@ -527,10 +527,44 @@ and legacy-write preservation. Defaults are major, observed origin/HEAD, 45 minu
 executions. Enabled unavailable reviews block with Setup diagnostics; exhausted allowance
 always warns and skips. See [workflow behavior](workflows.md#local-coderabbit-command).
 
-## Trusted folders (preview)
+## Trusted folders
 
-Turn on **Trusted folders** (`trusted-folders`) in **Settings > Feature flags** to trust a whole
-folder such as `~/code` instead of one repository at a time.
+**Trusted folders** (`trusted-folders`) trusts a whole folder such as `~/code` instead of one
+repository at a time. It is on by default. Turning it off in **Settings > Feature flags** hides
+the controls below and refuses the routes, but removes no grant: a folder entry already stored
+keeps covering its repositories until you stop trusting it in Trust. Not the same as **Trust
+repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds one repository at a
+time to the Workflows allowlist only.
+
+### Defaults on a new install and on an upgrade
+
+A **new install** trusts every default indexed directory that exists when its database is
+created: `~/workspace`, `~/code`, `~/dev` and `~/upstart`, only those that are on disk, silently.
+Each one is written into the Foreman, Workflows and GitHub Inspector allowlists, as trusting it in
+Trust would. A default that does not exist yet is never trusted in advance, so an agent cannot
+create `~/code` later and clone into a folder nobody chose. Each default must pass the same
+checks as a folder you trust yourself (listed under
+[Trusting a folder in Trust](#trusting-a-folder-in-trust)), so one that is a repository, at or
+above your home directory, or inside Mission Control's state is skipped. Nothing is seeded when
+`MISSION_WORKSPACE_DIRS` sets the indexed directories, because you named them yourself, or when a
+`MISSION_FEATURE_FLAGS_SEED` first-run seed switches `trusted-folders` off.
+
+An **existing install** trusts nothing on upgrade. Instead **Settings > Setup > Repositories**
+shows a one-time **Trust your repository folders** card above the Repositories rows. It lists
+each default indexed directory that exists and passes those checks - the same folders a new
+install trusts, an empty one included - with its repository count ("no repositories yet" for an
+empty one) and a ticked checkbox. Trusting an empty folder covers each repository later cloned
+into it. **Trust selected folders** trusts
+the ticked folders and **Not now** trusts nothing; either answer retires the card for good. The
+card is shown only while it is unanswered and no folder is trusted yet, and never on a new
+install, even after you stop trusting the folders it seeded. It is never shown while
+`MISSION_WORKSPACE_DIRS` sets the indexed directories either: as on a new install, the defaults
+are not indexed then, so there is nothing to offer. If a folder you picked is refused,
+nothing is trusted, the card stays with the daemon's sentence, and you can try again. The routes
+are `GET` and `POST /api/trust/folders/offer`; the answer is recorded in the `trustedFolders.offer`
+app-config row, which settings backups never restore.
+
+### Trusting a folder in Trust
 
 In **Settings > Trust**, **Add repositories** lists repositories under one group per indexed
 directory that exists, each with a **Trust every repository in …** switch. Turning it on trusts
@@ -564,16 +598,17 @@ switch reads off, and switching it on completes the entry. Its repositories stay
 the grants they lack, except one that already has its own row in the matrix: the group lists it
 as in the matrix, and it takes the missing grants from its own row's cells instead.
 
-While the preview is on, every Trust write to the Foreman, Workflows or GitHub Inspector allowlist
+While the flag is on, every Trust write to the Foreman, Workflows or GitHub Inspector allowlist
 (an add, a cell click, removing a row, Grant the review) is sent to `POST /api/trust/grants` as
 entries to add and entries to remove, never as a replacement list. The daemon applies them to
 the lists as it holds them, all in one transaction, under the same broad-entry refusal and
 500-entry cap as every other writer. So a change sent this way never drops an entry another
 change saved meanwhile, such as a folder's. That protection covers only the changes this route
 applies. A writer that still replaces a whole list can overwrite an entry saved after it read
-the list: Trust with the preview off, which writes each list whole as before, or a client that
+the list: Trust with the flag off, which writes each list whole as before, or a client that
 sends a subsystem its whole configuration. A refused change writes nothing, and the pane shows
-the daemon's sentence; the write can be tried again.
+the daemon's sentence; the write can be tried again. The matrix draws the lists the daemon answers
+at once, so a grant just saved is on screen even while a subsystem's next status read is slow.
 
 Until the pane has a folder view read against each of the three allowlists as it currently holds
 them, it cannot tell a folder entry from a repository or say which grants a folder gives. That
@@ -617,10 +652,10 @@ The daemon refuses, each with its own sentence:
   repositories** instead. A folder that only sits inside another work tree, such as `~/code` under
   a dotfiles repository at home, is allowed.
 
-While the preview is on, the root, home and Mission Control root refusals also apply to every
+While the flag is on, the root, home and Mission Control root refusals also apply to every
 newly added entry in the Foreman, Workflows, GitHub Inspector and Shipping allowlists, to `mctl
 trust`, and to **Trust repositories Claude Code starts in**. Entries already stored are left
-alone. With the preview off those writers behave as before. Those writers still store each entry
+alone. With the flag off those writers behave as before. Those writers still store each entry
 as given. A folder trusted through the trusted-folders routes is stored as its resolved path, so
 re-pointing a symlink later never moves or widens that folder's trust.
 
@@ -635,8 +670,8 @@ its answer carries `repositoryScanError`: the covered repositories are then unkn
 Removing a folder whose path now resolves to another folder removes only the entry you named.
 Removal goes by the stored entry, not by what the path holds today, so a trusted folder that has
 since become a Git repository can still be removed; Shipping's list is never changed. The routes are `GET`, `POST` and
-`DELETE /api/trust/folders` and `POST /api/trust/grants`; with the flag off they answer 404, and folder entries already stored
-are still honoured. Sessions cannot change trusted folders: `mission_settings` refuses the
+`DELETE /api/trust/folders`, `POST /api/trust/grants` and `GET` and `POST /api/trust/folders/offer`;
+with the flag off they answer 404, and folder entries already stored are still honoured. Sessions cannot change trusted folders: `mission_settings` refuses the
 `trust.folders` key for reads and writes.
 
 ### New arrivals
@@ -730,11 +765,11 @@ time: one found in the same millisecond as another is stamped a millisecond late
 sends `POST /api/trust/folders/arrivals/seen` with each shown arrival and the time it was shown
 with, so an arrival that has since left and arrived again is never marked by it. One request takes at most 10,000
 arrivals, so Trust sends more in batches. A write that fails answers 500 and marks nothing. With
-the preview off it answers 404.
+the flag off it answers 404.
 
 ### Fixing trust from Dispatch
 
-With the preview on, the dispatch form fixes missing trust where you meet it instead of sending
+With the flag on (the default), the dispatch form fixes missing trust where you meet it instead of sending
 you to **Settings > Trust**. A card appears in two cases:
 
 - A workflow that uses Live delivery is refused because this repository is not granted ("This

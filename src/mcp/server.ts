@@ -417,7 +417,7 @@ server.registerTool("list_workflow_runs", {
 const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: each move's label, explanation, confirmation and the exact trigger_workflow_action request, plus an `ask` to pass to request_input; run only a move the operator chose. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. A null ask means give dashboard directions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -2493,6 +2493,8 @@ server.registerTool(
       images: z.array(z.object({
         clientItemId: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars)
           .describe("Stable caller id used to make an identical registration idempotent."),
+        replacesClientItemId: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars).optional()
+          .describe("For capture repair at a new path, the failed screenshot's original clientItemId."),
         path: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.relativePathChars)
           .describe("Path relative to the issued repository checkout."),
         caption: z.string().trim().min(1).max(WORKFLOW_IMAGE_LIMITS.captionChars)
@@ -2516,6 +2518,8 @@ server.registerTool(
       artifacts: z.array(z.object({
         clientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars)
           .describe("Stable caller id used to make an identical registration idempotent."),
+        replacesClientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars).optional()
+          .describe("For capture repair at a new path, the failed text artifact's original clientItemId."),
         path: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.relativePathChars)
           .describe("Path to a UTF-8 text or log file, relative to the issued repository checkout."),
         caption: z.string().trim().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.captionChars)

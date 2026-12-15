@@ -256,6 +256,8 @@ export function seedDemoFleet(opts: {
   readme?: boolean;
   capture?: boolean;
   keepDaemonAlive?: boolean;
+  /** Daemon environment overrides (`buildDaemonEnv`'s `overrides`). */
+  daemonEnv?: Record<string, string | undefined>;
   log?: (message: string) => void;
 }): Promise<SeededFleet & {
   daemon?: { baseURL: string; stop: () => Promise<void> };

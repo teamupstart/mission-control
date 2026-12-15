@@ -1,7 +1,8 @@
-import type { ReviewActor, ReviewItem } from "@shared/types.ts";
+import type { PlanDecisionAnswer, ReviewActor, ReviewItem } from "@shared/types.ts";
 import type { WorkflowRunDetail } from "@shared/workflow.ts";
 import { requestInputReview } from "@shared/request-input.ts";
-import { recoveryChoicesFor } from "@shared/workflow-recovery-moves.ts";
+import { decisionLead, formatResponse } from "@shared/review-item.ts";
+import { recoveryChoicesFor, recoveryKeysIn, sessionActionRedeliveryOffered } from "@shared/workflow-recovery-moves.ts";
 
 /**
  * Who may add repair rounds to a run. The operator alone: a worker that could widen its own
@@ -67,12 +68,13 @@ export function operatorChoseGrant(
 ): boolean {
   const offer = recoveryChoicesFor(detail);
   const choice = offer?.choices.find((candidate) => candidate.kind === "grant-rounds" && candidate.mode === "session");
-  if (!offer || !choice || choice.mode !== "session") return false;
+  if (!offer?.ask || !choice || choice.mode !== "session") return false;
+  const ask = offer.ask;
   const offered = choice.request.parameters;
   if (offered.requestId !== request.parameters.requestId || offered.rounds !== request.parameters.rounds) return false;
   return reviews.some((review) =>
     review.kind === "input" && review.status === "answered" && operatorAnswered(review.resolvedBy)
-    && isTheOffersQuestion(review, offer.ask)
+    && isTheOffersQuestion(review, ask)
     && chosenLabels(review).includes(choice.label));
 }
 
@@ -86,4 +88,30 @@ export function grantRecorded(events: readonly { kind: string; payload: unknown 
   return events.some((event) => event.kind === "repair_rounds_granted"
     && typeof event.payload === "object" && event.payload !== null
     && (event.payload as Record<string, unknown>).requestId === requestId);
+}
+
+/** Only a verified selection on the current, daemon-worded retry form is
+ * operational. A quoted marker, free text or an amended answer is still intent. */
+export function isRecoveryRetryAnswer(
+  review: ReviewItem, selections: PlanDecisionAnswer[] | null, response: string,
+  manager: { run(id: string): { kind: "found"; detail: WorkflowRunDetail } | { kind: "missing" | "corrupt" } } | null,
+): boolean {
+  const answer = selections?.[0];
+  if (!manager || !answer || selections?.length !== 1 || answer.selected.length !== 1
+    || answer.other || answer.note || answer.chat) return false;
+  const keys = recoveryKeysIn(review.body);
+  if (keys.length !== 1) return false;
+  const found = manager.run(keys[0]!.split(":")[0]!);
+  if (found.kind !== "found" || found.detail.binding.sessionId !== review.sessionId
+    || found.detail.run.currentPhase === "session_action_blocked" || sessionActionRedeliveryOffered(found.detail)) return false;
+  const offer = recoveryChoicesFor(found.detail);
+  if (!offer?.ask || !isTheOffersQuestion(review, offer.ask)) return false;
+  const form = requestInputReview(offer.ask);
+  const decision = form.decisions![0]!;
+  const shown = review.decisions![0]!;
+  if (answer.decisionId !== decision.id || shown.id !== decision.id || shown.question !== decision.question
+    || !shown.allowOther || shown.multiSelect || !decision.options.every((o, i) => o.id === shown.options[i]?.id)) return false;
+  const selected = decision.options.find(o => o.id === answer.selected[0]);
+  return offer.choices.some(choice => choice.mode === "session" && choice.kind === "retry" && choice.label === selected?.label)
+    && response === formatResponse([decision], [answer], decisionLead("input"));
 }

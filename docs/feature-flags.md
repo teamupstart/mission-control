@@ -9,11 +9,11 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
-[Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`) and
 [Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
 [Achievements](achievements.md) (`achievements`), [Copilot](copilot.md) (`copilot`),
+[Trusted folders](configuration.md#trusted-folders) (`trusted-folders`),
 [Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`),
 [Managed session completion](#managed-session-completion) (`managed-session-completion`),
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) (`leftover-checkouts`),
@@ -367,9 +367,12 @@ clears it. What an installation that never chose sees on upgrade:
   that delay. A manual lease, a volume mounted at or below the slot, or an unreadable mount
   table blocks a rebuild. An occupied slot waits until the process leaves.
   A task's slot waits for its completion archive unless the task was deleted. If the pool
-  cannot verify ownership of env copies, the slot waits for an operator. Saved **Preserved
-  dependency paths** survive an upgrade and a return, even when the path first appears
-  during the lease. [Recorded env copies](worktrees-and-checks.md#env-files) leave with the
+  cannot verify ownership of env copies, the slot waits for an operator. An idle slot with no
+  prepared-layer record yet, which is every existing slot on such an installation, deletes each
+  ignored entry outside its saved **Preserved dependency paths** at its next lease, including an
+  earlier dependency install, so setup and the dependency claim run again from nothing; turn the
+  flag off under Advanced before that lease to keep them. Saved Preserved dependency paths
+  survive an upgrade and a return, even when the path first appears during the lease. [Recorded env copies](worktrees-and-checks.md#env-files) leave with the
   lease even when a saved rule matches them. See [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state).
 - **Resident names on cards** (`resident-card-names`) shows the two Display checkboxes. Both start
   unchecked; a style saved earlier shows again.

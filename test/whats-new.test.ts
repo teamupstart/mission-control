@@ -38,10 +38,10 @@ test("the trusted-folders new-arrival card waits for its release and its flag, a
   assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.5.0").includes(card));
   const released = releasedCards(WHATS_NEW_CARDS, "2.6.0");
   assert.ok(released.includes(card));
-  // Released, it is eligible only with the preview on, and its shortcut opens Trust only then.
+  // Released, it is eligible only with the flag on, and its shortcut opens Trust only then.
   const off: FeatureFlagsConfig = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [TRUSTED_FOLDERS_FLAG_ID]: false } };
   const on: FeatureFlagsConfig = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [TRUSTED_FOLDERS_FLAG_ID]: true } };
-  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), false, "the preview ships off");
+  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), true, "the flag ships default-on");
   assert.equal(cardEnabled(card, off), false);
   assert.equal(availableCardCategory(card, off), null);
   assert.equal(cardEnabled(card, on), true);

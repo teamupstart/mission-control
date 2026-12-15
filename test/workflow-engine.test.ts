@@ -1207,7 +1207,11 @@ test("enabling workflow fallback resumes both quota-stopped judges at their exis
   t.after(() => engine.stop());
   engine.activateSubmission(submissionId);
   engine.start();
-  await waitFor(() => store.latestAttemptForNode(submissionId, "p2")?.state === "cancelled");
+  // Either judge can exhaust its quota first. The other is cancelled once the run is blocked.
+  await waitFor(() => {
+    const states = ["p1", "p2"].map(id => store.latestAttemptForNode(submissionId, id)?.state);
+    return states.includes("error") && states.includes("cancelled");
+  });
   assert.equal(store.getRun(runId)?.status, "blocked");
   preview(true);
   await waitFor(() => store.getRun(runId)?.status === "completed");

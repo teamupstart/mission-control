@@ -22,7 +22,7 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
   refuse: (session: Session, by: ReviewActor) => Refusal | null) {
   return (id: string, resolution: ResolveReview, by: ReviewActor,
     { desktopConfirmed = false, workflowDecisionVerified = false, intent = { operator: false, surface: "browser" } }:
-      { desktopConfirmed?: boolean; workflowDecisionVerified?: boolean; intent?: IntentAnswerer } = {}): Result => {
+      { desktopConfirmed?: boolean; workflowDecisionVerified?: boolean | "recovery"; intent?: IntentAnswerer } = {}): Result => {
     // The fourth Foreman-marked write, and the one the phase plan left as a judgment call
     // on whether its session could be resolved cheaply. It can: a review record names its
     // `sessionId`, so this is two map lookups and no I/O.

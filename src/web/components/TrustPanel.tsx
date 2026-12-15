@@ -3,6 +3,7 @@ import { cwdAllowlisted, stripTrailingSlash } from "@shared/allowlist.ts";
 import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   TRUSTED_FOLDER_GRANTS,
+  type TrustGrantChangesResult,
   type TrustedFolderGrant,
   type TrustedFolderView,
   type TrustedFolderWriteResult,
@@ -30,6 +31,7 @@ import {
   allMatrixRows,
   candidateRepos,
   checkExecutionGrants,
+  createWriteQueue,
   DEFAULT_ADD_GRANTS,
   folderCheckExecutionGrants,
   folderRevokeImpact,
@@ -558,15 +560,41 @@ export function TrustPanel({
   const foldersOn = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
   // Both read nothing while the preview is off, so the pane costs exactly what it did before.
   const repoIndex = useRepoIndex(foldersOn);
+  /**
+   * The three lists as `POST /api/trust/grants` last answered them, each held only over the
+   * config that subsystem's hook had when the answer landed. A grant change is not a hook's own
+   * write, so the hooks learn of it only by re-reading - and Foreman's re-read waits on its status,
+   * plan and ledger reads too, so one slow answer there would leave a grant the daemon has already
+   * saved off the matrix. The daemon's answer is drawn at once instead, and each hook's own list
+   * takes over again the moment that hook reads a new config.
+   */
+  const [answeredLists, setAnsweredLists] = useState<{
+    lists: TrustGrantChangesResult["lists"];
+    over: Record<TrustedFolderGrant, unknown>;
+  } | null>(null);
+  const grantConfigs: Record<TrustedFolderGrant, { repoAllowlist: string[] } | null> = {
+    foreman: foreman.config,
+    workflows: workflows.config,
+    inspector: inspector.config,
+  };
+  const grantConfigsRef = useRef(grantConfigs);
+  grantConfigsRef.current = grantConfigs;
+  /** Grant writes, sent one at a time so their answers are adopted in commit order. */
+  const grantWrites = useRef(createWriteQueue());
+  /** A subsystem's list as the page holds it: the daemon's last answer over its config, or the config's own. */
+  const heldList = (grant: TrustedFolderGrant): string[] | null => {
+    const config = grantConfigs[grant];
+    if (!config) return null;
+    return foldersOn && answeredLists && answeredLists.over[grant] === config ? answeredLists.lists[grant] : config.repoAllowlist;
+  };
   // The three folder-bearing lists as the page holds them, each by name and contents: the folder
   // view is read against these, and is stale once any one moves on - a new entry it never saw, or
   // a path already in one list added to another, which changes the grants a folder gives.
   const listsKey = foldersOn
-    ? JSON.stringify({
-      foreman: foreman.config ? [...new Set(foreman.config.repoAllowlist.map(stripTrailingSlash))].sort() : null,
-      workflows: workflows.config ? [...new Set(workflows.config.repoAllowlist.map(stripTrailingSlash))].sort() : null,
-      inspector: inspector.config ? [...new Set(inspector.config.repoAllowlist.map(stripTrailingSlash))].sort() : null,
-    })
+    ? JSON.stringify(Object.fromEntries(TRUSTED_FOLDER_GRANTS.map((grant) => {
+      const list = heldList(grant);
+      return [grant, list ? [...new Set(list.map(stripTrailingSlash))].sort() : null];
+    })))
     : "";
   const trusted = useTrustedFolders(foldersOn, revision, listsKey);
   const folders = trusted.view?.folders ?? [];
@@ -616,9 +644,9 @@ export function TrustPanel({
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
 
-  const foremanList = foreman.config?.repoAllowlist ?? [];
-  const workflowsList = workflows.config?.repoAllowlist ?? [];
-  const inspectorList = inspector.config?.repoAllowlist ?? [];
+  const foremanList = heldList("foreman") ?? [];
+  const workflowsList = heldList("workflows") ?? [];
+  const inspectorList = heldList("inspector") ?? [];
   const shippingList = shipping.config?.repoAllowlist ?? [];
   const staged = ui.trustStaged;
   const yolo = shipping.config?.autoMerge ?? false;
@@ -771,7 +799,16 @@ export function TrustPanel({
    * the daemon sends. With the preview off, the lists are written whole, as before.
    */
   async function changeGrants(changes: readonly { grant: TrustedFolderGrant; add?: string[]; remove?: string[] }[]) {
-    return changeTrustGrants(changes.map((c) => ({ grant: c.grant, add: c.add ?? [], remove: c.remove ?? [] })));
+    // One at a time, each answer adopted before the next write is sent, so the lists drawn are
+    // always the latest committed ones (`createWriteQueue`).
+    return grantWrites.current(async () => {
+      const result = await changeTrustGrants(changes.map((c) => ({ grant: c.grant, add: c.add ?? [], remove: c.remove ?? [] })));
+      if (result.ok) {
+        const over = grantConfigsRef.current;
+        setAnsweredLists({ lists: result.lists, over: { foreman: over.foreman, workflows: over.workflows, inspector: over.inspector } });
+      }
+      return result;
+    });
   }
 
   /** `changeGrants` for a cell, a row or the review fix: a refusal is shown under the matrix. */

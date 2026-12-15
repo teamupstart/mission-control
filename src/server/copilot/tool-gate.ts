@@ -27,7 +27,8 @@ export const COPILOT_TOOL_NOT_ALLOWED = "copilot_tool_not_allowed";
  * A request with no credential cannot be recognised here, so Copilot's own MCP server fails
  * closed instead: the daemon launches it restricted (`MISSION_MCP_ALLOWED_CALLS_ENV`), and it sends
  * no request without the credential and none outside the list (`missionMcpCallRefusal`). Copilot
- * has no shell or other built-in tool to reach the daemon any other way (`COPILOT_BUILTIN_TOOLS`).
+ * has no shell or other built-in tool to reach the daemon any other way (`COPILOT_BUILTIN_TOOLS`):
+ * its one built-in, the harness's tool search, only loads tool definitions.
  */
 export function copilotToolGate(registry: Registry): MiddlewareHandler {
   return async (c, next) => {

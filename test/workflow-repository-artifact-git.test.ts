@@ -23,11 +23,13 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { REPOSITORY_HISTORY_POLICY_V1 } from "../src/shared/repository-access.ts";
-import { supportsDirectoryIdentityWatch } from "../src/server/workflows/repository-artifact/checkout.ts";
+import { supportsDirectoryIdentityWatch, withCheckoutSample } from "../src/server/workflows/repository-artifact/checkout.ts";
+import { checkoutGit } from "../src/server/workflows/repository-artifact/git.ts";
 import { sampleCheckoutBoundary, seal } from "../src/server/workflows/repository-artifact/seal.ts";
 import { RepositoryArtifactStorage } from "../src/server/workflows/repository-artifact/storage.ts";
 import {
@@ -1639,6 +1641,64 @@ function testWithDirectoryWatch(name: string, run: (t: TestContext) => Promise<v
   });
 }
 
+testWithDirectoryWatch("a linked Git admin directory move that interrupts a Git read is a repository change", async t => {
+  const f = fixture(t);
+  f.git("commit", "--allow-empty", "-qm", "initial");
+  const checkout = f.checkout + "-linked";
+  f.git("worktree", "add", "-q", "--detach", checkout);
+  const admin = f.git("-C", checkout, "rev-parse", "--absolute-git-dir");
+  const readHead = () => checkoutGit("git", checkout, ["rev-parse", "--verify", "HEAD"], signal);
+  assert.equal((await readHead()).toString().trim(), f.git("rev-parse", "HEAD"));
+  let interrupted = false;
+  await assert.rejects(withCheckoutSample("git", checkout, signal, undefined, async () => {
+    renameSync(admin, admin + ".moved");
+    try {
+      return await readHead();
+    } catch (error) {
+      interrupted = true;
+      throw error;
+    } finally {
+      // Restore before the directory check so a second path lookup alone
+      // cannot establish why the read failed.
+      renameSync(admin + ".moved", admin);
+    }
+  }), (error: unknown) => error instanceof RepositoryCaptureChanged && error.input.startsWith("Git admin directory"));
+  assert.equal(interrupted, true);
+});
+
+testWithDirectoryWatch("a restored shared config change that interrupts a linked checkout read rejects the sample", async t => {
+  const f = fixture(t);
+  f.git("commit", "--allow-empty", "-qm", "initial");
+  const checkout = f.checkout + "-linked";
+  f.git("worktree", "add", "-q", "--detach", checkout);
+  const config = join(f.checkout, ".git", "config");
+  const original = readFileSync(config);
+  const read = () => checkoutGit("git", checkout, ["config", "--type=bool", "--get", "core.fileMode"], signal);
+  const expected = await read();
+  let interrupted = false;
+  await assert.rejects(withCheckoutSample("git", checkout, signal, undefined, async () => {
+    appendFileSync(config, "\n[core]\nfileMode = not-a-boolean\n");
+    try {
+      return await read();
+    } catch (error) {
+      interrupted = true;
+      throw error;
+    } finally {
+      writeFileSync(config, original);
+    }
+  }), (error: unknown) => error instanceof RepositoryCaptureChanged && error.input === "shared Git config");
+  assert.ok(interrupted);
+  assert.deepEqual(await withCheckoutSample("git", checkout, signal, undefined, read), expected);
+});
+
+test("a failed checkout read with stable directories preserves the original error", async t => {
+  const f = fixture(t);
+  const failure = Object.assign(new Error("fixture read failure"), { code: "EIO" });
+  await assert.rejects(withCheckoutSample("git", f.checkout, signal, undefined, async () => {
+    throw failure;
+  }), (error: unknown) => error === failure);
+});
+
 for (const point of ["setup", "event check after manifest write"] as const) {
   testWithDirectoryWatch(`shared directory watch ${point} failure surfaces the error and clears the unpublished candidate`, async t => {
     const f = fixture(t);
@@ -1837,4 +1897,209 @@ test("a linked session checkout keeps its own staged and working bytes after the
   await lease.release();
   await f.service.release(s.submissionId);
   await f.service.reconcile();
+});
+
+for (const linked of [true, false]) {
+  testWithDirectoryWatch(`git status lock churn leaves the ${linked ? "linked" : "ordinary"} snapshot intact`, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    f.write("file", "committed\n");
+    f.git("add", "file");
+    f.git("commit", "-qm", "base");
+    const checkout = linked ? f.checkout + "-linked" : f.checkout;
+    if (linked) f.git("worktree", "add", "-q", "--detach", checkout);
+    const git = (...args: string[]) => f.git("-C", checkout, ...args);
+    writeFileSync(join(checkout, "file"), "staged\n");
+    git("add", "file");
+    writeFileSync(join(checkout, "file"), "unstaged\n");
+    const poll = () => execFileSync("git", ["-C", checkout, "status", "--porcelain"], {
+      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_OPTIONAL_LOCKS: "1" },
+    });
+    // Let Git refresh racy index entries before we test pure lock churn.
+    poll();
+    poll();
+    const admin = git("rev-parse", "--absolute-git-dir");
+    const index = readFileSync(join(admin, "index"));
+    const before = await f.service.sampleBoundary(checkout, signal);
+    const write = storage.write.bind(storage);
+    let polls = 0;
+    t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+      await write(...args);
+      if (args[1] !== join(args[0], "artifact", "manifest.tmp")) return;
+      polls++;
+      const ctime = lstatSync(admin, { bigint: true }).ctimeNs;
+      poll();
+      assert.notEqual(lstatSync(admin, { bigint: true }).ctimeNs, ctime);
+      assert.deepEqual(readFileSync(join(admin, "index")), index);
+    });
+    const stable = await captureStableWorkflowContext(async () => "read", async () => false, {
+      sampleBoundary: () => f.service.sampleBoundary(checkout, signal),
+      prepare: () => f.service.prepare({ checkout, sourceBase: null }, signal),
+      stillCurrent: candidate => f.service.stillCurrent(candidate, signal),
+      discard: candidate => f.service.discard(candidate),
+    });
+    assert.equal(polls, 1);
+    assert.ok(stable);
+    assert.equal(stable.candidate.boundary, before);
+    await f.discardAndWait(stable.candidate);
+  });
+}
+
+testWithDirectoryWatch("one git status index replacement preserves staged and working bytes on the first capture", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("refresh", "unchanged\n");
+  f.write("file", "base\n");
+  f.git("add", "refresh", "file");
+  f.git("commit", "-qm", "base");
+  f.write("file", "staged");
+  f.git("add", "file");
+  f.write("file", "working");
+  // Force a stale stat cache without changing any tracked content. Only the
+  // status invocation inside sealing gets to update the index.
+  utimesSync(join(f.checkout, "refresh"), 1_600_000_000, 1_600_000_000);
+  const index = join(f.checkout, ".git", "index");
+  const stages = f.git("ls-files", "--stage");
+  const write = storage.write.bind(storage);
+  let polls = 0;
+  t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (args[1] !== join(args[0], "artifact", "manifest.tmp")) return;
+    polls++;
+    const inode = lstatSync(index, { bigint: true }).ino;
+    assert.equal(f.git("status", "--porcelain"), "MM file");
+    assert.notEqual(lstatSync(index, { bigint: true }).ino, inode);
+    assert.equal(f.git("ls-files", "--stage"), stages);
+  });
+  const candidate = await f.prepare();
+  assert.equal(polls, 1);
+  assert.equal(await f.service.stillCurrent(candidate, signal, true), true);
+  const snapshot = await f.service.promote(candidate, f.submission());
+  f.activate(snapshot);
+  const request = f.request(snapshot);
+  const lease = await f.service.materialize(request, signal);
+  const reader = createRepositoryReader({ view: lease.descriptor, objectDirectory: lease.objectDirectory,
+    gitBinary: "git", workloadId: request.workloadId, attemptId: request.attemptId, signal, budgets: {}, audit: async () => {} });
+  assert.equal((await reader.query("read", { path: "file", layer: "index" })).items[0]?.text, "staged");
+  assert.equal((await reader.query("read", { path: "file", layer: "worktree" })).items[0]?.text, "working");
+  await lease.release();
+  await f.service.release(snapshot.submissionId);
+  await f.service.reconcile();
+});
+
+test("final validation reports a changed checkout only for a live sealed candidate", async t => {
+  const f = fixture(t);
+  f.write("file", "tracked");
+  f.git("add", "file");
+  const candidate = await f.prepare();
+  f.write("file", "changed after sealing");
+  assert.equal(await f.service.stillCurrent(candidate, signal), false);
+  assert.equal(await f.service.stillCurrent({ ...candidate }, signal, true), false);
+  await assert.rejects(f.service.stillCurrent(candidate, signal, true), (error: unknown) =>
+    error instanceof RepositoryCaptureChanged && error.input === "sealed checkout boundary");
+  await f.discardAndWait(candidate);
+  assert.equal(await f.service.stillCurrent(candidate, signal, true), false);
+});
+
+for (const interrupt of [true, false]) {
+  testWithDirectoryWatch(interrupt
+    ? "an index swap that interrupts Git metadata reading is classified even after restoration"
+    : "a second byte-identical index replacement during metadata revalidation rejects the candidate", async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    f.write("proof", "staged");
+    f.git("add", "proof");
+    const index = join(f.checkout, ".git", "index");
+    const original = readFileSync(index);
+    const inode = () => lstatSync(index, { bigint: true }).ino;
+    const initial = inode();
+    let replacements = 0;
+    const replace = () => {
+      const before = inode();
+      writeFileSync(index + ".next", original);
+      renameSync(index + ".next", index);
+      assert.notEqual(inode(), before);
+      replacements++;
+    };
+    if (!interrupt) {
+      const write = storage.write.bind(storage);
+      t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+        await write(...args);
+        if (args[1] === join(args[0], "artifact", "manifest.tmp")) replace();
+      });
+    }
+    // Intercept only the real staged-entry query. In the replacement case,
+    // the first such query after manifest creation is the revalidation pass.
+    const processes = (await import("node:child_process")).default;
+    const spawn = processes.spawn;
+    let exit: number | null | undefined;
+    const hook = t.mock.method(processes, "spawn", (bin: string, args: string[], options: import("node:child_process").SpawnOptions) => {
+      if (!args.includes("ls-files") || !args.includes("--stage") || exit !== undefined
+        || (!interrupt && replacements !== 1)) return spawn(bin, args, options);
+      if (interrupt) {
+        renameSync(index, index + ".held");
+        writeFileSync(index, "invalid index");
+      } else replace();
+      const child = spawn(bin, args, options);
+      child.once("close", code => {
+        if (interrupt) renameSync(index + ".held", index);
+        exit = code;
+      });
+      return child;
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(f.prepare(), (error: unknown) =>
+        error instanceof RepositoryCaptureChanged && error.input === "Git admin index");
+    } finally {
+      hook.mock.restore();
+      syncBuiltinESMExports();
+    }
+    if (interrupt) {
+      assert.ok(typeof exit === "number" && exit !== 0);
+      assert.equal(inode(), initial);
+    } else {
+      assert.equal(exit, 0);
+      assert.equal(replacements, 2);
+    }
+    assert.deepEqual(readFileSync(index), original);
+    await f.service.settled();
+    assert.deepEqual(readdirSync(join(f.root, "pending")), []);
+    assert.deepEqual(f.service.artifacts(), []);
+  });
+}
+
+testWithDirectoryWatch("an index swap restored during sealing still rejects the candidate and identifies the input", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("proof", "staged");
+  f.git("add", "proof");
+  const index = join(f.checkout, ".git", "index");
+  const write = storage.write.bind(storage);
+  t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (args[1] !== join(args[0], "artifact", "manifest.tmp")) return;
+    renameSync(index, index + ".held");
+    writeFileSync(index, "different");
+    renameSync(index + ".held", index);
+  });
+  await assert.rejects(f.prepare(), (error: unknown) =>
+    error instanceof RepositoryCaptureChanged && error.input === "Git admin index");
+  assert.deepEqual(f.service.artifacts(), []);
+});
+
+testWithDirectoryWatch("a real staged change after the metadata scan invalidates the sealed index", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "staged");
+  f.git("add", "file");
+  f.write("file", "working");
+  const write = storage.write.bind(storage);
+  t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (args[1] === join(args[0], "artifact", "manifest.tmp")) f.git("add", "file");
+  });
+  await assert.rejects(f.prepare(), (error: unknown) =>
+    error instanceof RepositoryCaptureChanged && error.input === "checkout metadata (index)");
+  assert.deepEqual(f.service.artifacts(), []);
 });

@@ -8,7 +8,7 @@
  */
 import type { WorkflowRunDetail } from "./workflow.ts";
 import { workflowRunGaveUp } from "./workflow.ts";
-import { blockedPhaseClause, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
+import { blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowPreparationRecovery, workflowJudgeRepairBlock, workflowResubmitRerunsWithheldChecks } from "./workflow-lifecycle.ts";
 import { orderedSubmissions } from "./workflow-stage-status.ts";
 
 export type RunActionId = string;
@@ -393,7 +393,9 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
       id: "retry",
       kind: "retry",
       label: "Retry the failed call",
-      tooltip: "The provider call failed rather than the review - try it again",
+      tooltip: detail.run.currentPhase === "command_action_required"
+        ? "Resolve the reported Command problem before retrying this check on the same snapshot"
+        : "The provider call failed rather than the review - try it again",
       path: runPath(detail, "retry"),
       body: {},
       confirm: null,
@@ -626,12 +628,12 @@ export interface RecoveryChoices {
    */
   key: string;
   choices: RecoveryChoice[];
-  /** The exact `request_input` arguments to ask the operator, built from the choices. */
+  /** No question when the only moves require the dashboard. */
   ask: {
     question: string;
     context: string;
     options: Array<{ label: string; detail: string; recommended?: boolean }>;
-  };
+  } | null;
   instructions: string;
 }
 
@@ -771,6 +773,9 @@ function judgeSkipChoice(persona: string, role: RecoveryChoice["role"]): Recover
  */
 export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices | null {
   if (detail.run.status !== "blocked") return null;
+  // A second question can hold the very session whose repair the engine is awaiting.
+  if (workflowPreparationRecovery({ status: detail.run.status, phase: detail.run.currentPhase,
+    gateState: detail.run.gateState ?? null })?.state === "pending") return null;
   const primary = runNextMove(detail);
   const alternative = captureAlternativeMove(detail);
   const judge = workflowJudgeRepairBlock(detail.run);
@@ -788,13 +793,26 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
   const key = `${recoveryKey(detail.run.id, phase, round)}:${choices.map((choice) => choice.id.replaceAll(/\s/g, "_")).join("+")}${tag ? `@${tag}` : ""}`;
   const runnable = choices.filter((choice) => choice.mode === "session");
   const dashboardOnly = choices.filter((choice) => choice.mode === "dashboard-only");
+  if (!runnable.length) {
+    const moves = dashboardOnly.map(choice => `“${choice.label}”`).join(" or ");
+    return {
+      runId: detail.run.id, phase, round, key, choices, ask: null,
+      instructions: `Tell the operator once that round ${round} stopped (${blockedPhaseClause(phase)}). `
+        + `Open Workflows > Runs (#/runs/${encodeURIComponent(detail.run.id)}) and review ${moves} there. `
+        + (dashboardOnly.some(choice => choice.confirmation?.captureEvidence)
+          ? "The dashboard lets the operator review and attach evidence before confirming a fresh snapshot. " : "")
+        + "Do not file a question or run a recovery action.",
+    };
+  }
   const lines = choices.map((choice) =>
     `- **${choice.label}**${choice.mode === "dashboard-only" ? " (dashboard only)" : ""}: ${choice.explanation}`
     + (choice.confirmation ? `\n  ${choice.confirmation.body}` : "")
     + (choice.mode === "dashboard-only" ? `\n  Not available here: ${choice.reason}` : ""));
+  const failure = workflowCaptureFailure({ status: detail.run.status, phase, gateState: detail.run.gateState ?? null });
   const context = [
     `Workflow "${detail.summary.workflowName}" stopped in round ${round}: ${blockedPhaseClause(phase)}.`,
     "",
+    ...(failure && isRetryableRepositoryCaptureCode(failure.code) ? [failure.error, ""] : []),
     ...lines,
     ...(dashboardOnly.length > 0 ? ["", "Choose a dashboard-only move in the Workflows tab; this card cannot run it."] : []),
     "",
@@ -834,9 +852,10 @@ export function recoveryChoicesFor(detail: WorkflowRunDetail): RecoveryChoices |
 export function recoveryNoteText(choices: RecoveryChoices, workflowName: string): string {
   return `Mission Control note: your workflow run "${workflowName}" (run ${choices.runId}) stopped in round`
     + ` ${choices.round} and offers ${choices.choices.length === 1 ? "a recovery move" : "recovery moves"}.`
-    + " Read it with get_workflow_run; its `recoveryChoices` lists each move with the dashboard's label,"
-    + " explanation and the exact request that performs it. Then ask the operator with request_input using"
-    + " `recoveryChoices.ask`, and run only the move they choose. Do nothing else about this note.";
+    + " Read it with get_workflow_run; follow the current `recoveryChoices.instructions`."
+    + (choices.ask === null ? " If still dashboard-only, give the operator directions without filing a question."
+      : " Only if `recoveryChoices.ask` is present, use it with request_input and run only the move they choose.")
+    + " Do nothing else about this note.";
 }
 
 // `recoveryNoteText`'s fixed words, with the run's name, id and round left open.
@@ -882,7 +901,8 @@ export function recoveryOfferIsStale(detail: WorkflowRunDetail, requestId: strin
 
 /** Whether a question's marker still names exactly what the run offers now. */
 export function recoveryMarkerIsCurrent(detail: WorkflowRunDetail, markerKey: string): boolean {
-  return recoveryChoicesFor(detail)?.key === markerKey;
+  const offer = recoveryChoicesFor(detail);
+  return Boolean(offer?.ask && offer.key === markerKey);
 }
 
 function requestAccepted(detail: WorkflowRunDetail, requestId: string): boolean {

@@ -126,14 +126,21 @@ class TrustedFolderRefusal extends Error {
   }
 }
 
+/** What a write's transaction answers: the grants whose list changed, and whether the index did. */
+interface TransactionalWrite {
+  changed: TrustedFolderGrant[];
+  indexChanged?: boolean;
+}
+
 /**
  * Run `write` in one transaction and turn a refusal raised inside it, after it rolled back, into
  * the route's answer. Read, check and write have no await between them: the daemon is the only
  * writer, and a list refused or failing part-way rolls back the lists already written.
  */
-function transactionally(write: () => TrustedFolderGrant[], indexChanged = false): TrustedFolderWrite {
+function transactionally(write: () => TransactionalWrite): TrustedFolderWrite {
   try {
-    return { ok: true, changed: inTransaction(write), indexChanged, indexWarning: null };
+    const { changed, indexChanged = false } = inTransaction(write);
+    return { ok: true, changed, indexChanged, indexWarning: null };
   } catch (error) {
     if (error instanceof TrustedFolderRefusal) return { ok: false, status: error.status, error: error.message };
     throw error;
@@ -149,41 +156,66 @@ function transactionally(write: () => TrustedFolderGrant[], indexChanged = false
  * that fails refuses the whole write and changes nothing.
  */
 export function trustFolder(input: string): TrustedFolderWrite {
-  const valid = validateTrustedFolder(input);
-  if (!valid.ok) return { ok: false, status: 400, error: valid.error };
-  const { path } = valid;
-  const shown = displayPathFor(path);
-  const needsIndex = indexedRootFor(path, indexedDirectories()) === null;
+  return trustFolders([input]);
+}
+
+/**
+ * `trustFolder` for several folders at once, all or nothing: every folder is validated, every
+ * list and the index are checked for all of them together, and everything - with `alongside`,
+ * which runs last inside the same transaction - commits as one write. A refusal for any folder
+ * changes nothing for any of them. The Setup offer (`POST /api/trust/folders/offer`) uses it so
+ * a refused folder never leaves the others trusted with the offer still pending.
+ */
+export function trustFolders(inputs: readonly string[], options: { alongside?: () => void } = {}): TrustedFolderWrite {
+  const paths: string[] = [];
+  for (const input of inputs) {
+    const valid = validateTrustedFolder(input);
+    if (!valid.ok) return { ok: false, status: 400, error: valid.error };
+    if (!paths.includes(valid.path)) paths.push(valid.path);
+  }
 
   return transactionally(() => {
     const directories = getRepoIndexConfig().directories;
-    if (needsIndex) {
-      const override = repositoryIndexEnvironmentOverride();
-      if (override) {
-        throw new TrustedFolderRefusal(409, `"${shown}" is not in the indexed directories, which ${override.variable} sets, so it was not trusted. Add it to ${override.variable}, or trust a folder that is already indexed.`);
+    const roots = indexedDirectories();
+    const indexing: string[] = [];
+    const lists = Object.fromEntries(TRUSTED_FOLDER_GRANTS.map((grant) => [grant, [...STORES[grant].read()]])) as
+      Record<TrustedFolderGrant, string[]>;
+    const changed = new Set<TrustedFolderGrant>();
+    for (const path of paths) {
+      const shown = displayPathFor(path);
+      if (indexedRootFor(path, [...roots, ...indexing]) === null) {
+        const override = repositoryIndexEnvironmentOverride();
+        if (override) {
+          throw new TrustedFolderRefusal(409, `"${shown}" is not in the indexed directories, which ${override.variable} sets, so it was not trusted. Add it to ${override.variable}, or trust a folder that is already indexed.`);
+        }
+        if (directories.length + indexing.length >= MAX_INDEXED_DIRECTORIES) {
+          throw new TrustedFolderRefusal(409, `"${shown}" cannot be indexed: the repository index already holds ${MAX_INDEXED_DIRECTORIES} directories. Remove one in Settings > Setup > Repositories, then trust the folder again. Nothing was changed.`);
+        }
+        indexing.push(path);
       }
-      if (directories.length >= MAX_INDEXED_DIRECTORIES) {
-        throw new TrustedFolderRefusal(409, `"${shown}" cannot be indexed: the repository index already holds ${MAX_INDEXED_DIRECTORIES} directories. Remove one in Settings > Setup > Repositories, then trust the folder again. Nothing was changed.`);
+      for (const grant of TRUSTED_FOLDER_GRANTS) {
+        if (holds(lists[grant], path)) continue;
+        if (lists[grant].length + 1 > REPO_ALLOWLIST_MAX) {
+          throw new TrustedFolderRefusal(409, `The ${STORES[grant].label} allowlist already holds ${REPO_ALLOWLIST_MAX} entries, so "${shown}" was not trusted anywhere. Remove an entry in Trust first.`);
+        }
+        lists[grant].push(path);
+        changed.add(grant);
       }
     }
-    const plan = TRUSTED_FOLDER_GRANTS
-      .map((grant) => ({ grant, list: STORES[grant].read() }))
-      .filter(({ list }) => !holds(list, path));
-    const full = plan.find(({ list }) => list.length + 1 > REPO_ALLOWLIST_MAX);
-    if (full) {
-      throw new TrustedFolderRefusal(409, `The ${STORES[full.grant].label} allowlist already holds ${REPO_ALLOWLIST_MAX} entries, so "${shown}" was not trusted anywhere. Remove an entry in Trust first.`);
-    }
-    for (const { grant, list } of plan) STORES[grant].write([...list, path]);
-    if (needsIndex) {
+    const grants = TRUSTED_FOLDER_GRANTS.filter((grant) => changed.has(grant));
+    for (const grant of grants) STORES[grant].write(lists[grant]);
+    if (indexing.length > 0) {
       try {
-        setRepoIndexConfig({ directories: [...directories, { path: shown }] });
+        setRepoIndexConfig({ directories: [...directories, ...indexing.map((path) => ({ path: displayPathFor(path) }))] });
       } catch (error) {
         if (!(error instanceof RepoIndexConfigError)) throw error;
+        const shown = indexing.map(displayPathFor).join('", "');
         throw new TrustedFolderRefusal(409, `"${shown}" cannot be indexed: ${error.message} Nothing was changed.`);
       }
     }
-    return plan.map(({ grant }) => grant);
-  }, needsIndex);
+    options.alongside?.();
+    return { changed: grants, indexChanged: indexing.length > 0 };
+  });
 }
 
 /**
@@ -230,7 +262,7 @@ export function untrustFolder(
       throw new TrustedFolderRefusal(409, `Keeping each repository as its own grant would put ${full.next.length} entries in the ${STORES[full.grant].label} allowlist, which holds at most ${REPO_ALLOWLIST_MAX}. Nothing was changed.`);
     }
     for (const { grant, next } of plan) STORES[grant].write(next);
-    return plan.map(({ grant }) => grant);
+    return { changed: plan.map(({ grant }) => grant) };
   });
 }
 
@@ -264,7 +296,7 @@ export function changeGrants(changes: readonly { grant: TrustedFolderGrant; add:
     }
     const changed = plan.filter(({ list, next }) => list.length !== next.length || list.some((item, i) => item !== next[i]));
     for (const { grant, next } of changed) STORES[grant].write(next);
-    return changed.map(({ grant }) => grant);
+    return { changed: changed.map(({ grant }) => grant) };
   });
 }
 
@@ -346,6 +378,6 @@ export function trustRepository(repoRoot: string): TrustedFolderWrite {
       throw new TrustedFolderRefusal(409, `The ${STORES[full.grant].label} allowlist already holds ${REPO_ALLOWLIST_MAX} entries, so "${shown}" was not trusted anywhere. Remove an entry in Trust first.`);
     }
     for (const { grant, list } of plan) STORES[grant].write([...list, entry]);
-    return plan.map(({ grant }) => grant);
+    return { changed: plan.map(({ grant }) => grant) };
   });
 }

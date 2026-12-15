@@ -30,10 +30,11 @@ export function estimateCopilotTokens(text: string): number {
 }
 
 /**
- * The harness built-in tools a system resident keeps: none. Copilot reads Mission Control through
- * its Mission MCP tools alone (`COPILOT_MISSION_MCP_TOOLS`), so shell, file reads and edits, web
- * fetches, subagents and skills are removed from the model at launch and on every resume, not
- * merely denied when called.
+ * The harness built-in tools a system resident keeps for its own work: none. Copilot reads Mission
+ * Control through its Mission MCP tools alone (`COPILOT_MISSION_MCP_TOOLS`), so shell, file reads
+ * and edits, web fetches, subagents and skills are removed from the model at launch and on every
+ * resume, not merely denied when called. The launch adds only the harness's tool search
+ * (`builtinToolAllowlist.toolSearch`), so its connectors' definitions load on demand.
  */
 export const COPILOT_BUILTIN_TOOLS: readonly string[] = [];
 

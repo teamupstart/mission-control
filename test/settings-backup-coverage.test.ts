@@ -167,6 +167,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "telemetry.organization",
       "telemetry.runtime",
       "terminals",
+      // The one-time Trusted folders offer has been answered, or never applies (a fresh install).
+      // `operational` with NO backup domain: a restore must neither hide nor bring back the offer.
+      "trustedFolders.offer",
       "ui",
       // Voice settings, edited in Settings > Voice. `muted` is operational and never restored.
       "voice",

@@ -218,7 +218,7 @@ async function leaseOutputTargets(root: string, layer: readonly string[], entrie
 }
 
 /** Keep the saved contents around recorded env copies when checking for checkout conflicts. */
-export async function preservationWithoutEnvCopies(path: string, saved: readonly string[], copies: readonly string[]): Promise<readonly string[]> {
+async function preservationWithoutEnvCopies(path: string, saved: readonly string[], copies: readonly string[]): Promise<readonly string[]> {
   const present: string[] = [];
   for (const copy of copies) {
     if (!saved.some(entry => within(copy, entry))) continue;
@@ -226,6 +226,27 @@ export async function preservationWithoutEnvCopies(path: string, saved: readonly
     if (info && !info.isDirectory()) present.push(copy);
   }
   return present.length ? leaseOutputTargets(path, present, saved, fsLstat) : saved;
+}
+
+/** The same concrete paths drive the archive plan and the guarded checkout. */
+export async function leaseResetPreservation(path: string, globs: readonly string[], copies: readonly string[]) {
+  const saved = globs.length ? await matchPreservedPaths(path, globs,
+    [...await listIgnoredTopLevel(path), ...await listOrdinaryTopLevel(path)]) : [];
+  const protectedPaths = await preservationWithoutEnvCopies(path, saved, copies);
+  return { saved, protectedPaths };
+}
+
+/** Match exact paths and descendants without exploring the contents of a kept directory. */
+export function pathsCoveredByPreservation(paths: readonly string[], kept: readonly string[]): Set<string> {
+  const roots = new Set(kept);
+  return new Set(paths.filter((path) => {
+    for (let entry = path.replace(/\/$/, ""); entry; ) {
+      if (roots.has(entry)) return true;
+      const slash = entry.lastIndexOf("/");
+      entry = slash === -1 ? "" : entry.slice(0, slash);
+    }
+    return false;
+  }));
 }
 
 /**

@@ -9,7 +9,7 @@ import { SETUP_FAMILY_IDS } from "../src/shared/setup-catalog.ts";
 import { StorageSettingsPanelView } from "../src/web/components/StorageSettingsPanel.tsx";
 import { STORAGE_TABS } from "../src/web/lib/storage-view.ts";
 import { VoiceSettingsPanel } from "../src/web/components/VoiceSettingsPanel.tsx";
-import { SPOKEN_REPLIES_SECTIONS, VOICE_SETTINGS_TABS } from "../src/web/lib/voice-settings-tabs.ts";
+import { NAMES_AND_ROUTING_SECTIONS, SPOKEN_REPLIES_SECTIONS, VOICE_SETTINGS_TABS } from "../src/web/lib/voice-settings-tabs.ts";
 import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
 import {
   IDLE_ACTIONS,
@@ -192,9 +192,9 @@ function renderedAnchors(): Set<string> {
     }));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
-  // A jump to Spoken replies alone shows only Playback. Visit each nested section too,
-  // with previews on so the panel renders its flag-gated controls.
-  for (const destination of [...VOICE_SETTINGS_TABS, ...SPOKEN_REPLIES_SECTIONS]) {
+  // A jump to Names & routing or Spoken replies alone shows only its first section. Visit each
+  // nested section too, with previews on so the panel renders its flag-gated controls.
+  for (const destination of [...VOICE_SETTINGS_TABS, ...NAMES_AND_ROUTING_SECTIONS, ...SPOKEN_REPLIES_SECTIONS]) {
     const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(VoiceSettingsPanel, {
       state: VOICE_STATE,
       voice: null,

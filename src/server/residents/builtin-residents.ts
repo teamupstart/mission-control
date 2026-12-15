@@ -90,7 +90,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     system: true,
     // Sonnet 5.5 at medium effort, falling back to GPT-6.1 Terra at extra-high effort when Claude Code is
     // missing, signed out or out of usage (R1.3). The fallback is read only while the
-    // `resident-model-fallback` preview is on (`docs/residents.md#model-fallback-preview`).
+    // `resident-model-fallback` flag is on, as it is by default (`docs/residents.md#model-fallback`).
     execution: {
       agent: "claude",
       model: "claude-sonnet-5-5",

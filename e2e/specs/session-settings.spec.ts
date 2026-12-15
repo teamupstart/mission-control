@@ -450,6 +450,9 @@ test("an individual flag intent updates open dashboards and a human edit reads b
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
+  // `resident-card-names` is default-on, so the operator switched it off first; the session
+  // switches it back on.
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-card-names", enabled: false }, "PUT");
   const client = await connect(daemon, await dispatch(daemon, "Show resident names on cards"));
   const peer = await browser.newPage();
   try {

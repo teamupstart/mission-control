@@ -50,7 +50,8 @@ type Mark = typeof PREVIEW_RESIDENT;
 const CALLED: Mark = { ...PREVIEW_RESIDENT, listeningTitle: '"Scout"' };
 
 const FLAG_ON = { enableAll: false, overrides: { [RESIDENT_CARD_NAMES_FLAG_ID]: true } };
-const FLAG_OFF = { enableAll: false, overrides: {} };
+// The flag is default-on, so off is an explicit choice.
+const FLAG_OFF = { enableAll: false, overrides: { [RESIDENT_CARD_NAMES_FLAG_ID]: false } };
 
 type VoiceMode = import("../src/shared/voice.ts").VoiceState["mode"];
 
@@ -163,9 +164,14 @@ test("each checkbox turns its own style on and off and leaves the other as it is
   }
 });
 
-test("the resident-card-names flag is a preview, and offers the Resident name with call sign checkboxes", () => {
+test("the resident-card-names flag is on by default, and offers the Resident name with call sign checkboxes", () => {
   const flag = FEATURE_FLAGS.find((definition) => definition.id === RESIDENT_CARD_NAMES_FLAG_ID);
-  assert.equal(flag?.stage, "preview");
+  assert.equal(flag?.stage, "default-on");
+  // An installation that never chose gets the checkboxes; the styles themselves still start off.
+  const untouched = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider,
+    { value: { enableAll: false, overrides: {} } }, LISTENING_PANEL));
+  assert.ok(untouched.includes("Resident name with call sign"), "an untouched install offers the setting");
+  assert.ok(!withFlags(false, LISTENING_PANEL).includes("Resident name with call sign"), "an explicit off hides it");
   assert.equal(RESIDENT_CARD_NAME_SETTING.flag, RESIDENT_CARD_NAMES_FLAG_ID);
   assert.equal(RESIDENT_CARD_NAME_SETTING.label, "Resident name with call sign");
   assert.deepEqual(RESIDENT_CARD_NAME_SETTING.options.map((option) => [option.id, option.label]), [

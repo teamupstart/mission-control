@@ -13,7 +13,7 @@ import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagId, type FeatureFlagsConfig } f
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { Task } from "../../src/shared/types.ts";
 
-// Resident model fallback (`resident-model-fallback`, docs/residents.md#model-fallback-preview).
+// Resident model fallback (`resident-model-fallback`, docs/residents.md#model-fallback).
 // A Claude resident whose turn ends at its usage limit moves to its Codex fallback: a new run on
 // the same revision, the fallback chip on its surfaces, and the message the exhausted turn never
 // answered sent again to the new conversation. Both agents are the e2e fakes; no tokens are spent.
@@ -166,6 +166,8 @@ test("a Claude resident with a weekly limit reported only in the assistant error
   const execution = editor.getByRole("region", { name: "Harness, model and effort", exact: true });
   const advanced = execution.locator("summary").filter({ hasText: "Advanced: model fallback" });
   await expect(advanced).toContainText("· Off");
+  // The fallback is default-on, so its row no longer carries a "preview" chip.
+  await expect(advanced).not.toContainText("preview");
   await expect(execution.getByRole("checkbox", { name: "Use a fallback" })).toBeHidden();
   await advanced.click();
   await execution.getByRole("checkbox", { name: "Use a fallback" }).check();

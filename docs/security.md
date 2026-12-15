@@ -281,7 +281,7 @@ consumed click, consumes no desktop click, and the run records which surface gra
 `desktop`), so an audit can tell them apart. A launch without the flag starts without control even
 when the profile allows it.
 
-An [automatic model fallback or return](residents.md#model-fallback-preview) continues the same
+An [automatic model fallback or return](residents.md#model-fallback) continues the same
 authorized work on the same revision. A daemon-only reservation links the two runs. A request
 id, profile preference or previous audit entry grants nothing. On restart, a legacy
 reservation without a handoff record cannot transfer a grant or authorize closure
@@ -362,7 +362,7 @@ the session, conversation and directory against the stored SDK session before
 allowing a return without that text.
 Copilot never participates in grant transfer.
 
-Ordinary automatic moves require [compatible sandbox and approval controls](residents.md#model-fallback-preview)
+Ordinary automatic moves require [compatible sandbox and approval controls](residents.md#model-fallback)
 on both harnesses. The original primary keeps its native policy on launch and resume.
 For launch-time fallback from signed-out Claude Code, the daemon opens a temporary
 CLI query without a prompt, tools, hooks or MCP servers. It supplies no sandbox

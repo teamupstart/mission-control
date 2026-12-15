@@ -16,6 +16,7 @@ import { settingsFailure } from "../src/shared/settings-mcp.ts";
 import { SHAPING_LIMIT_RANGES } from "../src/shared/shaping.ts";
 import { missionSkillDirName } from "../src/shared/skills.ts";
 import { SKINS } from "../src/shared/skins.ts";
+import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { VOICE_CONFIG_DEFAULTS } from "../src/shared/voice.ts";
 import { JiraConfigSchema, TaskSourcesConfigSchema } from "../src/shared/task-source.ts";
 import {
@@ -389,8 +390,17 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     }
   });
 
-  await t.test("an individual flag choice matching Enable all survives turning Enable all off", async () => {
-    const id = "resident-card-names";
+  await t.test("an individual flag choice matching Enable all survives turning Enable all off", async (st) => {
+    // A session writes the value Enable all already gives, which must be stored as its own
+    // choice. That needs a preview a session may write; take the first the registry ships rather
+    // than naming one, so a preview's graduation never quietly turns this into a default-on case.
+    const preview = (FEATURE_FLAGS as readonly { id: string; stage: string; optIn?: boolean; sessionSetting: string }[])
+      .find((flag) => flag.stage === "preview" && flag.optIn !== true && flag.sessionSetting === "read-write");
+    if (!preview) {
+      st.skip("no session-writable preview is shipped");
+      return;
+    }
+    const id = preview.id;
     const key = `featureFlags.${id}`;
     const before = getFeatureFlagsConfig();
     const read = { ok: true, operation: "get", key, value: true, type: "boolean" };
@@ -408,6 +418,33 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       assert.equal(getFeatureFlagsConfig().enableAll, false);
       assert.deepEqual(await call(claude, { ...get, key }), read);
       assert.equal(getFeatureFlagsConfig().overrides[id], true);
+    } finally {
+      setAppConfig(APP_CONFIG_ENTRIES.featureFlags, before);
+      reloadFeatureFlags();
+    }
+  });
+
+  await t.test("an individual flag choice a session stores survives turning Enable all off", async () => {
+    // `resident-card-names` is default-on: with no stored choice it reads on, so the session's
+    // explicit off is what the master switch must leave alone.
+    const id = "resident-card-names";
+    const key = `featureFlags.${id}`;
+    const before = getFeatureFlagsConfig();
+    const read = { ok: true, operation: "get", key, value: false, type: "boolean" };
+    try {
+      assert.equal(before.enableAll, true);
+      assert.equal(Object.hasOwn(before.overrides, id), false);
+      assert.deepEqual(await call(claude, { ...get, key }), { ...read, value: true });
+      assert.deepEqual(await call(claude, { ...set, key, value: false }), {
+        ok: true, operation: "set", key, value: false,
+      });
+      const dashboard = await app.request("/api/feature-flags", {
+        method: "PUT", headers, body: JSON.stringify({ kind: "master", enabled: false }),
+      });
+      assert.equal(dashboard.status, 200);
+      assert.equal(getFeatureFlagsConfig().enableAll, false);
+      assert.deepEqual(await call(claude, { ...get, key }), read);
+      assert.equal(getFeatureFlagsConfig().overrides[id], false);
     } finally {
       setAppConfig(APP_CONFIG_ENTRIES.featureFlags, before);
       reloadFeatureFlags();

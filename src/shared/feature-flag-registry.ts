@@ -37,11 +37,11 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 
 /**
- * The one owner of the resident model fallback preview's id. While it is on, a resident profile
+ * The one owner of the resident model fallback flag's id, on by default. While it is on, a resident profile
  * may name a second harness, model and effort that a run moves to when its primary is unavailable
  * at launch or out of usage mid-run, and returns from at a later wake. Off, a stored fallback is
  * ignored at launch and at turn end, and the editor hides it. See
- * `docs/residents.md#model-fallback-preview`.
+ * `docs/residents.md#model-fallback`.
  */
 export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as const;
 
@@ -354,7 +354,7 @@ export const FEATURE_FLAGS = [
     id: RESIDENT_CARD_NAMES_FLAG_ID,
     label: "Resident names on cards",
     description: "Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["residents", "reference name", "call sign", "board card", "display"],
   },
@@ -370,7 +370,7 @@ export const FEATURE_FLAGS = [
     id: RESIDENT_MODEL_FALLBACK_FLAG_ID,
     label: "Resident model fallback",
     description: "Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["residents", "fallback", "usage limit", "harness", "model", "codex", "exhausted"],
   },

@@ -539,7 +539,7 @@ them from the model rather than denying them when called. Only a harness that ca
 runs Copilot's primary, so its harness picker offers Claude Code alone and the daemon refuses an
 override naming another. Its fallback runs on Codex inside a read-only sandbox instead (see
 [Model fallback](#model-fallback)). For
-the same reason you cannot set its [model fallback](residents.md#model-fallback-preview): its editor
+the same reason you cannot set its [model fallback](residents.md#model-fallback): its editor
 draws no fallback row and the daemon refuses an override naming one. The fallback it ships with is
 described in [Model fallback](#model-fallback).
 Its conversation never continues in a terminal, where those tools would come back.

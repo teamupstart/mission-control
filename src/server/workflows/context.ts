@@ -1116,7 +1116,18 @@ function summarizeKeptFindings(kept: readonly PullRequestDraftFinding[]): string
   if (kept.length === 1) {
     return `Pull request draft needs changes: ${kept[0]!.title}.`;
   }
-  return `Pull request draft needs changes (${kept.length} findings): ${kept.map((finding) => finding.title).join("; ")}.`;
+  const titleCounts = new Map<string, number>();
+  for (const finding of kept) {
+    const key = finding.title.trim().toLowerCase();
+    titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1);
+  }
+  const labels = kept.map((finding) => {
+    const key = finding.title.trim().toLowerCase();
+    return (titleCounts.get(key) ?? 0) > 1
+      ? `${finding.title} (${finding.requiredAction})`
+      : finding.title;
+  });
+  return `Pull request draft needs changes (${kept.length} findings): ${labels.join("; ")}.`;
 }
 
 function summaryRejectionSentences(summary: string): string[] {
@@ -1376,12 +1387,18 @@ export function enforcePullRequestDraftAttribution(
     const summaryIndependent = audit
       ? audit.summaryIndependentRequirements.filter((item) => !findingClaimsOperatorRejection(item))
       : extractIndependentSummaryRequirements(assessment.summary);
-    const existingKeys = new Set(kept.map((item) => item.title.trim().toLowerCase()));
+    const requirementKey = (item: Pick<PullRequestDraftFinding, "title" | "detail" | "requiredAction">) =>
+      JSON.stringify([
+        item.title.trim().toLowerCase(),
+        item.detail.trim().toLowerCase(),
+        item.requiredAction.trim().toLowerCase(),
+      ]);
+    const existingKeys = new Set(kept.map(requirementKey));
     const existingTokenSets = kept.map((item) =>
       extractTopicTokens(`${item.title}\n${item.detail}\n${item.requiredAction}`),
     );
     for (const item of summaryIndependent) {
-      const key = item.title.trim().toLowerCase();
+      const key = requirementKey(item);
       if (existingKeys.has(key)) continue;
       const itemTokens = extractTopicTokens(`${item.title}\n${item.detail}\n${item.requiredAction}`);
       const alreadyCovered = itemTokens.size > 0 && existingTokenSets.some((keptTokens) => {

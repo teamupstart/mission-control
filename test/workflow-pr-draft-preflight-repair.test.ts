@@ -2380,6 +2380,39 @@ test("semantic audit accepts ordinary-language verified rejections, rejects dupl
   assert.equal(summaryReqPreservedWithFinding?.findings?.[0]?.title, "Missing Migration Note");
   assert.doesNotMatch(summaryReqPreservedWithFinding?.summary ?? "", /what's new|skipped/i);
   assert.equal(summaryReqPreservedWithFinding?.discardedUnsupportedFindings?.length, 1);
+
+  // Distinct requirements that share the same title (e.g. a Security Note finding and an extracted
+  // Migration Note requirement both titled "Missing mandatory note") must BOTH be retained and
+  // disambiguated in the synthesized summary.
+  const sameTitleDistinctRequirements = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Operator skipped the What's New card, and the Migration Note is missing.",
+    findings: [{
+      title: "Missing mandatory note",
+      detail: "The Security Note section is absent.",
+      requiredAction: "Add a Security Note section.",
+    }],
+  }, [], {
+    audit: {
+      summaryClaimsOperatorRejection: true,
+      summarySupportedByDecisionIndex: null,
+      summaryIndependentRequirements: [{
+        title: "Missing mandatory note",
+        detail: "The Migration Note section is absent.",
+        requiredAction: "Add a Migration Note section.",
+      }],
+      findings: [{
+        findingIndex: 0,
+        claimsOperatorRejection: false,
+        supportedByDecisionIndex: null,
+        rationale: "Independent Security Note requirement.",
+      }],
+    },
+  });
+  assert.equal(sameTitleDistinctRequirements.verdict, "needs_changes");
+  assert.equal(sameTitleDistinctRequirements.findings?.length, 2);
+  assert.match(sameTitleDistinctRequirements.summary, /Add a Security Note section/);
+  assert.match(sameTitleDistinctRequirements.summary, /Add a Migration Note section/);
 });
 
 test("schema 148 upgrade backfills active running task ownership for pre-upgrade reviews and Foreman episodes", () => {

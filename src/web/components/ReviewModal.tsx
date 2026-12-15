@@ -34,7 +34,7 @@ import {
 import { Tooltip } from "./Tooltip.tsx";
 import { useTourTaskTargetRef } from "../tour/target-context.tsx";
 import { clearReviewDraft, readReviewDraft, useReviewDraft } from "../lib/review-drafts.ts";
-import { canSnoozeReview } from "@shared/review-snooze.ts";
+import { canSnoozeReview, snoozesPlan } from "@shared/review-snooze.ts";
 import { ReminderBanner, RemindLaterButton, SnoozeSheet } from "./ReviewSnooze.tsx";
 import { RevisionTag } from "./ReviewRevision.tsx";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
@@ -211,6 +211,7 @@ export function ReviewCard({
   // "Remind me later" opens a sheet in place of the answer form. Local to this mount on
   // purpose: closing the modal mid-choice drops the half-made snooze, never the draft answer.
   const [snoozing, setSnoozing] = useState(false);
+  // A filed plan form offers it too (`snoozableAsk`).
   const snoozable = canSnoozeReview(review);
   // How the agent waits right now, so Remind me later says what is true of it (`QUESTION_ACTION_COPY`).
   // The asking session, marked when it is a resident the operator paused (`questionAgentStatus`).
@@ -366,7 +367,7 @@ export function ReviewCard({
   }
 
   const laterButton = snoozable ? (
-    <RemindLaterButton disabled={busy} onClick={() => setSnoozing(true)} wait={wait} />
+    <RemindLaterButton disabled={busy} onClick={() => setSnoozing(true)} wait={wait} plan={snoozesPlan(review)} />
   ) : null;
 
   const dismissButton = (
@@ -505,21 +506,27 @@ export function ReviewCard({
             cancelForManualEdit();
           }}
           besideSubmit={
-            // A snoozable question is a `request_input` ask, never a plan bundle, so at
-            // most one of the two ever fills this slot.
-            laterButton ?? (finalBundle && (
-              <label className="decisions-standing-approval">
-                <Tooltip label="When you approve this bundle, also approve every later bundle for this task without asking; each is logged in this session">
-                  <input
-                    type="checkbox"
-                    checked={approveFuture}
-                    disabled={busy}
-                    onChange={(e) => setApproveFuture(e.target.checked)}
-                  />
-                </Tooltip>
-                <span>Approve all future bundles for this task</span>
-              </label>
-            ))
+            // A filed managed plan's final bundle can fill both: Remind me later beside
+            // Dismiss, and the standing approval against Submit. Null when neither, so the
+            // footer lays out as it does without the slot.
+            laterButton || finalBundle ? (
+              <>
+                {laterButton}
+                {finalBundle && (
+                  <label className="decisions-standing-approval">
+                    <Tooltip label="When you approve this bundle, also approve every later bundle for this task without asking; each is logged in this session">
+                      <input
+                        type="checkbox"
+                        checked={approveFuture}
+                        disabled={busy}
+                        onChange={(e) => setApproveFuture(e.target.checked)}
+                      />
+                    </Tooltip>
+                    <span>Approve all future bundles for this task</span>
+                  </label>
+                )}
+              </>
+            ) : null
           }
           onDismiss={() => void resolve("dismiss", null)}
           onSubmit={(response, selections, submitId) => void resolve("answer", response, selections, submitId)}

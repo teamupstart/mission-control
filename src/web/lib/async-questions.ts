@@ -226,6 +226,16 @@ export function questionOutcome(
   }
 }
 
+/**
+ * The Remind me later button's and sheet's hints on a filed plan form. Its agent has stopped on the
+ * form, and a snooze approves nothing and tells it to keep holding, whatever the session is doing:
+ * one set of words, not one per `QuestionWait`.
+ */
+export const PLAN_FORM_SNOOZE_COPY: Pick<(typeof QUESTION_ACTION_COPY)[QuestionWait], "remindLater" | "snooze"> = {
+  remindLater: "Not ready to decide? This plan comes back to you later. It stays unapproved, and its agent keeps holding the work it gates",
+  snooze: "Park this plan. Nothing is approved; the agent is told so and keeps holding",
+};
+
 export const QUESTION_ACTION_COPY: Record<QuestionWait, { dismissRow: string; remindLater: string; snooze: string }> = {
   call: {
     dismissRow: "Remove these questions from the inbox without answering them. The agent keeps waiting; a new question from it still shows here",

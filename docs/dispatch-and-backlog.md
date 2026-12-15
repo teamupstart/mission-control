@@ -1322,12 +1322,15 @@ queue-level condition explained by Foreman's controls rather than repeated on ev
 
 The notice changes no launch policy. **Manual launch still works**, using the same existing
 button or task editor path, and the notice itself grants nothing. **Manage trust** closes the
-open backlog surface and deep-links to **Settings → Trust**, which remains the only editor and
-confirmation surface for repository grants. Once every missing Foreman cell is granted, the
-normal config update removes all affected notices without a page reload. When you dispatch a
-task that autopilot would hold for this reason, the Dispatch form's
-[trust card](configuration.md#fixing-trust-from-dispatch) offers **Trust ~/x (N repositories)** and **Trust only
-this repository** in place before you file it.
+open backlog surface and deep-links to **Settings → Trust**, the full editor for repository
+grants, where every grant can be reviewed, changed or removed. Once every missing Foreman cell is
+granted, the normal config update removes all affected notices without a page reload. With
+[Trusted folders](configuration.md#trusted-folders) on (the default), two shortcuts grant trust
+without leaving the surface you are on: when you dispatch a task that autopilot would hold for
+this reason, the Dispatch form's [trust card](configuration.md#fixing-trust-from-dispatch) offers
+**Trust ~/x (N repositories)** and **Trust only this repository** in place before you file it,
+and an upgraded install's one-time Setup card offers its default folders. Both write the same
+allowlist entries Trust shows, and Trust is where they are changed or removed later.
 
 ### Resolve a stopped dependency
 

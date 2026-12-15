@@ -543,8 +543,9 @@ created: `~/workspace`, `~/code`, `~/dev` and `~/upstart`, only those that are o
 Each one is written into the Foreman, Workflows and GitHub Inspector allowlists, as trusting it in
 Trust would. A default that does not exist yet is never trusted in advance, so an agent cannot
 create `~/code` later and clone into a folder nobody chose. Each default must pass the same
-checks as a folder you trust yourself (below), so one that is a repository, at or above your
-home directory, or inside Mission Control's state is skipped. Nothing is seeded when
+checks as a folder you trust yourself (listed under
+[Trusting a folder in Trust](#trusting-a-folder-in-trust)), so one that is a repository, at or
+above your home directory, or inside Mission Control's state is skipped. Nothing is seeded when
 `MISSION_WORKSPACE_DIRS` sets the indexed directories, because you named them yourself, or when a
 `MISSION_FEATURE_FLAGS_SEED` first-run seed switches `trusted-folders` off.
 
@@ -556,10 +557,14 @@ empty one) and a ticked checkbox. Trusting an empty folder covers each repositor
 into it. **Trust selected folders** trusts
 the ticked folders and **Not now** trusts nothing; either answer retires the card for good. The
 card is shown only while it is unanswered and no folder is trusted yet, and never on a new
-install, even after you stop trusting the folders it seeded. If a folder you picked is refused,
+install, even after you stop trusting the folders it seeded. It is never shown while
+`MISSION_WORKSPACE_DIRS` sets the indexed directories either: as on a new install, the defaults
+are not indexed then, so there is nothing to offer. If a folder you picked is refused,
 nothing is trusted, the card stays with the daemon's sentence, and you can try again. The routes
 are `GET` and `POST /api/trust/folders/offer`; the answer is recorded in the `trustedFolders.offer`
 app-config row, which settings backups never restore.
+
+### Trusting a folder in Trust
 
 In **Settings > Trust**, **Add repositories** lists repositories under one group per indexed
 directory that exists, each with a **Trust every repository in …** switch. Turning it on trusts

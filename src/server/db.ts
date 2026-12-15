@@ -1855,7 +1855,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       intent_json           TEXT,
       run_criteria_json     TEXT,
       intent_provenance_json TEXT,
-      resumption_failure_json TEXT
+      resumption_failure_json TEXT,
+      ended_reason          TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);

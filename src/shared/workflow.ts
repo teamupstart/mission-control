@@ -2539,6 +2539,14 @@ export type WorkflowBindingState = (typeof WORKFLOW_BINDING_STATES)[number];
  * action's downstream route, on fresh evidence, without spending a repair round - so sharing
  * the status would hand every action turn to the resumption observer to resubmit.
  */
+export const WORKFLOW_RUN_ENDED_REASONS = ["replaced"] as const;
+/**
+ * Why a run was ended by something other than its own result. Only `replaced` exists: a rebind
+ * cancelled the run because another workflow took over the task. A run that ended before the
+ * reason was recorded has none, and none is ever inferred for it.
+ */
+export type WorkflowRunEndedReason = (typeof WORKFLOW_RUN_ENDED_REASONS)[number];
+
 export const WORKFLOW_RUN_STATUSES = [
   "capturing",
   "running",
@@ -2741,6 +2749,38 @@ export function workflowRunHasNoRepairsLeft(run: {
   maxRepairRounds: number;
 }): boolean {
   return run.round > run.maxRepairRounds;
+}
+
+/**
+ * A run's repair rounds as one set of figures, counted the way the dashboard's round meter counts
+ * them (`R{round} / {maxRepairRounds}`), so a surface that draws them never does arithmetic of its own.
+ *
+ * `used` is the run's round, unclamped: round 16 of 15 is the spent run, and reading it as 15 would
+ * leave it one short. `left` is the repairs still affordable after this round, and `spent` is
+ * `workflowRunHasNoRepairsLeft`. `actionable` is the caller's fact that the operator has a fix to run.
+ */
+export interface WorkflowRoundFigures {
+  used: number;
+  allowed: number;
+  left: number;
+  spent: boolean;
+  actionable: boolean;
+}
+
+export function workflowRoundFigures(
+  run: { round: number; maxRepairRounds: number },
+  actionable: boolean,
+): WorkflowRoundFigures {
+  const used = Math.max(0, run.round);
+  const spent = workflowRunHasNoRepairsLeft(run);
+  return {
+    used,
+    allowed: run.maxRepairRounds,
+    // Round 0 is before the initial review, which is not a repair: the whole allowance is left.
+    left: spent ? 0 : used === 0 ? run.maxRepairRounds : Math.max(0, run.maxRepairRounds + 1 - used),
+    spent,
+    actionable: spent && actionable,
+  };
 }
 
 /*

@@ -10662,9 +10662,11 @@ export class Registry extends EventEmitter {
   recordEpisode(id: string, e: RecordEpisode, now = Date.now()): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
+    const owningTaskId = this.taskForSession(s.id, s.cwd)?.id ?? null;
     dbRecordEpisode({
       noteKey: noteKeyFor(s),
       sessionId: s.id,
+      taskId: owningTaskId,
       marker: e.marker,
       situation: e.situation,
       surface: e.surface,

@@ -143,6 +143,7 @@ import {
 import {
   WORKFLOW_INSPECTOR_ENTRY_PHASE,
   WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+  WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT,
   WORKFLOW_RUN_PHASE_STATUSES,
   workflowResumption,
   workflowPreparationRecovery,
@@ -305,6 +306,7 @@ import {
   renderWorkflowFeedback,
   renderEvidenceReadinessPacket,
   renderEvidenceCaptureRepairPacket,
+  renderPullRequestDraftPreflightPacket,
 } from "./feedback.ts";
 import { findingFingerprintAudit } from "./finding-audit.ts";
 import { repeatOffenders } from "./repeat-offender.ts";
@@ -2317,8 +2319,10 @@ export class WorkflowManager {
     runId: string, binding: WorkflowBinding, extra: WorkflowOperatorAnswer[] = []) {
     const answers: { record: WorkflowOperatorAnswer; recordingOrder: number | null }[] = [];
     let bytes = 2;
+    const session = this.registry.getSession(sessionId);
+    const taskId = this.registry.taskForSession(sessionId, session?.cwd ?? binding.sessionCwd ?? null)?.id ?? null;
     const sources = [
-      loadWorkflowOperatorAnswers(runId, sessionId, intent.frozenAt, intent.decisionOrderAtFreeze),
+      loadWorkflowOperatorAnswers(runId, sessionId, intent.frozenAt, intent.decisionOrderAtFreeze, taskId),
       this.recordedRunDecisions(runId, binding),
       extra.map(record => ({ record, recordingOrder: Number.MAX_SAFE_INTEGER })),
     ];
@@ -3192,7 +3196,10 @@ export class WorkflowManager {
     }
     const latest = this.store.latestSubmission(run.id);
     if (!latest) return { ok: false, reason: "not_found", message: "The run has no submission" };
-    if (latest.round > run.maxRepairRounds) {
+    if (
+      !(run.status === "waiting_for_session" && run.currentPhase === "pull_request_draft_preflight")
+      && latest.round > run.maxRepairRounds
+    ) {
       this.store.blockForRoundLimit(run, now);
       this.publishRun(run.id);
       return {
@@ -3242,9 +3249,16 @@ export class WorkflowManager {
     // An explicit fresh-review request must not demand another code change first.
     this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
     const needsFreshReview = workflowInspectorGateNeedsFreshReview(activeGate);
+    const draftChanged = this.pullRequestWriting.draftChangedSince(run, binding, latest);
+    const evidenceChanged = run.currentPhase === "pull_request_draft_preflight"
+      && this.hasNewStagedEvidenceForPreflight(
+        binding,
+        binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined,
+        latest,
+      );
     const reviewUnchanged = needsFreshReview || workflowResubmitRerunsWithheldChecks(run)
       || this.pullRequestWriting.needsFreshBaseReview(binding, latest);
-    if (!input.resubmitUnchanged && !reviewUnchanged && !decisionRefresh) {
+    if (!input.resubmitUnchanged && !reviewUnchanged && !decisionRefresh && !draftChanged && !evidenceChanged) {
       const evidence = repositoryProbeEvidence(latest.context);
       const probe = await this.probeRepository(binding, evidence).catch(() => null);
       const unchanged = probe && this.repositoryUnchangedSince(probe, binding, evidence);
@@ -3277,6 +3291,35 @@ export class WorkflowManager {
         };
       }
     }
+    if (run.status === "waiting_for_session" && run.currentPhase === "pull_request_draft_preflight") {
+      const reserved = this.store.reservePullRequestDraftPreflightRefinement({
+        id: randomUUID(),
+        runId: run.id,
+        parentSubmissionId: latest.id,
+        triggerKey: key,
+        triggerSource: "manual",
+        now,
+      });
+      if (reserved.ok) {
+        if (reserved.idempotent) {
+          return { ok: true, value: { run: reserved.run, submission: reserved.submission }, idempotent: true };
+        }
+        this.publishRun(run.id);
+        return this.captureAndActivate(
+          binding,
+          reserved.run,
+          reserved.submission,
+          undefined,
+          true,
+        );
+      }
+      if (reserved.reason === "request_conflict") {
+        return { ok: false, reason: "conflict", message: "This resubmission request ID was already used for another submission" };
+      }
+      if (reserved.reason === "delivery_in_flight") {
+        return { ok: false, reason: "conflict", message: "Pull request draft preflight feedback is still being delivered" };
+      }
+    }
     const created = this.store.createRepairSubmission({
       id: randomUUID(),
       runId: run.id,
@@ -3284,7 +3327,7 @@ export class WorkflowManager {
       triggerSource: "manual",
       triggerKey: key,
       evidenceGroupKey: `manual:${binding.noteKey}:${input.requestId}`,
-      allowUnchanged: input.resubmitUnchanged || reviewUnchanged,
+      allowUnchanged: input.resubmitUnchanged || reviewUnchanged || draftChanged || evidenceChanged,
       context: {},
       evidence: {},
       now,
@@ -5355,7 +5398,7 @@ export class WorkflowManager {
       lead.run,
       lead.submission,
       lead.previousFingerprint,
-      false,
+      lead.submission.refinementReason === "pull_request_draft_preflight",
     ).catch((error) => {
       console.error(
         `[workflow] could not capture the review of ${
@@ -7615,6 +7658,101 @@ export class WorkflowManager {
     if (binding.deliveryMode === "live") await this.deliverPrepared(prepared.delivery.id, false);
   }
 
+  private schedulePullRequestDraftPreflightDelivery(submissionId: string): void {
+    this.trackBackgroundTask(this.preparePullRequestDraftPreflightDelivery(submissionId).catch((error) => {
+      const submission = this.store.getSubmission(submissionId);
+      if (!submission) return;
+      const message = error instanceof Error ? error.message : String(error);
+      this.store.setRunState(submission.runId, "blocked", "delivery_prepare_error", {
+        submissionId,
+        error: message,
+      });
+      this.store.appendEvent(submission.runId, "delivery_prepare_error", {
+        submissionId,
+        error: message,
+      });
+      this.publishRun(submission.runId);
+    }));
+  }
+
+  private async preparePullRequestDraftPreflightDelivery(submissionId: string): Promise<void> {
+    const submission = this.store.getSubmission(submissionId);
+    const run = submission ? this.store.getRun(submission.runId) : null;
+    const binding = run ? this.store.getBinding(run.bindingId) : null;
+    const version = run ? this.store.getWorkflowVersionById(run.workflowVersionId) : null;
+    const summary = run ? this.store.runSummary(run.id) : null;
+    if (
+      !submission
+      || submission.status !== "waiting_for_session"
+      || !run
+      || run.status !== "waiting_for_session"
+      || run.currentPhase !== "pull_request_draft_preflight"
+      || !binding?.sessionId
+      || !version
+      || !summary
+    ) return;
+    const detail = this.store.pullRequestDraftPreflightWaitingDetail(run.id, submission.id);
+    if (!detail || typeof detail.summary !== "string") return;
+    const parsedContext = WorkflowContextSnapshotSchema.safeParse(submission.context);
+    const draft = parsedContext.success ? parsedContext.data.pullRequestDraft : null;
+    const repoSlot = typeof detail.repoSlot === "string" ? detail.repoSlot : draft?.repoSlot ?? "repo-01";
+    const writingDigest = draft?.writing.digest ?? "";
+    const repository = (summary.repoRoot ?? binding.sessionCwd ?? "repository")
+      .split(/[\\/]/u).filter(Boolean).at(-1) ?? "repository";
+    const findings = Array.isArray(detail.findings)
+      ? detail.findings.filter((item): item is {
+          title: string;
+          detail: string;
+          requiredAction: string;
+          evidenceRef?: string;
+          claimsOperatorRejection?: boolean;
+          operatorDecisionId?: string;
+        } => Boolean(
+          item && typeof item === "object" && !Array.isArray(item)
+          && typeof (item as Record<string, unknown>).title === "string"
+          && typeof (item as Record<string, unknown>).detail === "string"
+          && typeof (item as Record<string, unknown>).requiredAction === "string",
+        ))
+      : [];
+    const attempt = typeof detail.attempts === "number" ? detail.attempts : 1;
+    const limit = typeof detail.limit === "number" ? detail.limit : WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT;
+    const rendered = renderPullRequestDraftPreflightPacket({
+      workflowName: summary.workflowName,
+      workflowVersion: version.version,
+      runId: run.id,
+      repository,
+      repoSlot,
+      writingDigest,
+      round: submission.round,
+      segment: submission.segment,
+      attempt,
+      limit,
+      summary: detail.summary,
+      findings,
+      workflowEvidence: versionSupportsWorkflowEvidence(version),
+    });
+    const prepared = this.store.prepareDelivery({
+      id: randomUUID(),
+      runId: run.id,
+      submissionId: submission.id,
+      kind: "pull_request_draft_preflight",
+      sessionId: binding.sessionId,
+      noteKey: binding.noteKey,
+      payload: rendered.payload,
+      payloadSha256: rendered.payloadSha256,
+    });
+    if (!prepared.idempotent) {
+      this.store.appendEvent(run.id, "delivery_prepared", {
+        deliveryId: prepared.delivery.id,
+        payloadSha256: rendered.payloadSha256,
+        truncated: rendered.truncated,
+        kind: "pull_request_draft_preflight",
+      });
+    }
+    this.publishRun(run.id);
+    if (binding.deliveryMode === "live") await this.deliverPrepared(prepared.delivery.id, false);
+  }
+
   private scheduleEvidenceReadinessDelivery(submissionId: string): void {
     this.trackBackgroundTask(this.prepareEvidenceReadinessDelivery(submissionId).catch((error) => {
       const submission = this.store.getSubmission(submissionId);
@@ -7837,7 +7975,12 @@ export class WorkflowManager {
       .filter((submission) => inScope(this.store.getRunMetadata(submission.runId)));
     const submissionRecovery = new Set(waitingSubmissions.map((submission) => submission.id));
     for (const submission of waitingSubmissions) {
-      this.scheduleWaitingDelivery(submission.id);
+      const runMeta = this.store.getRunMetadata(submission.runId);
+      if (runMeta?.status === "waiting_for_session" && runMeta.currentPhase === "pull_request_draft_preflight") {
+        this.schedulePullRequestDraftPreflightDelivery(submission.id);
+      } else {
+        this.scheduleWaitingDelivery(submission.id);
+      }
     }
     for (const submission of this.store.recoverableWaitingSubmissions("waiting_for_evidence_readiness")) {
       if (!inScope(this.store.getRunMetadata(submission.runId))) continue;
@@ -7857,6 +8000,13 @@ export class WorkflowManager {
       ) continue;
       if (delivery.kind === "inspector_feedback" && run.currentPhase === "delivery_blocked") {
         this.scheduleGateEvaluation(run.id, null, { refreshPreparedFeedback: this.store.recoverableInspectorFeedback(run) !== null });
+        continue;
+      }
+      if (delivery.kind === "pull_request_draft_preflight") {
+        if (this.store.pullRequestDraftPreflightWaitingDetail(run.id, delivery.submissionId)
+            && ["pull_request_draft_preflight", "delivery_blocked"].includes(run.currentPhase)) {
+          this.schedulePreparedDelivery(delivery.id);
+        }
         continue;
       }
       if (delivery.kind === "evidence_capture_repair") {
@@ -7955,7 +8105,7 @@ export class WorkflowManager {
     // just complaining that nothing happened. Newest first; a pruned payload reads as absent
     // and the renderer says so instead of shipping an empty quote.
     const prior = [...this.store.listDeliveries(runId)].reverse().find((delivery) =>
-      delivery.kind === "persona_feedback"
+      (delivery.kind === "persona_feedback" || delivery.kind === "pull_request_draft_preflight")
       && delivery.state === "delivered"
       && delivery.payload.length > 0);
     const rendered = renderUnchangedEvidenceNudge({
@@ -9939,7 +10089,21 @@ export class WorkflowManager {
        * coverage claims that cite it, and those claims land on the run's frozen canonical
        * criteria exactly as freshly declared ones do.
        */
-      await inheritSubmissionEvidence(this.store, submission);
+      const parentForCarry = submission.refinementReason === "pull_request_draft_preflight" && submission.parentSubmissionId
+        ? this.store.getSubmission(submission.parentSubmissionId)
+        : null;
+      const parentTreeOid = parentForCarry
+        ? WorkflowContextSnapshotSchema.safeParse(parentForCarry.context).data?.evidence.contentTreeOid ?? null
+        : null;
+      const verifyDraftPreflightSources = Boolean(
+        parentForCarry
+        && parentTreeOid !== null
+        && capturedEvidence.contentTreeOid !== null
+        && parentTreeOid !== capturedEvidence.contentTreeOid,
+      );
+      await inheritSubmissionEvidence(this.store, submission, Date.now(), {
+        verifySources: verifyDraftPreflightSources,
+      });
       verifyLocalPlanEvidence(this.store, submission.id);
       /*
        * Then freeze any claim whose links only became resolvable once that carry landed, and
@@ -9995,6 +10159,7 @@ export class WorkflowManager {
       }
       const pullRequestSnapshot = {
         ...(pullRequestDraft !== undefined ? { pullRequestDraft } : {}),
+        ...(draftCapture.contestations?.length ? { pullRequestDraftContestations: draftCapture.contestations } : {}),
         ...(pullRequestBase !== undefined ? { pullRequestBase } : {}),
       };
       Object.assign(captured.context, pullRequestSnapshot);
@@ -10359,18 +10524,105 @@ export class WorkflowManager {
       const draft = context.pullRequestDraft;
       let draftAssessment = null;
       if (draft && !shippingOnlyContinuation) {
+        const sessionForTask = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
+        const owningTask = binding.sessionId
+          ? this.registry.taskForSession(binding.sessionId, sessionForTask?.cwd ?? binding.sessionCwd ?? null)
+          : null;
+        const owningTaskId = owningTask?.id ?? null;
+        const owningTaskStartedAt = owningTaskId
+          ? (owningTask?.dispatchedAt ?? this.registry.workEpisodeForTask(owningTaskId)?.boundAt ?? null)
+          : null;
         draftAssessment = await this.schedule(() => assessWorkflowPullRequestDraft(context, draft, captured.raw.evidenceMetadata, {
           execute: this.options.assessPullRequestDraft,
           observer: observerFor("pull_request_draft_preflight"),
           onExecution: (execution) => contextExecutions.set("pull_request_draft_preflight", execution),
+          task: {
+            taskId: owningTask?.id ?? null,
+            title: owningTask?.title ?? null,
+            sessionId: binding.sessionId ?? null,
+            startedAt: owningTaskStartedAt,
+          },
+          contestations: context.pullRequestDraftContestations,
         }), "capture");
         if (attemptDenied) return attemptDenied;
         if (!this.captureIsActive(run.id, submission.id)) throw new Error("The submission stopped during pull request draft Preflight.");
         const afterDraftAssessment = recheckLiveCapture();
         if (afterDraftAssessment) return afterDraftAssessment;
         if (!draftAssessment) throw new PullRequestDraftPreflightUnavailable();
+        if (draftAssessment.discardedUnsupportedFindings?.length) {
+          this.store.appendEvent(run.id, "pull_request_draft_preflight_unsupported_discarded", {
+            submissionId: submission.id,
+            count: draftAssessment.discardedUnsupportedFindings.length,
+            reason: "missing_attributable_operator_rejection_decision",
+          }, Date.now());
+        }
         if (draftAssessment.verdict === "needs_changes") {
-          throw new Error(`Pull request draft Preflight requires changes. Stage a corrected draft for fresh review. ${draftAssessment.summary}`);
+          const parkedAt = Date.now();
+          const finalPreflightCapture = {
+            context: workflowJson(context),
+            evidence: workflowJson(context.evidence),
+            fingerprint,
+            repositoryFingerprint,
+            readiness: null,
+          };
+          const findingsPayload = (draftAssessment.findings ?? []).map((finding) => ({
+            title: finding.title,
+            detail: finding.detail,
+            requiredAction: finding.requiredAction,
+            ...(finding.evidenceRef ? { evidenceRef: finding.evidenceRef } : {}),
+            ...(finding.claimsOperatorRejection ? { claimsOperatorRejection: true } : {}),
+            ...(finding.operatorDecisionId ? { operatorDecisionId: finding.operatorDecisionId } : {}),
+          }));
+          const refinements = this.store.consecutivePullRequestDraftPreflightRefinements(submission.id);
+          const limit = WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT;
+          const exhausted = refinements >= limit;
+          const detail: { [key: string]: WorkflowJson } = {
+            submissionId: submission.id,
+            round: submission.round,
+            attempts: exhausted ? refinements : refinements + 1,
+            limit,
+            summary: draftAssessment.summary,
+            findings: findingsPayload,
+            repoSlot: draft.repoSlot,
+            ...(exhausted && context.pullRequestDraftContestations?.length
+              ? {
+                  contestations: context.pullRequestDraftContestations.map((item) => ({
+                    finding: item.finding,
+                    rationale: item.rationale,
+                  })),
+                }
+              : {}),
+          };
+          this.store.transact(() => {
+            this.store.updateSubmissionCapture(submission.id, {
+              ...finalPreflightCapture,
+              status: "waiting_for_session",
+            }, parkedAt);
+            this.store.setRunState(
+              run.id,
+              exhausted ? "blocked" : "waiting_for_session",
+              exhausted ? "pull_request_draft_preflight_exhausted" : "pull_request_draft_preflight",
+              detail,
+              parkedAt,
+            );
+            this.store.appendEvent(
+              run.id,
+              exhausted ? "pull_request_draft_preflight_exhausted" : "pull_request_draft_preflight_waiting",
+              detail,
+              parkedAt,
+              `${exhausted ? "pr-draft-preflight-exhausted" : "pr-draft-preflight-wait"}:${submission.id}`,
+            );
+          });
+          // Leave releaseClaim = true so the provisional repository artifact claim releases in finally.
+          this.publishRun(run.id);
+          if (!exhausted) this.schedulePullRequestDraftPreflightDelivery(submission.id);
+          return {
+            ok: true,
+            value: {
+              run: this.store.getRun(run.id)!,
+              submission: this.store.getSubmission(submission.id)!,
+            },
+          };
         }
       }
       const enforcingReadiness = !shippingOnlyContinuation
@@ -11613,7 +11865,9 @@ export class WorkflowManager {
     }
 
     const root = latest.segment === 0 && latest.refinementReason === null;
-    const repair = latest.refinementReason === "evidence_capture_repair" || latest.refinementReason === "evidence_recovery";
+    const repair = latest.refinementReason === "evidence_capture_repair"
+      || latest.refinementReason === "evidence_recovery"
+      || latest.refinementReason === "pull_request_draft_preflight";
     if (!root && !(repair && latest.triggerSource === "session")) return;
     const submission = this.store.getSubmission(latest.id);
     if (!submission || (repair && !this.automaticEvidencePreparation(binding, submission))) return;
@@ -11824,16 +12078,37 @@ export class WorkflowManager {
    * question could not be asked, which both callers read as "proceed": refusing a round over
    * an unparsable snapshot would strand the run over bookkeeping.
    */
+  private hasNewStagedEvidenceForPreflight(
+    binding: WorkflowBinding,
+    session: Session | undefined,
+    submission: Pick<WorkflowSubmission, "stagedImageGeneration">,
+  ): boolean {
+    const roots = [
+      binding.sessionCwd || "",
+      session ? (workflowCheckoutPath(binding, session) ?? session.cwd ?? "") : "",
+    ].filter(Boolean);
+    const capturedGen = submission.stagedImageGeneration ?? 0;
+    for (const root of roots.length ? roots : [""]) {
+      if (this.store.workflowEvidenceGeneration(binding.noteKey, root) > capturedGen) {
+        return true;
+      }
+    }
+    return this.store.hasStagedWorkflowEvidence(binding.noteKey, roots);
+  }
+
   private repositoryUnchangedSince(
     probe: WorkflowEvidenceProbe,
     binding: WorkflowBinding,
     evidence: RepositoryProbeEvidence | null,
   ): boolean | null {
     if (!evidence) return null;
-    probe.stagedImageGeneration = this.store.workflowEvidenceGeneration(
-      binding.noteKey,
-      binding.sessionCwd || "",
-    );
+    const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
+    const checkout = (session ? workflowCheckoutPath(binding, session) : null) ?? binding.sessionCwd ?? "";
+    const bindingGen = this.store.workflowEvidenceGeneration(binding.noteKey, binding.sessionCwd || "");
+    const liveGen = checkout && checkout !== binding.sessionCwd
+      ? this.store.workflowEvidenceGeneration(binding.noteKey, checkout)
+      : bindingGen;
+    probe.stagedImageGeneration = Math.max(bindingGen, liveGen);
     return probeMatchesEvidence(probe, evidence);
   }
 
@@ -11971,7 +12246,7 @@ export class WorkflowManager {
       delivery.kind === "parked_repair_reminder"
       && delivery.submissionId === submission.id)) return;
     const prior = [...this.store.listDeliveries(runId)].reverse().find((delivery) =>
-      delivery.kind === "persona_feedback"
+      (delivery.kind === "persona_feedback" || delivery.kind === "pull_request_draft_preflight")
       && delivery.state === "delivered"
       && delivery.payload.length > 0);
     const rendered = renderParkedRepairReminder({
@@ -12016,7 +12291,8 @@ export class WorkflowManager {
       return;
     }
     const { run, binding, latest } = eligible;
-    if (latest.round > run.maxRepairRounds) {
+    const isDraftPreflightWait = run.currentPhase === "pull_request_draft_preflight";
+    if (!isDraftPreflightWait && latest.round > run.maxRepairRounds) {
       // The EXISTING refusal, not a new one. `claimCompletion` and `resolveDelivery` both end
       // an over-budget run this way, and a third spelling would be a second thing an operator
       // has to learn to recognise in run detail.
@@ -12063,12 +12339,24 @@ export class WorkflowManager {
         reviewUpdatedDecisions = !!captured && this.operatorAnswersFreshness(currentRun, binding, captured)?.kind === "changed";
       }
     }
+    const currentRunForDraft = isDraftPreflightWait ? this.store.getRun(runId) : null;
+    const latestFullSubmission = isDraftPreflightWait ? this.store.getSubmission(latest.id) : null;
+    const draftChanged = Boolean(
+      currentRunForDraft
+      && latestFullSubmission
+      && this.pullRequestWriting.draftChangedSince(currentRunForDraft, binding, latestFullSubmission),
+    );
+    const evidenceChanged = Boolean(
+      isDraftPreflightWait
+      && latestFullSubmission
+      && this.hasNewStagedEvidenceForPreflight(binding, current, latestFullSubmission),
+    );
     // An intent the operator applied after the newest round started is new work to judge, as
     // updated decisions are: it lifts the unchanged-checkout hold and nothing else.
-    const adoption = unchanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions
+    const adoption = unchanged && !draftChanged && !evidenceChanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions
       ? this.store.getRun(runId)?.intentAdoption : undefined;
     const reviewAdoptedIntent = !!adoption && adoption.afterRound >= latest.round;
-    if (unchanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions && !reviewAdoptedIntent) {
+    if (unchanged && !draftChanged && !evidenceChanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions && !reviewAdoptedIntent) {
       this.recordResumptionWithheld(run, latest, "repository_unchanged", now);
       this.maybeRemindParkedRound(run, binding, latest, now);
       if (run.currentPhase === "pr_handoff") {
@@ -12099,6 +12387,38 @@ export class WorkflowManager {
     // it looked like before.
     const stillEligible = this.resumableRun(runId, sessions, now);
     if (stillEligible.withheld !== undefined || stillEligible.latest.id !== latest.id) return;
+    if (isDraftPreflightWait) {
+      const triggerKey = `pr-draft-preflight:${run.id}:${latest.id}`;
+      const reserved = this.store.reservePullRequestDraftPreflightRefinement({
+        id: randomUUID(),
+        runId: run.id,
+        parentSubmissionId: latest.id,
+        triggerKey,
+        triggerSource: "session",
+        now,
+      });
+      if (!reserved.ok || reserved.idempotent) return;
+      this.store.appendEvent(run.id, "resumption_started", {
+        submissionId: reserved.submission.id,
+        triggerKey,
+        round: reserved.submission.round,
+        previousFingerprint: latest.evidenceFingerprint,
+      }, now);
+      this.publishRun(run.id);
+      workflowLog("info", {
+        event: "resumption_started",
+        run: run.id,
+        submission: reserved.submission.id,
+      });
+      await this.captureAndActivate(
+        binding,
+        reserved.run,
+        reserved.submission,
+        undefined,
+        true,
+      );
+      return;
+    }
     // Idempotent on the FAILED submission's fingerprint, which is the only one that exists
     // before capture. One auto-resumption per parked round, so two overlapping ticks - or a
     // daemon restart mid-capture - cannot open two.

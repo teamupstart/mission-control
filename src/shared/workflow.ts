@@ -1,4 +1,4 @@
-import type { PullRequestDraft, PullRequestReviewBase } from "./pull-request-writing.ts";
+import type { PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
@@ -2933,6 +2933,7 @@ export const WORKFLOW_SUBMISSION_REFINEMENT_REASONS = [
   "evidence_preflight",
   "evidence_recovery",
   "evidence_capture_repair",
+  "pull_request_draft_preflight",
 ] as const;
 export type WorkflowSubmissionRefinementReason =
   (typeof WORKFLOW_SUBMISSION_REFINEMENT_REASONS)[number];
@@ -2990,6 +2991,7 @@ export const WORKFLOW_DELIVERY_KINDS = [
   "parked_repair_reminder",
   "evidence_readiness",
   "evidence_capture_repair",
+  "pull_request_draft_preflight",
 ] as const;
 export type WorkflowDeliveryKind = (typeof WORKFLOW_DELIVERY_KINDS)[number];
 
@@ -5115,6 +5117,8 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
   pullRequestBase?: PullRequestReviewBase;
   /** Null records a positively verified no-change review. Absence is the legacy format. */
   pullRequestDraft?: PullRequestDraft | null;
+  /** Author contestations of unsupported PR draft preflight findings, review-only. */
+  pullRequestDraftContestations?: PullRequestDraftContestation[];
   primaryGoal: {
     rawPrompt: string;
     openingAsk?: string | null;

@@ -1,4 +1,8 @@
-import { PullRequestDraftSchema, PullRequestReviewBaseSchema } from "./pull-request-writing.ts";
+import {
+  PullRequestDraftContestationSchema,
+  PullRequestDraftSchema,
+  PullRequestReviewBaseSchema,
+} from "./pull-request-writing.ts";
 import { LocalInspectorReviewSchema } from "./inspector-review.ts";
 export { FeatureFlagIntentSchema } from "./feature-flags.ts";
 export { shapingConfigView, ShapingIntentSchema, ShapingTestRequestSchema } from "./shaping.ts";
@@ -7848,6 +7852,7 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
 });
 const WorkflowContextSnapshotFields = z.object({
   pullRequestDraft: PullRequestDraftSchema.nullable().optional(),
+  pullRequestDraftContestations: z.array(PullRequestDraftContestationSchema).max(10).optional(),
   pullRequestBase: PullRequestReviewBaseSchema.optional(),
   primaryGoal: z.object({
     rawPrompt: z.string().max(16_000),

@@ -2374,7 +2374,7 @@ server.registerTool("get_pull_request_writing", {
   }
 });
 server.registerTool("stage_pull_request_draft", {
-  description: "Stage the exact title, body and optional planned comment for your workflow's repository review. Use the digest from get_pull_request_writing. This does not publish the pull request.",
+  description: "Stage the exact title, body and optional planned comment for your workflow's repository review. Use the digest from get_pull_request_writing. Pass optional contestations to dispute unsupported PR draft preflight findings with specific rationale and evidence references. This does not publish the pull request.",
   inputSchema: StagePullRequestDraftSchema.shape,
 }, async (input) => {
   try {

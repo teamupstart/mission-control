@@ -785,7 +785,8 @@ function createSchemaObjects(d: DatabaseSync): void {
       mcp_wait_detached_at   INTEGER,
       filed_by_voice_at      INTEGER,
       voice_conversion_blocked INTEGER NOT NULL DEFAULT 1,
-      continuation_queued_at INTEGER
+      continuation_queued_at INTEGER,
+      task_id                TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_reviews_session ON reviews(session_id);
     CREATE INDEX IF NOT EXISTS idx_reviews_status ON reviews(status);
@@ -1194,6 +1195,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       id             INTEGER PRIMARY KEY AUTOINCREMENT,
       note_key       TEXT NOT NULL,
       session_id     TEXT NOT NULL,
+      task_id        TEXT,           -- tasks.id owning the session when this episode was created
       marker         TEXT NOT NULL,  -- Pending.marker: this waiting episode's identity
       situation      TEXT NOT NULL,  -- PendingSituation
       surface        TEXT NOT NULL,  -- input-review | terminal | pipeline
@@ -5862,6 +5864,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "reviews", "snoozable", "INTEGER");
   addColumn(d, "reviews", "workflow_decision_eligible", "INTEGER");
   addColumn(d, "reviews", "workflow_decision_verified", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "reviews", "task_id", "TEXT");
   // Both sources take their sequence from the same table inside the recording statement.
   // Eligibility for evaluation is checked by the reader independently of recording order.
   // Older records keep their deterministic fallback because their cross-source order is unknown.
@@ -5966,6 +5969,9 @@ function migrate(d: DatabaseSync): void {
   // at history is indistinguishable afterwards from one that knew.
   addColumn(d, "foreman_episodes", "triage_reason", "TEXT");
   addColumn(d, "foreman_episodes", "skip_reason", "TEXT");
+  // `task_id`: task owning the session when the episode was recorded, so workflow intent
+  // scoping excludes episodes from an earlier task on a reused session.
+  addColumn(d, "foreman_episodes", "task_id", "TEXT");
 
   // The index `recentEpisodes` needs: the fleet-wide read has no `note_key` predicate, so
   // `idx_foreman_episodes_key` cannot serve it and the query is a full scan plus a sort.
@@ -7557,6 +7563,7 @@ interface ReviewRow {
   continuation_queued_at: number | null;
   snoozable?: number | null;
   workflow_decision_eligible?: number | null;
+  task_id?: string | null;
   snoozed_at?: number | null;
   snoozed_until?: number | null;
   snooze_mode?: string | null;
@@ -7600,6 +7607,7 @@ function rowToReview(r: ReviewRow): ReviewItem {
     // exactly the item it always did.
     ...(r.snoozable === 1 ? { snoozable: true } : {}),
     ...(r.workflow_decision_eligible != null ? { workflowDecisionEligible: r.workflow_decision_eligible === 1 } : {}),
+    ...(r.task_id ? { taskId: r.task_id } : {}),
     ...(snooze ? { snooze } : {}),
     // Spread only when set, like the snooze, so a call-mode row decodes exactly as it always did.
     // An unknown wait mode reads as call mode: the conservative reading holds and delivers less.
@@ -7667,8 +7675,8 @@ export function insertReview(r: ReviewItem): void {
   openDb()
     .prepare(
       `INSERT INTO reviews (id, session_id, kind, title, body, status, response, decisions, snoozable, workflow_decision_eligible, created_at, resolved_at,
-                            wait_mode, meanwhile, mcp_wait_detached_at, revises_review_id, revision, voice_conversion_blocked)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+                            wait_mode, meanwhile, mcp_wait_detached_at, revises_review_id, revision, voice_conversion_blocked, task_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
     )
     .run(
       r.id,
@@ -7688,6 +7696,7 @@ export function insertReview(r: ReviewItem): void {
       message ? r.createdAt : null,
       r.revision?.previousId ?? null,
       r.revision?.number ?? null,
+      r.taskId ?? null,
     );
 }
 
@@ -8278,17 +8287,19 @@ export function hasHumanResolvedReview(sessionId: string): boolean {
 }
 
 /** Human-resolved plan/input records retained as workflow intent evidence. */
-export function loadResolvedWorkflowReviews(sessionId: string, limit = 100): ReviewItem[] {
+export function loadResolvedWorkflowReviews(sessionId: string, limit = 100, taskId?: string | null): ReviewItem[] {
   const rows = openDb()
     .prepare(
       `SELECT * FROM reviews
         WHERE session_id = ?
           AND kind IN ('plan', 'plan-decisions', 'input')
           AND status IN ('approved', 'rejected', 'answered')
+          AND (resolved_by IS NULL OR resolved_by IN ('human', 'standing-approval'))
+          AND (? IS NULL OR task_id = ?)
         ORDER BY resolved_at DESC, created_at DESC
         LIMIT ?`,
     )
-    .all(sessionId, limit) as unknown as ReviewRow[];
+    .all(sessionId, taskId ?? null, taskId ?? null, limit) as unknown as ReviewRow[];
   return rows.map(rowToReview);
 }
 
@@ -8337,7 +8348,7 @@ export function retainWorkflowOperatorAnswers(db: DatabaseSync, runId: string, s
 }
 
 /** Yield complete operator answers so the prompt budget can be checked without reading unbounded history. */
-export function* loadWorkflowOperatorAnswers(runId: string, sessionId: string, frozenAt: number, decisionOrderAtFreeze?: number):
+export function* loadWorkflowOperatorAnswers(runId: string, sessionId: string, frozenAt: number, decisionOrderAtFreeze?: number, taskId?: string | null):
   Iterable<{ record: WorkflowOperatorAnswer; recordingOrder: number | null }> {
   const rows = openDb().prepare(
     `SELECT reviews.id AS reviewId, resolved_at AS answeredAt, response AS answer, title, body, ordinal AS recordingOrder
@@ -8345,8 +8356,9 @@ export function* loadWorkflowOperatorAnswers(runId: string, sessionId: string, f
       WHERE ((${operatorReviewAnswerInCurrentAttachment}) OR reviews.id IN (
         SELECT review_id FROM workflow_run_retained_review_answers WHERE run_id = :runId
       )) AND ${operatorReviewAnswerFilter}
+        AND (:taskId IS NULL OR reviews.task_id = :taskId)
       ORDER BY resolved_at ASC, reviews.id ASC`,
-  ).iterate({ runId, sessionId, frozenAt, decisionOrderAtFreeze: decisionOrderAtFreeze ?? null }) as Iterable<{
+  ).iterate({ runId, sessionId, frozenAt, decisionOrderAtFreeze: decisionOrderAtFreeze ?? null, taskId: taskId ?? null }) as Iterable<{
     reviewId: string; answeredAt: number; answer: string; title: string; body: string; recordingOrder: number | null;
   }>;
   for (const { reviewId, answeredAt, answer, title, body, recordingOrder } of rows) {
@@ -8514,6 +8526,7 @@ const MAX_EPISODE_TEXT = 8000;
 export interface EpisodeWrite {
   noteKey: string;
   sessionId: string;
+  taskId?: string | null;
   marker: string;
   situation: string;
   surface: string;
@@ -8572,13 +8585,14 @@ export function recordEpisode(e: EpisodeWrite): number {
   const res = openDb()
     .prepare(
       `INSERT INTO foreman_episodes
-         (note_key, session_id, marker, situation, surface, question, pane, menu, review_id,
+         (note_key, session_id, task_id, marker, situation, surface, question, pane, menu, review_id,
           purpose, brief, recommendation, classification, confidence, tier, cheap_action,
           divergence, triage_reason, skip_reason, disposition,
           last_action, sent_text, sent_option, sent_by, created_at, resolved_at, resolved_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(note_key, marker) DO UPDATE SET
          session_id     = excluded.session_id,
+         task_id        = COALESCE(foreman_episodes.task_id, excluded.task_id),
          situation      = excluded.situation,
          surface        = excluded.surface,
          question       = excluded.question,
@@ -8618,6 +8632,7 @@ export function recordEpisode(e: EpisodeWrite): number {
     .run(
       e.noteKey,
       e.sessionId,
+      e.taskId ?? null,
       e.marker,
       e.situation,
       e.surface,
@@ -8692,7 +8707,7 @@ export function resolveEpisode(p: {
 }
 
 /** The columns both episode reads select, so the two cannot drift apart. */
-const EPISODE_COLUMNS = `id, note_key, session_id, marker, situation, surface, question, pane,
+const EPISODE_COLUMNS = `id, note_key, session_id, task_id, marker, situation, surface, question, pane,
         menu, review_id, purpose, brief, recommendation, classification, confidence, tier,
         cheap_action, divergence, triage_reason, skip_reason, disposition, last_action,
         sent_text, sent_option, sent_by, created_at, resolved_at, resolved_by`;
@@ -8710,6 +8725,7 @@ function episodeFromRow(r: Record<string, unknown>): ForemanEpisode {
     id: Number(r.id ?? 0),
     noteKey: String(r.note_key ?? ""),
     sessionId: String(r.session_id ?? ""),
+    taskId: typeof r.task_id === "string" ? r.task_id : null,
     marker: String(r.marker ?? ""),
     situation: String(r.situation ?? ""),
     surface:

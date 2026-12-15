@@ -38,6 +38,7 @@ const FACTS: RunFacts = {
   defaultModel: () => "claude-opus-5-5",
   defaultEffort: () => "high",
   agentUnavailable: () => null,
+  workflowNeedsLive: () => false,
   persona: (id) => PERSONAS.find((persona) => persona.id === id) ?? null,
   taskName: (id) => TASKS.find((row) => row.taskId === id)?.name ?? null,
   callSignsInUse: () => ["Granite"],

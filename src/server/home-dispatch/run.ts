@@ -34,6 +34,7 @@ import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { parseBody } from "../http-body.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
 import { stampTaskOrigin } from "./drafts.ts";
+import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
 import { catalogModelLabel, liveModelChoices, type ModelChoice } from "./catalog.ts";
 import { repoNameOf } from "./inbox.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
@@ -248,10 +249,28 @@ function refusalOf(refused: Refused): RunRefusal {
   return fix ? { error, code: "refused", fix } : { error, code: refused.status === 409 || refused.status === 503 ? "refused" : "invalid" };
 }
 
+/** The one sentence for a session that cannot be the origin of a run, or the registered session when it can. */
+export const UNKNOWN_CALLING_SESSION = "the calling session is not a live Mission Control home session. Nothing was created";
+
+function callingSession(deps: HomeDispatchDeps, sessionId: string): HomeSessionRow | null {
+  const home = requireHomeSession(deps, sessionId);
+  if (!home.ok) return null;
+  const live =
+    deps.registry.getSession(sessionId) ?? deps.registry.sessionList().find((s) => s.agentSessionId === sessionId);
+  return live?.state === "exited" ? null : home.session;
+}
+
 export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => async (c) => {
   const parsed = await parseBody(c, RunRequestSchema);
   if (!parsed.ok) return parsed.res;
   const request = parsed.data;
+
+  // Before anything is resolved or created: a run that names a session must name a live home session.
+  let caller: HomeSessionRow | null = null;
+  if (request.sessionId !== undefined) {
+    caller = callingSession(deps, request.sessionId);
+    if (!caller) return c.json({ error: UNKNOWN_CALLING_SESSION, code: "invalid" } satisfies RunRefusal, 400);
+  }
 
   const planned = planRun(request, await liveRunFacts(deps));
   if (!planned.ok) return c.json(planned.refusal, 400);
@@ -293,7 +312,8 @@ export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => 
     const refusal = refusalOf(created);
     return c.json(refusal, refusal.code === "invalid" ? 400 : 409);
   }
-  stampTaskOrigin(created.task.id, "mctl", null, null);
+  if (caller) stampTaskOrigin(created.task.id, "home-session", caller.repoRoot, caller.sessionId);
+  else stampTaskOrigin(created.task.id, "mctl", null, null);
   // What the new task still waits on, as the daemon holds it: an unmet dependency made it a waiting backlog task.
   const live = deps.registry.getTask(created.task.id) ?? created.task;
   const waitingOn = live.dependencies

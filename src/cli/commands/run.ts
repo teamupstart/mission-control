@@ -41,7 +41,7 @@ import type { CliIo, CommandSpec } from "./types.ts";
 // kept here. After creating, it waits for the session to be confirmed running.
 
 const USAGE =
-  "mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]";
+  "mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--session <id>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]";
 
 const SPECS: readonly FlagSpec[] = [
   { name: "file", short: "f", takesValue: true },
@@ -57,6 +57,7 @@ const SPECS: readonly FlagSpec[] = [
   { name: "persona", takesValue: true },
   { name: "name", takesValue: true },
   { name: "timeout", takesValue: true },
+  { name: "session", takesValue: true },
   { name: "here", takesValue: false },
   { name: "shelve", takesValue: false },
   { name: "dry-run", takesValue: false },
@@ -442,6 +443,11 @@ async function runCommand(argv: readonly string[], io: CliIo, session: Submissio
     }
     request.repo = repos.value.path;
     if (repos.value.attached.length > 0) request.attach = repos.value.attached;
+    const sessionId = values.get("session")?.[0]?.trim();
+    if (sessionId !== undefined) {
+      if (sessionId === "") return usageError(io, "run", "--session needs the id of the Claude Code session that is asking", USAGE);
+      request.sessionId = sessionId;
+    }
     if (flags.has("shelve")) request.shelve = true;
     if (dryRun) request.dryRun = true;
 

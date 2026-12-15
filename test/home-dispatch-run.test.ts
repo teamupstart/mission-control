@@ -360,3 +360,55 @@ test("an open stream sends a later change without resending earlier events, and 
   registry.removeTask(doomed.id);
   for (;;) if ((await second.read()).done) break;
 });
+
+// ---- a run attributed to the calling home session ----
+
+function registerHome(sessionId: string, repoRoot: string): void {
+  openDb()
+    .prepare(
+      "INSERT INTO home_dispatch_sessions (session_id, harness, cwd, repo_root, client_version, start_source, entrypoint, launcher_offered_at, launcher_disabled, started_at) VALUES (?, 'claude', ?, ?, NULL, NULL, NULL, NULL, 0, ?)",
+    )
+    .run(sessionId, repoRoot, repoRoot, Date.now());
+}
+
+function shelveInsteadOfStarting(): void {
+  const create = tasks.create.bind(tasks);
+  mock.method(tasks, "create", (...args: Parameters<typeof tasks.create>) =>
+    create({ ...args[0], backlog: true, enabled: false }, ...(args.slice(1) as [never, never, never, never, never])));
+}
+
+test("a run naming a live home session stamps that session as the task's origin", async () => {
+  shelveInsteadOfStarting();
+  registerHome("home-live", repo);
+  registry.applyDiscovery([
+    { syntheticId: "home-live", agent: "claude", name: "home-live", nameSource: "process", cwd: repo, gitBranch: "main", gitRoot: repo, repoRoot: repo, pid: 4242, tty: null, terminals: [], startedAt: 0 },
+  ]);
+  const res = await post("/dispatch/run", { prompt: "from a home session", repo, kind: "scout", workflowId: null, sessionId: "home-live" });
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = shared.RunAnswerSchema.parse(await res.json());
+  const origin = openDb()
+    .prepare("SELECT origin_surface, origin_repo, origin_session_id FROM tasks WHERE id = ?")
+    .get(answer.task!.id) as { origin_surface: string; origin_repo: string; origin_session_id: string };
+  assert.deepEqual({ ...origin }, { origin_surface: "home-session", origin_repo: repo, origin_session_id: "home-live" });
+});
+
+test("a run naming an unknown or ended session is refused and creates nothing", async () => {
+  const before = registry.listTasks().length;
+  const unknown = await post("/dispatch/run", { prompt: "x", repo, kind: "scout", workflowId: null, sessionId: "never-registered" });
+  assert.equal(unknown.status, 400);
+  const refusal = shared.RunRefusalSchema.parse(await unknown.json());
+  assert.equal(refusal.code, "invalid");
+  assert.match(refusal.error, /not a live Mission Control home session/);
+
+  registerHome("home-ended", repo);
+  registry.applyDiscovery([
+    { syntheticId: "home-ended", agent: "claude", name: "home-ended", nameSource: "process", cwd: repo, gitBranch: "main", gitRoot: repo, repoRoot: repo, pid: 4242, tty: null, terminals: [], startedAt: 0 },
+  ]);
+  // The next sweep no longer sees it: the daemon marks it exited.
+  registry.applyDiscovery([]);
+  assert.equal(registry.getSession("home-ended")?.state, "exited");
+  const ended = await post("/dispatch/run", { prompt: "x", repo, kind: "scout", workflowId: null, sessionId: "home-ended" });
+  assert.equal(ended.status, 400);
+  assert.equal(shared.RunRefusalSchema.parse(await ended.json()).error, refusal.error);
+  assert.equal(registry.listTasks().length, before);
+});

@@ -716,3 +716,26 @@ test("a retired repository slug is refused, never matched to another checkout th
   const named = await resolveRepo(current.io, "api-3k9x2a");
   assert.equal(named.ok, true, "the current slug still resolves");
 });
+
+test("--session sends the calling home session in the request, and without it none is sent", async () => {
+  const withSession = daemon();
+  const a = harness(withSession);
+  assert.equal(await run.run(["fix it", "--session", "home-1"], a.io), 0);
+  assert.equal(withSession.creates[0]!.sessionId, "home-1");
+
+  const without = daemon();
+  const b = harness(without);
+  assert.equal(await run.run(["fix it"], b.io), 0);
+  assert.equal("sessionId" in without.creates[0]!, false);
+});
+
+test("--session with no value is a usage error and nothing is sent", async () => {
+  const state = daemon();
+  const { io } = harness(state);
+  assert.equal(await run.run(["fix it", "--session", "  "], io), 2);
+  assert.equal(state.creates.length, 0);
+});
+
+test("mctl run --help documents --session", () => {
+  assert.match(run.usage, /--session <id>/);
+});

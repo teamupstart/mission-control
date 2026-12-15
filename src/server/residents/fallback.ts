@@ -148,22 +148,27 @@ export async function residentHarnessUnavailable(
 }
 
 /**
- * Why no harness can start a run of these settings right now, or null when one can: the primary,
- * and while `fallbackEnabled` its `harness-unavailable` fallback too. The same checks a launch
- * makes (`residentHarnessUnavailable`), asked before anything is reserved, so a resident that
- * cannot run is not launched only to fail. Never throws.
+ * Why no harness can start a run of these settings right now, or null when one can. It reads the
+ * launch's own choice (`launchChoice`, behind `residentLaunchExecution`) and checks the harness of
+ * the execution a launch would take, so the answer never drifts from what a launch would do: the
+ * primary, or while `fallbackEnabled` its `harness-unavailable` fallback when the primary cannot
+ * start. Asked before anything is reserved, so a resident that cannot run is not launched only to
+ * fail. Never throws.
  */
 export async function residentHarnessesUnavailable(
   settings: Pick<ResidentProfileRevision, "execution">,
   availability: ResidentHarnessAvailability,
   fallbackEnabled: boolean,
 ): Promise<string | null> {
-  const primary = await residentHarnessUnavailable(settings.execution.agent, availability);
-  if (!primary) return null;
-  const fallback = fallbackEnabled ? residentFallbackFor(settings.execution, "harness-unavailable") : null;
-  if (!fallback) return primary;
-  const other = await residentHarnessUnavailable(fallback.agent, availability);
-  return other ? `${primary}, and its fallback ${other}` : null;
+  const { execution, primaryProblem } = await launchChoice(settings, availability, fallbackEnabled);
+  const fallback = execution.slot === "fallback" ? settings.execution.fallback : undefined;
+  if (fallback) {
+    const problem = await residentHarnessUnavailable(fallback.agent, availability);
+    return problem ? `${execution.reason}, and its fallback ${problem}` : null;
+  }
+  // The choice already found the primary ready when it weighed the fallback.
+  if (primaryProblem !== undefined) return null;
+  return residentHarnessUnavailable(settings.execution.agent, availability);
 }
 
 /**
@@ -172,13 +177,28 @@ export async function residentHarnessesUnavailable(
  * signed out.
  */
 export async function residentLaunchExecution(
-  settings: ResidentProfileRevision,
+  settings: Pick<ResidentProfileRevision, "execution">,
   availability: ResidentHarnessAvailability,
   enabled: boolean = featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID),
 ): Promise<ResidentLaunchExecution> {
-  if (!enabled || !residentFallbackFor(settings.execution, "harness-unavailable")) return PRIMARY;
+  return (await launchChoice(settings, availability, enabled)).execution;
+}
+
+/**
+ * The one rule for which execution a launch takes, with the primary's check when the rule had to
+ * ask it (`undefined` when it did not), so a caller that also needs the primary's state does not
+ * ask twice.
+ */
+async function launchChoice(
+  settings: Pick<ResidentProfileRevision, "execution">,
+  availability: ResidentHarnessAvailability,
+  enabled: boolean,
+): Promise<{ execution: ResidentLaunchExecution; primaryProblem: string | null | undefined }> {
+  if (!enabled || !residentFallbackFor(settings.execution, "harness-unavailable")) {
+    return { execution: PRIMARY, primaryProblem: undefined };
+  }
   const reason = await residentHarnessUnavailable(settings.execution.agent, availability);
-  return reason ? { slot: "fallback", reason } : PRIMARY;
+  return { execution: reason ? { slot: "fallback", reason } : PRIMARY, primaryProblem: reason };
 }
 
 /** The launch-path surface this module drives. */

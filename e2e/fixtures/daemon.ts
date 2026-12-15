@@ -167,6 +167,13 @@ const BOOT_TIMEOUT_MS = 30_000;
 const POLL_MS = 100;
 
 /**
+ * The feature-flag choices every fixture daemon's fresh database starts with
+ * (`MISSION_FEATURE_FLAGS_SEED`, `docs/configuration.md`). An empty value seeds nothing, so the
+ * shipped defaults apply: that is `shippedFlagDefaults` in `test.ts`.
+ */
+export const FIXTURE_FEATURE_FLAGS_SEED = JSON.stringify({ overrides: { copilot: false, achievements: false } });
+
+/**
  * A terminal identity for the daemon to leak, seeded so that "it did not leak" can fail.
  *
  * `sdkSubprocessEnv` strips these three before launching an agent, and the launch spec
@@ -183,13 +190,6 @@ const POLL_MS = 100;
  * different real cards onto one headless run's uuid, which is what `sdkSubprocessEnv`'s own
  * comment documents.
  */
-/**
- * The feature-flag choices every fixture daemon's fresh database starts with
- * (`MISSION_FEATURE_FLAGS_SEED`, `docs/configuration.md`). An empty value seeds nothing, so the
- * shipped defaults apply: that is `shippedFlagDefaults` in `test.ts`.
- */
-export const FIXTURE_FEATURE_FLAGS_SEED = JSON.stringify({ overrides: { copilot: false, achievements: false } });
-
 export const DAEMON_TERMINAL_IDENTITY = {
   TMUX_PANE: "%e2e-daemon-tmux-pane",
   WEZTERM_PANE: "e2e-daemon-wezterm-pane",

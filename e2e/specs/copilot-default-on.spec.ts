@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Page } from "@playwright/test";
 import { COPILOT_PROFILE_ID, copilotRegion, daemonApi, evidence } from "../fixtures/copilot.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -32,6 +33,14 @@ test("an untouched install starts Copilot with no flag set, and an explicit off 
   const tab = page.getByRole("button", { name: "Open Copilot", exact: true });
   await expect(tab).toBeVisible();
   await capture(page, "untouched-install");
+  // The first-run note says what it spends before anyone asks, from the shipped profile's own
+  // values: Daily wake on and a $10 cap.
+  await tab.click();
+  await expect(copilotRegion(page).getByText(
+    "Copilot reads Mission Control's own records, never the content of your sessions. It starts with Mission Control and checks in once a day, within a $10 cap per rolling 24 hours.",
+    { exact: true },
+  )).toBeVisible({ timeout: 30_000 });
+  await capture(page, "untouched-install-greeting");
 
   await daemonApi(daemon, "/api/feature-flags", { kind: "flag", id: "copilot", enabled: false }, "PUT");
   await expect(tab).toHaveCount(0);
@@ -70,8 +79,22 @@ test.describe("on a machine with neither Claude Code nor Codex", () => {
     await expect(console.getByText("Copilot is paused", { exact: true })).toBeVisible();
     expect(copilotRuns(daemon)).toEqual([]);
     expect(daemon.readLog()).not.toMatch(/\[copilot\] (launch attempt|Copilot stopped relaunching)/);
+
+    // Residents > Copilot names the same pause.
+    await expectResidentsPaused(page, daemon, "Claude Code not installed");
+    await capture(page, "no-agent-residents");
   });
 });
+
+/** Residents > Copilot reads the supervisor's pause with its reason. */
+async function expectResidentsPaused(page: Page, daemon: DaemonHandle, reason: string): Promise<void> {
+  await page.goto(`${daemon.baseURL}/#/residents/${encodeURIComponent(COPILOT_PROFILE_ID)}`);
+  const editor = page.getByRole("region", { name: "Resident profile Copilot" });
+  await expect(editor.getByText(
+    `Paused: ${reason}. Copilot checks again every 15 minutes and whenever Setup checks this machine.`,
+    { exact: true },
+  )).toBeVisible();
+}
 
 test.describe("on a machine where Claude Code and Codex are both installed and both signed out, with the model fallback on", () => {
   // Both markers are in place before the daemon starts: `claude auth status` reports a lapsed
@@ -110,6 +133,9 @@ test.describe("on a machine where Claude Code and Codex are both installed and b
     await expect(console.getByText("Copilot is paused", { exact: true })).toBeVisible();
     expect(copilotRuns(daemon)).toEqual([]);
     expect(daemon.readLog()).not.toMatch(/\[copilot\] (launch attempt|Copilot stopped relaunching)/);
+
+    await expectResidentsPaused(page, daemon, "Claude Code not signed in, and its fallback Codex not signed in");
+    await capture(page, "both-signed-out-fallback-residents");
   });
 });
 

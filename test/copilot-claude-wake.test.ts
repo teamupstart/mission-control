@@ -11,10 +11,13 @@ import { deferred } from "./helpers/deferred.ts";
 import { managedClaudeDropsStdioServer } from "./helpers/managed-agent-policy.ts";
 import { tempDir } from "./temp-root.mjs";
 
+// The stdio server this test hands Claude Code as "mission-control", as its command and arguments.
+const MISSION_SERVER = [process.execPath, resolve("test/fixtures/fake-guidance-mcp.mjs")];
+
 test("Copilot's installed Claude Code hook stops a native MCP call before execution on a daily wake", {
   timeout: 45_000,
   // Machine policy, not product behaviour: CI runs this on Linux, where no managed policy applies.
-  skip: managedClaudeDropsStdioServer("mission-control") ?? false,
+  skip: managedClaudeDropsStdioServer("mission-control", MISSION_SERVER) ?? false,
 }, async t => {
   const root = realpathSync(tempDir("copilot-claude-"));
   const cwd = join(root, "resident");
@@ -108,7 +111,7 @@ test("Copilot's installed Claude Code hook stops a native MCP call before execut
   const session = await supervisor.start({
     agent, model, effort, name: "Copilot", cwd, prompt: "", taskId, permissionMode: null,
     residentMcp: residentMcpLaunchForRun(runId, settings.mcp.nativeSources),
-    mcp: { serverName: "mission-control", command: process.execPath, args: [resolve("test/fixtures/fake-guidance-mcp.mjs")], env: {} },
+    mcp: { serverName: "mission-control", command: MISSION_SERVER[0]!, args: MISSION_SERVER.slice(1), env: {} },
   });
   registry.upsertTask(mkTask({ id: taskId, sessionId: session.id, agent, kind: "resident", status: "running", worktreePath: cwd }));
   const sendTurn = async (text: string) => {

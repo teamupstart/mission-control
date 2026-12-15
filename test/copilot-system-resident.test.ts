@@ -471,6 +471,23 @@ test("with no harness that can run it, Copilot pauses with the reason: no run, n
   assert.deepEqual([status.unavailableReason, status.failures], [null, 0]);
 });
 
+test("a readiness check still running when shutdown begins or the flag goes off launches nothing", async () => {
+  for (const interrupt of ["shutdown", "flag off"] as const) {
+    const h = harness();
+    let answer!: (reason: string | null) => void;
+    const s = supervise(h, { unavailable: () => new Promise<string | null>((resolve) => { answer = resolve; }) });
+    s.supervisor.start();
+    await settle();
+    const stopping = interrupt === "shutdown" ? s.supervisor.stop() : (setFlag(false), Promise.resolve());
+    answer(null);
+    await stopping;
+    await settle();
+    assert.equal(runs().length, 0, `${interrupt}: the answer that arrives after it starts no run`);
+    assert.equal(h.registry.listTasks().length, 0, `${interrupt}: and no task`);
+    setFlag(true);
+  }
+});
+
 test("a Setup check while Copilot can run starts nothing extra", async () => {
   const h = harness();
   const s = supervise(h, { unavailable: async () => null });

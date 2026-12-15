@@ -73,11 +73,20 @@ export const CopilotConsoleConfigPatchSchema = z.object({
 export const COPILOT_GREETING = "Hi, I'm Copilot. I know how Mission Control works and I can do things in it for you.";
 
 /**
- * The one-line privacy and spend note under the greeting. Copilot starts with Mission Control and
- * wakes once a day (`docs/copilot.md#on-by-default`), so it does spend before you ask.
+ * The one-line privacy and spend note under the greeting. Copilot starts with Mission Control and,
+ * while **Daily wake** is on, wakes once a day within its loop's rolling spend cap
+ * (`docs/copilot.md#on-by-default`), so it does spend before you ask. Built from the live run's
+ * own values, so an override of the cap or a wake switched off reads true here too. `dailyWake`
+ * is null while neither the learner view nor the run has said, and the note then names no cadence.
  */
-export const COPILOT_PRIVACY_NOTE =
-  "Copilot reads Mission Control's own records, never the content of your sessions. It starts with Mission Control and checks in once a day, within a $10 daily cap.";
+export function copilotPrivacyNote(settings: { dailyWake: boolean | null; spendCapUsd: number | null }): string {
+  const reads = "Copilot reads Mission Control's own records, never the content of your sessions.";
+  if (settings.dailyWake === null) return `${reads} It starts with Mission Control.`;
+  if (!settings.dailyWake) return `${reads} It starts with Mission Control, then waits for you.`;
+  const cap = settings.spendCapUsd;
+  const within = cap === null ? "" : `, within a ${Number.isInteger(cap) ? `$${cap}` : `$${cap.toFixed(2)}`} cap per rolling 24 hours`;
+  return `${reads} It starts with Mission Control and checks in once a day${within}.`;
+}
 
 /** The starter chips. Choosing one sends its text as your first message. */
 export const COPILOT_STARTERS = ["What should I set up first?", "How do I dispatch a task?", "What can you do?"] as const;

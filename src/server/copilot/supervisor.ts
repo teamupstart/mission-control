@@ -479,6 +479,9 @@ export class CopilotSupervisor {
     if (!this.deps.enabled()) return "Copilot is turned off";
     this.cancelTimer();
     const unavailable = await this.harnessProblem();
+    // The check can take seconds: shutdown or a flag change may have landed while it ran.
+    if (this.stopped) return "Mission Control is shutting down.";
+    if (!this.deps.enabled()) return "Copilot is turned off";
     if (unavailable) {
       if (unavailable !== this.unavailableReason) console.info(`[copilot] paused, not launched: ${unavailable}`);
       this.unavailableReason = unavailable;

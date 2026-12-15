@@ -664,8 +664,10 @@ export function App(): React.JSX.Element {
   const inboxTitleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
   const editableIntent = resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, featureFlags);
   // Copilot's console: its live run is the system resident's, and its session is found through
-  // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface.
-  const copilotOn = resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
+  // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface. Copilot is on
+  // by default, so before the first snapshot the flag would resolve on even where it was switched
+  // off; nothing of Copilot's mounts or reads its routes until the daemon's choice is known.
+  const copilotOn = hasSnapshot && resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
   // The palette, shortcuts and the inbox key count toward Copilot's learner record (counts only).
   useCopilotFeatureReports(copilotOn, bindings);
   const copilotRun = useMemo(

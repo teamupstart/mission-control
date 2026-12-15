@@ -22,15 +22,20 @@ function managedPreferences(domain: string): Record<string, unknown> | null {
 }
 
 /**
- * Why this Mac's managed Claude Code policy keeps a stdio MCP server called `name` from loading,
- * or null. A managed `allowedMcpServers` list admits a stdio server only through a `serverName` or
- * `serverCommand` entry; a list of remote URLs alone drops every stdio server the test supplies.
+ * Why this Mac's managed Claude Code policy keeps the stdio MCP server `name`, launched as
+ * `command`, from loading, or null. A managed `allowedMcpServers` list admits a stdio server
+ * through a `serverCommand` entry equal to its exact command and arguments, or, only while the list
+ * has no `serverCommand` entry at all, through a `serverName` entry equal to its name. A list of
+ * remote URLs alone drops every stdio server the test supplies.
  */
-export function managedClaudeDropsStdioServer(name: string): string | null {
+export function managedClaudeDropsStdioServer(name: string, command: readonly string[]): string | null {
   const allowed = managedPreferences("com.anthropic.claudecode")?.allowedMcpServers;
   if (!Array.isArray(allowed)) return null;
-  const admits = allowed.some((entry: unknown) => entry !== null && typeof entry === "object"
-    && ("serverCommand" in entry || (entry as { serverName?: unknown }).serverName === name));
+  const entries = allowed.filter((entry: unknown): entry is Record<string, unknown> => entry !== null && typeof entry === "object");
+  const commands = entries.filter((entry) => "serverCommand" in entry).map((entry) => entry.serverCommand);
+  const admits = commands.length > 0
+    ? commands.some((listed) => Array.isArray(listed) && listed.length === command.length && listed.every((part, i) => part === command[i]))
+    : entries.some((entry) => entry.serverName === name);
   if (admits) return null;
   return `this Mac's managed Claude Code policy sets allowedMcpServers without a stdio entry for ${name}, `
     + "and managed policy outranks the test's private CLAUDE_CONFIG_DIR";
@@ -45,7 +50,8 @@ export function managedCodexKeepsWebSearch(): string | null {
   if (typeof encoded !== "string") return null;
   const setting = Buffer.from(encoded, "base64").toString("utf8").split("\n")
     .find((line) => /^\s*web_search\s*=/.test(line));
-  if (setting === undefined || /["']disabled["']/.test(setting)) return null;
+  // The assigned value only: a trailing comment that mentions "disabled" changes nothing.
+  if (setting === undefined || /^\s*web_search\s*=\s*["']disabled["']/.test(setting)) return null;
   return "this Mac's managed Codex configuration sets web_search, "
     + "and managed configuration outranks the test's private CODEX_HOME";
 }

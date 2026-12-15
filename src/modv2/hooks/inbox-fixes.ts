@@ -115,9 +115,15 @@ export function fixNodes(item: HomeDispatchInboxItem, progress: FixProgress, pan
     }
     const { confirmation } = fix;
     if (progress.confirming === requestId && confirmation) {
-      out.push(text([span(clip(plain(confirmation.title), columns), confirmation.danger ? "blocked" : "strong")]));
+      // The daemon words a grant's confirmation for its suggested count. The title here names the count
+      // the request will send, and a body written for another count says so rather than contradicting it.
+      const title = grant ? `Grant ${rounds(count)}` : confirmation.title;
+      out.push(text([span(clip(plain(title), columns), confirmation.danger ? "blocked" : "strong")]));
       out.push(...wrapped(confirmation.body, columns, "meta"));
-      if (grant) out.push(text([span(`Rounds to add: ${count}`, "plain")]));
+      if (grant) {
+        out.push(text([span(`Rounds to add: ${count}`, "plain")]));
+        if (count !== grant.suggested) out.push(...wrapped(`The text above was written for ${rounds(grant.suggested)}. This adds ${rounds(count)}.`, columns, "plain"));
+      }
       if (confirmation.requirePhrase !== undefined) {
         out.push(...wrapped(`Type "${confirmation.requirePhrase}" to confirm.`, columns, "plain"));
         out.push({

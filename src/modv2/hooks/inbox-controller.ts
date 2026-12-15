@@ -457,13 +457,14 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     return true;
   }
 
-  const itemOf = (taskId: string) => sections?.items.find((candidate) => candidate.taskId === taskId);
+  // Fixes are offered only while Headless mode is on: a read kept from before it went off offers none, so no handler can send one.
+  const itemOf = (taskId: string) => (shortcuts ? sections?.items.find((candidate) => candidate.taskId === taskId) : undefined);
 
   /** The fix the person pressed is no longer one the latest read offers: say so, read again, send nothing. */
   function fixGone(taskId: string): void {
     fixConfirming = null;
     fixPhrase = "";
-    notice = { tone: "error", text: "That fix is no longer on offer for this run. The card is read again. Nothing was sent.", dismissible: true, taskId };
+    notice = { tone: "error", text: "That fix is no longer on offer for this run. The card is read again. Nothing was sent.", taskId };
     listLoop.now();
     deps.redraw();
   }
@@ -490,7 +491,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     if (!item || !fix) return fixGone(target.taskId);
     const required = fix.confirmation?.requirePhrase;
     if (required !== undefined && phrase !== required) {
-      notice = { tone: "error", text: `Type the phrase "${plain(required)}" exactly to confirm. Nothing was sent.`, dismissible: true, taskId: target.taskId };
+      notice = { tone: "error", text: `Type the phrase "${plain(required)}" exactly to confirm. Nothing was sent.`, taskId: target.taskId };
       return deps.redraw();
     }
     const rounds = fix.grant ? grantCount(fix, fixCounts.get(target.requestId)) : undefined;
@@ -510,17 +511,17 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       fixPhrase = "";
       if (result.kind === "ok") {
         fixCounts.delete(target.requestId);
-        notice = { tone: "ok", text: fixDoneText(item.title, fix, result.value), dismissible: true, taskId: target.taskId };
+        notice = { tone: "ok", text: fixDoneText(item.title, fix, result.value), taskId: target.taskId };
         await readNow();
       } else if (result.kind === "error" && result.code === "stale") {
         // The run was fixed elsewhere first: nothing was granted, and the card is read again to say where it stands.
-        notice = { tone: "error", text: FIX_STALE_TEXT, dismissible: true, taskId: target.taskId };
+        notice = { tone: "error", text: FIX_STALE_TEXT, taskId: target.taskId };
         await readNow();
       } else {
         const text = result.kind === "error"
           ? (result.message ? plain(result.message) : `Mission Control refused it (status ${result.status}). Nothing was sent.`)
           : refusalText(result, read?.inbox.items.map((candidate) => candidate.taskId) ?? []);
-        notice = { tone: "error", text, dismissible: true, taskId: target.taskId };
+        notice = { tone: "error", text, taskId: target.taskId };
         // An offer that moved on is read again, so what shows is what the daemon offers now.
         if (result.kind === "error" && (result.status === 409 || result.status === 404)) await readNow();
       }

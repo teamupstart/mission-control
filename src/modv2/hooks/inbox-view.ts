@@ -79,7 +79,7 @@ export interface InboxSnapshot {
   now: number;
   chat: ChatSnapshot | null;
   /** One line the person should read now: a send that failed, a send that landed. */
-  notice: { tone: "ok" | "error"; text: string; /** A status notice: it closes on a click and offers Dismiss. */ dismissible?: true; /** The card it is about, so it is drawn under that card. */ taskId?: string } | null;
+  notice: { tone: "ok" | "error"; text: string; /** The card it is about, so it is drawn under that card. */ taskId?: string } | null;
   /** The ask (`reviewId`) whose answer is on its way, if any. */
   answering: string | null;
   /** What the person has typed under each Needs you question, by `reviewId`. */
@@ -179,16 +179,15 @@ function healthNodes(snapshot: InboxSnapshot): InboxNode[] {
 }
 
 /**
- * The notice. A status notice (one that reports an outcome that has already happened and draws no
- * control that still needs the person) is one plain button: a click anywhere on it closes it, and
+ * The notice. Every notice here is a status notice (it reports an outcome that has already happened and draws no
+ * control that still needs the person), so it is one plain button: a click anywhere on it closes it, and
  * its Dismiss label is the keyboard's way to the same close. Its words stay selectable text. The
- * rule is "no control drawn", so a notice that grows a control stops closing by itself.
+ * rule is "no control drawn", decided here for every notice rather than opted into by each caller.
  */
 function noticeNodes(snapshot: InboxSnapshot, actions: Pick<InboxActions, "dismissNotice">): PaneNode[] {
   const notice = snapshot.notice;
   if (!notice) return [];
   const role = notice.tone === "error" ? "blocked" : "ready";
-  if (!notice.dismissible) return [text([span(notice.text, role)])];
   return [button({ key: "notice:dismiss", label: "Dismiss", group: "nav", plain: true, spans: [span(notice.text, role), span("  Dismiss", "meta")], press: () => actions.dismissNotice() })];
 }
 
@@ -269,7 +268,8 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
           ...answerNodes(snapshot, waiting, columns, actions),
           ...planNodes(snapshot, waiting, actions),
           ...formNodes(waiting, snapshot.forms?.get(waiting.pending?.reviewId ?? ""), columns, snapshot.answering === waiting.pending?.reviewId, actions),
-          ...fixNodes(waiting, snapshot.fixes ?? NO_FIX_PROGRESS, columns, actions),
+          // A read the controller still holds from before Headless mode went off offers nothing to run.
+          ...(fixAware(snapshot) ? fixNodes(waiting, snapshot.fixes ?? NO_FIX_PROGRESS, columns, actions) : []),
           ...(noticeSitsUnder(snapshot, waiting.taskId) ? noticeNodes(snapshot, actions) : []),
         ]
       : [];

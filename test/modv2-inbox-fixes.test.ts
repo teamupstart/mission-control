@@ -152,7 +152,7 @@ test("The count buttons dim at the ends of the range the daemon offered", () => 
 test("A fix with a confirmation shows it, with Cancel; a phrase fix draws the field and says the phrase", () => {
   const open = (fix: HomeDispatchFix) => read(inboxNodes(snapshot([blocked([fix])], { fixes: { counts: new Map(), confirming: fix.requestId!, phrase: "", running: null } }), 60, actions));
   const grant = open(GRANT);
-  assert.ok(grant.some((line) => line.includes("Grant 2 more repair rounds")));
+  assert.ok(grant.some((line) => line.includes("Grant 2 rounds")), "titled for the count the request sends");
   assert.ok(grant.some((line) => line.includes("[Grant the rounds]")));
   assert.ok(grant.some((line) => line.includes("[Cancel]")));
   const phrase = open(PHRASE);
@@ -168,7 +168,7 @@ test("While a fix is on its way it reads Running… and dims", () => {
 });
 
 test("A result is one Dismiss button under its card, and a notice with no card is drawn at the top", () => {
-  const underCard = inboxNodes(snapshot([blocked([PLAIN])], { notice: { tone: "error", text: "Nope.", dismissible: true, taskId: "t1" } }), 60, actions);
+  const underCard = inboxNodes(snapshot([blocked([PLAIN])], { notice: { tone: "error", text: "Nope.", taskId: "t1" } }), 60, actions);
   assert.equal(underCard.filter((node) => node.kind === "button" && node.button.key === "notice:dismiss").length, 0, "not at the top");
   const inCard = buttons(underCard).find((button) => button.key === "notice:dismiss");
   assert.ok(inCard, "inside the card");
@@ -176,11 +176,11 @@ test("A result is one Dismiss button under its card, and a notice with no card i
   assert.match(spansText(inCard.spans ?? []), /^Nope\./);
   void inCard.press();
   assert.deepEqual(calls.at(-1), { dismissNotice: [] });
-  const top = inboxNodes(snapshot([blocked([PLAIN])], { tab: "sessions", notice: { tone: "ok", text: "Done.", dismissible: true, taskId: "t1" } }), 60, actions);
+  const top = inboxNodes(snapshot([blocked([PLAIN])], { tab: "sessions", notice: { tone: "ok", text: "Done.", taskId: "t1" } }), 60, actions);
   assert.ok(top.some((node) => node.kind === "button" && node.button.key === "notice:dismiss"));
-  // A notice that is not a status notice stays a line of text.
-  const plainNotice = inboxNodes(snapshot([blocked([PLAIN])], { tab: "sessions", notice: { tone: "ok", text: "Sent." } }), 60, actions);
-  assert.ok(!plainNotice.some((node) => node.kind === "button" && node.button.key === "notice:dismiss"));
+  // Every notice is a status notice, so a settled send is dismissible too, with no opt-in.
+  const sent = inboxNodes(snapshot([blocked([PLAIN])], { tab: "sessions", notice: { tone: "ok", text: "Sent." } }), 60, actions);
+  assert.ok(sent.some((node) => node.kind === "button" && node.button.key === "notice:dismiss"));
 });
 
 test("A spent budget on a cancelled run shows its result and no warning, and a fix-less card draws nothing extra", () => {
@@ -193,12 +193,12 @@ test("A spent budget on a cancelled run shows its result and no warning, and a f
 
 // ── The controller ──────────────────────────────────────────────────────────
 
-function harness(options: { inboxes?: HomeDispatchInbox[]; fix?: InboxControllerDeps["fix"] } = {}) {
+function harness(options: { inboxes?: HomeDispatchInbox[]; fix?: InboxControllerDeps["fix"]; headless?: boolean } = {}) {
   const sent: Parameters<InboxControllerDeps["fix"]>[0][] = [];
   const reads = options.inboxes ?? [inbox([blocked([GRANT, PLAIN, PHRASE])], ["t1"])];
   let read = 0;
   const deps: InboxControllerDeps = {
-    register: async () => ok({ sessionId: "s", repoRoot: null, created: true, offerLauncher: false, counts: { running: 0, waiting: 0 }, daemonVersion: "2", minModApi: 1, dashboardUrl: "http://127.0.0.1:7317/" }),
+    register: async () => ok({ sessionId: "s", repoRoot: null, created: true, offerLauncher: false, counts: { running: 0, waiting: 0 }, daemonVersion: "2", minModApi: 1, dashboardUrl: "http://127.0.0.1:7317/", keyboardShortcuts: options.headless ?? true }),
     inbox: async () => ok(reads[Math.min(read++, reads.length - 1)]!),
     residents: async () => ok({ residents: [] }),
     transcript: async () => ({ kind: "error", status: 404 }),
@@ -245,7 +245,6 @@ test("Changing the count to 3 and confirming the grant sends 3 rounds, then the 
   const snap = ctl.snapshot();
   assert.equal(snap.notice?.tone, "ok");
   assert.match(snap.notice?.text ?? "", /Added 3 rounds to "fix-auth-bug"\. The run is active again\./);
-  assert.equal(snap.notice?.dismissible, true);
   assert.equal(snap.sections?.items[0]?.run?.fixes, undefined, "the fixes disappear with the next read");
   assert.equal(snap.fixes!.confirming, null);
 });
@@ -366,4 +365,23 @@ test("With Headless mode off nothing about the cards changes: no rounds line on 
   // And a Running card is unchanged too.
   const running = item({ taskId: "r", title: "r", state: "running", run: run({ status: "running", step: 3, of: 3 }) });
   assert.ok(sessionCard(running, 60).lines.some((line) => spansText(line) === "rounds ●●● R3/3 · no repairs left"));
+});
+
+test("The confirmation names the count the request will send, and says when its text was written for another", () => {
+  const open = (count: number) => read(inboxNodes(snapshot([blocked([GRANT])], { fixes: { counts: new Map([[GRANT.requestId!, count]]), confirming: GRANT.requestId!, phrase: "", running: null } }), 60, actions));
+  const three = open(3);
+  assert.ok(three.some((line) => line.includes("Grant 3 rounds")), "title follows the chosen count");
+  assert.ok(!three.some((line) => line.includes("Grant 2 more repair rounds")), "the daemon's count-bearing title is not shown for another count");
+  assert.match(three.join(" ").replace(/\s+/g, " "), /written for 2 rounds\. This adds 3 rounds\./);
+  assert.ok(!open(2).some((line) => line.includes("written for")), "no note at the suggested count");
+});
+
+test("With Headless mode off no fix is drawn or sent, even from a read kept from before it went off", async () => {
+  const kept = snapshot([blocked([GRANT, PLAIN])], { shortcuts: null });
+  assert.ok(!read(inboxNodes(kept, 60, actions)).some((line) => line.includes("Grant 2 rounds") || line.includes("Fix ")));
+  const { ctl, sent, start } = harness({ headless: false });
+  await start();
+  await ctl.fixAsk(target(PLAIN));
+  await ctl.fixRun(target(GRANT), null);
+  assert.deepEqual(sent, []);
 });

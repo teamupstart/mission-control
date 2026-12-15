@@ -572,6 +572,8 @@ test("a blocked run's grant is counted, confirmed and run in place, through POST
   const run = { workflowId: "w", slug: "general-review", version: 1, status: "blocked", phase: "review", step: 3, of: 3, checks: [], blockedReason: "no repair rounds left", reviewers: [], runId: "run-1", fixes: [fix] };
   const blockedInbox = { ...INBOX, items: INBOX.items.map((row) => (row.taskId === "ask" ? { ...row, state: "blocked", pending: undefined, run } : row)) };
   const clock = world(on, asked, opened, (e) => {
+    // Fixes exist only while Headless mode is on, which the daemon reports at registration.
+    if (e.url.includes("/dispatch/sessions")) return { ...REGISTRATION, keyboardShortcuts: true };
     if (e.url.includes("/dispatch/workflow-fixes")) {
       const body = JSON.parse(e.init.body);
       posted.push(body);

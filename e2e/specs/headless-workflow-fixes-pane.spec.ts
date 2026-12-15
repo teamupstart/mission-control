@@ -39,7 +39,10 @@ input{background:#16181d;color:inherit;border:0;border-bottom:1px solid #3a4050;
 span,div{white-space:pre-wrap}
 </style><div id="pane" aria-label="Mission Control inbox"></div>`;
 
-async function stand(page: Page, daemon: DaemonHandle): Promise<{ ctl: InboxController; render: () => Promise<void> }> {
+async function stand(page: Page, daemon: DaemonHandle): Promise<{ ctl: InboxController; render: () => Promise<void>; holdPolls: () => void }> {
+  // Scheduled inbox reads can be held, so a spec that changes the run elsewhere decides when the pane reads again.
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let held = false;
   const { createInboxController, drawInbox, fetchInbox, fetchResidents, inboxNodes, postAnswer, postResidentAction, postSend, postWorkflowFix, registerSession } = await loadModv2Inbox();
   await page.setContent(PAGE);
   const handlers = new Map<number, () => unknown>();
@@ -71,7 +74,9 @@ async function stand(page: Page, daemon: DaemonHandle): Promise<{ ctl: InboxCont
     residentAction: (runId, action) => postResidentAction(host as never, runId, action, caller as never),
     fix: (request) => postWorkflowFix(host as never, { ...request, ...caller }),
     after: (ms, fn) => {
+      if (held) return { cancel: () => undefined };
       const timer = setTimeout(fn, ms);
+      timers.add(timer);
       return { cancel: () => clearTimeout(timer) };
     },
     now: async () => Date.now(),
@@ -154,7 +159,11 @@ async function stand(page: Page, daemon: DaemonHandle): Promise<{ ctl: InboxCont
       if (e.key === "Enter" && target.tagName === "BUTTON") { e.preventDefault(); (target as HTMLButtonElement).click(); }
     });
   });
-  return { ctl, render };
+  const holdPolls = (): void => {
+    held = true;
+    for (const timer of timers) clearTimeout(timer);
+  };
+  return { ctl, render, holdPolls };
 }
 
 const shot = async (page: Page, name: string): Promise<void> => {
@@ -170,12 +179,12 @@ const budgetOf = async (daemon: DaemonHandle, runId: string): Promise<number> =>
 async function openBlocked(page: Page, daemon: DaemonHandle) {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: true }, "PUT");
   const seeded = await seedRoundLimitedRun(page, daemon);
-  const { ctl, render } = await stand(page, daemon);
+  const { ctl, render, holdPolls } = await stand(page, daemon);
   ctl.setShown(true);
   ctl.selectTab("needs-you");
   const pane = page.getByLabel("Mission Control inbox");
   await expect(pane.getByText("no repairs left")).toBeVisible({ timeout: 30_000 });
-  return { ...seeded, ctl, render, pane };
+  return { ...seeded, ctl, render, pane, holdPolls };
 }
 
 test("a blocked run's fixes are read, counted, confirmed and run from the keyboard, and the card is read again afterwards", async ({ dashboard: page, daemon }) => {
@@ -232,10 +241,12 @@ test("a blocked run's fixes are read, counted, confirmed and run from the keyboa
 
 test("running an old offer after the run was fixed elsewhere says it moved on, grants nothing, and refreshes the card", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
-  const { runId, pane } = await openBlocked(page, daemon);
+  const { runId, pane, holdPolls } = await openBlocked(page, daemon);
   const before = await budgetOf(daemon, runId);
 
   // Fixed on the dashboard first, while the pane still shows the offer it read.
+  // The pane reads nothing in between, so the fix handler is what finds out and refreshes the card.
+  holdPolls();
   await api(daemon, `/api/workflow-runs/${runId}/grant-rounds`, { requestId: "e2e-elsewhere-grant", rounds: 2 });
   expect(await budgetOf(daemon, runId)).toBe(before + 2);
 

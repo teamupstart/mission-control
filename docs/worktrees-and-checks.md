@@ -1738,8 +1738,11 @@ listings, plus the paths matching **Preserved dependency paths**. Cleanup at acq
 return checks the saved paths before deleting ignored output. A matching ignored path survives
 even if it is missing from the layer record, including during an upgrade or when it first appears
 during a lease. A rule naming a directory also keeps ignored entries inside it when the directory
-contains tracked files. Mission Control removes [recorded env copies](#env-files) when the lease returns,
-even if a preservation rule matches the file or its parent directory.
+contains tracked files. The pool checks saved paths before checkout, so they survive even when
+the next commit no longer ignores them. If checkout would replace a saved path with tracked
+content, the pool refuses the reset and leaves the saved files in place. Mission Control removes
+[recorded env copies](#env-files) when the lease returns, even if a preservation rule matches the
+file or its parent directory.
 
 The layer repairs itself without a person:
 
@@ -1747,7 +1750,7 @@ The layer repairs itself without a person:
 | --- | --- |
 | A commit changes the lockfile or another fingerprint path | The next lease based on that commit computes a different fingerprint, so its claim reinstalls. |
 | A recorded layer path is missing | The layer is cleared around configured preservation paths before the claim runs, then its output becomes the new layer. |
-| The claim fails | The layer is cleared around configured preservation paths and its record is dropped. The lease carries the claim warning, and the next lease installs again. An install failure does not quarantine the slot. |
+| The claim fails | The layer is cleared around configured preservation paths and the current lease's env copies, and its record is dropped. The lease carries the claim warning, and the next lease installs again. An install failure does not quarantine the slot. |
 | The record is unknown, as in a slot created while the flag was off | Cleanup keeps configured preservation paths. Setup and the claim run again and a fresh layer is recorded. |
 
 A lease that changes the layer without a committed fingerprint change leaves that change for the

@@ -264,7 +264,7 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
 }
 
 /**
- * Find the ignored copies that remain in the slot and, in delete mode, remove them. `paths`
+ * Find the untracked copies that remain in the slot and, in delete mode, remove them. `paths`
  * are the copies this lease recorded. Checked-in files and directories are left in place.
  * Each parent must be a real directory inside the slot. Symbolic links are never followed.
  */
@@ -306,8 +306,13 @@ export async function cleanupEnvCopies(slot: string, paths: readonly string[], m
       if (!reachable) continue;
       const info = await lstatOrNull(join(slot, relative));
       if (!info || info.isDirectory()) continue;
-      // A file the slot's commit tracks now, as one can after the return's reset, is not a copy.
-      if (!(await slotIgnores(slot, relative))) continue;
+      // The reset can change the path's ignore rule. Only a still-untracked destination can
+      // be a copy, even if Git no longer ignores it.
+      const untracked = await isolatedGit(["ls-files", "--others", "-z", "--", `:(literal)${relative}`], slot);
+      if (!answered(untracked) || untracked.stderr || (untracked.stdout && untracked.stdout !== `${relative}\0`)) {
+        throw new Error("Git could not verify that the env copy path is untracked");
+      }
+      if (!untracked.stdout) continue;
       if (info.dev !== device) throw new Error("another volume is mounted at the env file");
       if (mode === "delete") await unlink(join(slot, relative));
       copies.push(relative);

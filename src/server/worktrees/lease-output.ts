@@ -157,11 +157,20 @@ export function normalizeLayer(paths: Iterable<string>): string[] {
  * and a nested ignored directory such as `packages/a/node_modules` is its own entry. Runs
  * through the isolated Git runner and throws when Git did not answer completely.
  */
-export async function listIgnoredTopLevel(path: string): Promise<string[]> {
-  const result = await isolatedGit(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], path);
+export function listIgnoredTopLevel(path: string): Promise<string[]> {
+  return listUntrackedEntries(path, "ignored");
+}
+
+export function listOrdinaryTopLevel(path: string): Promise<string[]> {
+  return listUntrackedEntries(path, "non-ignored");
+}
+
+async function listUntrackedEntries(path: string, kind: "ignored" | "non-ignored"): Promise<string[]> {
+  const extra = kind === "ignored" ? ["--ignored"] : [];
+  const result = await isolatedGit(["ls-files", "--others", ...extra, "--exclude-standard", "--directory", "-z"], path);
   if (!answered(result) || result.stderr || result.stdout.includes("�") ||
       (result.stdout && !result.stdout.endsWith("\0"))) {
-    throw new Error(`git ls-files did not list the slot's ignored entries completely: ${result.stderr.slice(0, 256)}`);
+    throw new Error(`git ls-files did not list the slot's ${kind} entries completely: ${result.stderr.slice(0, 256)}`);
   }
   return [...new Set(result.stdout.split("\0").filter(Boolean).map((entry) => entry.replace(/\/+$/, "")))];
 }
@@ -347,12 +356,12 @@ async function realDirectoryNames(absolute: string): Promise<string[]> {
 }
 
 /**
- * The ignored paths covered by saved Preserved dependency paths. A match inside a collapsed
- * ignored entry keeps just the matched path. A match on a directory with tracked contents
- * keeps the ignored entries beneath it. Patterns are matched one segment at a time, reading
+ * The untracked paths covered by saved Preserved dependency paths. A match inside a collapsed
+ * entry keeps just the matched path. A match on a directory with tracked contents keeps the
+ * untracked entries beneath it. Patterns are matched one segment at a time, reading
  * only the directories a pattern names, and never through a symbolic link.
  */
-export async function matchPreservedPaths(path: string, globs: readonly string[], ignored: readonly string[]): Promise<string[]> {
+export async function matchPreservedPaths(path: string, globs: readonly string[], entries: readonly string[]): Promise<string[]> {
   const found = new Set<string>();
   for (const glob of globs) {
     const segments = glob.split("/").filter(Boolean);
@@ -370,10 +379,10 @@ export async function matchPreservedPaths(path: string, globs: readonly string[]
           if (!info) continue;
           if (!last) {
             if (info.isDirectory()) next.push(relative);
-          } else if (ignored.some((entry) => within(relative, entry))) {
+          } else if (entries.some((entry) => within(relative, entry))) {
             found.add(relative);
           } else if (info.isDirectory()) {
-            for (const entry of ignored) if (within(entry, relative)) found.add(entry);
+            for (const entry of entries) if (within(entry, relative)) found.add(entry);
           }
         }
       }

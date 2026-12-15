@@ -369,6 +369,60 @@ test("return keeps a newly created ignored path covered by a preservation rule s
   assert.equal((await m.release(reused)).outcome, "released");
 });
 
+test("saved paths survive ignore-rule changes at return and reuse", async () => {
+  const fixture = repositoryWithEnv("lease-owned-preserve-ignore-change-");
+  writeFileSync(join(fixture.clone, ".env.local"), "FROM=main\n");
+  const m = manager({ preservePaths: [".tools/cache", "deps/saved", ".env.local"] });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  const env = join(first.path, ".env.local");
+  const cache = join(first.path, ".tools/cache/data");
+  const dependency = join(first.path, "deps/saved/data");
+  const output = join(first.path, ".tools/output");
+  mkdirSync(join(first.path, ".tools/cache"), { recursive: true });
+  mkdirSync(join(first.path, "deps/saved"), { recursive: true });
+  writeFileSync(cache, "keep cache\n");
+  writeFileSync(dependency, "keep dependency\n");
+  writeFileSync(output, "ordinary output after reset\n");
+  assert.equal(readFileSync(env, "utf8"), "FROM=main\n");
+
+  const initialIgnores = readFileSync(join(fixture.origin, ".gitignore"), "utf8");
+  const returnIgnores = initialIgnores.replace(".tools/\n", "").replace(".env.*\n", "");
+  advance(fixture, { ".gitignore": returnIgnores });
+  assert.equal((await m.release(first)).outcome, "released");
+  assert.equal(readFileSync(cache, "utf8"), "keep cache\n");
+  assert.equal(existsSync(output), false);
+  assert.equal(existsSync(env), false, "a known copy leaves even when its path becomes unignored");
+
+  const target = advance(fixture, { ".gitignore": returnIgnores.replace("deps/\n", "") });
+  const reused = leased(await acquire(m, fixture.clone, target, "manual", "manual-2")).lease;
+  assert.equal(reused.slotId, first.slotId);
+  assert.equal(readFileSync(cache, "utf8"), "keep cache\n");
+  assert.equal(readFileSync(dependency, "utf8"), "keep dependency\n");
+  assert.equal((await m.release(reused)).outcome, "released");
+  assert.equal(readFileSync(dependency, "utf8"), "keep dependency\n");
+});
+
+test("return refuses a target that would overwrite a saved path during checkout", async () => {
+  const fixture = repository("lease-owned-preserve-checkout-conflict-");
+  const m = manager({ preservePaths: [".tools/cache"] });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  const saved = join(lease.path, ".tools/cache/data");
+  mkdirSync(join(lease.path, ".tools/cache"), { recursive: true });
+  writeFileSync(saved, "keep cache\n");
+
+  const ignores = readFileSync(join(fixture.origin, ".gitignore"), "utf8").replace(".tools/\n", "");
+  mkdirSync(join(fixture.origin, ".tools/cache"), { recursive: true });
+  advance(fixture, { ".gitignore": ignores, ".tools/cache/data": "tracked replacement\n" });
+
+  const returned = await m.release(lease);
+  assert.equal(returned.outcome, "refused", JSON.stringify(returned));
+  assert.match(returned.reason, /Reset would replace a saved preservation path/);
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), fixture.sha);
+  assert.equal(onlySlot(m).state, "leased");
+  assert.equal(onlySlot(m).activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(saved, "utf8"), "keep cache\n");
+});
+
 test("a failing claim clears the layer around configured paths and grants the lease with its warning", async (t) => {
   on(t);
   const fixture = repository("lease-owned-fail-");
@@ -392,6 +446,31 @@ test("a failing claim clears the layer around configured paths and grants the le
   assert.equal(slot.state, "available");
   assert.equal(slot.quarantineReason, null);
   assert.equal(readFileSync(join(second.lease.path, "deps/saved/cache"), "utf8"), "keep after failure");
+});
+
+test("a failed claim leaves the current env copy in the granted lease until return", async () => {
+  const fixture = repositoryWithEnv("lease-owned-failed-claim-env-");
+  const setupArgv = node(`const fs=require("fs");fs.mkdirSync("deps",{recursive:true});fs.writeFileSync("deps/.env","FROM=setup\\n");`);
+  const m = manager({ setupArgv, claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  const env = join(first.path, "deps/.env");
+  assert.equal((await m.release(first)).outcome, "released");
+  assert.equal(readFileSync(env, "utf8"), "FROM=setup\n");
+
+  const ignores = join(fixture.clone, ".gitignore");
+  writeFileSync(ignores, readFileSync(ignores, "utf8").replace("deps/\n", ""));
+  mkdirSync(join(fixture.clone, "deps"));
+  writeFileSync(join(fixture.clone, "deps/.env"), "FROM=main\n");
+  const broken = advance(fixture, { "lock.txt": "v2\n", "fail.txt": "registry is down\n" });
+  const result = leased(await acquire(m, fixture.clone, broken, "task", "task-2"));
+  assert.equal(result.lease.slotId, first.slotId);
+  assert.ok(result.claimWarning);
+  assert.equal(onlySlot(m).preparedLayer, null);
+  assert.equal(existsSync(join(first.path, "deps/pkg")), false);
+  assert.equal(readFileSync(env, "utf8"), "FROM=main\n");
+  assert.deepEqual(onlySlot(m).leaseEnvCopies, ["deps/.env"]);
+  assert.equal((await m.release(result.lease)).outcome, "released");
+  assert.equal(existsSync(env), false);
 });
 
 test("setup output is layer, and an unknown layer runs setup again", async (t) => {

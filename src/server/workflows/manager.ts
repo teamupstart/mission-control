@@ -1381,6 +1381,17 @@ export class WorkflowManager {
   }
 
   /**
+   * Whether the workflow's current version delivers Live, so arming it needs Live delivery on and
+   * the repository trusted. The one reading of "current version": dispatch's block and the step
+   * launcher's choices both ask it, so they cannot disagree.
+   */
+  requiresLiveDelivery(workflowId: string): boolean {
+    const detail = this.get(workflowId);
+    const current = detail?.versions.find((version) => version.id === detail.workflow.currentVersionId);
+    return current?.bindingDefaults.deliveryMode === "live";
+  }
+
+  /**
    * Whether a workflow can be armed on a newly dispatched session of this harness.
    *
    * Asked at every launch boundary so a selected/default workflow never degrades into a
@@ -1409,13 +1420,10 @@ export class WorkflowManager {
         message: `${AGENT_IDENTITY[agent].label} cannot detect the Foreman Complete boundary required by after-work workflows`,
       };
     }
-    const current = detail.versions.find(
-      (version) => version.id === detail.workflow.currentVersionId,
-    );
     // Refused WITH the door: the two halves of Live delivery's authorization are granted on
     // two different settings screens, and an operator who has just been told the launch needs
     // a grant should not then have to go and find where grants are made.
-    if (current?.bindingDefaults.deliveryMode === "live" && repoRoot) {
+    if (this.requiresLiveDelivery(workflowId) && repoRoot) {
       const block = liveDeliveryLaunchBlock(getWorkflowPolicy(), repoRoot, repoRoot);
       if (block) return block;
     }

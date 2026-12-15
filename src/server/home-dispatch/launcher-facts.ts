@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Handler } from "hono";
 import { kindAfterWork } from "@shared/after-work.ts";
@@ -14,7 +14,6 @@ import {
   type HomeDispatchLauncherReposResponse,
   type HomeDispatchLauncherTrustResponse,
 } from "@shared/home-dispatch.ts";
-import type { RunRequest } from "@shared/home-dispatch-run.ts";
 import { TASK_KIND_INFO, hasReviewableDiff } from "@shared/task.ts";
 import { parseBody } from "../http-body.ts";
 import { resolveRepoRoot } from "../repos.ts";
@@ -22,7 +21,8 @@ import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
 import { repoNameOf } from "./inbox.ts";
 import { runnableLauncherAgents } from "./launch-choices.ts";
-import { liveRunFacts, planRun } from "./run.ts";
+import { kindRefusal, liveRunFacts } from "./run.ts";
+import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { requireHomeSession } from "./sessions.ts";
 import { changeRepositoryTrust } from "./trust.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
@@ -35,39 +35,47 @@ import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 /** The most checkouts one Repo step lists, so a folder of thousands stays a short, scannable list. */
 export const NEARBY_REPOS_MAX = 50;
 
-const isDirectory = (path: string): boolean => {
-  try { return statSync(path).isDirectory(); } catch { return false; }
+const isDirectory = async (path: string): Promise<boolean> => {
+  try { return (await stat(path)).isDirectory(); } catch { return false; }
 };
 
 /** A git checkout: a `.git` directory, or the `.git` file a linked worktree and a submodule hold. */
-const isCheckout = (dir: string): boolean => {
-  try { lstatSync(join(dir, ".git")); return true; } catch { return false; }
+const hasGitEntry = async (dir: string): Promise<boolean> => {
+  try { await lstat(join(dir, ".git")); return true; } catch { return false; }
 };
 
-const realPath = (path: string): string => {
-  try { return realpathSync.native(path); } catch { return path; }
-};
-
-/** One list entry. The guard is the one `mctl trust` and auto-trust ask, so a refused folder is never grantable. */
-function repoEntry(path: string, allowlist: readonly string[]): HomeDispatchLauncherRepo {
-  const refusal = existingWriterBroadEntryRefusal(path);
-  return {
-    name: repoNameOf(path) ?? path,
-    path,
-    trusted: refusal === null && repoAllowlisted(path, path, allowlist),
-    refusal,
-  };
+/**
+ * One list entry, keyed by the repository root the grant resolves, so the guard, the allowlist test
+ * and a later grant all judge the same path. The guard is the one `mctl trust` and auto-trust ask, so
+ * a refused folder is never grantable.
+ */
+function repoEntry(name: string, root: string, allowlist: readonly string[]): HomeDispatchLauncherRepo {
+  const refusal = existingWriterBroadEntryRefusal(root);
+  return { name, path: root, trusted: refusal === null && repoAllowlisted(root, root, allowlist), refusal };
 }
 
-/** The checkouts directly inside `folder`: visible, sorted by name, each at most one level down. */
-function checkoutsIn(folder: string): string[] {
+/**
+ * The checkouts directly inside `folder`, in name order, as `[name, repository root]`. Each
+ * candidate is confirmed with the resolver the grant uses, so a symlink to a checkout lists that
+ * checkout's root and a stale worktree (its `.git` file pointing at a moved checkout) is left out.
+ * Candidates are read one at a time and the walk stops once `limit` are found, so a large folder on
+ * a slow volume costs at most `limit` resolutions past the last one listed.
+ */
+async function checkoutsIn(folder: string, skip: ReadonlySet<string>, limit: number): Promise<Array<[string, string]>> {
   let names: string[];
-  try { names = readdirSync(folder); } catch { return []; }
-  return names
-    .filter((name) => !name.startsWith("."))
-    .sort((a, b) => a.localeCompare(b, "en"))
-    .map((name) => join(folder, name))
-    .filter((path) => isDirectory(path) && isCheckout(path));
+  try { names = await readdir(folder); } catch { return []; }
+  const found: Array<[string, string]> = [];
+  const seen = new Set(skip);
+  for (const name of names.filter((n) => !n.startsWith(".")).sort((a, b) => a.localeCompare(b, "en"))) {
+    const path = join(folder, name);
+    if (!(await isDirectory(path)) || !(await hasGitEntry(path))) continue;
+    const root = await resolveRepoRoot(path);
+    if (root === null || seen.has(root)) continue;
+    seen.add(root);
+    found.push([name, root]);
+    if (found.length >= limit) break;
+  }
+  return found;
 }
 
 /**
@@ -77,12 +85,12 @@ function checkoutsIn(folder: string): string[] {
 export async function nearbyRepos(cwd: string, allowlist: readonly string[]): Promise<HomeDispatchLauncherReposResponse> {
   const root = await resolveRepoRoot(cwd);
   const folder = root === null ? cwd : dirname(root);
-  const here = root === null ? null : realPath(root);
-  const siblings = checkoutsIn(folder).filter((path) => realPath(path) !== here);
+  // One past the cap, so a longer list is known to be truncated without walking the rest.
+  const found = await checkoutsIn(folder, new Set(root === null ? [] : [root]), NEARBY_REPOS_MAX + 1);
   return {
-    current: root === null ? null : repoEntry(root, allowlist),
-    nearby: siblings.slice(0, NEARBY_REPOS_MAX).map((path) => repoEntry(path, allowlist)),
-    truncated: siblings.length > NEARBY_REPOS_MAX,
+    current: root === null ? null : repoEntry(repoNameOf(root) ?? root, root, allowlist),
+    nearby: found.slice(0, NEARBY_REPOS_MAX).map(([name, path]) => repoEntry(name, path, allowlist)),
+    truncated: found.length > NEARBY_REPOS_MAX,
   };
 }
 
@@ -94,13 +102,6 @@ export const launcherReposHandler: HomeDispatchHandler = (deps): Handler => asyn
   return c.json(await nearbyRepos(parsed.data.cwd, getWorkflowPolicy().repoAllowlist));
 };
 
-/** Whether a published workflow's current version delivers Live, as `dispatchWorkflowBlock` reads it. */
-function workflowNeedsLive(deps: HomeDispatchDeps, id: string): boolean {
-  const detail = deps.workflows?.get(id);
-  const current = detail?.versions.find((version) => version.id === detail.workflow.currentVersionId);
-  return current?.bindingDefaults.deliveryMode === "live";
-}
-
 /** The choices for a kind: `planRun`'s own facts, so what is offered is what a run accepts. */
 export async function launcherChoices(deps: HomeDispatchDeps, kind: HomeDispatchLauncherChoicesResponse["kind"]): Promise<HomeDispatchLauncherChoicesResponse> {
   const facts = await liveRunFacts(deps);
@@ -109,7 +110,7 @@ export async function launcherChoices(deps: HomeDispatchDeps, kind: HomeDispatch
   const known = new Set(facts.workflows.map((workflow) => workflow.id));
   const afterWork = !applies ? [] : [
     ...(defaultId !== null && !known.has(defaultId) ? [{ value: defaultId, label: UNAVAILABLE_WORKFLOW_LABEL, default: true, needsLive: false }] : []),
-    ...facts.workflows.map((workflow) => ({ value: workflow.id as string | null, label: workflow.name, default: workflow.id === defaultId, needsLive: workflowNeedsLive(deps, workflow.id) })),
+    ...facts.workflows.map((workflow) => ({ value: workflow.id as string | null, label: workflow.name, default: workflow.id === defaultId, needsLive: facts.workflowNeedsLive(workflow.id) })),
     { value: null, label: "None", default: defaultId === null, needsLive: false },
   ].sort((a, b) => Number(b.default) - Number(a.default));
   const agents = (await runnableLauncherAgents(kind)).map((agent) => {
@@ -145,9 +146,9 @@ export const launcherChoicesHandler: HomeDispatchHandler = (deps): Handler => as
   if (!home.ok) return c.json({ error: home.refusal.reason }, home.refusal.status);
   const { kind } = parsed.data;
   // A kind a run does not start from here is refused with the sentence `POST /dispatch/run` gives it
-  // (`planRun` is the one owner), so the two routes never word the same refusal twice.
-  const planned = planRun({ kind, repo: "", prompt: "" } as RunRequest, await liveRunFacts(deps));
-  if (!planned.ok) return c.json({ error: planned.refusal.error }, 400);
+  // (`kindRefusal` is the one owner), without running the rest of the run's validation.
+  const ineligible = kindRefusal(kind, conductorIntegrationEnabled());
+  if (ineligible) return c.json({ error: ineligible }, 400);
   return c.json(await launcherChoices(deps, kind));
 };
 

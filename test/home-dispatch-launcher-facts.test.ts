@@ -3,7 +3,7 @@
 // listing rule, what `POST /dispatch/run` accepts, and what `mctl trust` writes.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
@@ -116,11 +116,30 @@ test("each entry says whether it is trusted, and a guarded folder is marked with
 
 test("the list is capped and says so", async () => {
   const many = join(base, "many");
-  for (let i = 0; i < NEARBY_REPOS_MAX + 3; i++) mkdirSync(join(many, "r" + String(i).padStart(3, "0"), ".git"), { recursive: true });
+  for (let i = 0; i < NEARBY_REPOS_MAX + 3; i++) git(join(many, "r" + String(i).padStart(3, "0")));
   const answer = await nearby(many);
   assert.equal(answer.nearby.length, NEARBY_REPOS_MAX);
   assert.equal(answer.truncated, true);
   assert.equal(answer.nearby[0]!.name, "r000");
+});
+
+test("a symlink to a checkout lists the checkout's own root, so a grant to it shows as trusted", async () => {
+  const links = join(base, "links");
+  mkdirSync(links);
+  symlinkSync(gamma, join(links, "gamma-link"));
+  patchWorkflowPolicy({ repoAllowlist: [] });
+  assert.equal((await nearby(links)).nearby[0]!.trusted, false);
+  assert.equal((await trust({ op: "grant-repo", repo: join(links, "gamma-link") })).status, 200);
+  const [entry] = (await nearby(links)).nearby;
+  assert.deepEqual({ name: entry!.name, path: entry!.path, trusted: entry!.trusted }, { name: "gamma-link", path: gamma, trusted: true });
+});
+
+test("a stale worktree, whose .git file points at a moved checkout, is not listed", async () => {
+  const dir = join(base, "stale");
+  git(join(dir, "good"));
+  mkdirSync(join(dir, "moved"), { recursive: true });
+  writeFileSync(join(dir, "moved", ".git"), "gitdir: " + join(base, "gone", ".git", "worktrees", "moved") + "\n");
+  assert.deepEqual((await nearby(dir)).nearby.map((r) => r.name), ["good"]);
 });
 
 test("a session that is not a registered home session is refused, on every launcher route", async () => {

@@ -101,12 +101,17 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     if (!trustedLoopbackJsonRequest(c)) return c.json({ error: "forbidden" }, 403);
     const parsed = await parseBody(c, TrustedFoldersOfferAnswerSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
-    const offer = await currentOffer(c);
-    if (offer instanceof Response) return offer;
-    const listed = new Set(offer.folders.map((folder) => folder.path));
-    const unlisted = parsed.data.trust.find((path) => !listed.has(path));
-    if (unlisted !== undefined) {
-      return c.json({ error: `"${unlisted}" is not one of the folders this offer lists. Reload Setup and choose again.` }, 400);
+    // Not now trusts nothing, so it needs no offer read - and so no repository scan: a scan that
+    // cannot answer must not keep the operator from dismissing the card. Only picked folders are
+    // checked against what the offer lists now.
+    if (parsed.data.trust.length > 0) {
+      const offer = await currentOffer(c);
+      if (offer instanceof Response) return offer;
+      const listed = new Set(offer.folders.map((folder) => folder.path));
+      const unlisted = parsed.data.trust.find((path) => !listed.has(path));
+      if (unlisted !== undefined) {
+        return c.json({ error: `"${unlisted}" is not one of the folders this offer lists. Reload Setup and choose again.` }, 400);
+      }
     }
     const trusted = await trustFoldersUnderCurrentTrust(c, parsed.data.trust, () => {
       setAppConfig(APP_CONFIG_ENTRIES.trustedFoldersOffer, "done");

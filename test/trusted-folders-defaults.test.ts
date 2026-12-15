@@ -24,6 +24,8 @@ process.env.HOME = home;
 process.env.MISSION_HOME = state;
 const WORKSPACE_VARIABLES = ["MISSION_WORKSPACE_DIRS", "MISSION_WORKSPACE_DIR", "FLEET_WORKSPACE_DIRS", "FLEET_WORKSPACE_DIR", "HARNESS_WORKSPACE_DIRS", "HARNESS_WORKSPACE_DIR"];
 for (const name of WORKSPACE_VARIABLES) delete process.env[name];
+// Short enough for the stalled-scan case to finish quickly. Read when `repos.ts` loads.
+process.env.MISSION_REPOS_SCAN_TIMEOUT_MS = "2000";
 delete process.env.MISSION_FEATURE_FLAGS_SEED;
 
 const { closeDb, deleteAppConfig, getAppConfig, hasAppConfigRow, openDb, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
@@ -41,6 +43,7 @@ const { REPO_ALLOWLIST_MAX, ForemanConfigSchema, InspectorConfigSchema } = await
 const { DEFAULT_INDEXED_DIRECTORIES } = await import("../src/shared/repo-index.ts");
 const { TEST_SEED_HOME_VARIABLE, trustedFolderSeed, trustedFolderSeedHome } = await import("../src/server/trust/folder-seed.ts");
 const { TrustedFoldersOffer } = await import("../src/web/components/TrustedFoldersOfferCard.tsx");
+const { createWriteQueue } = await import("../src/web/lib/trust.ts");
 type ServerEvent = import("../src/shared/types.ts").ServerEvent;
 type TrustedFoldersOfferView = import("../src/shared/trusted-folders.ts").TrustedFoldersOfferView;
 
@@ -312,6 +315,40 @@ test("a refused trust changes nothing, for any folder picked, and leaves the off
   assert.equal((await offer()).show, true, "still offered");
 });
 
+test("Not now completes while the repository scan cannot answer; picking a folder then waits for it", async (t) => {
+  // The index names a directory whose walk stalls, so every offer read answers 503.
+  const stalled = join(home, "stalled");
+  mkdirSync(join(stalled, "inner"), { recursive: true });
+  const fsPromises = (await import("node:fs/promises")).default;
+  const { syncBuiltinESMExports } = await import("node:module");
+  const realReaddir = fsPromises.readdir;
+  let recover!: () => void;
+  const recovered = new Promise<void>((resolve) => { recover = resolve; });
+  t.mock.method(fsPromises, "readdir", async (...args: Parameters<typeof realReaddir>) => {
+    if (String(args[0]) === stalled) await recovered;
+    return await (realReaddir as (...a: unknown[]) => Promise<unknown>)(...args);
+  });
+  syncBuiltinESMExports();
+  t.mock.method(console, "warn", () => {});
+  try {
+    setRepoIndexConfig({ directories: [...DEFAULT_INDEXED_DIRECTORIES.map((path) => ({ path })), { path: "~/stalled" }] });
+    assert.equal((await request("/api/trust/folders/offer", "GET")).status, 503);
+    // A picked folder is checked against the offer, which needs the scan: refused, nothing written.
+    assert.equal((await answer([code])).status, 503);
+    assert.equal(hasAppConfigRow(APP_CONFIG_ENTRIES.trustedFoldersOffer), false);
+    // Not now trusts nothing, so it answers without the scan and retires the card.
+    const notNow = await answer([]);
+    assert.equal(notNow.status, 200);
+    assert.deepEqual(await notNow.json(), { show: false, folders: [] });
+    assert.equal(getAppConfig(APP_CONFIG_ENTRIES.trustedFoldersOffer), "done");
+    assert.deepEqual(lists(), empty);
+  } finally {
+    recover();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
 test("an environment-managed index is never offered", async () => {
   process.env.MISSION_WORKSPACE_DIRS = code;
   try {
@@ -327,6 +364,25 @@ test("with the flag off both offer routes answer 404 and nothing is written", as
   assert.equal((await answer([code])).status, 404);
   assert.deepEqual(lists(), empty);
   assert.equal(hasAppConfigRow(APP_CONFIG_ENTRIES.trustedFoldersOffer), false);
+});
+
+test("grant writes queued in Trust run one at a time, in order, and a failure does not stop the next", async () => {
+  const queue = createWriteQueue();
+  const log: string[] = [];
+  let releaseFirst!: () => void;
+  const first = queue(async () => {
+    log.push("first:start");
+    await new Promise<void>((resolve) => { releaseFirst = resolve; });
+    log.push("first:end");
+    throw new Error("refused");
+  });
+  const second = queue(async () => { log.push("second"); return 2; });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(log, ["first:start"], "the second write waits for the first");
+  releaseFirst();
+  await assert.rejects(first, /refused/);
+  assert.equal(await second, 2);
+  assert.deepEqual(log, ["first:start", "first:end", "second"]);
 });
 
 test("the offer card lists each folder ticked with its count and names the grants", () => {

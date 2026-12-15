@@ -31,6 +31,7 @@ import {
   allMatrixRows,
   candidateRepos,
   checkExecutionGrants,
+  createWriteQueue,
   DEFAULT_ADD_GRANTS,
   folderCheckExecutionGrants,
   folderRevokeImpact,
@@ -578,6 +579,8 @@ export function TrustPanel({
   };
   const grantConfigsRef = useRef(grantConfigs);
   grantConfigsRef.current = grantConfigs;
+  /** Grant writes, sent one at a time so their answers are adopted in commit order. */
+  const grantWrites = useRef(createWriteQueue());
   /** A subsystem's list as the page holds it: the daemon's last answer over its config, or the config's own. */
   const heldList = (grant: TrustedFolderGrant): string[] | null => {
     const config = grantConfigs[grant];
@@ -796,12 +799,16 @@ export function TrustPanel({
    * the daemon sends. With the preview off, the lists are written whole, as before.
    */
   async function changeGrants(changes: readonly { grant: TrustedFolderGrant; add?: string[]; remove?: string[] }[]) {
-    const result = await changeTrustGrants(changes.map((c) => ({ grant: c.grant, add: c.add ?? [], remove: c.remove ?? [] })));
-    if (result.ok) {
-      const over = grantConfigsRef.current;
-      setAnsweredLists({ lists: result.lists, over: { foreman: over.foreman, workflows: over.workflows, inspector: over.inspector } });
-    }
-    return result;
+    // One at a time, each answer adopted before the next write is sent, so the lists drawn are
+    // always the latest committed ones (`createWriteQueue`).
+    return grantWrites.current(async () => {
+      const result = await changeTrustGrants(changes.map((c) => ({ grant: c.grant, add: c.add ?? [], remove: c.remove ?? [] })));
+      if (result.ok) {
+        const over = grantConfigsRef.current;
+        setAnsweredLists({ lists: result.lists, over: { foreman: over.foreman, workflows: over.workflows, inspector: over.inspector } });
+      }
+      return result;
+    });
   }
 
   /** `changeGrants` for a cell, a row or the review fix: a refusal is shown under the matrix. */

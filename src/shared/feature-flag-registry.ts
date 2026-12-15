@@ -47,9 +47,9 @@ export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as cons
 
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 /**
- * The one owner of the editable intent preview's id: a session's Intent tab, its edit and read
+ * The one owner of the Editable intent flag's id: a session's Intent tab, its edit and read
  * routes, `mctl`'s intent door and the intent notice. The change log records either way. See
- * `docs/sessions.md#the-intent-tab-preview`.
+ * `docs/sessions.md#the-intent-tab`.
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
@@ -236,8 +236,8 @@ export const FEATURE_FLAGS = [
     id: EDITABLE_INTENT_FLAG_ID,
     label: "Editable intent",
     description: "Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.",
-    stage: "preview",
-    sessionSetting: "Only the operator can turn on editing the intent sessions are judged against.",
+    stage: "default-on",
+    sessionSetting: "Only the operator can change whether sessions' intent can be edited.",
     keywords: ["intent", "goal", "objective", "history", "foreman"],
   },
   {

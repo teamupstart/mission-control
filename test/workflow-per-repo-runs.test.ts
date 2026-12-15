@@ -1393,7 +1393,7 @@ test("the lead takes the capture lock ahead of its siblings", async () => {
 
 // ---- intent cards hold submission and completion (docs/plans/editable-intent, phase 2) ----
 
-test("an open intent card refuses a manual submission and Foreman's claim, naming the card; with the preview off both proceed", async (t) => {
+test("by default an open intent card blocks manual submission and Foreman's claim until disabled or resolved", async (t) => {
   const flags = await import("../src/server/feature-flags/index.ts");
   const { ReviewManager } = await import("../src/server/reviews.ts");
   const { fileIntentProposal } = await import("../src/server/intent/proposals.ts");
@@ -1401,8 +1401,8 @@ test("an open intent card refuses a manual submission and Foreman's claim, namin
   const { seedGoal } = await import("./helpers/goal-seed.ts");
   const setFlag = (enabled: boolean) =>
     assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled }).ok, true);
-  setFlag(true);
-  t.after(() => setFlag(false));
+  assert.equal(flags.getFeatureFlagsConfig().overrides["editable-intent"], undefined);
+  t.after(() => setFlag(true));
 
   const f = seed({ triggerMode: "foreman_complete" });
   t.after(() => f.manager.stop());
@@ -1432,7 +1432,7 @@ test("an open intent card refuses a manual submission and Foreman's claim, namin
   );
   assert.equal(f.store.listRuns().length, 0);
 
-  // The preview off: the card is inactive and holds nothing.
+  // Disabling the flag releases the hold without resolving the proposal.
   setFlag(false);
   const after = await f.manager.submit(f.anchor.id, { requestId: "intent-released" });
   assert.equal(after.ok, true);

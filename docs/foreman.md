@@ -506,30 +506,27 @@ shows the ask verbatim beside Foreman's reasoning and the resolution, credited t
 actually made the call. Records age out after a retention window.
 
 That drawer also starts with **Current intent**, even when Foreman has made no decisions yet.
-It shows the completion objective and version, the latest tactical focus, the latest
-relationship or reconciliation state, and Foreman's rationale. This is the inspectable source
-for what Foreman currently believes the session is trying to finish; the rows below it remain
-the decision history.
+By default it shows the objective and version with **Open the Intent tab**. If you turn off
+Editable intent, the drawer also shows the latest tactical focus, relationship or reconciliation
+state and rationale. The rows below it remain the decision history.
 
-While that reading is paused (an instruction still reconciling, or a relationship of **needs
-more context**), Foreman skips the session on every tick, because it never judges completion
-against an unresolved instruction. The section then offers **Accept objective as is**, which
-ends the pause; what it records and what it leaves alone are described under
-[Goal](sessions.md#goal). Foreman's next tick after that verifies the work against the
-objective and can claim the session's bound Workflow.
+Foreman skips prompted completion while an instruction is reconciling or needs more context.
+If no card is waiting, **Accept intent as is** in the [Intent tab](sessions.md#the-intent-tab)
+can end the pause. With the flag off, use **Accept objective as is** in the drawer. See
+[Goal](sessions.md#goal) for what gets recorded. Foreman's next tick can then verify the work
+and claim the session's bound workflow.
 
-With the `editable-intent` preview on, an open [intent card](sessions.md#intent-cards-preview)
-waits for you too. A classifier card leaves its instruction unresolved, so the Goal reads as
-reconciling and Foreman skips the session as above; **Accept objective as is** is refused while
-the card is open, because the card is where that decision is made. Whatever its source, an open
-card holds prompted completion like an open question, and the daemon refuses Foreman's
+An active [intent card](sessions.md#intent-cards) requires your decision first. A classifier card
+leaves its instruction unresolved, so the Goal reads as reconciling. While any intent card is
+active, the daemon refuses direct confirmation and holds prompted completion like an open
+question. It refuses Foreman's
 completion claim (`POST /api/sessions/:id/workflow-completion`) with 409 and the code
 `intent_proposal_open`, naming the card's `reviewId`. Foreman never answers an intent card; it is
 not a question the session is stopped on, so Foreman's pending-question handling skips it.
 
-#### Editable intent mismatch (preview)
+#### Editable intent mismatch
 
-With the `editable-intent` preview on, Foreman asks you before it loops on a mismatch between
+With `editable-intent` on (the default), Foreman asks you before it loops on a mismatch between
 the work and the intent. The worker reads the flag from `GET /api/feature-flags` once per pass;
 an unread flag counts as off.
 
@@ -540,13 +537,13 @@ version (`SessionGoal.operatorConfirmedVersion`) is the current one, the verifie
 above the fence, that you confirmed it at that time and that no earlier message may be treated as
 changing it. Each user turn sent at or before your confirmation is marked as such in the
 transcript, and a stale judgment is dropped unless a message of yours (not an automation's, and
-not one whose sender is unknown) came after it. Queued work items are verified as before and never asked. With the preview off,
+not one whose sender is unknown) came after it. Queued work items are verified as before and never asked. With the flag off,
 the verify prompt and its response schema are exactly what they were.
 
 Foreman learns the episode's mismatch state from `GET /api/sessions/:id/intent/mismatch` and
 files its card through `POST /api/sessions/:id/intent/mismatch`. Both accept only Foreman's own
 client, only for a session Foreman is invited into, and answer the disabled-feature 404 with the
-preview off. The state is `open` while any intent card is open for the conversation, `kept` once
+flag off. The state is `open` while any intent card is open for the conversation, `kept` once
 the episode's Foreman card was answered Keep or dismissed, `closed` when it ended another way, and
 `none` when the episode has no Foreman card. The filing carries the intent Foreman judged; the
 daemon refuses it with 409 once that is no longer the Goal's, or when the state is not `none`. At
@@ -575,7 +572,7 @@ SQLite, so a restart of either process changes nothing.
 
 A failed draft does not lose the question: the card is filed with the current intent in the box.
 What the operator's answers do is described under
-[Intent cards](sessions.md#intent-cards-preview).
+[Intent cards](sessions.md#intent-cards).
 
 Only one worker drives the sessions at a time. A manually started worker beside the packaged
 app is safe: the second process acquires no **lease** and idles as a standby, taking over automatically if the
@@ -815,12 +812,12 @@ table - never ride the 4-second poll.
 The rows scroll **inside** the table rather than running down the page, so the count strip
 stays reachable while you read the list it filters.
 
-### Intent changes nobody clicked (preview)
+### Intent changes nobody clicked
 
-With the **Editable intent** preview flag on, **Settings → Foreman** also carries an **Intent
+With **Editable intent** on (the default), **Settings → Foreman** also carries an **Intent
 changes** list below the decisions ledger: the newest 100 changes to a session's intent that were
 applied without your click, across every session, newest first. It is how you find a change you
-did not make without opening every session's [Intent tab](sessions.md#the-intent-tab-preview)
+did not make without opening every session's [Intent tab](sessions.md#the-intent-tab)
 one at a time. Opening requests are not listed, and neither is anything you clicked: an edit, a
 revert, or an answer to a card.
 

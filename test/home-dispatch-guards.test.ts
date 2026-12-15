@@ -252,8 +252,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` is on by default too, so the trust routes answer in the default build
   // instead of 404, beside the two offer routes it adds.
   // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
+  // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c60bccc9db64f1896cda4b2a47d3dafd39b07b0a49650e25b93681cdbd80145f");
+    "34b6a3a5a40487c40e41f9f9ae3530d1cb59254c54f9d75c9ae5e07607aa6e55");
 });
 
 function sourceFiles(dir: string): string[] {

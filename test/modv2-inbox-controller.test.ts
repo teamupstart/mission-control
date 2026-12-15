@@ -899,3 +899,37 @@ test("A daemon that refuses the answer keeps the progress for another try", asyn
   assert.equal(ctl.snapshot().forms?.get("rf")?.answers.size, 3);
   assert.equal(ctl.snapshot().notice?.tone, "error");
 });
+
+test("refresh reads the list now, as after a pane action, and does nothing while the pane is hidden", async () => {
+  const { ctl, calls } = harness();
+  ctl.refresh();
+  await settle();
+  assert.deepEqual(calls, [], "a hidden pane reads nothing");
+  ctl.setShown(true);
+  await settle();
+  const before = calls.filter((call) => call === "inbox").length;
+  ctl.refresh();
+  await settle();
+  assert.equal(calls.filter((call) => call === "inbox").length, before + 1, "one more list read, without waiting for the poll");
+});
+
+test("refresh starts a read even while an earlier poll is still in flight", async () => {
+  let release: () => void = () => undefined;
+  const slow = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  const { ctl } = harness({
+    inbox: async () => {
+      reads += 1;
+      if (reads === 1) await slow;
+      return ok(inbox([item({ taskId: "a" })]));
+    },
+  });
+  ctl.setShown(true);
+  await settle();
+  assert.equal(reads, 1, "the first poll is waiting on the daemon");
+  ctl.refresh();
+  await settle();
+  assert.equal(reads, 2, "the refresh read does not wait for the stale poll");
+  release();
+  await settle();
+});

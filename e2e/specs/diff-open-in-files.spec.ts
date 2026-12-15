@@ -113,9 +113,10 @@ test("the default l shortcut opens the displayed HTML diff rendered in Files", a
     .click();
 
   const tabs = dashboard.getByRole("tablist", { name: "Session detail" });
-  // Enter the reader from the selected session, then walk Conversation -> Work queue
+  // Enter the reader from the selected session, then walk Conversation -> Intent -> Work queue
   // -> Workflows -> Scouts -> Diff. This is the path that used to leave focus on the shared
   // detail body instead of giving the newly selected diff its keyboard controls.
+  await dashboard.keyboard.press("Tab");
   await dashboard.keyboard.press("Tab");
   await dashboard.keyboard.press("Tab");
   await dashboard.keyboard.press("Tab");

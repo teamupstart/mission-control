@@ -466,7 +466,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
         ...config, overrides: { ...config.overrides, "resident-card-names": false },
       });
       for (const key of ["featureFlags.enableAll", "featureFlags.overrides", "featureFlags.voice",
-        "featureFlags.persona-repository-access", "featureFlags.shaper-sign-in"]) {
+        "featureFlags.persona-repository-access", "featureFlags.shaper-sign-in", "featureFlags.editable-intent"]) {
         await call(claude, { ...set, key, value: true }, "protected", "Manage this setting in Settings > Feature flags.");
       }
       assert.equal(publishes, 1);

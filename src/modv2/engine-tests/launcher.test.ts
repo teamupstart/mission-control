@@ -288,7 +288,7 @@ test("Claude's first start_dispatch call answers at once with a summary and file
   const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false });
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(seen.tools).toEqual(["start_dispatch"]);
+  expect(seen.tools).toEqual(["start_dispatch", "workflow_fix"]);
 
   // The kit's host has no permission stage after tool.call, so the run is raised as the engine would.
   // The first call answers at once with the summary Claude tells the person: it never waits on
@@ -590,7 +590,7 @@ test("turning the preview off refuses a pending confirm, and turning it back on 
   promptEnters(on);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(seen.tools).toEqual(["start_dispatch"]);
+  expect(seen.tools).toEqual(["start_dispatch", "workflow_fix"]);
   await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix" });
   await $.prompt.submit({ text: "yes, go ahead", origin: { kind: "composer" } });
   await clock.settle();

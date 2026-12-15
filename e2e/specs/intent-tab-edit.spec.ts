@@ -6,7 +6,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
 // The session's Intent tab (docs/plans/editable-intent, phase 1), behind the `editable-intent`
-// preview flag. With it on, the tab sits second; the operator edits the intent and History tags
+// flag. By default, the tab sits second; the operator edits the intent and History tags
 // the change "your click"; the session is sent an Intent notice; a change the classifier made on
 // its own (the fake agent's E2E_AMEND_EXTEND marker) is tagged "no click" and can be reverted.
 // With the flag off, the tab is absent.
@@ -28,13 +28,6 @@ async function api<T>(daemon: DaemonHandle, path: string): Promise<T> {
   const response = await fetch(`${daemon.baseURL}${path}`);
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return (await response.json()) as T;
-}
-
-async function setFlag(page: Page, daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  const response = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "editable-intent", enabled },
-  });
-  expect(response.ok()).toBe(true);
 }
 
 /** Dispatch one agent from the modal, and wait for its opening instruction to be classified. */
@@ -93,7 +86,6 @@ async function tabTo(page: Page, name: string): Promise<string[]> {
 }
 
 test("the Intent tab edits the intent, tags each change, notifies the session and reverts a change made with no click", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, true);
   const sessionId = await dispatch(dashboard, daemon);
   await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
   const detail = dashboard.locator(".console-detail");
@@ -186,7 +178,6 @@ test("the Intent tab edits the intent, tags each change, notifies the session an
 });
 
 test("a failed first read offers Retry, an edit opened on an older version is refused as stale, and a failed reread keeps the draft", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, true);
   const sessionId = await dispatch(dashboard, daemon);
   await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
   const detail = dashboard.locator(".console-detail");
@@ -263,7 +254,6 @@ test("a failed first read offers Retry, an edit opened on an older version is re
 });
 
 test("a revert that would lift the handoff hold is not offered, and a save the session could not hear says so", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, true);
   const sessionId = await dispatch(dashboard, daemon);
   await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
   const detail = dashboard.locator(".console-detail");
@@ -374,7 +364,6 @@ test("a revert that would lift the handoff hold is not offered, and a save the s
 });
 
 test("switching sessions shows the new session's intent and closes the other's Edit box", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, true);
   const OTHER = "Write the release notes";
   await dispatch(dashboard, daemon);
   await dispatch(dashboard, daemon, OTHER);
@@ -395,15 +384,40 @@ test("switching sessions shows the new session's intent and closes the other's E
   await expect(intent.getByRole("button", { name: "Save intent" })).toHaveCount(0);
 });
 
-test("with the flag off there is no Intent tab", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, false);
+test("Editable intent starts on under Advanced and an operator can disable and restore the tab live", async ({ dashboard, daemon, context }) => {
   await dispatch(dashboard, daemon);
   await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
   const detail = dashboard.locator(".console-detail");
   const tabs = detail.getByRole("tablist", { name: "Session detail" }).getByRole("tab");
   await expect(tabs.nth(0)).toContainText("Conversation");
+  await expect(tabs.nth(1)).toContainText("Intent");
+
+  const settings = await context.newPage();
+  await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
+  const advanced = settings.getByRole("button", { name: /Advanced/ });
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  const filter = settings.getByRole("textbox", { name: "Filter feature flags" });
+  await filter.fill("Editable intent");
+  await expect(advanced).toHaveAttribute("aria-expanded", "true");
+  const on = settings.getByRole("button", { name: "Editable intent: on" });
+  await expect(on).toHaveAttribute("aria-pressed", "true");
+  const evidence = process.env.MC_E2E_EVIDENCE ? artifactsDir("intent-tab-edit") : null;
+  const panel = settings.getByRole("region", { name: "Feature flags" });
+  if (evidence) {
+    mkdirSync(evidence, { recursive: true });
+    await panel.screenshot({ path: `${evidence}default-on.png` });
+  }
+  await on.click();
   await expect(tabs.nth(1)).toContainText("Work queue");
   await expect(detail.getByRole("tab", { name: /Intent/ })).toHaveCount(0);
   // And the Goal line is not a way into a tab that is not there.
   await expect(detail.getByRole("button", { name: /^Open intent:/ })).toHaveCount(0);
+
+  await settings.reload();
+  await filter.fill("Editable intent");
+  const off = settings.getByRole("button", { name: "Editable intent: off" });
+  await expect(off).toHaveAttribute("aria-pressed", "false");
+  if (evidence) await panel.screenshot({ path: `${evidence}persisted-off.png` });
+  await off.click();
+  await expect(tabs.nth(1)).toContainText("Intent");
 });

@@ -7,7 +7,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
 // A workflow run in progress reviews the intent the operator approved (docs/plans/editable-intent,
-// phase 3), behind the `editable-intent` preview. Round 1 leaves one judge passed and one failed.
+// phase 3), behind the `editable-intent` flag. Round 1 leaves one judge passed and one failed.
 // The operator edits the intent in the Intent tab: the run takes it, the Runs page lists the
 // adoption, and the next round runs every judge again. A change the classifier makes with no click
 // leaves the run behind: the Intent tab and the Runs page say so, and **Apply to this run** adopts
@@ -50,10 +50,6 @@ async function settled(daemon: DaemonHandle, sessionId: string): Promise<void> {
 
 test("an approved intent reaches the live run, and one made with no click waits for Apply to this run", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1600, height: 1100 });
-  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "editable-intent", enabled: true },
-  });
-  expect(flag.ok()).toBe(true);
   await api(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Intent run adoption", intent: OBJECTIVE, agent: "claude", workflowId: null,
   });

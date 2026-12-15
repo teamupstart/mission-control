@@ -981,7 +981,7 @@ test("under a grant a replace proceeds, an unclear is kept as steering, and a se
   assert.equal(proposals.proposeSessionIntent(registry, reviews, s, "Only format", "scope cut").kind, "filed");
 });
 
-test("a session nothing judges cannot propose, with the preview on or off", () => {
+test("a session nothing judges cannot propose, with the flag on or off", () => {
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
   const s = opened(registry, "unjudged");
@@ -1008,24 +1008,47 @@ test("an unjudged session's verdicts proceed as today, with or without a grant",
   assert.deepEqual(hooks.decide(fresh, { ...verdict, relationship: "unclear" }), { kind: "proceed" });
 });
 
-test("after a restart the open card still holds completion and the refiner still skips", () => {
+test("after upgrade only current proposals hold completion and pause classification, unless explicitly disabled", () => {
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
   const s = opened(registry, "restart");
   classifierCard(registry, reviews, s, "write the docs instead");
   const review = card(registry, s);
 
-  // A fresh daemon: the registry reloads pending reviews and Goals from the database.
-  const reborn = new Registry();
-  const again = reborn.registerSdkSession({ id: s.id, agent: "claude", name: s.name ?? "restart", cwd: s.cwd ?? "/wt/restart", agentSessionId: s.agentSessionId! });
+  const stale = opened(registry, "restart-stale");
+  classifierCard(registry, reviews, stale, "change the output");
+  const staleReview = card(registry, stale);
+  registry.applyIntentChange(stale.id, { patch: { objective: "Newer", objectiveVersion: 2 }, origin: "amend_auto", actor: "classifier" });
+
+  // Reopen the same saved conversation under two possible sets of preview-era choices.
+  function restart(overrides: Record<string, boolean>) {
+    db.setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: false, overrides });
+    db.closeDb();
+    const restored = new Registry();
+    for (const session of [s, stale]) {
+      restored.registerSdkSession({ id: session.id, agent: "claude", name: session.name!, cwd: session.cwd!, agentSessionId: session.agentSessionId! });
+    }
+    return restored;
+  }
+  const disabled = restart({ "editable-intent": false });
+  assert.equal(disabled.getReview(review.id)?.status, "pending");
+  assert.equal(disabled.openIntentProposal(noteKeyFor(s)), null);
+  assert.equal(disabled.completionHeldByQuestion(disabled.getSession(s.id)!), false);
+
+  const reborn = restart({ "relayed-goal-amendments": false });
+  const again = reborn.getSession(s.id)!;
   assert.equal(reborn.getReview(review.id)?.status, "pending");
   assert.equal(reborn.openIntentProposal(noteKeyFor(again))?.reviewId, review.id);
-  assert.equal(reborn.completionHeldByQuestion(reborn.getSession(again.id)!), true);
+  assert.equal(reborn.completionHeldByQuestion(again), true);
   assert.equal(proposals.refinerIntentHooks(reborn, new ReviewManager(reborn)).cardOpen(again), true);
+  assert.equal(reborn.getReview(staleReview.id)?.status, "pending");
+  assert.equal(reborn.completionHeldByQuestion(reborn.getSession(stale.id)!), false);
+  assert.equal(reborn.openIntentProposal(noteKeyFor(stale)), null);
   // And the daemon never queues a generic answer message for it.
   db.openDb().prepare("UPDATE reviews SET mcp_wait_detached_at = 1 WHERE id = ?").run(review.id);
   proposals.resolveIntentProposal(reborn, new ReviewManager(reborn), review.id, answer("keep"), "human", OPERATOR);
   assert.deepEqual(db.loadReviewContinuationCandidates(review.id), []);
+  assert.equal(reborn.completionHeldByQuestion(reborn.getSession(s.id)!), false);
 });
 
 // ---- review follow-ups (PR #2138) ---------------------------------------------------------

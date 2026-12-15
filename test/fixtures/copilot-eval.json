@@ -179,7 +179,7 @@
       "id": "Q20",
       "kind": "how-to",
       "question": "How do I open the Attention Inbox and answer a question?",
-      "expected": "Click the **to answer** count (or press `e` on the Board; with the title-bar Inbox, click its mark or press `i`) and answer under **Questions from agents**.",
+      "expected": "Click the Inbox mark in the title bar or press `i` (with **Inbox in the title bar** off, click the **to answer** count or press `e` on the Board) and answer under **Questions from agents**.",
       "citations": [
         "docs/attention-and-alerts.md#attention-inbox-one-place-to-drain-what-needs-you"
       ]

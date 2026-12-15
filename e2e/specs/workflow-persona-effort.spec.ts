@@ -202,7 +202,7 @@ test("a Persona's own effort is edited beside its model and survives a save and 
   await popover.getByRole("combobox", { name: "Effort for Effort reviewer" }).selectOption("max");
   await dashboard.keyboard.press("Escape");
   await expect(chip).toContainText("max");
-  await dashboard.getByRole("button", { name: "Save" }).click();
+  await dashboard.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dashboard.locator("article.persona-editor p.workflow-eyebrow")).toHaveText("Revision 2");
 
   await dashboard.reload();

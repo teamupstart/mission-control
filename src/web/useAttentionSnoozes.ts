@@ -21,7 +21,7 @@ export interface AttentionSnoozesState {
 }
 
 /**
- * The Stuck snoozes, read from the daemon and kept current, under the `inbox-title-bar` preview.
+ * The Stuck snoozes, read from the daemon and kept current, under the `inbox-title-bar` flag.
  *
  * Re-read whenever `revision` moves (`attentionDismissalsRevision`: every reconnect and every
  * `attention_dismissals_changed`). That refetch is the browser's whole expiry mechanism: the

@@ -80,12 +80,12 @@ export function StuckCard({
    */
   onReplyBox?: (present: boolean) => void;
   /**
-   * Under the `inbox-title-bar` preview, Dismiss sets aside this rule for this session for good,
+   * Under the `inbox-title-bar` flag, Dismiss sets aside this rule for this session for good,
    * rather than until the row reports something new, and its tooltip says so.
    */
   dismissForRule?: boolean;
   /**
-   * Remind me later, under the `inbox-title-bar` preview: hide the row for this rule until the
+   * Remind me later, under the `inbox-title-bar` flag: hide the row for this rule until the
    * chosen preset has passed. Resolves to why the daemon refused, or null. Absent draws nothing.
    */
   onRemindLater?: (delay: ReviewSnoozeDelayId) => Promise<string | null>;

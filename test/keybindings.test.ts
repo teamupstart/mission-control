@@ -357,7 +357,7 @@ test("file actions own Shift+F, Shift+O, and l and every default round-trips fro
     chordFromEvent(key("g", { ctrl: true })),
     // `[`, fold the session rail. Uncased, so it is spelled as typed with no shift token.
     chordFromEvent(key("[")),
-    // `i`, open or close the Inbox (the `inbox-title-bar` preview).
+    // `i`, open or close the Inbox (the `inbox-title-bar` flag).
     chordFromEvent(key("i")),
     // Shift+I, the session's Intent tab (the `editable-intent` preview). The same "i" as the
     // Inbox's, so shift has to survive the round trip for the two to be different keys.

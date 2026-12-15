@@ -196,7 +196,7 @@ export const ACTIONS: readonly ActionDef[] = [
   },
   {
     // Bare `i` for Inbox, free everywhere: the web app has no xterm, and Electron's DevTools is
-    // Alt+Cmd+I. A toggle, like the Sitrep's chord, and gated by the `inbox-title-bar` preview,
+    // Alt+Cmd+I. A toggle, like the Sitrep's chord, and gated by the `inbox-title-bar` flag,
     // whose title-bar Inbox mark it opens. `e` keeps its contextual behaviour beside it.
     id: "inbox",
     label: "Open Inbox",

@@ -274,7 +274,7 @@ function writeUiConfig(patch: DaemonUiPatch & { namePromptSeen?: true }): UiConf
 
 /**
  * Give the Inbox's Reports category the old "Agent reports are listed in the inbox" switch's
- * value, once, the first time the `inbox-title-bar` preview is seen on: an operator who had turned
+ * value, once, the first time the `inbox-title-bar` flag is seen on: an operator who had turned
  * reports out of the inbox keeps them out. Run in the daemon, at launch and on every feature-flag
  * change, so every window reads one answer. Returns whether it wrote anything; a record already
  * seeded, or a flag that is off, is left alone.

@@ -6282,7 +6282,7 @@ for (const timing of ["before initial dispatch", "before provider retry", "durin
       assert.equal(openDb().prepare("SELECT id FROM workflow_repository_workloads WHERE attempt_id=?").get(attempt.id), undefined);
       assert.equal(attempt.state, "error");
       assert.equal(attempt.attempt, timing === "before provider retry" ? 2 : 1);
-      assert.match(attempt.error ?? "", /Persona repository access preview is off/);
+      assert.match(attempt.error ?? "", /Persona repository access is turned off in Settings > Feature flags/);
       assert.deepEqual(store.listReceipts(submissionId).map(receipt => receipt.edgeId), ["s-p"]);
     } finally {
       await engine.stop();

@@ -61,22 +61,31 @@ function fakeAlphaBridge(): void {
   } });
 }
 
-test("the operator can enable workflow Persona model fallback", async ({ dashboard, daemon }) => {
+test("workflow Persona model fallback is on by default under Advanced, and the operator can switch it off and on", async ({ dashboard, daemon }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Workflow Persona model fallback");
-  // The switch flips at once; the reload below must follow the write it sent, not race it.
-  const [written] = await Promise.all([
-    dashboard.waitForResponse((res) => res.request().method() === "PUT" && res.url().endsWith("/api/feature-flags")),
-    dashboard.getByRole("button", { name: "Workflow Persona model fallback: off" }).click(),
-  ]);
-  expect(written.ok()).toBe(true);
-  await expect(dashboard.getByRole("button", { name: "Workflow Persona model fallback: on" })).toHaveAttribute("aria-pressed", "true");
+  // A filter that matches only Advanced opens it.
+  const filter = dashboard.getByRole("textbox", { name: "Filter feature flags" });
+  await filter.fill("Workflow Persona model fallback");
+  await expect(dashboard.getByRole("button", { name: /Advanced/ })).toHaveAttribute("aria-expanded", "true");
+  const advanced = dashboard.locator("#feature-flags-advanced");
+  const on = advanced.getByRole("button", { name: "Workflow Persona model fallback: on" });
+  await expect(on).toHaveAttribute("aria-pressed", "true");
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(artifactsDir("workflow-fallback"), { recursive: true });
     await dashboard.screenshot({ path: `${artifactsDir("workflow-fallback")}enabled.png` });
   }
+  await on.click();
+  const off = advanced.getByRole("button", { name: "Workflow Persona model fallback: off" });
+  await expect(off).toHaveAttribute("aria-pressed", "false");
+  // The row shows the choice before the daemon has stored it, so wait for the write to land.
+  await expect.poll(async () => (await (await fetch(`${daemon.baseURL}/api/feature-flags`)).json() as {
+    config: { overrides: Record<string, boolean> };
+  }).config.overrides["workflow-persona-model-fallback"]).toBe(false);
   await dashboard.reload();
-  await expect(dashboard.getByRole("button", { name: "Workflow Persona model fallback: on" })).toBeVisible();
+  await filter.fill("Workflow Persona model fallback");
+  await expect(off).toBeVisible();
+  await off.click();
+  await expect(on).toHaveAttribute("aria-pressed", "true");
 });
 
 test("the operator can find and switch on the Task proposal card preview, and it stays off until then", async ({ dashboard, context, daemon }) => {

@@ -190,7 +190,7 @@ const uiFields = [
       label: `Alerts: ${id}`,
       patch: (config, value) => ({ alerts: { ...config.alerts, [id]: value } }),
     })),
-  // The Inbox categories, one published key each. Offered while the `inbox-title-bar` preview is
+  // The Inbox categories, one published key each. Offered while the `inbox-title-bar` flag is
   // on, the only time Settings > Inbox is drawn (its controls' category follows the flag).
   ...INBOX_CATEGORIES.map(id =>
     uiField(`inbox.categories.${id}`, `inbox-${id}`, {

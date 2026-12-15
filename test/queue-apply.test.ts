@@ -787,14 +787,33 @@ test("a confirmed drain refusal refunds a resend using the acknowledged sending 
     items: [item],
     injectFailure: new InjectError("daemon is draining", false, false, LIVE_RUN_DRAINING_CODE),
   });
+  const saving = [deferred(), deferred()];
+  const acknowledged = [deferred(), deferred()];
   fake.setItemState = async (_session, itemId, patch) => {
+    const index = fake.states.length;
     fake.states.push({ itemId, patch });
+    saving[index]?.resolve();
+    await acknowledged[index]?.promise;
     return { sentAt: NOW + 1 };
   };
 
-  const out = await applyQueueAction(fake, session, { kind: "resend", item, payload: "do it", round: 0 }, CFG, NOW);
-
-  assert.equal(out.kind, "aborted");
+  let finished = false;
+  const result = applyQueueAction(fake, session, { kind: "resend", item, payload: "do it", round: 0 }, CFG, NOW)
+    .then(out => { finished = true; return out; });
+  try {
+    await Promise.race([saving[0]!.promise, result]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(fake.states.length, 1, "retry cannot proceed without the sending stamp");
+    assert.equal(finished, false);
+    acknowledged[0]!.resolve();
+    await Promise.race([saving[1]!.promise, result]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(finished, false, "the worker must await the refund acknowledgement before releasing admission");
+  } finally {
+    for (const ack of acknowledged) ack.resolve();
+    await result;
+  }
+  assert.equal((await result).kind, "aborted");
   assert.deepEqual(fake.states.map(({ patch }) => patch), [
     { state: "sending", round: 0, sendAttempts: 2 },
     { refundDrainedResendAt: NOW + 1 },

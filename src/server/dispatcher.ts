@@ -3683,9 +3683,8 @@ export async function teardownWorktree(
   //
   // A single-repo task has no extras, so this is one entry and one error message, exactly
   // as it was before.
-  if (!taskHasRepository(task)) return;
   const taskId = task.taskId ?? task.id ?? null;
-  const trees = [
+  const trees = taskHasRepository(task) ? [
     {
       repoRoot: task.repoRoot,
       worktreePath: task.worktreePath,
@@ -3704,7 +3703,8 @@ export async function teardownWorktree(
       taskId,
       position: index + 1,
     })),
-  ];
+  ] : [];
+  // A repository-free resident can still own a terminal home.
   if (task.homeName) {
     // A newly unsafe tree keeps the home as well as the checkout. Check the whole
     // collection before closing their shared home, then check again at each provider.
@@ -3725,6 +3725,7 @@ export async function teardownWorktree(
       }
     }
   }
+  if (!trees.length) return;
   // Freeze change evidence after the agent is stopped, before any checkout is removed.
   // Resource cleanup may clear paths and baselines; that cannot make unshipped work vanish.
   const source = taskId ? getDurableTask(taskId) : undefined;

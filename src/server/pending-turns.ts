@@ -1121,13 +1121,18 @@ export class PendingTurnManager {
 
   /** Shared safety gates; only steering is allowed to relax the idle requirement. */
   private canDeliver(session: Session): boolean {
-    // A retained submission blocks every dequeue on its key, not pickup observations.
-    return !this.stopped && !this.terminalDrainBoundaries.has(noteKeyFor(session)) &&
-      !this.interruptHolds.has(session.id) && session.stateConfirmed && !session.pause && !this.sdk.holdsDelivery?.(session.id) &&
+    // Idle delivery waits for the boundary to settle. Only a confirmed working owner
+    // whose submissions all have pickup evidence can steer or interrupt beforehand.
+    const key = noteKeyFor(session);
+    for (const boundary of this.terminalDrainBoundaries.get(key) ?? []) {
+      if (session.state !== "working" || boundary.sessionId !== session.id || boundary.activityObservedAt === null) return false;
+    }
+    return !this.stopped && !this.interruptHolds.has(session.id) && session.stateConfirmed &&
+      !session.pause && !this.sdk.holdsDelivery?.(session.id) &&
       (session.state === "idle" || session.state === "working") &&
       activePaneDialog(session) === null &&
       !this.registry.sessionResetInProgress(session.id) && canMessage(session) &&
-      this.registry.sessionForNoteKey(noteKeyFor(session))?.id === session.id;
+      this.registry.sessionForNoteKey(key)?.id === session.id;
   }
 
   /**

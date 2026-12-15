@@ -474,6 +474,31 @@ test("oversized Codex sign-in output cannot authorize form disclosure even with 
   });
 });
 
+test("a prepared Codex form turn participates in live-run admission and drain", async t => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const rig = setup(t, "print");
+  rig.control("codex", { login: "subscription", description: "Codex edit" });
+  const signal = AbortSignal.timeout(15_000);
+  const prepared = await llmRunner("codex").prepareFormConversation?.(signal);
+  assert.ok(prepared && prepared !== "signed-out");
+  const run = () => prepared.run("fixture speech", {
+    model: MODEL.codex, signal, timeoutMs: 8_000, systemPrompt: "",
+    schema: renderJsonSchema(voiceFormPatchSchema(snapshot())),
+  });
+  let admitting = false;
+  let tracked = false;
+  t.mock.method(liveRun, "allowsStart", () => {
+    tracked ||= liveRun.inFlight > 0;
+    return admitting;
+  });
+  await assert.rejects(run(), LiveRunDraining);
+  assert.deepEqual(rig.entries("codex").map(entry => entry.kind), ["probe"]);
+  admitting = true;
+  assert.match((await run()).text, /Codex edit/);
+  assert.ok(tracked, "the spawn gate sees an in-flight form turn");
+  assert.equal(liveRun.inFlight, 0);
+});
+
 test("Codex skips the form turn when the requested model is absent from its bundled catalog", async t => {
   const rig = setup(t, "print");
   rig.control("claude", { login: "out" });

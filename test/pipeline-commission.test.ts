@@ -834,6 +834,7 @@ test("retry preflight writes nothing when blocked and the durable guard reserves
   assert.equal(getPipelineCommission(held.id)?.attempts.length, 1, "blocked preflight reserves nothing");
 
   let admitting = true;
+  let readinessChecks = 0;
   const drained = await preparePipelineRetry({
     sink: registry,
     commission: failed,
@@ -844,6 +845,7 @@ test("retry preflight writes nothing when blocked and the durable guard reserves
     lifecycle: {
       capability: async () => ({ ok: true, value: failed.capabilities! }),
       readinessProbe: async () => {
+        readinessChecks++;
         admitting = false;
         return { ok: true, value: {
           status: "ready", code: "ready", summary: "Ready", checkedCapabilities: ["git"],
@@ -856,7 +858,8 @@ test("retry preflight writes nothing when blocked and the durable guard reserves
       cancel: async () => assert.fail("readiness must not cancel the predecessor"),
     },
   });
-  assert.equal(drained.ok, false);
+  assert.equal(readinessChecks, 1);
+  assert.partialDeepStrictEqual(drained, { ok: false, error: "draining" });
   assert.equal(getPipelineCommission(held.id)?.attempts.length, 1, "drain after readiness reserves nothing");
   assert.equal(getPipelineCommission(held.id)?.recovery, null);
 

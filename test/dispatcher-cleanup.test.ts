@@ -116,6 +116,29 @@ test("cancellation before discovery retains the identity captured by terminal la
   assert.equal(registry.getTask(id)?.terminalResourceId, captured.terminalResourceId);
 });
 
+test("a repository-free resident retains its terminal identity until cleanup can close it", async (t) => {
+  const closed: string[] = [];
+  const original = MULTIPLEXERS.tmux;
+  MULTIPLEXERS.tmux = fakeMultiplexer({
+    bin: { env: null, candidates: [process.execPath], dropEnv: [] },
+    sessions: {
+      ...original.sessions!,
+      kill: async address => { closed.push(address); return OK; },
+    },
+  });
+  t.after(() => { MULTIPLEXERS.tmux = original; });
+  const task = mkTask({
+    kind: "resident", workspaceKind: "resident-workspace", worktreePath: null,
+    homeName: "resident-home", homeBackend: "tmux", terminalResourceId: "multiplexer:tmux:resident-address",
+  });
+  await assert.rejects(teardownWorktree(task, undefined, undefined, undefined, undefined, {
+    beforeHomeClose: () => false,
+  }), /terminal must be preserved/);
+  assert.deepEqual(closed, []);
+  await teardownWorktree(task);
+  assert.deepEqual(closed, ["resident-address"]);
+});
+
 for (const state of ["absent", "live", "unknown"] as const) {
   test(`failed close with a verified ${state} multiplexer home ${state === "absent" ? "releases" : "preserves"} the worktree`, async () => {
     const repo = join(home, `home-${state}`);

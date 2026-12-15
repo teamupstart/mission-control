@@ -1753,6 +1753,18 @@ test("a verified terminal submit waits for fresh activity and idle before draini
   f.manager.stop();
 });
 
+test("a verified submission permits escalation only after its owner's pickup is observed", async t => {
+  const name = "pickup-before-escalation";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "first terminal turn");
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key).length === 0, "the first paste to settle");
+  const next = f.manager.submit(f.id, "interrupt the active terminal turn").pendingTurn!;
+  assert.equal(f.manager.expedite(f.id, next.id, next.revision, "interrupt"), false);
+  userPromptHook(f.registry, name);
+  assert.ok(f.manager.expedite(f.id, next.id, next.revision, "interrupt"));
+});
+
 test("terminal work keeps timed shutdown draining through a provisional discovery exit", async (t) => {
   const name = "provisional-drain";
   const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));

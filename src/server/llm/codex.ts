@@ -544,6 +544,7 @@ export const codexRunner: LlmRunner = {
   async prepareFormConversation(signal) {
     // This SDK constructs a persistent exec and offers no ephemeral turn option.
     if (resolveCodexTransport() !== "exec") return null;
+    liveRun.assertCanStart();
     const account = await probeFormSubscription("codex", signal);
     if (!account || account === "signed-out") return account;
     return {
@@ -551,6 +552,9 @@ export const codexRunner: LlmRunner = {
       async run(prompt, { schema: _schema, ...opts }) {
         // Codex strict schemas require all properties; a patch contains changed keys only.
         // The form service validates every reply against the live patch schema.
+        // This subscription path does not run through the tracked observedRunner.
+        liveRun.assertCanStart();
+        using _operation = liveRun.track();
         const catalog = await privateCodexCatalog(account, opts.model, opts.signal);
         try {
           const text = await codexRun(undefined, { account, catalog })(prompt, { ...opts, role: "voice:form-fill" });

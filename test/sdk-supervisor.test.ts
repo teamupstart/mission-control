@@ -4621,6 +4621,19 @@ test("a capacity retry refused at the final admission gate remains unfinished un
   }
 });
 
+test("an ordinary refused send keeps a pending capacity retry durable", async t => {
+  const { handle, supervisor, session, continuations } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  handle.send = async () => { throw new Error("driver refused"); };
+  await assert.rejects(supervisor.send(session.id, { text: "Try a smaller task" }), /driver refused/);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(continuations(), 1);
+});
+
 test("a refused human send preserves an existing capacity recovery marker", async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   let admitting = true;

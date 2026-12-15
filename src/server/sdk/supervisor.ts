@@ -2546,8 +2546,9 @@ export class SdkSupervisor {
     // flight. The pump cannot add a slot while the provisional reservation is present.
     const remaining = Math.max(acceptance.observedWorking ? 1 : 0, (this.unfinishedTurns.get(id) ?? 1) - 1);
     this.unfinishedTurns.set(id, remaining);
-    if (remaining > 0 || preserveDeferredRecovery || !this.restoreCapacityRetry(id, handle, acceptance)) {
-      this.recordTurnInProgress(id, remaining > 0 || preserveDeferredRecovery);
+    const unfinished = remaining > 0 || preserveDeferredRecovery || this.capacityRetries.has(id);
+    if (unfinished || !this.restoreCapacityRetry(id, handle, acceptance)) {
+      this.recordTurnInProgress(id, unfinished);
     }
   }
 

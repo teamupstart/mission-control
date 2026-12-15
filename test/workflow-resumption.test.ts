@@ -1119,6 +1119,29 @@ test("an outstanding request_input question holds the next round, snoozed or not
   }
 });
 
+test("a filed plan form the operator snoozed holds the next round until it is answered", async () => {
+  const h = await personaFeedbackRun("snoozed-plan-persona", "v-snoozed-plan-persona", "auto");
+  h.head.sha = "head-2";
+  reportIdle(h, "snoozed-plan-persona", h.agentSessionId, h.paneId);
+  try {
+    const reviews = new ReviewManager(h.registry);
+    const plan = reviews.create("snoozed-plan-persona", "plan-decisions", "Repair plan", "# Repair plan", [
+      { id: "q", question: "Which fix?", options: [{ id: "o0", label: "Retry" }, { id: "o1", label: "Rewrite" }] },
+    ], { waitMode: "message" });
+    reviews.snooze(plan.id, 60 * 60_000, { mode: "hold" });
+    assert.equal(h.registry.getSession("snoozed-plan-persona")?.pendingReviews, 0, "a snoozed plan is not amber");
+    await h.manager.sweepResumptions(SETTLED());
+    assert.equal(h.store.listSubmissions(h.runId).length, 1, "the run resumed around an unapproved snoozed plan");
+    assert.equal(withheldReasons(h, h.runId).at(-1), "session_needs_you");
+
+    reviews.resolve(plan.id, "answer", "→ Retry", "human", [{ decisionId: "q", selected: ["o0"], other: null }]);
+    await h.manager.sweepResumptions(SETTLED());
+    assert.equal(h.store.listSubmissions(h.runId).length, 2, "answering the plan did not release the round");
+  } finally {
+    await h.manager.stop();
+  }
+});
+
 test("a blocker reported while the repository is read holds the run, on the unchanged branch too", async () => {
   const h = await personaFeedbackRun("probe-blocked", "v-probe-blocked", "auto");
   reportIdle(h, "probe-blocked", h.agentSessionId, h.paneId);

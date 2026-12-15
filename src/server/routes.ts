@@ -35,7 +35,7 @@ import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
 import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
-import { decideWaitMode } from "@shared/async-input.ts";
+import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { registerTrustedFolderRoutes } from "./trust/folder-routes.ts";
@@ -501,7 +501,7 @@ import { resumeContext } from "./resume-context.ts";
 import { TerminalLaunchError } from "./terminal/launch-error.ts";
 import { resumeLeaseDiagnostic } from "./terminal/resume-lease.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { activePaneDialog, hasBlocker, isAwaiting, reportBucket, sessionWorkspaceRoot } from "@shared/session.ts";
+import { activePaneDialog, hasBlocker, isAwaiting, sessionWorkspaceRoot } from "@shared/session.ts";
 import { isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import {
   harnessOffersRuntime,
@@ -775,7 +775,7 @@ import {
   recordEpisode as recordForemanEpisode,
 } from "./db.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
-import { FOREMAN_EPISODE_LEDGER, noteAwaitsYou } from "@shared/foreman.ts";
+import { FOREMAN_EPISODE_LEDGER } from "@shared/foreman.ts";
 import { foremanMayActLive } from "./foreman/verdict.ts";
 import {
   activeWorkflowOwnsSession,
@@ -784,6 +784,7 @@ import {
 import {
   decideImmediateHeldGapDelivery,
   decideShipShepherd,
+  shipRecoveryHumanOwnsSession,
 } from "./foreman/ship-shepherd.ts";
 import {
   cyclePermissionMode,
@@ -8399,7 +8400,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // The session can report a blocker while the diff runs; the decision below reads the
     // object taken before the await, so ask the live one first.
     const live = registry.getSession(session.id) ?? session;
-    if (hasBlocker(live) || isAwaiting(live)) {
+    if (hasBlocker(live) || isAwaiting(live) || heldBySnoozedPlan(live)) {
       return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
     }
     // A binding can be replaced or switched to Manual while the diff runs too. Re-read plan
@@ -8417,9 +8418,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       session,
       queue,
       episodeKey: resolvedSessionIntent(registry.getGoal(session.id))?.episodeKey ?? null,
-      humanOwnsSession:
-        reportBucket(session, registry.sessionList()) === "needs-you"
-        || Boolean(session.note && noteAwaitsYou(session.note.disposition)),
+      // The live session, read after the diff: a plan the operator snoozed while it ran holds this.
+      humanOwnsSession: shipRecoveryHumanOwnsSession(live, registry.sessionList()),
       workflowOwnsSession: activeWorkflowOwnsSession(runs),
       workflowEvidenceEligible: manager.agentEvidenceBinding(session.id) !== null,
       hasTaskOwnedOpenPr: followupPrs(session).length > 0,

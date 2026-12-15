@@ -12,6 +12,7 @@ import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { hasPane } from "./queue-machine.ts";
 import { hasBlocker, isAwaiting, settledIdle } from "@shared/session.ts";
+import { heldBySnoozedPlan } from "@shared/async-input.ts";
 import { buildStackPrompt, type StackPromptKind, type StackPromptRequest } from "@shared/stacking.ts";
 
 /** What Foreman's log says when it types each stack prompt. */
@@ -583,6 +584,8 @@ function followupOwnershipBlocker({ session: s, bucket, workflowOwnsSession, now
   // 4. Something needs a human. An unanswered question or an input wait means the agent
   //    is stopped ON that, not free to be handed the PR - triage owns it until it doesn't.
   if (bucket === "needs-you") return "the session needs a human";
+  // A plan form the operator snoozed: not amber, but its agent is stopped on an unapproved plan.
+  if (heldBySnoozedPlan(s)) return "the session is holding on a plan you snoozed";
   if (s.state === "awaiting_input") return "the session is waiting on input";
   // 4b. A durable blocker: the session is waiting on someone else, so nothing is typed into it.
   if (hasBlocker(s)) return "the session is blocked";

@@ -24,7 +24,7 @@ import { resolveCommitTree } from "./workflows/commit-id.ts";
 import { WORKFLOW_RUN_TERMINAL_STATUSES } from "@shared/workflow.ts";
 import { activeWorkflowOwnsSession } from "./foreman/review-followup.ts";
 import { WorkflowStore } from "./workflows/store.ts";
-import { questionsAwaitingOperator } from "@shared/async-input.ts";
+import { heldBySnoozedPlan, questionsAwaitingOperator } from "@shared/async-input.ts";
 import { taskDefaultWorkflowId } from "@shared/task.ts";
 import type { PauseRelease } from "./pause/release.ts";
 import { newPlanPolicy, taskPlanStorageLocked, planRevisionRecord, readPlanRevision, reserveTaskPlans, PlanStoreError } from "./plans/store.ts";
@@ -5820,9 +5820,11 @@ export class TaskManager {
     // offer it as a target; refuse it here too, so the API can't route around a rule
     // the operator can see being applied on screen.
     // A message-mode question counts too: its agent is waiting on the answer
-    // just as surely, and reassigning underneath it would lose the work it reconciles.
+    // just as surely, and reassigning underneath it would lose the work it reconciles. So does a
+    // plan form the operator snoozed: not amber, but its agent is stopped on an unapproved plan.
     if (
       questionsAwaitingOperator(s) > 0
+      || heldBySnoozedPlan(s)
       || this.registry.pendingReviews(s.id).some((r) => this.registry.reviewStillApplies(r))
     ) {
       return {
@@ -6040,6 +6042,7 @@ export class TaskManager {
       !fresh.instrumented ||
       fresh.state !== "idle" ||
       questionsAwaitingOperator(fresh) > 0 ||
+      heldBySnoozedPlan(fresh) ||
       this.registry.pendingReviews(fresh.id).some((r) => this.registry.reviewStillApplies(r))
     ) {
       return { ok: false, error: "that agent stopped being idle - try again", scope: "session" };

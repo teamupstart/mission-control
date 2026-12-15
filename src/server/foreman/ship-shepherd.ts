@@ -2,7 +2,8 @@ import { isActiveTask } from "@shared/task-status.ts";
 import { isPaused } from "@shared/pause.ts";
 import { heldGapRecoveryApplies } from "@shared/plan-publication.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { hasBlocker, isAwaiting, settledIdle } from "@shared/session.ts";
+import { awaitsOperator, hasBlocker, isAwaiting, settledIdle } from "@shared/session.ts";
+import { noteAwaitsYou } from "@shared/foreman.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
 import { workflowEvidenceRequirement } from "@shared/task-completion.ts";
 import type {
@@ -107,6 +108,16 @@ export function recoveryStateMatches(
     && state.logicalKey === input.logicalKey
     && state.reason === input.reason
     && (sameEpisode || sameLegacyIdentity);
+}
+
+/**
+ * `ShipShepherdInput.humanOwnsSession`, said once for the worker's selection, its fresh recheck
+ * before delivery, and the daemon's claim route: the session needs you, its agent is stopped on a
+ * plan form the operator snoozed (`awaitsOperator`), or Foreman's note escalated to you. Pass the
+ * freshest session you hold; a snooze landing between selection and delivery is caught there.
+ */
+export function shipRecoveryHumanOwnsSession(session: Session, sessions: Session[] = [session]): boolean {
+  return awaitsOperator(session, sessions) || Boolean(session.note && noteAwaitsYou(session.note.disposition));
 }
 
 /**

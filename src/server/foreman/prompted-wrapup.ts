@@ -8,6 +8,7 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { VERIFY_FAILURE_CAP, hasPane } from "./queue-machine.ts";
 import { hasBlocker, isAwaiting, settledIdle } from "@shared/session.ts";
+import { heldBySnoozedPlan } from "@shared/async-input.ts";
 import type { QueueVerdict } from "./queue-machine.ts";
 import { automaticWrapupBlock } from "./wrapup-eligibility.ts";
 import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
@@ -221,6 +222,9 @@ export function decidePromptedWrapup(input: PromptedInput): PromptedCandidate {
   // 4. Something needs a human. `needs-you` means an unanswered question, and an agent
   //    waiting on an answer is stopped, not finished. Triage owns this session until it doesn't.
   if (bucket === "needs-you") return { kind: "skip", why: "the session needs a human" };
+  // A plan form the operator snoozed: the daemon refuses its completion anyway (the completion
+  // hold), and nothing is typed into an agent stopped on an unapproved plan.
+  if (heldBySnoozedPlan(session)) return { kind: "skip", why: "the session is holding on a plan you snoozed" };
   if (session.state === "awaiting_input") {
     return { kind: "skip", why: "the session is waiting on input" };
   }

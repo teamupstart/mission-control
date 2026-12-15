@@ -25,7 +25,7 @@ For \`${ask}\`, use \`options\` for discrete choices. ${DECISION_CONTEXT_RULE} F
 
 Send requests through the attention inbox. Never ask as ordinary prose or through a built-in question tool. If the Mission Control tool is unavailable, report that limitation.
 
-If \`${ask}\` returns a receipt, the answer will arrive later as a message. Continue work that does not depend on the answer. If nothing else remains, say what is waiting and end your turn. If \`${plan}\` returns a receipt, do only read-only preparation, then end your turn and wait for the answer before acting on the plan. A receipt or dismissal grants no approval.
+If \`${ask}\` returns a receipt, the answer will arrive later as a message. Continue work that does not depend on the answer. If nothing else remains, say what is waiting and end your turn. If \`${plan}\` returns a receipt, do only read-only preparation, then end your turn and wait for the answer before acting on the plan. The operator may choose Remind me later on a plan: it stays unapproved, a message tells you so and when they will be asked again, and the answer still arrives later as a message. Keep holding, and do not file it again or poll. A receipt, a Remind me later or a dismissal grants no approval.
 
 Use \`${blocker}\` when you are waiting on someone other than the operator, or on something that will not wake you when it is done. If another person owns the answer, ask where they will see it and include the link in the blocker. Then end your turn.
 

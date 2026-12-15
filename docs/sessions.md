@@ -3683,8 +3683,9 @@ chose. For **Keep doing what it said** that is "You left it to do what it said i
 asked", never a claim that the agent kept working: by the time the question comes back it may have
 stopped, which the card's own status line says.
 
-Only `request_input`'s own questions offer this. Other cards drawn the same way act on what
-you select and have no agent told how to carry on: a public product issue confirmation, a
+Only `request_input`'s own questions offer this, and filed plan forms
+([Remind me later on a filed plan](#remind-me-later-on-a-filed-plan)). Other cards drawn
+the same way act on what you select and have no agent told how to carry on: a public product issue confirmation, a
 workflow Command override and a resident's proposed instruction changes. The operator alone can
 snooze or bring a question back early. Session control has no snooze command. The daemon refuses
 both from any other actor, such as a controlling session or Foreman, and from any request that
@@ -3808,15 +3809,17 @@ The form is still a gate:
 
 - The receipt says the plan is filed and not answered. The agent may do read-only preparation,
   makes no edits, commits, pushes, task creation or other outward action, does not file the form
-  again or poll, then says what is waiting and ends its turn. Nothing enforces read-only at the
+  again or poll, keeps holding if you choose **Remind me later**, then says what is waiting and
+  ends its turn. Nothing enforces read-only at the
   tool level; it is an instruction, as `request_input`'s receipt is.
 - The session is amber and the form counts in **to answer** from the moment it is filed, while
   the agent is still finishing its turn and after it stops. The session reads **to review**, and
   the "needs review" alert fires once, at filing. A resident with a filed form is held too.
 - The form is the one a blocking plan form uses: the inbox row, the review modal, Submit and
-  Dismiss, and the check that keeps a half-filled form from being submitted. It offers no
-  **Remind me later**, and its status line reads **Waiting on your decisions**, never "Still
-  working". The conversation shows a **Plan filed** entry where it was filed, with an **Open**
+  Dismiss, and the check that keeps a half-filled form from being submitted. It also offers
+  **Remind me later** (see [Remind me later on a filed plan](#remind-me-later-on-a-filed-plan)).
+  Its status line
+  reads **Waiting on your decisions**, never "Still working". The conversation shows a **Plan filed** entry where it was filed, with an **Open**
   button while it is open and how it ended afterwards.
 - Your answer reaches the agent as one message through the same outbox as a filed question's
   answer. It names the form and how long ago it was filed, the plan's title, an excerpt of the
@@ -3852,6 +3855,59 @@ withdrawable, and a merge leaves it open, as with any call-mode plan form. If th
 being cancelled, the form stays attached to it until a daemon restart, after which its answer arrives
 as a message.
 
+##### Remind me later on a filed plan
+
+A filed plan form has **Remind me later…** beside **Dismiss**, on its card in the review modal and in the attention
+inbox, as a question does. Use it for a plan you cannot decide yet. It defers when you are asked,
+never the gate.
+
+- The sheet offers the same **Ask me again in** delays, 15 minutes to 1 day. It offers no
+  **Meanwhile** choice. A plan is never acted on before you approve it, so none of its options can
+  stand as a provisional answer, and the form's first decision speaks for none of the others.
+  Instead the sheet says what the agent does: only read-only preparation, holding everything that
+  depends on the plan, which is what its filing receipt told it. The daemon refuses any other
+  choice.
+- **Remind me at …** parks the form with the status `snoozed`. The agent's call returned when the
+  form was filed, so its receipt comes at once as a message, with the
+  `[mission-control:remind-later review=<id>]` marker: the plan is not approved, when you will be
+  asked again, what it does meanwhile (only read-only preparation, holding everything that depends
+  on the plan), not to file the form again or poll, and that the answer arrives later as a message.
+  It is sent once, on the first snooze: snoozing it again moves only the time. In the conversation
+  the delivered message is drawn as the blue **Snoozed** entry. If the agent files the same form
+  again while it is snoozed, the result says the same. A snooze is never approval. It records no selection, so `publish_plan` and the workflow
+  freeze still find no approval and a managed final bundle stays unapproved.
+- Anything you had picked or typed on the form stays in its draft for when it returns.
+- While it is snoozed, the session is not amber, the form is not counted in **to answer**, and the
+  inbox and the top bar list it apart as a **Snoozed plan**; see
+  [Snoozed questions](attention-and-alerts.md#snoozed-questions). The conversation shows the blue
+  **Snoozed** entry with **Answer now**, and the **Plan filed** entry reads **Snoozed: it comes
+  back to you later**, without **Open**.
+- Every hold of an open filed form stays. Prompted completion, workflow resumption and automatic
+  evidence preparation refuse, so a plan task cannot complete and its phase tasks, which wait on
+  it, are not released. Hibernation refuses, so its session is not closed. A resident is still
+  held off its cadence. Foreman sends nothing into the session (no ship recovery, queue item, pull
+  request follow-up or wrap-up), no backlog task is assigned to it, by Foreman or by hand, a
+  workflow session action reads it as waiting on you, and the
+  **idle with work unfinished** Stuck rule does not fire on it. A merge still closes it as
+  `orphaned` with the reason `merged`.
+- At the chosen time the daemon puts the form back to pending, on the same 15-second check and
+  after downtime too. The session turns amber again, the form counts in **to answer**, and its card
+  carries the **reminder** tag and a line saying when you snoozed it and that the plan is still not
+  approved. You can snooze it again: the new delay applies. Its return is silent, as a question's
+  is (see [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview)), and voice
+  fills only a pending form, so a snoozed one is not a voice target until it comes back.
+- Your answer or dismissal reaches the agent as the filed form's usual message, described above.
+- The agent can still take a snoozed form back with `withdraw_question`, or revise it with
+  `revises`, which withdraws it in the same step as it does an open one.
+- Only a filed form offers it. A plan form that waits inside its call does not: one from an older
+  MCP child, one in a session no message can reach, and a filed form that an older child re-asked.
+  Its agent is blocked in that call, and returning the call would end the form's completion hold,
+  while a session no message can reach could never hear the answer. The planning sessions of plan
+  workflows such as Plan Validation file their managed final bundle with `request_plan_decisions`,
+  so the same rule applies to them: filed, the form offers **Remind me later…** beside **Dismiss**
+  and **Approve all future bundles for this task** beside **Submit**; waiting in a call, it does
+  not.
+
 ##### Revising a filed plan
 
 When scope changes after a plan is filed, the agent files the revised plan with
@@ -3859,7 +3915,8 @@ When scope changes after a plan is filed, the agent files the revised plan with
 filed form says so. You then see one card, tagged **Revision 2** (then 3, and so on), never two
 cards for one plan.
 
-- The earlier form may be still open or already withdrawn by its agent with `withdraw_question`.
+- The earlier form may be still open, pending or snoozed, or already withdrawn by its agent with
+  `withdraw_question`.
   An open one is withdrawn in the same step as the revision is filed, with the reason "Revised:
   replaced by revision N of this plan.", through the same write path `withdraw_question` uses. If
   filing fails, neither happens.

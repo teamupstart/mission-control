@@ -369,13 +369,9 @@ export function ensembleRunContext(
 export interface AttentionInput {
   residentRuns?: readonly ResidentRunSummary[];
   sessions: readonly Session[];
-  /**
-   * Pending reviews NARROWED to live sessions (App's `answerableReviews`).
-   *
-   * Deliberately the narrow list: a row is a thing you can act on, and a review whose agent
-   * is gone has nothing to answer. Passing the whole pending list would put rows in the inbox
-   * that resolve into a void.
-   */
+  /** Live session lookup for reviews when the caller keeps system residents out of fleet rows. */
+  reviewSessions?: readonly Session[];
+  /** Reviews from the daemon. Only pending reviews with a live, non-settling session are listed. */
   reviews: readonly ReviewItem[];
   ensembles: readonly EnsembleSummary[];
   /**
@@ -699,6 +695,10 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   const items: AttentionItem[] = [];
   const dismissed = input.dismissed ?? NOTHING_DISMISSED;
   const sessionById = new Map(input.sessions.map((s) => [s.id, s]));
+  const reviewSessions = input.reviewSessions ?? input.sessions;
+  const reviewSessionById = reviewSessions === input.sessions
+    ? sessionById
+    : new Map(reviewSessions.map((session) => [session.id, session]));
   const summaryByRun = new Map(input.ensembles.map((e) => [e.id, e]));
   /** Sessions that already own a row, so the section (6) backstop cannot double-count them. */
   const represented = new Set<string>();
@@ -735,7 +735,8 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // section (6) redraw it as "Waiting on you" - the dismissed row popping back under a new name.
   const bySession = new Map<string, ReviewItem[]>();
   for (const review of input.reviews) {
-    const session = sessionById.get(review.sessionId);
+    if (review.status !== "pending") continue;
+    const session = reviewSessionById.get(review.sessionId);
     if (!session || isSettling(session)) continue;
     if (isReviewDismissed(review, dismissed)) {
       represented.add(session.id);
@@ -748,9 +749,9 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // Sessions that have stopped on their questions lead, then oldest question first. A row of
   // message-mode questions whose agent is still working past them waits below
   // every stopped one: it is owed an answer, but nothing has stopped for it yet.
-  const pausedResidents = pausedResidentSessionIds(input.residentRuns, input.sessions);
+  const pausedResidents = pausedResidentSessionIds(input.residentRuns, reviewSessions);
   const groups = [...bySession.entries()].map(([sessionId, reviews]) => {
-    const session = sessionById.get(sessionId)!;
+    const session = reviewSessionById.get(sessionId)!;
     const residentPaused = pausedResidents.has(sessionId);
     return {
       session,

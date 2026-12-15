@@ -501,6 +501,8 @@ export interface PrSnapshot {
   mergedCiWitness?: MergedCiWitness;
   state: "OPEN" | "CLOSED" | "MERGED";
   headSha: string;
+  /** The root tree when GitHub returned the commit identified by headRefOid. */
+  headTreeOid?: string;
   /**
    * The branch the pull request is opened FROM, or "" when GitHub did not report one.
    *
@@ -626,7 +628,7 @@ const PR_QUERY = (includeCodeRabbitComments: boolean) => `query($owner:String!,$
     pullRequest(number:$number){
       state headRefOid headRefName headRepository{nameWithOwner} isDraft title body createdAt mergeable reviewDecision
       baseRefName baseRefOid mergeCommit{ oid } mergedAt repository{ defaultBranchRef{ name } }
-      commits(last:1){ nodes{ commit{ oid statusCheckRollup{ state ${CHECK_CONTEXTS} } } } }
+      commits(last:1){ nodes{ commit{ oid tree{ oid } statusCheckRollup{ state ${CHECK_CONTEXTS} } } } }
       reviewThreads(first:${GITHUB_PAGE_SIZE}){
         nodes{
           id isResolved path
@@ -791,15 +793,18 @@ function toSnapshot(pr: Record<string, unknown>, state: PrSnapshot["state"]): Pr
   const firstThreads = threadPage(pr.reviewThreads);
   const headCommit = (
     ((pr.commits as { nodes?: unknown[] } | undefined)?.nodes ?? []) as {
-      commit?: { statusCheckRollup?: { state?: unknown; contexts?: unknown } | null };
+      commit?: { oid?: unknown; tree?: { oid?: unknown } | null; statusCheckRollup?: { state?: unknown; contexts?: unknown } | null };
     }[]
   )[0]?.commit;
   const createdAt = Date.parse(String(pr.createdAt ?? ""));
   const headRepository = (pr.headRepository as { nameWithOwner?: unknown } | null)?.nameWithOwner;
+  const headSha = typeof pr.headRefOid === "string" ? pr.headRefOid : "";
+  const headTreeOid = headCommit?.oid === headSha ? headCommit.tree?.oid : undefined;
   return {
     state,
     ...(ci ? { mergedCiWitness: ci } : {}),
-    headSha: typeof pr.headRefOid === "string" ? pr.headRefOid : "",
+    headSha,
+    ...(typeof headTreeOid === "string" ? { headTreeOid } : {}),
     headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "",
     headRepository: typeof headRepository === "string" ? headRepository : null,
     ...refFields(pr),

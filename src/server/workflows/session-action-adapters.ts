@@ -437,9 +437,8 @@ function unprovenPullRequest(context: SessionActionAdapterContext): SessionActio
  *
  *  - read `Session.prUrl`. It is a live convenience that disappears across an SDK restart and
  *    proves nothing about what is on the remote;
- *  - talk to GitHub. The Inspector poller is the only thing that does, and this reads what it
- *    durably wrote down. A second poll loop would double the API cost of every open pull
- *    request to answer a question the first one already answers;
+ *  - talk to GitHub. The manager can verify a branch-poll result and adopt it, and the
+ *    Inspector updates adopted rows. The adapter reads the resulting ledger;
  *  - infer success from the agent's own account of what it did.
  */
 const pullRequest: SessionActionAdapter = {

@@ -889,13 +889,14 @@ in older versions and the **Prepare PR in session** handoff; it asks the agent t
 setting immediately before creation. CI follow-through never authorizes promotion. See the
 [shared setting](skills-and-settings.md#skills-every-session-mixed-reload-behavior).
 
-What the daemon has to see before the stages below it run, and before End:
+The daemon checks these conditions before the action completes.
 
-1. the packet was confirmed sent, something newer than the send anchor proved the session read
-   it, and the session has since settled without a question outstanding;
-2. Mission Control has **adopted** a pull request - the same ledger the
-   [GitHub Inspector](inspector-and-shipping.md#inspector-automated-pr-review) reviews from, which only records pull requests it can prove are
-   ours.
+1. The packet was confirmed sent, something newer than the send anchor proved the session read
+   it, and the session has since settled without a question outstanding.
+2. Mission Control has **adopted** a pull request into the
+   [GitHub Inspector ledger](inspector-and-shipping.md#inspector-automated-pr-review).
+3. If the workflow reviewed a PR draft, GitHub read-back has confirmed that the publication
+   matches the draft.
 
 When Mission Control verifies there are no changes to publish, the action completes and Runs
 explains **No changes to publish**. If required proof is unavailable and no PR was adopted,
@@ -904,20 +905,28 @@ and blocking release any sibling repository's held feedback. See the
 [Pull Request adapter contract](agent-guides/change-contracts.md#the-pull_request-adapter)
 for the proof and continuation rules.
 
-None of that can be satisfied by the session saying so. A pull request URL on the session card
-is a lookup hint and nothing more. The durable adoption record is the proof that the creation
-command succeeded. The daemon still compares the observed repository, branch, pushed head, and
-content tree with the workflow evidence, but those comparisons are diagnostics rather than a
-second definition of whether the PR action happened. Adoption completes the action even when
-the provider poll has not populated repository, branch, state, or pushed-ref metadata yet; the
-missing comparison values are retained as warnings.
+Mission Control can also discover an open pull request through its branch poller, including one
+opened through GitHub's API or web UI. The poller's result triggers a fresh branch lookup. When
+multiple open PRs share that branch, the workflow continues only if exactly one targets the
+intended base. Before adopting a discovered PR or a PR the session supplies by URL during the
+publication handoff, the daemon verifies the repository, source branch, intended base, and
+reviewed content. If the published commit differs from the bound checkout's HEAD, GitHub's tree
+for the exact PR head must match the reviewed tree.
+Transient GitHub failures leave the action waiting for another observation. In **Runs**, choose
+**Recheck pull request** to check immediately without resending the instruction or starting another
+review. Recheck can discover a new or reopened pull request before the poller sees it. The same
+recheck is available through `trigger_workflow_action` with `action: "retry"`.
 
-The tree comparison is content-semantic rather than commit-semantic. A packaging commit may
-change author, message, parent, or commit id without changing reviewed content. If the published
-tree or pushed ref differs, the action completes with a durable **PR opened with warning**
-notice, preserves both identities, and activates its `complete` route. Inspector and every other
-downstream stage can continue. When the run finishes, **Run this review again** captures the
-published state for a fresh full workflow run.
+A pull request URL on the session card is a lookup hint. The adoption ledger can establish
+publication before the poller fills in the session's PR details. For an already-adopted PR,
+differences between the pushed and checked-out commits can appear as a **PR opened with warning**
+notice. A packaging commit can have a different ID and still contain the reviewed tree.
+
+When the workflow has a reviewed PR draft, the action also reads back the published title, body,
+and any required comment from GitHub. A temporary read-back failure keeps the adopted attempt
+waiting. A verified mismatch blocks it. If the head changes before read-back, the action can
+continue on the new head once GitHub confirms the reviewed tree and draft. When the run finishes,
+**Run this review again** captures the published state for a fresh full workflow run.
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older
 builds cannot read. Keep a build that supports this result when inspecting or resuming those

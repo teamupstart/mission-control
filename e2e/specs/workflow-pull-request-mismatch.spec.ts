@@ -10,6 +10,10 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
+import { argvValue, recordsIn } from "../fixtures/records.ts";
+import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
+import { tempDir } from "../../test/temp-root.mjs";
 
 /**
  * A real Pull Request action run, read in the browser: the PR is durably adopted before its
@@ -180,7 +184,28 @@ async function queueSiblingFeedback(daemon: DaemonHandle, runId: string): Promis
   return peer.id;
 }
 
-for (const scenario of ["unobserved", "merged", "operator", "no_change", "missing_base", "missing_tree", "retry_adoption", "detached_ahead", "tree_retry_adoption", "returned_to_base", "changed_missing_tree", "no_change_inspector", "existing_pr_inspector"]) test(scenario === "existing_pr_inspector" ? "Inspector finds a previously adopted pull request after the session loses its PR metadata" : scenario === "no_change_inspector" ? "an unchanged repository completes an Inspector-policy run without a PR" : scenario === "changed_missing_tree" ? "known changed work without accepted-tree proof waits for PR adoption" : scenario === "returned_to_base" ? "a clean checkout returned to base waits for late PR adoption" : scenario === "tree_retry_adoption" ? "missing accepted-tree proof allows a late PR adoption before recovery" : scenario === "detached_ahead" ? "a detached checkout with commits ahead waits for late PR adoption" : scenario === "retry_adoption" ? "a delayed PR adoption completes during a transient proof-read retry" : scenario.startsWith("missing_") ? `${scenario} proof blocks with a recovery action and releases sibling feedback` : scenario === "no_change" ? "an unchanged detached repository completes without a PR and explains why in Runs" : scenario === "merged"
+// Use the shipped sweep interval for the manual case. The fixture's one-second sweep can
+// update the waiting attempt while the click's own observation is in flight.
+const manualRecheckTest = test.extend({ daemonEnv: { MISSION_WORKFLOW_SWEEP_MS: "15000" } });
+
+for (const scenario of [
+  "unobserved", "merged", "operator", "no_change", "missing_base", "missing_tree", "retry_adoption",
+  "detached_ahead", "tree_retry_adoption", "returned_to_base", "changed_missing_tree", "no_change_inspector",
+  "existing_pr_inspector", "external_pr", "external_pr_other_checkout", "external_pr_manual",
+]) (scenario === "external_pr_manual" ? manualRecheckTest : test)(
+  scenario === "external_pr_manual" ? "Recheck pull request in Runs completes the original attempt in round 1 without a poller candidate"
+  : scenario === "external_pr_other_checkout" ? "binds a PR when GitHub reports a head created in another checkout with the reviewed tree"
+  : scenario === "external_pr" ? "rechecks and binds an externally opened pull request on its reviewed tree"
+  : scenario === "existing_pr_inspector" ? "Inspector finds a previously adopted pull request after the session loses its PR metadata"
+  : scenario === "no_change_inspector" ? "an unchanged repository completes an Inspector-policy run without a PR"
+  : scenario === "changed_missing_tree" ? "known changed work without accepted-tree proof waits for PR adoption"
+  : scenario === "returned_to_base" ? "a clean checkout returned to base waits for late PR adoption"
+  : scenario === "tree_retry_adoption" ? "missing accepted-tree proof allows a late PR adoption before recovery"
+  : scenario === "detached_ahead" ? "a detached checkout with commits ahead waits for late PR adoption"
+  : scenario === "retry_adoption" ? "a delayed PR adoption completes during a transient proof-read retry"
+  : scenario.startsWith("missing_") ? `${scenario} proof blocks with a recovery action and releases sibling feedback`
+  : scenario === "no_change" ? "an unchanged detached repository completes without a PR and explains why in Runs"
+  : scenario === "merged"
   ? "an earlier merged PR completes the action and names the publication in Runs"
   : scenario === "operator" ? "Fleet and Runs identify the operator when an action needs an answer"
   : "a durably adopted pull request completes before provider metadata arrives", async ({
@@ -278,6 +303,107 @@ for (const scenario of ["unobserved", "merged", "operator", "no_change", "missin
     { requestId: "e2e-pr-mismatch" },
   );
   const runId = submitted.run.id;
+
+  if (scenario === "external_pr" || scenario === "external_pr_other_checkout" || scenario === "external_pr_manual") {
+    const otherCheckout = scenario === "external_pr_other_checkout";
+    const manualRecheck = scenario === "external_pr_manual";
+    const detail = () => api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`);
+    const session = (await api<Array<{ id: string; cwd: string; prUrl: string | null }>>(daemon, "/api/sessions"))
+      .find(item => item.id === sessionId)!;
+    const git = (...args: string[]) => execFileSync("git", ["-C", session.cwd, ...args], { encoding: "utf8" }).trim();
+    await expect.poll(() => actionWait(daemon, runId), { timeout: 45_000 }).toBe("awaiting_pull_request");
+    const repository = "mc-e2e-fixture/demo-repo";
+    // Keep origin's effective URL on GitHub for publication verification. Route Git's
+    // SSH transport to the same local bare fixture that serves other specs.
+    const origin = join(daemon.repo, "..", "..", "origins", "demo-repo.git");
+    git("config", "core.sshCommand", `sh -c 'exec git upload-pack "$0"' '${origin.replaceAll("'", "'\\''")}'`);
+    git("config", "ssh.variant", "simple");
+    git("remote", "set-url", "origin", `ssh://git@github.com/${repository}.git`);
+    const reviewedHead = git("rev-parse", "HEAD");
+    const reviewedTree = git("rev-parse", "HEAD^{tree}");
+    const publisher = otherCheckout ? tempDir("e2e-pr-publisher-") : session.cwd;
+    if (otherCheckout) git("clone", "--quiet", "--no-local", session.cwd, publisher);
+    const publishGit = (...args: string[]) => execFileSync("git", ["-C", publisher, ...args], { encoding: "utf8" }).trim();
+    publishGit("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--amend", "--allow-empty", "-m", "Package the reviewed work");
+    const head = publishGit("rev-parse", "HEAD");
+    expect(head).not.toBe(reviewedHead);
+    expect(publishGit("rev-parse", "HEAD^{tree}")).toBe(reviewedTree);
+    const pr = { cwd: session.cwd, url: `https://github.com/${repository}/pull/2126`, number: 2126,
+      state: "OPEN" as const, createdAt: new Date().toISOString(), mergedAt: null, headRefOid: head,
+      headRefName: "e2e/pr-mismatch", headRepository: repository, baseRefName: "main",
+      ...(otherCheckout ? { headTreeOid: reviewedTree } : {}) };
+    const branchLookups = (state: "all" | "open") => recordsIn<{ argv: string[]; cwd: string }>(daemon.recordDir,
+      name => name.startsWith("gh-") && !name.startsWith("gh-patch-"))
+      .filter(({ argv, cwd }) => cwd === session.cwd && argv[0] === "pr" && argv[1] === "list"
+        && argvValue(argv, "--head") === pr.headRefName && argvValue(argv, "--state") === state);
+    const sessionPrUrl = async () =>
+      (await api<Array<typeof session>>(daemon, "/api/sessions")).find(item => item.id === sessionId)?.prUrl ?? null;
+    const recordedPolls = manualRecheck ? branchLookups("all").length : 0;
+    writeGhPullRequests(daemon.home, [{ ...pr, ...(manualRecheck ? { openListOnly: true } : { reviewError: true }) }]);
+    if (manualRecheck) {
+      await expect.poll(() => branchLookups("all").length, { timeout: 45_000 }).toBeGreaterThan(recordedPolls);
+      expect(await sessionPrUrl()).toBeNull();
+      expect(branchLookups("open")).toHaveLength(0);
+    } else {
+      await expect.poll(sessionPrUrl, { timeout: 45_000 }).toBe(pr.url);
+    }
+    await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+    const card = dashboard.locator("article.wf-run-action");
+    const recheck = dashboard.getByRole("button", { name: "Recheck pull request" });
+    await expect(recheck).toBeVisible();
+    await expect(card).toContainText("Next: Mission Control verifies the pull request.");
+    const waiting = await detail();
+    const attempt = waiting.attempts.find(item => item.sessionAction);
+    expect(attempt).toMatchObject({ state: "waiting" });
+    expect(waiting.summary.round).toBe(1);
+    expect(waiting.run.status).toBe("waiting_for_action");
+    expect(await api(daemon, "/api/inspector/prs")).toEqual([]);
+    if (manualRecheck) {
+      await expect(recheck).toBeInViewport();
+      await shoot(dashboard, "31-manual-recheck-waiting", true);
+    } else if (!otherCheckout) {
+      await shoot(dashboard, "28-recheck-external-pr");
+    }
+    await recheck.click();
+    await expect.poll(async () => (await detail()).events.filter(event => event.kind === "pull_request_recheck_requested"))
+      .toMatchObject([{ payload: { attemptId: attempt!.id } }]);
+
+    if (manualRecheck) {
+      await expect.poll(() => branchLookups("open").map(({ argv }) => argvValue(argv, "--json")), {
+        message: "manual recheck requests only the candidate URL and state",
+      }).toEqual(["url,state"]);
+    } else {
+      expect((await detail()).run.status).toBe("waiting_for_action");
+      expect(await api(daemon, "/api/inspector/prs")).toEqual([]);
+      // GitHub recovers. The existing observer picks up the PR without another click or a hook.
+      writeGhPullRequests(daemon.home, [pr]);
+    }
+    await expect.poll(async () => (await detail()).run.status, { timeout: 45_000 }).toBe("completed");
+    await expect(card.getByRole("link", { name: "#2126" })).toHaveAttribute("href", pr.url);
+    if (otherCheckout) {
+      expect(git("rev-parse", "HEAD")).toBe(reviewedHead);
+      await expect(card).toContainText("PR opened with warning");
+    } else {
+      await expect(card).not.toContainText("PR opened with warning");
+    }
+    await expect(recheck).toBeHidden();
+    const final = await detail();
+    expect(final.summary.round).toBe(waiting.summary.round);
+    expect(final.attempts.filter(item => item.sessionAction)).toMatchObject([{
+      id: attempt!.id, submissionId: attempt!.submissionId, state: "completed", output: {
+        expectation: { pullRequestUrl: pr.url, expectedHeadOid: head, acceptedContentTreeOid: reviewedTree },
+        ...(!otherCheckout ? { warnings: [] } : {}),
+      },
+    }]);
+    expect(final.deliveries.filter(delivery => delivery.kind === "session_action")).toHaveLength(1);
+    if (manualRecheck) {
+      expect(branchLookups("open")).toHaveLength(1);
+      await shoot(dashboard, "32-manual-recheck-completed", true);
+    } else {
+      await shoot(dashboard, otherCheckout ? "30-external-pr-other-checkout-completed" : "29-external-pr-completed");
+    }
+    return;
+  }
 
   if (existingPrInspector) {
     await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
@@ -419,8 +545,8 @@ for (const scenario of ["unobserved", "merged", "operator", "no_change", "missin
   await expect(card).toBeVisible();
   await expect(card).toContainText("Awaiting PR");
 
-  let expectedOwner = "Next: the session must open or identify the pull request.";
-  let expectedReason = "Waiting for a pull request";
+  let expectedOwner = "Next: Mission Control verifies the pull request.";
+  let expectedReason = "Waiting for an open pull request";
   if (scenario === "operator") {
     const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
     const asked = await fetch(`${daemon.baseURL}/mcp/reviews`, {

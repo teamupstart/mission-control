@@ -1,18 +1,35 @@
 import type { PullRequestDraft } from "@shared/pull-request-writing.ts";
-import { fetchIssueCommentPage, fetchPr, parsePrUrl } from "../inspector/github.ts";
+import { fetchIssueCommentPage, fetchPr, parsePrUrl, type PrSnapshot } from "../inspector/github.ts";
 import type { PullRequestPublicationBase } from "../stacking/lineage.ts";
+import { FULL_SHA } from "./commit-id.ts";
 
 const attachment = /^!\[[^\]\r\n]+\]\(https:\/\/github\.com\/user-attachments\/assets\/[\w-]+\)$/;
 const normalized = (text: string) => text.replaceAll("\r\n", "\n").trimEnd();
 
 export interface PullRequestPublicationSource { branch: string; repository: string; head: string }
+export type PullRequestReadbackResult =
+  | { kind: "verified"; headOid: string; observedAt: number }
+  | { kind: "unavailable" | "failed"; detail: string };
+interface PullRequestSourceBranch { headRefName: string | null; headRepository?: string | null }
 
-export function publicationSourceMatches(source: PullRequestPublicationSource, pr: {
+const unavailable: PullRequestReadbackResult = {
+  kind: "unavailable",
+  detail: "GitHub could not confirm the reviewed pull request content on the adopted head.",
+};
+
+export function publicationBranchMatches(source: Pick<PullRequestPublicationSource, "branch" | "repository">,
+  pr: PullRequestSourceBranch): boolean {
+  return pr.headRefName === source.branch && pr.headRepository?.toLowerCase() === source.repository;
+}
+
+export function publicationSourceMatches(source: PullRequestPublicationSource, pr: PullRequestSourceBranch & {
   headSha: string | null;
-  headRefName: string | null;
-  headRepository?: string | null;
 }): boolean {
-  return pr.headSha === source.head && pr.headRefName === source.branch && pr.headRepository?.toLowerCase() === source.repository;
+  return pr.headSha === source.head && publicationBranchMatches(source, pr);
+}
+
+export function publicationTreeMatches(pr: Pick<PrSnapshot, "headSha" | "headTreeOid">, reviewedTree: string | null | undefined): boolean {
+  return typeof reviewedTree === "string" && FULL_SHA.test(pr.headSha) && pr.headTreeOid === reviewedTree;
 }
 
 export function publicationBaseMatches(base: PullRequestPublicationBase, actual: string | null | undefined,
@@ -29,39 +46,44 @@ function matchesMarkdown(planned: string, published: string, withAttachments: bo
   return actual.startsWith(prefix) && actual.slice(prefix.length).trim().split(/\n+/).every(line => attachment.test(line));
 }
 
-/** Compare the reviewed content to the adopted PR on the checked head. */
-export async function pullRequestReadbackProblem(
+/** Read the draft back on the adopted head or a head that proves the same reviewed tree. */
+export async function readPullRequestPublication(
   draft: PullRequestDraft, url: string, source: PullRequestPublicationSource, base: PullRequestPublicationBase,
-  read = fetchPr, readComments = fetchIssueCommentPage,
-): Promise<string | null> {
+  reviewedTree?: string | null,
+): Promise<PullRequestReadbackResult> {
   const identity = parsePrUrl(url);
-  const unavailable = "GitHub could not confirm the reviewed pull request content on the adopted head.";
-  if (!identity || `${identity.owner}/${identity.repo}`.toLowerCase() !== source.repository) return unavailable;
+  if (!identity || `${identity.owner}/${identity.repo}`.toLowerCase() !== source.repository) {
+    return { kind: "failed", detail: "GitHub could not confirm the reviewed repository of the pull request." };
+  }
   const { owner, repo, number } = identity;
   const { checkout, candidate } = draft;
-  const result = await read(checkout, owner, repo, number, candidate.comment !== undefined);
+  const result = await fetchPr(checkout, owner, repo, number, candidate.comment !== undefined);
+  const observedAt = Date.now();
   const pr = result.value;
-  if (!result.ok || !pr || pr.state === "CLOSED") return unavailable;
-  if (!publicationSourceMatches(source, pr)) {
-    return "GitHub could not confirm the reviewed repository, source branch, and head of the pull request.";
+  if (!result.ok || !pr) return unavailable;
+  if (pr.state === "CLOSED") return { kind: "failed", detail: "The reviewed pull request is closed." };
+  if (!publicationBranchMatches(source, pr) || (source.head !== pr.headSha && !publicationTreeMatches(pr, reviewedTree))) {
+    return { kind: "failed", detail: "GitHub could not confirm the reviewed repository, source branch, and head of the pull request." };
   }
   if (!publicationBaseMatches(base, pr.baseRefName, pr.defaultBranch)) {
-    return "GitHub could not confirm the intended base of the reviewed pull request.";
+    return { kind: "failed", detail: "GitHub could not confirm the intended base of the reviewed pull request." };
   }
   if (pr.title !== candidate.title || !matchesMarkdown(candidate.body, pr.body, candidate.attachments === "body")) {
-    return "The published title or body differs from the reviewed pull request draft.";
+    return { kind: "failed", detail: "The published title or body differs from the reviewed pull request draft." };
   }
-  if (candidate.comment === undefined) return null;
+  const verified = { kind: "verified", headOid: pr.headSha, observedAt } as const;
+  if (candidate.comment === undefined) return verified;
 
   let page = pr.issueComments;
   for (let count = 0; count < 3 && page && !page.error; count++) {
-    if (page.comments.some(comment => matchesMarkdown(candidate.comment!, comment.body, candidate.attachments === "comment"))) return null;
-    if (!page.pageInfo.hasNextPage) return "GitHub does not contain the reviewed pull request comment.";
+    if (page.comments.some(comment => matchesMarkdown(candidate.comment!, comment.body, candidate.attachments === "comment"))) return verified;
+    if (!page.pageInfo.hasNextPage) return { kind: "failed", detail: "GitHub does not contain the reviewed pull request comment." };
     const after = page.pageInfo.endCursor;
     if (!after || count === 2) break;
-    const next = await readComments(checkout, owner, repo, number, after);
-    if (!next.ok) break;
+    const next = await fetchIssueCommentPage(checkout, owner, repo, number, after);
+    if (!next.ok) return unavailable;
     page = next.value;
   }
-  return "GitHub could not confirm the reviewed pull request comment within the read-back limit.";
+  if (page?.error) return unavailable;
+  return { kind: "failed", detail: "GitHub could not confirm the reviewed pull request comment within the read-back limit." };
 }

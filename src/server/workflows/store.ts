@@ -6321,6 +6321,10 @@ export class WorkflowStore {
         latestAttempts.set(attempt.nodeId, attempt);
       }
       const attempts = [...latestAttempts.values()];
+      const recoveryBinding = {
+        state: z.enum(WORKFLOW_BINDING_STATES).parse(row.binding_state),
+        sessionId: typeof row.session_id === "string" ? row.session_id : null,
+      };
       const activePersonaAttempts = attempts.filter((attempt) =>
         attempt.persona && ["queued", "running", "retry_wait"].includes(attempt.state));
       const activeSessionActionAttempts = attempts.filter((attempt) =>
@@ -6386,8 +6390,8 @@ export class WorkflowStore {
           status: run.status,
           phase: run.currentPhase,
           bindingId: run.bindingId,
-          bindingState: z.enum(WORKFLOW_BINDING_STATES).parse(row.binding_state),
-          sessionId: typeof row.session_id === "string" ? row.session_id : null,
+          bindingState: recoveryBinding.state,
+          sessionId: recoveryBinding.sessionId,
           external: (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(run.triggerSource)
             && externalOwnsReview(readDeliveryMode(row.binding_delivery_mode), run.currentPhase, row.latest_trigger_source === run.triggerSource),
           externalDecisionRefresh,
@@ -6409,6 +6413,7 @@ export class WorkflowStore {
           recoverableInspectorFeedback: this.recoverableInspectorFeedback(run) !== null,
           recoverableSessionAction: this.recoverableLostSessionAction(run) !== null,
           redeliverableSessionAction: this.recoverableRefusedSessionAction(run) !== null,
+          recheckablePullRequest: this.sessionActionPullRequestRecheck(run, { attempts, binding: recoveryBinding })?.kind === "available",
         }),
         // `MAX(s.round)` and never a count of submissions: a repair round may now hold
         // several evidence segments, so counting rows would inflate the number the repair
@@ -10689,6 +10694,22 @@ export class WorkflowStore {
             ORDER BY a.created_at ASC, a.id ASC`,
         ).all();
     return (rows as unknown[]).map(parseWorkflowNodeAttemptRow);
+  }
+
+  sessionActionPullRequestRecheck(
+    run: WorkflowRunMetadata,
+    options: { attempts?: readonly WorkflowNodeAttempt[]; attemptId?: string; binding?: Pick<WorkflowBinding, "state" | "sessionId"> } = {},
+  ): { kind: "available"; attemptId: string } | { kind: "session_unavailable" } | null {
+    if (run.status !== "waiting_for_action" || run.currentPhase !== "session_action") return null;
+    const attempt = (options.attempts ?? this.listWaitingActionAttempts(run.id)).find(attempt =>
+      (!options.attemptId || attempt.id === options.attemptId) && attempt.state === "waiting"
+      && attempt.sessionAction?.completion.kind === "pull_request"
+      && this.sessionActionState(attempt)?.wait === "awaiting_pull_request");
+    if (!attempt) return null;
+    const binding = options.binding ?? this.getBinding(run.bindingId);
+    return binding?.sessionId && binding.state === "active"
+      ? { kind: "available", attemptId: attempt.id }
+      : { kind: "session_unavailable" };
   }
 
   /**

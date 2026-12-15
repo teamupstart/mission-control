@@ -4,7 +4,7 @@ import {
   type PullRequestDraft, type PullRequestDraftScope, type PullRequestReviewBase, type PullRequestWritingReadSchema,
   type PullRequestWritingReadResultSchema, type StagePullRequestDraft,
 } from "@shared/pull-request-writing.ts";
-import type { Session } from "@shared/types.ts";
+import type { PrState, Session } from "@shared/types.ts";
 import type { PullRequestEditTarget } from "@shared/pr-command.mjs";
 import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import { workflowInspectorGate } from "@shared/workflow-lifecycle.ts";
@@ -21,6 +21,7 @@ import {
 import { writingDigest } from "../pull-request-writing-digest.ts";
 import { pullRequestWrapperProblem } from "../skills/invoke.ts";
 import { checkoutGitHubOrigin } from "../github/repository.ts";
+import { queryUniqueOpenPrUrl } from "../pr.ts";
 import { captureWorktreeTree } from "../git/worktree-tree.ts";
 import { getInspectorPrForTarget } from "../db.ts";
 import { fetchPr, parsePrUrl } from "../inspector/github.ts";
@@ -32,7 +33,10 @@ import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { readWorkflowRepositoryHead, workflowCheckoutPath, type WorkflowRepositoryHead } from "./context.ts";
 import { readUnchangedRepository, unchangedRepositoryMatchesEvidence, type UnchangedRepositoryProof } from "./unchanged-repository.ts";
 import { capturedHead, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
-import { publicationBaseMatches, publicationSourceMatches, pullRequestReadbackProblem } from "./pull-request-readback.ts";
+import {
+  publicationBaseMatches, publicationBranchMatches, publicationSourceMatches, publicationTreeMatches,
+  readPullRequestPublication, type PullRequestReadbackResult,
+} from "./pull-request-readback.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { PullRequestCandidateCheckout, WorkflowStore } from "./store.ts";
 import type { SessionActionSnapshot, WorkflowBinding, WorkflowContextSnapshot, WorkflowDelivery, WorkflowRun, WorkflowSubmission, WorkflowVersion } from "@shared/workflow.ts";
@@ -70,6 +74,29 @@ interface PublicationHandoff {
   binding: WorkflowBinding;
   submission: WorkflowSubmission;
   deliveryId: string;
+}
+
+type KnownPublicationTarget =
+  | { kind: "gate"; key: string }
+  | { kind: "poll"; key: string | null; state: PrState; headSha: string | null; observedAt: number };
+type PublicationAdoptionPolicy =
+  | { kind: "session_request"; url: string }
+  | { kind: "branch_lookup"; stillWaiting: () => boolean };
+
+function matchesOpenTarget(known: KnownPublicationTarget, targetKey: string): boolean {
+  return known.key === targetKey && (known.kind === "gate" || known.state === "open");
+}
+
+function permitsAdoption(
+  known: KnownPublicationTarget | null, targetKey: string, policy: PublicationAdoptionPolicy,
+  initial: KnownPublicationTarget | null,
+): boolean {
+  if (!known || matchesOpenTarget(known, targetKey)) return true;
+  // A fresh branch lookup can supersede a hint for a different PR or a cached
+  // closure of this candidate. A new closure of the candidate takes precedence.
+  return policy.kind === "branch_lookup" && known.kind === "poll"
+    && initial?.kind === "poll" && initial.key === known.key && initial.state === known.state
+    && (known.key !== targetKey || (known.state === "closed" && initial.observedAt === known.observedAt));
 }
 
 type IssuedPullRequestScope = PullRequestDraftScope & { episode: string };
@@ -212,13 +239,18 @@ export class WorkflowPullRequestWriting {
     }
   }
 
-  private knownPublicationTarget(session: Session, { scope, run }: PublicationHandoff, branch: string | null | undefined) {
+  private knownPublicationTarget(session: Session, { scope, run }: PublicationHandoff, branch: string | null | undefined): KnownPublicationTarget | null {
     const gate = workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
-    if (gate?.prKey) return { key: gate.prKey.toLowerCase() };
-    const observation = scope.repoSlot === "repo-01" ? this.registry.prObservationFor(session.id) : null;
+    if (gate?.prKey) return { kind: "gate", key: gate.prKey.toLowerCase() };
+    return this.polledPublicationTarget(session.id, scope, branch);
+  }
+
+  private polledPublicationTarget(sessionId: string | null, scope: IssuedPullRequestScope, branch: string | null | undefined):
+    Extract<KnownPublicationTarget, { kind: "poll" }> | null {
+    const observation = sessionId && scope.repoSlot === "repo-01" ? this.registry.prObservationFor(sessionId) : null;
     if (!branch || observation?.branch !== branch || observation.episodeId !== scope.episode) return null;
-    const key = observation.state === "open" ? parsePrUrl(observation.url)?.key.toLowerCase() ?? null : null;
-    return { key };
+    const key = parsePrUrl(observation.url)?.key.toLowerCase() ?? null;
+    return { kind: "poll", key, state: observation.state, headSha: observation.headSha, observedAt: observation.observedAt };
   }
 
   private publicationForScope(binding: WorkflowBinding, scope: IssuedPullRequestScope, reviewedBase?: PullRequestReviewBase): PublicationCheckout {
@@ -330,20 +362,36 @@ export class WorkflowPullRequestWriting {
     return { base: probe.publication?.selection, probe };
   }
 
-  async readbackProblem(run: WorkflowRun, binding: WorkflowBinding, submission: WorkflowSubmission, draft: PullRequestDraft,
-    url: string, head: string | null) {
+  async readback(run: WorkflowRun, binding: WorkflowBinding, submission: WorkflowSubmission, draft: PullRequestDraft,
+    url: string, head: string | null, reviewedTree?: string | null): Promise<PullRequestReadbackResult> {
     const branch = WorkflowContextSnapshotSchema.safeParse(submission.context).data?.session.branch;
     const pin = this.forRun(run, binding);
-    if (!pin) return "The issued pull request checkout could not be recovered for this review.";
+    if (!pin) return { kind: "failed", detail: "The issued pull request checkout could not be recovered for this review." };
     const pinnedScope = { ...draft, episode: pin.episode };
     const reviewedBase = snapshotBase(submission);
     const publication = this.publicationCheckout(binding, reviewedBase, pinnedScope);
-    if (!publication) return "The issued pull request checkout could not be recovered for this review.";
+    if (!publication) return { kind: "failed", detail: "The issued pull request checkout could not be recovered for this review." };
     const repository = await checkoutGitHubOrigin(publication.scope.checkout);
-    if (!branch || !repository || !head) return "The reviewed repository, source branch, or pushed head could not be recovered.";
-    const problem = await pullRequestReadbackProblem(draft, url, { branch, repository, head }, publication.target.base);
-    return isDeepStrictEqual(publication, this.publicationCheckout(binding, reviewedBase, pinnedScope))
-      ? problem : "The pull request checkout or intended base changed during verification. Verify the publication again.";
+    if (!branch || !repository || !head) {
+      return { kind: "failed", detail: "The reviewed repository, source branch, or pushed head could not be recovered." };
+    }
+    const readStartedAt = Date.now();
+    const result = await readPullRequestPublication(draft, url, { branch, repository, head }, publication.target.base, reviewedTree);
+    if (!isDeepStrictEqual(publication, this.publicationCheckout(binding, reviewedBase, pinnedScope))) {
+      return { kind: "failed", detail: "The pull request checkout or intended base changed during verification. Verify the publication again." };
+    }
+    if (result.kind !== "verified" || result.headOid === head) return result;
+    // A newer observation can supersede the head read before draft and comment verification finished.
+    const target = parsePrUrl(url);
+    const poll = this.polledPublicationTarget(binding.sessionId, publication.scope, branch);
+    const adopted = target && getInspectorPrForTarget(repository, target.number);
+    if ((poll && poll.key === target?.key.toLowerCase() && poll.observedAt >= readStartedAt
+        && (poll.state !== "open" || (poll.headSha && poll.headSha !== result.headOid)))
+      || (adopted?.observedAt != null && adopted.observedAt >= readStartedAt
+        && (adopted.state === "closed" || (adopted.observedHeadSha && adopted.observedHeadSha !== result.headOid)))) {
+      return { kind: "unavailable", detail: "The pull request changed during verification." };
+    }
+    return result;
   }
 
   async currentEditPublicationHandoff(session: Session, checkout: string, target: PullRequestEditTarget) {
@@ -384,16 +432,15 @@ export class WorkflowPullRequestWriting {
     const known = this.knownPublicationTarget(liveSession, current, branch);
     const sameRepository = adopted.repoRoot && canonicalWorktreePath(adopted.repoRoot) === scope.repoRoot;
     const sameCheckout = adopted.cwd && canonicalWorktreePath(adopted.cwd) === scope.checkout;
-    if (known ? known.key !== targetKey : !sameRepository && !sameCheckout) return null;
+    if (known ? !matchesOpenTarget(known, targetKey) : !sameRepository && !sameCheckout) return null;
     const { target: { base } } = this.publicationForScope(binding, scope, snapshotBase(submission));
     return publicationBaseMatches(base, adopted.baseRefName, adopted.observedDefaultBranch) ? current : null;
   }
 
   /** An externally opened PR can join the adoption ledger only after the handoff proves its target. */
-  private async verifyExistingPullRequest(session: Session, handoff: PublicationHandoff, url: string): Promise<PublicationHandoff> {
-    const target = parsePrUrl(url);
+  private async verifyExistingPullRequest(session: Session, handoff: PublicationHandoff,
+    policy: PublicationAdoptionPolicy): Promise<PublicationHandoff> {
     const refuse = () => new PullRequestDraftError("The existing pull request could not be verified on this handoff's reviewed branch, head, and intended base.");
-    if (!target || !Number.isSafeInteger(target.number)) throw refuse();
     const { run, binding, submission, scope } = handoff;
     const repoSlot = scope.repoSlot;
     const pinned = this.forRun(run, binding);
@@ -402,27 +449,33 @@ export class WorkflowPullRequestWriting {
     const context = WorkflowContextSnapshotSchema.safeParse(submission.context);
     if (!context.success || !context.data.session.branch) throw refuse();
 
-    const repository = `${target.owner}/${target.repo}`.toLowerCase();
-    const targetKey = `${repository}#${target.number}`;
     const branch = context.data.session.branch;
+    const lookupStartedAt = Date.now();
     const known = this.knownPublicationTarget(session, handoff, branch);
-    if (known && known.key !== targetKey) throw refuse();
     const reviewedBase = snapshotBase(submission);
     const intendedBase = this.publicationForScope(binding, scope, reviewedBase).target.base;
     if (intendedBase.kind === "unknown") throw refuse();
+    const url = policy.kind === "session_request" ? policy.url
+      : await queryUniqueOpenPrUrl(scope.checkout, branch, intendedBase.kind === "branch" ? intendedBase.name : undefined);
+    const target = url ? parsePrUrl(url) : null;
+    if (!target || !Number.isSafeInteger(target.number)) throw refuse();
+    const repository = `${target.owner}/${target.repo}`.toLowerCase();
+    const targetKey = `${repository}#${target.number}`;
+    if (!permitsAdoption(known, targetKey, policy, known)) throw refuse();
 
     const [origin, checkoutHead] = await Promise.all([
       checkoutGitHubOrigin(scope.checkout), readWorkflowRepositoryHead(scope.checkout),
     ]);
     if (origin !== repository || checkoutHead?.branch !== branch || !checkoutHead.headOid) throw refuse();
-    const [match, proof] = await Promise.all([
-      fetchPr(scope.checkout, target.owner, target.repo, target.number),
-      checkoutMatchesReviewedHead(scope.checkout, context.data.evidence, checkoutHead.headOid),
-    ]);
+    const match = await fetchPr(scope.checkout, target.owner, target.repo, target.number);
     const pr = match.value;
-    if (!proof || !match.ok || !pr || pr.state !== "OPEN"
-      || !publicationSourceMatches({ branch, repository, head: checkoutHead.headOid }, pr)
+    if (!match.ok || !pr || pr.state !== "OPEN"
+      || !publicationBranchMatches({ branch, repository }, pr)
       || !publicationBaseMatches(intendedBase, pr.baseRefName, pr.defaultBranch)) throw refuse();
+    const matchesReviewedContent = pr.headSha === checkoutHead.headOid
+      ? await checkoutMatchesReviewedHead(scope.checkout, context.data.evidence, checkoutHead.headOid)
+      : publicationTreeMatches(pr, workflowPublicationTree(context.data.evidence));
+    if (!matchesReviewedContent) throw refuse();
 
     const [latestHead, latestOrigin] = await Promise.all([
       readWorkflowRepositoryHead(scope.checkout), checkoutGitHubOrigin(scope.checkout),
@@ -435,16 +488,35 @@ export class WorkflowPullRequestWriting {
     const publication = this.publicationForScope(current.binding, current.scope, reviewedBase);
     if (!isDeepStrictEqual(publication.target.base, intendedBase)) throw refuse();
     const latestTarget = this.knownPublicationTarget(liveSession, current, branch);
-    if (latestTarget && latestTarget.key !== targetKey) throw refuse();
+    if (!permitsAdoption(latestTarget, targetKey, policy, known)) throw refuse();
+    // A poll read while the lookup was in flight can invalidate the verified head.
+    if (latestTarget?.kind === "poll" && latestTarget.key === targetKey && latestTarget.observedAt >= lookupStartedAt
+      && latestTarget.headSha && latestTarget.headSha !== pr.headSha) throw refuse();
 
     const task = this.registry.taskForSession(liveSession.id, liveSession.cwd);
     const lineage = task?.stackPrUrl && publication.target.stackParentTaskId
       ? { task, episodeId: scope.episode } : null;
+    if (policy.kind === "branch_lookup" && !policy.stillWaiting()) throw refuse();
     if (!adoptVerifiedPr(`https://github.com/${repository}/pull/${target.number}`, {
       sessionId: session.id, noteKey: binding.noteKey,
       cwd: binding.sessionCwd ?? scope.checkout, repoRoot: binding.sessionRepoRoot ?? scope.repoRoot,
     }, pr, Date.now(), lineage)) throw refuse();
     return current;
+  }
+
+  /** Resolve a sole branch candidate, then verify the delivered publication contract. */
+  async adoptBranchPullRequest(session: Session, binding: WorkflowBinding, deliveryId: string,
+    stillWaiting: () => boolean): Promise<boolean> {
+    try {
+      const slot = this.repositorySlotForBinding(session, binding);
+      const handoff = slot && this.currentPublicationHandoff(session, slot);
+      if (!handoff || handoff.binding.id !== binding.id || handoff.deliveryId !== deliveryId) return false;
+      await this.verifyExistingPullRequest(session, handoff, { kind: "branch_lookup", stillWaiting });
+      return true;
+    } catch (error) {
+      if (error instanceof PullRequestDraftError) return false;
+      throw error;
+    }
   }
 
   async read(session: Session, input: z.infer<typeof PullRequestWritingReadSchema>): Promise<z.infer<typeof PullRequestWritingReadResultSchema>> {
@@ -458,7 +530,9 @@ export class WorkflowPullRequestWriting {
       if (!handoff) throw new PullRequestDraftError("No current reviewed pull request handoff was delivered for this repository.");
       const baseProblem = this.publicationBaseProblem(handoff);
       if (baseProblem) throw new PullRequestDraftError(baseProblem);
-      if (input.pullRequestUrl) handoff = await this.verifyExistingPullRequest(session, handoff, input.pullRequestUrl);
+      if (input.pullRequestUrl) {
+        handoff = await this.verifyExistingPullRequest(session, handoff, { kind: "session_request", url: input.pullRequestUrl });
+      }
       const { run, binding, submission, scope } = handoff;
       const pinned = this.forRun(run, binding);
       if (pinned) this.requireScope(pinned, scope);

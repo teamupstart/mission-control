@@ -1,4 +1,5 @@
 import { PullRequestDraftPreflightUnavailable, ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
+import type { PullRequestReadbackResult } from "./pull-request-readback.ts";
 import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { openCheckoutWatch } from "./checkout-watch.ts";
@@ -3541,7 +3542,8 @@ export class WorkflowManager {
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
     const existingEvent = this.store.listEvents(run.id).find((event) =>
       (event.kind === "manual_infrastructure_retry" || event.kind === "manual_command_retry"
-        || event.kind === "session_action_rechecked" || event.kind === "session_action_redelivery_armed") &&
+        || event.kind === "session_action_rechecked" || event.kind === "session_action_redelivery_armed"
+        || event.kind === "pull_request_recheck_requested") &&
       event.payload &&
       !Array.isArray(event.payload) &&
       typeof event.payload === "object" &&
@@ -3550,6 +3552,17 @@ export class WorkflowManager {
     if (!submission) return { ok: false, reason: "not_found", message: "The run has no submission" };
     if (existingEvent) {
       return { ok: true, value: { run, submission }, idempotent: true };
+    }
+    const pullRequest = this.store.sessionActionPullRequestRecheck(run, { attemptId: input.nodeAttemptId });
+    if (pullRequest?.kind === "session_unavailable") {
+      return { ok: false, reason: "session_unavailable", message: "The pull request action has no active session binding" };
+    }
+    if (pullRequest?.kind === "available") {
+      this.store.appendEvent(run.id, "pull_request_recheck_requested", {
+        requestId: input.requestId, attemptId: pullRequest.attemptId,
+      }, now);
+      this.scheduleSessionActionObservation(pullRequest.attemptId, now, true);
+      return { ok: true, value: { run, submission } };
     }
     // A session action blocked only because its session was away is re-checked in place, not
     // retried as a new attempt: nothing failed, so there is nothing to run again and no round
@@ -6929,12 +6942,16 @@ export class WorkflowManager {
         const publication = reviewed ? this.pullRequestWriting.reviewed(run, binding, reviewed) : null;
         const checkout = reviewed ? this.pullRequestWriting.reviewedPublicationCheckout(binding, reviewed) : null;
         const base = checkout?.target.base;
-        problem = base?.kind === "unknown" ? "Confirm the intended pull request base before publishing."
-          : reviewed && publication?.kind === "reviewed"
-          ? await this.pullRequestWriting.readbackProblem(run, binding, reviewed, publication.draft, state.prUrl, state.observedHeadSha)
-          : base && (base.kind === "branch" || checkout?.selection.kind === "stacked")
+        if (base?.kind === "unknown") {
+          problem = "Confirm the intended pull request base before publishing.";
+        } else if (reviewed && publication?.kind === "reviewed") {
+          const readback = await this.pullRequestWriting.readback(run, binding, reviewed, publication.draft, state.prUrl, state.observedHeadSha);
+          problem = readback.kind === "verified" ? null : readback.detail;
+        } else {
+          problem = base && (base.kind === "branch" || checkout?.selection.kind === "stacked")
             && !publicationBaseMatches(base, ledger.baseRefName, ledger.observedDefaultBranch)
             ? "GitHub could not confirm the reviewed pull request base." : null;
+        }
       } catch (error) {
         if (error instanceof ReviewedPullRequestBaseChanged) {
           if (this.store.latestSubmissionIdentity(run.id)?.id === submission.id
@@ -8419,6 +8436,7 @@ export class WorkflowManager {
     attemptId: string,
     sessions: Session[],
     now: number,
+    recheckPullRequest = false,
   ): Promise<void> {
     const resolved = this.resolveSessionAction(attemptId);
     if (!resolved) return;
@@ -8558,19 +8576,26 @@ export class WorkflowManager {
         unchangedRepositoryProblem = error instanceof Error ? error.message : "Repository publication proof could not be read.";
       }
     }
-    const adoptedPullRequests = await this.adoptedPullRequestsForAction(
+    let adoptedPullRequests = await this.adoptedPullRequestsForAction(
       anchor.deliveredAt, repository, acceptedContentTreeOid !== null, now,
     );
     // Git reads may outlive an entire active turn or another proof observation. Only the
     // still-current observation may advance the action, especially to a terminal block.
-    const current = this.resolveSessionAction(attempt.id);
-    const currentSession = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
-    if (!current || current.binding.state !== "active" || current.binding.sessionId !== binding.sessionId
-      || JSON.stringify(current.state) !== JSON.stringify(state)
-      || !currentSession || currentSession.lastActivity !== session.lastActivity
-      || currentSession.state !== session.state || noteKeyFor(currentSession) !== anchor.noteKey) return;
+    const currentObservation = () => {
+      const current = this.resolveSessionAction(attempt.id);
+      const live = this.registry.getSession(session.id);
+      return current && current.binding.state === "active" && current.binding.sessionId === session.id
+        && JSON.stringify(current.state) === JSON.stringify(state)
+        && live && live.lastActivity === session.lastActivity
+        && live.state === session.state && noteKeyFor(live) === anchor.noteKey
+        ? { binding: current.binding, session: live } : null;
+    };
+    const current = currentObservation();
+    if (!current) return;
+    const questionPending = (live: Session) => awaitsOperator(live, this.registry.sessionList())
+      || this.registry.completionHeldByQuestion(live);
     // Discovery dialogs and pending reviews can change without lifecycle activity.
-    if (awaitsOperator(currentSession, this.registry.sessionList()) || this.registry.completionHeldByQuestion(currentSession)) {
+    if (questionPending(current.session)) {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
@@ -8596,7 +8621,7 @@ export class WorkflowManager {
     const proofRetryStartedAt = snapshot.completion.kind === "pull_request"
       ? state.wait === "awaiting_proof" ? state.settledAt ?? now : now
       : undefined;
-    const decision = sessionActionAdapter(snapshot.completion.kind).decide({
+    const decide = () => sessionActionAdapter(snapshot.completion.kind).decide({
       snapshot,
       session,
       anchorTranscriptBytes: anchor.transcriptBytes,
@@ -8612,6 +8637,25 @@ export class WorkflowManager {
       unchangedRepository: publicationProbe?.proof ?? null,
       unchangedRepositoryProblem,
     });
+    let decision = decide();
+    if (snapshot.completion.kind === "pull_request" && decision.kind === "waiting" && repository?.branch) {
+      // The poll can wake discovery, but its preferred PR is only a hint. Both observation
+      // and manual recovery require a sole branch candidate on the intended base.
+      const observed = this.observedGateCandidate(current.binding, current.session);
+      const stillWaiting = () => {
+        const live = currentObservation();
+        return live !== null && !questionPending(live.session);
+      };
+      if ((recheckPullRequest || (observed && !observed.resolved)) && stillWaiting()
+        && await this.pullRequestWriting.adoptBranchPullRequest(current.session, current.binding, delivery.id, stillWaiting)) {
+        adoptedPullRequests = await this.adoptedPullRequestsForAction(
+          anchor.deliveredAt, repository, acceptedContentTreeOid !== null, now,
+        );
+        decision = decide();
+        this.registry.refreshInspections();
+      }
+      if (!stillWaiting()) return;
+    }
     if (decision.kind === "blocked") {
       this.blockSessionAction(attempt.id, decision.code, decision.detail, now);
       return;
@@ -8623,35 +8667,41 @@ export class WorkflowManager {
       return;
     }
     const publication = decision.continuationExpectation;
+    let expectation = publication;
     if (publication.kind === "pull_request") {
-      let problem: string | null;
+      let readback: PullRequestReadbackResult | null;
       try {
         const reviewed = this.pullRequestWriting.reviewed(run, binding, submission);
         if (reviewed.kind === "unchanged") {
           this.blockSessionAction(attempt.id, "capture_failed", "The reviewed checkout had no changes to publish. Capture a fresh review.", now);
           return;
         }
-        problem = reviewed.kind === "reviewed"
-          ? await this.pullRequestWriting.readbackProblem(run, binding, submission, reviewed.draft, publication.pullRequestUrl, publication.expectedHeadOid) : null;
-      } catch (error) { problem = String(error); }
-      const fresh = this.resolveSessionAction(attempt.id);
-      const freshSession = this.registry.getSession(session.id);
-      if (!fresh || JSON.stringify(fresh.state) !== JSON.stringify(state)
-          || !freshSession || freshSession.lastActivity !== session.lastActivity) return;
-      if (reportBucket(freshSession, this.registry.sessionList()) === "needs-you"
-          || this.registry.completionHeldByQuestion(freshSession)) {
+        readback = reviewed.kind === "reviewed"
+          ? await this.pullRequestWriting.readback(run, binding, submission, reviewed.draft,
+            publication.pullRequestUrl, publication.expectedHeadOid, publication.acceptedContentTreeOid) : null;
+      } catch (error) { readback = { kind: "failed", detail: String(error) }; }
+      const fresh = currentObservation();
+      if (!fresh) return;
+      if (questionPending(fresh.session)) {
         this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
         return;
       }
-      if (problem) {
-        this.blockSessionAction(attempt.id, "capture_failed", problem, now);
+      if (readback?.kind === "unavailable") {
+        this.setSessionActionWait(attempt.id, "awaiting_pull_request", {}, now);
         return;
+      }
+      if (readback?.kind === "failed") {
+        this.blockSessionAction(attempt.id, "capture_failed", readback.detail, now);
+        return;
+      }
+      if (readback?.kind === "verified" && readback.headOid !== publication.expectedHeadOid) {
+        expectation = { ...publication, expectedHeadOid: readback.headOid, observedAt: readback.observedAt };
       }
     }
     this.setSessionActionWait(attempt.id, "capturing", {
       pickedUpAt,
       settledAt: now,
-      expectation: decision.continuationExpectation,
+      expectation,
       warnings: decision.warnings ?? [],
     }, now);
     this.publishRun(run.id);
@@ -8671,17 +8721,20 @@ export class WorkflowManager {
     for (const attempt of this.store.listWaitingActionAttempts()) {
       if (!attempt.sessionAction) continue;
       if (!completionWatchesPullRequests(attempt.sessionAction.completion.kind)) continue;
-      const sessions = this.registry.sessionList();
-      this.trackBackgroundTask(
-        this.observeSessionAction(attempt.id, sessions, now).catch((error) => {
-          workflowLog("error", {
-            event: "session_action_observe_failed",
-            call: attempt.id,
-            error: error instanceof Error ? error.name : "unknown",
-          });
-        }),
-      );
+      this.scheduleSessionActionObservation(attempt.id, now);
     }
+  }
+
+  private scheduleSessionActionObservation(attemptId: string, now: number, recheckPullRequest = false): void {
+    this.trackBackgroundTask(
+      this.observeSessionAction(attemptId, this.registry.sessionList(), now, recheckPullRequest).catch((error) => {
+        workflowLog("error", {
+          event: "session_action_observe_failed",
+          call: attemptId,
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      }),
+    );
   }
 
   /**

@@ -113,6 +113,7 @@ export interface WorkflowRecoveryContext {
   /** The block is a session action whose packet was refused, so `retry` re-sends it once with no
    * round spent. See `WorkflowStore.recoverableRefusedSessionAction`. */
   redeliverableSessionAction?: boolean;
+  recheckablePullRequest?: boolean;
 }
 
 export function repositoryCaptureNeedsSpace(run: Pick<WorkflowRun, "status" | "currentPhase" | "gateState">): boolean {
@@ -185,6 +186,11 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   recovery.operations.push("cancel");
   if (!phaseKnown || !c.completionPolicy || c.phase === "judge_repair_limit") return recovery;
   const policy = WORKFLOW_PHASE_RECOVERY[c.phase as WorkflowRunPhase];
+  if (c.recheckablePullRequest) {
+    recovery.operations.push("retry");
+    recovery.primary = "retry";
+    return recovery;
+  }
   const decisionRefresh = c.phase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE || c.externalDecisionRefresh;
   const inspectorOnly = !decisionRefresh && Boolean(c.gate && c.latest?.mode === "inspector_only");
   const withinBudget = c.round <= c.maxRepairRounds;

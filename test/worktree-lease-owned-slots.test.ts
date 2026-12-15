@@ -637,6 +637,22 @@ test("task retention resumes an interrupted lease clean only under a fresh archi
   assert.deepEqual(current.retainedUnder?.omittedPaths, ["saved/tool"]);
   assert.deepEqual(current.retainedUnder?.omittedEnvCopies, [".env.local"]);
   const options = { ownerAuthorized: true, retainedUnder: current.retainedUnder, beforeReset: async () => null };
+  // Ownership matches again. Change only the persisted phase, leaving valid JSON.
+  const progress = onlySlot(restarted).returnCleanupIgnored;
+  assert.ok(progress);
+  const writeProgress = db.prepare("UPDATE worktree_slots SET return_cleanup_ignored = ? WHERE id = ?");
+  writeProgress.run(JSON.stringify({ ...JSON.parse(progress), phase: "unsupported" }), lease.slotId);
+  const malformed = await restarted.release(retry, options);
+  assert.equal(malformed.outcome, "refused");
+  assert.match(malformed.reason, /invalid cleanup inventory/);
+  const held = onlySlot(restarted);
+  assert.deepEqual(held.leaseEnvCopies, [".env.local"]);
+  assert.equal(held.state, "returning");
+  assert.equal(held.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(notes, "utf8"), "archived\n");
+  assert.equal(readFileSync(copy, "utf8"), "FROM=fixture\n");
+  writeProgress.run(progress, lease.slotId);
+
   assert.equal((await restarted.release(retry, { ...options, accountingOnly: true })).outcome, "refused");
   assert.equal((await restarted.release(retry, { ...options, beforeReset: undefined })).outcome, "refused");
   const expired = await restarted.release(retry, { ...options, beforeReset: async () => "archive guard expired" });
@@ -1593,27 +1609,67 @@ for (const timing of ["after collection", "during the last access check", "after
   });
 }
 
-test("task retention checks literal omissions in batches even when the full index exceeds the buffer", async () => {
+async function batchedOmissions() {
   const fixture = repository("lease-owned-retention-index-size-");
-  let probes = 0;
+  mkdirSync(join(fixture.origin, "saved"));
+  const base = advance(fixture, { "saved/tool0": "tracked\n" });
+  const probes: string[][] = [];
   const git = new NativeWorktreeGit(async (command, args, options) => {
     if (args[2] === "ls-files" && args.includes("--cached")) {
-      probes++;
-      // Even the fixture's tracked names exceed this cap. No omitted path is tracked.
-      return run(command, args, { ...options, maxBuffer: 4 });
+      probes.push(args.slice(args.indexOf("--") + 1));
+      // One staged omission fits, but listing the whole index would overflow.
+      return run(command, args, { ...options, maxBuffer: 20 });
     }
     return run(command, args, options);
   });
   const m = manager({ preservePaths: ["saved"] }, { git });
-  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "finished-task:0")).lease;
-  mkdirSync(join(lease.path, "saved"));
+  const lease = leased(await acquire(m, fixture.clone, base, "task", "finished-task:0")).lease;
   for (let i = 0; i < 65; i++) writeFileSync(join(lease.path, "saved", `tool[${i}]`), "keep\n");
+  const target = advance(fixture, { "next.txt": "new default\n" });
   const archive = await collectNativeLocalWork(lease.path, () => m.retentionReturnTarget(fixture.clone, lease));
   assert.equal(archive.kind, "files");
-  assert.equal(archive.retainedUnder?.omittedPaths.length, 65);
-  assert.deepEqual(await m.release(lease, { retainedUnder: archive.retainedUnder }), { outcome: "released" });
-  assert.ok(probes > 1);
+  const { retainedUnder } = archive;
+  assert.ok(retainedUnder);
+  assert.equal(retainedUnder.sha, target);
+  assert.equal(retainedUnder.omittedPaths.length, 65);
+  return { m, lease, retainedUnder, probes, base };
+}
+
+test("task retention checks literal omissions in batches even when the full index exceeds the buffer", async () => {
+  const { m, lease, retainedUnder, probes } = await batchedOmissions();
+  assert.ok(retainedUnder.omittedPaths.includes("saved/tool[0]"));
+  assert.equal(gitIn(lease.path, "ls-files", "--", "saved/tool[0]"), "saved/tool0");
+  assert.deepEqual(await m.release(lease, { retainedUnder }), { outcome: "released" });
+  assert.ok(probes.length > 1);
+  assert.equal(readFileSync(join(lease.path, "saved/tool[0]"), "utf8"), "keep\n");
   assert.equal(readFileSync(join(lease.path, "saved/tool[64]"), "utf8"), "keep\n");
+});
+
+test("task retention refuses checkout when a literal omission is staged in a later index batch", async () => {
+  const { m, lease, retainedUnder, probes, base } = await batchedOmissions();
+  const relative = retainedUnder.omittedPaths.at(-1)!;
+  const indexEntry = () => gitIn(lease.path, "--literal-pathspecs", "ls-files", "--stage", "--", relative);
+  let staged = "";
+  const result = await m.release(lease, {
+    retainedUnder,
+    beforeReset: async () => {
+      if (!staged && onlySlot(m).state === "returning") {
+        gitIn(lease.path, "--literal-pathspecs", "add", "--", relative);
+        staged = indexEntry();
+      }
+      return null;
+    },
+  });
+  assert.ok(probes.findIndex(batch => batch.includes(relative)) > 0);
+  assert.ok(staged.endsWith(` 0\t${relative}`));
+  assert.equal(result.outcome, "refused");
+  assert.match(result.reason, /omitted from the archive is now tracked or staged/);
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), base);
+  assert.equal(indexEntry(), staged);
+  assert.equal(readFileSync(join(lease.path, relative), "utf8"), "keep\n");
+  const slot = onlySlot(m);
+  assert.equal(slot.state, "leased");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
 });
 
 for (const failure of ["error", "overflow"]) test(`task retention refuses checkout on omitted env index ${failure}`, async () => {

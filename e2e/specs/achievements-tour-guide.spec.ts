@@ -46,7 +46,9 @@ async function startSetupTour(page: Page, daemon: DaemonHandle): Promise<Locator
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
-  await page.getByRole("button", { name: "Start Set up this machine tour" }).click();
+  // Guided tours in Setup is on by default: the tour starts from its card in the Guided tours tab.
+  await page.getByRole("tab", { name: "Guided tours" }).click();
+  await page.getByRole("tabpanel", { name: "Guided tours" }).getByRole("button", { name: "Start Set up this machine tour" }).click();
   const step = tourStep(page, "Settings live behind the gear");
   await expect(step).toBeVisible();
   return step;

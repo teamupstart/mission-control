@@ -4685,6 +4685,7 @@ export class WorkflowManager {
         && task.branch === ci.branch && task.repoRoot === binding.sessionRepoRoot && task.worktreePath === binding.sessionCwd
         && s.state === "idle" && !isPaused(s) && s.lastActivity === session.lastActivity && !s.queue?.openCount && !hasBlocker(s) && !isAwaiting(s)
         && reportBucket(s) !== "needs-you"
+        && !this.registry.completionHeldByQuestion(s)
         && s.workCycle?.generation === session.workCycle?.generation && s.gitBranch === ci.branch && s.cwd === binding.sessionCwd
         && owner?.id === binding.id && owner.deliveryMode === "live" && owner.triggerMode === "foreman_complete"
         && owner.sessionId === sessionId && owner.workflowVersionId === run.workflowVersionId
@@ -8513,8 +8514,9 @@ export class WorkflowManager {
       state = { ...state, wait: "working", pickedUpAt };
     }
     // A session parked on a question reads as idle and is the last thing that should be
-    // treated as a finished turn - it has not started, it is stuck on a human.
-    if (reportBucket(session, sessions) === "needs-you") {
+    // treated as a finished turn - it has not started, it is stuck on a human. Also check
+    // `completionHeldByQuestion` so dismissing a question in the Inbox never advances a workflow.
+    if (reportBucket(session, sessions) === "needs-you" || this.registry.completionHeldByQuestion(session)) {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
@@ -8568,7 +8570,7 @@ export class WorkflowManager {
       || !currentSession || currentSession.lastActivity !== session.lastActivity
       || currentSession.state !== session.state || noteKeyFor(currentSession) !== anchor.noteKey) return;
     // Discovery dialogs and pending reviews can change without lifecycle activity.
-    if (reportBucket(currentSession, this.registry.sessionList()) === "needs-you") {
+    if (reportBucket(currentSession, this.registry.sessionList()) === "needs-you" || this.registry.completionHeldByQuestion(currentSession)) {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
@@ -8633,8 +8635,14 @@ export class WorkflowManager {
           ? await this.pullRequestWriting.readbackProblem(run, binding, submission, reviewed.draft, publication.pullRequestUrl, publication.expectedHeadOid) : null;
       } catch (error) { problem = String(error); }
       const fresh = this.resolveSessionAction(attempt.id);
+      const freshSession = this.registry.getSession(session.id);
       if (!fresh || JSON.stringify(fresh.state) !== JSON.stringify(state)
-          || this.registry.getSession(session.id)?.lastActivity !== session.lastActivity) return;
+          || !freshSession || freshSession.lastActivity !== session.lastActivity) return;
+      if (reportBucket(freshSession, this.registry.sessionList()) === "needs-you"
+          || this.registry.completionHeldByQuestion(freshSession)) {
+        this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
+        return;
+      }
       if (problem) {
         this.blockSessionAction(attempt.id, "capture_failed", problem, now);
         return;
@@ -8991,6 +8999,27 @@ export class WorkflowManager {
       }, Date.now());
       return false;
     }
+    const sessionHeldByOperator = (): boolean => {
+      const liveSession = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
+      return Boolean(
+        liveSession
+        && (reportBucket(liveSession, this.registry.sessionList()) === "needs-you"
+          || this.registry.completionHeldByQuestion(liveSession)),
+      );
+    };
+    const holdForOperator = (): void => {
+      const heldAt = Date.now();
+      this.setSessionActionWait(attempt.id, "needs_operator", {}, heldAt);
+      this.store.setRunState(child.runId, "waiting_for_action", "session_action", {
+        nodeId: attempt.nodeId,
+        attemptId: attempt.id,
+        deliveryId: state.deliveryId,
+      }, heldAt);
+    };
+    if (sessionHeldByOperator()) {
+      holdForOperator();
+      return false;
+    }
     const warnings = validation?.kind === "warning" ? [validation.warning] : [];
     const receipts = sessionActionCompleteEdges(version.graph, node.id).map((edge) => ({
       edgeId: edge.id,
@@ -9001,13 +9030,19 @@ export class WorkflowManager {
         completion: snapshot.completion.kind,
       }),
     }));
-    return () => Boolean(this.store.completeSessionActionContinuation({
-      attemptId: attempt.id,
-      submissionId: child.id,
-      receipts,
-      warnings,
-      now: Date.now(),
-    }));
+    return () => {
+      if (sessionHeldByOperator()) {
+        holdForOperator();
+        return false;
+      }
+      return Boolean(this.store.completeSessionActionContinuation({
+        attemptId: attempt.id,
+        submissionId: child.id,
+        receipts,
+        warnings,
+        now: Date.now(),
+      }));
+    };
   }
 
   private trackBackgroundTask(task: Promise<void>): void {

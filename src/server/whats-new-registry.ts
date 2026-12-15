@@ -1,4 +1,10 @@
-import { TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  ACHIEVEMENTS_FLAG_ID,
+  COPILOT_FLAG_ID,
+  SETUP_TOURS_FLAG_ID,
+  TRUSTED_FOLDERS_FLAG_ID,
+  WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
+} from "@shared/feature-flag-registry.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
@@ -9,6 +15,30 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     featureFlag: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
     title: "Repair limits for individual judges",
     body: "Built-in workflows allow 15 repair rounds overall and skip each judge after 7 unsuccessful repair rounds. In Workflow settings, you can change either limit or pause the run for your decision when a judge reaches its limit.",
+  },
+  {
+    id: "copilot-default-on",
+    introducedIn: "2.6.0",
+    featureFlag: COPILOT_FLAG_ID,
+    title: "Ask Copilot how to do anything",
+    body: "Copilot, Mission Control's built-in guide, now runs for everyone. Open its tab at the bottom of the page or press Shift+C, and it answers with links to the docs. To switch it off, use Copilot under Settings > Feature flags > Advanced.",
+  },
+  {
+    id: "achievements-default-on",
+    introducedIn: "2.6.0",
+    featureFlag: ACHIEVEMENTS_FLAG_ID,
+    title: "Track your achievements",
+    body: "Achievements and your Mission Control level are now on, counted on this machine from what you have already done and never sent through telemetry. Open the ✦ in the title bar to see your track, or hide them in Settings > Achievements.",
+    action: { label: "Open Achievements settings", target: "settings/achievements" },
+  },
+  {
+    id: "setup-tours-default-on",
+    introducedIn: "2.6.0",
+    featureFlag: SETUP_TOURS_FLAG_ID,
+    title: "Guided tours moved to Setup",
+    body: "Help & tours has moved from the Settings sidebar to a Guided tours tab in Settings > Setup, with a card and a Start button for each tour. Browse tours in the command palette still opens the picker.",
+    illustration: "setup",
+    action: { label: "Open Setup", target: "settings/setup" },
   },
   {
     id: "trusted-folders-new-arrivals-preview",

@@ -154,6 +154,12 @@ export interface CopilotStatus {
   nextAttemptAt: number | null;
   /** Set while a flag-off completion or a restart on new settings waits for Copilot to be idle. */
   waitingForIdle: "complete" | "restart" | null;
+  /**
+   * Why no harness can run Copilot ("Claude Code not installed"), from the check before its last
+   * launch; null when one could, or while the flag is off. While set, nothing is launched and no
+   * failure is counted: Copilot is paused, and checks again every 15 minutes and on a Setup check.
+   */
+  unavailableReason: string | null;
 }
 
 // ---- memory and teaching (Phase 4: `docs/copilot.md#memory`) ----

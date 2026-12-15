@@ -1,4 +1,5 @@
 import type { ForemanEpisode, PendingTurn, ReviewItem } from "@shared/types.ts";
+import { isReviewDismissed } from "@shared/inbox/index.ts";
 import { isConversationResolvedReview } from "@shared/review-item.ts";
 import { isReviewMessageTurn, parseReviewEnvelope, type ReviewEnvelopeKind } from "@shared/review-message-envelope.ts";
 import type { ReportItem } from "@shared/reports.ts";
@@ -90,9 +91,17 @@ type ReviewEntry = Extract<ConversationRow, { kind: "review" | "asked" | "closed
  *
  * A stamp of zero cannot be placed and is returned with `ts: 0`, which the merge files last.
  */
-export function reviewEntries(review: ReviewItem): ReviewEntry[] {
+export function reviewEntries(
+  review: ReviewItem,
+  dismissed?: ReadonlyMap<string, string> | null,
+): ReviewEntry[] {
   const entries: ReviewEntry[] = [];
-  if (review.waitMode === "message") entries.push({ kind: "asked", ts: review.createdAt, review });
+  if (
+    review.waitMode === "message"
+    || (review.status === "pending" && isReviewDismissed(review, dismissed))
+  ) {
+    entries.push({ kind: "asked", ts: review.createdAt, review });
+  }
   if (review.status === "snoozed") {
     entries.push({ kind: "review", ts: review.snooze?.at ?? 0, review });
   } else if (isConversationResolvedReview(review)) {
@@ -218,6 +227,7 @@ export function mergeConversation(
   pendingTurns: readonly PendingTurn[] = [],
   history: ReviewHistory = {},
   reports: readonly ReportItem[] = [],
+  dismissed?: ReadonlyMap<string, string> | null,
 ): ConversationRow[] {
   // A delivered review message is drawn at the turn the agent received it, and only there: an
   // answer's entry at `resolvedAt` and a snooze's at `snooze.at` give way to it. An answer
@@ -236,7 +246,7 @@ export function mergeConversation(
   }
   for (const r of reviews) {
     // See `reviewEntries` for where each entry is placed and why.
-    for (const entry of reviewEntries(r)) {
+    for (const entry of reviewEntries(r, dismissed)) {
       if (entry.kind === "review") {
         const snoozedEntry = r.status === "snoozed";
         if (delivered[snoozedEntry ? "remind-later" : "answer"].has(r.id)) continue;

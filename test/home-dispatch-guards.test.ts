@@ -235,8 +235,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
   // dialog's confirm button, which answers 404 for an unknown session.
   // The automation spend validator now lists voice:form-fill among its accepted roles.
+  // `copilot` and `achievements` are on by default, so their routes answer in the default build
+  // instead of 404 (no route added or removed).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "080bcd1214c57990591dced171a3dcee808bfc8d650b323c98c367051f15cef5");
+    "d23a03ec336d2643938a1f33f7eb8802ea2da1e357620a4b90e00365956b5a95");
 });
 
 function sourceFiles(dir: string): string[] {

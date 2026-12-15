@@ -945,6 +945,42 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
             assert.equal(held.personaDirectives?.find(d => d.nodeId === nodeId)?.feedback, feedback);
             assert.ok(h.manager.removePersonaDirective(latest.id, { nodeId, requestId: "release-review-hold" }).ok);
           });
+          await t.test("Check again keeps the duplicate blocked when an Inbox-dismissed question is still pending", async () => {
+            const { dismissAttentionItems } = await import("../src/server/attention-dismissals.ts");
+            const { questionOccurrence, reviewDismissalId } = await import("../src/shared/inbox/index.ts");
+            const { reportBucket } = await import("../src/shared/session.ts");
+            const reviewId = `dismissed-wrapup-hold-${h.sessionId}`;
+            const asked = {
+              id: reviewId,
+              sessionId: h.sessionId,
+              kind: "input" as const,
+              title: "Confirm release notes?",
+              body: "Confirm release notes?",
+              status: "pending" as const,
+              response: null,
+              snoozable: true,
+              waitMode: "message" as const,
+              snooze: null,
+              createdAt: Date.now(),
+              resolvedAt: null,
+            };
+            h.registry.upsertReview(asked);
+            assert.equal(h.registry.getSession(h.sessionId)?.openQuestions, 1);
+            assert.equal(
+              dismissAttentionItems([{ itemId: reviewDismissalId(reviewId), occurrence: questionOccurrence(asked), basis: 0 }], Date.now()).stored,
+              true,
+            );
+            h.registry.emitAttentionDismissalsChanged();
+            assert.equal(h.registry.getSession(h.sessionId)?.openQuestions, 0);
+            assert.equal(reportBucket(h.registry.getSession(h.sessionId)!), "idle");
+            await recheck("dismissed-pending-question");
+            const held = h.store.getRun(latest.id);
+            assert.equal(held?.status, "blocked");
+            assert.equal(held.currentPhase, "inspector_pr_closed");
+            assert.equal(h.registry.getTask(taskId)?.status, "running");
+            assert.equal(h.store.listEvents(latest.id).some(e => e.kind === "duplicate_publication_recovered"), false);
+            h.registry.upsertReview({ ...asked, status: "answered", response: "Confirmed", resolvedAt: Date.now(), resolvedBy: "human" });
+          });
           await Promise.all([recheck("recover-a"), recheck("recover-b")]);
           assert.equal(h.store.getRun(latest.id)?.status, "completed");
           assert.equal(h.store.listEvents(latest.id).filter(e => e.kind === "duplicate_publication_recovered").length, 1);

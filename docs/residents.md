@@ -188,10 +188,11 @@ See [guided tours](ui.md#meet-your-residents).
 
 ### Copilot, the system resident
 
-Copilot, Mission Control's built-in guide, is the one **system resident**. With **Settings →
-Feature flags → Copilot** on, Mission Control starts it, relaunches it when its run ends and
-restarts it on new settings. You never launch it: it is not in the Residents drawer, the dock,
-Dispatch, the palette or the Board. Its lifecycle and cost are in
+Copilot, Mission Control's built-in guide, is the one **system resident**. It is on by default:
+unless **Settings → Feature flags → Advanced → Copilot** is switched off, Mission Control starts
+it, relaunches it when its run ends and restarts it on new settings. You never launch it: it is
+not in the Residents drawer, the dock, Dispatch, the palette, the Board or the headless pane's
+Residents tab. Its lifecycle and cost are in
 [Copilot](copilot.md#lifecycle-and-cost).
 
 It has a section of its own, **Copilot**, at the top of the Residents rail. Opening it shows its

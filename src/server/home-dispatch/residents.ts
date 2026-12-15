@@ -6,7 +6,7 @@ import {
   type HomeDispatchResidents,
 } from "@shared/home-dispatch.ts";
 import { sessionModelLabel } from "@shared/model.ts";
-import { residentRunControlRecorded, residentGrantScope, residentLoops, residentNewProfileDefaults, withoutSystemResidents, type ResidentRun, type ResidentRunSummary } from "@shared/residents.ts";
+import { isSystemResident, residentRunControlRecorded, residentGrantScope, residentLoops, residentNewProfileDefaults, withoutSystemResidents, type ResidentRun, type ResidentRunSummary } from "@shared/residents.ts";
 import {
   CliResidentLaunchRequestSchema,
   SESSION_CONTROL_NOT_ALLOWED,
@@ -41,7 +41,10 @@ export const listResidentsHandler: AppHandler = (deps) => async (c) => {
   const needing = new Set(
     inbox.needsYou.map((id) => inbox.items.find((i) => i.taskId === id)?.resident?.runId).filter((r): r is string => Boolean(r)),
   );
-  const residents: HomeDispatchResident[] = [...visible.values()].map(({ run, name, builtIn, repos, identity }) => {
+  // Copilot, the system resident, runs out of sight: the pane lists it no more than the dashboard's
+  // drawer, dock or Board does (`withoutSystemResidents`).
+  const listed = [...visible.values()].filter(({ run }) => !isSystemResident(run));
+  const residents: HomeDispatchResident[] = listed.map(({ run, name, builtIn, repos, identity }) => {
     const sessionId = deps.registry.getTask(run.taskId)?.sessionId;
     const live = sessionId ? deps.registry.getSession(sessionId) : undefined;
     const model = live ? sessionModelLabel(live) : null;

@@ -570,12 +570,6 @@ a seeding step that could half-run. It is compiled into the build beside the Per
 
 ### Workflow drafts and published versions
 
-In **Workflow settings**, choose **Evidence preflight** for a custom draft. **Off** keeps
-evidence gaps advisory. **Criterion mapped** pauses review for missing required evidence
-before a Persona or Check runs. The choice autosaves in both Pipeline and Graph. Publish
-to apply it to a new version. Earlier versions and their bindings keep their original policy.
-To change this setting on a built-in, duplicate it first. Restore an archived workflow to edit it.
-
 A workflow is a chain of **stages**, and the **Pipeline** view is where you author one. It
 draws Session, the stages between it, and the End outcome. You add, remove and reorder stages,
 and Pipeline generates the connections. On the ordinary repair path, a failure returns the submission
@@ -645,6 +639,14 @@ final gate is GitHub Inspector. It is a projection of the completion policy and 
 no drag handle, no member list, no graph edge and no delete, it is marked `Fixed`, and its
 switches are the ones in the settings rail. End is still where the graph succeeds; GitHub Inspector
 claims that success afterwards. A workflow whose final gate is None shows no footer at all.
+
+### Evidence preflight
+
+In **Workflow settings**, choose **Evidence preflight** for a custom draft. **Off** keeps
+evidence gaps advisory. **Criterion mapped** pauses review for missing required evidence
+before a Persona or Check runs. The choice autosaves in both Pipeline and Graph. Publish
+to apply it to a new version. Earlier versions and their bindings keep their original policy.
+To change this setting on a built-in, duplicate it first. Restore an archived workflow to edit it.
 
 ### Per-node provider and model
 

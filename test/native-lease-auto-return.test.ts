@@ -7,12 +7,14 @@ import { gitIn, mkLinkedWorktree, mkOriginAndClone } from "./helpers/git-fixture
 import { taskRepoRefs } from "../src/shared/task-repos.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { TaskArchiveGate, TaskManagerStartupDeps } from "../src/server/tasks.ts";
+import type { NativeReturnTarget } from "../src/server/worktrees/native-lease-return.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // A physical home: macOS's temp directory sits behind the `/var` -> `/private/var` link.
 const home = realpathSync(tempDir("mission-native-lease-return-"));
 process.env.MISSION_HOME = home;
 const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
+const { cleanupEnvCopies } = await import("../src/server/worktrees/lease-env.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
@@ -49,6 +51,7 @@ function enable(t: TestContext): void {
 }
 
 interface WorldOptions {
+  returnPolicy?: Omit<NativeReturnTarget, "sha">;
   /** Shape the slot while it is still a clean checkout of the default branch. */
   prepare?: (path: string) => void;
   /** Shape the slot after the task finished: what an agent left behind. */
@@ -131,8 +134,17 @@ function world(t: TestContext, options: WorldOptions = {}) {
           state.order.push("reset");
           const retained = extensions?.retainedUnder?.get(checkout);
           if (retained) {
-            const result = await new NativeWorktreeGit().reset(checkout, retained.sha, retained);
+            const { sha, preservePaths = [], omittedPaths, omittedEnvCopies, envCopies } = retained;
+            const result = await new NativeWorktreeGit().reset(checkout, sha, retained.leaseOwned
+              ? { savedPaths: preservePaths, omittedPaths, omittedEnvCopies, envCopies: envCopies ?? [],
+                beforeCheckout: async () => null, checkRetention: () => null }
+              : { preservePaths, omittedPaths, omittedEnvCopies });
             assert.equal(result.ok, true, JSON.stringify(result));
+            if (retained.leaseOwned && envCopies?.length) {
+              // The real manager removes recorded copies separately after Git clean.
+              const removed = await cleanupEnvCopies(checkout, envCopies, "delete");
+              assert.deepEqual(removed, { copies: envCopies, failed: [] });
+            }
           } else {
             gitIn(checkout, "reset", "--hard", "-q");
             gitIn(checkout, "clean", "-fdq");
@@ -144,7 +156,7 @@ function world(t: TestContext, options: WorldOptions = {}) {
     },
     // The slice of the allocator `TaskManager` reads: construction subscribes to claim changes,
     // and the safety check asks whether the recorded lease is still the slot's active one.
-    { retentionReturnTarget: async () => ({ sha: baseSha, preservePaths: [] }),
+    { retentionReturnTarget: async () => ({ sha: baseSha, ...(options.returnPolicy ?? { preservePaths: [] }) }),
       store: { slots: () => [] }, lookupLease: () => ({ state: "active" }), onClaimChange: () => () => {}, stopTaskClaims: () => {} } as never,
   );
   registry.applyDiscovery([]);
@@ -315,6 +327,25 @@ test("retention returns an ordinary untracked Node install while archiving the t
   assert.deepEqual(w.state.order, ["archive", "hold", "reset", "release"]);
   assert.equal(w.task().worktreePath, null);
   assert.equal(readFileSync(join(w.path, "node_modules/.bin/tool"), "utf8"), "cache\n");
+});
+
+test("task retention sends only task work to the archive beside a saved link and a recorded env copy", async t => {
+  enable(t);
+  const w = world(t, {
+    returnPolicy: { leaseOwned: true, preservePaths: ["tools"], envCopies: [".env.local"] },
+    leave(path) {
+      mkdirSync(join(path, "tools"));
+      writeFileSync(join(path, "tools/compiler"), "warm install");
+      symlinkSync("compiler", join(path, "tools/current"));
+      writeFileSync(join(path, ".env.local"), "FROM=fixture\n");
+      leaveLocalWork(path);
+    },
+  });
+  assert.deepEqual((await w.runToDeadline()).cleanups, { reclaimed: 1 });
+  assert.deepEqual(w.state.order, ["archive", "hold", "reset", "release"]);
+  assert.deepEqual(w.state.preserved[0]?.files.map(file => file.path), ["README.md", "docs/reports/scout.md"]);
+  assert.equal(readFileSync(join(w.path, "tools/current"), "utf8"), "warm install");
+  assert.equal(existsSync(join(w.path, ".env.local")), false);
 });
 
 test("after the window, a clean slot returns without any archive", async (t) => {

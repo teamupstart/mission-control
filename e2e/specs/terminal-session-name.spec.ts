@@ -176,7 +176,9 @@ test("Interrupt and deliver works after a terminal acknowledges the previous mes
   const input = () => readFileSync(join(daemon.home, "terminal-input.txt"), "utf8");
   await composer.fill("Please start the first turn");
   await composer.press("Enter");
-  await expect.poll(input).toContain("Please start the first turn");
+  // The fixture records paste and Enter separately. A hook before Enter would describe
+  // unrelated work and make the daemon correctly refuse to submit into the busy pane.
+  await expect.poll(input).toContain("Please start the first turnenter");
   await hook("UserPromptSubmit", "Please start the first turn");
   const first = dashboard.locator(".pending-turn").filter({ hasText: "Please start the first turn" });
   await expect(first).toHaveCount(0);

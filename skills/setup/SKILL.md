@@ -46,7 +46,8 @@ one) and any existing `AGENTS.md` files.
 ```
 <repo>/
   AGENTS.md                    # root guidance: short, commands, constraints and links
-  <package>/AGENTS.md          # monorepo only: the one package the user chose
+                               # (and the patterns, in a repository with one package)
+  <package>/AGENTS.md          # monorepo only: the one package the user chose, with its patterns
   CLAUDE.md                    # only when it is a separate file: gains the memory pointer
   .agents/
     repo-facts.json            # flat JSON, values the user confirmed
@@ -64,6 +65,74 @@ editing a destination, resolve it and each of its parent directories, and check 
 is a symbolic link leading outside the repository. If one does, do not write through it:
 report it in the summary and carry on with the other files.
 
+## Asking the user
+
+Every question this skill asks is one decision with options, asked when the run reaches it,
+with the answer you recommend. Step 4 says which questions a run asks about the repository
+and in which order. Three other steps each ask one question, only when they meet its case:
+step 0 about half-done changes, step 5 about a file over the limit, and step 6 about a facts
+file that breaks the gatherer's limits. This section says how each one is asked, whatever it
+is about. A question nobody answered is not answered, in every channel, and nothing is
+written on a guess.
+
+### In Mission Control
+
+When this session has the `request_input` tool, it runs in Mission Control: always ask with
+that tool. Every question is one `request_input` call with `options`, never a question in
+prose and never another question tool. The one exception in shape is the open question at
+the end of step 4, which is a `request_input` call without options.
+
+Each call carries:
+
+- `question`: the decision itself, in one or two sentences.
+- `context`: what the user needs to decide without your context, as Markdown, in at most
+  4000 characters: what is being decided, what you found, and where. Cut evidence to fit
+  rather than let the call fail on its length.
+- `options`: each with a `label`, a one-line `detail` that gives its evidence or tradeoff,
+  and `recommended: true` on the option you would pick. Labels on one card are unique,
+  compared without case, because the answer comes back as the chosen label. Where a label is
+  the text to be written, it is written word for word.
+- `multiSelect: true` when each option is accepted on its own, such as facts and consistent
+  patterns. Otherwise the user chooses one.
+- `meanwhile`: one line on what you do while the question is open.
+
+The user can always type an answer instead of choosing, or beside a choice. Read what they
+typed as the answer, and when it changes the text to be written, write what they typed.
+
+What comes back:
+
+- **An answer.** Act on it.
+- **A receipt**: the question is filed and not answered yet. Go on with work that does not
+  depend on it, such as reading, discovery or a card that does not depend on this answer. Do
+  not ask it again or poll. With nothing left to do, say what is waiting and end the turn:
+  the answer arrives later as a message.
+- **Remind me later.** Follow what the result says to do meanwhile, and hold every write
+  that depends on the answer until it arrives.
+- **Moved to chat.** Settle it in the conversation, and do not ask it again on a card.
+- **Dismissed.** The decision stays open. Write nothing that depends on it, list it in the
+  summary, and go on.
+
+### Elsewhere
+
+Without `request_input`, each question has the same content, and only the channel changes:
+
+1. If the harness has its own question tool with selectable options, use it. Split a
+   question across calls when it has more options than that tool takes.
+2. Otherwise ask in the conversation: numbered questions, each with lettered options and the
+   recommended one marked, and wait for the reply. Questions that do not depend on each
+   other, such as the pattern questions of one package, can share one message:
+
+   ```text
+   3. Package: which package should this run cover? Each other one can be set up later.
+      a) packages/billing: 140 tracked source files, its own package.json (recommended)
+      b) packages/web: 90 tracked source files, its own package.json
+   ```
+
+The rules above hold in every channel: every question has options except the open question
+at the end of step 4, every question has a recommended answer, and no question is asked
+beyond the ones step 4 lists and the one each of steps 0, 5 and 6 names. One question stays
+one question: never merge two, such as two unknown facts, into one numbered item.
+
 ## 0. Start clean
 
 1. Check the request. If the user did not ask to set up, initialize, onboard or refine the
@@ -73,14 +142,21 @@ report it in the summary and carry on with the other files.
    checkout, stop and tell the user: setup writes files that are meant to be committed.
 3. Run `git status --porcelain` and note what is already changed. Those changes are not
    yours: do not edit, stage or revert them. If `AGENTS.md`, `CLAUDE.md` or `.agents/`
-   already has uncommitted changes, an earlier setup may be half done. Show the user and ask
-   whether to continue from those changes or to leave them alone.
+   already has uncommitted changes, an earlier setup may be half done. Show the user and ask,
+   as [Asking the user](#asking-the-user) says, whether to continue from those changes or
+   to leave them alone. Continuing keeps the rules already written, and does not ask about
+   them again.
 
 ## 1. Read the repository
 
 Read before you ask. This step is read-only: do not install, build, run tests or start
 services to find something out. List files with `git ls-files`, so that ignored, generated
 and vendored files stay out of it.
+
+Read the tree, not its history, in this step and every other. Do not run `git log`,
+`git show`, `git blame`, `git reflog` or any command that reads an earlier revision or a
+remote, not even to see how old the repository is. The one history read of the whole run is
+the facts file's commit date in step 2.
 
 Collect four things. [references/inspect.md](references/inspect.md) lists where each one
 usually lives, by ecosystem.
@@ -166,31 +242,73 @@ one package, and so is one deployable whose wrapper projects only reassemble sha
   and say that each other package can be set up in a later run. Facts describe the whole
   repository and stay at the root: do not write a facts file for a package.
 
-## 4. Ask the user, in short rounds
+## 4. Ask the user, one decision at a time
 
 Ask only what the files could not answer, and show what they did answer so the user can
-correct it. Use whatever way this session has of asking the user a question; if it has
-none, ask in the conversation. Wait for the answer. A question nobody answered is not
-answered.
+correct it: the commands and constraints you found, with their evidence, go into the context
+of the first question, not into a question of their own. Each question below is one decision, asked as
+[Asking the user](#asking-the-user) says, with your recommended answer. There is no limit on
+rounds or on the number of questions: a question is asked when the run reaches its decision.
+Ask them in this order, and leave out any that has nothing to ask:
 
-A table or list the user answers item by item counts as one question: the facts table is
-one, and so is a list of conflicts with your recommended answer for each.
+1. **Facts** (choose many), when there is no facts file or its facts are stale (step 2). One
+   option per proposed fact, labelled `<key>: <value>`, with its evidence as the detail.
+   Ticked means confirmed. A fact the user corrected in a typed answer takes the typed
+   value; a fact left unticked joins the unknown facts.
+2. **Unknown fact** (choose one), one question per fact still unknown: the candidate values,
+   and "Leave it out".
+3. **Package** (choose one), in a monorepo only: one option per package by path, or per
+   parent directory when they do not fit one question. Recommend the package the request
+   names, or else the one with the most tracked source files. The context says that each
+   other package can be set up in a later run.
+4. **`CLAUDE.md` arrangement** (choose one), when `CLAUDE.md` exists without `AGENTS.md`:
+   Move or Keep, as step 5 describes them, with Move recommended.
+5. **Root conflict** (choose one), one question per conflict from step 1 that decides what
+   the root `AGENTS.md` will say: each source's version, with its file and line, and "Leave
+   it, and list it in the summary".
+6. **Missing command** (choose one), one question per kind of command you could not find or
+   that conflicts: the candidates found, and "Leave it out".
+7. **Patterns** of the covered package, as below.
+8. **Unwritten rule** (open), once: is there a rule agents keep breaking here that is not
+   written down?
 
-- **Round 1, always.** Ask these in order, and stop at three:
-  1. The proposed facts as a table of key, value and evidence, asking the user to confirm
-     or correct each value and to fill in the unknown ones.
-  2. For a monorepo, which package to cover.
-  3. When `CLAUDE.md` exists without `AGENTS.md`, how to arrange the two (step 5).
-  4. The conflicts that decide what `AGENTS.md` will say, as one list. When 1 to 3 all
-     apply, there is no room for this one: it is the first question of round 2.
-- **Round 2, only if needed.** Ask these in order, and stop at three: the conflicts list,
-  if round 1 had no room for it; the commands you could not find or that conflict, as one
-  list; and one open question: is there a rule agents keep breaking here that is not
-  written down?
-- **Round 3, only if an answer needs a follow-up.**
-- **At most three questions a round, and at most three rounds.** Give each question your
-  recommended answer. What is still open after that goes into the summary as an open
-  question, never into a file as a guess.
+A question that depends on an earlier answer waits for it: the pattern questions wait for
+the package. Questions that do not depend on each other may be open at the same time.
+
+### Patterns of the covered package
+
+The covered package is the one chosen in question 3, or the root in a repository with one
+package. Discover its patterns as [references/patterns.md](references/patterns.md) says, and
+skip every topic its `AGENTS.md` already decides. Make the findings table that reference
+describes, and show it with the first pattern question. Discovery is part of every run: never
+offer to skip it. Every topic that meets the evidence rules is asked, a consistent one in
+the consistent patterns question and a conflict in a question of its own. You never leave
+a topic open yourself; only the user's answer does. Then ask:
+
+- **Consistent patterns** (choose many): one question for all the consistent topics. Each
+  option's label is the rule as it will be written, after its topic, as in
+  `Tests: Table-driven tests in the tests/ tree.` A label `<Topic>: <rule>` is written as the
+  bullet `- **<Topic>:** <rule>`. The detail gives the share and one example location. Mark
+  recommended each rule you would keep. The context names the package and the file that
+  changes, and says that an unticked rule is not written and stays open.
+- **Conflict** (choose one): one question per conflicting topic, those that touch the most
+  files first, and at most five a pass for the package. The context gives, for each pattern,
+  a short name, one sentence on what it looks like, its share, where it occurs and one
+  example location. It ends with your recommendation and its reason, and the line "One rule
+  is written, and no existing code is changed." The options are:
+  - **One per pattern**, labelled as the rule it writes, the recommended one marked.
+  - **Both, by area**, only when the patterns live in different directories, labelled as
+    the rule with its scope, as in
+    `Errors: Under legacy/, log and continue. Elsewhere, return wrapped errors.`
+  - **No single pattern**, labelled
+    `<Topic>: No single pattern: match the file being edited.` and written as exactly that.
+  - **Decide later**, which writes nothing and leaves the topic open for a later run.
+- **More conflicts** (choose one): when the package has more than five conflicts, once the
+  first five are answered. "Decide the next five now", or "Leave them for a later run".
+
+Nothing is written on a guess. A rule is written only when the user chose it: ticked,
+picked, or typed. A topic left unticked, dismissed or left to decide later is written
+nowhere, and the summary lists it as open.
 
 ## 5. Create or refine AGENTS.md
 
@@ -208,8 +326,7 @@ follows the [write boundary](#write-boundary).
   the memory pointer from step 7, in the section where it belongs. Correct something only
   when a conflict showed it is wrong and the user agreed. Never reorder, reword or delete
   the rest.
-- **`CLAUDE.md` exists and `AGENTS.md` does not:** ask the user to choose, and recommend the
-  first:
+- **`CLAUDE.md` exists and `AGENTS.md` does not:** the user chose in step 4 between:
   1. *Move.* `AGENTS.md` takes the content of `CLAUDE.md` word for word, and `CLAUDE.md`
      becomes a one-line import of it, `@AGENTS.md`. One copy, read by every agent. The one
      exception to word for word is a title or opening sentence that names `CLAUDE.md` or a
@@ -226,9 +343,31 @@ follows the [write boundary](#write-boundary).
   guidance that still applies, and say in the summary where they overlap or disagree with
   `AGENTS.md`.
 - **Package `AGENTS.md`, monorepo only:** for the package the user chose, a short file with
-  what differs from the root: the package's purpose, its own commands and its own
-  constraints. It links to the root `AGENTS.md` and does not repeat it. Refine one that
-  exists the same way as the root.
+  what differs from the root: the package's purpose, its own commands, its own constraints
+  and its Patterns section. It links to the root `AGENTS.md` and does not repeat it. Refine
+  one that exists the same way as the root. A package with no commands, constraints or
+  decided rule of its own gets no file.
+- **Patterns section:** the rules the user chose in step 4 go into one `## Patterns` section
+  after the commands and constraints: in the package file, or in the root file of a
+  repository with one package. It opens with this line, word for word:
+
+  ```markdown
+  Decided with the maintainers. Follow these in new and changed code. Leave existing code that differs as it is, unless the task says to change it.
+  ```
+
+  Then one bullet per rule, `- **<Topic>:** <rule>`, in the catalog order, each on one line
+  of at most 240 characters. [references/patterns.md](references/patterns.md) gives the
+  format in full. An existing section gains the new rules in catalog order, and no line
+  already there is changed or rewrapped.
+- **Size:** a package file setup creates aims for 60 lines. Once setup adds to a package
+  file it holds at most 100 lines and 6 KiB, and the root file stays under about 150 lines.
+  The root file, any `AGENTS.md` between, and the package file together stay within 24 KiB.
+  Never trim an existing file. Check each file as it will stand after everything this run
+  adds to it: commands, constraints and decided rules. When those additions would take a
+  file past 100 lines or 6 KiB, or a root file past 150 lines, ask one more question, **File
+  over the limit** (choose one): "Add them anyway", or "Leave the file and list the additions
+  in the summary", recommended. The memory pointer line of step 7 is added either way. A
+  chain over 24 KiB is reported in the summary and left as it is.
 
 Every command you write comes from a file you read or from the user. You did not run them,
 so do not claim they pass. Never write a secret, a token, a password, personal data, or a
@@ -237,7 +376,7 @@ one, leave it as it is and point it out in the summary, for the maintainers to r
 
 ## 6. Write the facts file
 
-Only after the user confirmed the values in round 1. Write `.agents/repo-facts.json` at the
+Only after the user confirmed the values in step 4. Write `.agents/repo-facts.json` at the
 repository root, within the [write boundary](#write-boundary):
 
 ```json
@@ -264,7 +403,9 @@ repository root, within the [write boundary](#write-boundary):
   or a list of at most 64 strings; and every string, in a list or not, at most 1024
   characters.
 - Check an existing file against those limits before you change it. If it already breaks
-  one, report it and ask the user what to do. Do not trim or drop anything on your own.
+  one, report it and ask **Facts file over the limits** (choose one): "Leave the file as it
+  is and list the confirmed facts in the summary", recommended, or "Stop so the file can be
+  fixed first". Do not trim or drop anything on your own.
 - Read the file back and check that it is valid JSON of that shape, within those limits.
 
 ## 7. Initialize the memory layout
@@ -320,6 +461,8 @@ Once the index and the pointers exist, running setup again changes nothing in th
    - a formatter the repository runs on Markdown or JSON (a Prettier or markdownlint
      configuration, a documented format step, or a CI check that fails on changed files),
      which the files you wrote have not been through;
+   - the patterns: the rules written in each file, the topics left open (run setup again to
+     decide them), what was not added because of a limit, and a chain over 24 KiB;
    - the open questions you could not resolve;
    - the optional `CODEOWNERS` suggestion.
 

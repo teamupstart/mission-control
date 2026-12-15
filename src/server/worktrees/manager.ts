@@ -2677,9 +2677,9 @@ export class WorktreeManager {
 
   /** Finish the persisted return without fetching a newer target or resetting the checkout again. */
   private async resumeReturning(slot: WorktreeSlotRow, pool: WorktreePoolRow, reference: WorktreeOwnerReference,
-    options: Parameters<WorktreeManager["release"]>[1] = {},
+    request: Parameters<WorktreeManager["release"]>[1] = {},
     authorizeSweep?: () => Promise<string | null>): Promise<WorktreeReleaseResult> {
-    const { beforeReset, requireClean, accountingOnly } = options;
+    const { beforeReset, requireClean, accountingOnly } = request;
     const target = slot.requestedHeadSha;
     const { leaseOwned, leaseReset, sweep: policy, pending, offPreservePaths, retention } =
       this.returnPolicy(pool.gitCommonDirectory, slot, authorizeSweep ? "reconcile" : "release");
@@ -2701,8 +2701,9 @@ export class WorktreeManager {
     const returningEnvCopies = Array.isArray(envCopies) ? envCopies : undefined;
     // Checkout may have made every omission ignored. Still bind the resumed
     // clean and later unlinks to the copy record verified by the pending marker.
-    const retainedUnder = options.retainedUnder ?? (leaseClean && target && retention
+    const retainedUnder = request.retainedUnder ?? (leaseClean && target && retention
       ? { ...retention, sha: target, omittedPaths: [], omittedEnvCopies: [] } : undefined);
+    const options = { ...request, retainedUnder };
     if (retainedUnder && !this.matchesRetentionPlan(retainedUnder, target, retention)) {
       return { outcome: "refused", reason: RETENTION_PLAN_CHANGED };
     }
@@ -2772,7 +2773,7 @@ export class WorktreeManager {
       const beforeRelease = resumeCleanup ? () => this.occupancyBlocker(slot.path) : occupancy;
       const beforeDelete = async () => await beforeSweep() ?? await options.beforeLeaseCleanup?.() ?? null;
       return await this.finishReturning(slot, pool, target, policy, reference, leaseOwned ? beforeDelete : beforeSweep,
-        beforeRelease, offPreservePaths, { ...options, retainedUnder },
+        beforeRelease, offPreservePaths, options,
         // A resume whose exclusive access lapsed may only observe: what appeared since is kept.
         leaseOwned ? accountingOnly ? "observe" : "delete" : undefined);
     } catch (error) {

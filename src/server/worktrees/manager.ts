@@ -42,7 +42,7 @@ import {
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
 import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
-import { copyableEnvFiles, mainCheckoutEnvFiles, provisionEnvFiles, removeEnvCopies } from "./lease-env.ts";
+import { cleanupEnvCopies, copyableEnvFiles, mainCheckoutEnvFiles, provisionEnvFiles } from "./lease-env.ts";
 import { ignoredSweepMode, leaseOwnedSlotState, type NativeReturnTarget, type NativeReturnRetention } from "./native-lease-return.ts";
 import {
   deleteLeaseOutput,
@@ -1726,7 +1726,7 @@ export class WorktreeManager {
    * Because the env files arrive before `before`, they are lease output and never layer, so
    * the return deletes them and no later lease inherits them. At a path at or inside a layer
    * path, the main checkout's file replaces the one the slot holds; the return removes that copy
-   * (`removeEnvCopies`), and the layer is recorded whole, never with a copy as one of its paths.
+   * (`cleanupEnvCopies`), and the layer is recorded whole, never with a copy as one of its paths.
    * Their copy never fails a lease.
    *
    * A failure of any other step quarantines through today's categories and is settled like a
@@ -1779,9 +1779,10 @@ export class WorktreeManager {
   }
 
   /** Match the saved policy under the cleanup lock, including paths absent from the layer record. */
-  private async configuredPreservation(path: string, commonDirectory: string): Promise<string[]> {
+  private async configuredPreservation(path: string, commonDirectory: string, beforeEnvCleanup?: readonly string[]): Promise<string[]> {
     const globs = this.deps.resolvePolicy(commonDirectory).preservePaths ?? [];
-    return globs.length ? matchPreservedPaths(path, globs, await listIgnoredTopLevel(path)) : [];
+    if (!globs.length) return [];
+    return matchPreservedPaths(path, globs, [...(beforeEnvCleanup ?? []), ...await listIgnoredTopLevel(path)]);
   }
 
   /** The main checkout's env files; none, logged, when they cannot be listed. */
@@ -1801,7 +1802,7 @@ export class WorktreeManager {
   private async provisionLeaseEnv(reservation: WorktreeSlotRow, mainCheckoutRoot: string, layer: readonly string[],
     candidates: readonly string[]): Promise<string[]> {
     const provisioned = await provisionEnvFiles(mainCheckoutRoot, reservation.path, { layer, candidates });
-    // Remembered for the return, which removes exactly these copies inside the layer: never a
+    // Remembered for the return, which removes exactly these copies: never a
     // candidate that was skipped, so setup's own file at that path is kept.
     this.leaseEnvCopies.set(reservation.id, provisioned.copied);
     if (provisioned.copied.length) {
@@ -1852,46 +1853,47 @@ export class WorktreeManager {
   }
 
   /**
-   * Env file copies inside the prepared layer leave with their lease: the deletion of lease
-   * output keeps the layer, so they are removed here, at exactly the paths this lease's copy
-   * wrote. A daemon restart loses that record; the return then uses the main checkout's env
-   * files a lease would copy. A file the slot's commit tracks is never removed. A failure is
-   * logged and never holds the return.
-   */
-  private async returnEnvCopies(returning: WorktreeSlotRow, layer: readonly string[]): Promise<void> {
-    const recorded = this.leaseEnvCopies.get(returning.id);
-    this.leaseEnvCopies.delete(returning.id);
-    if (!layer.length) return;
-    let paths = recorded;
-    if (!paths) {
-      const pool = this.store.poolForSlot(returning.id);
-      paths = pool ? await copyableEnvFiles(pool.mainCheckoutRoot, await this.leaseEnvFiles(returning, pool.mainCheckoutRoot)) : [];
-    }
-    const result = await removeEnvCopies(returning.path, layer, paths);
-    if (result.removed.length) {
-      this.logSlot(returning, "env_copies_removed", "env file copies inside the prepared layer leave with their lease",
-        JSON.stringify({ paths: result.removed }));
-    }
-    for (const failure of result.failed) {
-      this.logSlot(returning, "env_provision_failed", `${failure.path} could not be removed from the prepared layer`, failure.reason);
-    }
-  }
-
-  /**
    * Return under Lease-owned slot state: delete every ignored entry outside the prepared layer.
    * `observe` only refuses when there is something to delete, for a resume whose exclusive
    * access lapsed. A failed deletion quarantines through today's categories.
    */
-  private async returnLeaseOutput(returning: WorktreeSlotRow, commonDirectory: string, reference: WorktreeOwnerReference,
+  private async returnLeaseOutput(returning: WorktreeSlotRow, pool: WorktreePoolRow, reference: WorktreeOwnerReference,
     mode: "delete" | "observe", recheck: () => Promise<string | null>): Promise<WorktreeReleaseResult | null> {
     const failed = (result: LeaseOutputFailure): WorktreeReleaseResult => {
       this.quarantine(returning, result.category, `Lease output could not be deleted at return: ${result.reason}`);
       return { outcome: "outcomeUnknown", reason: result.reason };
     };
     return withWorktreeCleanupLock(async () => {
+      const interrupted: WorktreeReleaseResult = { outcome: "refused", reason: "Ignored files appeared in the slot after its interrupted reset, while exclusive access had lapsed. The slot stays unavailable and its files are kept." };
+      const envPaths = this.leaseEnvCopies.get(returning.id) ??
+        await copyableEnvFiles(pool.mainCheckoutRoot, await this.leaseEnvFiles(returning, pool.mainCheckoutRoot));
+      let beforeEnvCleanup: string[] | undefined;
+      if (envPaths.length) {
+        if (mode === "delete") {
+          try {
+            beforeEnvCleanup = await listIgnoredTopLevel(returning.path);
+          } catch (error) {
+            return failed({ ok: false, category: "observation", reason: `The slot's lease output could not be listed: ${bounded(String(error))}` });
+          }
+          const blocker = await recheck();
+          if (blocker) return { outcome: "refused", reason: blocker };
+        }
+        // Copies leave before applying any preservation rule, even when it covers their parent.
+        const env = await cleanupEnvCopies(returning.path, envPaths, mode);
+        if (env.failed.length) {
+          for (const failure of env.failed) {
+            this.logSlot(returning, "env_provision_failed", `${failure.path} could not be checked or removed at return`, failure.reason);
+          }
+          return failed({ ok: false, category: "observation", reason: "Env file copies could not be checked or removed at return" });
+        }
+        if (env.copies.length) {
+          if (mode === "observe") return interrupted;
+          this.logSlot(returning, "env_copies_removed", "env file copies leave with their lease", JSON.stringify({ paths: env.copies }));
+        }
+      }
       let keep: string[];
       try {
-        keep = await this.configuredPreservation(returning.path, commonDirectory);
+        keep = await this.configuredPreservation(returning.path, pool.gitCommonDirectory, beforeEnvCleanup);
       } catch (error) {
         return failed({ ok: false, category: "observation", reason: `Preserved dependency paths could not be checked: ${bounded(String(error))}` });
       }
@@ -1899,14 +1901,11 @@ export class WorktreeManager {
       if (mode === "observe") {
         const pending = await pendingLeaseOutput(returning.path, layer);
         if (!pending.ok) return failed(pending);
-        return pending.paths.length
-          ? { outcome: "refused", reason: "Ignored files appeared in the slot after its interrupted reset, while exclusive access had lapsed. The slot stays unavailable and its files are kept." }
-          : null;
+        return pending.paths.length ? interrupted : null;
       }
       const blocker = await recheck();
       if (blocker) return { outcome: "refused", reason: blocker };
-      await this.returnEnvCopies(returning, layer);
-      const deleted = await deleteLeaseOutput(returning.path, layer);
+      const deleted = await deleteLeaseOutput(returning.path, layer, { beforeEnvCleanup });
       if (!deleted.ok) return failed(deleted);
       if (deleted.deleted) {
         this.logSlot(returning, "lease_output_deleted", "at return", JSON.stringify({
@@ -2558,7 +2557,7 @@ export class WorktreeManager {
     if (leaseOutput) {
       // Lease-owned slot state: everything ignored outside the prepared layer leaves with the
       // lease, while the returning row still holds it and before the slot is made available.
-      const refusal = await this.returnLeaseOutput(returning, pool.gitCommonDirectory, reference, leaseOutput, recheck);
+      const refusal = await this.returnLeaseOutput(returning, pool, reference, leaseOutput, recheck);
       if (refusal) return refusal;
     }
     if (sweepPolicy) {
@@ -2611,6 +2610,7 @@ export class WorktreeManager {
       return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
     }
     if (!available) return { outcome: "outcomeUnknown", reason: "completed return could not be recorded" };
+    this.leaseEnvCopies.delete(returning.id);
     this.reportCheckoutChange(dirname(available.path), "released");
     this.logSlot(available, "released", "return reset positively verified");
     this.publish();

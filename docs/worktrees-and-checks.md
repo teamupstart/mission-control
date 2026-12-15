@@ -1890,8 +1890,9 @@ The main checkout is the pool's primary working checkout, even when the operator
 linked worktree of it. A pool whose repository is bare has no working files, so its leases get no
 env files. A main checkout with no env files gives none.
 
-The copies are placed before the slot's `before` listing, so a copy outside the prepared layer is
-always lease output and never layer. The lease's return deletes it with the rest of its output.
+The copies are placed before the slot's `before` listing and leave with the lease. Return removes
+them before applying **Preserved dependency paths**, including rules that match a copy's parent
+directory.
 
 The prepared layer is recorded whole, by the paths described above. Env files that setup or the
 claim put inside a layer directory, such as a `.env` a setup command generates or a `.env.example`
@@ -1902,7 +1903,7 @@ there. Where the main checkout has an env file at the same path, the main checko
   inside a layer directory. If that path is itself a layer path, such as a `.env` setup wrote
   before the main checkout had one, the copy is not recorded as layer again. Where the lease skips
   the main checkout's file, setup's file stays.
-- At the return, the pool removes every copy it placed inside a layer directory: exactly the paths
+- At the return, the pool removes exactly the paths
   the lease's copy wrote, so a file the main checkout lists but the lease skipped, for example one
   over 1 MiB, never removes setup's file at that path, and a copy still leaves when the main
   checkout dropped its file during the lease. A file the slot's commit tracks after the return's
@@ -1911,7 +1912,8 @@ there. Where the main checkout has an env file at the same path, the main checko
   whose file the main checkout also dropped across that restart is left in the layer; **Rebuild
   layer** clears it. Each directory on the way must be a real directory inside the slot. Only the
   named files are removed; nothing else in the layer is touched. A failure is logged as
-  `env_provision_failed` and never holds the return.
+  `env_provision_failed` and holds the slot unavailable. An interrupted return that has lost
+  exclusive access can check for remaining copies and keeps the slot unavailable while they remain.
 
 So every lease gets the main checkout's env files, with whatever values they hold then. No lease
 inherits another lease's env file or its edits to one, and fixing a wrong value in the main

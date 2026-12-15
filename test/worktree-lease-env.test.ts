@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { ENV_FILE_LIMIT_BYTES, isEnvFileName, provisionEnvFiles, removeEnvCopies } from "../src/server/worktrees/lease-env.ts";
+import { cleanupEnvCopies, ENV_FILE_LIMIT_BYTES, isEnvFileName, provisionEnvFiles } from "../src/server/worktrees/lease-env.ts";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -150,7 +150,7 @@ test("a main checkout with no env files provides none", async () => {
   assert.deepEqual(await provisionEnvFiles(main, slot), { copied: [], failed: [] });
 });
 
-test("removeEnvCopies removes copies inside layer paths only, and never through a symbolic link", async () => {
+test("env cleanup removes only the named copies and never follows a symbolic link", async () => {
   const root = tempDir("lease-env-remove-");
   const slot = join(root, "slot");
   mkdirSync(slot);
@@ -158,24 +158,24 @@ test("removeEnvCopies removes copies inside layer paths only, and never through 
   write(slot, ".tools/.env", "copy");
   write(slot, ".tools/bin", "built");
   write(slot, "deps/pkg/.env.example", "shipped");
-  write(slot, ".env.local", "outside the layer");
+  write(slot, ".env.local", "copied at the root");
   write(slot, ".venv/.env/bin/python", "a directory named like an env file");
   const outside = join(root, "outside");
   write(outside, ".env", "not the slot's");
   symlinkSync(outside, join(slot, "linked"));
-  const result = await removeEnvCopies(slot, [".tools", "deps", ".venv", "linked"],
-    [".tools/.env", ".env.local", ".venv/.env", "linked/.env", "deps/missing/.env"]);
-  assert.deepEqual(result.removed, [".tools/.env"]);
+  const result = await cleanupEnvCopies(slot,
+    [".tools/.env", ".env.local", ".venv/.env", "linked/.env", "deps/missing/.env"], "delete");
+  assert.deepEqual(result.copies, [".env.local", ".tools/.env"]);
   assert.deepEqual(result.failed.map((failure) => failure.path), ["linked/.env"]);
   assert.equal(existsSync(join(slot, ".tools/.env")), false);
   assert.equal(readFileSync(join(slot, ".tools/bin"), "utf8"), "built");
   assert.equal(readFileSync(join(slot, "deps/pkg/.env.example"), "utf8"), "shipped", "only the paths named are removed");
-  assert.equal(readFileSync(join(slot, ".env.local"), "utf8"), "outside the layer", "lease output deletion owns the rest");
+  assert.equal(existsSync(join(slot, ".env.local")), false);
   assert.equal(existsSync(join(slot, ".venv/.env/bin/python")), true);
   assert.equal(readFileSync(join(outside, ".env"), "utf8"), "not the slot's");
 });
 
-test("removeEnvCopies never removes a file the slot's commit tracks", async () => {
+test("env cleanup never removes a file the slot's commit tracks", async () => {
   // The return's reset can install a commit that tracks a path a lease's copy once wrote.
   const { main, slot } = fixture("lease-env-remove-tracked-");
   write(main, "tools/.env", "TRACKED=1\n");
@@ -183,8 +183,8 @@ test("removeEnvCopies never removes a file the slot's commit tracks", async () =
   gitIn(main, "commit", "-qm", "track tools/.env");
   gitIn(slot, "checkout", "-q", "--detach", gitIn(main, "rev-parse", "HEAD"));
   write(slot, "tools/.env.local", "copy");
-  const result = await removeEnvCopies(slot, ["tools"], ["tools/.env", "tools/.env.local"]);
-  assert.deepEqual(result, { removed: ["tools/.env.local"], failed: [] });
+  const result = await cleanupEnvCopies(slot, ["tools/.env", "tools/.env.local"], "delete");
+  assert.deepEqual(result, { copies: ["tools/.env.local"], failed: [] });
   assert.equal(readFileSync(join(slot, "tools/.env"), "utf8"), "TRACKED=1\n");
   assert.equal(gitIn(slot, "status", "--porcelain"), "");
 });

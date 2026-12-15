@@ -561,6 +561,42 @@ test("by default every lease starts with the main checkout's current env files, 
   assert.equal(existsSync(join(second.path, ".env.local")), false);
 });
 
+test("return removes env copies matched by preservation rules while keeping their neighboring files", async () => {
+  const fixture = repositoryWithEnv("lease-owned-env-preserved-");
+  // The main checkout lists deps/.env separately. The slot ignores deps as a directory.
+  const gitignore = join(fixture.clone, ".gitignore");
+  writeFileSync(gitignore, readFileSync(gitignore, "utf8").replace("deps/\n", ""));
+  mkdirSync(join(fixture.clone, "deps"));
+  writeFileSync(join(fixture.clone, "deps/.env"), "NESTED=fixture\n");
+  writeFileSync(join(fixture.clone, ".env.local"), "ROOT=fixture\n");
+  const m = manager({ preservePaths: [".env.local", "deps"] });
+  const first = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  assert.equal((await m.release(first)).outcome, "released");
+  mkdirSync(join(first.path, "deps"));
+  writeFileSync(join(first.path, "deps/saved.txt"), "retained dependency");
+
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-2")).lease;
+  assert.equal(lease.path, first.path);
+  assert.equal(readFileSync(join(lease.path, ".env.local"), "utf8"), "ROOT=fixture\n");
+  assert.equal(readFileSync(join(lease.path, "deps/.env"), "utf8"), "NESTED=fixture\n");
+  assert.deepEqual(onlySlot(m).preparedLayer, ["deps"]);
+
+  const interrupted = await m.release(lease, { beforeLeaseCleanup: async () => "cleanup was interrupted" });
+  assert.deepEqual(interrupted, { outcome: "refused", reason: "cleanup was interrupted" });
+  const returning = { ...lease, slotVersion: onlySlot(m).version };
+  const observed = await m.release(returning, { accountingOnly: true });
+  assert.equal(observed.outcome, "refused", JSON.stringify(observed));
+  assert.equal(onlySlot(m).state, "returning");
+  assert.equal(existsSync(join(lease.path, ".env.local")), true);
+  assert.equal(existsSync(join(lease.path, "deps/.env")), true);
+
+  assert.equal((await m.release(returning)).outcome, "released");
+  assert.equal(existsSync(join(lease.path, ".env.local")), false);
+  assert.equal(existsSync(join(lease.path, "deps/.env")), false);
+  assert.equal(readFileSync(join(lease.path, "deps/saved.txt"), "utf8"), "retained dependency");
+  assert.equal(onlySlot(m).state, "available");
+});
+
 test("with the flag off, no env file is copied into a lease", async (t) => {
   overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const fixture = repositoryWithEnv("lease-owned-env-off-");

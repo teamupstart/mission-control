@@ -9,10 +9,9 @@ import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
  *
  * The copies are placed after the slot's last lease output is deleted and before the slot's
  * `before` listing, so a copy outside the prepared layer is lease output by the layer's own diff
- * rule: it never enters the layer, and the lease's return deletes it. A copy at or inside a
- * layer path replaces the slot's file there, because the main checkout's file always wins at its
- * paths; the return removes it again (`removeEnvCopies`), and the layer is never recorded with
- * it. No lease therefore inherits another lease's env file.
+ * rule: it never enters the layer. A copy at or inside a layer path replaces the slot's file
+ * there, because the main checkout's file always wins at its paths. Return removes copied
+ * files before matching preservation paths, including copies inside prepared directories.
  *
  * File contents are never read into the daemon and never logged; only relative paths are.
  */
@@ -246,28 +245,29 @@ export async function provisionEnvFiles(mainCheckout: string, slot: string, opti
 }
 
 /**
- * Remove the env files at `paths` that lie at or inside a `layer` path, so a copy placed there
- * never outlives its lease; the lease output deletion removes every other copy. A file the
- * slot's commit tracks is never removed. `paths` are the copies this lease made or, when that
- * record was lost, the main checkout's env files a lease would copy. Each directory on the way must be a
- * real directory inside the slot; only a file or a symbolic link is removed, never followed.
- * Never throws.
+ * Find the ignored copies that remain in the slot and, in delete mode, remove them. `paths`
+ * are the copies this lease made or, when the record was lost, the main checkout's env files
+ * a lease would copy. Checked-in files and directories are left in place. Each parent must
+ * be a real directory inside the slot. Symbolic links are never followed.
  */
-export async function removeEnvCopies(slot: string, layer: readonly string[], paths: readonly string[]): Promise<{
-  removed: string[];
+export async function cleanupEnvCopies(slot: string, paths: readonly string[], mode: "delete" | "observe"): Promise<{
+  copies: string[];
   failed: EnvProvisionFailure[];
 }> {
-  const removed: string[] = [];
+  const copies: string[] = [];
   const failed: EnvProvisionFailure[] = [];
-  const inLayer = [...new Set(paths)].filter((relative) => layer.some((path) => within(relative, path))).sort();
-  if (!inLayer.length) return { removed, failed };
+  if (!paths.length) return { copies, failed };
   let slotReal: string;
+  let device: number;
   try {
     slotReal = await realpath(slot);
+    const info = await lstat(slot);
+    if (!info.isDirectory()) throw new Error("the slot is not a real directory");
+    device = info.dev;
   } catch (error) {
-    return { removed, failed: [{ path: ".", reason: message(error) }] };
+    return { copies, failed: [{ path: ".", reason: message(error) }] };
   }
-  for (const relative of inLayer) {
+  for (const relative of [...new Set(paths)].sort()) {
     try {
       const segments = relative.split("/");
       let reachable = true;
@@ -279,6 +279,7 @@ export async function removeEnvCopies(slot: string, layer: readonly string[], pa
           break;
         }
         if (info.isSymbolicLink() || !info.isDirectory()) throw new Error(`${segments.slice(0, depth).join("/")} in the slot is not a real directory`);
+        if (info.dev !== device) throw new Error("another volume is mounted on the path to the env file");
         const resolved = await realpath(parent);
         if (resolved !== slotReal && !resolved.startsWith(slotReal + sep)) {
           throw new Error(`${segments.slice(0, depth).join("/")} in the slot resolves outside the slot`);
@@ -289,11 +290,12 @@ export async function removeEnvCopies(slot: string, layer: readonly string[], pa
       if (!info || info.isDirectory()) continue;
       // A file the slot's commit tracks now, as one can after the return's reset, is not a copy.
       if (!(await slotIgnores(slot, relative))) continue;
-      await unlink(join(slot, relative));
-      removed.push(relative);
+      if (info.dev !== device) throw new Error("another volume is mounted at the env file");
+      if (mode === "delete") await unlink(join(slot, relative));
+      copies.push(relative);
     } catch (error) {
       failed.push({ path: relative, reason: message(error) });
     }
   }
-  return { removed, failed };
+  return { copies, failed };
 }

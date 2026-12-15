@@ -300,7 +300,7 @@ test.describe("self-healing slots", () => {
   });
 });
 
-test("by default a manual lease starts with the main checkout's .env.local and returns without it", async ({ dashboard, daemon }) => {
+test("by default a manual lease returns without its copied .env.local even when a preservation rule matches", async ({ dashboard, daemon }) => {
   await configureSetup(dashboard, daemon.baseURL, daemon.repo);
   appendFileSync(join(daemon.repo, ".git/info/exclude"), "\n.env\n.env.*\n");
   writeFileSync(join(daemon.repo, ".env.local"), "API_URL=http://localhost:4000\n");
@@ -312,13 +312,22 @@ test("by default a manual lease starts with the main checkout's .env.local and r
   const lease = await acquire.json() as { path: string; leaseId: string };
   expect(readFileSync(join(lease.path, ".env.local"), "utf8")).toBe("API_URL=http://localhost:4000\n");
 
+  const pool = await openPool(dashboard, daemon.baseURL);
+  const settings = pool.getByRole("group", { name: "Prepared layer", exact: true });
+  const paths = settings.getByRole("textbox", { name: /Preserved dependency paths/ });
+  await paths.fill(".env.local");
+  const [saved] = await Promise.all([
+    dashboard.waitForResponse(response => response.url().endsWith("/api/worktrees/config") && response.request().method() === "PUT"),
+    settings.getByRole("button", { name: "Save paths" }).click(),
+  ]);
+  expect(saved.ok()).toBe(true);
+
   const returned = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/return`, { data: { leaseId: lease.leaseId } });
   expect(returned.ok()).toBe(true);
   expect(existsSync(join(lease.path, ".env.local"))).toBe(false);
   expect(readFileSync(join(daemon.repo, ".env.local"), "utf8")).toBe("API_URL=http://localhost:4000\n");
 
   // The copy was lease output: Settings > Worktrees lists only what setup produced as the layer.
-  const pool = await openPool(dashboard, daemon.baseURL);
   const card = pool.getByRole("article", { name: "Slot 1" });
   await expect(card.getByRole("list", { name: "Prepared layer of slot 1" }).getByRole("listitem")).toHaveText([".tools"]);
   await card.scrollIntoViewIfNeeded();

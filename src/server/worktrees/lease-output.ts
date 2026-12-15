@@ -214,12 +214,17 @@ async function leaseOutputTargets(root: string, layer: readonly string[], entrie
  * whole deletion before it starts. Afterwards the slot is listed again, and any lease output
  * still there is an `observation` failure.
  */
-export async function deleteLeaseOutput(path: string, layer: readonly string[], fs: LeaseOutputFs = {}): Promise<LeaseOutputResult> {
+export async function deleteLeaseOutput(path: string, layer: readonly string[],
+  fs: LeaseOutputFs & { beforeEnvCleanup?: readonly string[] } = {}): Promise<LeaseOutputResult> {
   const lstat = fs.lstat ?? fsLstat;
   const kept = normalizeLayer(layer);
   let targets: string[];
   try {
-    targets = await leaseOutputTargets(path, kept, await listIgnoredTopLevel(path), lstat);
+    // An env copy can have been a directory's last ignored file. Include that directory
+    // in the usual cleanup even if Git no longer lists the now-empty directory.
+    const entries = await listIgnoredTopLevel(path);
+    const ignored = fs.beforeEnvCleanup ? [...new Set([...fs.beforeEnvCleanup, ...entries])] : entries;
+    targets = await leaseOutputTargets(path, kept, ignored, lstat);
     await refuseMountedTargets(path, targets, fs.mountPoints ?? systemMountPoints, "deleted");
   } catch (error) {
     return failure(error, "The slot's lease output could not be listed");

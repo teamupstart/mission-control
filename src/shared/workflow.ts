@@ -5039,6 +5039,8 @@ export interface WorkflowHumanDecision {
     kind: "transcript" | "review" | "foreman_episode";
     id: string;
   };
+  /** Explicit desktop verification status for review-sourced decisions; false excludes from rejection attribution. */
+  verified?: boolean;
 }
 
 /** Complete decisions must fit in one review prompt section. */
@@ -5094,6 +5096,8 @@ export interface WorkflowTranscriptMessage {
   timestamp?: number;
   /** Present when one oversized turn retains an explicit head and tail around an omission. */
   omittedMiddleBytes?: number;
+  /** True when a user turn carries a non-operator origin or unresolved origin and must not count as an operator answer. */
+  nonOperator?: true;
 }
 
 /** Immutable output from one completed Check attempt that is upstream of a Persona. */

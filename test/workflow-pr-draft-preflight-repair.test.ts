@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT,
   blockedPhaseClause,
@@ -32,10 +33,12 @@ const {
   updatePullRequestWriting,
 } = await import("../src/server/skills/config.ts");
 const {
+  CURRENT_DATABASE_SCHEMA_VERSION,
   insertReview,
   loadResolvedWorkflowReviews,
   loadWorkflowOperatorAnswers,
   openDb,
+  upgradeDatabaseToCurrentSchema,
 } = await import("../src/server/db.ts");
 const {
   assessWorkflowPullRequestDraft,
@@ -120,9 +123,9 @@ test("PR draft preflight needs_changes delivers actionable findings and recovers
     checkout,
     resumptionPolicy: "auto",
     deliveryMode: "live",
-    assessPullRequestDraft: async () => {
+    assessPullRequestDraft: async (prompt) => {
       calls += 1;
-      if (calls === 1) {
+      if (!prompt.includes("## Migration Note")) {
         return {
           kind: "ok",
           value: {
@@ -212,6 +215,9 @@ test("PR draft preflight needs_changes delivers actionable findings and recovers
   assert.equal(submissions[1]!.segment, 1);
   assert.equal(submissions[1]!.refinementReason, "pull_request_draft_preflight");
   assert.equal(submissions[1]!.parentSubmissionId, firstSubmissionId);
+  const childDraft = WorkflowContextSnapshotSchema.parse(submissions[1]!.context).pullRequestDraft;
+  assert.match(childDraft?.candidate.body ?? "", /## Migration Note/);
+  assert.match(childDraft?.candidate.body ?? "", /Adds nullable task_id column to reviews/);
   const rounds = runRounds(h.store.runDetail(runId)!);
   const prov = segmentProvenance(rounds[rounds.length - 1]!);
   assert.equal(prov?.clause, "no repair round spent");
@@ -981,8 +987,8 @@ test("retired Foreman escalation episodes (disposition skipped) do not fabricate
   );
 });
 
-test("attributableOperatorDecisions enforces rejection semantics, question matching, and omitted-flag detection", async () => {
-  const fullSnapshot = WorkflowContextSnapshotSchema.parse({
+function createAttributionSnapshot() {
+  return WorkflowContextSnapshotSchema.parse({
     primaryGoal: { rawPrompt: "Build Phase 5", refined: null, sourceNoteKey: "note-1" },
     humanDecisions: [
       {
@@ -1070,6 +1076,10 @@ test("attributableOperatorDecisions enforces rejection semantics, question match
     },
     compaction: { status: "fallback", runner: "claude", model: "fake", error: null },
   });
+}
+
+test("attributableOperatorDecisions extracts bullet/arrow, Other/Context, verified-review, and operator-only transcript entries", () => {
+  const fullSnapshot = createAttributionSnapshot();
   const decisions = attributableOperatorDecisions(fullSnapshot);
   const ids = attributableOperatorDecisionIds(fullSnapshot);
   assert.ok(ids.has("rev-phase5-yes"));
@@ -1082,6 +1092,85 @@ test("attributableOperatorDecisions enforces rejection semantics, question match
   assert.equal(multiEntries.length, 2);
   assert.equal(multiEntries[0]?.answer, "Yes");
   assert.equal(multiEntries[1]?.answer, "Skip");
+
+  // Typed "Other:" and "Context:" answers parse under their own questions, unverified reviews are
+  // excluded from rejection attribution, and nonOperator transcript turns are skipped.
+  const typedAndProvenanceSnapshot = WorkflowContextSnapshotSchema.parse({
+    ...fullSnapshot,
+    humanDecisions: [
+      {
+        decision: "Answer: Answered:\n\n• Add telemetry?\n  Other: No\nAdd telemetry?",
+        rationale: null,
+        source: { kind: "review" as const, id: "rev-other-no" },
+        verified: true,
+      },
+      {
+        decision: "Answer: Answered:\n\n• Add metrics?\n  → Yes\n  Context: No, skip for now\nAdd metrics?",
+        rationale: null,
+        source: { kind: "review" as const, id: "rev-context-no" },
+        verified: true,
+      },
+      {
+        decision: "Should this feature get a 'what's new' card?\nAnswer: Skip",
+        rationale: null,
+        source: { kind: "review" as const, id: "rev-unverified-skip" },
+        verified: false,
+      },
+    ],
+    evidence: {
+      ...fullSnapshot.evidence,
+      transcript: [
+        { role: "assistant" as const, content: "Should this feature get a 'what's new' card?" },
+        { role: "user" as const, content: "Skip", nonOperator: true as const },
+        { role: "user" as const, content: "Yes" },
+      ],
+    },
+  });
+  const extracted = attributableOperatorDecisions(typedAndProvenanceSnapshot);
+  const extractedIds = attributableOperatorDecisionIds(typedAndProvenanceSnapshot);
+  const otherEntry = extracted.find((d) => d.ids.includes("review:rev-other-no"));
+  assert.equal(otherEntry?.question, "Add telemetry?");
+  assert.equal(otherEntry?.answer, "No");
+  const contextEntry = extracted.find((d) => d.ids.includes("review:rev-context-no"));
+  assert.equal(contextEntry?.question, "Add metrics?");
+  assert.equal(contextEntry?.answer, "Yes; No, skip for now");
+  assert.ok(!extractedIds.has("review:rev-unverified-skip"), "Unverified review must not be attributable");
+  assert.ok(!extractedIds.has("transcript-turn-2"), "Non-operator user turn must not be attributable");
+  assert.ok(extractedIds.has("transcript-turn-3"), "Operator user turn remains attributable");
+
+  // Typed Other: No and Context: No both support deterministic rejection attribution.
+  const otherKept = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Operator said No on telemetry.",
+    findings: [{
+      title: "Remove telemetry",
+      detail: "Operator answered No on telemetry.",
+      requiredAction: "Remove telemetry.",
+      claimsOperatorRejection: true,
+      operatorDecisionId: "review:rev-other-no",
+    }],
+  }, extracted);
+  assert.equal(otherKept.verdict, "needs_changes");
+  assert.equal(otherKept.findings?.length, 1);
+
+  const contextKept = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Operator skipped metrics.",
+    findings: [{
+      title: "Remove metrics",
+      detail: "Operator said skip for now on metrics.",
+      requiredAction: "Remove metrics.",
+      claimsOperatorRejection: true,
+      operatorDecisionId: "review:rev-context-no",
+    }],
+  }, extracted);
+  assert.equal(contextKept.verdict, "needs_changes");
+  assert.equal(contextKept.findings?.length, 1);
+});
+
+test("enforcePullRequestDraftAttribution enforces deterministic rejection semantics, metadata sanitization, and independent requirement preservation", async () => {
+  const fullSnapshot = createAttributionSnapshot();
+  const decisions = attributableOperatorDecisions(fullSnapshot);
 
   // 1. Rejects: assistant turn ID, missing ID, affirmative 'Yes' cited as rejection,
   //    'Skip' on an unrelated question, bare 'Skip' with no question context,
@@ -1165,6 +1254,25 @@ test("attributableOperatorDecisions enforces rejection semantics, question match
         requiredAction: "Remove the What's New card from the draft.",
       },
       {
+        title: "Remove voice inbox telemetry benchmarks",
+        detail: "The operator answered Skip on adding telemetry benchmarks for voice inbox.",
+        requiredAction: "Remove the telemetry benchmarks.",
+        evidenceRef: "The operator rejected the What's New card",
+        claimsOperatorRejection: true,
+        operatorDecisionId: "review:rev-multi-qa",
+      },
+    ],
+  }, decisions);
+  assert.equal(dropped.verdict, "pass");
+  assert.equal(dropped.discardedUnsupportedFindings?.length, 12);
+
+  // Valid independent requirements whose evidenceRef or operatorDecisionId smuggles an unsupported
+  // rejection claim must preserve the core requirement while stripping the smuggled metadata.
+  const sanitizedMetadata = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "Operator rejected the What's New card and verification is blank.",
+    findings: [
+      {
         title: "Missing test command",
         detail: "Verification section is blank.",
         requiredAction: "Add the focused test command.",
@@ -1176,18 +1284,31 @@ test("attributableOperatorDecisions enforces rejection semantics, question match
         requiredAction: "Add the focused test command.",
         operatorDecisionId: "The operator rejected the What's New card",
       },
-      {
-        title: "Remove voice inbox telemetry benchmarks",
-        detail: "The operator answered Skip on adding telemetry benchmarks for voice inbox.",
-        requiredAction: "Remove the telemetry benchmarks.",
-        evidenceRef: "The operator rejected the What's New card",
-        claimsOperatorRejection: true,
-        operatorDecisionId: "review:rev-multi-qa",
-      },
     ],
   }, decisions);
-  assert.equal(dropped.verdict, "pass");
-  assert.equal(dropped.discardedUnsupportedFindings?.length, 14);
+  assert.equal(sanitizedMetadata.verdict, "needs_changes");
+  assert.equal(sanitizedMetadata.findings?.length, 2);
+  assert.equal(sanitizedMetadata.findings?.[0]?.evidenceRef, undefined);
+  assert.equal(sanitizedMetadata.findings?.[1]?.operatorDecisionId, undefined);
+  assert.doesNotMatch(sanitizedMetadata.summary, /rejected|what's new/i);
+  assert.equal(sanitizedMetadata.discardedUnsupportedFindings?.length, 2);
+
+  // Mixed finding combining an unsupported rejection claim with an independent requirement in prose
+  // preserves the independent requirement while dropping the unsupported rejection claim.
+  const mixedProse = enforcePullRequestDraftAttribution({
+    verdict: "needs_changes",
+    summary: "The operator rejected the What's New card, and the PR body omits the Migration Note.",
+    findings: [{
+      title: "Draft gaps",
+      detail: "The operator rejected the What's New card, and the PR body omits the Migration Note.",
+      requiredAction: "Remove the What's New card, and add the Migration Note section.",
+    }],
+  }, decisions);
+  assert.equal(mixedProse.verdict, "needs_changes");
+  assert.ok((mixedProse.findings?.length ?? 0) >= 1);
+  assert.ok(mixedProse.findings?.some((f) => /Migration Note/i.test(f.detail)));
+  assert.doesNotMatch(JSON.stringify(mixedProse.findings), /what's new/i);
+  assert.equal(mixedProse.discardedUnsupportedFindings?.length, 1);
 
   // Non-rejection finding with unrecognized free text in `operatorDecisionId` has that field stripped.
   const strippedDecisionId = enforcePullRequestDraftAttribution({
@@ -1425,7 +1546,11 @@ test("attributableOperatorDecisions enforces rejection semantics, question match
   assert.match(capturedPrompt, /do not reject a pre-review draft for lacking embedded Markdown image URLs/i);
   assert.equal(assessed?.verdict, "pass");
   assert.equal(assessed?.discardedUnsupportedFindings?.length, 1);
+});
 
+test("assessWorkflowPullRequestDraft semantic audit verifies natural-language rejections, rejects duplicate indices, and preserves independent finding requirements", async () => {
+  const fullSnapshot = createAttributionSnapshot();
+  const decisions = attributableOperatorDecisions(fullSnapshot);
   // 5. Unconditional full-assessment semantic audit path (`auditAttribution`):
   //    (a) Rejects "dispatch model selector" (Skip) vs "dispatch model effort" and sanitizes summary.
   let auditPrompts: string[] = [];
@@ -2070,4 +2195,321 @@ test("reused session isolates Foreman episodes and transcript user turns by owni
   assert.match(task2Prompt, /"transcript-turn-8"/);
   assert.equal(task2Assessed?.verdict, "pass");
   assert.equal(task2Assessed?.discardedUnsupportedFindings?.length, 1);
+});
+
+test("semantic audit accepts ordinary-language verified rejections, rejects duplicate indices, and preserves independent finding requirements", async () => {
+  const snapshot = WorkflowContextSnapshotSchema.parse({
+    ...createAttributionSnapshot(),
+    humanDecisions: [
+      {
+        decision: "Should this feature get a 'what's new' card?\nAnswer: Not for this release",
+        rationale: null,
+        source: { kind: "review" as const, id: "rev-ordinary-reject" },
+        verified: true,
+      },
+    ],
+  });
+  const draft = {
+    repoSlot: "repo-01" as const,
+    repoRoot: "/repo",
+    checkout: "/repo",
+    writing: { version: 1 as const, source: "shipped" as const, digest: "a".repeat(64), markdown: "PR rules" },
+    candidate: { title: "feat: release", body: "## For Humans\n\nIncludes card." },
+  };
+
+  // 1. Ordinary-language verified rejection ("Not for this release") is preserved when semantic audit matches it.
+  const naturalKept = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+    execute: async () => ({
+      kind: "ok",
+      value: {
+        verdict: "needs_changes",
+        summary: "Operator said not for this release on the What's New card.",
+        findings: [{
+          title: "Remove What's New card",
+          detail: "The operator declined the What's New card for this release.",
+          requiredAction: "Remove the What's New card.",
+          claimsOperatorRejection: true,
+          operatorDecisionId: "review:rev-ordinary-reject",
+        }],
+      },
+    }),
+    auditAttribution: async () => ({
+      kind: "ok",
+      value: {
+        summaryClaimsOperatorRejection: true,
+        summarySupportedByDecisionIndex: 0,
+        summaryIndependentRequirements: [],
+        findings: [{
+          findingIndex: 0,
+          claimsOperatorRejection: true,
+          supportedByDecisionIndex: 0,
+          rationale: "Matches verified answer 'Not for this release'.",
+        }],
+      },
+    }),
+  });
+  assert.equal(naturalKept?.verdict, "needs_changes");
+  assert.equal(naturalKept?.findings?.length, 1);
+  assert.equal(naturalKept?.discardedUnsupportedFindings, undefined);
+
+  // 2. Duplicate findingIndex audit entries are rejected (fail closed to null).
+  const duplicateRejected = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+    execute: async () => ({
+      kind: "ok",
+      value: {
+        verdict: "needs_changes",
+        summary: "Remove card.",
+        findings: [{
+          title: "Remove card",
+          detail: "Operator did not want this.",
+          requiredAction: "Remove it.",
+          claimsOperatorRejection: false,
+        }],
+      },
+    }),
+    auditAttribution: async () => ({
+      kind: "ok",
+      value: {
+        summaryClaimsOperatorRejection: false,
+        summarySupportedByDecisionIndex: null,
+        summaryIndependentRequirements: [],
+        findings: [
+          { findingIndex: 0, claimsOperatorRejection: true, supportedByDecisionIndex: null, rationale: "First" },
+          { findingIndex: 0, claimsOperatorRejection: false, supportedByDecisionIndex: null, rationale: "Conflicting duplicate" },
+        ],
+      },
+    }),
+  });
+  assert.equal(duplicateRejected, null);
+
+  // 3. Mixed finding preserves independent requirements reported by semantic audit while dropping unsupported rejection.
+  const auditMixed = await assessWorkflowPullRequestDraft(snapshot, draft, [], {
+    execute: async () => ({
+      kind: "ok",
+      value: {
+        verdict: "needs_changes",
+        summary: "Operator skipped telemetry and test command is missing.",
+        findings: [{
+          title: "Drop telemetry and add test command",
+          detail: "Operator skipped telemetry and verification omits the focused test command.",
+          requiredAction: "Remove telemetry and add the focused test command.",
+          claimsOperatorRejection: true,
+        }],
+      },
+    }),
+    auditAttribution: async () => ({
+      kind: "ok",
+      value: {
+        summaryClaimsOperatorRejection: true,
+        summarySupportedByDecisionIndex: null,
+        summaryIndependentRequirements: [],
+        findings: [{
+          findingIndex: 0,
+          claimsOperatorRejection: true,
+          supportedByDecisionIndex: null,
+          independentRequirements: [{
+            title: "Missing focused test command",
+            detail: "Verification omits the focused test command.",
+            requiredAction: "Add the focused test command.",
+          }],
+          rationale: "Telemetry rejection is unsupported, but missing test command is independent.",
+        }],
+      },
+    }),
+  });
+  assert.equal(auditMixed?.verdict, "needs_changes");
+  assert.equal(auditMixed?.findings?.length, 1);
+  assert.equal(auditMixed?.findings?.[0]?.title, "Missing focused test command");
+  assert.doesNotMatch(auditMixed?.summary ?? "", /telemetry|skipped/i);
+  assert.equal(auditMixed?.discardedUnsupportedFindings?.length, 1);
+});
+
+test("schema 148 upgrade backfills active running task ownership for pre-upgrade reviews and Foreman episodes", () => {
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 148);
+  const dir = tempDir("schema-148-backfill-");
+  const legacy = new DatabaseSync(join(dir, "legacy.db"));
+  // Seed a current DB, roll PRAGMA user_version back to 147, and insert untagged pre-upgrade rows.
+  upgradeDatabaseToCurrentSchema(legacy);
+  legacy.exec("PRAGMA user_version = 147");
+  legacy.prepare(
+    `INSERT INTO tasks (id, title, intent, kind, agent, repo_root, session_id, status, created_at, updated_at, dispatched_at)
+     VALUES (?, ?, ?, 'ship', 'claude', ?, ?, 'running', ?, ?, ?)`,
+  ).run("task-active-148", "Active task", "Ship change", dir, "sess-active-148", 4_500, 5_000, 5_000);
+  // Pre-upgrade rows for the active task (created_at >= dispatched_at) MUST be backfilled.
+  legacy.prepare(
+    `INSERT INTO reviews (id, session_id, kind, title, body, status, response, created_at, resolved_at, resolved_by, task_id)
+     VALUES (?, ?, 'input', 'Active Q', '', 'answered', 'Yes', ?, ?, 'human', NULL)`,
+  ).run("rev-active-148", "sess-active-148", 5_100, 5_200);
+  legacy.prepare(
+    `INSERT INTO foreman_episodes (note_key, session_id, task_id, marker, situation, surface, question, disposition, sent_text, sent_by, created_at, resolved_at, resolved_by)
+     VALUES ('agent:sess-active-148', 'sess-active-148', NULL, 'ep-active', 'input', 'input-review', 'Active Q', 'answered', 'Yes', 'you', 5100, 5200, 'you')`,
+  ).run();
+  // Earlier-task rows on the same reused session (created_at < dispatched_at) MUST remain NULL.
+  legacy.prepare(
+    `INSERT INTO reviews (id, session_id, kind, title, body, status, response, created_at, resolved_at, resolved_by, task_id)
+     VALUES (?, ?, 'input', 'Old Q', '', 'answered', 'Skip', ?, ?, 'human', NULL)`,
+  ).run("rev-earlier-148", "sess-active-148", 1_500, 1_600);
+  legacy.prepare(
+    `INSERT INTO foreman_episodes (note_key, session_id, task_id, marker, situation, surface, question, disposition, sent_text, sent_by, created_at, resolved_at, resolved_by)
+     VALUES ('agent:sess-active-148', 'sess-active-148', NULL, 'ep-earlier', 'input', 'input-review', 'Old Q', 'answered', 'Skip', 'you', 1500, 1600, 'you')`,
+  ).run();
+
+  upgradeDatabaseToCurrentSchema(legacy);
+  assert.equal((legacy.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+  assert.equal(
+    (legacy.prepare("SELECT task_id FROM reviews WHERE id = ?").get("rev-active-148") as { task_id: string | null }).task_id,
+    "task-active-148",
+  );
+  assert.equal(
+    (legacy.prepare("SELECT task_id FROM reviews WHERE id = ?").get("rev-earlier-148") as { task_id: string | null }).task_id,
+    null,
+  );
+  assert.equal(
+    (legacy.prepare("SELECT task_id FROM foreman_episodes WHERE marker = ?").get("ep-active") as { task_id: string | null }).task_id,
+    "task-active-148",
+  );
+  assert.equal(
+    (legacy.prepare("SELECT task_id FROM foreman_episodes WHERE marker = ?").get("ep-earlier") as { task_id: string | null }).task_id,
+    null,
+  );
+  legacy.close();
+});
+
+test("PR draft preflight preserves phase on unchanged resubmit, stays quiet with captured operator answer, routes adoption-only to next round, clears unclaimed contestations, and blocks Foreman while delivery is in flight", async (t) => {
+  const checkout = initGitCheckout("pr-preflight-edge-cases-");
+  allowFixtureCheckout(t, checkout);
+  preview(true);
+  t.after(() => {
+    changeWriting(null);
+    preview(false);
+  });
+  changeWriting("Include a Migration Note.");
+
+  let assessmentCalls = 0;
+  const h = await harness("pr-preflight-edges", {
+    pullRequest: true,
+    checkout,
+    probeEvidence: true,
+    resumptionPolicy: "auto",
+    deliveryMode: "live",
+    useFrozenIntentDecisions: true,
+    assessPullRequestDraft: async (prompt) => {
+      assessmentCalls += 1;
+      if (prompt.includes("FIXED_DRAFT_BODY")) {
+        return { kind: "ok", value: { verdict: "pass", summary: "Draft fixed." } };
+      }
+      return {
+        kind: "ok",
+        value: {
+          verdict: "needs_changes",
+          summary: "Migration Note is missing.",
+          findings: [{
+            title: "Missing Migration Note",
+            detail: "Add Migration Note.",
+            requiredAction: "Add Migration Note and restage.",
+          }],
+        },
+      };
+    },
+  });
+  t.after(() => h.stop());
+  h.reportIdle();
+
+  // 1. Unclaimed draft restaging with empty contestations clears previous contestations.
+  const bound = h.manager.createBinding({
+    workflowVersionId: h.versionId,
+    sessionId: h.sessionId,
+    deliveryMode: "live",
+  });
+  assert.ok(bound.ok, JSON.stringify(bound));
+  const anchor = bound.value;
+  await stageDraft(h, { title: "fix: initial", body: "Initial" }, [{
+    finding: "Old finding",
+    rationale: "Old rationale",
+  }]);
+  await stageDraft(h, { title: "fix: initial", body: "Initial" }, []);
+  const liveUnclaimed = h.store.readStagedPullRequestDraft(anchor.id, "repo-01");
+  assert.equal(liveUnclaimed?.contestations, undefined, "Staging contestations: [] on unclaimed draft must clear previous contestations");
+
+  // Record a verified operator answer BEFORE submission so it is captured in the parked preflight snapshot.
+  const reviews = new ReviewManager(h.registry);
+  const preAnswer = reviews.create(
+    h.sessionId,
+    "input",
+    "Keep compatibility?",
+    "Decide compatibility.",
+    undefined,
+    { snoozable: true, workflowDecisionEligible: true },
+  );
+  reviews.resolve(preAnswer.id, "answer", "Yes", "human", null, undefined, true);
+
+  const submitted = await h.manager.submit(anchor.id, { requestId: "edges-submit-1" });
+  assert.ok(submitted.ok, JSON.stringify(submitted));
+  const runId = submitted.value.run.id;
+  await waitFor(
+    () => h.store.listDeliveries(runId).some((d) => d.kind === "pull_request_draft_preflight" && d.state === "delivered"),
+    "Preflight packet should be delivered",
+  );
+
+  // 2. Quiet sweep with an already-captured operator answer MUST stay withheld and NOT spend a refinement.
+  h.reportIdle();
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(runId).length, 1, "Quiet sweep must not treat already-captured operator answer as new work");
+  assert.equal(assessmentCalls, 1);
+
+  // 3. Unchanged manual resubmit over maxRepairRounds preserves pull_request_draft_preflight phase
+  //    so a subsequent draft edit still takes the preflight exemption.
+  openDb().prepare("UPDATE workflow_runs SET max_repair_rounds = 1 WHERE id = ?").run(runId);
+  openDb().prepare("UPDATE workflow_submissions SET round = 2 WHERE run_id = ?").run(runId);
+  const unchangedResubmit = await h.manager.resubmit(runId, { requestId: "edges-unchanged-manual" });
+  assert.equal(unchangedResubmit.ok, false);
+  assert.equal(unchangedResubmit.reason, "unchanged_repository");
+  assert.equal(
+    h.store.getRun(runId)?.currentPhase,
+    "pull_request_draft_preflight",
+    "Unchanged manual resubmit must preserve pull_request_draft_preflight phase",
+  );
+  // Restore round = 1 so the adoption test below verifies opening round 2.
+  openDb().prepare("UPDATE workflow_submissions SET round = 1 WHERE run_id = ?").run(runId);
+
+  // 4. Foreman completion while a parent preflight delivery is in flight ('sending') must be blocked.
+  const delivery = h.store.listDeliveries(runId).find((d) => d.kind === "pull_request_draft_preflight")!;
+  openDb().prepare("UPDATE workflow_deliveries SET state = 'sending' WHERE id = ?").run(delivery.id);
+  const foremanBlocked = h.store.claimForemanCompletion({
+    binding: anchor,
+    completionKind: "drain",
+    marker: "marker-inflight",
+    expectedWorkCycle: null,
+    summary: "Done",
+    evidenceFingerprint: "fp-inflight",
+    evidenceGroupKey: "group-inflight",
+    expectedIntent: null,
+    runId,
+    submissionId: "foreman-inflight-sub",
+    intent: h.store.getRun(runId)!.intent!,
+    retireGuard: false,
+    now: Date.now(),
+  });
+  assert.equal(foremanBlocked.created, false, "Foreman completion must not reserve while preflight delivery is sending");
+  assert.equal(h.store.getRun(runId)?.currentPhase, "pull_request_draft_preflight");
+  openDb().prepare("UPDATE workflow_deliveries SET state = 'delivered' WHERE id = ?").run(delivery.id);
+
+  // 5. Adoption-only intent change during pull_request_draft_preflight opens a new round (respecting maxRepairRounds)
+  //    instead of spending a same-round preflight attempt.
+  openDb().prepare("UPDATE workflow_runs SET max_repair_rounds = 3 WHERE id = ?").run(runId);
+  const existingRun = h.store.getRun(runId)!;
+  assert.ok(existingRun.intent);
+  const adopted = h.store.adoptRunIntent(runId, {
+    intent: { ...existingRun.intent, rawGoal: "Adopted updated goal", fingerprint: "b".repeat(64) },
+    changeId: null,
+    actor: "human",
+    surface: "browser",
+  }, Date.now());
+  assert.equal(adopted.ok, true);
+  h.reportIdle();
+  await h.manager.sweepResumptions(SETTLED());
+  const afterAdoption = h.store.listSubmissions(runId);
+  assert.equal(afterAdoption.length, 2);
+  assert.equal(afterAdoption[1]!.round, 2, "Adoption-only resumption must open round 2 so capture reads adopted intent");
+  assert.equal(afterAdoption[1]!.refinementReason, null);
 });

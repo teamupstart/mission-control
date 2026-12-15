@@ -7767,6 +7767,7 @@ export const WorkflowHumanDecisionSchema = z.object({
     kind: z.enum(["transcript", "review", "foreman_episode"]),
     id: z.string().min(1).max(500),
   }),
+  verified: z.boolean().optional(),
 });
 
 const WorkflowOperatorAnswerFields = z.object({
@@ -7934,6 +7935,7 @@ const WorkflowContextSnapshotFields = z.object({
       content: z.string().max(48_000),
       timestamp: z.number().int().nonnegative().optional(),
       omittedMiddleBytes: z.number().int().positive().optional(),
+      nonOperator: z.literal(true).optional(),
     })).max(100),
     transcriptAnchor: z.number().int().nonnegative().nullable(),
     transcriptSeal: z.object({ file: z.hash("sha256"), prefix: z.hash("sha256") }).nullable().optional(),

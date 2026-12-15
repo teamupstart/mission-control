@@ -8653,7 +8653,12 @@ export class WorkflowStore {
         const latest = this.latestSubmission(run.id);
         if (latest && run.currentPhase === "pull_request_draft_preflight") {
           const refinements = this.consecutivePullRequestDraftPreflightRefinements(latest.id);
-          if (refinements < WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT) {
+          const inFlight = this.db.prepare(
+            `SELECT 1 FROM workflow_deliveries
+              WHERE run_id = ? AND submission_id = ? AND kind = 'pull_request_draft_preflight'
+                AND state IN ('sending', 'uncertain') LIMIT 1`,
+          ).get(run.id, latest.id);
+          if (!inFlight && refinements < WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT) {
             previousFingerprint = latest.evidenceFingerprint;
             this.db.prepare(
               `UPDATE workflow_deliveries

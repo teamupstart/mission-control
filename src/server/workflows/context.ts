@@ -371,6 +371,9 @@ function boundedTranscriptTurn(message: TranscriptMessage): WorkflowContextSnaps
   const base = {
     role: message.role,
     ...(message.ts > 0 ? { timestamp: message.ts } : {}),
+    ...(message.role === "user" && (message.origin !== undefined || message.originUnresolved === true)
+      ? { nonOperator: true as const }
+      : {}),
   };
   if (total <= WORKFLOW_TRANSCRIPT_LIMITS.perTurnBytes) {
     return { ...base, content: message.text };
@@ -438,7 +441,7 @@ export function boundedWorkflowTranscript(
 }
 
 function transcriptDecision(message: TranscriptMessage): WorkflowHumanDecision | null {
-  if (message.role !== "user" || message.origin !== undefined || !message.text.trim()) return null;
+  if (message.role !== "user" || message.origin !== undefined || message.originUnresolved === true || !message.text.trim()) return null;
   return {
     decision: clip(message.text.trim(), MAX_DECISION_TEXT),
     rationale: null,
@@ -614,6 +617,7 @@ export function workflowReviewDecision(review: ReviewItem): WorkflowHumanDecisio
     decision: clip(decision, MAX_DECISION_TEXT),
     rationale: !answered && response ? clip(response, MAX_DECISION_TEXT) : null,
     source: { kind: "review", id: review.id },
+    ...(review.kind === "input" ? { verified: review.workflowDecisionVerified === true } : {}),
   };
 }
 
@@ -726,6 +730,11 @@ export const PullRequestDraftAttributionAuditSchema = z.object({
     findingIndex: z.number().int().min(0),
     claimsOperatorRejection: z.boolean(),
     supportedByDecisionIndex: z.number().int().min(0).nullable(),
+    independentRequirements: nullAsAbsent(z.array(z.object({
+      title: z.string().trim().min(1).max(200),
+      detail: z.string().trim().min(1).max(1_000),
+      requiredAction: z.string().trim().min(1).max(1_000),
+    })).max(5).optional()),
     rationale: z.string().trim().min(1).max(400),
   })).max(20),
 });
@@ -742,6 +751,7 @@ interface PreflightTranscriptTurn {
   role: WorkflowContextSnapshot["evidence"]["transcript"][number]["role"];
   content: string;
   timestamp?: number;
+  nonOperator?: true;
 }
 
 function boundedPreflightTranscript(
@@ -759,6 +769,7 @@ function boundedPreflightTranscript(
       role: turn.role,
       content,
       ...(turn.timestamp !== undefined ? { timestamp: turn.timestamp } : {}),
+      ...(turn.nonOperator === true ? { nonOperator: true as const } : {}),
     });
     bytes += size;
   }
@@ -799,9 +810,9 @@ function parseBulletArrowQaPairs(text: string): Array<{ question: string; answer
       currentQuestion = bullet[1]?.trim() ?? null;
       continue;
     }
-    const arrow = /^[ \t]*→[ \t]*(.+)$/.exec(line);
-    if (arrow && currentQuestion) {
-      const val = arrow[1]?.trim() ?? "";
+    const answerLine = /^[ \t]*(?:→|(?:Other|Context):)[ \t]*(.+)$/.exec(line);
+    if (answerLine && currentQuestion) {
+      const val = answerLine[1]?.trim() ?? "";
       if (val) currentAnswers.push(val);
       continue;
     }
@@ -916,6 +927,9 @@ export function attributableOperatorDecisions(
     // a task is known they cannot establish task ownership on a reused session; current-task
     // transcript turns are attributed below only when timestamped >= taskStartedAt.
     if (scope?.taskId && decision.source.kind === "transcript") continue;
+    // Unverified input reviews remain in `humanDecisions` for context, but must not satisfy
+    // operator-rejection attribution without desktop verification.
+    if (decision.source.kind === "review" && decision.verified === false) continue;
     const baseIds = [decision.source.id, `${decision.source.kind}:${decision.source.id}`] as const;
     const entries = parseHumanDecisionEntries(decision);
     for (let i = 0; i < entries.length; i += 1) {
@@ -931,7 +945,7 @@ export function attributableOperatorDecisions(
   for (const turn of scopedTranscriptTurns) {
     if (turn.role === "assistant") {
       lastAssistantPrompt = turn.content;
-    } else if (turn.role === "user") {
+    } else if (turn.role === "user" && turn.nonOperator !== true) {
       out.push({
         ids: [turn.turnId],
         question: lastAssistantPrompt,
@@ -983,15 +997,23 @@ export function findingClaimsOperatorRejection(finding: PullRequestDraftFinding)
 
 const REJECTION_ANSWER_PATTERNS: readonly RegExp[] = [
   /^(?:no|nope|nah|skip|pass|decline|declined|reject|rejected|omit|none|never|don['’]t|do\s+not)\b/i,
-  /\b(?:skip(?:\s+it|\s+this|\s+the\b)?|no\s+(?:thanks|need|card|what['’]?s\s+new)|do\s+not\s+(?:add|include|create)|don['’]t\s+(?:add|include|create)|not\s+(?:needed|necessary|wanted)|decline[ds]?|reject(?:ed|s)?|omit(?:\s+it|\s+this)?|leave\s+(?:it\s+)?out|hold\s+off)\b/i,
+  /\b(?:skip(?:\s+it|\s+this|\s+the\b|\s+for\s+now)?|no\s+(?:thanks|need|card|what['’]?s\s+new|for\s+now)|do\s+not\s+(?:add|include|create)|don['’]t\s+(?:add|include|create)|not\s+(?:needed|necessary|wanted|for\s+this\s+release|right\s+now)|out\s+of\s+scope|decline[ds]?|reject(?:ed|s)?|omit(?:\s+it|\s+this)?|leave\s+(?:it\s+|that\s+)?out|hold\s+off)\b/i,
 ];
 
 const AFFIRMATIVE_ONLY_ANSWER = /^(?:yes|yeah|yep|yup|sure|ok|okay|approve|approved|lgtm|go\s+ahead|please(?:\s+do|\s+add(?:\s+it)?)?)[!.,\s]*$/i;
 
+function decisionIsAffirmativeOnly(decision: AttributableOperatorDecision): boolean {
+  const answer = decision.answer.trim();
+  if (!answer) return true;
+  const segments = answer.split(/\s*;\s*/).map((part) => part.trim()).filter(Boolean);
+  return segments.length > 0 && segments.every((part) => AFFIRMATIVE_ONLY_ANSWER.test(part));
+}
+
 export function decisionRecordsRejection(decision: AttributableOperatorDecision): boolean {
   const answer = decision.answer.trim();
-  if (!answer || AFFIRMATIVE_ONLY_ANSWER.test(answer)) return false;
-  return REJECTION_ANSWER_PATTERNS.some((pattern) => pattern.test(answer));
+  if (!answer || decisionIsAffirmativeOnly(decision)) return false;
+  const segments = answer.split(/\s*;\s*/).map((part) => part.trim()).filter(Boolean);
+  return segments.some((segment) => REJECTION_ANSWER_PATTERNS.some((pattern) => pattern.test(segment)));
 }
 
 const TOPIC_STOPWORDS = new Set([
@@ -1242,17 +1264,54 @@ export function enforcePullRequestDraftAttribution(
     if (claimsRejection) {
       const cited = finding.operatorDecisionId?.trim();
       const candidates = cited ? (byId.get(cited) ?? []) : [];
-      const rejectionCandidates = candidates.filter(decisionRecordsRejection);
       let matchedCandidates: AttributableOperatorDecision[];
       if (audit) {
         const idx = auditEntry?.supportedByDecisionIndex;
         const verified = typeof idx === "number" ? attributable[idx] : undefined;
-        matchedCandidates = verified && rejectionCandidates.includes(verified) ? [verified] : [];
+        // Trust the semantic audit for natural-language rejections (e.g. "Not for this release")
+        // while keeping a deterministic floor against empty or affirmative-only answers.
+        matchedCandidates = verified && candidates.includes(verified) && !decisionIsAffirmativeOnly(verified)
+          ? [verified]
+          : [];
       } else {
+        const rejectionCandidates = candidates.filter(decisionRecordsRejection);
         matchedCandidates = rejectionCandidates.filter((candidate) => decisionMatchesFindingStrict(candidate, finding));
       }
       if (matchedCandidates.length === 0) {
         discarded.push(finding);
+        const coreText = `${finding.title}\n${finding.detail}\n${finding.requiredAction}`;
+        const metadataOnlyRejection = Boolean(
+          (
+            (finding.evidenceRef && textClaimsOperatorRejection(finding.evidenceRef))
+            || (finding.operatorDecisionId && textClaimsOperatorRejection(finding.operatorDecisionId))
+          )
+          && !textClaimsOperatorRejection(coreText)
+          && finding.claimsOperatorRejection !== true,
+        );
+        if (audit) {
+          const auditIndependent = (auditEntry?.independentRequirements ?? [])
+            .filter((item) => !findingClaimsOperatorRejection(item));
+          if (auditIndependent.length > 0) {
+            kept.push(...auditIndependent);
+          } else if (metadataOnlyRejection) {
+            kept.push({
+              title: finding.title,
+              detail: finding.detail,
+              requiredAction: finding.requiredAction,
+            });
+          }
+        } else if (metadataOnlyRejection) {
+          kept.push({
+            title: finding.title,
+            detail: finding.detail,
+            requiredAction: finding.requiredAction,
+          });
+        } else if (textClaimsOperatorRejection(`${finding.detail}\n${finding.requiredAction}`)) {
+          const extracted = extractIndependentSummaryRequirements(
+            `${finding.detail}\n${finding.requiredAction}`,
+          );
+          kept.push(...extracted);
+        }
         continue;
       }
       keptRejectionDecisions.push(...matchedCandidates);
@@ -1278,7 +1337,7 @@ export function enforcePullRequestDraftAttribution(
       summarySupported = Boolean(
         verified
         && keptRejectionDecisions.includes(verified)
-        && decisionRecordsRejection(verified),
+        && !decisionIsAffirmativeOnly(verified),
       );
     } else {
       summarySupported = summarySupportedByKeptRejections(assessment.summary, keptRejectionDecisions);
@@ -1319,8 +1378,8 @@ function attributionAuditPrompt(
 ): string {
   return [
     "Audit every finding and the summary of a pull request draft preflight needs_changes assessment for operator-rejection claims.",
-    "Return only JSON with summaryClaimsOperatorRejection (boolean), summarySupportedByDecisionIndex (0-based index into attributableDecisions or null), summaryIndependentRequirements (array of {title, detail, requiredAction}), and findings (one entry per input finding with findingIndex, claimsOperatorRejection, supportedByDecisionIndex, and rationale).",
-    "When findings is empty and summaryClaimsOperatorRejection is true, extract every independent non-rejection actionable draft requirement from summary (such as a missing Migration Note or test command, with all unsupported operator-rejection claims omitted) into summaryIndependentRequirements; otherwise return an empty array for summaryIndependentRequirements.",
+    "Return only JSON with summaryClaimsOperatorRejection (boolean), summarySupportedByDecisionIndex (0-based index into attributableDecisions or null), summaryIndependentRequirements (array of {title, detail, requiredAction}), and findings (one entry per input finding with findingIndex, claimsOperatorRejection, supportedByDecisionIndex, independentRequirements, and rationale).",
+    "When findings is empty and summaryClaimsOperatorRejection is true, extract every independent non-rejection actionable draft requirement from summary (such as a missing Migration Note or test command, with all unsupported operator-rejection claims omitted) into summaryIndependentRequirements; otherwise return an empty array for summaryIndependentRequirements. Similarly, for any finding whose claimsOperatorRejection is true and supportedByDecisionIndex is null, extract any independent non-rejection actionable draft requirements from that finding into its independentRequirements array (otherwise null or empty array).",
     "An operator-rejection claim is ANY assertion - in ANY phrasing (such as skipped, declined, rejected, refused, vetoed, nixed, dismissed, blocked, disallowed, ruled out, turned down, passed on, told not to, did not want/approve, or omitted per the operator) - that the human/operator/user/developer did not want, rejected, or opted out of something.",
     "Inspect EVERY delivered field of each finding (title, detail, requiredAction, evidenceRef, operatorDecisionId) and the summary independently, even when claimsOperatorRejection is false or omitted and even when operatorDecisionId is omitted.",
     "Set supportedByDecisionIndex (or summarySupportedByDecisionIndex) to a 0-based index in attributableDecisions ONLY when that single decision genuinely answers the EXACT SAME question and records a rejection/skip/decline of the EXACT SAME item claimed. Shared vocabulary or related controls (for example, skipping a 'dispatch model selector' vs 'dispatch model effort', or skipping 'telemetry benchmarks' vs 'What's New card') are NOT the same question - return null. Never combine multiple decisions or unrelated findings to support a claim. When uncertain, return null.",
@@ -1374,11 +1433,15 @@ async function auditPullRequestDraftAttribution(
   if (result?.kind !== "ok") return null;
   const parsed = PullRequestDraftAttributionAuditSchema.safeParse(result.value);
   if (!parsed.success) return null;
-  // Every finding in the assessment must be explicitly audited - reject incomplete audits.
+  // Every finding in the assessment must be audited exactly once - reject incomplete, duplicate, or out-of-range audits.
   const expectedCount = assessment.findings?.length ?? 0;
-  const seen = new Set(parsed.data.findings.map((entry) => entry.findingIndex));
-  for (let i = 0; i < expectedCount; i += 1) {
-    if (!seen.has(i)) return null;
+  if (parsed.data.findings.length !== expectedCount) return null;
+  const seen = new Set<number>();
+  for (const entry of parsed.data.findings) {
+    if (entry.findingIndex < 0 || entry.findingIndex >= expectedCount || seen.has(entry.findingIndex)) {
+      return null;
+    }
+    seen.add(entry.findingIndex);
   }
   return parsed.data;
 }

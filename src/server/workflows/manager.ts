@@ -3265,19 +3265,22 @@ export class WorkflowManager {
       // The checkout probe cannot see a recorded decision. The capture's work fingerprint
       // includes it, so defer to capture when the applicable history has changed.
       if (unchanged && !this.operatorAnswersFreshness(run, binding, latest)) {
-        this.store.setRunState(
-          run.id,
-          run.status,
-          WORKFLOW_UNCHANGED_REPOSITORY_PHASE,
-          // The refusal is a note on the run, not a new state for it, so it must not take the
-          // gate with it: a `pr_handoff` run refused here would otherwise lose the pull
-          // request it is gated on for the sake of recording why one click did nothing.
-          withInspectorGate(
-            { round: latest.round, evidenceFingerprint: latest.evidenceFingerprint },
-            this.gateState(run),
-          ),
-          now,
-        );
+        const isPreflightWait = run.status === "waiting_for_session" && run.currentPhase === "pull_request_draft_preflight";
+        if (!isPreflightWait) {
+          this.store.setRunState(
+            run.id,
+            run.status,
+            WORKFLOW_UNCHANGED_REPOSITORY_PHASE,
+            // The refusal is a note on the run, not a new state for it, so it must not take the
+            // gate with it: a `pr_handoff` run refused here would otherwise lose the pull
+            // request it is gated on for the sake of recording why one click did nothing.
+            withInspectorGate(
+              { round: latest.round, evidenceFingerprint: latest.evidenceFingerprint },
+              this.gateState(run),
+            ),
+            now,
+          );
+        }
         this.store.appendEvent(run.id, "resubmit_refused_unchanged_repository", {
           round: latest.round,
           evidenceFingerprint: latest.evidenceFingerprint,
@@ -12339,9 +12342,10 @@ export class WorkflowManager {
       const currentRun = this.store.getRun(runId);
       if (currentRun?.intent) {
         const { count, digest } = this.store.submissionOperatorAnswerSummary(runId, latest.id);
-        // Older capture events carry the full count. Only a non-empty history without a
-        // digest needs its retained snapshot, keeping quiet probes off the large context.
-        const captured = digest ?? (count ? this.store.getSubmission(latest.id) : operatorAnswersDigest());
+        // Older capture events carry the full count. Parked PR draft preflight captures write no
+        // `submission_captured` event, so they must also read their retained snapshot instead of
+        // treating an empty digest as a newly added operator answer.
+        const captured = digest ?? ((count || isDraftPreflightWait) ? this.store.getSubmission(latest.id) : operatorAnswersDigest());
         reviewUpdatedDecisions = !!captured && this.operatorAnswersFreshness(currentRun, binding, captured)?.kind === "changed";
       }
     }
@@ -12393,7 +12397,15 @@ export class WorkflowManager {
     // it looked like before.
     const stillEligible = this.resumableRun(runId, sessions, now);
     if (stillEligible.withheld !== undefined || stillEligible.latest.id !== latest.id) return;
-    if (isDraftPreflightWait) {
+    const adoptionOnlyPreflight = isDraftPreflightWait
+      && unchanged && !draftChanged && !evidenceChanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions
+      && reviewAdoptedIntent;
+    if (adoptionOnlyPreflight && latest.round > run.maxRepairRounds) {
+      this.store.blockForRoundLimit(run, now);
+      this.publishRun(run.id);
+      return;
+    }
+    if (isDraftPreflightWait && !adoptionOnlyPreflight) {
       const triggerKey = `pr-draft-preflight:${run.id}:${latest.id}`;
       const reserved = this.store.reservePullRequestDraftPreflightRefinement({
         id: randomUUID(),

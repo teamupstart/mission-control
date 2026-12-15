@@ -492,7 +492,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 146: a live resident's latest saved schedule revision, separate from its launch revision.
 // 147: `session_retro_starts`, a new empty table: the sessions a memory retro was started for, so the
 //      offer stays withdrawn across a daemon restart.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 147;
+// 148: `reviews.task_id` and `foreman_episodes.task_id`, nullable columns recording owning task ids,
+//      with a one-time backfill for currently running tasks so active runs retain pre-upgrade decisions.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 148;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -744,6 +746,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
   migrateLessonsBeforeApprovalKeys(d);
+  migrateActiveTaskDecisionOwnership(d);
   if (databaseSchemaVersion(d) < 63) {
     const key = APP_CONFIG_ENTRIES.voice.key;
     const row = d.prepare("SELECT value FROM app_config WHERE key = ?").get(key) as { value: string } | undefined;
@@ -4314,6 +4317,46 @@ function migrateLessonsBeforeApprovalKeys(d: DatabaseSync): void {
     .run(LESSON_RECORDED_BEFORE_APPROVAL_KEYS);
 }
 
+/**
+ * Attribute pre-migration reviews and Foreman episodes belonging to currently running tasks so
+ * active workflow runs do not lose their operator decisions across the schema 148 upgrade, while
+ * rows created before the running task started stay untagged and excluded.
+ */
+function migrateActiveTaskDecisionOwnership(d: DatabaseSync): void {
+  // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
+  if (databaseSchemaVersion(d) >= 148) return;
+  d.exec(`
+    UPDATE reviews
+       SET task_id = (
+         SELECT t.id FROM tasks t
+          WHERE t.status = 'running' AND t.session_id = reviews.session_id
+            AND reviews.created_at >= COALESCE(t.dispatched_at, t.created_at)
+          ORDER BY COALESCE(t.dispatched_at, t.created_at) DESC, t.id DESC
+          LIMIT 1
+       )
+     WHERE task_id IS NULL
+       AND EXISTS (
+         SELECT 1 FROM tasks t
+          WHERE t.status = 'running' AND t.session_id = reviews.session_id
+            AND reviews.created_at >= COALESCE(t.dispatched_at, t.created_at)
+       );
+    UPDATE foreman_episodes
+       SET task_id = (
+         SELECT t.id FROM tasks t
+          WHERE t.status = 'running' AND t.session_id = foreman_episodes.session_id
+            AND foreman_episodes.created_at >= COALESCE(t.dispatched_at, t.created_at)
+          ORDER BY COALESCE(t.dispatched_at, t.created_at) DESC, t.id DESC
+          LIMIT 1
+       )
+     WHERE task_id IS NULL
+       AND EXISTS (
+         SELECT 1 FROM tasks t
+          WHERE t.status = 'running' AND t.session_id = foreman_episodes.session_id
+            AND foreman_episodes.created_at >= COALESCE(t.dispatched_at, t.created_at)
+       );
+  `);
+}
+
 /** One rollout, not a default applied again whenever the app is upgraded. */
 function migrateMockupsSkill(d: DatabaseSync): void {
   // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
@@ -7563,6 +7606,7 @@ interface ReviewRow {
   continuation_queued_at: number | null;
   snoozable?: number | null;
   workflow_decision_eligible?: number | null;
+  workflow_decision_verified?: number | null;
   task_id?: string | null;
   snoozed_at?: number | null;
   snoozed_until?: number | null;
@@ -7607,6 +7651,7 @@ function rowToReview(r: ReviewRow): ReviewItem {
     // exactly the item it always did.
     ...(r.snoozable === 1 ? { snoozable: true } : {}),
     ...(r.workflow_decision_eligible != null ? { workflowDecisionEligible: r.workflow_decision_eligible === 1 } : {}),
+    ...(r.workflow_decision_verified === 1 ? { workflowDecisionVerified: true } : {}),
     ...(r.task_id ? { taskId: r.task_id } : {}),
     ...(snooze ? { snooze } : {}),
     // Spread only when set, like the snooze, so a call-mode row decodes exactly as it always did.

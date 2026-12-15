@@ -3453,6 +3453,8 @@ export interface ReviewItem {
   snoozable?: boolean;
   /** Explicit workflow decision provenance. Absent on questions from before it was recorded. */
   workflowDecisionEligible?: boolean;
+  /** True when the desktop verified this review answer as an authoritative workflow decision. */
+  workflowDecisionVerified?: boolean;
   /** Owning task id captured when this review was created, when the session had one. */
   taskId?: string | null;
   /** The operator's "Remind me later", while snoozed and after it comes back. Absent if never. */

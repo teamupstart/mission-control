@@ -520,7 +520,11 @@ export class WorkflowPullRequestWriting {
     if (run && binding && this.forRun(run, binding)) {
       this.store.updateRunPullRequestCandidate(binding.id, run.id, staged);
     } else {
-      this.store.writeStagedPullRequestDraft(anchor.id, { ...draft, ...staged });
+      const next = { ...draft, ...staged };
+      if (!input.contestations?.length) {
+        delete next.contestations;
+      }
+      this.store.writeStagedPullRequestDraft(anchor.id, next);
     }
   }
 

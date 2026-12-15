@@ -10450,10 +10450,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (!featureEnabled(VOICE_FLAG) || review?.kind !== "input" || review.status !== "pending") return false;
       const response = answer.selections ? formatResponse(review.decisions!, answer.selections, decisionLead("input")) : answer.text;
       const resolution = ResolveReviewSchema.safeParse({ action: "answer", by: "human", response, selections: answer.selections });
-      const workflowDecisionVerified = Boolean(
-        resolution.success && response?.trim() && (review.workflowDecisionEligible ?? review.snoozable),
-      );
-      return resolution.success && resolveReview(review.id, resolution.data, "human", { workflowDecisionVerified }).kind === "committed";
+      return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
     },
   }, (taskId) => isVoicePracticeTask(registry.getTask(taskId)));
 

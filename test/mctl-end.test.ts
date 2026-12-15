@@ -339,6 +339,17 @@ for (const command of ["kill", "complete"] as const) {
     assert.deepEqual(world.actions, []);
   });
 
+  test(`${command} uses the latest update when matching ended tasks have no completion timestamp`, async () => {
+    const world = newWorld({ sessions: [], tasks: [
+      mkTask({ id: "a-older", callSign: "Wren", title: "First attempt", status: "done", completedAt: null, updatedAt: NOW - 2 * MINUTE }),
+      mkTask({ id: "z-newer", callSign: "Wren", title: "Second attempt", status: "failed", completedAt: null, updatedAt: NOW - MINUTE }),
+    ] });
+    const h = harness(world);
+    assert.equal(await runCli([command, "Wren", "-y"], h.io), 1);
+    assert.equal(h.err.join(""), `mctl ${command}: Wren has already ended. Its task is failed.\n`);
+    assert.deepEqual(posts(world), []);
+  });
+
   test(`${command} prefers a live session to an ended task and suggests a live name for a typo`, async () => {
     const world = newWorld();
     world.tasks.push(mkTask({ id: "old-nova", callSign: "Nova", title: "Earlier work", status: "done", completedAt: NOW - MINUTE }));

@@ -16,6 +16,9 @@ import { expect, test } from "../fixtures/test.ts";
  * same spec run against the build before the graduation records what operators saw then.
  */
 
+// The e2e fixture seeds a few unrelated flags off; this spec is about what an untouched install gets.
+test.use({ shippedFlagDefaults: true });
+
 const EVIDENCE = artifactsDir("flag-graduation-defaults");
 const PHASE = process.env.MC_E2E_GRADUATION_PHASE ?? "after";
 
@@ -55,7 +58,7 @@ const setFlag = (daemon: DaemonHandle, id: string, enabled: boolean) =>
 async function untouched(daemon: DaemonHandle): Promise<void> {
   const { config } = await api<{ config: { enableAll: boolean; overrides: Record<string, boolean> } }>(daemon, "/api/feature-flags");
   expect(config.enableAll, "Enable all is off, as on an installation that is not on alpha").toBe(false);
-  for (const { id } of GRADUATED) expect(Object.hasOwn(config.overrides, id), `${id} has no stored choice`).toBe(false);
+  expect(config.overrides, "no flag has a stored choice").toEqual({});
 }
 
 function git(cwd: string, ...args: string[]): string {

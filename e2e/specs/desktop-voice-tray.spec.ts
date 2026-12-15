@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { buildSync } from "esbuild";
-import { _electron, type ElectronApplication, type JSHandle } from "playwright";
+import type { ElectronApplication, JSHandle } from "playwright";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
@@ -10,6 +10,7 @@ import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.t
 import type { CallHoldList } from "../../src/shared/voice-call-holds.ts";
 import { consoleScreenLocked } from "../fixtures/native-update-progress.ts";
 import { assertElectronGuiLaunchAllowed } from "../../test/helpers/electron-gui.ts";
+import { launchTestElectron } from "../../test/helpers/electron-playwright.ts";
 
 test.skip(process.platform !== "darwin", "the voice tray uses the macOS desktop shell");
 
@@ -90,7 +91,7 @@ async function launchCountsTray(daemon: DaemonHandle, legacyDaemon = false) {
       app.on("before-quit", destroyTray);
     });
   ` }, bundle: true, platform: "node", format: "cjs", external: ["electron"], outfile: entry });
-  const app = await _electron.launch({ args: [entry, "--user-data-dir=" + join(daemon.home, "chromium")],
+  const app = await launchTestElectron({ args: [entry, "--user-data-dir=" + join(daemon.home, "chromium")],
     env: { ...process.env, MISSION_HOME: daemon.home, MISSION_PORT: new URL(daemon.baseURL).port } });
   const readTray = (): {
     requests: string[];
@@ -169,7 +170,7 @@ test("the voice tray reports a daemon restart and restores the standard click wh
       app.on("before-quit", () => { voice.stop(); destroyTray(); });
     });
   ` }, bundle: true, platform: "node", format: "cjs", external: ["electron"], outfile: entry });
-  const app = await _electron.launch({ args: [entry, "--user-data-dir=" + join(daemon.home, "chromium")],
+  const app = await launchTestElectron({ args: [entry, "--user-data-dir=" + join(daemon.home, "chromium")],
     env: { ...process.env, MISSION_HOME: daemon.home, MISSION_PORT: new URL(daemon.baseURL).port } });
   type Fixture = { voiceTrayFixture?: { menu(): string[]; click(): number } };
   const menu = () => app.evaluate(() => (globalThis as unknown as Fixture).voiceTrayFixture?.menu() ?? []);
@@ -243,7 +244,7 @@ const FAKE_CALL_DETECTION = resolve("e2e/fixtures/fake-call-detection.cjs");
 
 test("the tray popover holds spoken replies during a call and offers them after it, with the count in the title", async ({ daemon }) => {
   assertElectronGuiLaunchAllowed();
-  const app = await _electron.launch({
+  const app = await launchTestElectron({
     // Electron preloads the fixture before the app: `NODE_OPTIONS` does not reach its main process.
     args: ["-r", FAKE_CALL_DETECTION, resolve("."), "--user-data-dir=" + join(daemon.home, "chromium")],
     env: { ...process.env, HOME: daemon.home, MISSION_HOME: daemon.home,
@@ -305,7 +306,7 @@ test("the tray popover holds spoken replies during a call and offers them after 
 test("the default pill opens inactive and the keyboard focus command reaches Cancel and Send now", async ({ daemon }) => {
   assertElectronGuiLaunchAllowed();
   const locked = consoleScreenLocked(daemon.home);
-  const app = await _electron.launch({
+  const app = await launchTestElectron({
     args: ["-r", FAKE_CALL_DETECTION, resolve("."), "--user-data-dir=" + join(daemon.home, "chromium")],
     env: { ...process.env, HOME: daemon.home, MISSION_HOME: daemon.home,
       MISSION_PORT: new URL(daemon.baseURL).port, MISSION_DEV_SERVER_URL: daemon.baseURL },
@@ -357,7 +358,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
   assertElectronGuiLaunchAllowed();
   await reference.goto(new URL("../../docs/plans/voice-addressing-for-agents/mockup-recently-heard.html", import.meta.url).href);
   const design = reference.locator("#b .rh-pop").first();
-  const app = await _electron.launch({
+  const app = await launchTestElectron({
     args: ["-r", FAKE_CALL_DETECTION, resolve("."), "--user-data-dir=" + join(daemon.home, "chromium")],
     env: { ...process.env, HOME: daemon.home, MISSION_HOME: daemon.home,
       MISSION_PORT: new URL(daemon.baseURL).port, MISSION_DEV_SERVER_URL: daemon.baseURL },

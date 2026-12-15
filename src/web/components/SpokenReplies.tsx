@@ -69,6 +69,14 @@ function SwitchRow({ label, description, checked, disabled, tooltip, anchor, onC
   </div>;
 }
 
+export function SpeechPlaybackRow({ playback, update }: { playback: boolean; update?: Update }) {
+  return <SwitchRow label="Speak replies aloud" anchor="voice/speech-playback"
+    description="Play voice samples and spoken questions aloud. Turn this off if the microphone picks up the spoken voice. Questions still appear on screen."
+    tooltip={playback ? "Stop speaking samples and questions aloud" : "Speak samples and questions aloud"}
+    checked={playback} disabled={!update}
+    onChange={checked => void update?.({ speech: { playback: checked } })} />;
+}
+
 /** A labelled menu with a one-line description, aligned with the switch rows around it. */
 function SelectRow<T extends string>({ id, label, description, value, choices, disabled, tooltip, onChange }: {
   id: string; label: string; description: string; value: T; choices: Record<T, string>; disabled: boolean; tooltip: string; onChange(value: T): void;
@@ -432,23 +440,7 @@ export function SpokenReplies({ state, voice, replyMutes, section = "playback", 
   }
 
   const playbackSection = <>
-    <div className="kb-row">
-      <div className="kb-row-text">
-        <span className="kb-row-label">Speak replies aloud</span>
-        <span className="kb-row-desc">
-          Play voice samples and spoken questions aloud. Turn this off if the microphone picks up
-          the spoken voice. Questions still appear on screen.
-        </span>
-      </div>
-      <div className="kb-row-controls">
-        <Tooltip label={playback ? "Stop speaking samples and questions aloud" : "Speak samples and questions aloud"}>
-          <label className="skill-switch">
-            <input type="checkbox" checked={playback} disabled={!config}
-              onChange={e => void update({ speech: { playback: e.target.checked } })} aria-label="Speak replies aloud" />
-          </label>
-        </Tooltip>
-      </div>
-    </div>
+    <SpeechPlaybackRow playback={playback} update={config ? update : undefined} />
     <div className="kb-row voice-picker-row">
       <div className="kb-row-text">
         <label className="kb-row-label" htmlFor="spoken-voice">Voice</label>

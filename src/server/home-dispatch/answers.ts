@@ -30,8 +30,8 @@ import {
   type ReviewShape,
 } from "./approval.ts";
 import { resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
-import { UNATTRIBUTED_ITEM_PREFIX, visibleResidents } from "./inbox.ts";
-import { canAnswerTask, canMessageTask, canReadTask } from "./sessions.ts";
+import { UNATTRIBUTED_ITEM_PREFIX } from "./inbox.ts";
+import { canAnswerTask, canMessageTask, canReadTask, taskCanMessage } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P4. `POST /dispatch/answers` (spec 7.8, 7.9): `answer`, `approve_plan`, `request_changes`,
@@ -304,8 +304,7 @@ function answer(
   } else if (body.action === "chat_first") {
     // `chat_first` ends the worker's wait with a promise that the person's next messages reach it, so
     // it is refused unless the send route would let this session send them (7.23).
-    const residentVisible = visibleResidents(deps, caller).has(task.id);
-    const denied = canMessageTask(caller, taskOriginOf(task.id), { residentVisible });
+    const denied = canMessageTask(caller, taskOriginOf(task.id));
     if (denied) return refuse(403, `${denied.reason}; chat first would leave the worker waiting for messages this session cannot send`);
   }
 
@@ -328,6 +327,17 @@ function answer(
       }
     }
     return refuse(409, "this review was already settled");
+  }
+
+  // Checked after the settled-review replay above, so a retry of a `chat_first` that was already
+  // answered returns its receipt even if the worker's session has ended since. The send route also
+  // needs a session that can take a message now, so an unsettled `chat_first` is refused where those
+  // messages would be refused, and the review stays pending.
+  if (surface !== "cli" && body.action === "chat_first") {
+    const live = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
+    if (!taskCanMessage(caller, taskOriginOf(task.id), live)) {
+      return refuse(409, "chat first would leave the worker waiting for messages that cannot be sent, because it has no session that can take a message now");
+    }
   }
 
   // An intent card (docs/plans/editable-intent): `mctl` answers it through the same function the

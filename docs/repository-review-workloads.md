@@ -838,10 +838,10 @@ deadline, one execution reservation and at most one copied-login reread.
   The search seeds cannot identify every semantic dependency. Reviewers must flag
   inconclusive evidence. Unsupported special checks, truncated searches, conflicting
   dispositions and missing or foreign handles keep the review incomplete.
-  Opposing dispositions conflict when they concern the same edit and overlap
-  on a consumer. Both sides of a replacement and all subdivided pieces keep
-  the same edit identity. Unchanged context separates independent edits.
-  Compare half-open byte ranges for two byte reads and line
+  Opposing dispositions conflict when they concern the same edit and overlap in
+  the same consumer. A block is identified by its path and the number of unchanged
+  bytes before it. Split pieces and both sides of a replacement share that position.
+  Intervening context separates independent edits. Compare half-open byte ranges for two byte reads and line
   ranges otherwise. The reader uses the same Inspector unit descriptor for
   worktree byte-to-line coordinates, refusal auditing and assigned base ranges.
 - Each group forwards every assignment's assessment through final integration,
@@ -881,8 +881,12 @@ deadline, one execution reservation and at most one copied-login reread.
   against 64,000 for the final prompt, reserves 32,000 for tool framing and reads
   (24,576 result bytes), 16,000 for reasoning and 16,000 for the reply. Each content
   call takes up to eight paths and 64 core ranges. Before recording a unit, the planner
-  uses the dispatch renderer to count the complete prompt and the required anchor and
-  search queries. It splits content to fit both the prompt and the 128-call reader budget.
+  uses the dispatch renderer to count the complete prompt, anchors and searches.
+  Every call reserves reads for both brief candidates and for AGENTS.md and CLAUDE.md
+  at the root. Single and content calls also reserve those two guidance reads in
+  each distinct ancestor directory. An absence check costs a read. Synthesis uses
+  the resulting assessments and can reopen disputed guidance within its own budget.
+  It splits content to fit both the prompt and the 128-call reader budget.
   The planner uses a lower bound on required interactions. It collects the module
   and declaration search terms from each changed path, then counts each distinct
   term once per matching line across all verified new regular files in the change.
@@ -918,7 +922,10 @@ frozen comparison, repository binding, running attempt, submission, run and read
 snapshot as receipt acceptance. That check and the Command receipts share one
 transaction and require the same generation and exact accepted aggregate.
 A rejected call settles in the transaction that records its gap or its bounded
-continuation. A copied-login retry shares the original step deadline. A call still in flight or
+continuation. If teardown is unconfirmed, the checkpoint keeps the outstanding
+call and unit IDs. A copied-login retry shares the original step deadline.
+Persistent refusals include sign-in guidance without exposing the provider
+diagnostic. A call still in flight or
 an unresolved gap requires reconciliation before any further work. A retained artifact can be reused only with
 the matching digest. The Command sees a verdict only after the aggregate transaction
 checks the ordered receipts, workload and spend records, audits and active authority.

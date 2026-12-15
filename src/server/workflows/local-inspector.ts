@@ -200,7 +200,8 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
           0, result.reason === "authorization" ? "permission" : "snapshot");
       }
       if (result.kind === "incomplete")
-        return block(`Local Inspector review incomplete (${result.reason}). Gap ${result.gapIds.join(", ")}.`);
+        return block(`Local Inspector review incomplete (${result.reason}). Gap ${result.gapIds.join(", ")}.` +
+          (result.repair ? " " + result.repair : ""));
       keepReservation = true;
       review = result;
     } else {

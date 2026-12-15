@@ -422,6 +422,11 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         current.error = "Mission Control has no conversation for this item.";
         current.ended = true;
         chatLoop.stop();
+      } else if (reply.kind === "error" && reply.status === 403) {
+        // A refusal is final: the daemon will answer the same next time, so stop and say why.
+        current.error = reply.message?.trim() || "Mission Control would not let this session read the conversation.";
+        current.ended = true;
+        chatLoop.stop();
       } else current.error = "Couldn't read the conversation. Retrying…";
       deps.redraw();
       return;

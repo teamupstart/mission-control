@@ -1,5 +1,5 @@
 import {
-  credentialRejectedTwiceRepair, credentialRepair, repositoryProviderEnvironment,
+  credentialRefusalRepair, repositoryProviderEnvironment,
 } from "./persona-workload/credentials.ts";
 import { codexTokenSplit } from "../harness/codex/usage.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "../llm/spend.ts";
@@ -356,7 +356,7 @@ export class RepositoryReview {
         if (providerFailure === "authentication") {
           // A credential preflight's diagnostic is already its repair; a provider's refusal needs one.
           const provider = request.execution.provider;
-          const repair = credentials?.refusedAfterRetry ? credentialRejectedTwiceRepair(provider) : credentialRepair(provider);
+          const repair = credentialRefusalRepair(provider, credentials);
           const reason = !providerStarted && diagnostic ? diagnostic : [repair, diagnostic].filter(Boolean).join(" ");
           throw new ProviderFailure(reason, null, providerFailure);
         }

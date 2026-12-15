@@ -667,10 +667,17 @@ The GitHub Inspector stays in the daemon so it is present in packaged Electron b
 
 The GitHub Inspector comment marker `mission-inspector:v1` is append-only because it already exists on GitHub. Parse a future version alongside it rather than replacing it.
 
-The GitHub Inspector owns recurring PR observation. Its tick writes `observed_head_sha`,
+The GitHub Inspector owns recurring observation of adopted PRs. Its tick writes `observed_head_sha`,
 `observed_state` and `head_ref_name` onto the adoption ledger beside `head_sha`, which records
 the last completed review. The `pull_request` session action uses the observed columns to check
-whether the branch reached the PR before downstream stages read fresh evidence.
+whether the branch reached the PR before downstream stages read fresh evidence. For a settled
+Pull Request action that still needs proof, `WorkflowManager` periodically retries discovery in the
+bound checkout's GitHub origin even when the branch poller has no candidate. A branch-poll hint or
+manual recheck can also prompt a lookup. The manager writes verified adoptions to the same ledger.
+A newer observation that contradicts an in-flight verification response keeps the original attempt
+waiting and preserves the reviewed submission. A closure confirmed by current read-back blocks
+the attempt. For candidate selection, blocking rules, and recheck eligibility, see the
+[Pull Request workflow guide](../workflows.md#pull-request-actions).
 
 The review allowance recovery flag (`inspector-review-recovery`, on by default) does a narrow, read-only GitHub ref check when an
 operator requests a grant. The transaction records the receipt and releases any backoff

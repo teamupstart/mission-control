@@ -32,7 +32,8 @@ const { repositoryWorkerResult, repositoryOutputSchema } = await import("../src/
 const { repositoryWorkerReplyIssue } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
 const { verifyInspectorUnit } = await import("../src/server/workflows/local-inspector-evidence.ts");
 const { InspectorUnitSchema } = await import("../src/shared/inspector-review.ts");
-const { RepositoryOperationSchemas } = await import("../src/shared/repository-access.ts");
+const { renderAssignment } = await import("../src/server/workflows/local-inspector-assignment.ts");
+const { INSPECTOR_UNIT_CAPABILITY, RepositoryOperationSchemas } = await import("../src/shared/repository-access.ts");
 const { openInspectorLedger, digest, ReviewGap } = await import("../src/server/workflows/local-inspector-ledger.ts");
 enableLocalInspector();
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
@@ -172,6 +173,18 @@ function submission(large: boolean, scenario: string) {
     git("add", ".");
     return submit(base);
   }
+  if (scenario === "directory-guidance") {
+    const base = git("commit-tree", git("write-tree"), "-m", "base");
+    // Eight disjoint branches with eight directories each. Each group fits,
+    // but probing every directory again at integration would take 128 reads.
+    for (let i = 0; i < 8; i++) {
+      const dir = join(repo, "branch" + i, "a/b/c/d/e/f/g");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "file" + i + ".ts"), "x".repeat(260) + "\n");
+    }
+    git("add", ".");
+    return submit(base);
+  }
   if (scenario === "denied-consumer") {
     writeFileSync(join(repo, "caller.ts"), "alpha();\naws_secret_access_key = fixture-value\n");
     git("add", ".");
@@ -226,6 +239,19 @@ function submission(large: boolean, scenario: string) {
       // Force a second synthesis level with both small edits in the first content unit.
       writeFileSync(join(repo, "tail.txt"), "filler\n".repeat(300));
     }
+    git("add", ".");
+    return submit(base);
+  }
+  if (scenario === "independent-edits" || scenario === "replacement-conflict") {
+    // Each 300-byte change fits alone. Context separates independent additions.
+    const path = join(repo, "library.ts");
+    const separate = scenario === "independent-edits";
+    const a = "// " + "A".repeat(300) + "\n", b = "// " + "B".repeat(300) + "\n";
+    writeFileSync(join(repo, "caller.ts"), 'import "./library";\n');
+    writeFileSync(path, separate ? "unchanged();\n" : a);
+    git("add", ".");
+    const base = git("commit-tree", git("write-tree"), "-m", "base");
+    writeFileSync(path, separate ? a + "unchanged();\n" + b : b);
     git("add", ".");
     return submit(base);
   }
@@ -286,6 +312,17 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
     options.inspectorUnit!.oldRanges![0]!.digest = "0".repeat(64);
   }
   const reader = createRepositoryReader(options);
+  if (scenario === "directory-guidance") {
+    const paths = ["personas/INSPECTOR.md", "INSPECTOR.md", "AGENTS.md", "CLAUDE.md"];
+    if (assignment.role === "content") {
+      const parts = assignment.items[0]!.anchor.path.split("/");
+      while (parts.pop() && parts.length) paths.push(parts.join("/") + "/AGENTS.md", parts.join("/") + "/CLAUDE.md");
+    }
+    for (const path of paths) {
+      const result = await reader.query("read", { path, verifyAbsence: true });
+      assert.equal(result.status, "ok");
+    }
+  }
   const verdict: InspectorUnit = { version: 1, unitId: assignment.unitId, summary: "Reviewed",
     saturated: false, items: [], gaps: [], resolved: [], interactions: [], findings: [] };
   if (scenario === "search-exhaustion" || scenario === "read-exhaustion") {
@@ -374,6 +411,7 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
         // The second reviewer reports a defect where the first saw compatibility.
         const caller = (hit.path === "caller.ts" && scenario.includes("-edit-") && !scenario.endsWith("-mixed-switch") &&
           request.accounting.attempt === (scenario.startsWith("auto-fit-") ? 3 : 2)) ||
+          (hit.path === "caller.ts" && ["independent-edits", "replacement-conflict"].includes(scenario) && !first) ||
           !scenario.startsWith("old-side-") && hit.path === "survivor.ts" && (query === "removedHelper" ||
           (scenario === "consumer-conflict" && request.accounting.attempt === 2));
         if (scenario === "false-clean" && caller) continue;
@@ -631,7 +669,12 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
       active++;
       try { return await fn(); } finally { active--; }
     },
-    repositoryExecutor: id === "unsupported" ? {
+    repositoryExecutor: id === "unconfirmed" ? {
+      repositoryEvidenceCapability: "repository_evidence_v1", inspectorUnitCapability: INSPECTOR_UNIT_CAPABILITY,
+      dispatch(request) { launches.push(request); throw new Error("Disconnected"); },
+      async cancel() { throw new Error("Unconfirmed teardown"); },
+      async reconcile() { throw new Error("Still disconnected"); },
+    } : id === "unsupported" ? {
       repositoryEvidenceCapability: "repository_evidence_v1",
       dispatch() { throw new Error("Should not dispatch"); },
       async cancel() {}, async reconcile() { throw new Error("Should not reconcile"); },
@@ -642,7 +685,7 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
         assert.equal(store.checkRunsSpent(runId, "inspector", null), prior ? 2 : 1);
         assert.equal(store.latestAttemptForNode(submissionId, "inspect")?.state, "running");
         launches.push(launch.request);
-        if (loginRefusal && launches.length !== 2) throw new ProviderFailure("Login refused", null, "authentication");
+        if (loginRefusal && launches.length !== 2) throw new ProviderFailure("Login refused with private diagnostic", null, "authentication");
         if ((id.startsWith("auto-transport") && launches.length === 1) || id === "auto-throttle") throw new ProviderFailure("retry-after: 1s");
         if (id === "auto-quota") throw new ProviderFailure("insufficient_quota");
         if ((id.startsWith("auto-fit") || id.startsWith("auto-named-split")) &&
@@ -679,7 +722,7 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
         const op = openDb().prepare("SELECT * FROM workflow_inspector_operations WHERE attempt_id=?").get(attempt.id);
         return { attempt, calls, op, launches, replies, store, runId, artifacts, match: store.localReviewState(runId, version) };
       }
-      if (performance.now() - start > 30000) throw Error("Timed out");
+      if (performance.now() - start > (id === "directory-guidance" ? 90000 : 30000)) throw Error("Timed out");
       await new Promise(resolve => setTimeout(resolve, 10));
     }
   } finally { await engine.stop(); }
@@ -887,6 +930,10 @@ test("two synthesis levels preserve over 8,000 bytes of unchanged caller evidenc
 
 test("clean divided review carries assessments by ID through integration before one Command pass and Shipping match", async () => {
   const { attempt, launches, store, runId, op, match } = await exercise("clean-divided", true);
+  const version = store.getWorkflowVersion("workflow-clean-divided", 1)!;
+  const passEdge = version.graph.edges.find(e => e.source === "inspect" && e.sourcePort === "pass");
+  assert.ok(passEdge);
+  assert.equal(store.listReceipts(attempt.submissionId).filter(r => r.edgeId === passEdge.id).length, 1);
   const roles = launches.map(r => r.inspectorUnit!.role);
   assert.ok(roles.filter(role => role === "content").length > 4);
   assert.ok(roles.includes("group"));
@@ -924,6 +971,20 @@ test("assessments that cannot fit the rendered synthesis prompt leave an explici
   assert.equal(JSON.parse(String(op?.gap_json)).code, "capacity");
   assert.equal(op?.aggregate_json, null);
   assert.equal(match.kind, "none");
+});
+
+test("64 distinct directories reach one integration without repeating child guidance probes", async () => {
+  const { launches, match, op, attempt, store, runId } = await exercise("directory-guidance", true);
+  assert.equal(op?.state, "accepted", attempt.error ?? "");
+  assert.equal(launches.filter(r => r.inspectorUnit?.role === "content").length, 8);
+  assert.equal(launches.filter(r => r.inspectorUnit?.role === "group").length, 2);
+  assert.equal(launches.filter(r => r.inspectorUnit?.role === "integration").length, 1);
+  for (const request of launches) {
+    const probes = store.inspectorAudits(request.workloadId).filter(a => a.absentWorktreePath);
+    assert.equal(probes.length, request.inspectorUnit?.role === "content" ? 20 : 4);
+  }
+  assert.equal(match.kind, "passed");
+  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
 });
 
 test("raised prompt capacity admits a single content assignment above the default", async () => {
@@ -1167,7 +1228,14 @@ for (const id of ["auth", "auto-auth"]) test(id + " requeues one credential rere
     WHERE l.node_attempt_id=? AND e.kind='persona_returned'`).all(attempt.id);
   assert.deepEqual(returns.map(r => r.workload_id), [launches[1]!.workloadId]);
   assert.equal(op?.retries, 1);
+  const gap = JSON.parse(String(op.gap_json));
+  assert.equal(gap.code, "authentication");
   if (id === "auto-auth") assert.match(attempt.error!, /Refresh the configured provider login and submit again/);
+  else {
+    assert.ok(attempt.error?.includes(gap.id));
+    assert.match(attempt.error!, /Sign in to (Claude|Codex)/);
+  }
+  assert.doesNotMatch(JSON.stringify([attempt, op]), /private diagnostic/);
   assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
   assert.equal(attempt.state, "error");
   assert.equal(store.getRun(runId)?.status, "blocked");
@@ -1557,6 +1625,32 @@ test("automatic recovery holds when a correction changes the edit for the same c
   assert.deepEqual(followUpFor(launches[3]!).targets.map(t => t.edit), [0, context]);
   assert.ok(launches.every(request => request.attemptId === attempt.id));
   assert.equal(store.getRun(runId)?.status, "blocked");
+  assert.equal(op?.aggregate_json, null);
+  assert.equal(match.kind, "none");
+});
+
+test("independent edits in one file can disagree about the same caller and publish the real finding", async () => {
+  const { attempt, op, launches, replies, store, runId, match, artifacts } = await exercise("independent-edits", true);
+  assert.deepEqual(launches.map(r => r.inspectorUnit?.role), ["content", "content", "integration"], attempt.error ?? "");
+  assert.deepEqual(replies.slice(0, 2).map(r => r.interactions.map(i => i.disposition)), [["compatible"], ["defect"]]);
+  assert.deepEqual(launches.slice(0, 2).map(r => store.inspectorAudits(r.workloadId)
+    .flatMap(a => a.handles).find(h => h.path === "caller.ts")?.range), [lines(1, 2), lines(1, 2)]);
+  assert.equal(op?.state, "accepted");
+  assert.equal(op?.gap_json, null);
+  assert.equal(attempt.state, "completed");
+  assert.equal(WorkflowCheckOutcomeSchema.parse(attempt.output).status, "failed");
+  const retained = artifacts.listForAttempt(attempt.id).find(a => a.kind === "findings")!;
+  assert.deepEqual(artifacts.readLocalInspectorFindings(runId, attempt.id, retained.id).map(f => f.path), ["library.ts"]);
+  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+  assert.equal(match.kind, "none");
+});
+
+test("opposite sides of one replacement still conflict on a shared consumer", async () => {
+  const { op, launches, match } = await exercise("replacement-conflict", true);
+  assert.equal(launches.length, 2);
+  assert.match(launches[0]!.prompt, /old line 1/);
+  assert.match(launches[1]!.prompt, /new line 1/);
+  assert.equal(JSON.parse(String(op?.gap_json)).code, "conflict");
   assert.equal(op?.aggregate_json, null);
   assert.equal(match.kind, "none");
 });
@@ -2030,9 +2124,11 @@ test("the first commit releasing a paid rejection records its gap and prevents r
   assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
 });
 
-test("interruption after a child commit or aggregate commit replays the same attempt without another paid call", async () => {
+test("interruption after a child commit or aggregate commit replays the same attempt without another paid call", async t => {
   process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "400000";
   const { runId, attemptId, store, artifacts, requests, replay } = await directReview("replay", repository(), [], "retention");
+  const byCall = t.mock.method(store, "inspectorAudits");
+  const byUnit = t.mock.method(store, "inspectorAuditsByUnit");
   const result = await replay();
   assert.equal(result.kind, "accepted", JSON.stringify(result));
   // Recreate the durable boundary just before publication. Retention already succeeded.
@@ -2046,6 +2142,9 @@ test("interruption after a child commit or aggregate commit replays the same att
     assert.equal(again.canPublish(), true);
   }
   assert.equal(requests.length, 1);
+  // Each pass checks one receipt at acceptance and streams the journal once for publication.
+  assert.equal(byCall.mock.callCount(), 3);
+  assert.equal(byUnit.mock.callCount(), 3);
   assert.equal(artifacts.listForAttempt(attemptId).length, 1);
   assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
   assert.equal(store.releaseCheckRun(attemptId, "inspector"), false);
@@ -2064,6 +2163,22 @@ function ledgerFixture(id: string) {
     deadline: Date.now() + 5000, authorize: () => true };
   return { store, owner };
 }
+
+test("unconfirmed executor cancellation preserves the outstanding serial call and blocks publication", async () => {
+  const { attempt, op, launches, match } = await exercise("unconfirmed");
+  assert.equal(launches.length, 1);
+  const request = launches[0]!;
+  assert.equal(openDb().prepare("SELECT state FROM workflow_repository_workloads WHERE id=?")
+    .get(request.workloadId)?.state, "cancellation_pending");
+  assert.equal(attempt.state, "error");
+  assert.equal(op?.state, "incomplete");
+  assert.equal(op?.active_call, request.workloadId);
+  assert.equal(op?.active_unit, request.inspectorUnit!.unitId);
+  assert.equal(op?.retries, 0);
+  assert.ok(op?.gap_json);
+  assert.equal(op?.aggregate_json, null);
+  assert.equal(match.kind, "none");
+});
 
 test("serial ledger grants the last dispatch and rejects the next with work_limit without inserting or counting it", () => {
   const { store, owner } = ledgerFixture("dispatch-limit");
@@ -2126,6 +2241,30 @@ test("serial query recovery rejects lost audits, workload cancellation and unrel
   assert.throws(() => verify({ ...failed, code: "audit_unavailable" }), { code: "audit" });
   for (const code of ["unavailable", "timeout", "budget_exhausted"] as const)
     assert.throws(() => verify({ ...failed, readLayer: "index", code }), { code: "audit" });
+});
+
+test("escaped credentials in the decoded summary or assessment cannot enter a receipt", () => {
+  for (const field of ["summary", "assessment"]) {
+    const { args, reply, deleted } = deletionEvidence();
+    if (field === "summary") reply.summary = "placeholder";
+    else reply.items[0]!.assessment = "placeholder";
+    const raw = JSON.stringify(reply).replace("placeholder", "\\u0067hp_" + "a".repeat(40));
+    assert.ok(!raw.includes("ghp_"));
+    assert.throws(() => verifyInspectorUnit({ ...args, audits: [deleted], prior: [], raw }), { code: "redaction" });
+  }
+});
+
+test("serial query budget includes both brief candidates and guidance once per distinct directory", () => {
+  const { items } = deletionEvidence().args;
+  const item = items[0]!;
+  function gap(count: number, path: string) {
+    return renderAssignment(64000, "", "content", [{ ...item, searches: Array(count).fill("x") },
+      { ...item, id: "2".repeat(64), anchor: { path, byte: 0 } }]).gap;
+  }
+  assert.equal(gap(122, "b.ts"), null);
+  assert.equal(gap(123, "b.ts"), "query_budget");
+  assert.equal(gap(118, "src/lib/b.ts"), null);
+  assert.equal(gap(119, "src/lib/b.ts"), "query_budget");
 });
 
 test("with saturation false, 49 findings pass, 50 saturate and 51 exceed the schema", () => {

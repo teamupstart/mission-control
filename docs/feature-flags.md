@@ -80,7 +80,13 @@ flag stops active filling in every window and leaves the draft available for man
 
 ## Push-to-talk conversations
 
-The `voice-conversation` preview starts off. It needs Voice addressing, Spoken inbox
+The `voice-conversation` preview starts off. Turn it on in **Settings > Feature flags**
+with **Push-to-talk conversations** or **Enable all feature flags**. Turning on **Alpha
+updates** also switches on **Enable all**. An individual Off choice takes precedence.
+Both “talk to Sidekick” and “Sidekick, let’s talk” use this preview. The 2.6.0 What's new
+card is eligible only while the preview is on. Dismissing it keeps it hidden.
+
+The preview needs Voice addressing, Spoken inbox
 announcements, playback, an available speaker and a connected Push-to-talk listener.
 While connected, holds bypass dictation and the send countdown. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
@@ -484,8 +490,12 @@ This exception does not change the rule for any other flag.
 ### Voice practice ships behind the voice flag alone
 
 The operator chose to ship [voice practice](voice.md#voice-practice) gated only by `voice`, with no
-preview flag of its own. It is a tour of voice and has nothing to show without it: it is listed,
-routable and startable exactly while `voice` is on, and its practice agents can always be stopped.
+preview flag of its own. Only an enabled `voice` lists the tour or allows practice agents to
+start. With Voice off, the practice card links each saved preference to its read-only control
+in **Settings > Voice**. This practice-only view offers explicit activation before editing.
+**Open Voice setup** in practice leads directly to **Settings > Setup >
+Voice**. The pane offers **Turn on Voice addressing** using the same flag as **Advanced**.
+Its model and microphone checks appear only after activation. Practice agents can always be stopped.
 This exception does not change the rule for any other feature.
 
 ### Voice is on by default
@@ -627,7 +637,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `resident-card-names` | default-on | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
 | `workflow-persona-model-fallback` | default-on | Continue a workflow Persona review on Codex after Claude account usage exhaustion, including eligible blocked submissions | [Workflows](workflows.md) |
 | `resident-model-fallback` | default-on | The fallback harness, model and effort in the resident profile editor, the launch-time move to the fallback when the primary harness is missing or signed out, and the mid-run move when the primary reports usage exhaustion. Off, a stored fallback is kept but ignored at launch and turn end; a run already on its fallback keeps its chip and still returns to its primary | [Residents](residents.md#model-fallback) |
-| `voice` | default-on | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, the Setup panel's Voice family, and [voice practice](voice.md#voice-practice) (`#/voice/practice`, its tour rows and its start route; its stop route stays open). A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
+| `voice` | default-on | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, the Setup panel's Voice checks, and [voice practice](voice.md#voice-practice) (the speaking steps, tour rows and start route, with setup guidance and the stop route always available). A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
 | `voice-local-holds` | default-on | The macOS desktop sends dedicated Push-to-talk edges to its native listener over stdin. The daemon checks the completed hold against its current capture grant. | [Voice addressing](voice.md#direct-push-to-talk) |
 | `voice-first-preview-hold` | default-on | The `firstPreviewVoicedMs` field of the Always-on listener directive, which makes the macOS listener hold a phrase's first live words, in the transcript overlay and a focused editor's dictation preview, until it holds 300 ms of voiced audio. Final decoding, routing, delivery, Push-to-talk and the overlay's expiry are unchanged. Turning it off or on is a live directive edit that keeps the open microphone | [Voice addressing](voice.md#first-preview-hold-preview) |
 | `voice-prefix-recovery` | default-on | Looking for a call sign in the first five words of a capture, the **Who is this for?** question for a near miss, and the recipient picker for a Push-to-talk hold with no name. Off, only the opening word can name the recipient | [Prefix recovery](voice.md#prefix-recovery-preview) |

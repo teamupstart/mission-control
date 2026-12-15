@@ -11,7 +11,7 @@ import type { ReviewScheduler } from "../llm/review-scheduler.ts";
 import { ProviderFailure } from "../llm/provider-failure.ts";
 import { run } from "../util/exec.ts";
 import { FULL_SHA } from "./commit-id.ts";
-import { ReviewCredentialMemory } from "./persona-workload/credentials.ts";
+import { credentialRefusalRepair, ReviewCredentialMemory } from "./persona-workload/credentials.ts";
 import { RepositoryWorkloadFailure, type RepositoryReview } from "./repository-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -247,7 +247,8 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     const gap = outer.signal.aborted ? new ReviewGap("deadline") : error instanceof ReviewGap ? error : error instanceof InventoryGap ? new ReviewGap(error.reason, error.entryId)
       : new ReviewGap(signal.aborted ? "interrupted" : "unverified");
     const id = ledger?.incomplete(gap) ?? digest([attemptId, gap.code, gap.item]);
-    return { kind: "incomplete" as const, reason: gap.code, gapIds: [id] };
+    const repair = gap.code === "authentication" && typeof gap.detail === "string" ? gap.detail : undefined;
+    return { kind: "incomplete" as const, reason: gap.code, gapIds: [id], repair };
   } finally {
     clearTimeout(timer);
     plan?.close();
@@ -364,7 +365,10 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
           // transaction. Act on it only once that transaction has committed.
           function reject(error: unknown): Error | "login" {
             const auth = error instanceof ProviderFailure && error.kind === "authentication";
-            const gap = error instanceof ReviewGap ? error : new ReviewGap("workload", unit);
+            // Only daemon-authored instructions may reach the Command. The provider
+            // diagnostic can contain arbitrary text, including the rejected credential.
+            const gap = auth ? new ReviewGap("authentication", unit, credentialRefusalRepair(execution.provider, credentials))
+              : error instanceof ReviewGap ? error : new ReviewGap("workload", unit);
             const code = auth ? "provider_authentication_required" : "inspector_review_unavailable";
             if (!runtime.automatic) {
               if (!ledger.failed(id, gap, code, auth && credentials.takeRetry())) return gap;

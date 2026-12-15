@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
 import { test, expect } from "../fixtures/test.ts";
-import { beListener, enableVoice, listenerDirective, reportVoiceHold, voiceToken } from "../fixtures/voice.ts";
+import { beListener, enableVoice, listenerDirective, reportVoiceHold, sendHello, voiceToken } from "../fixtures/voice.ts";
+import { runningAgent } from "../fixtures/voice-cards.ts";
 import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
@@ -63,6 +64,34 @@ test("Push-to-talk indicators show hold and release guidance with or without the
     await report(false);
   } finally {
     listener.stop();
+  }
+});
+
+test("the composer withdraws and restores its spoken-name hint as microphone permission changes in listening mode", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await openVoiceTab(page, "On screen", daemon.baseURL);
+  const selection = page.getByRole("checkbox", { name: "Composer microphone" });
+  await selection.check();
+  await expect(selection).toBeEnabled();
+  await runningAgent(page, daemon, "Will");
+  await page.goto(daemon.baseURL);
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").click();
+  const composer = page.locator(".transcript-compose");
+  const reply = composer.getByRole("textbox");
+  const hint = 'Message to send… or say "Will, …"';
+  for (const microphone of ["granted", "not-determined", "granted"] as const) {
+    expect(await sendHello(daemon, { microphone })).toBe(200);
+    const snapshot = await page.request.get(daemon.baseURL + "/api/voice/mute");
+    expect((await snapshot.json()).state).toMatchObject({ mode: "listening", listenerMicrophone: microphone });
+    const granted = microphone === "granted";
+    await expect(reply).toHaveAccessibleDescription(granted ? hint : "");
+    await expect(composer.getByText(hint, { exact: true })).toBeVisible({ visible: granted });
+    await expect(reply).toBeEditable();
+    if (process.env.MC_E2E_EVIDENCE) {
+      const dir = artifactsDir("voice-window");
+      mkdirSync(dir, { recursive: true });
+      await composer.screenshot({ path: join(dir, `composer-${microphone}.png`) });
+    }
   }
 });
 

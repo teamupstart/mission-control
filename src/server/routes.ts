@@ -484,6 +484,7 @@ import {
   VoicePracticeStopSchema,
   type VoicePracticeAgent,
   type VoicePracticeLeftover,
+  type VoicePracticePreferences,
 } from "@shared/voice-practice.ts";
 import { sseHandler } from "./sse.ts";
 import { openEndedRequests } from "./http-shutdown.ts";
@@ -11804,6 +11805,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const unsubscribe = registry.subscribe(check);
     check();
   }
+
+  // Setup guidance is available before activation. Keep the full Voice config behind its flag.
+  app.get(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/preferences`, (c) => {
+    const { listeningMode, speech } = getVoiceConfig();
+    return c.json({ listeningMode, playback: speech.playback } satisfies VoicePracticePreferences);
+  });
 
   // Voice practice's two agents, launched together for one practice run. The body names only the
   // repository they open in; everything else is the recipes' (`VOICE_PRACTICE_RECIPES`). Each takes

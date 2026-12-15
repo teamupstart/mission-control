@@ -2226,7 +2226,7 @@ const ACTION_WAIT_SENTENCES: Record<SessionActionWaitReason, string> = {
   awaiting_proof: "The turn finished. Waiting for the proof this action requires.",
   capturing: "Capturing fresh evidence before the downstream stages run.",
   awaiting_pull_request:
-    "The turn finished. Waiting for a pull request on this branch that Mission Control opened.",
+    "The turn finished. Waiting for an open pull request from this branch.",
   awaiting_pushed_head:
     "The pull request is open. Waiting for the reviewed commit to reach it.",
   pull_request_wrong_repository:
@@ -2249,7 +2249,7 @@ const ACTION_WAIT_NEXT: Record<SessionActionWaitReason, string> = {
   needs_operator: "Next: you must answer the session's question.",
   awaiting_proof: "Next: the session must supply the required proof for Mission Control to verify.",
   capturing: "Next: Mission Control captures the evidence and advances the run.",
-  awaiting_pull_request: "Next: the session must open or identify the pull request.",
+  awaiting_pull_request: "Next: Mission Control verifies the pull request.",
   awaiting_pushed_head: "Next: the session must push the reviewed commit.",
   pull_request_wrong_repository: "Next: the session must publish in the reviewed repository, or you can recover the run.",
   pull_request_wrong_branch: "Next: the session must publish from the reviewed branch, or you can recover the run.",

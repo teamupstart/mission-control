@@ -33,6 +33,8 @@ test("the shipped Inbox card shows for an upgraded operator, follows the inbox-t
   const card = dashboard.getByRole("article", { name: "One Inbox in the title bar" });
   await expect(card).toBeVisible();
   await expect(card).toContainText("one Inbox mark at the end of the title bar: click it or press i to open the Inbox");
+  // The card is the upgrade's one in-product notice that muted agents' reports come back.
+  await expect(card).toContainText("reports from agents you muted are listed again");
   const shortcut = card.getByRole("button", { name: "Open Inbox settings" });
   await expect(shortcut).toBeVisible();
   if (process.env.MC_E2E_EVIDENCE) {

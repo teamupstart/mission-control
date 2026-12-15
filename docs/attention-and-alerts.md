@@ -158,8 +158,10 @@ nothing waits on it.
   row names the session it came from beside the agent's call sign, with the report's title below
   (see [Session names in the inbox](#session-names-in-the-inbox)); clicking the title in the open
   report shows the body, the link and **Mark read**, and clicking it again closes it.
-- The top bar shows a separate, neutral **to read** figure, which opens the inbox. It never counts
-  toward **need you** or **to answer**, and a report never turns a session amber.
+- Unread reports have their own neutral figure, which opens the inbox: the
+  [Inbox mark](#inbox-in-the-title-bar)'s neutral badge and the **To read** tab, or the top bar's
+  **to read** figure with **Inbox in the title bar** switched off. It never counts toward
+  **need you** or **to answer**, and a report never turns a session amber.
 - A report with an attached document offers **Open report**, which shows the copy stored when it
   was posted, and **Publish as scout**, which saves that document to the scout archive only when
   you press it and then reads **Published** with **Open archive**. See

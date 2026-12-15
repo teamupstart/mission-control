@@ -39,7 +39,7 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     introducedIn: "2.6.0",
     featureFlag: INBOX_TITLE_BAR_FLAG_ID,
     title: "One Inbox in the title bar",
-    body: "The to answer, snoozed and to read counts are now one Inbox mark at the end of the title bar: click it or press i to open the Inbox. Choose what reaches it in Settings > Inbox, or switch Inbox in the title bar off under Settings > Feature flags > Advanced.",
+    body: "The to answer, snoozed and to read counts are now one Inbox mark at the end of the title bar: click it or press i to open the Inbox. A mute now silences an agent's notifications only, so reports from agents you muted are listed again: dismiss them or choose what reaches the Inbox in Settings > Inbox, or switch Inbox in the title bar off under Settings > Feature flags > Advanced.",
     illustration: "review",
     action: { label: "Open Inbox settings", target: "settings/inbox" },
   },

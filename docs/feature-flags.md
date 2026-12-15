@@ -328,8 +328,8 @@ no migration: resolution reads the new stage.
   silences notifications only, so the unread reports of agents muted before the upgrade are
   listed again. Dismiss them or turn the Reports category off. The operator chose this over a
   one-time migration of mutes. A [What's new card](ui.md#whats-new-cards), **One Inbox in the title
-  bar**, announces the change from 2.6.0 while the flag is on, with a shortcut to Settings > Inbox;
-  a new installation skips it.
+  bar**, announces the change from 2.6.0 while the flag is on, says that muted agents' reports are
+  listed again, and offers a shortcut to Settings > Inbox; a new installation skips it.
 - **Workflow Persona model fallback** resumes, at that first start, submissions already blocked
   by a confirmed Claude usage limit, so those reviews continue on Codex, with Codex's
   configured Persona model, without a click. Switch the flag off before upgrading to keep them

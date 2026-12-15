@@ -83,6 +83,7 @@ export async function runEnd(command: EndCommand, argv: readonly string[], io: C
     eligible: (row) => (complete ? row.canComplete === true : row.canKill === true),
     refusal: (row) => (complete ? row.completeRefusal : row.killRefusal) ?? "cannot be ended this way",
     prompt: complete ? "Complete which session?" : "Kill which session?",
+    endedTasksOnMiss: true,
   };
   const target = await resolveTarget(io, rule, positionals[0]);
   if (!target.ok) return target.code;

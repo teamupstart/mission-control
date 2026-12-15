@@ -62,7 +62,7 @@ export interface SessionEndEligibility {
   killRefusal?: string;
 }
 
-const ENDED_REASON = "has already ended";
+export const ENDED_REASON = "has already ended";
 
 export function sessionEndEligibility(session: Session, preview: boolean): SessionEndEligibility {
   const ended = session.state === "exited" || session.managedEpisode?.state === "ended" || session.managedEpisode?.state === "recoverable";

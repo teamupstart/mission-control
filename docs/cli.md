@@ -423,7 +423,11 @@ mctl kill [<session>] [-y|--yes] [--json] [--no-color]
 
 End a session from the terminal exactly as the dashboard does. `mctl complete` is the dashboard's **Complete & close**: it marks the session's task done, then closes the session. `mctl kill` is its **Kill**: it terminates the agent, and a task-backed session's task settles as failed. Residents are ended with these two commands; there is no separate resident stop.
 
+### Targets
+
 Each command resolves its target through the [shared target resolver](#naming-things): a call sign, a session name (exact, any letter case) or a full id. With no target, a terminal gets a picker that lists **only the sessions the command may act on**, and anything else exits 2.
+
+When no session matches, both commands check the daemon's ended task rows by call sign, task title or full task id. A matching session takes precedence, even while it lingers after exit. If several ended tasks match a name, the command reports the most recently settled task. For example, `mctl complete Kestrel -y` can report `Kestrel has already ended. Its task is done.` The command exits 1 without calling an action route. An unknown target exits 2 and suggests an eligible session name when there is a close match.
 
 Eligibility is the dashboard's, decided in the daemon by one rule (`src/shared/session-end-actions.ts`) that the action bar and the dialogs read too. `mctl complete` is offered for a task-backed session, a resident, and a managed session (which ends through its episode). `mctl kill` is offered for every live session except a managed one. An ended session is offered neither. A target that is not eligible exits 1 with the reason the dashboard gives:
 
@@ -465,14 +469,14 @@ The result is one line on stdout naming the outcome, such as `Completed Phase 1:
 
 ### Daemon routes
 
-Both commands sit behind the `headless-mode` preview flag. They read `GET /dispatch/sessions` (each row carries `canComplete`, `canKill` and the reason when not), then `GET /dispatch/sessions/:id/end-plan?action=kill|complete` for the facts the dialog states, then make one call, `POST /dispatch/sessions/:id/end`. The daemon runs the dashboard's own routes in the dialog's order (`/api/tasks/:id/complete` then `/api/sessions/:id/kill`, `/api/managed-episodes/:id/end`, `/api/sessions/:id/retro`), so the CLI keeps no copy of a default or a rule.
+Both commands sit behind the `headless-mode` preview flag. They read `GET /dispatch/sessions?all=1` for session eligibility and `GET /dispatch/sessions?all=1&tasks=1` on a target miss for ended task settlements. To confirm a live target, they read `GET /dispatch/sessions/:id/end-plan?action=kill|complete` for the facts the dialog states, then call `POST /dispatch/sessions/:id/end`. The daemon runs the dashboard's own routes in the dialog's order (`/api/tasks/:id/complete` then `/api/sessions/:id/kill`, `/api/managed-episodes/:id/end`, `/api/sessions/:id/retro`), so the CLI keeps no copy of a default or a rule.
 
 ### Exit codes
 
 | Code | When |
 | --- | --- |
 | 0 | The action was accepted. |
-| 1 | The daemon did not answer, refused the token or has headless mode off; the target is not eligible; the prompt was declined; the daemon refused the action; or a scout needs `--close-without-report`. |
+| 1 | The target already ended, including a match for a sessionless task with status `done`, `failed` or `cancelled`. Also used when the daemon is unreachable or refuses a request, the target is ineligible, the prompt was declined, or a scout needs `--close-without-report`. |
 | 2 | An unknown flag, an unknown or ambiguous target, no target without a terminal, or no `--yes` without a terminal. |
 | 130 | The picker or a prompt was cancelled. |
 

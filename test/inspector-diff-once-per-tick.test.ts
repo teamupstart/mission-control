@@ -707,8 +707,8 @@ test("a thread reopened while a reply runs stays pending until the next GitHub s
 // ~600 KB diff is cut for a 200k-window model (400,000 bytes) and reaches a 1M-window model
 // whole (1,000,000 bytes). A worker that stopped passing its configured model would cut both.
 for (const { model, whole } of [
-  { model: "claude-sonnet-4-5", whole: false },
-  { model: "claude-sonnet-5", whole: true },
+  { model: "custom-model", whole: false },
+  { model: "claude-sonnet-4-5", whole: true },
 ]) {
   test(`a ${model} review is handed the diff ${whole ? "whole" : "cut at the 400,000-byte cap"}`, async (t) => {
     const saved = ["INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MAX_DIFF_BYTES", "FLEET_INSPECTOR_MAX_DIFF_BYTES",
@@ -717,7 +717,7 @@ for (const { model, whole } of [
     for (const [key] of saved) delete process.env[key];
     setInspectorConfig({ model });
     rmSync(promptLogPath, { force: true });
-    const key = adopt(model === "claude-sonnet-5" ? 41 : 42);
+    const key = adopt(whole ? 41 : 42);
     writeGithubState({
       headSha: "head-cap",
       threadsByPr: { 41: [], 42: [] },

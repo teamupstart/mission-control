@@ -7733,6 +7733,11 @@ export function reviewRevisedBy(id: string): string | null {
  * `snooze_mode` and `snooze_option_id` stay NULL (and read back as `judgment`), so when the
  * question comes back and is snoozed again on Hold or a provisional option, that choice is
  * stored and sent exactly as a first snooze's would be.
+ *
+ * A filed plan form (`kind = 'plan-decisions'`, only ever snoozed while filed) is snoozed in its one
+ * mode, `hold`, so its first snooze is owed exactly as a detached question's Hold is: the agent's
+ * call returned when the form was filed, and the snooze receipt (not approved, keep holding, do not
+ * file it again or poll, the answer arrives as a message) reaches it as a message instead.
  */
 export function snoozeReviewRow(
   id: string,

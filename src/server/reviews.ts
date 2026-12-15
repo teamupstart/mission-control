@@ -26,9 +26,11 @@ import {
 import { isStandingFollowUp } from "./plans/publication.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import {
+  snoozableAsk,
   snoozeMeanwhileProblem,
   snoozedContinuationLead,
   snoozedInstructionText,
+  snoozedToolResultText,
   type ReviewSnoozeMeanwhile,
 } from "@shared/review-snooze.ts";
 import { noteKeyFor, type Registry } from "./registry.ts";
@@ -88,9 +90,11 @@ export type ReviewAction = "approve" | "reject" | "answer" | "dismiss";
 type Waiter = { convertible: boolean; finish: (r: ReviewWaitResponse) => void };
 
 export function filedReviewReceipt(review: ReviewItem): string {
-  return isFiledGate(review)
-    ? filedPlanReceipt(review, { bundleApproved: isStandingFollowUp(review.id) })
-    : asyncInputReceipt(review);
+  if (!isFiledGate(review)) return asyncInputReceipt(review);
+  // A re-filing of a form the operator snoozed: "Filed, not answered" would read as news, so it
+  // hears that the plan is not approved, when it comes back, and to keep holding.
+  if (review.status === "snoozed") return snoozedToolResultText(review);
+  return filedPlanReceipt(review, { bundleApproved: isStandingFollowUp(review.id) });
 }
 
 function convertedResponse(review: ReviewItem): ReviewWaitResponse {
@@ -553,7 +557,9 @@ export class ReviewManager {
     if (revisedBy) refuse(`was already revised by ${revisedBy}. Revise the latest form instead: revises ${revisedBy}.`);
     const number = (target.revision?.number ?? 1) + 1;
     let withdrawal: AgentWithdrawal | null = null;
-    if (target.status === "pending") {
+    // A form the operator snoozed is still open: it is withdrawn with the revision exactly as a
+    // pending one is, as `withdraw_question` would withdraw it.
+    if (target.status === "pending" || target.status === "snoozed") {
       let admitted: ReviewItem;
       try {
         admitted = this.admitAgentWithdrawal(sessionId, target.id);
@@ -692,7 +698,11 @@ export class ReviewManager {
   }
 
   /**
-   * "Remind me later": park a pending `request_input` question and release the agent.
+   * "Remind me later": park a pending `request_input` question and release the agent, or park a
+   * filed plan form (`snoozableAsk`). A filed form's call already returned, so its snooze releases
+   * no one; its first snooze owes the agent the snoozed-plan receipt as a message
+   * (`deliverSnoozeInstruction`), as a detached question's does. Its one `meanwhile` is `hold`
+   * (`snoozeMeanwhileProblem`).
    *
    * Persist, publish, then wake the waiters, the order `settle` keeps and for the same reasons.
    * Waking them is the point: the MCP call long-polling this review returns with the snoozed
@@ -719,8 +729,10 @@ export class ReviewManager {
     const cur = this.registry.getReview(id);
     if (!cur) return null;
     if (by !== "human") throw new SnoozeActorRefusal("Only the operator can choose Remind me later");
-    if (cur.snoozable !== true) {
-      throw new ReviewResolutionError("Only a question asked through request_input can be snoozed");
+    if (!snoozableAsk(cur)) {
+      throw new ReviewResolutionError(cur.kind === "plan-decisions"
+        ? "Only a filed plan form can be snoozed: this one waits for its answer inside a tool call"
+        : "Only a question asked through request_input, or a filed plan form, can be snoozed");
     }
     if (cur.status !== "pending") {
       throw new ReviewResolutionError(

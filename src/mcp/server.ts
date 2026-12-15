@@ -614,7 +614,11 @@ server.registerTool(
       "gate either way: on a receipt, do only read-only preparation, make no edits, commits, " +
       "pushes or other outward action, do not file it again or poll, then say what is waiting " +
       "and end your turn. The answer arrives later as a message in this conversation, restating " +
-      "the plan and each decision. A dismissal is not approval. The human " +
+      "the plan and each decision. A dismissal is not approval. The human may also choose " +
+      "Remind me later on a filed plan: it stays NOT approved, and a message (marked " +
+      "[mission-control:remind-later]) says so, when they will be asked again, and to keep " +
+      "holding. The answer still arrives later as a message; do not file it again or poll. " +
+      "The human " +
       "may move any decision to chat instead of choosing; the result then names it and says " +
       "how to discuss it, and you must not decide or re-ask it. When scope changes after you " +
       "filed a plan, file the revised plan with revises set to the earlier form's review id: " +

@@ -645,7 +645,7 @@ test("a plan form is filed only for a capable child and a messageable session, o
     assert.equal(filed.wait, "message");
     assert.equal(filed.receipt, filedPlanReceipt({ id: filed.id }));
     assert.equal(registry.getReview(filed.id)?.waitMode, "message");
-    assert.equal(registry.getReview(filed.id)?.snoozable, undefined, "no Remind me later on a plan form");
+    assert.equal(registry.getReview(filed.id)?.snoozable, undefined, "a plan form is never marked snoozable; its Remind me later reads the wait mode");
     // Born detached, like a filed question, so its answer leaves through the outbox.
     const row = openDb().prepare("SELECT mcp_wait_detached_at, created_at FROM reviews WHERE id = ?").get(filed.id) as { mcp_wait_detached_at: number; created_at: number };
     assert.equal(row.mcp_wait_detached_at, row.created_at);

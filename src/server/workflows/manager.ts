@@ -40,7 +40,7 @@ import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "@shared/builtin-workflow.ts";
 import { continuationSource, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { resolveSessionRuntime } from "@shared/harness-capabilities.ts";
 import type { AgentType, Session, SessionRuntime, Task } from "@shared/types.ts";
-import { agentActive, hasBlocker, isAwaiting, reportBucket, settledIdle } from "@shared/session.ts";
+import { agentActive, awaitsOperator, hasBlocker, isAwaiting, reportBucket, settledIdle } from "@shared/session.ts";
 import { taskRepoStatuses, type TaskRepoRef } from "@shared/task-repos.ts";
 import type {
   CreateWorkflow,
@@ -4727,7 +4727,7 @@ export class WorkflowManager {
         && task.workflowId === workflowId && task.dispatchedAt !== null && task.dispatchedAt <= proof.prior.run.startedAt
         && task.branch === ci.branch && task.repoRoot === binding.sessionRepoRoot && task.worktreePath === binding.sessionCwd
         && s.state === "idle" && !isPaused(s) && s.lastActivity === session.lastActivity && !s.queue?.openCount && !hasBlocker(s) && !isAwaiting(s)
-        && reportBucket(s) !== "needs-you"
+        && !awaitsOperator(s)
         && !this.registry.completionHeldByQuestion(s)
         && s.workCycle?.generation === session.workCycle?.generation && s.gitBranch === ci.branch && s.cwd === binding.sessionCwd
         && owner?.id === binding.id && owner.deliveryMode === "live" && owner.triggerMode === "foreman_complete"
@@ -8666,7 +8666,7 @@ export class WorkflowManager {
     // A session parked on a question reads as idle and is the last thing that should be
     // treated as a finished turn - it has not started, it is stuck on a human. Also check
     // `completionHeldByQuestion` so dismissing a question in the Inbox never advances a workflow.
-    if (reportBucket(session, sessions) === "needs-you" || this.registry.completionHeldByQuestion(session)) {
+    if (awaitsOperator(session, sessions) || this.registry.completionHeldByQuestion(session)) {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
@@ -8720,7 +8720,7 @@ export class WorkflowManager {
       || !currentSession || currentSession.lastActivity !== session.lastActivity
       || currentSession.state !== session.state || noteKeyFor(currentSession) !== anchor.noteKey) return;
     // Discovery dialogs and pending reviews can change without lifecycle activity.
-    if (reportBucket(currentSession, this.registry.sessionList()) === "needs-you" || this.registry.completionHeldByQuestion(currentSession)) {
+    if (awaitsOperator(currentSession, this.registry.sessionList()) || this.registry.completionHeldByQuestion(currentSession)) {
       this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
       return;
     }
@@ -12308,6 +12308,12 @@ export class WorkflowManager {
     const current = this.registry.getSession(eligible.session.id);
     if (current && hasBlocker(current)) {
       this.recordResumptionWithheld(run, latest, "session_blocked", now);
+      return;
+    }
+    // The hold `resumableRun` asked about before the probe, asked again: a question filed, or a
+    // plan form the operator snoozed, while git ran must not let the run advance around it.
+    if (current && (awaitsOperator(current, this.registry.sessionList()) || this.registry.completionHeldByQuestion(current))) {
+      this.recordResumptionWithheld(run, latest, "session_needs_you", now);
       return;
     }
     if (current && isAwaiting(current, now)) {

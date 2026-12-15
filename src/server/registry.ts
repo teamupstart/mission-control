@@ -22,7 +22,7 @@ import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
 import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
-import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
+import { agentKeepsWorking, heldBySnoozedPlan, isFiledGate, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
 import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals.ts";
 import { waitingHandoffChange, waitingInstructions } from "./goal/waiting.ts";
@@ -3991,6 +3991,7 @@ export class Registry extends EventEmitter {
       workCycle: undefined,
       pendingReviews: prev?.pendingReviews ?? 0,
       openQuestions: this.countOpenQuestions(d.syntheticId),
+      snoozedPlanForms: this.countSnoozedPlanForms(d.syntheticId),
       // Resolved below after `pipeline` is known. A first-seen provider worker is not in
       // `this.sessions` yet, so resolving here cannot follow its commission-to-task join.
       task: null,
@@ -4291,6 +4292,7 @@ export class Registry extends EventEmitter {
       workCycle: undefined,
       pendingReviews: 0,
       openQuestions: this.countOpenQuestions(input.id),
+      snoozedPlanForms: this.countSnoozedPlanForms(input.id),
       task: null,
       prUrl: null,
       prNumber: null,
@@ -8971,6 +8973,17 @@ export class Registry extends EventEmitter {
   }
 
   /**
+   * Filed plan forms the operator snoozed (`Session.snoozedPlanForms`): its agent is still stopped
+   * on each, though none is amber or counted in "to answer".
+   */
+  private countSnoozedPlanForms(sessionId: string): number {
+    let n = 0;
+    for (const r of this.reviews.values())
+      if (r.sessionId === sessionId && r.status === "snoozed" && isFiledGate(r)) n++;
+    return n;
+  }
+
+  /**
    * Whether an outstanding `request_input` question or filed plan form holds this session's completion: prompted
    * completion, workflow resumption and automatic evidence preparation refuse while it does.
    *
@@ -9201,9 +9214,11 @@ export class Registry extends EventEmitter {
     if (!s) return;
     const n = this.countPending(sessionId);
     const open = this.countOpenQuestions(sessionId);
-    // Both counts in one `session_upsert`, so no frame shows a question counted twice or not at all.
-    if (s.pendingReviews !== n || s.openQuestions !== open) {
-      const next = { ...s, pendingReviews: n, openQuestions: open };
+    const snoozedPlans = this.countSnoozedPlanForms(sessionId);
+    // Every count in one `session_upsert`, so no frame shows a question counted twice or not at
+    // all, and a plan form snoozed or brought back never leaves its session unheld for a frame.
+    if (s.pendingReviews !== n || s.openQuestions !== open || (s.snoozedPlanForms ?? 0) !== snoozedPlans) {
+      const next = { ...s, pendingReviews: n, openQuestions: open, snoozedPlanForms: snoozedPlans };
       this.sessions.set(sessionId, next);
       this.emitSession(next);
     }
@@ -13811,9 +13826,10 @@ export class Registry extends EventEmitter {
     const session = this.sessions.get(id);
     if (!session || noteKeyFor(session) !== input.logicalKey) return null;
     if (session.task?.id !== input.taskId) return null;
-    // Read off the LIVE session at the write, so a blocker reported while the route awaited
-    // the checkout diff still refuses the claim; the route's decision used an earlier object.
-    if (hasBlocker(session) || isAwaiting(session, now)) return null;
+    // Read off the LIVE session at the write, so a blocker reported (or a plan form the operator
+    // snoozed) while the route awaited the checkout diff still refuses the claim; the route's
+    // decision used an earlier object.
+    if (hasBlocker(session) || isAwaiting(session, now) || heldBySnoozedPlan(session)) return null;
     const claimed = dbClaimPromptedRecovery(input, now);
     if (!claimed) return null;
     this.syncSessionsForQueue(input.logicalKey);
@@ -14487,6 +14503,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   workCycle: byJson,
   pendingReviews: byValue,
   openQuestions: byValue,
+  snoozedPlanForms: byValue,
   task: byJson,
   prUrl: byValue,
   prNumber: byValue,

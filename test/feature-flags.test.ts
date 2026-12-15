@@ -81,6 +81,16 @@ test("Lease-owned slot state defaults on and keeps an explicit off", () => {
   assertDefaultOn(registry.LEASE_OWNED_SLOT_STATE_FLAG_ID);
 });
 
+test("Editable intent defaults on independently of the Relayed Goal amendments preview", () => {
+  assertDefaultOn(registry.EDITABLE_INTENT_FLAG_ID);
+  const relay = registry.RELAYED_GOAL_FLAG;
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === relay)?.stage, "preview");
+  assert.equal(resolveFeatureFlag(relay, FEATURE_FLAGS_DEFAULTS), false);
+  const config = { enableAll: true, overrides: { [registry.EDITABLE_INTENT_FLAG_ID]: false } };
+  assert.equal(resolveFeatureFlag(relay, config), true);
+  assert.equal(resolveFeatureFlag(registry.EDITABLE_INTENT_FLAG_ID, config), false);
+});
+
 test("Enterprise package recommendations stay a preview: off on an untouched install, on only when chosen", () => {
   // The operator kept it a preview: its bundled catalog is Upstart's, and the repository is public.
   const id = ENTERPRISE_PACKAGES_FLAG;

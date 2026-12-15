@@ -6,7 +6,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
 // Settings, Foreman, Intent changes (docs/plans/editable-intent, phase 5), behind the
-// `editable-intent` preview flag: the newest intent changes applied without the operator's
+// `editable-intent` flag: the newest intent changes applied without the operator's
 // click, across every session, other than opening seeds. The strip filters by origin, a row
 // opens its Diff, and a live session's newest unclicked change can be reverted from the list
 // and opened in that session's Intent tab.
@@ -84,7 +84,6 @@ async function openLedger(page: Page, daemon: DaemonHandle) {
 }
 
 test("the list shows unclicked changes, filters by origin, and opens a row's Diff", async ({ page, daemon }) => {
-  await setFlag(page, daemon, true);
   seed(daemon, SEED);
   const ledger = await openLedger(page, daemon);
   const rows = ledger.locator(".sc-scroll > .sc-row");
@@ -132,7 +131,6 @@ test("with the flag off there is no Intent changes list", async ({ page, daemon 
 });
 
 test("a live session's unclicked change is reverted from the list, and Open lands on its Intent tab", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, true);
   const known = new Set((await api<Array<{ id: string }>>(daemon, "/api/sessions")).map((s) => s.id));
   await dashboard.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });

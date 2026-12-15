@@ -245,8 +245,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // instead of 404 (no route added or removed).
   // The oracle pins Voice off for stable listener state. GET /api/feature-flags reflects that
   // override. The default-on spoken replies flag exposes the two speaker routes and /mcp/spoken-reply.
+  // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "821120d8186c968aa576f11ce098fadfa603888204e0dbd8ac13c72d149b8551");
+    "ce0be79f76732d89413000bb84bc4c8b5ebe4799c50979916caf81c560e25960");
 });
 
 function sourceFiles(dir: string): string[] {

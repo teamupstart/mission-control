@@ -54,7 +54,7 @@ import { sendIntentNotice } from "./notice.ts";
  * lives in `intent_proposals`, keyed by the review. One card is open per conversation: a later
  * proposal joins it as an alternative wording. Only the operator or `mctl` answers one.
  *
- * A card is *active* while the preview is on and it is not stale. It is stale once the intent
+ * A card is *active* while the flag is on and it is not stale. It is stale once the intent
  * version it was filed against is no longer the Goal's, or, for a classifier card, once its
  * instruction no longer heads the queue. An inactive card holds nothing and cannot be accepted; a
  * stale one is closed as superseded the next time it is read or answered. A card filed for a
@@ -88,7 +88,7 @@ export function intentProposalStale(registry: Registry, p: IntentProposalRecord)
 }
 
 /**
- * Whether an intent card holds nothing: the preview is off, the card is stale or settled, or it has
+ * Whether an intent card holds nothing: the flag is off, the card is stale or settled, or it has
  * lost its proposal. False for every other review. Mirrors `isInactiveGoalAmendment`, beside which
  * every hold and count reads it.
  */
@@ -144,7 +144,7 @@ export function supersedeIntentProposal(registry: Registry, p: IntentProposalRec
 
 /**
  * The conversation's open card for a write that is about to act on it: a stale one is closed and
- * reads as none. With the preview off nothing is closed and nothing is returned.
+ * reads as none. With the flag off nothing is closed and nothing is returned.
  */
 function currentOpenProposal(registry: Registry, noteKey: string): IntentProposalRecord | null {
   if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return null;
@@ -186,7 +186,7 @@ export type IntentProposalFiling =
 const INTENT_KEPT_UNFILED_RATIONALE = "Kept, as no intent card could be filed:";
 
 export const INTENT_PROPOSAL_REFUSALS = {
-  off: "The editable intent preview is off, so the intent was left unchanged.",
+  off: "Editable intent is off, so the intent was left unchanged.",
   noSession: "No such session.",
   noObjective: "This session has no intent yet.",
   stale: "The intent changed since this proposal was made. Read it again and propose against the new version.",
@@ -211,7 +211,7 @@ function cardBody(input: IntentProposalInput, current: string): string {
 /**
  * File a proposal: join the conversation's open card, or file a new one. A Foreman filing never
  * joins and is refused while a card is open; a card holds at most three alternatives. Nothing is
- * written with the preview off or against an intent version that has moved on.
+ * written with the flag off or against an intent version that has moved on.
  */
 export function fileIntentProposal(registry: Registry, reviews: ReviewManager, input: IntentProposalInput, now = Date.now()): IntentProposalFiling {
   if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.off };
@@ -296,7 +296,7 @@ export type IntentProposalResolution =
 export const INTENT_ANSWER_ERRORS = {
   actor: "Only the operator can decide an intent change.",
   settled: "This intent card is already settled.",
-  off: "The editable intent preview is off, so this card cannot be answered. Dismiss it to close it.",
+  off: "Editable intent is off, so this card cannot be answered. Dismiss it to close it.",
   stale: "The intent or its instruction changed since this card was filed. The card was closed and the intent is unchanged.",
   choose: "Choose Accept or Keep current intent.",
   empty: "The intent cannot be empty.",

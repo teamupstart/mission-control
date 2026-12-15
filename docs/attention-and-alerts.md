@@ -88,10 +88,10 @@ A plan the agent [revised](sessions.md#revising-a-filed-plan) replaces its earli
 than joining it: the inbox holds one card, tagged **Revision 2** (then 3, and so on), and
 **Earlier version** beside the tag shows the form it replaced, read-only.
 
-With the `editable-intent` preview on, Mission Control lists intent cards among the session's
-questions and counts them in **to answer**. A card can appear when your message may replace
+With `editable-intent` on (the default), Mission Control lists intent cards among the session's
+questions and counts active cards in the Inbox. A card can appear when your message may replace
 a judged session's intent, when the session proposes a change, or when Foreman finds that the
-work and the intent no longer match. See [Intent cards](sessions.md#intent-cards-preview) for
+work and the intent no longer match. See [Intent cards](sessions.md#intent-cards) for
 how to review and answer each kind of proposal.
 
 The session keeps working, but the card pauses prompted completion, workflow resumption and

@@ -11,7 +11,6 @@ const SECOND = "Write the upgrade checklist instead";
 test.use({ daemonEnv: { MISSION_GOAL_POLL_MS: "20", MISSION_GOAL_REFRESH_MS: "20" } });
 
 test("Keep with the stop-asking box ticked turns the switch on, the next replace applies with no card, and the switch turns off", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, "editable-intent", true);
   await setFlag(dashboard, daemon, "inbox-title-bar", false);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);
   expect((await intentRead(daemon, sessionId)).stopAsking).toMatchObject({ enabled: false });

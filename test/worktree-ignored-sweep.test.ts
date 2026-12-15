@@ -3,11 +3,11 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
-import test, { afterEach, type TestContext } from "node:test";
+import test, { afterEach, before, type TestContext } from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
-import { deleteAppConfig, hasAppConfigRow, openDb } from "../src/server/db.ts";
-import { reloadFeatureFlags } from "../src/server/feature-flags/index.ts";
-import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { deleteAppConfig, openDb } from "../src/server/db.ts";
+import { applyFeatureFlagIntent, reloadFeatureFlags } from "../src/server/feature-flags/index.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "../src/shared/protocol.ts";
 import { run } from "../src/server/util/exec.ts";
 import { CheckLeaseManager } from "../src/server/workflows/check-lease.ts";
@@ -23,6 +23,10 @@ import { deferred } from "./helpers/deferred.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+
+before(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
+});
 
 afterEach(() => {
   openDb().exec("DELETE FROM worktree_slots; DELETE FROM worktree_pools;");
@@ -106,8 +110,8 @@ test("links between sweep candidates still resolve after both reach the same evi
   assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
 });
 
-test("by default, return and check acquire preserve dependencies and sweep ignored output by rename", async (t) => {
-  assert.equal(hasAppConfigRow(APP_CONFIG_ENTRIES.featureFlags), false);
+test("with lease-owned state off, the sweep defaults to preserving dependencies and moving other ignored output", async (t) => {
+  assert.equal(Object.hasOwn(reloadFeatureFlags().overrides, POOLED_SWEEP_FLAG_ID), false);
   const legacy = t.mock.fn(async () => ({ ok: true } as const));
   const { path, manager, lease, acquire } = await fixture(undefined, { inspectCheckInputs: legacy });
   const kept = ["node_modules/unpinned/src/main.go", ".build/checkouts/swift/source.go", "apps/ui/node_modules/dep/index.js", "cache/custom/deps/file"];

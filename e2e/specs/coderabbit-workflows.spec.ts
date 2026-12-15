@@ -67,8 +67,6 @@ test.describe("pooled CodeRabbit cleanup", () => {
 
  test("reports a proved review while its worktree returns after a network probe timeout", async ({ dashboard, daemon }) => {
   test.setTimeout(240_000);
-  // Exercise the legacy behavior that withholds a proved result until cleanup completes.
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "lease-owned-slot-state", enabled: false }, "PUT");
   yaml(daemon, "reviews: {}");
   writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ mode: "clean" }));
   const { id } = await start(dashboard, daemon, { maxRuns: 1 });

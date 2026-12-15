@@ -5,8 +5,12 @@ import type { ElectronApplication, JSHandle } from "playwright";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
-import { say, sayAccepted, enableVoice, voiceToken } from "../fixtures/voice.ts";
+import { say, sayAccepted, beSpeaker, enableVoice, voiceToken } from "../fixtures/voice.ts";
 import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
+import { api, confirmed, heard, send, test as replyTest } from "../fixtures/voice-replies.ts";
+import { downloadSpeakerVoices, openVoiceTab } from "../fixtures/voice-settings.ts";
+import { DETAILED_PROBE_ANSWER } from "../fixtures/spoken-reply-probe.mjs";
+import type { VoiceState } from "../../src/shared/voice.ts";
 import type { CallHoldList } from "../../src/shared/voice-call-holds.ts";
 import { consoleScreenLocked } from "../fixtures/native-update-progress.ts";
 import { assertElectronGuiLaunchAllowed } from "../../test/helpers/electron-gui.ts";
@@ -218,21 +222,21 @@ async function trayCaptured(app: ElectronApplication) {
   return app.evaluate(() => !!(globalThis as FixtureTrayGlobal).fixtureTray);
 }
 
-async function selectRecentlyHeard(app: ElectronApplication) {
+async function selectTrayHistory(app: ElectronApplication, label = "Recently Heard") {
   await captureTray(app);
   await expect.poll(() => trayCaptured(app), { message: "the tray menu has not been rebuilt since launch" }).toBe(true);
-  await app.evaluate(() => new Promise<void>((done, reject) => {
+  await app.evaluate((_electron, label) => new Promise<void>((done, reject) => {
     const tray = (globalThis as FixtureTrayGlobal).fixtureTray!;
     const popUp = tray.popUpContextMenu;
     tray.popUpContextMenu = nativeMenu => {
-      const item = nativeMenu?.items.find(row => row.label === "Recently Heard");
-      if (!item?.enabled) { reject(new Error("Recently Heard is unavailable")); return; }
+      const item = nativeMenu?.items.find(row => row.label === label);
+      if (!item?.enabled) { reject(new Error(label + " is unavailable")); return; }
       item.click();
       done();
     };
     try { tray.emit("right-click"); } finally { tray.popUpContextMenu = popUp; }
     reject(new Error("The tray did not open its menu: no voice presentation"));
-  }));
+  }), label);
 }
 
 /**
@@ -242,7 +246,7 @@ async function selectRecentlyHeard(app: ElectronApplication) {
  */
 const FAKE_CALL_DETECTION = resolve("e2e/fixtures/fake-call-detection.cjs");
 
-test("the tray popover holds spoken replies during a call and offers them after it, with the count in the title", async ({ daemon }) => {
+replyTest("the tray popover holds a Detailed answer and an inbox question during a call and offers them after it, with the count in the title", async ({ daemon }) => {
   assertElectronGuiLaunchAllowed();
   const app = await launchTestElectron({
     // Electron preloads the fixture before the app: `NODE_OPTIONS` does not reach its main process.
@@ -250,6 +254,7 @@ test("the tray popover holds spoken replies during a call and offers them after 
     env: { ...process.env, HOME: daemon.home, MISSION_HOME: daemon.home,
       MISSION_PORT: new URL(daemon.baseURL).port, MISSION_DEV_SERVER_URL: daemon.baseURL },
   });
+  let speaker: Awaited<ReturnType<typeof beSpeaker>> | undefined;
   try {
     const dashboard = await app.firstWindow();
     await expect(dashboard.locator(".app")).toBeVisible();
@@ -257,39 +262,52 @@ test("the tray popover holds spoken replies during a call and offers them after 
     expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", { data: {
       kind: "flag", id: "voice-spoken-replies", enabled: true,
     } })).ok()).toBe(true);
+    await api(daemon, "/api/voice/config", { listeningMode: "push-to-talk", spokenReplies: { answerLength: "detailed" } }, "PUT");
+    speaker = await beSpeaker(daemon, { audioParts: true });
+    await openVoiceTab(dashboard, "Spoken replies", daemon.baseURL);
+    await downloadSpeakerVoices(dashboard);
     const steve = await runningAgent(dashboard, daemon, "Steve");
     await captureTray(app);
-    const summary = async () => (await (await dashboard.request.get(daemon.baseURL + "/api/voice/held")).json() as CallHoldList).summary;
+    const summary = async () => (await api<CallHoldList>(daemon, "/api/voice/held")).summary;
+    const state = async () => (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state;
     const setCall = (active: boolean) => app.evaluate((_electron, active) => { (globalThis as { fixtureCall?: boolean }).fixtureCall = active; }, active);
     const trayTitle = () => app.evaluate(() => (globalThis as FixtureTrayGlobal).fixtureTray?.getTitle() ?? "");
 
     expect((await summary()).active, "no call yet, whatever else uses this Mac's microphone").toBe(false);
     await setCall(true);
     await expect.poll(async () => (await summary()).active, { timeout: 10_000 }).toBe(true);
-    for (const title of ["Release date", "Which tests should run?"]) {
-      expect((await dashboard.request.post(daemon.baseURL + "/mcp/reviews", { headers: { "x-harness-token": voiceToken(daemon) },
-        data: { kind: "input", sessionId: steve.id, cwd: steve.cwd, env: {}, title, body: title } })).ok()).toBe(true);
-    }
-    await expect.poll(async () => (await summary()).unread).toBe(2);
+    expect((await state()).callHold).toMatchObject({ active: true, unread: 0 });
+    const title = "Which tests should run?";
+    expect((await dashboard.request.post(daemon.baseURL + "/mcp/reviews", { headers: { "x-harness-token": voiceToken(daemon) },
+      data: { kind: "input", sessionId: steve.id, cwd: steve.cwd, env: {}, title, body: title } })).ok()).toBe(true);
+    await expect.poll(async () => (await summary()).unread).toBe(1);
+    const id = await send(daemon, steve, "Did the probe pass? This is the spoken adapter probe. Answer aloud.");
+    await expect.poll(() => confirmed(daemon, id), { timeout: 30_000 }).toBeTruthy();
+    expect((await api<CallHoldList>(daemon, "/api/voice/held")).lines.map(line => line.kind)).toEqual(["needs-you", "reply"]);
+    expect((await state()).callHold).toMatchObject({ active: true, unread: 2 });
+    expect(speaker.audioCount).toBe(0);
+    await openVoiceTab(dashboard, "Recently heard", daemon.baseURL);
+    await expect(dashboard.getByRole("region", { name: "Held replies" })).toContainText(DETAILED_PROBE_ANSWER);
     await expect.poll(trayTitle).toContain("2 held");
 
     const opened = app.waitForEvent("window");
-    await selectRecentlyHeard(app);
+    await selectTrayHistory(app, "Held Replies: 2 held");
     const popover = await opened;
     const held = popover.getByRole("region", { name: "Held replies" });
     await expect(held).toContainText("Voice playback held");
-    await expect(held).toContainText(/Held since .+ - 2 replies, about 0:0\d to play/);
+    await expect(held).toContainText(/Held since .+ - 2 replies, about 0:\d{2} to play/);
     await expect(held.getByRole("listitem")).toHaveCount(2);
     await expect(held.getByRole("listitem").first()).toContainText("Needs you");
     await expect(held.getByRole("button", { name: "Play all" })).toBeDisabled();
     await expect(popover.getByRole("region", { name: "Recently heard" })).toBeVisible();
+    await expect(held).toContainText(DETAILED_PROBE_ANSWER);
     const nativePopover = await app.browserWindow(popover);
     await capturePopover(nativePopover, "tray-held-during-call");
 
     await setCall(false);
     await expect.poll(async () => (await summary()).active, { timeout: 10_000 }).toBe(false);
     await expect(held).toContainText("Call ended", { timeout: 10_000 });
-    await expect(held).toContainText(/2 held replies, about 0:0\d/);
+    await expect(held).toContainText(/2 held replies, about 0:\d{2}/);
     await expect(held.getByRole("button", { name: "Play all" })).toBeEnabled();
     await expect(held.getByRole("button", { name: "Mark read" })).toBeEnabled();
     await expect(held.getByRole("button", { name: "Clear all" })).toBeEnabled();
@@ -297,10 +315,34 @@ test("the tray popover holds spoken replies during a call and offers them after 
     expect((await summary()).playing, "nothing plays when the call ends").toBeNull();
     await capturePopover(nativePopover, "tray-held-after-call");
 
+    expect(speaker.audioCount).toBe(0);
+    // A Playwright click alone bypasses AppKit's click-through. Feed a forwarded move from
+    // transparent space onto Play and check that the native window takes mouse events there.
+    const hitTests = await nativePopover.evaluateHandle(win => {
+      const ignored: boolean[] = [];
+      const setIgnore = win.setIgnoreMouseEvents.bind(win);
+      win.setIgnoreMouseEvents = (value, options) => {
+        ignored.push(value);
+        setIgnore(value, options);
+      };
+      return ignored;
+    });
+    const play = held.getByRole("button", { name: "Play the reply from Steve" });
+    await play.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const move = (clientX: number, clientY: number) => document.dispatchEvent(new MouseEvent("mousemove", { clientX, clientY }));
+      move(0, 0);
+      move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    });
+    await expect.poll(() => hitTests.jsonValue(), { timeout: 5000 }).toContain(false);
+    await play.click();
+    const player = speaker;
+    await expect.poll(() => player.parts.map(part => heard(part.audio)?.text).join(" ")).toBe(DETAILED_PROBE_ANSWER);
+    await expect.poll(trayTitle).toContain("1 to play");
     await held.getByRole("button", { name: "Mark read" }).click();
     await expect(held).toContainText("Every held reply was played or marked read.");
     await expect.poll(trayTitle).not.toContain("to play");
-  } finally { await app.close(); }
+  } finally { await speaker?.exit(); await app.close(); }
 });
 
 test("the default pill opens inactive and the keyboard focus command reaches Cancel and Send now", async ({ daemon }) => {
@@ -389,7 +431,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     const initialSeconds = parseInt(await countdown.innerText(), 10);
     await capturePopover(nativePopover, "tray-confirmation-at-150-percent");
 
-    await selectRecentlyHeard(app);
+    await selectTrayHistory(app);
     const history = popover.getByRole("region", { name: "Recently heard" });
     const row = history.getByRole("listitem");
     await expect(row).toContainText("Steve, " + words);
@@ -418,7 +460,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await nativePopover.evaluate(win => win.close());
     await expect.poll(() => popover.isClosed()).toBe(true);
     const replacement = app.waitForEvent("window");
-    await selectRecentlyHeard(app);
+    await selectTrayHistory(app);
     const restored = await replacement;
     await expect(restored.getByRole("region", { name: "Recently heard" })).toContainText("Cancelled");
     await restored.keyboard.press("Escape");
@@ -427,7 +469,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     expect((await dashboard.request.put(daemon.baseURL + "/api/voice/confirmation", { data: { confirmation: "toast" } })).ok()).toBe(true);
     await expect.poll(() => restored.isClosed()).toBe(true);
     const opened = app.waitForEvent("window");
-    await selectRecentlyHeard(app);
+    await selectTrayHistory(app);
     const reopenedWindow = await opened;
     const reopened = reopenedWindow.getByRole("region", { name: "Recently heard" });
     await expect(reopened.getByRole("listitem")).toContainText(words);

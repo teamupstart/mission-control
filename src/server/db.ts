@@ -506,7 +506,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 152: `workflow_runs.ended_reason`, nullable: why a run was ended by something other than its own
 //      result. Only `replaced` is written (a rebind cancelled it). Runs that ended before this
 //      column existed stay NULL, and no reason is ever inferred for them.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 152;
+// 153: remember the spoken answer level for held replies. Existing lines use the brief budget.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 153;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6842,6 +6843,7 @@ function migrate(d: DatabaseSync): void {
       voice_id      TEXT NOT NULL,
       kind          TEXT NOT NULL CHECK (kind IN (${sqlIn(HELD_LINE_KINDS)})),
       text          TEXT NOT NULL,
+      spoken_level  TEXT,
       estimated_ms  INTEGER NOT NULL,
       read_at       INTEGER
     );
@@ -6851,6 +6853,7 @@ function migrate(d: DatabaseSync): void {
       dropped  INTEGER NOT NULL
     );
   `);
+    addColumn(d, "voice_call_holds", "spoken_level", "TEXT");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch { /* A failed ROLLBACK must not bury the real error. */ }

@@ -40,6 +40,8 @@ export interface WorktreeInspection {
   path: string;
   head: string;
   dirty: boolean;
+  /** Cleanliness before exempting saved paths or recorded env copies. */
+  dirtyForRemoval: boolean;
   trackedDirty?: boolean;
   commonDirectory: string;
   /**
@@ -436,7 +438,13 @@ export class NativeWorktreeGit implements WorktreeGit {
       ? { ok: true as const, value: { dirty: true, scratch: [] } }
       : await this.scratchOnly(path, ordinary);
     if (!status.ok) return status;
-    return { ok: true, value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty, trackedDirty: tracked } };
+    const removal = status.value.dirty || ordinary.length === untracked.length
+      ? status : await this.scratchOnly(path, untracked);
+    if (!removal.ok) return removal;
+    return { ok: true, value: {
+      head: oid, detached: branch === "(detached)", dirty: status.value.dirty,
+      dirtyForRemoval: removal.value.dirty, trackedDirty: tracked,
+    } };
   }
 
   async add(

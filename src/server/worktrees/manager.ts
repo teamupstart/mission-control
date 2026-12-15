@@ -111,6 +111,7 @@ const MAX_SWEEP_MS = 604_800_000;
 const STOPPING_REASON = "the daemon is stopping, so no dependency claim can start";
 const STOPPED_REASON = "the daemon stopped during this slot's dependency claim, so nothing was granted";
 const INTERRUPTED_RETURN_RESIDUE = "Ignored files appeared in the slot after its interrupted reset, while exclusive access had lapsed. The slot stays unavailable and its files are kept.";
+const LEGACY_RETURN_RESIDUE = "Save ignored files outside the slot before finishing this interrupted return.";
 const INTERRUPTED_PROVISIONING = "startup found an interrupted provisioning intent";
 const RETENTION_PLAN_CHANGED = "pool return target, dependency policy, or env copy record changed after local work was archived";
 
@@ -180,6 +181,8 @@ export interface NativeSlotStatus {
   repositoryMatches: boolean | null;
   observedHead: string | null;
   dirty: boolean | null;
+  dirtyForRemoval: boolean | null;
+  legacyReturnBlockers: string[];
   occupancy: WorktreeOccupancy;
   ownerReferenced: boolean | null;
   mergedIntoDefault: boolean | null;
@@ -218,7 +221,8 @@ interface TerminalTaskRemoval {
 interface RemoveSlotOptions {
   slotId: string;
   expectedVersion?: number;
-  allowDirty: boolean;
+  /** Only a confirmed Destroy can force-remove a slot whose only ordinary output is saved. */
+  allowDirty: boolean | "including-preserved";
   allowUnmerged: boolean;
   /** Delete a slot Git no longer recognizes, whose files nothing can verify. */
   allowUnverifiable?: boolean;
@@ -1807,12 +1811,12 @@ export class WorktreeManager {
       if (retainedUnder && pathsCoveredByPreservation(retainedUnder.omittedPaths, keep).size !== retainedUnder.omittedPaths.length) {
         return { outcome: "refused", reason: "Return cleanup could not verify a path omitted from the archive" };
       }
-      const layer = pendingReturnCleanup(verified) === "legacy"
-        ? keep : [...(this.store.slot(returning.id)?.preparedLayer ?? []), ...keep];
+      const legacy = pendingReturnCleanup(verified) === "legacy";
+      const layer = legacy ? keep : [...(this.store.slot(returning.id)?.preparedLayer ?? []), ...keep];
       if (mode === "observe") {
         const pending = await pendingLeaseOutput(returning.path, layer);
         if (!pending.ok) return failed(pending);
-        return pending.paths.length ? { outcome: "refused", reason: INTERRUPTED_RETURN_RESIDUE } : null;
+        return pending.paths.length ? { outcome: "refused", reason: legacy ? LEGACY_RETURN_RESIDUE : INTERRUPTED_RETURN_RESIDUE } : null;
       }
       const blocker = await checkCleanup();
       if (blocker) return { outcome: "refused", reason: blocker };
@@ -3130,7 +3134,6 @@ export class WorktreeManager {
         let inspection: Awaited<ReturnType<WorktreeGit["inspect"]>> | null = null;
         if (existsSync(slot.path)) {
           try {
-            // Maintenance must use the same cleanliness proof as unforced Git removal.
             inspection = await this.deps.git.inspect(slot.path, this.leasePreservation(pool.gitCommonDirectory));
           } catch {
             inspection = null;
@@ -3152,6 +3155,14 @@ export class WorktreeManager {
         const registration = listed?.ok === true
           ? registrationFor(listed.value, slot.path)
           : null;
+        const registered = listed?.ok === true
+          ? Boolean(registration && !registration.bare && !registration.locked && !registration.prunable) : null;
+        const checkout = inspection?.ok === true ? inspection.value : null;
+        const repositoryMatches = checkout
+          ? nativePath && checkout.path === slot.path && checkout.commonDirectory === pool.gitCommonDirectory : null;
+        const legacyReturnBlockers = slot.state === "returning" && pendingReturnCleanup(slot) === "legacy" &&
+          identityValid && markerValid && registered && repositoryMatches && checkout
+          ? await this.inspectLegacyReturn(slot, pool, checkout) : [];
         const orphaned = identityValid && markerValid && nativePath && listed?.ok === true && !registration
           ? await observeSlotOrphan(slot.path)
           : null;
@@ -3165,16 +3176,12 @@ export class WorktreeManager {
         return {
           slot,
           nativePath,
-          registered: listed?.ok === true
-            ? Boolean(registration && !registration.bare && !registration.locked && !registration.prunable)
-            : null,
-          repositoryMatches: inspection?.ok === true
-            ? nativePath &&
-              inspection.value.path === slot.path &&
-              inspection.value.commonDirectory === pool.gitCommonDirectory
-            : null,
-          observedHead: inspection?.ok === true ? inspection.value.head : null,
-          dirty: inspection?.ok === true ? inspection.value.dirty : null,
+          registered,
+          repositoryMatches,
+          observedHead: checkout?.head ?? null,
+          dirty: checkout?.dirty ?? null,
+          dirtyForRemoval: checkout?.dirtyForRemoval ?? null,
+          legacyReturnBlockers,
           occupancy: occupancy.get(slot.path) ?? { status: "unknown", reason: "path is missing" },
           ownerReferenced: referenced,
           mergedIntoDefault,
@@ -3195,6 +3202,24 @@ export class WorktreeManager {
       });
     }
     return output;
+  }
+
+  private async inspectLegacyReturn(slot: WorktreeSlotRow, pool: WorktreePoolRow, checkout: WorktreeInspection): Promise<string[]> {
+    const blockers: string[] = [];
+    if (checkout.dirty) blockers.push("The checkout must be verified clean. Save local work outside the slot first.");
+    if (!matchesReturnTarget(checkout, slot, pool, slot.requestedHeadSha)) {
+      blockers.push("The checkout must be detached at the recorded return commit.");
+    }
+    if (blockers.length) return blockers;
+    try {
+      const keep = await this.configuredPreservation(slot.path, pool.gitCommonDirectory);
+      const pending = await pendingLeaseOutput(slot.path, keep);
+      if (!pending.ok) blockers.push(pending.reason);
+      else if (pending.paths.length) blockers.push(LEGACY_RETURN_RESIDUE);
+    } catch (error) {
+      blockers.push(`Preserved dependency paths could not be checked: ${bounded(String(error))}`);
+    }
+    return blockers;
   }
 
   /**
@@ -3351,7 +3376,8 @@ export class WorktreeManager {
         const unrecorded = await this.unrecordedEnvRefusal(slot);
         if (unrecorded) return unrecorded;
       }
-      if (inspection.value.dirty && !input.allowDirty) {
+      const force = inspection.value.dirtyForRemoval;
+      if (force && !(input.allowDirty === "including-preserved" || (input.allowDirty && inspection.value.dirty))) {
         return { outcome: "refused", reason: "slot is dirty" };
       }
       if (!authority && !input.skipMergeProof) {
@@ -3367,10 +3393,10 @@ export class WorktreeManager {
           return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
         }
       }
-      let remove: PreparedWorktreeRemoval = () => this.deps.git.remove(identity, slot.path, inspection.value.dirty);
+      let remove: PreparedWorktreeRemoval = () => this.deps.git.remove(identity, slot.path, force);
       if (registrationCurrent) {
         try {
-          const prepared = await this.deps.git.prepareTerminalRemoval(identity, slot.path, inspection.value.dirty, registrationCurrent);
+          const prepared = await this.deps.git.prepareTerminalRemoval(identity, slot.path, force, registrationCurrent);
           if (!prepared.ok) return { outcome: prepared.outcomeUnknown ? "outcomeUnknown" : "refused", reason: prepared.reason };
           remove = prepared.value;
         } catch (error) {
@@ -3769,7 +3795,7 @@ export function maintenanceCandidates(status: NativePoolStatus[]): NativeMainten
       else if (entry.slot.state !== "available") reason = `slot is ${entry.slot.state}`;
       else if (entry.ownerReferenced !== false) reason = "domain ownership is referenced or unknown";
       else if (entry.registered !== true) reason = "Git registration is not proven";
-      else if (entry.dirty !== false) reason = "slot cleanliness is not proven";
+      else if (entry.dirtyForRemoval !== false) reason = "slot cleanliness is not proven";
       else if (entry.occupancy.status === "unknown") reason = entry.occupancy.reason;
       else if (entry.occupancy.occupants.length > 0) reason = "slot is occupied";
       else if (!poolStatus.observedDefaultSha) reason = "remote default branch is unknown";

@@ -950,6 +950,29 @@ test("task retention refuses checkout when a saved dependency is staged during t
   assert.match(result.reason, /omitted from the archive is now tracked or staged/);
 });
 
+test("safe prune refuses saved ordinary output before committing the prune intent", async () => {
+  const fixture = repository("lease-owned-prune-saved-");
+  const m = manager({ preservePaths: ["cache/local.txt"] });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "prune-saved")).lease;
+  assert.equal((await m.release(lease)).outcome, "released");
+  const saved = join(lease.path, "cache/local.txt");
+  mkdirSync(join(lease.path, "cache"));
+  writeFileSync(saved, "preserved output\n");
+
+  const slot = onlySlot(m);
+  const [pool] = await m.status();
+  assert.equal(pool?.slots[0]?.dirty, false, "return still accepts configured preservation paths");
+  assert.equal(pool?.slots[0]?.dirtyForRemoval, true);
+  const [candidate] = await m.planMaintenance();
+  assert.equal(candidate?.safe, false);
+  for (const allowDirty of [false, true]) {
+    assert.deepEqual(await m.removeSlot({ slotId: slot.id, expectedVersion: slot.version, allowDirty, allowUnmerged: false }),
+      { outcome: "refused", reason: "slot is dirty" });
+  }
+  assert.deepEqual(onlySlot(m), slot);
+  assert.equal(readFileSync(saved, "utf8"), "preserved output\n");
+});
+
 test("task retention holds archive planning when the target would overwrite a saved untracked file", async () => {
   const fixture = repository("lease-owned-retention-target-conflict-");
   const m = manager({ preservePaths: ["saved-tool"] });

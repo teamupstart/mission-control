@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WorktreeActionPreview, WorktreeInventory } from "../../src/shared/worktrees.ts";
 import type { Page } from "@playwright/test";
@@ -53,7 +53,13 @@ test("Cmd+Enter executes safe prune and refuses a blocked worktree preview", asy
     mkdirSync(join(target.path, ".pipeline"));
     writeFileSync(join(target.path, ".pipeline/.memory-count-at-start"), "0\n");
   }
-  writeFileSync(join(work.path, ".pipeline/notes.txt"), "unfinished work\n");
+  const savedOutput = join(work.path, "cache/local.txt");
+  mkdirSync(join(work.path, "cache"));
+  writeFileSync(savedOutput, "saved build output\n");
+  const config = await dashboard.request.put(`${daemon.baseURL}/api/worktrees/config`, {
+    data: { repositories: { [join(daemon.repo, ".git")]: { preservePaths: ["cache/local.txt"] } } },
+  });
+  expect(config.ok()).toBe(true);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const pool = dashboard.locator(".wt-pool", { hasText: "demo-repo" });
@@ -74,11 +80,11 @@ test("Cmd+Enter executes safe prune and refuses a blocked worktree preview", asy
   await expect(pool.locator(".wt-slot", { hasText: scratch.path })).toHaveCount(0, { timeout: EXECUTES_MS });
   await expect(pool.locator(".wt-slot", { hasText: work.path })).toBeVisible();
   expect(existsSync(scratch.path)).toBe(false);
-  expect(existsSync(join(work.path, ".pipeline/notes.txt"))).toBe(true);
+  expect(readFileSync(savedOutput, "utf8")).toBe("saved build output\n");
   expect(executions).toHaveLength(1);
   await shoot(dashboard, "13-scratch-pruned-real-work-preserved");
 
-  // With only real work left, the next preview must explain why pruning is unavailable.
+  // Saved ordinary paths still require an explicit acknowledgement before deleting a slot.
   await pool.getByRole("button", { name: "Preview safe prune" }).click();
   await expect(preview.getByText("No clean, merged, process-free, unreferenced slots are safe to prune.")).toBeVisible();
   await expect(preview.getByRole("button", { name: "Execute" })).toBeDisabled();
@@ -87,7 +93,7 @@ test("Cmd+Enter executes safe prune and refuses a blocked worktree preview", asy
   await dashboard.keyboard.press("Meta+Enter");
   await expect(preview).toBeVisible();
   expect(executions).toHaveLength(1);
-  expect(existsSync(join(work.path, ".pipeline/notes.txt"))).toBe(true);
+  expect(readFileSync(savedOutput, "utf8")).toBe("saved build output\n");
   await shoot(dashboard, "14-real-work-blocks-safe-prune");
 });
 
@@ -394,7 +400,13 @@ test("Return settles an interrupted legacy lease after restart without replaying
   expect(acquired.status()).toBe(201);
   const lease = await acquired.json() as { path: string; leaseId: string };
   const local = join(lease.path, "unfinished.txt");
+  const ignored = join(lease.path, "ignored-output.txt");
+  const scratch = join(lease.path, ".pipeline/DONE");
   writeFileSync(local, "save me\n");
+  appendFileSync(join(daemon.repo, ".git/info/exclude"), "\n/ignored-output.txt\n");
+  writeFileSync(ignored, "save this too\n");
+  mkdirSync(join(lease.path, ".pipeline"));
+  writeFileSync(scratch, "scratch survives\n");
   const oldCleanup = JSON.stringify(["README.md", "unfinished.txt"]);
   await daemon.shutdown();
   withDaemonDb(daemon, (db) => {
@@ -426,6 +438,21 @@ test("Return settles an interrupted legacy lease after restart without replaying
   const saved = join(daemon.repo, "saved-from-legacy-slot");
   copyFileSync(local, saved);
   unlinkSync(local);
+  await returnButton.click();
+  await expect(preview.getByText("Save ignored files outside the slot before finishing this interrupted return.")).toBeVisible();
+  await expect(preview.getByRole("button", { name: "Execute" })).toBeDisabled();
+  await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+  const savedIgnored = join(daemon.repo, "saved-ignored-from-legacy-slot");
+  copyFileSync(ignored, savedIgnored);
+  unlinkSync(ignored);
+
+  // Both HEAD states refer to the same commit. Only the detached one can be returned.
+  execFileSync("git", ["-C", lease.path, "switch", "-qc", "legacy-return-fixture"]);
+  await returnButton.click();
+  await expect(preview.getByText("The checkout must be detached at the recorded return commit.")).toBeVisible();
+  await expect(preview.getByRole("button", { name: "Execute" })).toBeDisabled();
+  await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+  execFileSync("git", ["-C", lease.path, "switch", "-q", "--detach"]);
   const tracked = join(lease.path, "README.md");
   const original = readFileSync(tracked, "utf8");
   await returnButton.click();
@@ -436,6 +463,8 @@ test("Return settles an interrupted legacy lease after restart without replaying
   await expect(slot.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
   expect(readFileSync(tracked, "utf8")).toBe(original);
   expect(readFileSync(saved, "utf8")).toBe("save me\n");
+  expect(readFileSync(savedIgnored, "utf8")).toBe("save this too\n");
+  expect(readFileSync(scratch, "utf8")).toBe("scratch survives\n");
   withDaemonDb(daemon, (db) => {
     expect(db.prepare(`SELECT state, active_lease_id, last_released_lease_id, return_cleanup_ignored FROM worktree_slots WHERE path = ?`)
       .get(lease.path)).toMatchObject({

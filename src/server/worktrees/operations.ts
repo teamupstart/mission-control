@@ -1090,6 +1090,7 @@ export class WorktreeOperationsService {
     const staleLease = action === "destroy" && staleQuarantineLease(slot);
     const owner = staleLease ? null : ownerView(slot, this.deps.tasks);
     const legacyReturn = action === "return" && legacyReturnAwaitingVerification(slot.slot);
+    const dirty = removes ? slot.dirtyForRemoval : slot.dirty;
     if (staleLease) consequences.push(`Clears the stale lease for slot ${slot.slot.ordinal}, which no domain owner references, before removing the slot.`);
     affected.push({
       provider: "mission",
@@ -1104,12 +1105,12 @@ export class WorktreeOperationsService {
         ownerKey: slot.slot.activeOwnerKey,
         path: slot.slot.path,
         head: slot.observedHead,
-        dirty: slot.dirty,
+        dirty,
         mergedIntoDefault: slot.mergedIntoDefault,
         occupancy: slot.occupancy,
         orphaned: slot.orphaned,
         ownerReferenced: slot.ownerReferenced,
-        legacyReturn,
+        legacyReturn: legacyReturn ? slot.legacyReturnBlockers : null,
       }),
       diskBytes: null,
     });
@@ -1138,13 +1139,10 @@ export class WorktreeOperationsService {
       }
     } else if (legacyReturn) {
       consequences.push("Finishes the interrupted return without resetting or deleting files once the checkout needs no cleanup.");
-      if (slot.dirty !== false) blockers.push("The checkout must be verified clean. Save local work outside the slot first.");
-      if (slot.observedHead !== slot.slot.requestedHeadSha || !slot.slot.requestedHeadSha) {
-        blockers.push("The checkout must be at the recorded return commit.");
-      }
+      blockers.push(...slot.legacyReturnBlockers);
     } else {
-      if (slot.dirty === true) risks.push(risk("dirty", "Dirty or untracked work will be discarded", true));
-      else if (slot.dirty === null) blockers.push(`Git cleanliness is unknown for slot ${slot.slot.ordinal}.`);
+      if (dirty === true) risks.push(risk("dirty", "Dirty or untracked work will be discarded", true));
+      else if (dirty === null) blockers.push(`Git cleanliness is unknown for slot ${slot.slot.ordinal}.`);
       if (slot.mergedIntoDefault === false) {
         risks.push(risk("unlanded", "HEAD is not merged into the observed default branch", true));
       } else if (slot.mergedIntoDefault === null) {
@@ -1778,7 +1776,7 @@ export class WorktreeOperationsService {
           slotId: target.id,
           expectedVersion: target.owner ? undefined : target.version ?? undefined,
           allowStaleLease: target.owner === null,
-          allowDirty: acknowledgements.has("dirty"),
+          allowDirty: acknowledgements.has("dirty") ? "including-preserved" : false,
           allowUnmerged: acknowledgements.has("unlanded"),
           allowUnverifiable: acknowledgements.has("unverifiable") && unverifiable.has(target.id),
         });

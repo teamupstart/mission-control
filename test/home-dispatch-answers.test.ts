@@ -839,6 +839,17 @@ test("a form answered in the pane settles once, with the response and selections
   assert.equal(row(review.id).response, settled.response);
 });
 
+test("answers sent in reverse order settle in the review's order, and the receipt numbers each choice by its decision", async () => {
+  const { h, taskId, review, form } = await retroForm("form-reversed");
+  const res = await answer(h, {
+    action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash,
+    answers: [{ decisionId: "memory-three", text: "third words" }, { decisionId: "memory-two", option: "skip" }, { decisionId: "memory-one", option: "add" }],
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal((await receiptOf(res)).sent, "1. Commit this memory | 2. Skip it | 3. third words");
+  assert.deepEqual(row(review.id).selections?.map((s) => s.decisionId), ["memory-one", "memory-two", "memory-three"]);
+});
+
 test("a form needs every decision answered from its own options, and refuses a changed version", async () => {
   const { h, taskId, review, form } = await retroForm("form-refuse");
   const send = (body: Record<string, unknown>) => answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash, ...body });
@@ -902,14 +913,23 @@ test("the form is offered at 60,000 characters of body and withheld at 60,001, w
   assert.equal(res.status, 400);
 });
 
-test("a managed plan review is never offered as a form", async () => {
+test("a review carrying the final-bundle decision id is never offered as a form", async () => {
+  const h = await homeIn("form-reserved");
+  const worker = addTask("t-form-reserved", h.repo, "home-session");
+  const review = reviews.create(worker, "plan-decisions", "Plan", "The plan", [BUNDLE, { ...BUNDLE, id: "second" }]);
+  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
+  assert.equal(decisionFormOf(row(review.id)), null);
+});
+
+test("a managed plan review with ordinary decision ids is excluded by its managed record alone", async () => {
   const h = await homeIn("form-managed");
   const worker = addTask("t-form-managed", h.repo, "home-session");
-  const review = reviews.create(worker, "plan-decisions", "Plan", "The plan", [BUNDLE, { ...BUNDLE, id: "second" }]);
+  const review = reviews.create(worker, "plan-decisions", "Plan", "The plan", [MEMORY("memory-one"), MEMORY("memory-two")]);
+  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
+  assert.ok(decisionFormOf(row(review.id)), "offered until it is recorded as a managed plan");
   openDb()
     .prepare(`INSERT INTO managed_plan_reviews (review_id, plan_id, revision, session_id, task_id, manifest_hash) VALUES (?, ?, 1, ?, ?, ?)`)
     .run(review.id, `plan-${review.id}`, worker, "t-form-managed", "c".repeat(64));
-  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
   assert.equal(decisionFormOf(row(review.id)), null);
 });
 

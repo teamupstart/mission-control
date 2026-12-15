@@ -96,10 +96,22 @@ function containsWhole(text: string, slug: string): boolean {
 export function sectionFor(body: string, decision: { id: string; question: string }): string {
   const lines = body.split(/\r?\n/);
   const headings: { index: number; level: number; title: string }[] = [];
-  let fenced = false;
+  // The open code block's fence: a block closes only with the same character, at least as long,
+  // so a three-backtick line inside a four-backtick block is still code.
+  let fence: { char: string; length: number } | null = null;
   lines.forEach((line, index) => {
-    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-    const found = fenced ? null : /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    let inCode = fence !== null;
+    if (marker) {
+      const run = marker[1]!;
+      if (fence === null) {
+        fence = { char: run[0]!, length: run.length };
+        inCode = true;
+      } else if (run[0] === fence.char && run.length >= fence.length && marker[2]!.trim() === "") {
+        fence = null;
+      }
+    }
+    const found = inCode ? null : /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
     if (found) headings.push({ index, level: found[1]!.length, title: found[2]!.toLowerCase() });
   });
   const id = decision.id.toLowerCase();

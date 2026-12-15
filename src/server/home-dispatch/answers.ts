@@ -149,8 +149,8 @@ function decisionsSettlement(
   }
   const decisions = review.decisions ?? [];
   const seen = new Set<string>();
-  const selections: PlanDecisionAnswer[] = [];
-  const sent: string[] = [];
+  // Each selection travels with the receipt text for it, so sorting keeps them paired.
+  const entries: { selection: PlanDecisionAnswer; sent: string }[] = [];
   for (const given of body.answers) {
     const decision = decisions.find((d) => d.id === given.decisionId);
     if (!decision) return { status: 400, error: `"${given.decisionId}" is not one of this review's decisions` };
@@ -164,20 +164,23 @@ function decisionsSettlement(
     const text = given.text?.trim() ? given.text : undefined;
     if (text !== undefined && decision.allowOther !== true) return { status: 400, error: `"${decision.id}" takes one of its options, not text` };
     if (!option && text === undefined) return { status: 400, error: `"${decision.id}" needs one of its options or text` };
-    selections.push({ decisionId: decision.id, selected: option ? [option.id] : [], other: text ?? null });
-    sent.push(text !== undefined ? (option ? `${option.label}: ${text}` : text) : option!.label);
+    entries.push({
+      selection: { decisionId: decision.id, selected: option ? [option.id] : [], other: text ?? null },
+      sent: text !== undefined ? (option ? `${option.label}: ${text}` : text) : option!.label,
+    });
   }
   const missing = decisions.filter((d) => !seen.has(d.id));
   if (missing.length > 0) return { status: 400, error: `answer every decision first; missing: ${missing.map((d) => d.id).join(", ")}` };
   // In the review's own order, whatever order the answers arrived in.
   const position = (id: string) => decisions.findIndex((d) => d.id === id);
-  selections.sort((a, b) => position(a.decisionId) - position(b.decisionId));
+  entries.sort((a, b) => position(a.selection.decisionId) - position(b.selection.decisionId));
+  const selections = entries.map((entry) => entry.selection);
   return {
     action: "answer",
     response: formatResponse(decisions, selections, decisionLead(review.kind)),
     selections,
     approving: true,
-    sent: sent.length > 1 ? sent.map((line, i) => `${i + 1}. ${line}`).join(" | ") : sent[0]!,
+    sent: entries.length > 1 ? entries.map((entry, i) => `${i + 1}. ${entry.sent}`).join(" | ") : entries[0]!.sent,
   };
 }
 

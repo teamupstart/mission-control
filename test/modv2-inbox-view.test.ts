@@ -610,6 +610,17 @@ test("a slug that is the start of another heading's slug never shows that other 
   assert.equal(sectionFor(twice, { id: "alpha", question: "Commit alpha?" }), twice, "an ambiguous heading shows the whole review");
 });
 
+test("a heading inside a code block never ends or starts a memory, including past a shorter fence inside a longer one", async () => {
+  const { sectionFor } = await import("../src/modv2/hooks/inbox-form.ts");
+  const body = ["## alpha", "Evidence:", "````md", "```", "## beta", "```", "## beta", "````", "After the block.", "", "## beta", "Beta text"].join("\n");
+  const alpha = sectionFor(body, { id: "alpha", question: "Commit alpha?" });
+  assert.ok(alpha.includes("After the block."), "the block did not end early, so the text after it is alpha's");
+  assert.ok(!alpha.includes("Beta text"));
+  assert.equal(sectionFor(body, { id: "beta", question: "Commit beta?" }), "## beta\nBeta text", "the headings inside the block are not memories");
+  const tildes = "## alpha\n~~~\n## beta\n~~~\nTail\n\n## beta\nB";
+  assert.ok(sectionFor(tildes, { id: "alpha", question: "q" }).includes("Tail"));
+});
+
 test("an option's detail is drawn with the controls, so a choice is never made without it", () => {
   const detailed = { ...RETRO_FORM, decisions: RETRO_FORM.decisions.map((d) => ({ ...d, options: d.options.map((o) => (o.id === "skip" ? { ...o, detail: "Nothing is written to the repository." } : o)) })) };
   const lines = formView({}, detailed as typeof RETRO_FORM);

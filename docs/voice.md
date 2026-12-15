@@ -230,27 +230,45 @@ button's full label on its own. Say “Add to backlog” on its own when that bu
 A command waits for the last phrase to finish and applies its changes before sending. You
 can also submit with the ordinary buttons or keyboard shortcut.
 
+### Filling an Inbox answer
+
+Outside an editor, say “Inbox” and continue with your answer. Voice uses the question or
+plan you picked, or the only eligible one. When several are available, choose a numbered
+form by mouse, keyboard or a separate “Choose form two”. Your words stay local until you
+choose. Automatic highlighting never chooses between forms. Inside an editor, “Inbox”
+on its own still opens Inbox and surrounding dictation stays text.
+
+The selected questions, options and draft fields can go to the provider. Try “option B”
+or “first one A and C, second one B” for local shortcuts. You can dictate Other and plan
+notes, edit by hand and review highlighted choices. **Plan forms by voice** must be on
+for plans. Switching rows, snoozing, closing or losing focus ends the voice session.
+The next question needs a new “Inbox”. A desktop confirmation still requires the desktop.
+
+Say “send it” or “submit” separately. Confident inferred sends use the same two-second
+countdown for questions, permissions and final approvals. See the managed plans guide for
+[standing approval of future bundles](managed-plans.md#exact-handoff-and-local-publication).
+
 ### Stopping or correcting a submission
 
 “Dispatch fix login in demo repo, kind bugfix, and send it” can start a countdown when the
-draft is ready and Voice is highly confident you want to send it. Dispatch displays the
-action and gives you two seconds once **Stop voice submission** is visible. If the
-button goes out of view during the countdown, Dispatch stops the send and keeps the draft open.
+draft is ready and Voice is highly confident you want to send it. Both Dispatch and Inbox display the
+action and give you two seconds once **Stop voice submission** is visible. If the
+button goes out of view during the countdown, Voice stops the send and keeps the draft open.
 Say “stop”, “cancel”, “wait”, “hold on” or “don't send”, or choose **Stop voice submission**.
-Stop also works while Dispatch is preparing
-the submission, until the daemon begins the task write. If Dispatch cannot confirm Stop,
-it shows a warning while waiting for the task response. A “cancel” spoken during a pending
+Stop also works while Voice is preparing the submission, until the daemon begins the write.
+If Voice cannot confirm Stop, the form shows a warning while waiting for the response.
+A “cancel” spoken during a pending
 send keeps the draft open even if recognition finishes after the send was stopped or refused.
 A fresh idle “cancel” closes the form and preserves the draft. A valid spoken correction
 restarts a running countdown. During preparation, it keeps the corrected draft open for
 a fresh send. Manual changes require a fresh instruction.
 
 An inferred send needs a listener that can confirm it reported all speech starts before
-the deadline. Dispatch waits for any earlier speech to finish, even after the countdown
+the deadline. Voice waits for any earlier speech to finish, even after the countdown
 reaches zero. Always-on supports this check with a compatible listener. Push-to-talk
 supports explicit commands after verified key-up. If Voice cannot confirm coverage,
 resolve a correction, or use the chosen action, review the draft and send it explicitly.
-Closing Dispatch, changing windows, disconnecting, muting or disabling either preview ends
+Closing Dispatch or Inbox, changing windows, disconnecting, muting or disabling either preview ends
 voice filling and cancels any pending countdown.
 
 ### Registering a voice form

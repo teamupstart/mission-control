@@ -845,23 +845,31 @@ test("the Antigravity sign-in row names a signed-out account, a missing install,
 test("the Antigravity CLI rows are neither probed nor listed while gemini-integration is off", async () => {
   let enabled = false;
   let searches = 0;
+  let geminiTrustChecks = 0;
   const fixture = deps({
     flagEnabled: (id) => enabled && id === "gemini-integration",
+    mcpTrust: (agent) => {
+      if (agent === "gemini") geminiTrustChecks++;
+      return { state: "satisfied", evidence: "fixture MCP trust" };
+    },
     executableDiagnostic: async (id) => {
       if (id !== "agy") return null;
       searches++;
       return { path: "/tools/agy", source: "operator override" };
     },
   });
-  const rows = async () => (await setupChecksView(fixture)).rows.filter((row) => row.label.startsWith("Antigravity"));
+  const rows = async () => (await setupChecksView(fixture)).rows.filter((row) => row.rowId.source === "dependency" && row.rowId.id.startsWith("agy-"));
   assert.deepEqual(await rows(), []);
   assert.equal(searches, 0);
+  assert.equal(geminiTrustChecks, 0);
   enabled = true;
   assert.deepEqual((await rows()).map((row) => [row.label, row.family, row.status.state]), [
     ["Antigravity CLI", "agents", "satisfied"],
     ["Antigravity CLI sign-in", "agents", "satisfied"],
+    ["Gemini (Antigravity) Mission Control MCP trust", "extensions", "satisfied"],
   ]);
   assert.equal(searches, 2);
+  assert.equal(geminiTrustChecks, 1);
 });
 
 test("Factory Droid Setup probes only run under explicit preview", async () => {

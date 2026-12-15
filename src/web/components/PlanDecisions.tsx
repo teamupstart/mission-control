@@ -1,3 +1,4 @@
+import { decisionField } from "@shared/voice-form-inbox.ts";
 import type { HintName } from "@shared/inbox.ts";
 import { VOICE_CARD_FILL_FLAG } from "@shared/voice.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -11,6 +12,8 @@ import { isAnswered } from "../lib/reviews.ts";
 import { ForemanPickMark } from "./ForemanRecommendation.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { readReviewDraft, type DecisionAnswer as Answer, type DecisionAnswers as Answers } from "../lib/review-drafts.ts";
+
+export interface PlanVoiceSubmission { submitId: string; claim: string; work?: Promise<void> }
 
 const EMPTY: Answer = { selected: [], other: "", note: "" };
 
@@ -29,7 +32,7 @@ export function decisionChoiceKey(decisionId: string, optionId: string): string 
  * like one that never asked. Blank "Other" text normalizes to null and a blank note is
  * omitted, so "typed nothing" and "typed and cleared it" are the same record.
  */
-function toDecisionAnswers(decisions: PlanDecision[], answers: Answers): PlanDecisionAnswer[] {
+export function toDecisionAnswers(decisions: PlanDecision[], answers: Answers): PlanDecisionAnswer[] {
   return decisions.map((d) => {
     const a = answers[d.id];
     // Moved to chat: nothing picked before the move is an answer. The note and anything typed
@@ -110,7 +113,7 @@ export function DecisionForm({
    */
   allowChat = false,
   foremanRecommended,
-  besideSubmit, footer, voiceLetters, voicePending, planAddress,
+  besideSubmit, footer, voiceLetters, voicePending, planAddress, unsure, onEdit,
   answers: heldAnswers,
   onAnswersChange,
 }: {
@@ -120,7 +123,7 @@ export function DecisionForm({
    * `response` is the agent's tool result, `selections` the record kept beside it. Handed
    * up together, from one derivation, so the two can never describe different answers.
    */
-  onSubmit: (response: string, selections: PlanDecisionAnswer[], submitId?: string) => void;
+  onSubmit: (response: string, selections: PlanDecisionAnswer[], submitId?: string, claim?: string) => void | Promise<void>;
   /** Resolve this decision request without sending any of its options as an answer. */
   onDismiss?: () => void;
   lead?: string;
@@ -140,6 +143,8 @@ export function DecisionForm({
   besideSubmit?: React.ReactNode;
   footer?: React.ReactNode;
   planAddress?: HintName;
+  unsure?: string[];
+  onEdit?: (id: string) => void;
   voiceLetters?: boolean;
   voicePending?: boolean;
   /**
@@ -170,6 +175,7 @@ export function DecisionForm({
   }
 
   function choose(d: PlanDecision, optionId: string, checked: boolean): void {
+    onEdit?.(decisionField(d));
     editDecision(d.id, true, (cur) => {
       let selected: string[];
       if (!checked) {
@@ -197,12 +203,14 @@ export function DecisionForm({
 
   function moveToChat(id: string, chat: boolean): void {
     // Moving replaces the picks but keeps the typed context for the conversation.
+    if (onEdit) onEdit(decisionField(decisions.find(d => d.id === id)!));
     editDecision(id, true, cur => chat ? { ...cur, selected: [], chat: true, voice: false } : { ...cur, chat: false });
   }
 
   function setText(id: string, field: "other" | "note", text: string): void {
     // Typing never changes the pick. The box is an answer of its own only when nothing is
     // picked; beside a pick, or beside "Chat about it", it is context for that choice.
+    if (onEdit) onEdit(decisionField(decisions.find(d => d.id === id)!, field));
     editDecision(id, field === "other", cur => ({ ...cur, [field]: text }));
   }
 
@@ -219,12 +227,18 @@ export function DecisionForm({
     const reviewId = card?.dataset.voiceId;
     if (!planAddress || !card || !reviewId) return;
     const submit = (event: Event) => {
-      const id = (event as CustomEvent<string>).detail;
+      const detail = (event as CustomEvent<string | PlanVoiceSubmission>).detail;
+      const request = typeof detail === "string" ? undefined : detail;
+      const id = typeof detail === "string" ? detail : detail.submitId;
+      if (!request && card.hasAttribute("data-voice-form")) return;
       if (busy) return;
       // A fill event can update the parked draft just before this event, between renders.
       const current = toDecisionAnswers(decisions, readReviewDraft(reviewId).decisions);
       const firstMissing = decisions.findIndex((d, i) => !isAnswered(d, current[i]));
-      if (firstMissing < 0 && decisions.length) onSubmit(formatResponse(decisions, current, lead), current, id);
+      if (firstMissing < 0 && decisions.length) {
+        const work = onSubmit(formatResponse(decisions, current, lead), current, id, request?.claim);
+        if (request) request.work = Promise.resolve(work);
+      }
       else if (firstMissing >= 0) {
         setRefused(decisions[firstMissing]!.id);
         void fetch("/api/voice/form-submit/" + id + "/refuse", { method: "POST",
@@ -251,6 +265,7 @@ export function DecisionForm({
           key={d.id}
           className={planAddress && marked && position === missing ? "decision pd-missing" : "decision"}
           aria-label={hideQuestions ? d.question : undefined}
+          data-voice-unsure={unsure?.some(id => id === decisionField(d) || id === decisionField(d, "other") || id === decisionField(d, "note")) || undefined}
         >
           {!hideQuestions && (
             <legend className="decision-q">
@@ -383,7 +398,7 @@ export function DecisionForm({
           </button>
         </Tooltip>
       </div>}
-      {planAddress && <PlanVoiceHint address={planAddress} decisions={decisions} missing={missing} unnamed={cardFill}
+      {planAddress && !onEdit && <PlanVoiceHint address={planAddress} decisions={decisions} missing={missing} unnamed={cardFill}
         answered={payload.filter((answer, i) => isAnswered(decisions[i]!, answer)).length} refused={marked} />}
     </div>
   );

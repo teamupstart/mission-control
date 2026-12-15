@@ -1,4 +1,5 @@
 import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, SETUP_TOURS_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { VOICE_FORM_FILL_FLAG } from "@shared/voice.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 
 // One entry per approved announcement, in display order. Never change or reuse an id.
@@ -42,5 +43,13 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     body: "The to answer, snoozed and to read counts are now one Inbox mark at the end of the title bar: click it or press i to open the Inbox. A mute now silences an agent's notifications only, so reports from agents you muted are listed again: dismiss them or choose what reaches the Inbox in Settings > Inbox, or switch Inbox in the title bar off under Settings > Feature flags > Advanced.",
     illustration: "review",
     action: { label: "Open Inbox settings", target: "settings/inbox" },
+  },
+  {
+    id: "voice-inbox-forms-preview",
+    introducedIn: "2.6.0",
+    featureFlag: VOICE_FORM_FILL_FLAG,
+    illustration: "voice",
+    title: "Answer Inbox questions by voice",
+    body: "Say “Inbox” outside a text field, choose a question or plan if prompted, then speak your answers. Say “send it” to submit or “stop” to cancel the two-second countdown.",
   },
 ];

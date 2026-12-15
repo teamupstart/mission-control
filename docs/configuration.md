@@ -711,8 +711,9 @@ one repository at a time to the Workflows allowlist when a Claude Code session f
 ## Mission Control MCP trust
 
 After installing the Mission Control MCP integration, open **Settings > Setup > Agent
-extensions** and use **Trust Mission Control in Claude Code** or **Trust Mission Control in
-Codex**. Each row reads the current user settings; viewing Setup never changes them.
+extensions** and use **Trust Mission Control in Claude Code**, **Trust Mission Control in
+Codex**, or (when `gemini-integration` is on) **Trust Mission Control in Gemini (Antigravity)**.
+Each row reads the current user settings; viewing Setup never changes them.
 
 - Claude Code adds `mcp__mission-control__*` to `permissions.allow` in
   `~/.claude/settings.json` (honoring `CLAUDE_CONFIG_DIR` and the installer's
@@ -720,15 +721,25 @@ Codex**. Each row reads the current user settings; viewing Setup never changes t
 - Codex sets `default_tools_approval_mode = "approve"` in the existing
   `[mcp_servers.mission-control]` table in `~/.codex/config.toml`, honoring `CODEX_HOME`.
   It requires an installed server registration and preserves per-tool overrides.
-- Gemini has no trust row. Gemini sessions run on the Antigravity CLI, which receives Mission
-  Control's server in each session it launches, so nothing is registered or trusted on the
-  machine (the retired `gemini-mcp-trust` row is no longer offered). A `mission-control` entry
-  an earlier build wrote into `~/.gemini/settings.json` is left untouched; remove it if you like.
+- Gemini (Antigravity) adds `mcp(mission-control/*)` to `permissions.allow` in
+  `~/.gemini/antigravity-cli/settings.json` (the `agy-mcp-trust` row, gated by
+  `gemini-integration`). Gemini sessions receive Mission Control's MCP server per session over
+  ACP, so no machine-wide MCP registration in `~/.gemini/config/mcp_config.json` is needed.
+  Antigravity parses `settings.json` as strict JSON (comments and trailing commas are refused as
+  Unknown and left untouched), evaluates rules as `Deny > Ask > Allow`, and leaves unrelated MCP
+  servers untouched. Because `agy acp` reads `settings.json` once at process startup, already-running
+  Gemini sessions must be restarted or resumed to pick up the change; newly launched sessions
+  (including launches using a private `--gemini-dir`, which links `antigravity-cli` back to
+  `~/.gemini/antigravity-cli`) apply it automatically. The retired `gemini-mcp-trust` row is not
+  reused, and any `mission-control` entry an earlier build wrote into `~/.gemini/settings.json`
+  is left untouched.
 
 These are server-specific defaults, including for auto mode. They do not change sandboxing,
-global approval policies, other MCP servers or explicit restrictions. Managed and project
-settings can take precedence. Restart agent sessions after applying the change. Ready means
-the user-level default is present, not that every effective policy permits every tool.
+global approval policies, other MCP servers, Mission Control's own authorization checks (such as
+`Control other sessions`), operator decision prompts (`request_input` and
+`request_plan_decisions`), or explicit restrictions. Managed and project settings can take
+precedence. Restart agent sessions after applying the change. Ready means the user-level default
+is present, not that every effective policy permits every tool.
 
 Repairs preserve comments and unrelated settings and keep the previous file in a private
 `<settings-file>.mission-migration-<id>/attempt-*/original` recovery copy. Repeating a

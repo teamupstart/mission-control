@@ -139,8 +139,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // a trusted loopback JSON request with 403 before reading its body.
   // Workflow decisions add the session decision-history read and the operator recording route.
   // Inbox rules add GET and POST /api/attention/snoozes and DELETE /api/attention/snoozes/:itemId,
-  // which answer 404 only with `inbox-title-bar` switched off (it is default-on, so the oracle
-  // records them answering, and GET /api/report/counts carrying `inbox`), and GET /api/ui/config's default body gains
+  // which answer 404 with `inbox-title-bar` off, and GET /api/ui/config's default body gains
   // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`. Guarded checkout return adds
   // POST /api/managed-episodes/:id/return, which refuses a request that is not a trusted loopback
   // JSON request with 403.
@@ -175,6 +174,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
   // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
   // schema error (no new route).
+  // Gemini Antigravity MCP trust appends `agy-mcp-trust` to POST /api/setup/install's and
+  // POST /api/setup/service's schema errors (no new route; gated by `gemini-integration`).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
   // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
@@ -234,10 +235,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The automation spend validator now lists voice:form-fill among its accepted roles.
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
-  // `inbox-title-bar` moved to default-on, so the three /api/attention/snoozes routes answer and
-  // GET /api/report/counts carries the daemon's `inbox` figures.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f6a745179b3b46c35972a799e226279a0abd7ce7f519d735ad71fad007922758");
+    "4e800609ae04bcf017acf40951556b57aa8726ada343dffb5e74caaf5205ef34");
 });
 
 function sourceFiles(dir: string): string[] {

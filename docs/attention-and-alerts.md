@@ -140,6 +140,9 @@ a column by `blockedDrawingOf`, the same rule the Board uses to draw the Blocked
 
 ### Answering questions by voice
 
+With the [Voice form fill preview](voice.md#filling-an-inbox-answer), say “Inbox” outside
+an editor and give your answer.
+
 With voice enabled, the foot of an open report or Stuck row lists the phrases for its
 available controls. Plan forms show ordinal badges and option letters. Voice selections
 stay in the draft until Submit, and an unanswered decision is marked when a spoken submit

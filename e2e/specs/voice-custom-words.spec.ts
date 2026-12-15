@@ -34,10 +34,14 @@ async function shoot(page: Page, target: Locator, name: string): Promise<void> {
   await target.screenshot({ path: join(dir, name + ".png") });
 }
 
-test("the Custom words group is hidden until its preview is on", async ({ dashboard: page, daemon }) => {
+test("the Custom words group is shown by default and hidden while its flag is switched off", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
   await openVoiceTab(page, "Names & routing", daemon.baseURL);
   await expect(page.locator('[data-anchor="voice/roster"]')).toContainText("Who you can address");
+  await expect(page.getByRole("group", { name: "Custom words" })).toBeVisible();
+  const off = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: false }) });
+  expect(off.ok).toBe(true);
   await expect(page.getByRole("group", { name: "Custom words" })).toHaveCount(0);
 });
 

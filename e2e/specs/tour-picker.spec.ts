@@ -5,13 +5,15 @@ import { test, expect } from "../fixtures/test.ts";
 import { pinSidebarTourLinks } from "../fixtures/tours.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
 import { availableTourEntries } from "../../src/web/tour/entries.ts";
 import { TOUR_DEFINITIONS } from "../../src/web/tour/definitions.ts";
 
-// The catalog this daemon offers: voice is off here, so voice practice, a page tour that needs
-// voice, is not listed. `voice-practice.spec.ts` covers it with voice on.
+// The catalog this daemon offers. Voice is on by default, so each test first switches it off, as an
+// operator can: voice practice, a page tour that needs voice, is then not listed.
+// `voice-practice.spec.ts` and `voice-default-on.spec.ts` cover the catalog with voice on.
 const OFFERED = availableTourEntries({ voice: false });
 
 const NAME = "Explore Mission Control";
@@ -22,6 +24,7 @@ const checkbox = (page: Page) => picker(page).getByRole("checkbox", { name: PREF
 const hash = (page: Page) => page.evaluate(() => location.hash);
 
 test.use({ startupPicker: true });
+test.beforeEach(async ({ daemon }) => { await setFeatureFlag(daemon.baseURL, "voice", false); });
 
 async function config(daemon: DaemonHandle) {
   const response = await fetch(`${daemon.baseURL}/api/ui/config`);

@@ -1,4 +1,5 @@
 import { operatorRequestDisclosure, writtenReplyDisclosure } from "./voice/direct-answer-records.ts";
+import { parseRequestLine } from "@shared/voice-direct-answers.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { SpokenTranscriptChanged, SpokenTranscriptUnavailable, spokenLedger, withSpokenReadProofs, type SpokenPageAnchor } from "./delivery-ledgers.ts";
 import { residentWakePresentation } from "./residents/loop-store.ts";
@@ -117,7 +118,10 @@ export async function attributeTranscriptPage(sessionId: string | undefined, mes
     const receipt = writtenReplyDisclosure(sessionId, message);
     if (receipt === "pending") pending = true;
     else if (receipt) return { ...message, verifiedReplyReceipt: receipt };
-    return message;
+    // A delivery this daemon made, still awaiting its record: its request line is hidden from the
+    // first draw. `pending` keeps the page deferred, so the record is confirmed on a later read.
+    const line = request === "pending" ? parseRequestLine(message.text) : null;
+    return line ? { ...message, pendingRequestId: line.requestId } : message;
   }) : messages;
   const project = (source: DelegatedConversation | null) => attributeTranscript(sessionId, annotated, launch, onLaunchTurnIdentified, source);
   try {

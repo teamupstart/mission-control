@@ -43,6 +43,9 @@ process.env.MISSION_WORKSPACE_DIRS = repos;
 // does not exist, so the fixture records "no advisor configured" on every machine.
 process.env.CLAUDE_SETTINGS_PATH = join(repos, "no-claude-settings.json");
 
+// Pin Voice off. Live voice routes share mutable listener state and advance revisions on reads and writes.
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");

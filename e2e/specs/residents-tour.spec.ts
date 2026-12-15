@@ -741,6 +741,15 @@ test("a startup refresh the daemon cannot answer opens on the loaded record and 
   });
   // Hydration is answered; every later read of the settings - the refresh that confirms the
   // announcement just before the picker opens - fails as an unreachable daemon would.
+  // Let preferences arrive before the snapshot that carries this profile's explicit Voice off.
+  // The default alone would feature Practice voice and mark both announcements as seen.
+  let release!: () => void;
+  const snapshot = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/events", async route => {
+    await snapshot;
+    await route.continue();
+  }, { times: 1 });
+  const writes = recordAnnouncementWrites(page);
   let reads = 0;
   let refused = 0;
   await page.route("**/api/ui/config", async (route) => {
@@ -752,6 +761,14 @@ test("a startup refresh the daemon cannot answer opens on the loaded record and 
   const picker = page.getByRole("dialog", { name: PICKER });
   await page.goto(`${daemon.baseURL}/#/fleet`);
 
+  try {
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("mission-control.ui") ?? "{}").namePromptSeen === true);
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect(writes()).toEqual([]);
+    await expect(picker).toBeHidden();
+  } finally {
+    release();
+  }
   // The refresh was attempted and refused, so the record this window loaded stands: the tour is
   // still owed, and the picker opens once to feature it rather than not at all.
   await expect(picker).toBeVisible();

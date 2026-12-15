@@ -396,9 +396,7 @@ test("saving the defaults on purpose still counts as configured", () => {
   // Board has configured this, and adoption must not fire over the top of that choice.
   setUiConfig({ layout: "board" });
   assert.equal(uiConfigView().configured, true);
-  // The `voice` flag is off here, so the view withholds `ui.voice`; the stored record keeps it.
-  const { voice: _withheld, ...withoutVoice } = UI_CONFIG_DEFAULTS;
-  assert.deepEqual(uiConfigView().config, withoutVoice);
+  assert.deepEqual(uiConfigView().config, UI_CONFIG_DEFAULTS);
   assert.deepEqual(getUiConfig(), UI_CONFIG_DEFAULTS);
 });
 

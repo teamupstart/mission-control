@@ -16,7 +16,7 @@ import { VoiceFormOwner } from "./form-owner.ts";
 import { voiceFormConversations } from "./form-conversation.ts";
 import { VoiceHeardLog } from "./heard-log.ts";
 import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
-import { defaultVoiceDecider, type VoiceDecider } from "./decide.ts";
+import { defaultVoiceDecider, voiceModelRoutingAllowed, type VoiceDecider } from "./decide.ts";
 import { decisionKeyAvailability, decisionKeyRevisions, removeDecisionKey, saveDecisionKey, savedDecisionKeys } from "./decision-key.ts";
 import {
   VoiceDecisionKeyProviderSchema,
@@ -376,12 +376,13 @@ export function registerVoiceRoutes(
   app.post("/api/voice/speech/model/download", gate, download(speechModels));
   app.delete("/api/voice/speech/model/download", gate, async c => c.json({ model: await speechModels.cancel() }));
 
-  const keyReport = (availability: VoiceKeyAvailability) => voiceDecisionKeyReport(getVoiceConfig(), availability);
+  const keyReport = (availability: VoiceKeyAvailability, config = getVoiceConfig()) =>
+    voiceDecisionKeyReport(config, availability, voiceModelRoutingAllowed());
   app.get("/api/voice/decision-key", gate, (c) => {
     c.header("Cache-Control", "no-store");
     const saved = savedDecisionKeys();
     const config = getVoiceConfig();
-    const report = voiceDecisionKeyReport(config, decisionKeyAvailability(saved ?? {}, process.env));
+    const report = keyReport(decisionKeyAvailability(saved ?? {}, process.env), config);
     return c.json({
       ...report,
       ...(saved === null && { savedKeysUnavailable: true }),

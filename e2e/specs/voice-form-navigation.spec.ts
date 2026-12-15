@@ -6,6 +6,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { api } from "../fixtures/final-bundle.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { postCachePlan, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 import { activityListener, formTurns, releaseTurn } from "../fixtures/voice-form.ts";
@@ -262,7 +263,8 @@ async function holdDestination(page: Page) {
 test("an open Settings chooser closes when a displayed destination becomes hidden", async ({ dashboard: page, daemon }) => {
   await flag(daemon, "voice-custom-words", true);
   const { say, writes, submissions } = await start(page, daemon);
-  await page.goto(daemon.baseURL + "/#/settings/feature-flags");
+  // Voice custom words is on by default, so its switch is listed under Advanced.
+  await openFeatureFlagsAdvanced(page, daemon.baseURL);
   const words = page.getByRole("button", { name: /^Voice custom words:/ });
   await expect(words).toHaveAttribute("aria-pressed", "true");
   await words.scrollIntoViewIfNeeded();
@@ -289,7 +291,8 @@ test("an open Settings chooser closes when a displayed destination becomes hidde
 test("Settings rejects a destination hidden after the daemon matched it", async ({ dashboard: page, daemon }) => {
   await flag(daemon, "voice-custom-words", true);
   const { say, writes, submissions } = await start(page, daemon);
-  await page.goto(daemon.baseURL + "/#/settings/feature-flags");
+  // Voice custom words is on by default, so its switch is listed under Advanced.
+  await openFeatureFlagsAdvanced(page, daemon.baseURL);
   const words = page.getByRole("button", { name: /^Voice custom words:/ });
   await expect(words).toHaveAttribute("aria-pressed", "true");
   const pending = await holdDestination(page);

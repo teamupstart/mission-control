@@ -39,7 +39,7 @@ Read .agents/memory/MEMORY.md (this repository's agent memory) before starting w
 
 Decided with the maintainers. Follow these in new and changed code. Leave existing code that differs as it is, unless the task says to change it.
 
-- **<Topic>:** <the rule the user chose, word for word. Only in a repository with one package.>
+- **<Topic>:** <the rule the user chose, word for word. Only when the root is a package: it holds code of its own.>
 
 ## More
 

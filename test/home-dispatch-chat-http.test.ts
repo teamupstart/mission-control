@@ -141,6 +141,8 @@ test("transcript: a home session reads its repository's worker, in the documente
   addTask({ id: "tr-mine", status: "running", kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-tr-mine") }, { surface: "home-session", repo: h.repo });
   addTask({ id: "tr-theirs", status: "running", kind: "ship", repoRoot: other.repo, sessionId: liveSession("w-tr-theirs") }, { surface: "home-session", repo: other.repo });
   addTask({ id: "tr-dash", status: "running", kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-tr-dash") }, null);
+  // A finished task past the pane's window is hidden from it, so the wider access does not reach it.
+  addTask({ id: "tr-old", status: "done", kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-tr-old"), completedAt: 1_000, updatedAt: 1_000 }, null);
   addTask({ id: "tr-gone", status: "running", kind: "ship", repoRoot: h.repo, sessionId: null as never }, { surface: "home-session", repo: h.repo });
 
   const res = await get("/dispatch/tasks/tr-mine/transcript?session=" + h.sessionId + "&since=0");
@@ -156,6 +158,10 @@ test("transcript: a home session reads its repository's worker, in the documente
     assert.equal(followed.status, 200, id + " " + (await followed.clone().text()));
     assert.equal(HomeDispatchTranscriptSchema.parse(await followed.json()).canMessage, true, id);
   }
+  const hidden = await get("/dispatch/tasks/tr-old/transcript?session=" + h.sessionId);
+  assert.equal(hidden.status, 403);
+  assert.equal(await errorOf(hidden), "this task is not listed in the inbox pane");
+  assert.equal((await post("/dispatch/tasks/tr-old/send", { sessionId: h.sessionId, text: "hi" })).status, 403);
   assert.equal((await get("/dispatch/tasks/tr-nope/transcript?session=" + h.sessionId)).status, 404);
   const none = await get("/dispatch/tasks/tr-gone/transcript?session=" + h.sessionId);
   assert.equal(none.status, 409);

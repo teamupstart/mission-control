@@ -11,8 +11,8 @@ import { bindLaunchTurnMessage, resolveLaunchMarker } from "../launch-presentati
 import { attributeTranscript } from "../transcript-attribution.ts";
 import { isCliRequest, resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
 import { subagentLinesFor } from "./subagent-state.ts";
-import { visibleResidents } from "./inbox.ts";
-import { canFollowTask, canMessageTask, canReadTask, taskCanMessage } from "./sessions.ts";
+import { taskListedInPane, visibleResidents } from "./inbox.ts";
+import { type HomeSessionRefusal, canFollowTask, canMessageTask, canReadTask, taskCanMessage } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // Owner: P9. Chat and follow (spec 7.23). Each route
@@ -52,12 +52,16 @@ export function reach(
   if (!task) return { ok: false, status: 404, error: `no such task ${taskId}` };
   const { caller } = resolved;
   const origin = taskOriginOf(task.id);
-  let denied;
+  let denied: HomeSessionRefusal | null;
   if (options.narrow) {
     const residentVisible = caller.surface === "home-session" && visibleResidents(deps, caller).has(task.id);
     denied = canReadTask(caller, origin, { residentVisible });
   } else {
     denied = message ? canMessageTask(caller, origin) : canFollowTask(caller, origin);
+    // A home session's wider access covers what the pane lists, not a task the pane hides.
+    if (!denied && caller.surface === "home-session" && !taskListedInPane(deps, task)) {
+      denied = { status: 403, reason: "this task is not listed in the inbox pane" };
+    }
   }
   if (denied) return { ok: false, status: 403, error: denied.reason };
   const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;

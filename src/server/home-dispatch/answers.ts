@@ -31,7 +31,7 @@ import {
 } from "./approval.ts";
 import { resolveCaller, taskOriginOf, type ResolvedCaller } from "./caller.ts";
 import { UNATTRIBUTED_ITEM_PREFIX } from "./inbox.ts";
-import { canAnswerTask, canMessageTask, canReadTask } from "./sessions.ts";
+import { canAnswerTask, canMessageTask, canReadTask, taskCanMessage } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P4. `POST /dispatch/answers` (spec 7.8, 7.9): `answer`, `approve_plan`, `request_changes`,
@@ -306,6 +306,12 @@ function answer(
     // it is refused unless the send route would let this session send them (7.23).
     const denied = canMessageTask(caller, taskOriginOf(task.id));
     if (denied) return refuse(403, `${denied.reason}; chat first would leave the worker waiting for messages this session cannot send`);
+    // The send route also needs a session that can take a message now, so chat first is refused
+    // where those messages would be refused, and the review stays pending.
+    const live = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
+    if (!taskCanMessage(caller, taskOriginOf(task.id), live)) {
+      return refuse(409, "chat first would leave the worker waiting for messages that cannot be sent, because it has no session that can take a message now");
+    }
   }
 
   // The request names the item it answers, so a question replaced since the person read it is

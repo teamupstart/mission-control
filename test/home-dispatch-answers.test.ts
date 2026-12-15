@@ -735,6 +735,15 @@ test("chat_first is accepted for any task in the global inbox, and refused to th
   const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
   // Another repository's session may chat first: the inbox is global (7.7).
   assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst", reviewId: review.id })).status, 200);
+  // A task whose session cannot take a message now: chat_first would promise messages the send
+  // route refuses, so it is refused and the review stays pending.
+  const mute = addTask("t-chatfirst-mute", h.repo, "home-session");
+  const muteReview = reviews.create(mute, "input", "Q", "Keep?", [QUESTION]);
+  discovered.find((d) => d.syntheticId === mute)!.terminals = [];
+  registry.applyDiscovery(discovered);
+  const muted = await answer(other, { action: "chat_first", taskId: "t-chatfirst-mute", reviewId: muteReview.id });
+  assert.equal(muted.status, 409);
+  assert.equal(row(muteReview.id).status, "pending");
   const dash = addTask("t-chatfirst-dash", h.repo, null);
   const dashReview = reviews.create(dash, "input", "Q", "Keep?", [QUESTION]);
   assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-dash", reviewId: dashReview.id })).status, 200, "a dashboard task");

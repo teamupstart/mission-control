@@ -481,6 +481,16 @@ function taskFacts(
 
 /**
 /**
+ * Whether the pane lists this task (7.7): it is in one of the inbox states. A finished task past its
+ * ready or failed window is not, and neither is anything the operator could not select. The task-ID
+ * routes use it so the wider access of a home session reaches exactly the tasks the pane can show,
+ * never one it hides. A resident's task counts: the Residents tab lists it.
+ */
+export function taskListedInPane(deps: Pick<HomeDispatchDeps, "registry" | "workflows">, task: Task, now: number = Date.now()): boolean {
+  return taskFacts(deps, task, runsBySession(deps), boundWorkflowsBySession(deps), now).state !== null;
+}
+
+/**
  * Builds the inbox (7.7). It is global: every task and every pending question, whatever started it
  * and whichever repository it is in, each carrying its repository identity and an `inThisRepo`
  * flag relative to the caller, computed here and nowhere else. A resident appears only while it

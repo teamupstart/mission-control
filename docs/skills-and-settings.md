@@ -323,8 +323,19 @@ carry vendoring evidence are named as imported code in one line of the root `AGE
 a later run does not ask again.
 
 Setup cuts the confirmed packages into sets of at most eight, grouped by ecosystem and
-parent directory, and covers one set a run. Its summary lists the sets left, and the next
-run takes the next one. A package whose `AGENTS.md` holds a `## Patterns` section counts as
+parent directory. Where the session can start subagents, one run covers every set: setup
+starts read-only subagents, at most four at once, one per set, and the inventory question
+says how many it will start. Each subagent gets a fixed brief and nothing from the
+conversation, and returns one bounded report for its set, with the rules its packages agree
+on. The session keeps only the reports. It checks each one and opens one example of every
+conflict before asking about it. A set whose subagent fails or whose report does not check
+out gets one retry, and a package still not discovered after that is named in the summary,
+never guessed. Similar sets merge into groups only when their patterns match. The person
+answers one group at a time: one question with the group's shared rules, and one question
+for each conflict or for each package that differs from its group. Subagents never write:
+the session writes every file itself, and its final check undoes any change the run did not
+intend. A session that cannot start subagents discovers the packages itself and covers one
+set a run. Its summary lists the sets left, and the next run takes the next one. A package whose `AGENTS.md` holds a `## Patterns` section counts as
 covered, and setup keeps no other record and no state file. A run in a repository where a
 package is already covered is a re-run. It first asks whether to cover the new and uncovered packages
 only, to recheck every package, or to stop. When nothing is new, the default answer reads no

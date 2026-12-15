@@ -76,4 +76,12 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     illustration: "voice",
     action: { label: "Set up voice", target: "settings/setup" },
   },
+  {
+    id: "setup-skill-every-package",
+    introducedIn: "2.6.0",
+    illustration: "setup",
+    title: "Set up every package for agents",
+    body: "In a session that can start subagents, /setup now covers every code package of a repository in one run. You choose the patterns agents follow in each package, and the session records them in that package's AGENTS.md.",
+    action: { label: "Open Skills settings", target: "settings/skills" },
+  },
 ];

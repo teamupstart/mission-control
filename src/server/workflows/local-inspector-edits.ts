@@ -1,4 +1,6 @@
 import { isUtf8 } from "node:buffer";
+import { setImmediate } from "node:timers/promises";
+import { INSPECTOR_UNIT_SATURATION } from "@shared/inspector-review.ts";
 import { holdsSecretShape } from "@shared/secret-shapes.ts";
 import { REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
@@ -250,7 +252,60 @@ async function singlePatch(source: Source, context: 0 | 3, entries: Iterable<Ent
   return { text, sections };
 }
 
-export async function indexEdits(source: Source, store: Inventory, context: 0 | 3, signal: AbortSignal) {
+export function requiredSearches(path: string, entry: Entry, ranges: Core[]) {
+  const file = path.split("/").at(-1)!;
+  const searches = new Set([file.replace(/\.[^.]+$/, "") || file]);
+  for (const side of ["old", "new"] as const) {
+    const seeds = side === "old" ? entry.removedDeclarations : entry.addedDeclarations ?? [];
+    for (const { name, offset } of seeds)
+      if (ranges.some(r => r.side === side && r.start <= offset && r.end > offset)) searches.add(name);
+  }
+  return [...searches];
+}
+
+// The reader returns one hit per matching line per case-sensitive search.
+function matchingLines(data: Buffer, query: string) {
+  let hits = 0;
+  for (let pos = 0; pos < data.length && hits < INSPECTOR_UNIT_SATURATION;) {
+    const match = data.indexOf(query, pos);
+    if (match < 0) break;
+    hits++;
+    const lf = data.indexOf(10, match);
+    if (lf < 0) break;
+    pos = lf + 1;
+  }
+  return hits;
+}
+
+// A declaration may be seeded after its callers in path order. Collect all terms
+// first, then count against each verified new regular file, one blob at a time.
+async function indexSearchHits(store: Inventory, signal: AbortSignal) {
+  for (const entry of store.entries()) {
+    signal.throwIfAborted();
+    if (!entry.path) throw new InventoryGap("policy", entry.id);
+    for (const query of requiredSearches(entry.path, entry, entry.ranges)) store.seedSearch(query);
+  }
+  let scanned = 0;
+  for (const entry of store.entries()) {
+    signal.throwIfAborted();
+    if (!entry.newMode.startsWith("100") || !entry.newBytes) continue;
+    const data = await store.read("blob", entry.newId, signal);
+    for (const { query, hits } of store.searches()) {
+      // A single required search cannot be divided across assignments.
+      const count = matchingLines(data, query);
+      if (hits + count >= INSPECTOR_UNIT_SATURATION) throw new InventoryGap("unsplittable", entry.id);
+      if (count) store.addSearchHits(query, count);
+      // Let the deadline interrupt a large file with many distinct terms.
+      scanned += data.length;
+      if (scanned >= 64 * 1024 * 1024) {
+        await setImmediate(undefined, { signal });
+        scanned = 0;
+      }
+    }
+  }
+}
+
+export async function indexEdits(source: Source, store: Inventory, context: 0 | 3, signal: AbortSignal, serial = false) {
   let expanded = 0, gaps = 0, single = source.count > 0 && source.count <= REVIEW_PROMPT_CAPS.changedPathRows;
   for (const pair of source.pairs()) {
     signal.throwIfAborted();
@@ -297,17 +352,22 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
     // Small, bounded hints for the later consumer search. Never treat a failed
     // lexical match (including unsupported languages) as evidence of absence.
     for (const r of entry.ranges) {
-      if (r.side !== "old" || entry.removedDeclarations.length >= 32) continue;
-      const removed = data.old.toString("latin1", r.start, r.end);
+      if (!serial && (r.side !== "old" || entry.removedDeclarations.length >= 32)) continue;
+      const seeds = r.side === "old" ? entry.removedDeclarations : entry.addedDeclarations ??= [];
+      const changed = data[r.side].toString("latin1", r.start, r.end);
       const declaration = /\b(?:class|function|const|let|def|interface|type|enum)\s+([a-zA-Z_$][\w$]{0,127})\b/g;
-      for (const match of removed.matchAll(declaration)) {
-        entry.removedDeclarations.push({ name: match[1]!, offset: r.start + match.index });
-        if (entry.removedDeclarations.length === 32) break;
+      for (const match of changed.matchAll(declaration)) {
+        const name = match[1]!;
+        if (serial && seeds.some(seed => seed.name === name)) continue;
+        if (seeds.length >= 32) throw new InventoryGap("quota", entry.id);
+        seeds.push({ name, offset: r.start + match.index });
+        if (!serial && seeds.length === 32) break;
       }
     }
     replaced ||= entry.replacement;
     ranges += entry.ranges.length;
     save();
   }
+  if (serial && !gaps) await indexSearchHits(store, signal);
   return { gaps, patch: !replaced && ranges <= 8192 ? patch?.text : undefined };
 }

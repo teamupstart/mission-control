@@ -2810,7 +2810,7 @@ test("Foreman actor, stale recovery revisions, unlisted Jira comment ordering, g
     const cancelInFlight = await tasks.cancel(tHeld.id);
     assert.equal(cancelInFlight.ok, false);
     assert.match(cancelInFlight.error ?? "", /source close.*in progress/i);
-    await assert.rejects(() => tasks.complete(tHeld.id), /source close.*in progress/i);
+    await assert.rejects(() => tasks.complete(tHeld.id, "done"), /source close.*in progress/i);
     assert.equal(registry.getTask(tHeld.id)?.status, "backlog");
   } finally {
     releaseClose();

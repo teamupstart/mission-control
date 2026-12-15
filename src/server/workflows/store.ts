@@ -7,7 +7,8 @@ import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./reposito
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
-import type { EvidenceRef, PersonaVerdict, WorkflowJudgeRepairPolicy, WorkflowRetentionMode } from "@shared/workflow.ts";
+import type { EvidenceRef, PersonaVerdict, WorkflowJudgeRepairPolicy, WorkflowRetentionMode, WorkflowRunEndedReason } from "@shared/workflow.ts";
+import { WORKFLOW_RUN_ENDED_REASONS } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema, SpendReportSchema } from "@shared/protocol.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
@@ -5639,7 +5640,7 @@ export class WorkflowStore {
       const current = this.activeBindingForNote(input.noteKey);
       if (current?.id !== expectedId || current.sessionId !== input.sessionId) return null;
       const archived = this.activeBindingsForNote(input.noteKey).map((binding) => {
-        const result = this.archiveBindingAndCancel(binding.id, input.now);
+        const result = this.archiveBindingAndCancel(binding.id, input.now, "replaced");
         if (!result) throw new Error(`Workflow binding ${binding.id} disappeared during replacement`);
         return result;
       });
@@ -5916,6 +5917,17 @@ export class WorkflowStore {
     const row = this.db.prepare(`SELECT * FROM workflow_runs WHERE id = ?`).get(id);
     if (!row) return null;
     try { return parseWorkflowRunRow(this.withIntentAdoption(row)); } catch (error) { diagnose(error); return null; }
+  }
+
+  /**
+   * Why a run was ended by something other than its own result, or null: a run that ended before
+   * the reason was recorded, or one nothing replaced. A read of one column, kept off the run model
+   * so no fleet-wide summary or dashboard payload carries it.
+   */
+  runEndedReason(runId: string): WorkflowRunEndedReason | null {
+    const row = this.db.prepare("SELECT ended_reason FROM workflow_runs WHERE id = ?").get(runId) as { ended_reason: string | null } | undefined;
+    const reason = row?.ended_reason ?? null;
+    return (WORKFLOW_RUN_ENDED_REASONS as readonly string[]).includes(reason ?? "") ? reason as WorkflowRunEndedReason : null;
   }
 
   activeRunForBinding(bindingId: string): WorkflowRun | null {
@@ -14312,6 +14324,8 @@ export class WorkflowStore {
   archiveBindingAndCancel(
     id: string,
     now = Date.now(),
+    /** Why the binding's run is cancelled, when something other than a plain unbind did it. */
+    endedReason?: WorkflowRunEndedReason,
   ): { binding: WorkflowBinding; cancelledRunId: string | null } | null {
     return transaction(this.db, () => {
       const binding = this.getBinding(id);
@@ -14343,6 +14357,11 @@ export class WorkflowStore {
         ).run(now, now, active.id);
         this.setRunState(active.id, "cancelled", "binding_archived", { reason: "binding_archived" }, now);
         this.appendEvent(active.id, "run_cancelled", { reason: "binding_archived" }, now);
+        // Written with the cancellation, in the same transaction, so a replaced run is never seen
+        // cancelled without its reason. An earlier run is never given one afterwards.
+        if (endedReason) {
+          this.db.prepare("UPDATE workflow_runs SET ended_reason = ? WHERE id = ?").run(endedReason, active.id);
+        }
       }
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'archived', updated_at = ? WHERE id = ?`,

@@ -109,11 +109,21 @@ export function stageBar(stages: readonly HomeDispatchStage[], index: number | n
   return left >= 2 ? [...bar, span("  "), span(fit(captionText, left), "meta")] : bar;
 }
 
+/** A budget longer than this is drawn as a number: a dot a round would be wider than it is useful. */
+export const ROUND_DOTS_MAX = 8;
+
 /**
  * The repair rounds a run has used against the most it may: one dot a round, filled as each is
- * spent, as the dashboard's round meter counts them. Null when the run allows none.
+ * spent, as the dashboard's round meter counts them, or a number for a long budget. Null when the
+ * run allows none.
+ *
+ * With the daemon's `rounds` (headless mode on) the line only draws them: the figures are the
+ * dashboard's own, a spent run reads as spent (`R16/15`) and the warning shows only when the daemon
+ * says there is a fix to run. Without them (the flag off, or an older daemon) the line is what it
+ * always was.
  */
-export function roundsLine(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "step" | "of"> & Partial<Pick<NonNullable<HomeDispatchInboxItem["run"]>, "fixes" | "status">>, fixAware = false): PaneSpan[] | null {
+export function roundsLine(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "step" | "of"> & Partial<Pick<NonNullable<HomeDispatchInboxItem["run"]>, "fixes" | "status" | "rounds">>, fixAware = false): PaneSpan[] | null {
+  if (run.rounds) return figuresLine(run.rounds, run.status);
   if (!run.of || run.of <= 0) return null;
   const used = Math.min(run.of, Math.max(0, run.step ?? 0));
   const spent = used >= run.of;
@@ -128,6 +138,24 @@ export function roundsLine(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, 
     span("●".repeat(used), warn ? "waiting" : spent ? "meta" : "running"),
     span("○".repeat(run.of - used), "meta"),
     span(` R${used}/${run.of}`, warn ? "waiting" : "meta"),
+    ...(warn ? [span(" · no repairs left", "waiting")] : []),
+    ...(ended ? [span(` · ${ended.word}`, ended.role)] : []),
+  ];
+}
+
+/** The rounds line drawn from the daemon's figures, with no counting of its own. */
+function figuresLine(rounds: NonNullable<NonNullable<HomeDispatchInboxItem["run"]>["rounds"]>, status: NonNullable<HomeDispatchInboxItem["run"]>["status"] | undefined): PaneSpan[] | null {
+  if (rounds.allowed <= 0) return null;
+  const warn = rounds.actionable;
+  const ended = rounds.spent && status !== undefined ? ENDED_RUN[status] : undefined;
+  const dots = rounds.allowed <= ROUND_DOTS_MAX;
+  const filled = Math.min(rounds.used, rounds.allowed);
+  return [
+    span("rounds ", "meta"),
+    ...(dots
+      ? [span("●".repeat(filled), warn ? "waiting" : rounds.spent ? "meta" : "running"), span("○".repeat(rounds.allowed - filled), "meta"), span(" ")]
+      : []),
+    span(`R${rounds.used}/${rounds.allowed}`, warn ? "waiting" : "meta"),
     ...(warn ? [span(" · no repairs left", "waiting")] : []),
     ...(ended ? [span(` · ${ended.word}`, ended.role)] : []),
   ];
@@ -158,7 +186,34 @@ function workflowLine(item: HomeDispatchInboxItem, columns: number): PaneSpan[] 
     const name = fit(plain(run.slug), Math.max(6, Math.floor(columns / 4)));
     return [span(name, "workflow"), span("  "), ...stageBar(run.stages, run.stageIndex ?? null, columns - name.length - 2)];
   }
-  return null;
+  return item.workflow ? waitingLine(item.workflow, columns) : null;
+}
+
+/** The workflow bound to the task that has no run yet: named, and said to be waiting to start. */
+function waitingLine(workflow: NonNullable<HomeDispatchInboxItem["workflow"]>, columns: number): PaneSpan[] {
+  const note = " · waiting to start";
+  return [span(fit(plain(workflow.slug), Math.max(6, columns - note.length)), "workflow"), span(note, "meta")];
+}
+
+const HISTORY_WORDS: Readonly<Record<NonNullable<HomeDispatchInboxItem["history"]>["outcome"], { verb: string; when: string }>> = {
+  completed: { verb: "Completed", when: "after" },
+  failed: { verb: "Failed", when: "in" },
+  cancelled: { verb: "Cancelled", when: "in" },
+  replaced: { verb: "Replaced", when: "after" },
+};
+
+/**
+ * What became of the workflow the task had before, in one dim line: `Replaced no-mistakes-review after
+ * round 15 · checks 3 passed, 1 failed`. Each ending has its own verb, so a replaced run is never
+ * mistaken for one the operator cancelled or one that failed.
+ */
+export function historyLine(history: NonNullable<HomeDispatchInboxItem["history"]>, columns: number): PaneSpan[] {
+  const { verb, when } = HISTORY_WORDS[history.outcome];
+  const passed = history.checks.filter((check) => check.state === "passed").length;
+  const failed = history.checks.filter((check) => check.state === "failed").length;
+  const checks = history.checks.length > 0 ? ` · checks ${passed} passed${failed > 0 ? `, ${failed} failed` : ""}` : "";
+  const round = history.round !== null ? ` ${when} round ${history.round}` : "";
+  return [span(fit(`${verb} ${plain(history.slug)}${round}${checks}`, columns), "meta")];
 }
 
 // ── The pull request and failures line ──────────────────────────────────────
@@ -263,11 +318,12 @@ export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number, fi
   const workflow = workflowLine(item, columns);
   const rounds = item.run ? roundsLine(item.run, fixAware) : null;
   const prFailures = prFailuresLine(item, columns);
+  const history = item.history ? historyLine(item.history, columns) : null;
   return {
     key: `session:${item.taskId}`,
     label: plain(item.title),
     heading: heading(glyphFor(item.state), item.title, columns),
-    lines: [[span(clip(facts, columns), "meta")], ...(workflow ? [workflow] : []), ...(rounds ? [rounds] : []), ...(prFailures ? [prFailures] : [])],
+    lines: [[span(clip(facts, columns), "meta")], ...(workflow ? [workflow] : []), ...(rounds ? [rounds] : []), ...(history ? [history] : []), ...(prFailures ? [prFailures] : [])],
     attention: false,
     follow: { taskId: item.taskId, title: item.title },
   };
@@ -319,7 +375,7 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
     key: `needs:${item.taskId}`,
     label: `${plain(item.title)}, needs you`,
     heading: heading(glyphFor("waiting"), item.title, columns),
-    lines: [facts, ...(rounds ? [rounds] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
+    lines: [facts, ...(rounds ? [rounds] : []), ...(item.history ? [historyLine(item.history, columns)] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
     attention: true,
     follow: { taskId: item.taskId, title: item.title },
   };

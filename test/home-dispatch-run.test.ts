@@ -315,7 +315,7 @@ test("the live facts keep only this task's reports, runs and questions, and the 
       subscribe: () => () => {},
     },
     reports: { listForSession: (sessionId: string) => (sessionId === "sess-mine" ? [report("before", dispatchedAt - 1), report("after", dispatchedAt + 1)] : [report("other", dispatchedAt + 1)]) },
-    workflows: { runs: () => [run("mine", "sess-mine", dispatchedAt + 2), run("stale", "sess-mine", dispatchedAt - 5), run("theirs", "sess-other", dispatchedAt + 2), run("unstamped", "sess-mine")] },
+    workflows: { bindingSummaries: () => [], runEndedReason: () => null, runs: () => [run("mine", "sess-mine", dispatchedAt + 2), run("stale", "sess-mine", dispatchedAt - 5), run("theirs", "sess-other", dispatchedAt + 2), run("unstamped", "sess-mine")] },
   } as unknown as Parameters<typeof liveRunWatchFacts>[0];
 
   const facts = liveRunWatchFacts(deps, task.id)!;

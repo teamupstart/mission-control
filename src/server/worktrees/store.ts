@@ -318,15 +318,19 @@ const LeaseCleanupSchema = z.object({
 });
 const ReturnCleanupSchema = z.union([LeaseCleanupSchema, z.array(z.string().min(1))]);
 type LeaseCleanup = z.infer<typeof LeaseCleanupSchema>;
+type LeaseCleanupInventory = Omit<LeaseCleanup, "phase">;
 
 /** Only the original env record can resume a lease clean. Older selective returns store a path array. */
 export function pendingReturnCleanup(slot: WorktreeSlotRow): LeaseCleanup | "invalid" | string[] | null {
-  const raw = slot.returnCleanupIgnored;
+  return parseReturnCleanup(slot.returnCleanupIgnored, slot.leaseEnvCopies);
+}
+
+function parseReturnCleanup(raw: string | null, expectedCopies: WorktreeSlotRow["leaseEnvCopies"]): LeaseCleanup | "invalid" | string[] | null {
   if (raw === null) return null;
   try {
     const parsed = ReturnCleanupSchema.parse(JSON.parse(raw));
     if (Array.isArray(parsed)) return parsed;
-    return JSON.stringify(parsed.envCopies) === JSON.stringify(slot.leaseEnvCopies) ? parsed : "invalid";
+    return JSON.stringify(parsed.envCopies) === JSON.stringify(expectedCopies) ? parsed : "invalid";
   } catch {
     return "invalid";
   }
@@ -649,19 +653,34 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
-  recordReturnCleanup(slotId: string, version: number,
-    progress: readonly string[] | LeaseCleanup): boolean {
+  recordReturnCleanup(slotId: string, version: number, ignored: readonly string[]): boolean {
+    return this.beginReturnCleanup(slotId, version, ignored);
+  }
+
+  recordLeaseCleanPending(slotId: string, version: number, inventory: LeaseCleanupInventory): boolean {
+    return this.beginReturnCleanup(slotId, version, { ...inventory, phase: "clean" });
+  }
+
+  private beginReturnCleanup(slotId: string, version: number, progress: readonly string[] | LeaseCleanup): boolean {
     const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = ?
       WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored IS NULL`)
       .run(JSON.stringify(progress), slotId, version);
     return Number(changed.changes) === 1;
   }
 
-  /** Keep archive omissions protected until ignored output has also been removed. */
-  recordLeaseOutputPending(slotId: string, version: number, progress: LeaseCleanup): boolean {
+  /** A resumed clean may add omissions, but cannot drop an earlier archive obligation. */
+  recordLeaseOutputPending(slotId: string, version: number, inventory: LeaseCleanupInventory): boolean {
+    const slot = this.slot(slotId);
+    if (!slot) return false;
+    // Record the clean that actually ran. A changed live record still blocks output
+    // deletion and retry when pendingReturnCleanup checks the slot's current copies.
+    const prior = parseReturnCleanup(slot.returnCleanupIgnored, inventory.envCopies);
+    if (!prior || prior === "invalid" || Array.isArray(prior) || prior.phase !== "clean") return false;
+    const kept = new Set(inventory.omittedPaths);
+    if (!prior.omittedPaths.every(path => kept.has(path))) return false;
     const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = ?
-      WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored IS NOT NULL`)
-      .run(JSON.stringify(progress), slotId, version);
+      WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored = ?`)
+      .run(JSON.stringify({ ...inventory, phase: "output" }), slotId, version, slot.returnCleanupIgnored);
     return Number(changed.changes) === 1;
   }
 

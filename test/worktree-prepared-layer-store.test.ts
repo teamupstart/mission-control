@@ -46,7 +46,7 @@ legacy.exec(`
 legacy.close();
 
 const { openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
-const { WorktreeStore } = await import("../src/server/worktrees/store.ts");
+const { WorktreeStore, pendingReturnCleanup } = await import("../src/server/worktrees/store.ts");
 const db = openDb();
 const store = new WorktreeStore(db);
 
@@ -90,6 +90,40 @@ test("an upgraded slot has no env copy record, and only its current reservation 
   assert.ok(leased);
   assert.deepEqual(leased.leaseEnvCopies, ["deps/.env.local"]);
   assert.equal(store.recordLeaseEnvCopies(reserved.id, leased.version, "lease-env", []), false);
+});
+
+test("lease cleanup advances only from clean and retains earlier omissions on retry", () => {
+  const id = "lease-cleanup";
+  seed(id, null);
+  db.prepare("UPDATE worktree_slots SET state = 'returning', lease_env_copies = ? WHERE id = ?")
+    .run('[".env.local"]', id);
+  const inventory = { envCopies: [".env.local"], omittedPaths: ["saved/tool"] };
+  const progress = () => pendingReturnCleanup(store.slot(id)!);
+  assert.equal(store.recordLeaseOutputPending(id, 3, inventory), false);
+  assert.equal(store.recordLeaseCleanPending(id, 3, inventory), true);
+  assert.deepEqual(progress(), { ...inventory, phase: "clean" });
+  assert.equal(store.recordLeaseCleanPending(id, 3, inventory), false);
+  assert.equal(store.recordLeaseOutputPending(id, 2, inventory), false);
+  assert.equal(store.recordLeaseOutputPending(id, 3, { ...inventory, envCopies: [] }), false);
+  assert.equal(store.recordLeaseOutputPending(id, 3, { ...inventory, omittedPaths: [] }), false);
+  assert.deepEqual(progress(), { ...inventory, phase: "clean" });
+
+  const resumed = { ...inventory, omittedPaths: ["saved/tool", "saved/other"] };
+  assert.equal(store.recordLeaseOutputPending(id, 3, resumed), true);
+  assert.equal(store.recordLeaseOutputPending(id, 3, resumed), false);
+  assert.deepEqual(progress(), { ...resumed, phase: "output" });
+});
+
+test("a selective sweep inventory cannot advance to lease output cleanup", () => {
+  const id = "sweep-cleanup";
+  seed(id, null);
+  db.prepare("UPDATE worktree_slots SET state = 'returning' WHERE id = ?").run(id);
+  const ignored = ["dist/output"];
+  assert.equal(store.recordReturnCleanup(id, 3, ignored), true);
+  const inventory = { envCopies: null, omittedPaths: [] };
+  assert.equal(store.recordLeaseCleanPending(id, 3, inventory), false);
+  assert.equal(store.recordLeaseOutputPending(id, 3, inventory), false);
+  assert.deepEqual(pendingReturnCleanup(store.slot(id)!), ignored);
 });
 
 test("a malformed record reads as unknown, and an empty layer stays distinct from unknown", () => {

@@ -205,22 +205,27 @@ const REFTABLE_HEAD_TARGET = "refs/heads/.invalid";
 /** `headFile`'s answer for a HEAD that is a symbolic link: its contents say nothing either. */
 const SYMLINK_HEAD = "(symbolic link)";
 
-/**
- * The trimmed contents of the checkout's own HEAD file, or null when it cannot be read. A
- * linked worktree's `.git` is a file naming its private git dir, relative paths included.
- */
+/** A linked worktree's gitfile names its private directory, possibly with a relative path. */
+async function checkoutGitDirectory(path: string): Promise<string> {
+  const dotGit = join(path, ".git");
+  // Git follows a symbolic link to a gitfile.
+  if (!(await stat(dotGit)).isFile()) return dotGit;
+  const pointer = (await readFile(dotGit, "utf8")).trim();
+  if (!pointer.startsWith("gitdir: ")) throw new Error("Invalid worktree gitfile");
+  return resolve(path, pointer.slice("gitdir: ".length));
+}
+
+/** Git replaces the index on write. Include timestamps and size for in-place changes too. */
+async function indexGeneration(path: string): Promise<string> {
+  const index = await lstat(join(await checkoutGitDirectory(path), "index"), { bigint: true });
+  if (!index.isFile()) throw new Error("Cannot verify the worktree index");
+  return [index.dev, index.ino, index.size, index.mtimeNs, index.ctimeNs].join(":");
+}
+
+/** The trimmed contents of the checkout's own HEAD file, or null when it cannot be read. */
 async function headFile(path: string): Promise<string | null> {
   try {
-    const dotGit = join(path, ".git");
-    let gitDir = dotGit;
-    // `stat`, not `lstat`: git accepts a `.git` that is a symbolic link to a gitfile, and reads
-    // through it as a gitfile.
-    if ((await stat(dotGit)).isFile()) {
-      const pointer = (await readFile(dotGit, "utf8")).trim();
-      if (!pointer.startsWith("gitdir: ")) return null;
-      gitDir = resolve(path, pointer.slice("gitdir: ".length));
-    }
-    const head = join(gitDir, "HEAD");
+    const head = join(await checkoutGitDirectory(path), "HEAD");
     // Git's symbolic-link form of HEAD (`core.preferSymlinkRefs`) names a branch by linking to
     // it, and reading through the link yields that branch's commit - a detached HEAD's shape.
     if ((await lstat(head)).isSymbolicLink()) return SYMLINK_HEAD;
@@ -638,11 +643,12 @@ export class NativeWorktreeGit implements WorktreeGit {
               return this.beforeCheckoutRefusal(`Saved preservation paths could not be protected: ${String(error)}`);
             }
           }
+          const savedOmissions = leasePreservation?.omittedPaths ?? selective?.omittedPaths ?? [];
+          const omitted = [...savedOmissions, ...(omittedCopies ?? [])].map(entry => entry.replace(/\/$/, ""));
           try {
             // Bound both the argument list and the output. Unrelated index entries
             // must not exhaust the buffer, and omitted names can contain Git globs.
-            const savedOmissions = leasePreservation?.omittedPaths ?? selective?.omittedPaths ?? [];
-            const omitted = [...savedOmissions, ...(omittedCopies ?? [])].map(entry => entry.replace(/\/$/, ""));
+            const generation = omitted.length ? await indexGeneration(path) : null;
             for (let i = 0; i < omitted.length; i += 32) {
               const indexed = await this.execute("git", ["-C", path, "ls-files", "--cached", "-z", "--", ...omitted.slice(i, i + 32)], {
                 timeoutMs: 60_000, env: literalPathspecEnvironment(),
@@ -654,12 +660,19 @@ export class NativeWorktreeGit implements WorktreeGit {
                 return this.beforeCheckoutRefusal("A path omitted from the archive is now tracked or staged");
               }
             }
+            // A later probe cannot see a file staged after its own batch passed.
+            if (generation !== null && await indexGeneration(path) !== generation) {
+              return this.beforeCheckoutRefusal("Git index changed while checking paths omitted from the archive");
+            }
             const blocker = leasePreservation?.checkRetention() ?? selective?.policyBlocker?.();
             if (blocker) return this.beforeCheckoutRefusal(blocker);
           } catch (error) {
             return this.beforeCheckoutRefusal(`Checkout safety checks failed: ${String(error)}`);
           }
-          const detach = await this.execute("git", ["-C", path, "checkout", "--force", "--detach", commit], { timeoutMs: 60_000 });
+          // Use the same worktree index as the probes even with inherited Git selectors.
+          const detach = await this.execute("git", ["-C", path, "checkout", "--force", "--detach", commit], {
+            timeoutMs: 60_000, ...(omitted.length && { env: isolatedGitEnvironment() }),
+          });
           if (commandFailed(detach)) return {
             ok: false,
             reason: describeCommandFailure("git checkout --force --detach", detach),

@@ -974,12 +974,12 @@ export class WorktreeManager {
       resumeCleanup: release?.resumeCleanup,
       recordCleanup: release && progress ? () => {
         const { returning } = release;
-        if (!this.store.recordReturnCleanup(returning.id, returning.version, { ...progress, phase: "clean" })) {
+        if (!this.store.recordLeaseCleanPending(returning.id, returning.version, progress)) {
           throw new Error("lease cleanup progress could not be persisted");
         }
       } : undefined,
       completeCleanup: release && progress ? () => {
-        if (!this.store.recordLeaseOutputPending(release.returning.id, release.returning.version, { ...progress, phase: "output" })) {
+        if (!this.store.recordLeaseOutputPending(release.returning.id, release.returning.version, progress)) {
           throw new Error("completed lease clean could not be recorded");
         }
       } : undefined,

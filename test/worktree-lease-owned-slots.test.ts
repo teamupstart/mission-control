@@ -579,6 +579,10 @@ for (const timing of ["after checkout", "as Git clean starts"]) {
     assert.equal(existsSync(copy) && readFileSync(copy, "utf8"), "FROM=fixture\n");
     assert.equal(cleanStarted, timing === "as Git clean starts");
     const slot = onlySlot(m);
+    assert.ok(slot.returnCleanupIgnored);
+    assert.deepEqual(JSON.parse(slot.returnCleanupIgnored), {
+      phase: cleanStarted ? "output" : "clean", envCopies: [".env.local"], omittedPaths: [],
+    });
     assert.deepEqual(slot.leaseEnvCopies, []);
     assert.equal(slot.state, "returning");
     assert.equal(slot.activeLeaseId, lease.leaseId);
@@ -1609,7 +1613,7 @@ for (const timing of ["after collection", "during the last access check", "after
   });
 }
 
-async function batchedOmissions() {
+async function batchedOmissions(onSecondProbe?: (path: string, firstBatch: string[]) => void) {
   const fixture = repository("lease-owned-retention-index-size-");
   mkdirSync(join(fixture.origin, "saved"));
   const base = advance(fixture, { "saved/tool0": "tracked\n" });
@@ -1617,6 +1621,7 @@ async function batchedOmissions() {
   const git = new NativeWorktreeGit(async (command, args, options) => {
     if (args[2] === "ls-files" && args.includes("--cached")) {
       probes.push(args.slice(args.indexOf("--") + 1));
+      if (probes.length === 2) onSecondProbe?.(args[1]!, probes[0]!);
       // One staged omission fits, but listing the whole index would overflow.
       return run(command, args, { ...options, maxBuffer: 20 });
     }
@@ -1643,6 +1648,31 @@ test("task retention checks literal omissions in batches even when the full inde
   assert.ok(probes.length > 1);
   assert.equal(readFileSync(join(lease.path, "saved/tool[0]"), "utf8"), "keep\n");
   assert.equal(readFileSync(join(lease.path, "saved/tool[64]"), "utf8"), "keep\n");
+});
+
+test("task retention refuses checkout when a first-batch omission is staged during a later probe", async () => {
+  let relative = "";
+  let staged = "";
+  const indexEntry = (path: string) => gitIn(path, "--literal-pathspecs", "ls-files", "--stage", "--", relative);
+  const { m, lease, retainedUnder, probes, base } = await batchedOmissions((path, firstBatch) => {
+    relative = firstBatch[0]!;
+    gitIn(path, "--literal-pathspecs", "add", "--", relative);
+    staged = indexEntry(path);
+  });
+  const result = await m.release(lease, { retainedUnder });
+  assert.ok(retainedUnder.omittedPaths.includes(relative));
+  assert.ok(staged.endsWith(` 0\t${relative}`));
+  assert.ok(probes.slice(1).every(batch => !batch.includes(relative)));
+  const slot = onlySlot(m);
+  const file = join(lease.path, relative);
+  assert.deepEqual({
+    outcome: result.outcome, head: gitIn(lease.path, "rev-parse", "HEAD"), index: indexEntry(lease.path),
+    bytes: existsSync(file) ? readFileSync(file, "utf8") : null, state: slot.state, lease: slot.activeLeaseId,
+  }, {
+    outcome: "refused", head: base, index: staged, bytes: "keep\n", state: "leased", lease: lease.leaseId,
+  });
+  assert.equal(result.outcome, "refused");
+  assert.match(result.reason, /index changed/i);
 });
 
 test("task retention refuses checkout when a literal omission is staged in a later index batch", async () => {

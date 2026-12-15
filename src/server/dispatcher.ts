@@ -1,6 +1,5 @@
-import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy, operatorRequestsMarked } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
 import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
 import type { ResidentMcpLaunch, SdkLaunchReceipt } from "./harness/types.ts";
@@ -610,7 +609,8 @@ export class Dispatcher {
       const origin = options.operatorRequest ? reserveOperatorDispatch(taskId) : null;
       const policy = origin ? operatorAnswerPolicy(task.intent, "typed") : null;
       const level = operatorAnswerLevel(task.intent, policy);
-      const markedOrigin = origin && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) ? origin : null;
+      // The request line rides only while a session voice could speak the answer.
+      const markedOrigin = origin && operatorRequestsMarked() ? origin : null;
       const markPrompt = (prompt: string) => markedOrigin
         ? markOperatorRequest(prompt, markedOrigin, policy, level)
         : prompt;

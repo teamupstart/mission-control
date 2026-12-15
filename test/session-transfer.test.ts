@@ -11,6 +11,8 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-runtime-transfer-");
 process.env.MISSION_HOME = home;
+// The request-line cases below have a session voice able to speak (`operatorRequestsMarked`).
+await (await import("./helpers/spoken-answers.ts")).assumeSpokenAnswersPossible();
 process.env.MISSION_CLAUDE_BIN = process.execPath;
 await (await import("./helpers/managed-resume-fixture.ts")).managedResumeFixture(home);
 const { Registry } = await import("../src/server/registry.ts");

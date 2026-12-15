@@ -4728,6 +4728,13 @@ export interface TranscriptMessage {
   verifiedReplyReceipt?: string;
   /** This native user record received the confirmed delivery bearing this request id. */
   verifiedRequestId?: string;
+  /**
+   * This native user record carries the request line of a delivery Mission Control made to this
+   * session, with this request id, still waiting to be confirmed against the record. The
+   * conversation hides the line from its first draw rather than once it is confirmed. Display only:
+   * nothing is attributed or verified by it.
+   */
+  pendingRequestId?: string;
   /** Receipt-shaped text on older Codex prose; its turn completion must independently confirm it. */
   writtenReplyReceiptCandidate?: string;
   /** Client-supplied user message identity when the runtime stores it separately from its native id. */

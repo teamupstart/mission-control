@@ -303,6 +303,25 @@ export class VoiceStateStore {
   }
 
   /**
+   * Why no session or resident could speak an answer on this machine, or null when one could:
+   * Voice on, Speak replies aloud on, a listener that can play audio and the Mission Control voices
+   * downloaded. Mute, a call and a held talk key pass, so they do not count here: a line held for
+   * a call still plays after it. An operator turn carries its spoken-reply request line only while
+   * this is null (`operatorRequestsMarked`), so an install that cannot speak adds nothing to it.
+   */
+  spokenAnswersUnavailable(state = this.state()): string | null {
+    if (state.mode === "off") return "Voice is off.";
+    if (!this.deps.config().speech.playback) return SPEECH_PLAYBACK_OFF.reason;
+    const failure = this.manager?.listenerFailure;
+    if (failure) return failure.reason;
+    const listener = this.liveHello();
+    const blocked = speechListenerBlock(listener?.hello ?? null, !!listener?.speechInstance && this.speech.announced.has(listener.speechInstance), false);
+    if (blocked) return blocked.reason;
+    if (state.speech.model.status !== "ready") return "Mission Control voices are not downloaded.";
+    return null;
+  }
+
+  /**
    * Why a session or resident's built-in voice cannot speak now, or null when it can. A speaker
    * never falls back to the global choice or a system voice: it stays silent until its own voice
    * is ready. A detected call or a manual mute silences it whatever auto-mute says.

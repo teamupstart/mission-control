@@ -211,11 +211,22 @@ export function historyLine(history: NonNullable<HomeDispatchInboxItem["history"
   const { verb, when } = HISTORY_WORDS[history.outcome];
   const passed = history.checks.filter((check) => check.state === "passed").length;
   const failed = history.checks.filter((check) => check.state === "failed").length;
-  const checks = history.checks.length > 0 ? ` · checks ${passed} passed${failed > 0 ? `, ${failed} failed` : ""}` : "";
   const round = history.round !== null ? ` ${when} round ${history.round}` : "";
-  // The check totals are what a person acts on, so a long line gives up its workflow name first.
-  const room = Math.max(1, columns - verb.length - 1 - round.length - checks.length);
-  return [span(fit(`${verb} ${fit(plain(history.slug), room)}${round}${checks}`, columns), "meta")];
+  // The check totals are what a person acts on, so a long line gives up other words first: the
+  // workflow name is cut to a few characters, then the totals are said more briefly. Wording that fits
+  // is kept as it is.
+  const totals = history.checks.length > 0
+    ? [
+        ` · checks ${passed} passed${failed > 0 ? `, ${failed} failed` : ""}`,
+        ` · ${passed} passed${failed > 0 ? `, ${failed} failed` : ""}`,
+        ` · ✓${passed}${failed > 0 ? ` ╳${failed}` : ""}`,
+      ]
+    : [""];
+  const MIN_NAME = 8;
+  const fits = (tail: string): boolean => verb.length + 1 + Math.min(plain(history.slug).length, MIN_NAME) + round.length + tail.length <= columns;
+  const tail = totals.find(fits) ?? totals[totals.length - 1]!;
+  const room = Math.max(1, columns - verb.length - 1 - round.length - tail.length);
+  return [span(fit(`${verb} ${fit(plain(history.slug), room)}${round}${tail}`, columns), "meta")];
 }
 
 // ── The pull request and failures line ──────────────────────────────────────

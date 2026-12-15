@@ -298,8 +298,8 @@ test("A resident's detail card leads with its status and says its state once", (
 });
 
 test("A long history line keeps its check totals by shortening the workflow name", () => {
-  const line = spansText(historyLine({ slug: "a-very-long-workflow-name-indeed", version: 1, outcome: "replaced", round: 15, checks: [{ name: "a", state: "passed" }, { name: "b", state: "failed" }] }, 56));
-  assert.ok(line.length <= 56, line);
+  const line = spansText(historyLine({ slug: "a-very-long-workflow-name-indeed", version: 1, outcome: "replaced", round: 15, checks: [{ name: "a", state: "passed" }, { name: "b", state: "failed" }] }, 62));
+  assert.ok(line.length <= 62, line);
   assert.ok(line.endsWith("round 15 · checks 1 passed, 1 failed"), line);
   assert.ok(line.startsWith("Replaced a-"), line);
 });
@@ -309,4 +309,12 @@ test("Before the first submission the whole repair allowance is left", async () 
   assert.deepEqual(workflowRoundFigures({ round: 0, maxRepairRounds: 15 }, false), { used: 0, allowed: 15, left: 15, spent: false, actionable: false });
   assert.equal(workflowRoundFigures({ round: 1, maxRepairRounds: 15 }, false).left, 15);
   assert.equal(workflowRoundFigures({ round: 15, maxRepairRounds: 15 }, false).left, 1);
+});
+
+test("In a narrow pane the history line says its check totals more briefly before it drops any", () => {
+  const history = { slug: "no-mistakes-review", version: 1, outcome: "replaced" as const, round: 15, checks: [{ name: "a", state: "passed" as const }, { name: "b", state: "failed" as const }] };
+  const narrow = spansText(historyLine(history, 44));
+  assert.ok(narrow.length <= 44 && narrow.includes("✓1 ╳1") && narrow.includes("round 15"), narrow);
+  // Wording that fits is kept.
+  assert.ok(spansText(historyLine(history, 80)).endsWith("round 15 · checks 1 passed, 1 failed"));
 });

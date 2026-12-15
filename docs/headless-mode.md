@@ -102,6 +102,40 @@ The intent read also lists each live workflow run of the task's conversation (`r
 
 Two further actions answer a review of several decisions. `answer_decisions` carries `revisionHash` and one `decisionId`, `option` and `text` entry per decision, where `option` is an option id and `text` is the person's own wording, kept exactly as typed. `dismiss_decisions` carries only `revisionHash`. The hash is the form's version, a SHA-256 over its title, body and decisions, sent by the inbox as `pending.form.revisionHash` beside the form's `body` and its `decisions` (each with `id`, `question`, `options` and `allowsText`). A reply for any other version is refused with 409 and nothing is settled; a decision missing, answered twice, answered with an option it does not offer, or given text it does not take is a 400. The daemon settles the review through the same manager as the dashboard, with the same flattened response and structured selections, so the agent receives the same message either way. It records the actor as `home-approval:` and the session id, the person's approval at the pane, which the outcome ledger accepts as it accepts the dashboard's answer. A dismissal settles the review as dismissed exactly as the dashboard's does. The form is offered only for an unmanaged `plan-decisions` review of two or more decisions, all single-choice, with a body of at most 60,000 characters. `pending.dashboardOnly` stays true beside `pending.form`, so a mod that predates the form keeps showing the link to the dashboard, and a daemon that predates it sends no form, so a newer mod does the same. The mod API version is unchanged.
 
+### Running a workflow fix
+
+A task whose workflow run is **blocked** carries the run's fixes in its inbox item, under `run`:
+`run.runId` and `run.fixes`. The fields are absent with `headless-mode` off and for every run that
+is not blocked (running, completed, cancelled, failed or replaced), whose detail the inbox does
+not read. Each fix has the dashboard's own `label`, `explanation` and `confirmation`, in the
+dashboard's order, and a `role` of `primary` (the main fix) or `alternative`. `runnable` says
+whether a headless client can run it. A fix that cannot (it needs the dashboard) carries a plain
+`reason` and no `requestId`. A grant also carries `grant: { suggested, min, max }`: the rounds the
+dashboard would add, and the range allowed, which is at least 1 and at most what the workflow's
+limit leaves.
+
+`POST /dispatch/workflow-fixes` runs one with `{ sessionId, taskId, runId, fixId, requestId }`
+taken from the inbox, plus `rounds` for a grant (the suggested count when left out) and
+`confirmPhrase` for a fix whose confirmation asks for a typed phrase. A fix is named only by the
+identity the daemon offered, so a client never builds a request of its own. The call has exactly
+the dashboard's effect. A refusal is `{ code, error }` with the `error` in plain English, and
+nothing is changed:
+
+| Code | Status | When |
+| --- | --- | --- |
+| `stale` | 409 | The offer was read at an earlier stop, or the run was fixed elsewhere since. Read the inbox again. |
+| `not_offered` | 403, 404, 409 | The fix, run or request id is not on offer for this run and task. A 409 means the request id already ran a different fix, or belongs to another task or session. |
+| `dashboard_only` | 403 | The fix needs the dashboard. |
+| `outside_repository` | 403 | The task is not in the calling session's repository. |
+| `bad_count` | 400 | A grant's `rounds` is not a whole number from `min` to `max`. |
+| `phrase_required` | 403 | The exact confirmation phrase was not sent. |
+| `refused` | 400, 403, 404, 409, 503 | The call was refused before any fix was considered or the workflow itself refused it. 400 or 403: the caller could not be resolved (no session or repository named, or an unregistered session), is the command line, or has no registered session. 404 or 409: the workflow reported the run missing (404) or refused the fix (409). 503: the workflow manager is unavailable. |
+
+Sending the same request again returns the first result with `idempotent: true` and applies
+nothing more, even when the repeat asks for another count. The first result is read from the run's `headless_fix_run` record, so a repeat gets it even after the run has moved on; an id another surface applied was not run here and is `stale`. The run's history records the call as a
+`headless_fix_run` event, see [recovery from a headless client](workflows.md#recovery-from-a-headless-client).
+Only a registered home session runs a fix; the command line and `mctl` do not.
+
 `mctl status` reads it:
 
 ```sh
@@ -269,6 +303,23 @@ Claude Code draws a plugin tool's call as one generic row, which for `start_disp
 A muted line under a proposal says nothing is created yet and names the repository, After work and the kind's one-line description. Outside a repository the proposal names none, so the sentence says `Needs a repository before it can start.` and the line says none is chosen; Claude asks which one before the task can be filed. Under it, a one-line preview of the brief (cut near 100 characters, line breaks flattened) comes with **Show full brief** whenever the preview is not the whole brief, which opens the whole brief and, under **Details for the agent**, the context the model added. The kind's name and color are the ones the banner and the dashboard use, and the kind and title are the ones the proposal resolved, which can differ from the model's own choice.
 
 The confirming call carries only a code, so the mod remembers each proposal by its code when the tool runs and looks it up when the confirm row draws. Ctrl+O and `--verbose` draw the raw row as before. A row the mod cannot read with confidence, or one whose proposal it no longer remembers after a resume, is left as Claude Code draws it, so a display problem never hides a real dispatch.
+
+### Added by Mission Control, under a started task
+
+When `start_dispatch` starts a task, the daemon's confirm result (`POST /dispatch/drafts/{draftId}/confirm`) carries an optional `workerSessionId`: the worker's session id, set only when `started` is true and the launch has bound a session. `TaskManager.dispatch` returns before the launch makes the session, so the confirm polls the task row for up to 4 seconds for it (inside the mod's 10 second request deadline, so a slow start never reads as a failed one) and answers without the field if none is bound by then (the task still started; its row just draws no band). It is absent for a backlog task, a refused start, and from an older daemon. It is the one place a home session learns the worker's session id, and the mod keeps it in plugin state (`launch-band`) under the confirming call's `tool_use_id`.
+
+With Headless mode on, the mod then reads `GET /dispatch/workers/{workerSessionId}/launch-context` once for that worker and draws a band directly under the call's row. There is no flag. The band is read-only, and the text it shows is the daemon's own sections, never text composed in the mod, so nothing is shown that the worker did not receive.
+
+Collapsed, the band is one line with the inbox card's own words: `Added by Mission Control · standing instructions · bugfix skill · 2 context entries · contract`. A section that was skipped or sent in part comes first, in amber. The line ends with its own command, such as `/mission-control-added 2 to read` (the number is given when the task starts and never changes while the task is kept, so a command already printed in the terminal's history keeps naming the same task; once more than 40 tasks have started, the oldest are dropped and their numbers answer that they are no longer kept). Claude Code's classic renderer takes no mouse clicks (only fullscreen does) and cannot redraw a row already printed to the terminal's history, so the command prints the details as its own output instead of opening the band: `/mission-control-added 2` prints that task's, and bare `/mission-control-added` prints the newest task's. If the task's read has not started (its row was only ever drawn with Ctrl+O), the command reads it then. A task still being read, one that could not be read, and one that started without the daemon naming a session each say so. The printed details are for the person alone (`isTextDisplayOnly`), so the home session's model never receives them in a later request, which matters because the worker may use a different provider. A `/clear`, `/resume` or rewind forgets the earlier conversation's tasks. In fullscreen you can also press **Show what was added**. The details, printed or opened, are the skipped and degraded sections' reasons first, in amber, then each sent section's text word for word and in full under its label, however long (amber only when opened as a band; **Hide what was added** closes it). The printed command shows each section's text inside a code fence, because Claude Code draws command output as Markdown and would otherwise show a link as its label and hide its address. A skipped section's text is never drawn, and a section with nothing sent is not named.
+
+The row stays exactly as Claude Code draws it when:
+
+- the call is running, failed or interrupted, or Ctrl+O or `--verbose` draws the row in full;
+- the confirm named no worker session (the task was saved to the backlog, did not start, or the daemon is older), or the plugin's state was lost on a resume;
+- Headless mode is off now, even for a band read earlier in the same terminal (a row already on screen redraws when the mode is turned off);
+- the read failed (the daemon is down, the session is not live, the answer is one this build cannot read) or came back with nothing sent and nothing wrong.
+
+The read starts while the confirming tool call is still running, and the call waits for it for up to two seconds, so the row's first completed draw already has the band and the terminal's history keeps it. A daemon slower than that is not waited for: the row draws as Claude Code draws it, and a fullscreen row redraws with the band when the read lands (the command reads it on demand either way). `test/modv2-launch-band.test.ts` covers the drawing and `src/modv2/engine-tests/launcher.test.ts` runs the tool, the daemon read and the hook, including each case above. `test/home-dispatch-drafts.test.ts` covers the daemon setting `workerSessionId` only when the task started.
 
 ## The packaged app
 

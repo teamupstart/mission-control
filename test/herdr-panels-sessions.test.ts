@@ -95,7 +95,9 @@ test("three tabs show their counts, open on Running, and a ready task is not dra
   );
   assert.deepEqual(p.drawn.filter((id) => id.startsWith("tab-")), ["tab-running", "tab-backlog", "tab-residents"]);
   const texts = p.texts();
-  assert.deepEqual(texts.filter((t) => ["Running", "Backlog", "Residents", "2", "1"].includes(t)), ["Running", "2", "Backlog", "1", "Residents", "1"]);
+  // The group headings carry counts of their own, so read the tab bar from its first label on.
+  const bar = texts.slice(texts.indexOf("Running"));
+  assert.deepEqual(bar.filter((t) => ["Running", "Backlog", "Residents", "2", "1"].includes(t)), ["Running", "2", "Backlog", "1", "Residents", "1"]);
   assert.deepEqual(p.drawn.filter((id) => id.startsWith("task-")), ["task-a1", "task-a2"]);
   assert.equal(p.drawn.includes("task-a3"), false, "a ready task has no tab");
   assert.equal(p.drawn.includes("task-a4"), false, "Backlog is another tab");
@@ -135,8 +137,8 @@ test("a row leads with its harness icon, then the title and facts, and marks a t
     task("a2", "Running", "running"),
   ])]);
   const texts = p.texts();
-  assert.deepEqual(texts.slice(texts.indexOf("Task a1"), texts.indexOf("Task a1") + 3), ["Task a1", "needs you", "repo-a · feat/x · 2m"]);
-  assert.deepEqual(p.trace.filter(([name]) => name === "image").map(([, path]) => path), ["icons/codex.svg", "icons/claude.svg"]);
+  assert.deepEqual(texts.slice(texts.indexOf("Task a1"), texts.indexOf("Task a1") + 4), ["Task a1", "Needs you", "·", "repo-a · feat/x · 2m"]);
+  assert.deepEqual(p.trace.filter(([name]) => name === "image").map(([, path]) => path), ["icons/claude.svg", "icons/codex.svg"], "in progress is listed above what needs you");
   assert.deepEqual(p.drawn.filter((id) => /^stage-a1-\d+$/.test(id)), ["stage-a1-0", "stage-a1-1"], "a run that needs you shows its pipeline unfolded");
   assert.deepEqual(p.drawn.filter((id) => id.startsWith("needs-")), ["needs-a1"], "only the task that waits carries the mark");
   assert.ok(p.drawn.includes("tab-needs"), "Running carries a dot while something waits on the person");
@@ -189,17 +191,33 @@ test("a daemon that cannot be read says what to do, and a missing daemon file as
 
 const now = () => Date.now();
 
-test("a task shows one pill: working or idle while it runs, and what needs you instead of those", async () => {
+test("a working task spins, an idle one shows a ring, and one that needs you says so once, in its facts line", async () => {
   const { helpers } = loadPanel(sessions);
-  assert.deepEqual(helpers.pillOf(task("x", "Running", "running")), { text: "working", attention: false });
-  assert.deepEqual(helpers.pillOf(task("x", "Running", "running", { status: "idle" })), { text: "idle", attention: false });
-  assert.deepEqual(helpers.pillOf(task("x", "Failed", "failed")), { text: "failed", attention: true });
-  assert.deepEqual(helpers.pillOf(task("x", "Needs you", "waiting")), { text: "needs you", attention: true });
-  assert.equal(helpers.pillOf(task("x", "Backlog", "queued")), null, "a queued task is neither working nor idle");
+  assert.equal(helpers.liveMark(task("x", "Running", "running")), "working");
+  assert.equal(helpers.liveMark(task("x", "Running", "running", { status: "idle" })), "idle");
+  assert.equal(helpers.liveMark(task("x", "Failed", "failed")), null);
+  assert.equal(helpers.liveMark(task("x", "Backlog", "queued")), null, "a queued task is neither working nor idle");
+  assert.equal(helpers.attentionLabel(task("x", "Failed", "failed")), "Failed");
+  assert.equal(helpers.attentionLabel(task("x", "Running", "running")), null);
 
   const p = await open([group("a", "/w/a", [task("w", "Running", "running"), task("i", "Running", "running", { status: "idle" }), task("f", "Failed", "failed")])]);
-  assert.deepEqual(p.drawn.filter((id) => id.startsWith("state-") || id.startsWith("needs-")), ["state-w", "state-i", "needs-f"]);
-  assert.ok(p.texts().includes("working") && p.texts().includes("idle") && p.texts().includes("failed"));
+  assert.deepEqual(p.drawn.filter((id) => /^(working|idle|needs)-/.test(id)), ["working-w", "idle-i", "needs-f"]);
+  const spun = p.trace.findIndex(([name, path]) => name === "svg" && path === ICON_DIR + "spinner.svg");
+  assert.ok(spun >= 0 && p.trace.slice(spun).find(([name]) => name === "spin"), "the spinner turns natively");
+  assert.ok(sessions.files?.["spinner.svg"]?.startsWith("<svg"), "the spinner ships beside the code");
+  assert.ok(p.texts().includes("Failed"));
+  assert.equal(p.drawn.some((id) => id.startsWith("state-")), false, "no outlined state pill on a task row");
+});
+
+test("Running lists work in progress above what needs you, each under its heading", async () => {
+  const p = await open([group("a", "/w/a", [
+    task("f1", "Failed", "failed"), task("w1", "Running", "running"), task("b1", "Blocked", "blocked"), task("i1", "Running", "running", { status: "idle" }),
+  ])]);
+  assert.deepEqual(p.drawn.filter((id) => id.startsWith("segment-") || id.startsWith("row-")),
+    ["segment-live", "row-w1", "row-i1", "segment-needs", "row-f1", "row-b1"]);
+  assert.ok(p.texts().includes("In progress") && p.texts().includes("Needs you"));
+  const calm = await open([group("a", "/w/a", [task("w1", "Running", "running")])]);
+  assert.equal(calm.drawn.includes("segment-needs"), false, "an empty group has no heading");
 });
 
 test("residents split into those with a live run and those free to run, and a run says when it next wakes", () => {
@@ -331,7 +349,7 @@ test("a loop control the daemon refuses says why", async () => {
 test("rows are ruled apart, never above the first or below the last", async () => {
   const p = await open([group("a", "/w/a", [task("a1", "Running", "running"), task("a2", "Running", "running"), task("a3", "Running", "running")])]);
   const ids = p.drawn.filter((id) => id.startsWith("row-") || id.startsWith("rule-"));
-  assert.deepEqual(ids, ["row-a1", "rule-running-1", "row-a2", "rule-running-2", "row-a3"]);
+  assert.deepEqual(ids, ["row-a1", "rule-live-1", "row-a2", "rule-live-2", "row-a3"]);
   const one = await open([group("a", "/w/a", [task("a1", "Running", "running")])]);
   assert.equal(one.drawn.some((id) => id.startsWith("rule-")), false);
 });

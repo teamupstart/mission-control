@@ -100,10 +100,14 @@ The tab bar sits at the top, above the list. At the panel's foot, **New resident
 blue) and **New task** (a plus, green) have white text and are larger than the panel's other buttons.
 A hairline separates neighbouring rows in every list.
 
+Running is split into **In progress** and, under it, **Needs you** (what waits on you, is blocked
+or failed), each with its count, so live work is never buried under what stopped.
+
 A row leads with its harness's icon (Herdr's own `icons/claude.svg`, `codex.svg`, `gemini.svg` and
-`pi.svg`) with a state dot, then the title with one pill at the right, then one muted line:
-repository, branch, time running and cost. The pill is `working` or `idle` while a task runs, and
-`needs you`, `blocked` or `failed` in its place when the person owes it attention. A click on the
+`pi.svg`), then the title, then one muted line: repository, branch, time running and cost. A task
+that is working shows a spinner at the title's right end, turned natively as Herdr's agents list
+turns its own, and an idle one a hollow ring. A task that waits on you says so once: its facts line
+opens with `Needs you`, `Blocked` or `Failed` in colour, and its left edge is marked. A click on the
 title or that line focuses the task's Herdr app terminal itself, or asks the daemon to bring another
 terminal forward (`POST /api/sessions/:id/focus`, the dashboard's own). A task with no session to
 show, such as an Agent SDK session, opens the dashboard.

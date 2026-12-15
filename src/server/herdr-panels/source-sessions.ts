@@ -1,7 +1,9 @@
 /**
  * The Sessions mod: Mission Control's work in three tabs (Running, Backlog, Residents), read
- * from the tree the Status mod keeps in Herdr's shared state. A row leads with its harness icon and
- * a state dot, then the title and a state pill, then one muted line of facts. A click there jumps to
+ * from the tree the Status mod keeps in Herdr's shared state. Running splits into what is in
+ * progress and what needs the person. A row leads with its harness icon, then the title with a
+ * spinner while it works (a hollow ring while idle), then one muted line of facts that opens with
+ * the state in colour when the person owes it attention. A click there jumps to
  * the task's terminal (a Herdr app terminal directly, any other through the daemon's focus route),
  * or opens the dashboard when the task has none. Under it, one line per pull
  * request the task opened (a click opens it in the browser), then its after-work run: a folded
@@ -25,6 +27,7 @@ export const SESSIONS_FILES: Readonly<Record<string, string>> = {
   "pr-merged.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 7.5v9"/><path d="M6 7.5c0 3 2.5 4.5 5.5 4.5h4"/></svg>\n`,
   "pr-closed.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M6 7.5v9"/><path d="M18 11v5.5"/><path d="M15.5 3.5l5 5M20.5 3.5l-5 5"/></svg>\n`,
   "arrow-down.svg": `<svg ${ICON}><path d="M12 4v15"/><path d="M7 14l5 5 5-5"/></svg>\n`,
+  "spinner.svg": `<svg ${ICON}><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>\n`,
   "plus.svg": `<svg ${ICON}><path d="M12 5v14"/><path d="M5 12h14"/></svg>\n`,
   "user.svg": `<svg ${ICON}><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>\n`,
 };
@@ -123,12 +126,24 @@ function placeOf(entry, now) {
   return [entry.repo, entry.task.branch, ageOf(entry.task, now), costOf(entry.task)].filter(Boolean).join(" · ");
 }
 
-// The one pill at a row's right end: what needs the person outranks what the worker is doing.
-// A task that is not running (a backlog entry) has none.
-function pillOf(task) {
-  if (needsYouMark(task)) return { text: task.label === "Needs you" ? "needs you" : task.label.toLowerCase(), attention: true };
-  if (task.label === "Running") return { text: task.status === "idle" ? "idle" : "working", attention: false };
-  return null;
+// The live mark at a row's right end: a spinner while the worker works, a hollow ring while it
+// idles. A task that waits on the person, or is not running (a backlog entry), has none: its
+// state is said once, in its facts line.
+function liveMark(task) {
+  if (task.label !== "Running") return null;
+  return task.status === "idle" ? "idle" : "working";
+}
+
+// The word that opens the facts line of a task that waits on the person, else null.
+const attentionLabel = (task) => (needsYouMark(task) ? task.label : null);
+
+// The Running tab in two groups: work in progress first, then what waits on the person, each in
+// the tab's own order, so live work is never buried under what stopped.
+function runningGroups(entries) {
+  return {
+    live: entries.filter((entry) => !needsYouMark(entry.task)),
+    needs: entries.filter((entry) => needsYouMark(entry.task)),
+  };
 }
 
 // The residents with a live run, and the ones free to run, each in the roster's order.
@@ -487,11 +502,33 @@ export default class MissionControlSessions extends View {
 
   // The harness icon with its state dot at the lower corner, ringed in the panel's colour so it
   // sits beside the icon rather than over it. A harness with no shipped icon gets a dot.
+  // A task row passes no colour: its live mark and facts line carry its state.
   badge(t, key, agent, color) {
     const path = iconOf(agent);
     return div().id("icon-" + key).relative().size(24).flex_none()
       .child(path ? image(path).size(18) : div().size(18).flex_none().text_color(t.dim).child("●"))
-      .child(div().absolute().bottom(0).right(0).size(10).rounded(5).border_2().border_color(t.surface).bg(color));
+      .when(Boolean(color), (el) => el.child(div().absolute().bottom(0).right(0).size(10).rounded(5).border_2().border_color(t.surface).bg(color)));
+  }
+
+  // A spinner in the working colour, turned natively; or a hollow ring while the worker idles.
+  liveIndicator(t, task, mark) {
+    if (mark === "working") {
+      return svg(ICON_DIR + "spinner.svg").id("working-" + task.id).size(14).flex_none().text_color(t.working).spin(900)
+        .accessibility_label("Working");
+    }
+    return div().id("idle-" + task.id).size(10).mr(2).flex_none().rounded(5).border_2().border_color(t.dim)
+      .accessibility_label("Idle");
+  }
+
+  // The muted facts line, opened by the state in colour when the person owes the task attention.
+  factsLine(t, entry) {
+    const label = attentionLabel(entry.task);
+    const place = placeOf(entry, Date.now());
+    if (!label) return div().truncate().text_size(11.5).text_color(t.dim).child(place);
+    return h_flex().id("facts-" + entry.task.id).min_w(0).gap(4).text_size(11.5).items_center()
+      .child(div().id("needs-" + entry.task.id).flex_none().font_medium().text_color(t.blocked).child(label))
+      .when(Boolean(place), (el) => el.child(div().flex_none().text_color(t.dim).child("·"))
+        .child(div().min_w(0).truncate().text_color(t.dim).child(place)));
   }
 
   // A small outlined word at a row's right end.
@@ -505,20 +542,19 @@ export default class MissionControlSessions extends View {
   row(t, entry, tree) {
     const task = entry.task;
     const needs = needsYouMark(task);
-    const pill = pillOf(task);
+    const mark = liveMark(task);
     const prs = Array.isArray(task.prs) ? task.prs : [];
     const hasPipeline = task.stages.length > 0;
     const unfolded = hasPipeline && isUnfolded(this.folds, task);
     const head = h_flex().id("task-" + task.id).py(4).pr(4).gap(8).items_start().rounded(8).cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.open(cx, task, tree))
-      .child(this.badge(t, task.id, task.agent, statusColor(t, task.status)))
+      .child(this.badge(t, task.id, task.agent, null))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().text_color(t.foreground).child(task.title))
-          .when(Boolean(pill), (el) => el.child(this.pill(t, (pill.attention ? "needs-" : "state-") + task.id, pill.text,
-            pill.attention ? t.blocked : statusColor(t, task.status)))))
-        .child(div().truncate().text_size(11.5).text_color(t.dim).child(placeOf(entry, Date.now()))));
+          .when(Boolean(mark), (el) => el.child(this.liveIndicator(t, task, mark))))
+        .child(this.factsLine(t, entry)));
     return h_flex().id("row-" + task.id).pr(8).py(8).gap(5).flex_none().items_stretch()
       .child(div().id("edge-" + task.id).w(3).flex_none().rounded(2).bg(needs ? t.blocked : t.surface))
       .child(v_flex().flex_1().min_w(0)
@@ -584,6 +620,21 @@ export default class MissionControlSessions extends View {
     return rows;
   }
 
+  // The Running tab: in progress, then what needs the person, each under its own heading.
+  runningRows(t, entries, tree) {
+    const groups = runningGroups(entries);
+    const rows = [];
+    if (groups.live.length > 0) {
+      rows.push(this.segment(t, "live", "In progress", groups.live.length));
+      rows.push(...ruled(t, "live", groups.live, (entry) => this.row(t, entry, tree)));
+    }
+    if (groups.needs.length > 0) {
+      rows.push(this.segment(t, "needs", "Needs you", groups.needs.length));
+      rows.push(...ruled(t, "needs", groups.needs, (entry) => this.row(t, entry, tree)));
+    }
+    return rows;
+  }
+
   // New resident: the profiles that are free to run, one click each. Back returns to the tab.
   picker(t, residents, tree) {
     const available = residentSegments(residents).available;
@@ -626,6 +677,7 @@ export default class MissionControlSessions extends View {
     let rows = [];
     if (this.picking) rows = this.picker(t, residents, tree);
     else if (this.tab === "residents") rows = this.residentRows(t, residents, tree);
+    else if (this.tab === "running") rows = this.runningRows(t, buckets.running, tree);
     else rows = ruled(t, this.tab, buckets[this.tab], (entry) => this.row(t, entry, tree));
     if (tree && rows.length === 0) rows.push(note(t, TABS.find((tab) => tab.id === this.tab).empty));
     return v_flex()

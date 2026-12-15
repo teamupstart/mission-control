@@ -49,7 +49,7 @@ function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>
   const notifier = new WorkflowRecoveryNotifier({
     registry: { getSession: (id: string) => (id === "session-1" ? { id, state: "idle", agentSessionId: "note-1" } : undefined) } as never,
     store: {
-      getRun: () => world.current.run,
+      getRunMetadata: () => world.current.run,
       getBinding: () => world.current.binding,
       claimRecoveryNote: (runId: string, phase: string, round: number) => store.claimRecoveryNote(runId, phase, round),
       recoveryNoteRecorded: (runId: string, phase: string, round: number) => store.recoveryNoteRecorded(runId, phase, round),

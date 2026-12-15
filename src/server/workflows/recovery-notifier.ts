@@ -56,7 +56,10 @@ export class WorkflowRecoveryNotifier {
       if (!this.enabled()) return;
       // Cheap reads first: publication runs on every state change of every run, and the full
       // detail is only worth building for a stopped run or one with a question still open.
-      const run = this.deps.store.getRun(runId);
+      // Metadata only: `getRun` also parses the run's frozen intent, which can be megabytes, and
+      // this runs on every publication of every run. The full detail is read below only when this
+      // evaluation can act on it.
+      const run = this.deps.store.getRunMetadata(runId);
       const binding = run ? this.deps.store.getBinding(run.bindingId) : null;
       if (!run) return;
       const sessionId = binding ? this.owningSession(binding) : null;

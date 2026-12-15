@@ -830,6 +830,21 @@ export function recoveryNoteText(choices: RecoveryChoices, workflowName: string)
     + " `recoveryChoices.ask`, and run only the move they choose. Do nothing else about this note.";
 }
 
+// `recoveryNoteText`'s fixed words, with the run's name, id and round left open.
+const RECOVERY_NOTE_SHAPE = new RegExp("^Mission Control note: your workflow run \"[\\s\\S]*\" \\(run [^\\s)]+\\)"
+  + " stopped in round \\d+ and offers (?:a recovery move|recovery moves)\\."
+  + " Read it with get_workflow_run;[\\s\\S]* Do nothing else about this note\\.$");
+
+/**
+ * Whether `text` is a note `recoveryNoteText` wrote, by its fixed wording around the run's name,
+ * id and round. Workflow context capture keeps such a turn out of the human decisions: the note
+ * reaches the session through the outbox, not as a workflow delivery, so it has no delivery
+ * receipt to identify its turn by.
+ */
+export function isRecoveryNoteText(text: string): boolean {
+  return RECOVERY_NOTE_SHAPE.test(text.trim());
+}
+
 /**
  * Whether a recovery request was made under an offer that has since changed.
  *

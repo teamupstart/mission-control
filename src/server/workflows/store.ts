@@ -451,6 +451,14 @@ const openRunStatuses = WORKFLOW_RUN_STATUSES.filter(workflowRunIsOpen);
 const latestSubmissionClause = "FROM workflow_submissions WHERE run_id = ? ORDER BY round DESC, segment DESC LIMIT 1";
 const runMetadataColumns = Object.keys(WorkflowRunMetadataRowSchema.shape).map(column => `r.${column}`).join(", ");
 
+/**
+ * A run's current round: the highest round among its submissions, 0 with none. The one rule
+ * behind a run summary's `round` and `WorkflowStore.currentRound`, so the two cannot disagree.
+ */
+function currentRoundSql(runId: string): string {
+  return `COALESCE((SELECT MAX(s.round) FROM workflow_submissions s WHERE s.run_id = ${runId}), 0)`;
+}
+
 // A summary intentionally selects no submission evidence or context. The newest submission
 // contributes only its identity and segment; attempts for the bounded result set are loaded
 // in one follow-up query instead of three reads per run.
@@ -472,9 +480,7 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          (SELECT MAX(a.sequence) FROM workflow_run_intent_adoptions a WHERE a.run_id = r.id)
            AS intent_adoption_sequence,
          d.id AS workflow_id, d.name AS workflow_name, v.version AS workflow_version,
-         COALESCE((
-           SELECT MAX(s.round) FROM workflow_submissions s WHERE s.run_id = r.id
-         ), 0) AS current_round,
+         ${currentRoundSql("r.id")} AS current_round,
          ls.id AS latest_submission_id,
          COALESCE(ls.segment, 0) AS latest_segment,
          CASE WHEN EXISTS (
@@ -9998,12 +10004,12 @@ export class WorkflowStore {
   }
 
   /**
-   * The run's current round as its summary reports it (`MAX(round)` of its submissions, 0 with
-   * none), read without opening a submission's payload.
+   * The run's current round as its summary reports it (`currentRoundSql`, the same expression),
+   * read without opening a submission's payload.
    */
   currentRound(runId: string): number {
     return this.transact(db => Number((db.prepare(
-      "SELECT COALESCE(MAX(round), 0) AS round FROM workflow_submissions WHERE run_id = ?",
+      `SELECT ${currentRoundSql("?")} AS round`,
     ).get(runId) as { round: number }).round));
   }
 

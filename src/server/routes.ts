@@ -6,7 +6,7 @@ import {
 import { PullRequestWritingUpdateSchema } from "@shared/pull-request-writing-source.ts";
 import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullRequestWriting } from "./skills/pull-request-policy.ts";
 import { voiceStateStore } from "./voice/state.ts";
-import { admitWorkStart } from "./voice/direct-answer-playback.ts";
+import { admitWorkStart, admitWorkUpdate } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -6339,10 +6339,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/mcp/spoken-reply", requireFeature(VOICE_SPOKEN_REPLIES_FLAG), async c => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, SpokenReplyInputSchema);
-    if (!parsed.ok) return parsed.res;
+    if (!parsed.ok) return c.json({ error: parsed.issues?.[0]?.message ?? parsed.error }, 400);
     const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     const identity = caller && registry.operatorReplyIdentity(caller);
     if (!caller || !identity) return c.json({ error: "A live registered caller is required." }, 403);
+    if (parsed.data.update) {
+      const { requestId, update } = parsed.data;
+      const admitted = admitWorkUpdate(registry, caller, identity, requestId, update);
+      if (admitted === "pending") return c.json({ error: "Checking the active request." }, 425);
+      if (!admitted) return c.json({ error: "No eligible new milestone. Continue work without repeating this update." }, 409);
+      return c.json({ instruction: "work-update", receipt: null });
+    }
     if (!parsed.data.final && parsed.data.kind !== "work") return c.json({ error: "Only work can announce a start." }, 409);
     const session = registry.getSession(caller);
     if (!parsed.data.final) {
@@ -10569,15 +10576,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     submit(turn, queued) {
       const session = turn.sessionId && registry.getSession(turn.sessionId);
       if (!session || !pendingTurns || registry.operatorReplyIdentity(session.id) !== turn.identity) return "failed";
-      const waiting = session.state !== "idle" || session.pendingTurns.length > 0;
       const result = pendingTurns.submitSpoken(session.id, turn.utterance.text, turn.utterance.id, id => {
         queued(id);
         registry.voiceRouter?.trackConversation(session, turn.utterance, id);
       }, "conversation");
       if (!result.pendingTurn) return "failed";
-      // Leave questions and tool receipts with their owners. Conversation cannot answer them.
-      if (registry.hasPendingReviewCall(session.id)) return "blocked";
-      return waiting ? "queued" : "sent";
+      // Only the outbox knows whether this busy turn can steer or must wait.
+      return "accepted";
     },
   });
 

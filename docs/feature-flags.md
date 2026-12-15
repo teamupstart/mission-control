@@ -81,7 +81,9 @@ card is eligible only while the preview is on. Dismissing it keeps it hidden.
 
 The preview needs Voice addressing, Spoken inbox
 announcements, playback, an available speaker and a connected Push-to-talk listener.
-While connected, holds bypass dictation and the send countdown. Turning off the preview
+While connected, holds bypass dictation and the send countdown. The active session can
+receive a live steer when supported and announce work milestones. Switching the preview
+off restores ordinary spoken delivery and announcement preferences. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
 the written transcript and inbox items in place. Turning it on again requires a new start.
 See [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview).

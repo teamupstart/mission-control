@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { CONVERSATION_TEXT_MAX_LENGTH, SessionControlActionSchema, type SessionControlAction } from "../src/shared/protocol.ts";
 import type { Session, SessionGoal, SessionQueue } from "../src/shared/types.ts";
 import type { SessionRequestAnswer } from "../src/server/harness/types.ts";
+import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
@@ -1499,7 +1500,7 @@ test("starting a conversation cancels an armed spoken send and prevents submissi
   assert.equal(router.heard.list().find(entry => entry.id === id)?.outcome, "cancelled");
 });
 
-async function authenticatedConversation(t: import("node:test").TestContext) {
+async function authenticatedConversation(t: import("node:test").TestContext, refuse?: (job: AnnouncementJob) => boolean) {
   const { conversationRequest } = await import("./helpers/conversation-request.ts");
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { voiceStateStore } = await import("../src/server/voice/state.ts");
@@ -1522,7 +1523,10 @@ async function authenticatedConversation(t: import("node:test").TestContext) {
   const requestId = randomUUID();
   const text = "Did CI pass?";
   const lines: string[] = [];
-  t.mock.method(voiceStateStore.speech, "open", (_purpose: string, words: string, _card: null, job?: import("../src/server/voice/speech.ts").AnnouncementJob) => {
+  let lastJob: AnnouncementJob | undefined;
+  t.mock.method(voiceStateStore.speech, "open", (_purpose: string, words: string, _card: null, job?: AnnouncementJob) => {
+    if (job && refuse?.(job)) return null;
+    lastJob = job;
     lines.push(job?.render() ?? words);
     return { id: randomUUID() };
   });
@@ -1565,8 +1569,162 @@ async function authenticatedConversation(t: import("node:test").TestContext) {
     assert.deepEqual(finals, [written]);
     assert.equal(call.hasGrant(sessionId, requestId), false);
   };
-  return { requestId, propose, finish, playback: () => lines.slice(before) };
+  const postWork = (fields: object) => f.request("/mcp/spoken-reply", {
+    requestId, kind: "work", final: false, ...fields,
+  }, auth);
+  const beginCycle = () => {
+    f.registry.applyDriverEvent(sessionId, { kind: "state", state: "working", activity: null });
+    call.delivered(sessionId, requestId, f.registry.getSession(sessionId)!.workCycle!.generation);
+  };
+  const startWork = async () => {
+    beginCycle();
+    assert.equal((await postWork({})).status, 200);
+  };
+  return { requestId, propose, finish, playback: () => lines.slice(before), postWork, beginCycle, startWork, append, userId,
+    latestJob: () => lastJob, call, session: () => f.registry.getSession(sessionId)! };
 }
+
+for (const path of ["start", "milestone", "final staging", "final playback"]) {
+  test(`an unconfirmed SDK read without a delivery notification blocks ${path}`, async t => {
+    const { call, session, requestId, beginCycle, postWork, playback, propose } = await authenticatedConversation(t);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    beginCycle();
+    const written = "All checks passed.\n\n<spoken>CI passed.</spoken>";
+    if (path === "milestone") assert.equal((await postWork({})).status, 200);
+    if (path === "final playback") assert.equal((await propose(written)).status, 200);
+    const before = playback();
+    call.awaitRead(session().id, requestId, () => "unconfirmed");
+    if (path === "final playback") {
+      let filed = 0;
+      call.final(session().id, requestId, call.current!.identity, written, {
+        cue: "", file() { filed++; }, wait() {}, tail: () => null, handedOff() {}, settled() {},
+      });
+      assert.equal(filed, 1);
+    } else {
+      const response = path === "start" ? await postWork({}) : path === "milestone" ?
+        await postWork({ update: { event: "progress", milestone: "compiled", spoken: "<spoken>CI passed.</spoken>" } }) :
+        await propose(written);
+      assert.equal(response.status, 409);
+    }
+    assert.deepEqual(playback(), before);
+  });
+}
+
+test("an authenticated work-start receipt speaks before the state timer and the timer cannot repeat it", async t => {
+  const { beginCycle, postWork, playback, latestJob, call } = await authenticatedConversation(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  beginCycle();
+  assert.deepEqual(playback(), []);
+  const receipt = await postWork({});
+  assert.equal(receipt.status, 200);
+  assert.deepEqual(await receipt.json(), { instruction: "work-started", receipt: null });
+  assert.deepEqual(playback(), ["I’m on it."]);
+  const start = latestJob()!;
+  assert.equal(start.conversation, call.epoch);
+  assert.equal(start.checkHandoff?.(), true);
+  start.handedOff?.();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(playback(), ["I’m on it."]);
+});
+
+test("a refused authenticated work start reaches handoff once when the state timer fires", async t => {
+  let available = false;
+  const offers: string[] = [];
+  const { startWork, playback, latestJob, call, session, requestId } = await authenticatedConversation(t, job => {
+    if (job.render() !== "I’m on it.") return false;
+    offers.push(job.eventKey);
+    return !available;
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const epoch = call.epoch;
+  await startWork();
+  const generation = session().workCycle!.generation;
+  assert.equal(offers.length, 1);
+  assert.deepEqual(playback(), []);
+
+  available = true;
+  t.mock.timers.tick(1199);
+  assert.deepEqual(playback(), []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(playback(), ["I’m on it."]);
+  const start = latestJob()!;
+  assert.equal(start.conversation, epoch);
+  assert.deepEqual(call.replyEligibility(session().id, requestId), { status: "eligible", generation });
+  assert.equal(session().workCycle?.generation, generation);
+  assert.ok(session().workCycle?.active);
+  assert.equal(start.checkHandoff?.(), true);
+  start.handedOff?.();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(offers, [start.eventKey, start.eventKey]);
+  assert.deepEqual(playback(), ["I’m on it."]);
+});
+
+for (const cue of ["work start", "milestone"]) {
+  test(`a queued ${cue} loses native attribution at handoff while the same call and work cycle stay active`, async t => {
+    const { startWork, postWork, append, userId, latestJob, call, session, requestId } = await authenticatedConversation(t);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await startWork();
+    const generation = session().workCycle!.generation;
+    if (cue === "milestone") {
+      const update = { event: "progress", milestone: "compiled", spoken: "<spoken>The compiler checks passed.</spoken>" };
+      assert.equal((await postWork({ update })).status, 200);
+    }
+    const job = latestJob()!;
+    assert.equal(job.render(), cue === "milestone" ? "The compiler checks passed." : "I’m on it.");
+    assert.equal(job.checkHandoff?.(), true);
+
+    append({ type: "user", uuid: randomUUID(), parentUuid: userId, message: { role: "user", content: "Check the logs too." } });
+    assert.equal(call.epoch, job.conversation);
+    assert.deepEqual(call.replyEligibility(session().id, requestId), { status: "eligible", generation });
+    assert.equal(session().workCycle?.generation, generation);
+    assert.ok(session().workCycle?.active);
+    assert.ok(job.valid(), "the conversation and work cycle still permit playback");
+    assert.equal(job.checkHandoff?.(), false, "the newer native input superseded the queued request");
+    if (cue === "work start") {
+      t.mock.timers.tick(1199);
+      assert.equal(latestJob(), job);
+      t.mock.timers.tick(1);
+      const stateStart = latestJob()!;
+      assert.notEqual(stateStart.eventKey, job.eventKey);
+      assert.equal(stateStart.render(), "I’m on it.");
+      assert.equal(stateStart.conversation, call.epoch);
+      assert.equal(session().workCycle?.generation, generation);
+      assert.deepEqual([job, stateStart].map(start => start.checkHandoff?.()), [false, true]);
+      stateStart.handedOff?.();
+      t.mock.timers.tick(2000);
+      assert.equal(latestJob(), stateStart);
+      assert.equal(job.checkHandoff?.(), false);
+    }
+  });
+}
+
+test("authenticated work update rejects mixed final fields (400), retries attribution (425), speaks once (200) and refuses duplicates (409)", async t => {
+  const { postWork, startWork, append, userId, playback } = await authenticatedConversation(t);
+  await startWork();
+  const before = playback();
+  const update = { event: "progress", milestone: "build", spoken: "<spoken>The build passed.</spoken>" };
+  const mixed = await postWork({ update, writtenAnswer: "The full answer." });
+  assert.equal(mixed.status, 400);
+  assert.deepEqual(await mixed.json(), { error: "A work update must stand alone with final false." });
+  assert.deepEqual(playback(), before);
+  // More than one scan page. The first check cannot yet rule out a later input.
+  let parentUuid = userId;
+  for (let i = 0; i < 80; i++) {
+    const uuid = randomUUID();
+    append({ type: "assistant", uuid, parentUuid, message: { role: "assistant", content: "x".repeat(8192) } });
+    parentUuid = uuid;
+  }
+  const pending = await postWork({ update });
+  assert.equal(pending.status, 425);
+  assert.deepEqual(await pending.json(), { error: "Checking the active request." });
+  assert.deepEqual(playback(), before);
+  const accepted = await postWork({ update });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { instruction: "work-update", receipt: null });
+  assert.deepEqual(playback(), [...before, "The build passed."]);
+  assert.equal((await postWork({ update })).status, 409);
+  assert.deepEqual(playback(), [...before, "The build passed."]);
+});
 
 test("authenticated conversation staging rejects a missing writtenAnswer without staging or playback and accepts the exact prose on retry", async t => {
   const { openDb } = await import("../src/server/db.ts");

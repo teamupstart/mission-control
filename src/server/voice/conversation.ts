@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { awaitsOperator } from "@shared/session.ts";
+import type { Session } from "@shared/types.ts";
+import { ConversationWork, type WorkCue } from "./conversation-work.ts";
 import { canMessage } from "@shared/pane.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, speechSafeTopic } from "@shared/voice-announcements.ts";
 import type { ConversationMutation, VoiceConversation, VoiceState } from "@shared/voice.ts";
@@ -32,29 +35,58 @@ export interface ConversationPorts {
   operatorName(): string;
   hostNowUs(): number;
   publish(): void;
-  speech(): Pick<VoiceSpeechManager, "open" | "stopAll">;
-  submit(turn: ConversationTurn, queued: (id: string) => void): "sent" | "queued" | "blocked" | "failed";
+  speech(): Pick<VoiceSpeechManager, "open" | "stopAll"> & Partial<Pick<VoiceSpeechManager, "revalidate">>;
+  submit(turn: ConversationTurn, queued: (id: string) => void): "accepted" | "sent" | "failed";
   retract(): void;
 }
 
 const FAILURE = "I couldn’t get a spoken answer.";
+
+type ScanRead = () => ReturnType<Registry["queuedSpokenRead"]>;
+type ReplyEligibility = { status: "eligible"; generation: number | undefined } | { status: "pending" | "unconfirmed" };
+
+interface QueueNotice {
+  held(): boolean;
+  handedOff: boolean;
+  retry?: ReturnType<typeof setTimeout>;
+}
 
 /** The call, not the session lifetime, owns all speech permissions. Nothing here survives restart. */
 export class VoiceConversationCoordinator {
   readonly input = new ConversationListener();
   private generation: string = randomUUID();
   private target: Readonly<Target> | null = null;
-  private readonly requests = new Map<string, { retry?: ReturnType<typeof setTimeout> }>();
+  private readonly requests = new Map<string, {
+    retry?: ReturnType<typeof setTimeout>; steerCycle?: number; deliveredCycle?: number;
+    scanRead?: ScanRead;
+    notice?: QueueNotice; uncertain?: boolean;
+  }>();
+  readonly work: ConversationWork;
   private readonly observers = new Set<(event: PlaybackObservation) => void>();
   private unsubscribe?: () => void;
   private transitioning = false;
   private available = false;
 
-  constructor(private readonly ports: ConversationPorts) {}
+  constructor(private readonly ports: ConversationPorts) {
+    this.work = new ConversationWork({
+      session: () => this.target ? ports.registry.getSession(this.target.sessionId) : undefined,
+      speak: cue => !!this.target && this.say(this.target, cue.line, cue.key, { cue }),
+      correcting: generation => [...this.requests.values()].some(request =>
+        request.deliveredCycle === generation && !!request.retry),
+      refresh: () => ports.speech().revalidate?.(),
+      now: () => Date.now(),
+    });
+  }
 
   private watchTarget() {
     this.unsubscribe ??= this.ports.registry.subscribe(event => {
       if (!this.target) return;
+      if (event.type === "session_upsert" && event.session.id === this.target.sessionId) {
+        this.revalidate();
+        const live = this.target && this.ports.registry.getSession(this.target.sessionId);
+        if (live) this.work.changed(live);
+        return;
+      }
       if (event.type === "session_remove" && event.id === this.target.sessionId) this.retire();
       else if (event.type === "session_upsert" || event.type === "voice_roster" || event.type === "resident_run_upsert" || event.type === "resident_run_remove") this.revalidate();
     });
@@ -105,8 +137,12 @@ export class VoiceConversationCoordinator {
     this.target = null;
     this.generation = next?.generation ?? randomUUID();
     this.input.retire(this.ports.hostNowUs());
-    for (const request of this.requests.values()) clearTimeout(request.retry);
+    for (const request of this.requests.values()) {
+      clearTimeout(request.retry);
+      clearTimeout(request.notice?.retry);
+    }
     this.requests.clear();
+    this.work.detach();
     try {
       this.ports.speech().stopAll();
       if (next) {
@@ -151,6 +187,7 @@ export class VoiceConversationCoordinator {
     const who = speechSafeTopic(sign, 4);
     const status = session.state === "working" ? "I’m working." : "I’m here.";
     this.say(target, who ? who + " here. " + (session.state === "working" ? status : "Ready to listen.") : status);
+    if (this.target === target) this.work.attach(identity, session);
     return null;
   }
 
@@ -171,27 +208,104 @@ export class VoiceConversationCoordinator {
       return true;
     }
     if (!target) return false;
-    let committed = false;
+    let committed: string | undefined;
     const queued = (id: string) => {
-      committed = true;
-      if (this.target !== target) return;
+      committed = id;
+      if (this.target !== target || this.requests.has(id)) return;
       // Only a committed follow-up supersedes an outstanding correction.
       for (const [previous, request] of this.requests) if (request.retry) this.forget(previous);
       if (this.requests.size >= 128) this.forget(this.requests.keys().next().value!);
-      this.requests.set(id, {});
+      const session = this.ports.registry.getSession(target.sessionId);
+      const cycle = session?.workCycle;
+      this.requests.set(id, {
+        steerCycle: session?.state === "working" && cycle?.active ? cycle.generation : undefined,
+      });
     };
     let outcome;
     try { outcome = this.ports.submit(turn, queued); }
-    catch { outcome = committed ? "queued" : "failed"; }
-    if (outcome === "queued") this.say(target, "Your message is queued.");
-    if (outcome === "blocked") this.say(target, "Message queued. Answer the question in your inbox.");
+    catch { outcome = committed ? "accepted" : "failed"; }
     if (outcome === "failed") this.say(target, "I couldn’t send that message.");
-    return committed;
+    return committed !== undefined;
   }
 
-  private forget(id: string) {
-    clearTimeout(this.requests.get(id)?.retry);
+  canSteer(session: Session, id: string): boolean {
+    const cycle = session.workCycle;
+    return session.state === "working" && !!cycle?.active && !awaitsOperator(session) &&
+      this.requests.get(id)?.steerCycle === cycle.generation && this.hasGrant(session.id, id);
+  }
+
+  /** The outbox owns native matching. A reply can arrive between its polls. */
+  awaitRead(sessionId: string, id: string, scan: ScanRead) {
+    const request = this.requests.get(id);
+    if (request && this.hasGrant(sessionId, id)) request.scanRead = scan;
+  }
+
+  /** No live grant leaves ordinary reply policy in charge. A queued read
+   * decides eligibility directly, independently of receipt publication. */
+  replyEligibility(sessionId: string, id: string): ReplyEligibility | undefined {
+    const request = this.requests.get(id);
+    if (!request || !this.hasGrant(sessionId, id)) return;
+    if (request.uncertain) return { status: "unconfirmed" };
+    const read = request.scanRead?.() ?? request.deliveredCycle;
+    if (read === "pending" || read === "unconfirmed") return { status: read };
+    return { status: "eligible", generation: read };
+  }
+
+  delivered(sessionId: string, id: string, generation: number) {
+    const request = this.requests.get(id);
+    if (!request || !this.hasGrant(sessionId, id)) return;
+    clearTimeout(request.notice?.retry);
+    request.scanRead = undefined;
+    request.deliveredCycle = generation;
+  }
+
+  deliveryStatus(sessionId: string, id: string, status: "failed" | "uncertain") {
+    const request = this.requests.get(id);
+    const target = this.target;
+    if (!request || !target || !this.hasGrant(sessionId, id)) return;
+    if (status === "failed") {
+      this.forget(id);
+      this.say(target, "I couldn’t send that message.");
+    } else if (status === "uncertain") {
+      if (request.uncertain) return;
+      clearTimeout(request.notice?.retry);
+      request.scanRead = undefined;
+      request.uncertain = true;
+      this.say(target, "I couldn’t confirm delivery. Check the session before sending again.");
+    }
+  }
+
+  queueNotice(sessionId: string, id: string, status: "queued" | "blocked", held: () => boolean) {
+    const request = this.requests.get(id);
+    const target = this.target;
+    if (!request || !target || target.sessionId !== sessionId || request.uncertain || request.deliveredCycle !== undefined) return;
+    // The hold can change before handoff. Retire the old offer permanently,
+    // even if the row later returns to the original hold reason.
+    if (request.notice?.handedOff || request.notice?.held() || !held()) return;
+    clearTimeout(request.notice?.retry);
+    const notice: QueueNotice = { held, handedOff: false };
+    request.notice = notice;
+    const current = (handoff: boolean) => {
+      if (this.requests.get(id) !== request || request.notice !== notice) return false;
+      // A native read can retire the wait before its consuming cycle is
+      // published. Refresh only at handoff, then ask the outbox again.
+      if (handoff) request.scanRead?.();
+      return !request.uncertain && request.deliveredCycle === undefined && held();
+    };
+    const line = status === "blocked" ? "Message queued. Check your inbox." : "Your message is queued.";
+    const key = "conversation:" + randomUUID();
+    const offer = () => this.say(target, line, key, { current, handedOff: () => { notice.handedOff = true; } });
+    // Both offers and their audio handoffs must still describe this request.
+    if (!offer()) notice.retry = setTimeout(offer, 250).unref();
+  }
+
+  private forget(id: string, admitted = false, generation?: number) {
+    const request = this.requests.get(id);
+    clearTimeout(request?.retry);
+    clearTimeout(request?.notice?.retry);
     this.requests.delete(id);
+    const cycle = generation ?? request?.deliveredCycle;
+    if (cycle !== undefined && (admitted || request?.retry)) this.work.settleAnswer(cycle, admitted);
   }
 
   hasGrant(sessionId: string, requestId: string): boolean {
@@ -210,25 +324,34 @@ export class VoiceConversationCoordinator {
     if (!target || !request || request.retry || !this.hasGrant(sessionId, id) || conversationBlock(proposed)) return false;
     request.retry = setTimeout(() => {
       if (this.requests.get(id) !== request) return;
-      this.forget(id);
-      this.say(target, FAILURE, announcementKey.final(target.sourceKey, id));
+      this.final(sessionId, id, target.identity, null, null);
     }, 30_000).unref();
+    if (request.deliveredCycle !== undefined) this.work.correctionStarted(request.deliveredCycle);
     return true;
   }
 
   final(sessionId: string, id: string, identity: string, verifiedText: string | null, filing: ReplyFiling | null, stagedAt = Date.now()) {
     const target = this.target;
-    if (!target || identity !== target.identity || !this.hasGrant(sessionId, id)) return filing?.file();
-    this.forget(id);
+    if (!target || identity !== target.identity) return filing?.file();
+    const eligibility = this.replyEligibility(sessionId, id);
+    if (eligibility?.status !== "eligible") return filing?.file();
+    const { generation } = eligibility;
+    // Several requests can share a turn. An admitted final or a handed-off
+    // neutral cue owns its one spoken outcome. Keep later replies in writing.
+    if (generation !== undefined && this.work.hasOutcome(generation)) {
+      this.forget(id);
+      return filing?.file();
+    }
     const line = verifiedText && conversationBlock(verifiedText);
     const key = announcementKey.final(target.sourceKey, id);
-    if (!line) {
-      filing?.file();
-      this.say(target, FAILURE, key);
-      return;
-    }
-    filing?.wait();
-    if (!this.say(target, line, key, filing, stagedAt)) filing?.file();
+    if (line) filing?.wait();
+    else filing?.file();
+    const admitted = this.say(target, line || FAILURE, key, {
+      filing: line ? filing : null, at: line ? stagedAt : Date.now(),
+      unplayed: generation === undefined ? undefined : () => this.work.answerUnplayed(generation),
+    });
+    if (line && !admitted) filing?.file();
+    this.forget(id, admitted, generation);
   }
 
   observe(listener: (event: PlaybackObservation) => void) {
@@ -236,10 +359,15 @@ export class VoiceConversationCoordinator {
     return () => this.observers.delete(listener);
   }
 
-  private say(target: Readonly<Target>, text: string, eventKey = "conversation:" + randomUUID(), filing?: ReplyFiling | null, at = Date.now()) {
+  private say(target: Readonly<Target>, text: string, eventKey = "conversation:" + randomUUID(),
+    { filing, at = Date.now(), cue, current, handedOff, unplayed }: {
+      filing?: ReplyFiling | null; at?: number; cue?: WorkCue; current?: (handoff: boolean) => boolean; handedOff?: () => void;
+      unplayed?: () => void;
+    } = {}) {
     // Freshness gates the first start. Retried fetches still require the same live conversation.
     let started = false;
-    const valid = () => (started || Date.now() - at < ANNOUNCEMENT_FRESH_MS) && this.valid(target);
+    const valid = (handoff = false) => (started || Date.now() - at < ANNOUNCEMENT_FRESH_MS) && this.valid(target) &&
+      (!cue || cue.valid()) && (!current || current(handoff));
     if (!valid()) return false;
     const generation = target.generation;
     const report = (jobId: string, outcome: PlaybackObservation["outcome"]) => {
@@ -248,15 +376,26 @@ export class VoiceConversationCoordinator {
     };
     let jobId = "";
     const job = this.ports.speech().open("announcement", "", null, {
-      conversation: generation, eventKey, priority: "interactive", kind: "reply",
+      conversation: generation, eventKey, priority: cue ? "background" : "interactive", kind: cue?.need ? "needs-you" : cue ? "update" : "reply",
       speaker: target.sourceKey, voice: { engine: "neural", id: target.voiceId },
-      valid, checkHandoff: valid, render: () => text,
-      handedOff: () => filing?.handedOff("takeaway"),
+      valid, checkHandoff: () => valid(true) && (cue?.ready?.() ?? true), render: () => text,
+      handedOff: () => {
+        unplayed = undefined;
+        handedOff?.();
+        cue?.handedOff?.();
+        filing?.handedOff("takeaway");
+      },
       playbackStarted: id => {
         started = true;
         report(id, "started");
       },
-      settled: outcome => { filing?.settled(outcome); report(jobId, outcome); },
+      settled: outcome => {
+        // Preparation can settle inside open(). Finish recording admission first.
+        if (unplayed) queueMicrotask(() => { if (this.target === target) unplayed?.(); });
+        cue?.settled?.();
+        filing?.settled(outcome);
+        report(jobId, outcome);
+      },
     });
     jobId = job?.id ?? "";
     return !!job;

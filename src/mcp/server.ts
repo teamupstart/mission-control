@@ -1405,7 +1405,7 @@ server.registerTool(
   {
     title: "Identify the final reply to a delivered operator message",
     description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
-    inputSchema: SpokenReplyInputSchema.shape,
+    inputSchema: SpokenReplyInputSchema,
   },
   async (input, call) => {
     const deadline = AbortSignal.timeout(16_000);
@@ -1421,6 +1421,7 @@ server.registerTool(
     const decision = SpokenReplyOutcomeSchema.safeParse(body);
     if (!decision.success) return textResult("Unrecognized spoken reply instruction.", true);
     switch (decision.data.instruction) {
+      case "work-update": return textResult("Continue the current work. This update does not replace the final reply.");
       case "work-started": return textResult("Continue the task and report its final reply as usual.");
       case "ordinary": return textResult("Write your full final answer as usual.");
       case "exact-prose": {

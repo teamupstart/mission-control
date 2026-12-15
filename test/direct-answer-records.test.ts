@@ -1891,3 +1891,49 @@ test("an unstaged final settles only inside its window, alone, and survives a wo
   assert.deepEqual({ ...row }, { request_record_id: late + "-request", final_record_id: null });
   assert.deepEqual(finals.map(f => f.requestId), [started, firstRead]);
 });
+
+test("ordinary work without a conversation grant admits a milestone only when delivered strictly after completion", async t => {
+  const { recordWorkStart, liveWorkRequest } = await import("../src/server/voice/direct-answer-records.ts");
+  const { session, identity, append, deliver } = await nativeReplyFixture("claude");
+  const deliveredAt = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: deliveredAt });
+  const id = "ordinary-work-before-call";
+  const prompt = deliver(id, "explicit", "Check the build");
+  append({ type: "user", uuid: id, parentUuid: null, message: { role: "user", content: prompt } });
+  session.state = "working";
+  session.stateConfirmed = true;
+  assert.ok(recordWorkStart(session, identity, id));
+  const eligible = (completedAt: number) => {
+    session.workCycle = { generation: 3, active: true, logicalKey: session.agentSessionId!, updatedAt: deliveredAt + 2, completedAt };
+    return liveWorkRequest(session, identity, id, false);
+  };
+  assert.equal(eligible(deliveredAt + 1), false, "delivered one millisecond before completion");
+  assert.equal(eligible(deliveredAt), false, "delivery at the cutoff belongs to the completed turn");
+  assert.equal(eligible(deliveredAt - 1), true, "delivered one millisecond after completion");
+});
+
+for (const agent of ["claude", "codex", "pi"] as const) {
+  test(`${agent}: a live conversation milestone requires current native work and never consumes a final`, async () => {
+    const { recordWorkStart, liveWorkRequest } = await import("../src/server/voice/direct-answer-records.ts");
+    const { session, identity, append, deliver, stage } = await nativeReplyFixture(agent);
+    const id = "milestone-" + agent;
+    const prompt = deliver(id, "conversation", "Check the build");
+    session.state = "working";
+    session.stateConfirmed = true;
+    session.workCycle = { generation: 3, active: true, logicalKey: session.agentSessionId!, updatedAt: Date.now(), completedAt: null };
+    const ready = () => liveWorkRequest(session, identity, id, true);
+    assert.equal(ready(), false);
+    if (agent === "claude") append({ type: "attachment", uuid: id, attachment: { type: "queued_command", commandMode: "prompt", prompt } });
+    else if (agent === "codex") {
+      append({ type: "event_msg", payload: { type: "task_started", turn_id: id } });
+      append({ type: "event_msg", payload: { type: "user_message", turn_id: id, message: prompt } });
+    } else append({ type: "message", id, parentId: null, message: { role: "user", content: prompt } });
+    assert.ok(recordWorkStart(session, identity, id));
+    assert.equal(liveWorkRequest(session, identity, id, false), false);
+    assert.equal(liveWorkRequest(session, "foreign", id, true), false);
+    assert.equal(ready(), true);
+    assert.equal(ready(), true, "rechecking before handoff is safe");
+    assert.ok(stage(id, undefined, "The full result.", "work"));
+    assert.equal(ready(), false, "an update cannot follow the final proposal");
+  });
+}

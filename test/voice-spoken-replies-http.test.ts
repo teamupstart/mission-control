@@ -37,7 +37,7 @@ import { VOICE_CAPTURE_END_HEADER, VOICE_CAPTURE_START_HEADER, VOICE_CONVERSATIO
   VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VOICE_SPEECH_START_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_INSTANCE_HEADER } from "../src/shared/voice-speech.ts";
 import { VoiceUtteranceSchema } from "../src/shared/voice-routing.ts";
-import { SPEAKER_VOICE_IDS, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
+import { ANNOUNCEMENT_FRESH_MS, announcementKey, SPEAKER_VOICE_IDS, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_SPEECH_NEURAL_VOICES } from "../src/shared/voice-models.ts";
 
 Object.assign(process.env, fixtureSupervisorEnv);
@@ -890,18 +890,29 @@ async function playingFinchReply(t: TestContext) {
   const greetingId = await playNext("Finch here. Ready to listen.");
   assert.equal((await player.event(greetingId, "ended")).status, 200);
 
+  const { listener, voiceId, identity } = admitFinchFinal(store, sessionId);
+  const replyId = await playNext("CI passed.");
+  assert.notEqual(replyId, greetingId);
+  assert.equal(synthesized.at(-1)?.voice, voiceId);
+  assert.deepEqual(conversation(), connected);
+  return { ...fixture, connected, listener, voiceId, identity, replyId };
+}
+
+function admitFinchFinal(store: VoiceStateStore, sessionId: string) {
   const call = store.conversation!;
   const { listener, voiceId, identity } = call.current!;
   const requestId = randomUUID();
   const text = "Did CI pass?";
   const utterance = VoiceUtteranceSchema.parse({ id: requestId, text, backend: "fluidaudio", capturedAt: Date.now() });
   const press = voiceHostTimeUs();
-  const turn = call.input.complete(press, press, utterance, listener, connected.generation, call.current);
+  const turn = call.input.complete(press, press, utterance, listener, call.epoch, call.current);
   assert.ok(turn && call.accept(turn, null));
   const queued = createPendingTurn({ noteKey: sessionId, id: requestId, text, spokenWords: text, now: Date.now(),
     operatorTarget: { sessionId, answerPolicy: "conversation" } });
   const delivery = claimNextPendingTurn(sessionId, Date.now(), queued, words => words)!;
   retireDeliveredPendingTurnKey(requestId, delivery.revision, Date.now(), null, sessionId, identity);
+  const cycle = registry.getSession(sessionId)?.workCycle;
+  if (cycle?.active) call.delivered(sessionId, requestId, cycle.generation);
   const writtenAnswer = "All four checks passed.\n\n<spoken>CI passed.</spoken>";
   const receipt = stageWrittenReply(sessionId, identity, { requestId, kind: "information", final: true,
     takeaway: "CI passed.", writtenAnswer }, null, null, call)?.receipt;
@@ -912,12 +923,42 @@ async function playingFinchReply(t: TestContext) {
   assert.equal(bindWrittenReply(identity, native), requestId);
   admitWrittenAnswer(registry, sessionId, requestId, "receipt",
     { recordId: native.id, text: parseWrittenReply(native.text)!.answer }, undefined, () => store.conversation);
-  const replyId = await playNext("CI passed.");
-  assert.notEqual(replyId, greetingId);
-  assert.equal(synthesized.at(-1)?.voice, voiceId);
-  assert.deepEqual(conversation(), connected);
-  return { ...fixture, connected, listener, voiceId, identity, replyId };
+  return { listener, voiceId, identity, requestId };
 }
+
+test("a supervised listener hears one neutral outcome when a verified final expires before audio handoff", async t => {
+  const { store, player, synthesized, sessionId, sourceKey, conversation, start, playNext } =
+    await conversationRig(t, (turn, queued) => { queued(turn.utterance.id); return "accepted"; });
+  await start();
+  const connected = conversation();
+  const greeting = await playNext("Finch here. Ready to listen.");
+  // Advance wall time for speech freshness without expiring the monotonic listener lease.
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  registry.applyDriverEvent(sessionId, { kind: "state", state: "working", activity: null });
+  const cycle = registry.getSession(sessionId)!.workCycle!;
+  assert.ok(cycle.active);
+  const { requestId } = admitFinchFinal(store, sessionId);
+  const key = announcementKey.final(sourceKey, requestId);
+  assert.equal(announcementClaims.admit(key), false, "the verified final already owns a speech claim");
+  assert.equal(announcementClaims.handedOff(key), false);
+  registry.applyDriverEvent(sessionId, { kind: "turn_done", usage: null });
+  t.mock.timers.tick(ANNOUNCEMENT_FRESH_MS + 1);
+  assert.equal(store.speech.live?.id, greeting);
+  assert.equal((await player.event(greeting, "ended")).status, 200);
+  await flush();
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.equal(announcementClaims.handedOff(key), false);
+  assert.deepEqual(conversation(), connected);
+  assert.deepEqual(synthesized.map(line => line.text), ["Finch here. Ready to listen.", "My turn has ended."]);
+  const outcome = await playNext("My turn has ended.");
+  assert.equal((await player.event(outcome, "ended")).status, 200);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal((await player.poll()).speak, null);
+  assert.equal(synthesized.length, 2);
+  assert.deepEqual(conversation(), connected);
+});
 
 test("manual Play of a stored reply leaves Finch's verified audio intact and succeeds only on a fresh request after hangup", async t => {
   const { store, player, synthesized, conversation, connected, sessionId, replyId, put, playNext } = await playingFinchReply(t);

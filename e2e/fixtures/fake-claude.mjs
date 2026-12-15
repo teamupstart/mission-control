@@ -2647,7 +2647,10 @@ rl.on("line", (line) => {
     const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe");
     const userRecord = frame.uuid ? { uuid: frame.uuid } : {};
     if (workProbe) userRecord.parentUuid = null;
-    const userId = openTurn?.probeSteer ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
+    const liveBuild = openTurn && prompt.includes("live fixture build status") && prompt.includes("Push-to-talk conversation.");
+    const milestoneOnly = liveBuild && prompt.includes("milestone only");
+    if (liveBuild && !milestoneOnly) clearInterval(openTurn.timer);
+    const userId = openTurn?.probeSteer || liveBuild ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
     if (prompt.startsWith("Wait for the probe steer")) {
       openTurn = { prompts: [], probeSteer: true };
       return;
@@ -2669,11 +2672,22 @@ rl.on("line", (line) => {
     }
     const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
     if (spokenRequest && prompt.includes("Push-to-talk conversation.") && prompt.includes("fixture build status")) {
-      beginHeldTurn(withMissionMcp(async request => {
+      const report = withMissionMcp(async request => {
         const line = prompt.includes("second fixture") ? "The second build passed." : "The build passed.";
+        if (liveBuild) {
+          const send = async update => (await request("tools/call", { name: "spoken_reply", arguments: {
+            requestId: spokenRequest[1], kind: "work", final: false, update,
+          } })).result;
+          const update = { event: "progress", milestone: "compiler-passed", spoken: "<spoken>The compiler checks passed.</spoken>" };
+          if ((await send())?.isError || (await send(update))?.isError || !(await send(update))?.isError) {
+            throw new Error("Expected one work start and one accepted milestone");
+          }
+          if (milestoneOnly) return;
+          while (!existsSync(RELEASE_TURN_SIGNAL)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const written = "The fixture finished all four checks. The deployment log remains in the written report.";
         const propose = async writtenAnswer => (await request("tools/call", { name: "spoken_reply", arguments: {
-          requestId: spokenRequest[1], kind: "information", final: true, takeaway: line, writtenAnswer,
+          requestId: spokenRequest[1], kind: liveBuild ? "work" : "information", final: true, takeaway: line, writtenAnswer,
         } })).result;
         if (prompt.includes("retry fixture")) {
           const first = await propose(written);
@@ -2684,7 +2698,11 @@ rl.on("line", (line) => {
         if (result?.isError) throw new Error("Conversation proposal failed");
         const marker = result.content[0].text.match(/\[mission-control:final receipt=[^\]]+\]$/u)?.[0];
         return marker ? final + "\n\n" + marker : final;
-      }), { stop_reason: "end_turn" });
+      });
+      // A hook can end this work without an assistant final. Keep the fixture
+      // available for a second steer while the spec drives the native hooks.
+      if (milestoneOnly) scoutTurn = report.catch(error => console.error("Milestone failed", error));
+      else beginHeldTurn(report, { stop_reason: "end_turn" });
       return;
     }
     if (spokenRequest && prompt.includes("fixture build status")) {

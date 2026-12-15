@@ -75,7 +75,7 @@ const AFFIRMATIVE = /\b(yes|yeah|yep|yup|y|ok|okay|sure|go ahead|go for it|do it
 export function noteReply(pending: PendingFix, message: string): void {
   pending.replied = true;
   const phrase = pending.offer.phrase;
-  const negative = NEGATIVE.test(message);
+  const negative = NEGATIVE.test(message) || revises(message, pending.offer.rounds);
   const phraseHit = phrase !== undefined && message.includes(phrase);
   if (negative) {
     pending.approved = false;
@@ -86,7 +86,22 @@ export function noteReply(pending: PendingFix, message: string): void {
   pending.approved = phraseHit || AFFIRMATIVE.test(message);
 }
 
-export const FIX_NOT_APPROVED = "The person's reply did not clearly approve the fix (it needs a yes, such as \"go ahead\"). Ask them to confirm or change it. Nothing was run.";
+const REVISING = /\b(make it|make that|how about|what about|actually|however|but|only|instead|rather|more|fewer|less)\b|\?/i;
+const NUMBER_WORDS: Readonly<Record<string, number>> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, once: 1, twice: 2 };
+
+/**
+ * Whether a message changes the proposal instead of approving it: a question, a cue like "make it" or
+ * "but", or a count other than the one proposed. "Okay, make it three rounds" is a new request for
+ * three, so it cannot approve the proposal for two; Claude proposes again and the person says yes to that.
+ */
+function revises(message: string, proposed: number | undefined): boolean {
+  if (REVISING.test(message)) return true;
+  const counts = [...(message.toLowerCase().match(/\b\d+\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|once|twice)\b/g) ?? [])]
+    .map((word) => NUMBER_WORDS[word] ?? Number(word));
+  return counts.some((count) => count !== proposed);
+}
+
+export const FIX_NOT_APPROVED = "The person's reply did not clearly approve the fix (it needs a plain yes, such as \"go ahead\", to this exact proposal). If they changed the fix or the count, make the first call again with the change and ask again; otherwise ask them to confirm or change it. Nothing was run.";
 
 /** Why a confirm may not run though the person replied: their reply was not an approval. */
 export const fixApprovalRefusal = (pending: Pick<PendingFix, "approved">): string | null => (pending.approved ? null : FIX_NOT_APPROVED);

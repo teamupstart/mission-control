@@ -196,3 +196,13 @@ test("a phrase counts without a negative, and no message text is kept on the pro
   assert.deepEqual(Object.keys(pendingOf(offer, ["secret words FORCE IT"])).sort(), ["approved", "code", "offer", "phraseTyped", "replied"]);
   assert.ok(!JSON.stringify(pendingOf(offer, ["secret words FORCE IT"])).includes("secret words"));
 });
+
+test("a reply that revises the count or asks a question does not approve the proposal for another", () => {
+  const { offer } = proposed({ task: "Auth refactor", rounds: 2 });
+  for (const revised of ["Okay, make it three rounds", "ok but 3", "yes, 4 rounds", "sure, how about one more?", "yes, but only one", "ok, twice"]) {
+    assert.notEqual(fixApprovalRefusal(pendingOf(offer, [revised])), null, revised);
+  }
+  // The proposed count itself, or no count, is still an approval.
+  for (const fine of ["yes, 2 rounds", "ok, two", "go ahead"]) assert.equal(fixApprovalRefusal(pendingOf(offer, [fine])), null, fine);
+  assert.match(fixApprovalRefusal(pendingOf(offer, ["ok make it three"]))!, /make the first call again with the change/);
+});

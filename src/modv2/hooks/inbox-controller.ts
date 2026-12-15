@@ -868,7 +868,10 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       if (!current) return { kind: "refused", text: NOT_READ };
       return stepOutcome(current, chat?.taskId ?? null, delta);
     },
-    refresh: () => listLoop.now(),
+    // A direct read, as a pane action's own: the poll's `now()` does nothing while a read that began before the change is still in flight.
+    refresh: () => {
+      if (shown && !stopped) void readNow();
+    },
     stop: () => {
       stopped = true;
       listLoop.stop();

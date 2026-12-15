@@ -109,6 +109,13 @@ function unreadable(result: Exclude<DaemonResult<unknown>, { kind: "ok" }>): str
   return result.kind === "error" && result.message ? `${result.message} Nothing was run.` : FIX_UNREADABLE;
 }
 
+/** The daemon says Headless mode is off: the proposal's consent does not outlive the flag, so turning it back on starts over. */
+function flagOff(proposal: PendingFix): string {
+  if (pending === proposal) pending = null;
+  enabled = false;
+  return FIX_TOOL_OFF;
+}
+
 async function proposeFixCall($: EngineInterface, current: WorkflowFixWiring, input: Record<string, unknown>): Promise<string> {
   const fetcher = await createDaemonFetcher($);
   const inbox = await fetchInbox(fetcher, { repoRoot: null, sessionId: current.session.sessionId }).catch(() => ({ kind: "down" as const }));
@@ -130,13 +137,14 @@ async function confirmFixCall($: EngineInterface, current: WorkflowFixWiring, co
   const proposal = pending!;
   const live = await headlessState(current);
   if (mine !== generation) return FIX_ENDED;
-  if (live === "off") return FIX_TOOL_OFF;
+  if (live === "off") return flagOff(proposal);
   if (live === "unknown") return FIX_UNCONFIRMED;
   if (pending !== proposal) return FIX_NOT_PENDING;
   const fetcher = await createDaemonFetcher($);
   // The offer is read again: a proposal cannot be confirmed once the daemon's offer has changed.
   const inbox = await fetchInbox(fetcher, { repoRoot: null, sessionId: current.session.sessionId }).catch(() => ({ kind: "down" as const }));
   if (mine !== generation) return FIX_ENDED;
+  if (inbox.kind === "off") return flagOff(proposal);
   if (inbox.kind !== "ok") return unreadable(inbox);
   // Claude may have proposed another fix while the inbox was read: the one the person was shown stands.
   if (pending !== proposal) return FIX_NOT_PENDING;

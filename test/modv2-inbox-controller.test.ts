@@ -912,3 +912,24 @@ test("refresh reads the list now, as after a pane action, and does nothing while
   await settle();
   assert.equal(calls.filter((call) => call === "inbox").length, before + 1, "one more list read, without waiting for the poll");
 });
+
+test("refresh starts a read even while an earlier poll is still in flight", async () => {
+  let release: () => void = () => undefined;
+  const slow = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  const { ctl } = harness({
+    inbox: async () => {
+      reads += 1;
+      if (reads === 1) await slow;
+      return ok(inbox([item({ taskId: "a" })]));
+    },
+  });
+  ctl.setShown(true);
+  await settle();
+  assert.equal(reads, 1, "the first poll is waiting on the daemon");
+  ctl.refresh();
+  await settle();
+  assert.equal(reads, 2, "the refresh read does not wait for the stale poll");
+  release();
+  await settle();
+});

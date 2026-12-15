@@ -2,9 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_BLOCKS, VOICE_INDICATOR_IDS } from "../src/shared/voice.ts";
-import { VoiceIndicatorButton } from "../src/web/components/VoiceIndicators.tsx";
+import { VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_BLOCKS, VOICE_INDICATOR_IDS, voiceStateOff } from "../src/shared/voice.ts";
+import { VoiceIndicatorButton, voiceIndicatorMode } from "../src/web/components/VoiceIndicators.tsx";
 import { HeardRow } from "../src/web/components/RecentlyHeard.tsx";
+
+test("indicators withhold speech hints until the listener has microphone access without losing mute or hold feedback", () => {
+  const base = voiceStateOff();
+  for (const mode of ["listening", "waiting-for-key", "push-to-talk"] as const) {
+    for (const listenerMicrophone of ["not-determined", "restricted", "unknown", "denied"] as const) {
+      assert.equal(voiceIndicatorMode({ ...base, mode, listenerMicrophone }), "unavailable");
+    }
+    assert.equal(voiceIndicatorMode({ ...base, mode, listenerMicrophone: "granted" }), mode);
+    assert.equal(voiceIndicatorMode({ ...base, mode }), mode, "older daemons omit listener permission");
+  }
+  const pending = { ...base, listenerMicrophone: "not-determined" as const };
+  assert.equal(voiceIndicatorMode({ ...pending, mode: "muted" }), "muted");
+  assert.equal(voiceIndicatorMode({ ...pending, mode: "push-to-talk", pushToTalkBlocked: "listener" }), "push-to-talk");
+  assert.equal(voiceIndicatorMode({ ...pending, mode: "push-to-talk", pushToTalkBlocked: "microphone" }), "push-to-talk");
+});
 
 for (const id of VOICE_INDICATOR_IDS) {
   test(id + " renders a glyph, mode and correct action in each state", () => {

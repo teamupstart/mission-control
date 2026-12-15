@@ -23,7 +23,7 @@ import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, 
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
 import type { CallHoldList } from "@shared/voice-call-holds.ts";
-import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
+import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover, type VoicePracticePreferences } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import { VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER, type DispatchOperation } from "@shared/voice-form-targets.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoicePlaybackWaitResponse, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
@@ -620,6 +620,8 @@ function keyWriteRequest({ revision, expiresAt, signal }: VoiceKeyWriteOptions) 
   return { signal, headers: { "x-voice-key-revision": revision, "x-voice-key-expires-at": String(expiresAt) } };
 }
 
+export const fetchVoicePracticePreferences = (signal: AbortSignal) =>
+  fetchJson<VoicePracticePreferences>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/preferences`, { signal });
 /** Voice settings, or null while the `voice` flag is off (the route answers 404) or on a failed read. */
 export const fetchVoiceConfig = (signal?: AbortSignal) => fetchJson<VoiceDashboardSnapshot & { config: VoiceConfig }>("/api/voice/config",
   { signal, headers: { "x-voice-provider-revision": "read" } });

@@ -14,6 +14,7 @@ const {
   "POST /voice/listener/form-coverage": formCoverage,
   "POST /api/voice/forms": formExchange,
   "PUT /api/voice/conversation": conversation,
+  "GET /api/tours/voice-practice/preferences": practicePreferences,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -49,12 +50,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
   assert.equal(dispatch.length, 39);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
-  // Pin the capture, form and conversation routes so the historical digest still checks all other routes.
+  // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
   assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
   assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
   assert.equal(conversation, voiceDisabled, "PUT /api/voice/conversation");
+  assert.equal(practicePreferences, '200 {"listeningMode":"always-on","playback":true}', "Voice-off practice exposes only the two saved choices");
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
   // `GET /api/tasks/:id/shaping`), the three flag-gated session control request routes

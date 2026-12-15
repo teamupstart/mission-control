@@ -49,10 +49,8 @@ export interface SessionActionAdapterContext {
   /**
    * Every pull request Mission Control has ADOPTED, as the ledger currently records it.
    *
-   * A read of durable local state, never a provider call: the Inspector poller remains the
-   * only thing that talks to GitHub, and this is what it wrote down. An adapter that wanted
-   * fresher facts than these has to wait for the next poll, which is the whole reason
-   * "waiting" is an arm of the decision.
+   * The adapter reads local state. The workflow manager can write a verified adoption
+   * during discovery or recheck, and the Inspector records observations of adopted PRs.
    */
   adoptedPullRequests: readonly SessionActionAdoptedPullRequest[];
   /**
@@ -437,9 +435,8 @@ function unprovenPullRequest(context: SessionActionAdapterContext): SessionActio
  *
  *  - read `Session.prUrl`. It is a live convenience that disappears across an SDK restart and
  *    proves nothing about what is on the remote;
- *  - talk to GitHub. The Inspector poller is the only thing that does, and this reads what it
- *    durably wrote down. A second poll loop would double the API cost of every open pull
- *    request to answer a question the first one already answers;
+ *  - talk to GitHub. The manager can verify a branch-poll result and adopt it, and the
+ *    Inspector updates adopted rows. The adapter reads the resulting ledger;
  *  - infer success from the agent's own account of what it did.
  */
 const pullRequest: SessionActionAdapter = {

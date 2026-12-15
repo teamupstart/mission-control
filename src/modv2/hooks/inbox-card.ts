@@ -213,7 +213,9 @@ export function historyLine(history: NonNullable<HomeDispatchInboxItem["history"
   const failed = history.checks.filter((check) => check.state === "failed").length;
   const checks = history.checks.length > 0 ? ` · checks ${passed} passed${failed > 0 ? `, ${failed} failed` : ""}` : "";
   const round = history.round !== null ? ` ${when} round ${history.round}` : "";
-  return [span(fit(`${verb} ${plain(history.slug)}${round}${checks}`, columns), "meta")];
+  // The check totals are what a person acts on, so a long line gives up its workflow name first.
+  const room = Math.max(1, columns - verb.length - 1 - round.length - checks.length);
+  return [span(fit(`${verb} ${fit(plain(history.slug), room)}${round}${checks}`, columns), "meta")];
 }
 
 // ── The pull request and failures line ──────────────────────────────────────

@@ -65,9 +65,12 @@ export async function stand(page: Page, daemon: DaemonHandle, SESSION = DEFAULT_
     fix: (request) => postWorkflowFix(host as never, { ...request, ...caller }),
     after: (ms, fn) => {
       if (held) return { cancel: () => undefined };
-      const timer = setTimeout(fn, ms);
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        fn();
+      }, ms);
       timers.add(timer);
-      return { cancel: () => clearTimeout(timer) };
+      return { cancel: () => { timers.delete(timer); clearTimeout(timer); } };
     },
     now: async () => Date.now(),
     redraw: () => void render(),
@@ -152,6 +155,9 @@ export async function stand(page: Page, daemon: DaemonHandle, SESSION = DEFAULT_
   const holdPolls = (): void => {
     held = true;
     for (const timer of timers) clearTimeout(timer);
+    timers.clear();
   };
+  // The pane polls the daemon while shown: stop when the spec's page goes away, so no read outlives it.
+  page.on("close", holdPolls);
   return { ctl, render, holdPolls };
 }

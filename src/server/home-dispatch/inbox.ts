@@ -248,22 +248,34 @@ interface TaskWorkflow {
 }
 
 function workflowOfTask(
+  deps: Pick<HomeDispatchDeps, "workflows">,
   task: Task,
   summaries: readonly WorkflowRunSummary[] | undefined,
   bound: readonly BoundWorkflow[] | undefined,
 ): TaskWorkflow {
-  // No bound workflow (headless mode off, or the binding was archived with the task): the card is
-  // drawn from the runs there are, as it was before.
-  if (!bound || bound.length === 0) return { run: runForTask(task, summaries) };
+  // With the flag off the card is drawn from the runs there are, as it always was.
+  if (!featureEnabled(HEADLESS_MODE_FLAG_ID)) return { run: runForTask(task, summaries) };
+  const taskStart = task.dispatchedAt ?? task.createdAt;
+  const newest = (runs: Iterable<WorkflowRunSummary>): WorkflowRunSummary | undefined => {
+    let best: WorkflowRunSummary | undefined;
+    for (const summary of runs) {
+      if (summary.startedAt !== undefined && summary.startedAt < taskStart) continue;
+      if (!best || summary.updatedAt > best.updatedAt) best = summary;
+    }
+    return best;
+  };
+  if (!bound || bound.length === 0) {
+    // Nothing is bound (the binding was archived, for example by unbinding a replacement that never
+    // started). A run a rebind replaced is over for good and never comes back as the main card.
+    const replaced = (summaries ?? []).filter((s) => s.status === "cancelled" && deps.workflows?.runEndedReason(s.id) === "replaced");
+    const kept = (summaries ?? []).filter((s) => !replaced.includes(s));
+    const run = runForTask(task, kept);
+    const previous = newest(replaced);
+    return { ...(run ? { run } : {}), ...(previous ? { previous } : {}) };
+  }
   const ids = new Set(bound.map((b) => b.id));
   const run = runForTask(task, summaries, ids);
-  const taskStart = task.dispatchedAt ?? task.createdAt;
-  let previous: WorkflowRunSummary | undefined;
-  for (const summary of summaries ?? []) {
-    if (ids.has(summary.bindingId)) continue;
-    if (summary.startedAt !== undefined && summary.startedAt < taskStart) continue;
-    if (!previous || summary.updatedAt > previous.updatedAt) previous = summary;
-  }
+  const previous = newest((summaries ?? []).filter((s) => !ids.has(s.bindingId)));
   return { ...(run ? { run } : { waiting: bound[0] }), ...(previous ? { previous } : {}) };
 }
 
@@ -451,7 +463,7 @@ function taskFacts(
   const owned = owner && "task" in owner && owner.task.id === task.id ? pendingOf(deps, task.sessionId, task) : [];
   const [pending, ...furtherPending] = owned;
   const { run, waiting, previous } = task.sessionId
-    ? workflowOfTask(task, runs.get(task.sessionId), bound.get(task.sessionId))
+    ? workflowOfTask(deps, task, runs.get(task.sessionId), bound.get(task.sessionId))
     : ({} as TaskWorkflow);
   const state = inboxStateFor({
     taskStatus: task.status,
@@ -462,7 +474,7 @@ function taskFacts(
     now,
   });
   // The history line leaves with the task: it shows only while the replacement waits or runs.
-  const live = state === "running" || state === "waiting" || state === "blocked";
+  const live = (state === "running" || state === "waiting" || state === "blocked") && (task.status === "running" || task.status === "dispatching");
   const history = previous && live && (!run || workflowRunIsOpen(run.status)) ? historyOf(deps, previous) : null;
   return { session, pending, furtherPending, run, waiting, history, state };
 }

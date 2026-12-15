@@ -2776,7 +2776,8 @@ export function workflowRoundFigures(
   return {
     used,
     allowed: run.maxRepairRounds,
-    left: spent ? 0 : Math.max(0, run.maxRepairRounds + 1 - used),
+    // Round 0 is before the initial review, which is not a repair: the whole allowance is left.
+    left: spent ? 0 : used === 0 ? run.maxRepairRounds : Math.max(0, run.maxRepairRounds + 1 - used),
     spent,
     actionable: spent && actionable,
   };

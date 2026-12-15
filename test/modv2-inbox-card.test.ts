@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import type { HomeDispatchStage } from "../src/shared/home-dispatch.ts";
-import { backlogCard, cardColumns, needsYouCard, nextRunLabel, prFailuresLine, residentCard, residentStatus, roundsLine, sessionCard, shortFailureName, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
+import { backlogCard, cardColumns, historyLine, needsYouCard, nextRunLabel, prFailuresLine, residentCard, residentStatus, roundsLine, sessionCard, shortFailureName, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
 import { item, resident, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 /** A card as a person reads it: the heading, then each line. */
@@ -295,4 +295,18 @@ test("A resident's detail card leads with its status and says its state once", (
   const card = residentCard(resident({ runId: "r1", name: "Librarian", loopState: "waiting", model: "Haiku 4.5", contextPercent: 41.6, nextWakeAt: 90_000 }), 60, 0, "detail");
   assert.deepEqual(read(card), ["◌ Librarian", "Waiting · next run in 1m", "Haiku 4.5 · ctx 42%"]);
   assert.deepEqual(read(residentCard(resident({ runId: "r2", name: "Gardener", loopState: "paused" }), 60, 0, "detail")), ["‖ Gardener", "Paused"]);
+});
+
+test("A long history line keeps its check totals by shortening the workflow name", () => {
+  const line = spansText(historyLine({ slug: "a-very-long-workflow-name-indeed", version: 1, outcome: "replaced", round: 15, checks: [{ name: "a", state: "passed" }, { name: "b", state: "failed" }] }, 56));
+  assert.ok(line.length <= 56, line);
+  assert.ok(line.endsWith("round 15 · checks 1 passed, 1 failed"), line);
+  assert.ok(line.startsWith("Replaced a-"), line);
+});
+
+test("Before the first submission the whole repair allowance is left", async () => {
+  const { workflowRoundFigures } = await import("../src/shared/workflow.ts");
+  assert.deepEqual(workflowRoundFigures({ round: 0, maxRepairRounds: 15 }, false), { used: 0, allowed: 15, left: 15, spent: false, actionable: false });
+  assert.equal(workflowRoundFigures({ round: 1, maxRepairRounds: 15 }, false).left, 15);
+  assert.equal(workflowRoundFigures({ round: 15, maxRepairRounds: 15 }, false).left, 1);
 });

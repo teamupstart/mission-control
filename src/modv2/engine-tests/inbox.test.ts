@@ -634,7 +634,7 @@ test("after a rebind the card names the new workflow, waits to start, and shows 
     const ui = await $.ui.mount(pane(surface));
     expect(await ui.find({ type: "Text", text: /general-review/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /waiting to start/ })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: /Replaced no-mistakes-review after round 15/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Replaced .* after round 15 · checks 1 passed/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /no repairs left/ })).toBeUndefined();
     await ui.unmount();
   }

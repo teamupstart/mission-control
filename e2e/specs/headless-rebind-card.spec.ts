@@ -59,7 +59,7 @@ test("after a rebind the card names the new workflow, waits, shows one history l
   // under Running, naming the workflow bound now and saying it has not started.
   ctl.selectTab("sessions");
   await expect(pane.getByText("e2e-replacement-review · waiting to start")).toBeVisible({ timeout: 30_000 });
-  await expect(pane.getByText(/Replaced e2e-workflow-fixes after round \d+/)).toBeVisible();
+  await expect(pane.getByText(/Replaced e2e.* after round \d+/)).toBeVisible();
   await expect(pane.getByText("no repairs left")).toHaveCount(0);
   await expect(pane.getByText(/cancelled/)).toHaveCount(0);
   ctl.selectTab("needs-you");
@@ -72,5 +72,5 @@ test("after a rebind the card names the new workflow, waits, shows one history l
   ctl.selectTab("needs-you");
   await expect(pane.getByText(/rounds .*R\d+\/3/)).toBeVisible({ timeout: 40_000 });
   await expect(pane.getByText("waiting to start")).toHaveCount(0);
-  await expect(pane.getByText(/Replaced e2e-workflow-fixes after round \d+/)).toHaveCount(1);
+  await expect(pane.getByText(/Replaced e2e.* after round \d+/)).toHaveCount(1);
 });

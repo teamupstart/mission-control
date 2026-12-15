@@ -229,3 +229,47 @@ test("a spent run's figures are the dashboard's, and only a runnable fix makes t
   assert.equal(roundOf(spent.runId), 4);
   assert.deepEqual(rounds, { used: 4, allowed: 3, left: 0, spent: true, actionable: true });
 });
+
+test("unbinding a replacement that never started does not bring the replaced run back as the main card", async () => {
+  const h = await homeIn("unbind-replacement");
+  const spent = spentRun("unbind-replacement", h.repo);
+  rebind(spent);
+  const replacement = store.activeBindingForNote(noteKeyFor(registry.getSession(spent.sessionId)!))!;
+  assert.equal(workflows.archiveBinding(replacement.id).ok, true);
+  const item = await itemOf(h, spent.taskId);
+  assert.equal(item.run, undefined, "the replaced run is over for good");
+  assert.equal(item.history?.outcome, "replaced");
+  assert.equal(item.state, "running");
+});
+
+test("a finished task shows no history even while its replacement run is still open", async () => {
+  const h = await homeIn("done-open");
+  const spent = spentRun("done-open", h.repo);
+  rebind(spent);
+  const binding = store.activeBindingForNote(noteKeyFor(registry.getSession(spent.sessionId)!))!;
+  const key = randomUUID();
+  store.createInitialSubmission({
+    id: key, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: key, now: Date.now(),
+  }, { id: "submission-" + key, triggerSource: "manual", triggerKey: key, context: {}, evidence: {}, now: Date.now() });
+  assert.equal((await itemOf(h, spent.taskId)).history?.outcome, "replaced");
+  const task = registry.listTasks().find((t) => t.id === spent.taskId)!;
+  registry.upsertTask({ ...task, status: "done", completedAt: Date.now(), updatedAt: Date.now() });
+  const item = await itemOf(h, spent.taskId);
+  assert.equal(item.state, "running", "its open run still keeps the task in the list");
+  assert.equal(item.history, undefined);
+});
+
+test("a check that ran and failed is reported failed in the history, not passed", async () => {
+  const h = await homeIn("failed-check");
+  const spent = spentRun("failed-check", h.repo);
+  const d = openDb();
+  const submission = d.prepare("SELECT id FROM workflow_submissions WHERE run_id = ? ORDER BY rowid DESC").get(spent.runId) as { id: string };
+  const columns = d.prepare("PRAGMA table_info(workflow_node_attempts)").all() as Array<{ name: string; type: string; notnull: number; dflt_value: unknown }>;
+  const row: Record<string, string | number> = {};
+  for (const c of columns) if (c.notnull === 1 && c.dflt_value === null) row[c.name] = /INT|REAL/i.test(c.type) ? 1 : "x";
+  Object.assign(row, { id: "attempt-fail", submission_id: submission.id, node_id: "lint", state: "completed", verdict_json: JSON.stringify({ verdict: "fail" }) });
+  d.prepare("INSERT INTO workflow_node_attempts (" + Object.keys(row).join(", ") + ") VALUES (" + Object.keys(row).map(() => "?").join(", ") + ")").run(...Object.values(row));
+  rebind(spent);
+  const item = await itemOf(h, spent.taskId);
+  assert.deepEqual(item.history?.checks, [{ name: "lint", state: "failed" }]);
+});

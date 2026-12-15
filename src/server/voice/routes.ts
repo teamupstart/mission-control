@@ -9,7 +9,6 @@ import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
 import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
-import { commandPreview } from "./conversation-listener.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
 import { settingsLookup } from "@shared/voice-form-navigation.ts";
 import { settingsForm, VoiceFormExchange } from "@shared/voice-form-targets.ts";
@@ -910,7 +909,7 @@ export function registerVoiceUtteranceRoutes(
     if (previewEnabled && phase === "start" && capture()) {
       call.input.onset(key, voiceStateStore.state().roster, call.identity);
     }
-    if (call?.current || (previewEnabled && parsed.data.phase === "preview" && commandPreview(parsed.data.text))) {
+    if (call?.current || (previewEnabled && parsed.data.phase === "preview" && call.input.commandPreview(key, parsed.data.text))) {
       return c.json({ accepted: phase === "finish" || capture() !== undefined });
     }
     const epoch = call?.epoch;

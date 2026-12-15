@@ -982,23 +982,39 @@ endpoints with `startDecisionServer()`.
 
 ## Push-to-talk conversations (preview)
 
-Turn on **Voice addressing**, **Spoken inbox announcements** and **Push-to-talk
-conversations** in Feature flags. In Voice settings, choose **Push-to-talk**, register
+Turn on [Push-to-talk conversations](feature-flags.md#push-to-talk-conversations)
+in **Settings > Feature flags**. Make sure **Voice addressing** and **Spoken inbox
+announcements** are on. In Voice settings, choose **Push-to-talk**, register
 a shortcut, turn on **Speak replies aloud** and download the Mission Control voices.
 Connect the desktop listener and allow microphone access. The session needs its own
 available, unmuted speaker. The session toolbar shows why a call cannot start.
 
-Hold the shortcut, say “talk to Finch” and release. Or open a running session from
-Console or Board and select **Conversation** beside its speaker. The button also works
-without a call sign. Listen for the introduction. The status line names the recipient
-in each window. Say “talk to Luna” to switch, or select the other session's button.
-An ambiguous or unavailable call sign leaves the current conversation in place.
-If the words after “talk to” match no call sign, the current session gets the whole
-message, such as “Talk to the team.” Closing a window or staying silent does not hang up.
+Hold the shortcut, say “talk to Finch” or “Finch, let’s talk” and release.
+Use the whole phrase on its own. Voice skips leading fillers in “Um, hmm, Finch, let’s talk”.
+“Finch, let’s talk about the build” is an ordinary message.
 
-Each release sends one message immediately, with no cancellation countdown. “Steve,
-check the build” goes to Finch, including Steve's name, until you switch. A focused
-draft stays intact. Busy sessions queue the message. Answer questions and approvals
+You can also open a running session from Console or Board and select **Conversation**
+beside its speaker. The button works even without a call sign. Listen for the introduction.
+The status line names the recipient in each window. Say “talk to Luna” or “Luna, let’s talk”
+to switch, or select the other session's button.
+
+If either command matches an ambiguous or unavailable call sign, Voice leaves the
+current conversation in place and sends nothing.
+
+For “Hmm Finch, let’s talk”, Voice tries **Finch** first. Only when Finch has no
+match does Voice try the exact call sign **Hmm Finch**.
+Say “talk to Hmm Finch” to choose the full name when both exist.
+
+Voice first checks whether the words after “talk to” match a call sign. If they don't,
+it still checks the name-first form. “Talk to Finch, let’s talk” can therefore reach
+an agent named **Talk to Finch**. If neither form matches, the current session gets the
+whole message, such as “Talk to the team.” Closing a window or staying silent does not hang up.
+
+While you're connected, Voice sends ordinary speech as one message as soon as you
+release the shortcut, with no cancellation countdown. Voice handles start, switch and
+end commands without sending them as messages. “Steve, check the build” goes to Finch,
+including Steve's name, until you switch. A focused draft stays intact.
+Busy sessions queue the message. Answer questions and approvals
 in the attention inbox. Other sessions stay silent. Press the shortcut during playback
 to stop the line and begin the next hold once the listener confirms silence. Work continues.
 

@@ -13,7 +13,7 @@ import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { capture, heard, test } from "../fixtures/voice-replies.ts";
 import { expect } from "../fixtures/test.ts";
 
-async function enableConversation(daemon: DaemonHandle, request: APIRequestContext) {
+async function enableConversation(daemon: DaemonHandle, request: APIRequestContext, activation: "individual" | "master" = "individual") {
   const api = (path: string) => daemon.baseURL + "/api/" + path;
   const put = async (path: string, data: unknown) => {
     const response = await request.put(api(path), { data });
@@ -23,7 +23,8 @@ async function enableConversation(daemon: DaemonHandle, request: APIRequestConte
   const state = async (): Promise<VoiceState> => (await (await request.get(api("voice/mute"))).json()).state;
   await enableVoice(daemon);
   await flag("voice-spoken-replies");
-  await flag("voice-conversation");
+  if (activation === "master") await put("feature-flags", { kind: "master", enabled: true });
+  else await flag("voice-conversation");
   await put("voice/config", { listeningMode: "push-to-talk", muted: false, cancelWindow: { enabled: true, seconds: 30 },
     spokenReplies: { directAnswers: false } });
   await put("ui/config", { layout: "console", conversationView: "chat" });
@@ -38,6 +39,132 @@ function spokenTurnIds(daemon: DaemonHandle) {
 function expectNoSpokenTurns(daemon: DaemonHandle) {
   expect(spokenTurnIds(daemon)).toEqual([]);
 }
+
+test("Enable all without a conversation override starts Sidekick with both “talk to Sidekick” and “Sidekick, let’s talk”", async ({ dashboard: page, daemon, request }) => {
+  test.setTimeout(90_000);
+  const { api, state } = await enableConversation(daemon, request, "master");
+  const { config } = await (await request.get(api("feature-flags"))).json();
+  expect(config.enableAll).toBe(true);
+  expect(config.overrides).not.toHaveProperty("voice-conversation");
+  expect((await state()).conversation).toBeDefined();
+  const sidekick = await runningAgent(page, daemon, "Sidekick");
+  const speaker = await beSpeaker(daemon);
+  const keys = await beVoiceShortcut(daemon, await state());
+  try {
+    expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
+    await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
+    const status = page.locator(".vi-conversation");
+    for (const phrase of ["talk to Sidekick", "Sidekick, let’s talk"]) {
+      expect((await state()).conversation?.status).toBe("idle");
+      await keys.set(true);
+      await expect.poll(() => speaker.capturing).toBe(true);
+      const hold = await speaker.beginHold();
+      expect(await hold.finish(phrase, await keys.set(false))).toBe(true);
+      await expect(status).toContainText("Conversation with Sidekick");
+      expect((await state()).conversation?.target?.sessionId).toBe(sidekick.id);
+      expectNoSpokenTurns(daemon);
+      await status.getByRole("button", { name: "End conversation" }).click();
+      await expect(status).toHaveCount(0);
+    }
+  } finally {
+    keys.stop();
+    await speaker.exit();
+  }
+});
+
+for (const [callSign, address, separator, ...partials] of [
+  ["Sidekick", "Um, hmm, Sidekick", ",", "U", "Um, h", "Um, hmm,", "Um, hmm, Side"],
+  ["Sidekick", "Hmm, Sidekick", ",", "H", "Hm", "Hmm,", "Hmm, Side"],
+  ["Sidekick", "Well, Sidekick", ",", "Wel", "Well,", "Well, Side"],
+  ["Sidekick", "Hmm Sidekick", ",", "Hmm", "Hmm Side"],
+  ["Captain L", "Captain L", ",", "Captain"],
+  ["Talk to Finch", "Talk to Finch", ",", "Talk to"],
+  ["Sidekick", "Sidekick", ":", "Side"],
+  ["Sidekick", "Sidekick", ";", "Side"],
+] as const) {
+  const punctuated = address + separator;
+  test(`${punctuated} let’s talk connects on release without dictation or a spoken turn`, async ({ dashboard: page, daemon, request }) => {
+    test.setTimeout(90_000);
+    const { api, state } = await enableConversation(daemon, request);
+    const agent = await runningAgent(page, daemon, callSign);
+    const competing = address === "Hmm Sidekick" ? await runningAgent(page, daemon, address) : null;
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await page.locator("button.rail-row").filter({ hasText: (competing ? address : callSign) + " on builds" }).first().click();
+    const draft = page.getByRole("textbox", { name: /^Reply to this session/ });
+    const speaker = await beSpeaker(daemon);
+    const keys = await beVoiceShortcut(daemon, await state());
+    try {
+      expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
+      await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
+      if (competing) {
+        expect((await state()).roster).toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: address, sessionId: competing.id }),
+          expect.objectContaining({ name: callSign, sessionId: agent.id }),
+        ]));
+      }
+      await draft.fill("Keep this draft");
+      await keys.set(true);
+      await expect.poll(() => speaker.capturing).toBe(true);
+      const hold = await speaker.beginHold();
+      for (const words of [...partials, address, punctuated, punctuated + " let’s ta"]) {
+        const preview = await hold.preview(words);
+        expect(await preview.json()).toEqual({ accepted: true });
+        expect(preview.headers.get("x-voice-dictation"), words).toBeNull();
+        await expect(draft).toHaveValue("Keep this draft");
+      }
+      expect((await state()).conversation?.status).toBe("idle");
+      expect(await hold.finish(punctuated + " let’s talk.", await keys.set(false))).toBe(true);
+      await expect(page.locator(".vi-conversation")).toContainText("Conversation with " + callSign);
+      expect((await state()).conversation?.target?.sessionId).toBe(agent.id);
+      await expect.poll(() => heard(speaker.lastAudio)?.text).toBe(callSign + " here. Ready to listen.");
+      await expect(draft).toHaveValue("Keep this draft");
+      await expect(page.getByRole("button", { name: "Send now", exact: true })).toHaveCount(0);
+      expectNoSpokenTurns(daemon);
+      const variant = competing ? "-competing" : address === "Hmm, Sidekick" ? "-partial-filler"
+        : address === "Well, Sidekick" ? "-partial-opener"
+        : separator === ":" ? "-colon" : separator === ";" ? "-semicolon" : "";
+      await capture("voice-conversation", page.locator("body"), callSign.toLowerCase().replaceAll(" ", "-") + variant + "-lets-talk");
+    } finally {
+      keys.stop();
+      await speaker.exit();
+    }
+  });
+}
+
+test("Hmm Finch, let’s talk switches from an unnamed session without a Finch match or a spoken turn", async ({ dashboard: page, daemon, request }) => {
+  test.setTimeout(90_000);
+  const { api, put, state } = await enableConversation(daemon, request);
+  const initial = await runningAgent(page, daemon, "");
+  // The built-in Sidekick remains a match even when offline. Finch has no built-in owner.
+  const target = await runningAgent(page, daemon, "Hmm Finch");
+  const speaker = await beSpeaker(daemon);
+  const keys = await beVoiceShortcut(daemon, await state());
+  try {
+    expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
+    await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
+    await put("voice/conversation", { action: "start", sessionId: initial.id, generation: (await state()).conversation!.generation });
+    await expect.poll(() => speaker.acceptedStarts).toBe(1);
+    await expect.poll(async () => (await state()).speech.job).toBeNull();
+    const before = await state();
+    expect(before.conversation?.target?.sessionId).toBe(initial.id);
+    expect(matchHeardName(["finch"], before.roster)).toBeNull();
+    expect(before.roster.filter(entry => entry.state === "running")).toEqual([
+      expect.objectContaining({ name: "Hmm Finch", sessionId: target.id }),
+    ]);
+    await keys.set(true);
+    await expect.poll(() => speaker.capturing).toBe(true);
+    const hold = await speaker.beginHold();
+    await hold.preview("Hmm Finch, let’s ta");
+    expect(await hold.finish("Hmm Finch, let’s talk.", await keys.set(false))).toBe(true);
+    expectNoSpokenTurns(daemon);
+    expect((await state()).conversation?.target?.sessionId).toBe(target.id);
+    await expect(page.locator(".vi-conversation")).toContainText("Conversation with Hmm Finch");
+    await capture("voice-conversation", page.locator("body"), "hmm-finch-switch");
+  } finally {
+    keys.stop();
+    await speaker.exit();
+  }
+});
 
 for (const scenario of ["start", "start after focus moves", "start after replacing selected text and moving focus", "switch"] as const) {
   const action = scenario === "switch" ? "switch" : "start";

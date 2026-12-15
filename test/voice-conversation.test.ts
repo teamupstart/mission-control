@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkMemberSession, mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { VoiceConversationCoordinator, type ConversationPorts, type PlaybackObservation } from "../src/server/voice/conversation.ts";
-import { ConversationListener, commandPreview, conversationCommand, listenerBlock } from "../src/server/voice/conversation-listener.ts";
+import { ConversationListener, conversationCommand, listenerBlock } from "../src/server/voice/conversation-listener.ts";
 import { conversationBlock, conversationGuidance } from "../src/server/voice/conversation-answer.ts";
 import { speakerStore } from "../src/server/voice/speakers.ts";
 import type { AnnouncementJob, VoiceSpeechManager } from "../src/server/voice/speech.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
+import { VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS } from "../src/shared/voice-heard-words.ts";
 import type { ResidentRunSummary } from "../src/shared/residents.ts";
 import { canonicalVoiceState, voiceStateOff, type VoiceState } from "../src/shared/voice.ts";
 import type { ServerEvent } from "../src/shared/types.ts";
@@ -196,19 +197,178 @@ test("listener replacement, unavailable voice, source mute, flag rollback and re
 test("a multiword call sign matches phonetically without reserving a shorter prefix", () => {
   const captain = [name("a", "Captain Steve"), name("b", "Captain")];
   assert.deepEqual(conversationCommand("Talk to Captain Steven.", captain), { action: "start", sessionId: "a" });
+  assert.deepEqual(conversationCommand("Hmm, Captain Steven, let's talk.", captain), { action: "start", sessionId: "a" });
+  const openers = [name("a", "Well Done"), name("b", "Done")];
+  assert.deepEqual(conversationCommand("Um, Well Done, let's talk.", openers), { action: "start", sessionId: "a" });
   assert.equal(conversationCommand("Talk to Captain about the build.", captain), null);
+});
+
+test("Sidekick, let’s talk takes the whole utterance after leading voice fillers", () => {
+  const sidekick = [name("s", "Sidekick")];
+  for (const text of ["Sidekick, let’s talk", "Um, Sidekick, let's talk.", "Hmm. Sidekick lets talk!", "Um, hmm, SIDE KICK LET’S TALK?"]) {
+    assert.deepEqual(conversationCommand(text, sidekick), { action: "start", sessionId: "s" }, text);
+  }
+  for (const text of ["Let's talk", "Tell Sidekick, let's talk", "Sidekick, let's talk about tests", "Sidekick, um, let's talk", "Unknown, let's talk"]) {
+    assert.equal(conversationCommand(text, sidekick), null, text);
+  }
+});
+
+test("let’s talk strips fillers before choosing between Sidekick and Hmm Sidekick, but keeps meaningful openers", () => {
+  const entries = [name("a", "Hmm Sidekick"), name("b", "Sidekick"), name("c", "Um Hmm Sidekick")];
+  for (const text of ["Hmm Sidekick, let’s talk", "Um Hmm Sidekick, let's talk", "Hey, hmm Sidekick lets talk"]) {
+    assert.deepEqual(conversationCommand(text, entries), { action: "start", sessionId: "b" }, text);
+  }
+  assert.deepEqual(conversationCommand("Talk to Hmm Sidekick.", entries), { action: "start", sessionId: "a" });
+  const openers = [name("a", "Well Done"), name("b", "Done")];
+  assert.deepEqual(conversationCommand("Hmm Well Done, let’s talk", openers), { action: "start", sessionId: "a" });
+});
+
+test("Hmm Sidekick is an exact fallback only when the stripped name has no match on the press roster", () => {
+  const listener = new ConversationListener();
+  const full = name("a", "Hmm Sidekick");
+  const stripped = name("b", "Sidekick");
+  const text = "Hmm Sidekick, let’s talk";
+  const identity = (id: string) => id;
+  listener.onset("full", [full], identity);
+  listener.onset("other", [name("c", "Finch")], identity);
+  for (const words of ["Hmm Side", "Hmm Sidekick", "Hmm Sidekick, let’s ta", text]) {
+    assert.equal(listener.commandPreview("full", words), true, words);
+    assert.equal(listener.commandPreview("other", words), false, words);
+  }
+  const start = { action: "start", sessionId: "a" };
+  assert.deepEqual(listener.command("full", text, [full], identity), start);
+  assert.deepEqual(conversationCommand("Um, Hmm Sidekick, let’s talk", [full]), start);
+  const rejected = { action: "start", sessionId: null };
+  assert.deepEqual(listener.command("other", text, [full], identity), rejected);
+  assert.deepEqual(listener.command("full", text, [full, stripped], identity), rejected);
+  assert.deepEqual(conversationCommand(text, [full, stripped, name("c", "Sidekick")]), rejected);
+  assert.deepEqual(conversationCommand(text, [full, { ...stripped, state: "hibernated" }]), rejected);
+  assert.equal(conversationCommand("Hmm Steven, let’s talk", [name("a", "Hmm Steve")]), null);
+});
+
+test("let’s talk uses the original call sign owner and never sends a switch or failed switch as a turn", t => {
+  const { call, input, rows } = fixture(t);
+  const release = (id: string, text: string, entries = roster) => {
+    call.input.onset(id, roster, call.identity);
+    return call.accept(input(id, text), call.input.command(id, text, entries, call.identity));
+  };
+  assert.ok(release("start", "Talk to Finch."));
+  assert.equal(release("ambiguous", "Luna, let's talk.", [...roster, name("c", "Luna")]), false);
+  assert.equal(release("replacement", "Hmm, Luna, let's talk.", [name("c", "Luna")]), false);
+  assert.equal(call.current?.sessionId, "a");
+  assert.ok(release("switch", "Um, Luna, let’s talk."));
+  assert.equal(call.current?.sessionId, "b");
+  const ordinary = "Finch, let's talk about the build.";
+  assert.ok(release("message", ordinary));
+  assert.ok(release("end", "End conversation."));
+  assert.equal(call.current, null);
+  assert.deepEqual(rows, [["b", ordinary]]);
+});
+
+test("Talk to Finch, let’s talk switches to the full call sign without sending a turn", t => {
+  const { call, start, input, rows } = fixture(t);
+  assert.equal(start("b"), null);
+  const entries = [name("a", "Talk to Finch"), name("b", "Luna")];
+  const text = "Talk to Finch, let’s talk";
+  call.input.onset("switch", entries, call.identity);
+  const command = call.input.command("switch", text, entries, call.identity);
+  assert.ok(call.accept(input("switch", text), command));
+  assert.deepEqual(rows, []);
+  assert.equal(call.current?.sessionId, "a");
+});
+
+test("a matching talk to target takes precedence even when ambiguous or unavailable", () => {
+  const text = "Talk to Finch lets talk";
+  const suffix = name("a", "Talk to Finch");
+  const prefix = name("b", "Finch lets talk");
+  assert.deepEqual(conversationCommand(text, [suffix, prefix]), { action: "start", sessionId: "b" });
+  const rejected = { action: "start", sessionId: null };
+  assert.deepEqual(conversationCommand(text, [suffix, prefix, name("c", prefix.name)]), rejected);
+  assert.deepEqual(conversationCommand(text, [suffix, { ...prefix, state: "hibernated" }]), rejected);
+});
+
+test("live preview matches Finch and the intact Captain L only on the press whose roster contains each name", () => {
+  const listener = new ConversationListener();
+  listener.onset("first", [name("a", "Finch")], () => "before");
+  listener.onset("second", [name("b", "Captain L")], () => "after");
+  const partial = "Hmm, Finch, let’s t";
+  assert.equal(listener.commandPreview("first", partial), true);
+  assert.equal(listener.commandPreview("second", partial), false);
+  for (const words of ["Cap", "Captain", "Hmm, Captain", "Captain L"]) {
+    assert.equal(listener.commandPreview("first", words), false, words);
+    assert.equal(listener.commandPreview("second", words), true, words);
+  }
+  assert.equal(listener.commandPreview("second", "Captain ordered lunch"), false);
+  assert.equal(listener.command("second", "Captain, let’s talk", [name("b", "Captain L")], () => "after"), null);
+  assert.equal(listener.commandPreview("first", "Finch, let’s talk about the build"), false);
+});
+
+test("partial leading fillers and openers protect the draft but require complete words on release", () => {
+  const listener = new ConversationListener();
+  const entries = [name("s", "Sidekick")];
+  listener.onset("hold", entries, () => "episode");
+  for (const word of [...VOICE_PREFIX_FILLERS, ...VOICE_PREFIX_OPENERS]) {
+    for (let i = 1; i < word.length; i++) {
+      const partial = word.slice(0, i);
+      assert.equal(listener.commandPreview("hold", partial), true, partial);
+      assert.equal(listener.commandPreview("hold", "Um, " + partial), true, partial);
+    }
+  }
+  assert.equal(listener.commandPreview("hold", "Hurry up"), false);
+  assert.equal(listener.commandPreview("hold", "Um, hurry up"), false);
+  assert.equal(conversationCommand("H Sidekick, let’s talk", entries), null);
+  assert.equal(listener.commandPreview("hold", "Welcome back"), false);
+  assert.equal(conversationCommand("Wel Sidekick, let’s talk", entries), null);
+  assert.deepEqual(conversationCommand("Well, Sidekick, let’s talk", entries), { action: "start", sessionId: "s" });
+});
+
+test("filler-only previews protect the draft until a name or ordinary dictation follows", () => {
+  const listener = new ConversationListener();
+  const entries = [name("s", "Sidekick")];
+  listener.onset("hold", entries, () => "episode");
+  for (const text of ["Um", "Um, hmm", "Um, hmm,", "Um, hmm, uh."]) {
+    assert.equal(listener.commandPreview("hold", text), true, text);
+    assert.equal(conversationCommand(text, entries), null, text);
+  }
+  assert.equal(listener.commandPreview("hold", "Um, hmm, write this down"), false);
+  assert.equal(listener.commandPreview("hold", "Um, hmm, Sidekick, let’s talk"), true);
+});
+
+test("every accepted name separator keeps a Sidekick preview out of dictation before let’s talk", () => {
+  const listener = new ConversationListener();
+  const entries = [name("s", "Sidekick")];
+  listener.onset("hold", entries, () => "episode");
+  for (const separator of [" ", ",", ".", ":", ";", "!", "?"]) {
+    const address = "Sidekick" + separator;
+    assert.equal(listener.commandPreview("hold", address), true, address);
+    assert.equal(listener.commandPreview("hold", address + " let’s t"), true, address);
+    assert.deepEqual(conversationCommand(address + " let’s talk", entries), { action: "start", sessionId: "s" });
+  }
+});
+
+test("every prefix of each let’s talk spelling protects the draft and only the complete phrase starts a call", () => {
+  const listener = new ConversationListener();
+  listener.onset("hold", roster, () => "episode");
+  for (const suffix of ["let’s talk", "let's talk", "lets talk"]) {
+    for (let i = 1; i <= suffix.length; i++) {
+      const text = "Um, Finch, " + suffix.slice(0, i);
+      assert.equal(listener.commandPreview("hold", text), true, text);
+      assert.deepEqual(conversationCommand(text, roster), i === suffix.length ? { action: "start", sessionId: "a" } : null, text);
+    }
+  }
 });
 
 test("whole controls use the onset roster and episode, duplicate key-up and retired presses cannot reach another owner", () => {
   const listener = new ConversationListener();
-  assert.ok(commandPreview("Talk t"));
-  assert.ok(commandPreview("end conver"));
+  assert.ok(listener.commandPreview("preview", "Talk t"));
+  assert.ok(listener.commandPreview("preview", "end conver"));
   assert.equal(conversationCommand("Please talk to Finch.", roster), null);
   assert.equal(conversationCommand("Steve, send this to Finch.", roster), null);
   assert.deepEqual(conversationCommand("Talk to Finch!", roster), { action: "start", sessionId: "a" });
   assert.deepEqual(conversationCommand("end conversation.", roster), { action: "end" });
   for (const entries of [[...roster, name("c", "Finch")], [{ ...roster[0]!, state: "hibernated" as const }]]) {
     assert.deepEqual(conversationCommand("talk to Finch", entries), { action: "start", sessionId: null });
+    assert.deepEqual(conversationCommand("Finch, let's talk", entries), { action: "start", sessionId: null });
   }
   const onset = (n: number, entries = roster) => listener.onset(`onset-${n}`, entries, () => "before");
   const command = (n: number, entries = roster, identity = "after") =>

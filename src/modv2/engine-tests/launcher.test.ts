@@ -2,15 +2,15 @@
 // Not part of the repository's type check, as with the other engine tests: the kit it imports
 // (`claude-code/testing`) is the engine's own. `npm run test:modv2` copies this beside the bundle.
 //
-// The launcher as the engine runs it: the first menu in the band on a fresh start, its rows pressed
-// by key, the arrows and Enter on the empty prompt, the task chip taking the prompt as the
-// description, and Claude's `start_dispatch` call confirmed on the same chip. The state machine and
-// the trees are covered by `test/modv2-launcher-*.test.ts`.
+// The launcher as the engine runs it: the first menu in the band on a fresh start, its rows pressed,
+// the step launcher that a kind opens (After work, Model and Effort, Repo, then the Prompt) filing
+// through `POST /dispatch/run`, and Claude's `start_dispatch` call confirmed on the filing line. The
+// state machine and the trees are covered by `test/modv2-launcher-*.test.ts`.
 //
-// The kit's `$` cannot raise `ui.key` (its `ui` noun carries render, scroll, focus, tip and offer),
-// so Enter taken at the prompt key, before any submission, is covered by `decideKey` and `step` in
-// `test/modv2-launcher-model.test.ts`. Here the chip is filed through `prompt.submit`, the path a
-// collapsed paste takes, and the same filing, progress and receipt follow either way.
+// The kit's `$` cannot raise `ui.key`, so the keys that walk the steps are covered by `decideKey` and
+// `step` in `test/modv2-launcher-steps.test.ts`. Here a daemon that offers one choice at every step
+// (`solo()`) opens the launcher on the Prompt, which is filed through `prompt.submit`, the path a
+// collapsed paste takes; the same filing, progress and receipt follow either way.
 import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
 
@@ -45,6 +45,25 @@ const OPTIONS = {
   agents: [{ value: "claude", label: "Claude Code", defaultModel: "Opus 5.5" }, { value: "codex", label: "Codex", defaultModel: "GPT-6.2 Sol" }],
 };
 
+/**
+ * What the step launcher's routes answer. `CHOICES` and `REPOS` leave a choice at every step; `solo()` leaves
+ * one at each, so the launcher skips to the Prompt. `run` is the answer to `POST /dispatch/run`.
+ */
+const MODEL = { id: "opus-5-5", label: "Opus 5.5", efforts: ["low", "high"], defaultEffort: "high" };
+const CHOICES = {
+  kind: "bugfix", kindLabel: "Fix a bug", afterWorkApplies: true, liveEnabled: true,
+  afterWork: [{ value: "wf-bug", label: "Bug Fix Review", default: true, needsLive: false }, { value: null, label: "None", default: false, needsLive: false }],
+  agents: [{ value: "claude", label: "Claude Code", defaultModel: "opus-5-5", defaultEfforts: [], defaultEffort: null, models: [MODEL, { ...MODEL, id: "sonnet-5-5", label: "Sonnet 5.5" }] }],
+};
+const REPO = { name: "mission-control", path: "/work/mission-control", trusted: true, refusal: null };
+const REPOS = { current: REPO, nearby: [{ ...REPO, name: "api", path: "/work/api" }], truncated: false };
+const RUN_OK = { preview: false, plan: {}, task: { id: "t1", title: "Fix flaky retry test" } };
+const answers = { choices: CHOICES as unknown, repos: REPOS as unknown, run: { status: 200, body: RUN_OK as unknown } };
+const solo = () => {
+  answers.choices = { ...CHOICES, afterWork: [CHOICES.afterWork[0]], agents: [{ ...CHOICES.agents[0], models: [{ ...MODEL, efforts: ["high"] }] }] };
+  answers.repos = { ...REPOS, nearby: [] };
+};
+
 const BAND = { plugin: "mission-controller", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 24, bodyColumns: 100, scroll: { offset: 0, bodyRows: 24 }, view: {} } } as const;
 
 /** A daemon answer the test lets go of: `reached` once the mod asks, the answer once `release` is called. */
@@ -70,6 +89,7 @@ const KEYBINDINGS = JSON.stringify({ bindings: [{ context: "Chat", bindings: { "
  * every transcript line. `holds` keeps the daemon's answer to a path until the test releases it.
  */
 function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns = 0, holds: Record<string, Gate> = {}, confirm: unknown = { choice: "start", taskId: "t1", started: true }) {
+  Object.assign(answers, { choices: CHOICES, repos: REPOS, run: { status: 200, body: RUN_OK } });
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -111,6 +131,10 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
       held.reach();
       await held.released;
     }
+    if (path === "/dispatch/launcher/choices" || path === "/dispatch/launcher/repos") {
+      return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(path.endsWith("choices") ? answers.choices : answers.repos) } };
+    }
+    if (path === "/dispatch/run") return { value: { status: answers.run.status, ok: answers.run.status === 200, headers: {}, text: JSON.stringify(answers.run.body) } };
     const refused = confirm === "refused" && path === "/dispatch/drafts/d1/confirm";
     if (refused) return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: "unknown repository nope" }) } };
     // A refusal that is not about the repository, so the chip stays as it is and the words come back to the box.
@@ -184,36 +208,55 @@ async function send($, prompt: { text: string }, text: string) {
   return $.prompt.submit({ text, origin: { kind: "composer" } });
 }
 
-test("a task row opens its chip, and the prompt becomes its description and files it", async ($, on) => {
-  const { clock, seen, prompt } = world(on);
+test("a task row opens the step launcher on After work: the default first and marked, and pressing a row chooses it", async ($, on) => {
+  const { clock } = world(on);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
   await ui.press({ key: "launcher:kind:bugfix" });
   await clock.settle();
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
-  // The three choices sit on the chip itself, each with its current value.
-  expect(await ui.find({ type: "Text", text: /Claude Code/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /Default \(Opus 5\.5\) · 1 of 9/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /Bug Fix Review/ })).toBeDefined();
-  // Picked from the menu, the chip's Esc is Back to it.
-  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ⇥ agent, model, after work · esc back/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · Bug Fix Review · Opus 5\.5 \(high\) · mission-control/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /^  After work$/ })).toBeDefined();
+  expect(await ui.find({ key: "step:afterWork:0" })).toBeDefined();
+  expect(await ui.find({ key: "step:afterWork:1" })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /↑↓ choose · ⏎ next · ⇥ prompt · esc back/ })).toBeDefined();
+  await ui.press({ key: "step:afterWork:1" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · None · Opus 5\.5 \(high\) · mission-control/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("with one choice at every step the launcher opens on the Prompt, and the prompt files the task through the run route", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · Bug Fix Review · Opus 5\.5 \(high\) · mission-control/ })).toBeDefined();
+  // The hint names the start key and the backlog key.
+  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ctrl\+q save to backlog · esc back/ })).toBeDefined();
 
   const submitted = await send($, prompt, "the retry test flakes on CI");
   await clock.settle();
   // Reached through the submission, the prompt does not enter; the line says what became of it.
   expect(submitted.drop).toBe("taken as the Mission Control task's description.");
-  const draft = seen.posts.find((post) => post.path === "/dispatch/drafts");
-  expect(draft?.body).toMatchObject({ kind: "bugfix", words: "the retry test flakes on CI", intent: "now" });
-  expect(seen.posts.find((post) => post.path === "/dispatch/drafts/d1/confirm")?.body).toMatchObject({ choice: "start" });
-  expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
-  expect(seen.logs).toContain("Started: Fix a bug in mission-control.");
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeUndefined();
+  const run = seen.posts.find((post) => post.path === "/dispatch/run");
+  expect(run?.body).toEqual({
+    prompt: "the retry test flakes on CI", repo: "/work/mission-control", kind: "bugfix", workflowId: "wf-bug",
+    agent: "claude", model: "opus-5-5", effort: "high", sessionId: "s1",
+  });
+  expect(seen.posts.some((post) => post.path.startsWith("/dispatch/drafts"))).toBe(false);
+  expect(seen.toasts).toContain("Started: Fix flaky retry test");
+  expect(seen.logs).toContain("Started: Fix flaky retry test");
+  expect(await ui.find({ type: "Text", text: /Describe the bug below/ })).toBeUndefined();
   await ui.unmount();
 });
 
 test("a collapsed paste is filed in full and the box that held it is emptied", async ($, on) => {
   const { clock, seen, prompt } = world(on);
+  solo();
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
@@ -224,14 +267,15 @@ test("a collapsed paste is filed in full and the box that held it is emptied", a
   prompt.text = "[Pasted text #1 +40 lines]";
   await $.prompt.submit({ text: "the whole pasted brief, all forty lines", origin: { kind: "composer" } });
   await clock.settle();
-  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ words: "the whole pasted brief, all forty lines" });
+  expect(seen.posts.find((post) => post.path === "/dispatch/run")?.body).toMatchObject({ prompt: "the whole pasted brief, all forty lines" });
   expect(prompt.text).toBe("");
   await ui.unmount();
 });
 
-test("a filing empties the prompt at once and shows each step until the daemon has the task", async ($, on) => {
-  const holds = { "/dispatch/drafts": gate(), "/dispatch/drafts/d1/confirm": gate() };
+test("a filing empties the prompt at once and shows one progress line until the daemon has the task", async ($, on) => {
+  const holds = { "/dispatch/run": gate() };
   const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds);
+  solo();
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
@@ -239,33 +283,47 @@ test("a filing empties the prompt at once and shows each step until the daemon h
   await clock.settle();
 
   await send($, prompt, "the retry test flakes on CI");
-  await holds["/dispatch/drafts"].reached;
-  // The daemon has not answered, and the box is already empty: the chip shows what was sent.
+  await holds["/dispatch/run"].reached;
+  // The daemon has not answered, and the box is already empty: one line says what is under way.
   expect(prompt.text).toBe("");
-  expect(await ui.find({ type: "Text", text: /"the retry test flakes on CI"/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /Sending to Mission Control…/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Starting Fix a bug in mission-control…/ })).toBeDefined();
   expect(await ui.find({ key: "chip:working" })).toBeDefined();
   expect(await ui.find({ type: "Text", text: /⏎/ })).toBeUndefined();
   expect(await ui.find({ type: "Text", text: /dropped/ })).toBeUndefined();
-
-  holds["/dispatch/drafts"].release();
-  await holds["/dispatch/drafts/d1/confirm"].reached;
-  expect(await ui.find({ type: "Text", text: /Starting Fix a bug in mission-control…/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /Sending to Mission Control…/ })).toBeUndefined();
   expect(receipts(seen.toasts)).toEqual([]);
   expect(receipts(seen.logs)).toEqual([]);
 
-  holds["/dispatch/drafts/d1/confirm"].release();
+  holds["/dispatch/run"].release();
   await clock.settle();
-  expect(receipts(seen.logs)).toEqual(["Started: Fix a bug in mission-control."]);
-  expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
+  expect(receipts(seen.logs)).toEqual(["Started: Fix flaky retry test"]);
+  expect(seen.toasts).toContain("Started: Fix flaky retry test");
   expect(await ui.find({ key: "chip:progress" })).toBeUndefined();
   expect(prompt.text).toBe("");
   await ui.unmount();
 });
 
-test("a refusal about the repository ends the progress and opens Task details on it, keeping the description", async ($, on) => {
-  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, {}, "refused");
+// The ctrl+q key that asks for the backlog is covered by `decideKey` and `runRequest` (`shelve: true`) in the
+// unit tests; the kit cannot raise it. Here the daemon says it shelved the run, and the receipt reads so.
+test("a run the daemon shelved gets the backlog receipt",async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  answers.run = { status: 200, body: { ...RUN_OK, shelved: true } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "later");
+  await clock.settle();
+  expect(seen.toasts).toContain("Saved to the backlog: Fix flaky retry test");
+  await ui.unmount();
+});
+
+test("a refusal shows the daemon's sentence on the launcher and puts the prompt text back", async ($, on) => {
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, {});
+  solo();
+  const sentence = "/work/mission-control is outside your trusted folders. Add it in Settings.";
+  answers.run = { status: 409, body: { error: sentence, code: "refused", fix: "Settings > Workflows" } };
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
@@ -273,12 +331,12 @@ test("a refusal about the repository ends the progress and opens Task details on
   await clock.settle();
   await send($, prompt, "the retry test flakes on CI");
   await clock.settle();
-  expect(await ui.find({ type: "Text", text: /unknown repository nope/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: new RegExp(sentence.replace(/[.]/g, "\\.")) })).toBeDefined();
   expect(await ui.find({ key: "chip:progress" })).toBeUndefined();
-  // A refusal about the repository goes straight to Task details, which lifts the description out of the
-  // box; the chip quotes it meanwhile, and closing the pane puts it back.
-  expect(seen.opened).toContain("mission-controller-task");
-  expect(await ui.find({ type: "Text", text: /"the retry test flakes on CI"/ })).toBeDefined();
+  // The launcher is back (on the Prompt: the Repo step has one choice here), and the words are in the box.
+  expect(await ui.find({ type: "Text", text: /Describe the bug below/ })).toBeDefined();
+  expect(prompt.text).toBe("the retry test flakes on CI");
+  expect(seen.opened).toEqual([]);
   expect(receipts(seen.logs)).toEqual([]);
   expect(receipts(seen.toasts)).toEqual([]);
   await ui.unmount();
@@ -410,24 +468,37 @@ test("/mission-dispatch opens the menu mid-session, where the first menu never s
 
   await ui.press({ key: "launcher:kind:scout" });
   await clock.settle();
-  expect(await ui.find({ type: "Text", text: /Scout it out · mission-control/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Scout it out · / })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /^  After work$/ })).toBeDefined();
   await ui.unmount();
 });
 
-test("/mission-dispatch with a kind and words opens that chip with the words in the prompt, and Enter files them", async ($, on) => {
+test("/mission-dispatch with a kind and words opens at After work with that kind chosen, and the words are in the prompt", async ($, on) => {
   const { clock, seen } = world(on, REGISTRATION, { text: "" }, MID_SESSION);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   await $.command.run(DISPATCH("bugfix the retry test flakes on CI"));
   await clock.settle();
   const ui = await $.ui.mount(BAND);
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · Bug Fix Review/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /^  After work$/ })).toBeDefined();
   expect(seen.fills).toContain("the retry test flakes on CI");
+  await ui.unmount();
+});
 
+test("/mission-dispatch with a kind and words files them from the Prompt when nothing else is left to choose", async ($, on) => {
+  const { clock, seen } = world(on, REGISTRATION, { text: "" }, MID_SESSION);
+  solo();
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run(DISPATCH("bugfix the retry test flakes on CI"));
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /Describe the bug below/ })).toBeDefined();
   await $.prompt.submit({ text: "the retry test flakes on CI", origin: { kind: "composer" } });
   await clock.settle();
-  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", words: "the retry test flakes on CI" });
-  expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
+  expect(seen.posts.find((post) => post.path === "/dispatch/run")?.body).toMatchObject({ kind: "bugfix", prompt: "the retry test flakes on CI" });
+  expect(seen.toasts).toContain("Started: Fix flaky retry test");
   await ui.unmount();
 });
 
@@ -463,19 +534,19 @@ test("/mission-control-dispatch opens the menu with only Headless mode on, where
   await ui.unmount();
 });
 
-test("/mission-control-dispatch with modv2-launcher off carries the chip through filing", async ($, on) => {
+test("/mission-control-dispatch with modv2-launcher off carries the launcher through filing", async ($, on) => {
   const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
+  solo();
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   await $.command.run({ ...DISPATCH("bugfix the retry test flakes on CI"), command: "mission-control-dispatch" });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · / })).toBeDefined();
   await $.prompt.submit({ text: "the retry test flakes on CI", origin: { kind: "composer" } });
   await clock.settle();
-  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", words: "the retry test flakes on CI" });
-  expect(seen.posts.some((post) => post.path === "/dispatch/drafts/d1/confirm")).toBe(true);
-  expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
+  expect(seen.posts.find((post) => post.path === "/dispatch/run")?.body).toMatchObject({ kind: "bugfix", prompt: "the retry test flakes on CI", sessionId: "s1" });
+  expect(seen.toasts).toContain("Started: Fix flaky retry test");
   await ui.unmount();
 });
 
@@ -505,7 +576,7 @@ test("/mission-control-dispatch with Headless mode off is refused by the daemon 
   }
 });
 
-test("/mission-dispatch over an open chip leaves it and says how to finish it", async ($, on) => {
+test("/mission-dispatch over an open launcher leaves it and says how to finish it", async ($, on) => {
   const { clock } = world(on);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
@@ -514,12 +585,13 @@ test("/mission-dispatch over an open chip leaves it and says how to finish it", 
   await clock.settle();
   const answer = await $.command.run(DISPATCH("ship something else"));
   expect(answer.text).toMatch(/already open above the prompt/);
-  expect(await ui.find({ type: "Text", text: /Make a plan · mission-control/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Make a plan · / })).toBeDefined();
   await ui.unmount();
 });
 
-test("a prompt a notification delivers is never taken as the open chip's description", async ($, on) => {
+test("a prompt a notification delivers is never taken as the open launcher's description", async ($, on) => {
   const { clock, seen } = world(on);
+  solo();
   on("prompt.submit", (_, e) => ({ text: e.text }));
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
@@ -528,48 +600,54 @@ test("a prompt a notification delivers is never taken as the open chip's descrip
   await clock.settle();
   await $.prompt.submit({ text: "a build finished", origin: { kind: "task-notification" } });
   await clock.settle();
-  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
+  expect(seen.posts.some((post) => post.path === "/dispatch/run")).toBe(false);
+  expect(await ui.find({ type: "Text", text: /Fix a bug · / })).toBeDefined();
   await ui.unmount();
 });
 
 test("a refusal puts the description back before what the person typed while it was pending", async ($, on) => {
-  const holds = { "/dispatch/drafts/d1/confirm": gate() };
-  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds, "busy");
+  const holds = { "/dispatch/run": gate() };
+  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds);
+  solo();
+  answers.run = { status: 409, body: { error: "Mission Control is busy", code: "refused" } };
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
   await ui.press({ key: "launcher:kind:bugfix" });
   await clock.settle();
   await send($, prompt, "the retry test flakes on CI");
-  await holds["/dispatch/drafts/d1/confirm"].reached;
+  await holds["/dispatch/run"].reached;
   // The box is open for typing while the daemon answers: the person starts their next message.
   prompt.text = "also check the lint job";
-  holds["/dispatch/drafts/d1/confirm"].release();
+  holds["/dispatch/run"].release();
   await clock.settle();
   expect(prompt.text).toBe("the retry test flakes on CI\nalso check the lint job");
+  expect(await ui.find({ type: "Text", text: /Mission Control is busy/ })).toBeDefined();
   await ui.unmount();
 });
 
 test("a refusal does not double a description the person already typed back", async ($, on) => {
-  const holds = { "/dispatch/drafts/d1/confirm": gate() };
-  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds, "busy");
+  const holds = { "/dispatch/run": gate() };
+  const { clock, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds);
+  solo();
+  answers.run = { status: 409, body: { error: "Mission Control is busy", code: "refused" } };
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
   await ui.press({ key: "launcher:kind:bugfix" });
   await clock.settle();
   await send($, prompt, "the retry test flakes on CI");
-  await holds["/dispatch/drafts/d1/confirm"].reached;
+  await holds["/dispatch/run"].reached;
   prompt.text = "the retry test flakes on CI";
-  holds["/dispatch/drafts/d1/confirm"].release();
+  holds["/dispatch/run"].release();
   await clock.settle();
   expect(prompt.text).toBe("the retry test flakes on CI");
   await ui.unmount();
 });
 
-test("a description holding an attached image is refused: nothing is filed and the chip stays open", async ($, on) => {
+test("a description holding an attached image is refused: nothing is filed and the launcher stays open", async ($, on) => {
   const { clock, seen, prompt } = world(on);
+  solo();
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
@@ -578,8 +656,8 @@ test("a description holding an attached image is refused: nothing is filed and t
   const answer = await send($, prompt, "the layout broke, see [Image #1]");
   await clock.settle();
   expect(answer.drop).toBe("A task description is text only. Remove the attached image, then press Enter.");
-  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeDefined();
+  expect(seen.posts.some((post) => post.path === "/dispatch/run")).toBe(false);
+  expect(await ui.find({ type: "Text", text: /Fix a bug · / })).toBeDefined();
   await ui.unmount();
 });
 
@@ -645,9 +723,10 @@ test("a confirm checks the flag as it is now: turned off in Settings since the p
   expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
 });
 
-test("a chip's Enter checks the flag as it is now: turned off since the chip opened, nothing is filed and the words come back", async ($, on) => {
+test("filing checks the flag as it is now: turned off since the launcher opened, nothing is filed and the words come back", async ($, on) => {
   const registration = { ...REGISTRATION };
   const { clock, seen, prompt } = world(on, registration);
+  solo();
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
@@ -657,14 +736,14 @@ test("a chip's Enter checks the flag as it is now: turned off since the chip ope
   registration.offerLauncher = false;
   await send($, prompt, "the retry test flakes on CI");
   await clock.settle();
-  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+  expect(seen.posts.some((post) => post.path === "/dispatch/run")).toBe(false);
   expect(await ui.find({ type: "Text", text: /launcher is a preview that is turned off/ })).toBeDefined();
   expect(prompt.text).toBe("the retry test flakes on CI");
   await ui.unmount();
 });
 
-test("ctrl+x a cycles the open chip's Agent from the prompt, and the task is filed on the agent shown", async ($, on) => {
-  const { clock, seen, prompt } = world(on, { ...REGISTRATION, keyboardShortcuts: true });
+test("a chord over the step launcher says where the arrow keys are and changes nothing", async ($, on) => {
+  const { clock, seen } = world(on, { ...REGISTRATION, keyboardShortcuts: true });
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
@@ -672,16 +751,8 @@ test("ctrl+x a cycles the open chip's Agent from the prompt, and the task is fil
   await clock.settle();
   await $.command.run({ command: "mission-key-agent", args: "" });
   await clock.settle();
-  expect(await ui.find({ type: "Text", text: /GPT-6\.2 Sol|Codex/ })).toBeDefined();
-  // Changing the agent starts the model again from that agent's default.
-  expect(await ui.find({ type: "Text", text: /Default \(GPT-6\.2 Sol\) · 1 of \d+/ })).toBeDefined();
-  await $.command.run({ command: "mission-key-model", args: "" });
-  await clock.settle();
-  expect(await ui.find({ type: "Text", text: /GPT-6\.2 Astra · 2 of \d+/ })).toBeDefined();
-
-  await send($, prompt, "the retry test flakes on CI");
-  await clock.settle();
-  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", agent: "codex", model: "gpt-6.2-astra" });
+  expect(seen.toasts).toContain("Model and After work are steps of the launcher now: use the arrow keys on them.");
+  expect(await ui.find({ type: "Text", text: /Fix a bug · Bug Fix Review/ })).toBeDefined();
   await ui.unmount();
 });
 
@@ -692,77 +763,6 @@ test("a chord with no chip open says so and changes nothing", async ($, on) => {
   await $.command.run({ command: "mission-key-agent", args: "" });
   await clock.settle();
   expect(seen.toasts.some((text) => /Open a task first/.test(text))).toBe(true);
-});
-
-const KEYS_ON = { ...REGISTRATION, keyboardShortcuts: true };
-const openChip = async ($, clock) => {
-  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
-  await clock.settle();
-  const ui = await $.ui.mount(BAND);
-  await ui.press({ key: "launcher:kind:bugfix" });
-  await clock.settle();
-  return ui;
-};
-
-test("ctrl+x w cycles After work from the prompt, wrapping back to the default", async ($, on) => {
-  const { clock, seen, prompt } = world(on, KEYS_ON);
-  const ui = await openChip($, clock);
-  await $.command.run({ command: "mission-key-after-work", args: "" });
-  await clock.settle();
-  expect(await ui.find({ type: "Text", text: /^None$/ })).toBeDefined();
-  await $.command.run({ command: "mission-key-after-work", args: "" });
-  await clock.settle();
-  expect(await ui.find({ type: "Text", text: /Bug Fix Review/ })).toBeDefined();
-  await $.command.run({ command: "mission-key-after-work", args: "" });
-  await clock.settle();
-  await send($, prompt, "the retry test flakes on CI");
-  await clock.settle();
-  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ workflowId: "none" });
-  await ui.unmount();
-});
-
-test("a chord on a slot with one choice toasts why and leaves the value alone", async ($, on) => {
-  optionsOverride.current = { ...OPTIONS, agents: [OPTIONS.agents[0]] };
-  try {
-    const { clock, seen } = world(on, KEYS_ON);
-    const ui = await openChip($, clock);
-    await $.command.run({ command: "mission-key-agent", args: "" });
-    await clock.settle();
-    expect(seen.toasts.some((text) => text.includes("Agent has one choice: Claude Code (Codex isn't available)."))).toBe(true);
-    expect(await ui.find({ type: "Text", text: /Claude Code \(Codex isn't available\)/ })).toBeDefined();
-    await ui.unmount();
-  } finally {
-    optionsOverride.current = null;
-  }
-});
-
-test("a chord while Task details is open is refused and changes nothing", async ($, on) => {
-  const { clock, seen, prompt } = world(on, KEYS_ON, { text: "" }, 0, {}, "refused");
-  const ui = await openChip($, clock);
-  // A refusal about the repository opens Task details.
-  await send($, prompt, "the retry test flakes on CI");
-  await clock.settle();
-  expect(seen.opened).toContain("mission-controller-task");
-  await $.command.run({ command: "mission-key-agent", args: "" });
-  await clock.settle();
-  expect(seen.toasts).toContain("Close Task details first, then cycle again.");
-  expect(await ui.find({ type: "Text", text: /^Claude Code$/ })).toBeDefined();
-  await ui.unmount();
-});
-
-test("the chip's hint names the chords only with modv2-keys on", async ($, on) => {
-  const on1 = world(on, KEYS_ON);
-  const ui = await openChip($, on1.clock);
-  expect(await ui.find({ type: "Text", text: /⌃x a agent · ⌃x m model · ⌃x w after work/ })).toBeDefined();
-  await ui.unmount();
-});
-
-test("with modv2-keys off the chip's hint names no chord", async ($, on) => {
-  const { clock } = world(on, { ...REGISTRATION, keyboardShortcuts: false });
-  const ui = await openChip($, clock);
-  expect(await ui.find({ type: "Text", text: /⇥ agent, model, after work/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /⌃x/ })).toBeUndefined();
-  await ui.unmount();
 });
 
 test("start_dispatch refuses an agent or model that is not offered in the first call: no proposal, nothing to confirm", async ($, on) => {
@@ -795,40 +795,6 @@ test("a confirmed start_dispatch with an agent and model files the draft on them
   await $.tool.run({ tool: TOOL, confirm: "mc-1" });
   await clock.settle();
   expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", agent: "codex", model: "gpt-6.2-sol" });
-});
-
-test("an untouched Agent follows the kind's own agent: a Pi kind shows Pi and files with no agent named", async ($, on) => {
-  optionsOverride.current = { ...OPTIONS, kindAgent: "pi" };
-  try {
-    const { clock, seen, prompt } = world(on);
-    await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
-    await clock.settle();
-    const ui = await $.ui.mount(BAND);
-    await ui.press({ key: "launcher:kind:bugfix" });
-    await clock.settle();
-    expect(await ui.find({ type: "Text", text: /^Pi$/ })).toBeDefined();
-    await send($, prompt, "the retry test flakes on CI");
-    await clock.settle();
-    const body = seen.posts.find((post) => post.path === "/dispatch/drafts")?.body as Record<string, unknown>;
-    expect(body.kind).toBe("bugfix");
-    expect("agent" in body).toBe(false);
-    await ui.unmount();
-  } finally {
-    optionsOverride.current = null;
-  }
-});
-
-test("clicking More opens Task details", async ($, on) => {
-  const { clock, seen } = world(on);
-  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
-  await clock.settle();
-  const ui = await $.ui.mount(BAND);
-  await ui.press({ key: "launcher:kind:bugfix" });
-  await clock.settle();
-  await ui.press({ key: "chip:slot:more" });
-  await clock.settle();
-  expect(seen.opened).toContain("mission-controller-task");
-  await ui.unmount();
 });
 
 // The tool-call card (`task-proposal-card`): what `launcherTool` records for the transcript row, and how the

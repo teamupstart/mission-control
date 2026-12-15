@@ -1,0 +1,46 @@
+// `postRun` (src/mod/client.ts): the request it sends, the hand-parsed receipt, and the refusal it hands back.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { postRun } from "../src/mod/client.ts";
+import type { RunRequest } from "../src/shared/home-dispatch-run.ts";
+
+const body = { kind: "bugfix", repo: "/work/a", prompt: "x", shelve: true } as unknown as RunRequest;
+
+function host(answer: { status: number; text: string } | "down") {
+  const sent: { path: string; init: { method?: string; body?: unknown } }[] = [];
+  return {
+    sent,
+    fetch: async (path: string, init: { method?: string; body?: unknown }) => {
+      sent.push({ path, init });
+      if (answer === "down") throw new Error("connection refused");
+      return { status: answer.status, text: answer.text, headers: {} };
+    },
+  } as never;
+}
+
+test("postRun posts the body to /dispatch/run and reads the title and shelved flag", async () => {
+  const h = host({ status: 200, text: JSON.stringify({ task: { title: "Fix it" }, shelved: true }) });
+  const r = await postRun(h, body);
+  assert.deepEqual(r, { kind: "ok", value: { title: "Fix it", shelved: true } });
+  const sent = (h as unknown as { sent: { path: string; init: { method?: string; body?: unknown } }[] }).sent;
+  assert.equal(sent[0]?.path, "/dispatch/run");
+  assert.equal(sent[0]?.init.method, "POST");
+  assert.deepEqual(sent[0]?.init.body, body);
+});
+
+test("postRun defaults a malformed answer to an empty title and not shelved", async () => {
+  const r = await postRun(host({ status: 200, text: JSON.stringify({ task: { title: 7 }, shelved: "yes" }) }), body);
+  assert.deepEqual(r, { kind: "ok", value: { title: "", shelved: false } });
+  const bare = await postRun(host({ status: 200, text: "{}" }), body);
+  assert.deepEqual(bare, { kind: "ok", value: { title: "", shelved: false } });
+});
+
+test("postRun carries the daemon's sentence, code and fix on a refusal", async () => {
+  const text = JSON.stringify({ error: "Not trusted.", code: "refused", fix: "Settings > Workflows" });
+  const r = await postRun(host({ status: 409, text }), body);
+  assert.deepEqual(r, { kind: "error", status: 409, message: "Not trusted.", code: "refused", fix: "Settings > Workflows" });
+});
+
+test("postRun reports a daemon that is not running as down", async () => {
+  assert.deepEqual(await postRun(host("down"), body), { kind: "down" });
+});

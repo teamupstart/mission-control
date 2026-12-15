@@ -39,6 +39,14 @@ function run(state: LauncherState, ...events: LauncherEvent[]) {
 }
 
 const MENU: LauncherState = { phase: "menu", highlight: 0 };
+/**
+ * The chip a menu row used to open. A menu pick opens the step launcher now; the chip survives only for
+ * Claude's confirmed tool call until the cleanup task retires it, so its tests build it directly.
+ */
+function chipFrom(kind: TaskProposal["kind"], index?: number): LauncherState {
+  return { phase: "chip", origin: "menu", task: { kind, repo: null, afterWork: null, when: "now" }, picker: false, ...(index === undefined ? {} : { from: index }) };
+}
+
 const PROPOSAL: TaskProposal = { kind: "bugfix", repo: null, afterWork: null, when: "now", title: "Fix flaky retry test", words: "the retry test flakes", context: "poller.ts" };
 
 test("the menu is awaited only on a fresh start, and shows only when the daemon offers it", () => {
@@ -62,17 +70,17 @@ test("arrows move the highlight and wrap at both ends", () => {
   assert.deepEqual(run({ phase: "menu", highlight: n - 1 }, { type: "arrow", delta: 1, rowCount: n }).state, MENU);
 });
 
-test("the first highlighted row is the first kind; Just chat closes the menu, a kind opens its chip", () => {
+test("the first highlighted row is the first kind; Just chat closes the menu, a kind opens the step launcher", () => {
   assert.deepEqual(ROWS[0], row("kind", "ship"), "the menu opens on highlight 0: the first kind");
   assert.deepEqual(run(MENU, { type: "pick", row: row("chat") }), { state: HIDDEN, effects: [] });
   assert.deepEqual(run(MENU, { type: "pick", row: row("chat"), index: ROWS.length - 1 }), { state: HIDDEN, effects: [] }, "by its digit, the last row");
-  assert.deepEqual(run(MENU, { type: "pick", row: row("kind", "scout") }).state, {
-    phase: "chip", origin: "menu", task: { kind: "scout", repo: null, afterWork: null, when: "now" }, picker: false,
+  assert.deepEqual(run(MENU, { type: "pick", row: row("kind", "scout"), index: 3 }).state, {
+    phase: "steps", flow: { kind: "scout", at: "loading", facts: null, filter: "", from: 3 },
   });
 });
 
 test("a menu chip files the prompt's words, trimmed, and needs some", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix") }).state;
+  const chip = run(chipFrom("bugfix")).state;
   const empty = run(chip, { type: "submit", words: "   " });
   assert.equal(empty.state.phase, "chip");
   assert.equal(empty.state.phase === "chip" && empty.state.error, EMPTY_DESCRIPTION_HINT);
@@ -86,7 +94,7 @@ test("a menu chip files the prompt's words, trimmed, and needs some", () => {
 });
 
 test("filing reports its progress, then leaves the receipt in the conversation and a toast", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "ship") }).state;
+  const chip = run(chipFrom("ship")).state;
   const sending = run(chip, { type: "submit", words: "add a flag" }).state;
   assert.equal(sending.phase === "filing" && sending.progress, undefined, "still sending: no step named yet");
   const starting = run(sending, { type: "progress", line: "Starting Ship a change in web…" }).state;
@@ -119,14 +127,14 @@ test("a tool filing's refusal leaves no chip behind, and drops a draft kept for 
 });
 
 test("a refusal returns to the chip with the daemon's sentence and puts the words back", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "ship") }).state;
+  const chip = run(chipFrom("ship")).state;
   const refused = run(chip, { type: "submit", words: "add a flag" }, { type: "refused", line: "unknown repository foo" });
   assert.deepEqual(refused.state, { phase: "chip", origin: "menu", task: { kind: "ship", repo: null, afterWork: null, when: "now" }, picker: false, error: "unknown repository foo" });
   assert.deepEqual(refused.effects.at(-1), { type: "fillPrompt", text: "add a flag" });
 });
 
 test("a confirmed tool call over the person's own chip or filing leaves it alone", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "plan") }).state;
+  const chip = run(chipFrom("plan")).state;
   assert.deepEqual(run(chip, { type: "toolFiling", task: PROPOSAL }), { state: chip, effects: [] }, "the person's chip stays");
   const filing = run(chip, { type: "submit", words: "plan it" }).state;
   assert.deepEqual(run(filing, { type: "toolFiling", task: PROPOSAL }).state, filing);
@@ -141,20 +149,17 @@ test("/mission-dispatch opens the menu at any point in the session, not only on 
   assert.deepEqual(run(HIDDEN, { type: "summon" }, { type: "typed" }).state, HIDDEN, "the first character typed is Just chat, as on the first menu");
 });
 
-test("/mission-dispatch with a kind opens its menu chip, and its words go into the prompt to send", () => {
-  const chip = { phase: "chip", origin: "menu", task: { kind: "bugfix", repo: null, afterWork: null, when: "now" }, picker: false };
-  assert.deepEqual(run(HIDDEN, { type: "summon", kind: "bugfix" }), { state: chip, effects: [] });
+test("/mission-dispatch with a kind opens the step launcher with that kind chosen, and its words go into the prompt", () => {
+  const opened = { phase: "steps", flow: { kind: "bugfix", at: "loading", facts: null, filter: "", from: 1 } };
+  assert.deepEqual(run(HIDDEN, { type: "summon", kind: "bugfix" }), { state: opened, effects: [] });
   assert.deepEqual(run(MENU, { type: "summon", kind: "bugfix", words: " the retry test flakes " }), {
-    state: chip,
+    state: opened,
     effects: [{ type: "fillPrompt", text: "the retry test flakes" }],
   });
-  // The chip is a menu chip: Enter files what the prompt holds, as a picked row does.
-  const filed = run(HIDDEN, { type: "summon", kind: "bugfix", words: "the retry test flakes" }, { type: "submit", words: "the retry test flakes" });
-  assert.equal(filed.state.phase, "filing");
 });
 
 test("/mission-dispatch never replaces a chip or a filing in progress", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "plan") }).state;
+  const chip = run(chipFrom("plan")).state;
   assert.deepEqual(run(chip, { type: "summon" }), { state: chip, effects: [] });
   assert.deepEqual(run(chip, { type: "summon", kind: "ship", words: "x" }), { state: chip, effects: [] });
   const filing = run(chip, { type: "submit", words: "plan it" }).state;
@@ -162,7 +167,7 @@ test("/mission-dispatch never replaces a chip or a filing in progress", () => {
 });
 
 test("the picker edits fields; a new kind resets After work; Esc closes the picker before the chip", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix") }, { type: "openPicker" }, { type: "edit", change: { afterWork: "wf-1" } }).state;
+  const chip = run(chipFrom("bugfix"), { type: "openPicker" }, { type: "edit", change: { afterWork: "wf-1" } }).state;
   assert.equal(chip.phase === "chip" && chip.task.afterWork, "wf-1");
   const rekinded = run(chip, { type: "edit", change: { kind: "ship" } }).state;
   assert.equal(rekinded.phase === "chip" && rekinded.task.afterWork, null);
@@ -186,7 +191,7 @@ test("arrows and Enter belong to the menu only on an empty prompt; typing is Jus
 });
 
 test("the chip takes Tab, Esc and Enter; filing swallows Enter", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "ship") }).state;
+  const chip = run(chipFrom("ship")).state;
   assert.deepEqual(decideKey(chip, { key: "tab" }, ROWS), { event: { type: "focus", target: "more" }, take: true }, "with no slot to cycle, Tab goes straight to More");
   assert.equal(decideKey(chip, { key: "tab", shift: true }, ROWS), null);
   assert.deepEqual(decideKey(chip, { key: "escape" }, ROWS), { event: { type: "cancel" }, take: true });
@@ -221,21 +226,15 @@ test("events that do not apply leave the state alone", () => {
 });
 
 test("Esc on a chip picked from the menu goes back to that row with its choices kept", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }, { type: "edit", change: { repo: "/a/web", when: "backlog" } }).state;
+  const chip = run(chipFrom("bugfix", 1), { type: "edit", change: { repo: "/a/web", when: "backlog" } }).state;
   const back = run(chip, { type: "cancel" });
   assert.deepEqual(back.state, { phase: "menu", highlight: 1, kept: { kind: "bugfix", repo: "/a/web", afterWork: null, when: "backlog" } });
   assert.deepEqual(back.effects, []);
-  const again = run(back.state, { type: "pick", row: row("kind", "bugfix"), index: 1 }).state;
-  assert.equal(again.phase === "chip" && again.task.repo, "/a/web", "the same kind comes back as it was left");
-  const other = run(back.state, { type: "pick", row: row("kind", "ship"), index: 0 }).state;
-  assert.deepEqual(other.phase === "chip" && other.task, { kind: "ship", repo: "/a/web", afterWork: null, when: "backlog" }, "another kind keeps all but After work");
   assert.deepEqual(run(back.state, { type: "cancel" }).state, HIDDEN, "Esc at the menu still leaves");
-  const summoned = run(HIDDEN, { type: "summon", kind: "plan" }).state;
-  assert.deepEqual(run(summoned, { type: "cancel" }).state, HIDDEN, "a chip summoned by kind has no menu to go back to");
 });
 
 test("a refusal about the repository keeps the draft, and the retry updates it in place", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "ship"), index: 0 }).state;
+  const chip = run(chipFrom("ship", 0)).state;
   const refused = run(chip, { type: "submit", words: "add a flag" }, { type: "refused", line: "needs a repo", draftId: "d-1" }).state;
   assert.equal(refused.phase === "chip" && refused.draftId, "d-1");
   const retried = run(refused, { type: "edit", change: { repo: "web" } }, { type: "submit", words: "add a flag" });
@@ -245,7 +244,7 @@ test("a refusal about the repository keeps the draft, and the retry updates it i
 });
 
 test("a Task details pane that could not open says so on the chip", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "ship") }, { type: "openPicker" }).state;
+  const chip = run(chipFrom("ship"), { type: "openPicker" }).state;
   const failed = run(chip, { type: "pickerFailed", line: "could not open" }).state;
   assert.equal(failed.phase === "chip" && failed.picker, false);
   assert.equal(failed.phase === "chip" && failed.error, "could not open");
@@ -289,7 +288,7 @@ test("a pane the engine rejects is the same failure, with the cause for the debu
 });
 
 test("arrow keys move the highlight and keep the choices Esc left on the menu", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }, { type: "edit", change: { repo: "/a/web", when: "backlog" } }).state;
+  const chip = run(chipFrom("bugfix", 1), { type: "edit", change: { repo: "/a/web", when: "backlog" } }).state;
   const back = run(chip, { type: "cancel" }).state;
   const moved = run(back, { type: "arrow", delta: 1, rowCount: 6 }, { type: "arrow", delta: -1, rowCount: 6 }).state;
   assert.deepEqual(moved, back, "down then up lands where it started, with the kept task");
@@ -319,7 +318,7 @@ test("Task details cannot take the keyboard over a pasted block or an attached i
 });
 
 test("Esc back from a chip remembers the description the box still holds, and arrows keep it", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }).state;
+  const chip = run(chipFrom("bugfix", 1)).state;
   const back = run(chip, { type: "cancel", draft: "the retry test flakes" }).state;
   const kept = { kind: "bugfix", repo: null, afterWork: null, when: "now" };
   assert.deepEqual(back, { phase: "menu", highlight: 1, kept, draft: "the retry test flakes" });
@@ -329,7 +328,7 @@ test("Esc back from a chip remembers the description the box still holds, and ar
 });
 
 test("a collapsed paste is cleared by what the box held, while the expanded text is what gets filed", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }).state;
+  const chip = run(chipFrom("bugfix", 1)).state;
   const collapsed = "[Pasted text #1 +40 lines]";
   const sent = run(chip, { type: "submit", words: "the whole pasted brief", composer: collapsed });
   assert.deepEqual(sent.effects[0], { type: "clearPrompt", text: collapsed });
@@ -340,26 +339,24 @@ test("a collapsed paste is cleared by what the box held, while the expanded text
 
 test("a launcher summoned past the preview flag carries that on its task, and a plain summon never does", () => {
   const skipping = run(HIDDEN, { type: "summon", kind: "bugfix", skipsLauncherFlag: true }).state;
-  assert.equal(skipping.phase === "chip" && skipping.task.skipsLauncherFlag, true);
+  assert.equal(skipping.phase === "steps" && skipping.flow.skipsLauncherFlag, true);
   const plain = run(HIDDEN, { type: "summon", kind: "bugfix" }).state;
-  assert.equal(plain.phase === "chip" && plain.task.skipsLauncherFlag, undefined);
+  assert.equal(plain.phase === "steps" && plain.flow.skipsLauncherFlag, undefined);
 
-  // Menu to chip, chip to filing, and the file effect all keep it; Esc back to the menu and a second pick keep it too.
+  // Menu to steps, and Esc back to the menu and a second pick, keep it too.
   const menu = run(HIDDEN, { type: "summon", skipsLauncherFlag: true }).state;
   const row = launcherMenuRows().find((candidate) => candidate.id !== "chat")!;
-  const chip = run(menu, { type: "pick", row, index: 0 }).state;
-  assert.equal(chip.phase === "chip" && chip.task.skipsLauncherFlag, true);
-  const submitted = run(chip, { type: "submit", words: "fix it" });
-  const file = submitted.effects.find((effect) => effect.type === "file");
-  assert.equal(file?.type === "file" && file.task.skipsLauncherFlag, true);
-  const back = run(chip, { type: "cancel" }).state;
+  const steps = run(menu, { type: "pick", row, index: 0 }).state;
+  assert.equal(steps.phase === "steps" && steps.flow.skipsLauncherFlag, true);
+  const back = run(steps, { type: "flow", event: { type: "back" } }).state;
+  assert.equal(back.phase === "menu" && back.skipsLauncherFlag, true);
   const again = run(back, { type: "pick", row, index: 0 }).state;
-  assert.equal(again.phase === "chip" && again.task.skipsLauncherFlag, true);
+  assert.equal(again.phase === "steps" && again.flow.skipsLauncherFlag, true);
 
-  // A menu opened plainly after it does not inherit it.
+  // A launcher opened plainly after it does not inherit it.
   const fresh = run(run(HIDDEN, { type: "summon", skipsLauncherFlag: true }).state, { type: "ended" }).state;
   const next = run(fresh, { type: "summon", kind: "scout" }).state;
-  assert.equal(next.phase === "chip" && next.task.skipsLauncherFlag, undefined);
+  assert.equal(next.phase === "steps" && next.flow.skipsLauncherFlag, undefined);
 });
 
 // ---- the chip's Agent, Model and After work slots
@@ -369,7 +366,7 @@ const view = (slot: "agent" | "model" | "afterWork", values: string[], current: 
 });
 const CHOICES: ChipChoices = { agent: view("agent", ["claude", "codex"], "claude"), model: view("model", ["", "m1", "m2"], ""), afterWork: view("afterWork", ["wf", "none"], "wf") };
 const chipOf = (state: LauncherState) => state as Extract<LauncherState, { phase: "chip" }>;
-const CHIP = run(MENU, { type: "pick", row: row("kind", "bugfix") }).state;
+const CHIP = run(chipFrom("bugfix")).state;
 const keyOn = (state: LauncherState, key: string, choices = CHOICES) => decideKey(state, { key }, ROWS, choices);
 
 test("Tab walks Agent, Model, After work, More, then back to the prompt", () => {
@@ -459,10 +456,9 @@ test("a new chip starts from the kind's defaults", () => {
   const used = run(CHIP, { type: "edit", change: { agent: "codex", model: "gpt-6.2-sol", afterWork: "none" } }).state;
   const filed = run(run(used, { type: "submit", words: "do it" }).state, { type: "filed", line: "Started." }).state;
   assert.equal(filed.phase, "hidden");
-  const next = chipOf(run(filed, { type: "summon", kind: "bugfix" }).state);
-  assert.equal(next.task.agent, undefined);
-  assert.equal(next.task.model, undefined);
-  assert.equal(next.task.afterWork, null);
+  const next = run(filed, { type: "summon", kind: "bugfix" }).state;
+  assert.equal(next.phase === "steps" && next.flow.afterWork, undefined, "a new launcher starts from the kind's defaults");
+  assert.equal(next.phase === "steps" && next.flow.model, undefined);
 });
 
 test("a refusal about the repository opens Task details on it", () => {

@@ -259,7 +259,8 @@ Voice searches the same index of visible settings as the command palette.
 A unique match stays local. If several controls match, use the numbered category and
 control buttons with the pointer or keyboard, or say “Choose setting two”. Moving
 focus alone leaves the choice open. A broad search asks for more detail. If nothing
-matches, try another name or use the sidebar or search. Say “stop” or use **Stop lookup** to end listening. Say “cancel” to return to the fleet.
+matches, try another name or use the sidebar or search. Say “stop” or use **Stop lookup**
+to end the lookup. Say “cancel” to return to the fleet.
 Changing pages or focusing an editor also ends the lookup.
 
 For a description that needs interpretation, the provider can receive the spoken

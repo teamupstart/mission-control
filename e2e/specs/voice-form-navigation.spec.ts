@@ -127,6 +127,7 @@ test("a rejected Dispatch snapshot after Settings takeover returns the draft to 
   await expectContentClearsBorder(dispatch);
   await expect(dispatch.getByRole("status", { name: "Voice form fill" })).toContainText("Finish manually");
   await expect(dispatch.getByPlaceholder("What should this agent do?")).toBeEditable();
+  await capture(page, "dispatch-manual");
   await dispatch.getByRole("button", { name: "Close", exact: true }).click();
   await expect(lookup(page)).toBeHidden();
   expect(formTurns(daemon)).toEqual([]);
@@ -220,14 +221,14 @@ test("an unavailable Settings provider leaves the sidebar usable without highlig
 });
 
 async function holdDestination(page: Page) {
-  const held = Promise.withResolvers<{ result: unknown; reference: string }>();
+  const held = Promise.withResolvers<{ result: unknown; instance: string }>();
   const release = Promise.withResolvers<void>();
   await page.route("**/api/voice/forms", async route => {
     if (route.request().postDataJSON().kind !== "take") return route.continue();
     const response = await route.fetch();
     const message = response.ok() ? await response.json() : null;
     if (message?.kind === "destinations") {
-      held.resolve({ result: message.result, reference: route.request().postDataJSON().reference });
+      held.resolve({ result: message.result, instance: message.instance });
       await release.promise;
     }
     await route.fulfill({ response });
@@ -235,11 +236,25 @@ async function holdDestination(page: Page) {
   return {
     result: held.promise.then(message => message.result),
     async deliver() {
-      const { reference } = await held.promise;
-      const delivered = page.waitForResponse(r => r.url().endsWith("/api/voice/forms") &&
-        r.request().postDataJSON().kind === "take" && r.request().postDataJSON().reference === reference);
+      const { instance } = await held.promise;
+      // A discarded result sends no acknowledgement. Observe the dashboard reading
+      // this lookup, then let the receive handler and a render finish before asserting.
+      const delivery = await page.evaluateHandle(expected => {
+        const rendered = Promise.withResolvers<void>();
+        const read = Response.prototype.json;
+        Response.prototype.json = async function () {
+          const body = await read.call(this);
+          if (this.url.endsWith("/api/voice/forms") && body?.kind === "destinations" && body.instance === expected) {
+            Response.prototype.json = read;
+            requestAnimationFrame(() => requestAnimationFrame(() => rendered.resolve()));
+          }
+          return body;
+        };
+        return { done: rendered.promise };
+      }, instance);
       release.resolve();
-      expect(await (await delivered).finished()).toBeNull();
+      await delivery.evaluate(({ done }) => done);
+      await delivery.dispose();
     },
   };
 }
@@ -309,7 +324,9 @@ for (const interrupt of ["navigate", "editor focus", "Stop lookup", "voice-form-
     }
     const pending = await holdDestination(page);
     await say("Settings render markdown please");
-    await pending.result;
+    expect(await pending.result).toMatchObject({
+      status: "match", choices: [{ key: "format-messages", anchor: "display/format-messages" }],
+    });
     await expect(lookup(page)).toBeVisible();
     if (interrupt === "navigate") await page.getByRole("tab", { name: "Keyboard" }).click();
     else if (interrupt === "editor focus") await editor.focus();
@@ -327,13 +344,10 @@ for (const interrupt of ["navigate", "editor focus", "Stop lookup", "voice-form-
     if (interrupt === "editor focus") {
       await expect(page).toHaveURL(/settings\/feature-flags/);
       await expect(editor).toBeFocused();
-      await expect(lookup(page)).toBeHidden();
     } else await expect(page).toHaveURL(interrupt === "navigate" ? /settings\/keyboard/ : /settings\/display/);
+    await expect(lookup(page)).toBeHidden();
     await expect(page.locator(".settings-flash")).toHaveCount(0);
-    if (interrupt === "Stop lookup") {
-      await expect(lookup(page)).toBeHidden();
-      await capture(page, "stopped");
-    }
+    if (interrupt === "Stop lookup") await capture(page, "stopped");
     expect(writes).toEqual([]);
     expect(submissions).toEqual([]);
   });
@@ -341,6 +355,17 @@ for (const interrupt of ["navigate", "editor focus", "Stop lookup", "voice-form-
 
 test("the Achievements switch and flag both unregister the word", async ({ dashboard: page, daemon }) => {
   const { say, submissions } = await start(page, daemon);
+  const heard = async () => (await api<{ entries: { text: string }[] }>(daemon, "/api/voice/heard"))
+    .entries.filter(entry => entry.text === "Achievements").length;
+  async function expectOrdinaryRouting() {
+    const settledRoute = page.url();
+    const before = await heard();
+    await say("Achievements");
+    await expect.poll(heard).toBe(before + 1);
+    await expect(page).toHaveURL(settledRoute);
+    await expect(track(page)).toBeHidden();
+  }
+
   await say("Achievements");
   await expect(track(page)).toBeVisible();
   await say("Settings");
@@ -351,7 +376,8 @@ test("the Achievements switch and flag both unregister the word", async ({ dashb
   const hidden = report(page, "achievements", false);
   await show.uncheck();
   await hidden;
-  await say("Achievements");
+  await expectOrdinaryRouting();
+  await expect(page).toHaveURL(/settings\/achievements/);
   const back = report(page, "achievements");
   await show.check();
   await back;
@@ -361,15 +387,7 @@ test("the Achievements switch and flag both unregister the word", async ({ dashb
   await removed;
   await expect(page.getByRole("tab", { name: "Achievements" })).toHaveCount(0);
   await expect(format(page)).toBeVisible();
-  const settledRoute = page.url();
-  // Wait for ordinary routing to process this utterance, distinct from the earlier switch test.
-  const heard = async () => (await api<{ entries: { text: string }[] }>(daemon, "/api/voice/heard"))
-    .entries.filter(entry => entry.text === "Achievements").length;
-  const before = await heard();
-  await say("Achievements");
-  await expect.poll(heard).toBe(before + 1);
-  await expect(page).toHaveURL(settledRoute);
-  await expect(track(page)).toBeHidden();
+  await expectOrdinaryRouting();
   await say("Settings");
   await expect(lookup(page)).toBeVisible();
   expect(formTurns(daemon)).toEqual([]);

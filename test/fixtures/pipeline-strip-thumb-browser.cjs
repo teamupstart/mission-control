@@ -1,4 +1,5 @@
-const { readFile } = require("node:fs/promises");
+const { readFile, writeFile } = require("node:fs/promises");
+const { join } = require("node:path");
 const { app, BrowserWindow } = require("electron");
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -45,7 +46,10 @@ app.whenReady().then(async () => {
       <div class="wf-pipeline-strip probe" id="strip">${card.repeat(6)}</div>
       <div class="swatch" id="swatch-rest"></div>
       <div class="swatch" id="swatch-hover"></div><div id="paint-marker"></div>`;
-    await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    // The encoded dashboard stylesheet exceeds Chromium's data URL limit. The test owns this temporary profile.
+    const page = join(app.getPath("userData"), "pipeline-strip-thumb.html");
+    await writeFile(page, html);
+    await window.loadFile(page);
 
     // Resolve each rule's own declared value through the engine, and paint the two swatches
     // with it so a captured frame can be compared against them.

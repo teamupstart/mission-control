@@ -1,4 +1,5 @@
-const { readFile } = require("node:fs/promises");
+const { readFile, writeFile } = require("node:fs/promises");
+const { join } = require("node:path");
 const { app, BrowserWindow } = require("electron");
 
 /**
@@ -37,7 +38,10 @@ app.whenReady().then(async () => {
       <div class="wf-pipeline-strip probe" id="strip">${cards}</div>
       <div class="probe-plain probe" id="plain">${cards}</div>
       <div class="wf-pipeline-strip probe" id="fits">${oneCard}</div>`;
-    await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    // The encoded dashboard stylesheet exceeds Chromium's data URL limit. The test owns this temporary profile.
+    const page = join(app.getPath("userData"), "pipeline-strip-scrollbar.html");
+    await writeFile(page, html);
+    await window.loadFile(page);
     const measured = await window.webContents.executeJavaScript(`(() => {
       const read = (id) => {
         const el = document.getElementById(id);

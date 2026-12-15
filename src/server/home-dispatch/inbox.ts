@@ -28,6 +28,7 @@ import { getUiConfig } from "../ui-config.ts";
 import { activeAgentCount } from "../foreman/backlog-machine.ts";
 import { pendingFor, reviewBelongsTo, taskOwningSession, type InboxPending } from "./approval.ts";
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
+import { fixesFor } from "./fix-offer.ts";
 import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
 import { canMessageTask, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
@@ -99,7 +100,7 @@ export function repoIdentityFor(
 }
 
 /** The repositories a task belongs to: its own, when it has one, then its attached ones. */
-function taskRepoRoots(task: Task): string[] {
+export function taskRepoRoots(task: Task): string[] {
   return [...(taskHasRepository(task) ? [task.repoRoot] : []), ...task.extraRepos.map((r) => r.repoRoot)]
     .filter((r): r is string => Boolean(r));
 }
@@ -169,7 +170,7 @@ function runPriority(run: WorkflowRunSummary): number {
 }
 
 /** Every workflow run of each session, for a task to pick its own from. */
-function runsBySession(deps: Pick<HomeDispatchDeps, "workflows">): Map<string, WorkflowRunSummary[]> {
+export function runsBySession(deps: Pick<HomeDispatchDeps, "workflows">): Map<string, WorkflowRunSummary[]> {
   const out = new Map<string, WorkflowRunSummary[]>();
   for (const summary of deps.workflows?.runs() ?? []) {
     if (!summary.sessionId) continue;
@@ -185,7 +186,7 @@ function runsBySession(deps: Pick<HomeDispatchDeps, "workflows">): Map<string, W
  * the most recently updated wins, so a completed run in one repository never hides a blocked run in
  * another.
  */
-function runForTask(task: Task, summaries: readonly WorkflowRunSummary[] | undefined): WorkflowRunSummary | undefined {
+export function runForTask(task: Task, summaries: readonly WorkflowRunSummary[] | undefined): WorkflowRunSummary | undefined {
   const taskStart = task.dispatchedAt ?? task.createdAt;
   let best: WorkflowRunSummary | undefined;
   for (const summary of summaries ?? []) {
@@ -211,6 +212,11 @@ function stagesOf(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSum
   return progress ? { stages: progress.stages, stageIndex: progress.current } : {};
 }
 
+/** The run's id and fixes, only while it is blocked on the operator with a fix on offer. */
+function fixesOf(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): Pick<NonNullable<HomeDispatchInboxItem["run"]>, "runId" | "fixes"> {
+  return fixesFor(deps, run) ?? {};
+}
+
 function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
   return {
     workflowId: run.workflowId,
@@ -224,6 +230,7 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSum
     blockedReason: runBlockedReason(run),
     reviewers: reviewerRowsFor(run.id),
     ...stagesOf(deps, run),
+    ...fixesOf(deps, run),
   };
 }
 

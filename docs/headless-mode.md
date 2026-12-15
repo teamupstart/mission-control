@@ -102,6 +102,40 @@ The intent read also lists each live workflow run of the task's conversation (`r
 
 Two further actions answer a review of several decisions. `answer_decisions` carries `revisionHash` and one `decisionId`, `option` and `text` entry per decision, where `option` is an option id and `text` is the person's own wording, kept exactly as typed. `dismiss_decisions` carries only `revisionHash`. The hash is the form's version, a SHA-256 over its title, body and decisions, sent by the inbox as `pending.form.revisionHash` beside the form's `body` and its `decisions` (each with `id`, `question`, `options` and `allowsText`). A reply for any other version is refused with 409 and nothing is settled; a decision missing, answered twice, answered with an option it does not offer, or given text it does not take is a 400. The daemon settles the review through the same manager as the dashboard, with the same flattened response and structured selections, so the agent receives the same message either way. It records the actor as `home-approval:` and the session id, the person's approval at the pane, which the outcome ledger accepts as it accepts the dashboard's answer. A dismissal settles the review as dismissed exactly as the dashboard's does. The form is offered only for an unmanaged `plan-decisions` review of two or more decisions, all single-choice, with a body of at most 60,000 characters. `pending.dashboardOnly` stays true beside `pending.form`, so a mod that predates the form keeps showing the link to the dashboard, and a daemon that predates it sends no form, so a newer mod does the same. The mod API version is unchanged.
 
+### Running a workflow fix
+
+A task whose workflow run is **blocked** carries the run's fixes in its inbox item, under `run`:
+`run.runId` and `run.fixes`. The fields are absent with `headless-mode` off and for every run that
+is not blocked (running, completed, cancelled, failed or replaced), whose detail the inbox does
+not read. Each fix has the dashboard's own `label`, `explanation` and `confirmation`, in the
+dashboard's order, and a `role` of `primary` (the main fix) or `alternative`. `runnable` says
+whether a headless client can run it. A fix that cannot (it needs the dashboard) carries a plain
+`reason` and no `requestId`. A grant also carries `grant: { suggested, min, max }`: the rounds the
+dashboard would add, and the range allowed, which is at least 1 and at most what the workflow's
+limit leaves.
+
+`POST /dispatch/workflow-fixes` runs one with `{ sessionId, taskId, runId, fixId, requestId }`
+taken from the inbox, plus `rounds` for a grant (the suggested count when left out) and
+`confirmPhrase` for a fix whose confirmation asks for a typed phrase. A fix is named only by the
+identity the daemon offered, so a client never builds a request of its own. The call has exactly
+the dashboard's effect. A refusal is `{ code, error }` with the `error` in plain English, and
+nothing is changed:
+
+| Code | Status | When |
+| --- | --- | --- |
+| `stale` | 409 | The offer was read at an earlier stop, or the run was fixed elsewhere since. Read the inbox again. |
+| `not_offered` | 403, 404 | The fix, run or request id is not on offer for this run and task. |
+| `dashboard_only` | 403 | The fix needs the dashboard. |
+| `outside_repository` | 403 | The task is not in the calling session's repository. |
+| `bad_count` | 400 | A grant's `rounds` is not a whole number from `min` to `max`. |
+| `phrase_required` | 403 | The exact confirmation phrase was not sent. |
+| `refused` | 409, 403, 503 | The workflow itself refused, the caller is the command line, or the manager is unavailable. |
+
+Sending the same request again returns the first result with `idempotent: true` and applies
+nothing more, even when the repeat asks for another count. The run's history records the call as a
+`headless_fix_run` event, see [recovery from a headless client](workflows.md#recovery-from-a-headless-client).
+Only a registered home session runs a fix; the command line and `mctl` do not.
+
 `mctl status` reads it:
 
 ```sh

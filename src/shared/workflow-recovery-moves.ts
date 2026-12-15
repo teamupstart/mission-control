@@ -668,6 +668,14 @@ export function recoveryKey(runId: string, phase: string, round: number): string
   return `${runId}:${phase}:${round}`;
 }
 
+/**
+ * Whether a request id is one `requestFor` minted for this run, at any stop. The id starts with
+ * `recovery-` and the run's `recoveryKey`, so this is the one place that format is read back.
+ */
+export function isRecoveryRequestOfRun(requestId: string, runId: string): boolean {
+  return requestId.startsWith(`recovery-${runId}:`);
+}
+
 /** The marker a question carries so the daemon can find and withdraw it once the run moves on. */
 export function recoveryQuestionMarker(key: string): string {
   return `[workflow-recovery:${key}]`;
@@ -711,6 +719,7 @@ function requestFor(detail: WorkflowRunDetail, move: RunNextMove, action: Recove
   // lost response resends the same values, so replay holds.
   const refusedAt = Math.max(0, ...detail.deliveries.filter((d) => d.state === "refused").map((d) => d.updatedAt));
   const failure = move.kind === "retry" ? `#${detail.attempts.length}${refusedAt > 0 ? `.${refusedAt}` : ""}` : "";
+  // Read back by `isRecoveryRequestOfRun`: keep the `recovery-<runId>:` prefix.
   const derived = `recovery-${recoveryKey(detail.run.id, detail.run.currentPhase, detail.summary.round)}-${move.id}${failure}`
     .slice(0, 150) + (tag ? `@${tag}` : "");
   const daemonKey = move.kind === "resubmit-unchanged"

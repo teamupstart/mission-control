@@ -978,6 +978,16 @@ interface PendingInspectorRecoveryCheck {
 }
 
 /** Definition/runtime policy plus compact catalog and run-summary SSE publication. */
+/**
+ * The rounds a `repair_rounds_granted` event added, read back from the payload
+ * `grantRepairRounds` writes (`from` and `to`), or null when it is not one of those.
+ */
+export function repairRoundsGrantedBy(payload: unknown): number | null {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return null;
+  const { from, to } = payload as Record<string, unknown>;
+  return typeof from === "number" && typeof to === "number" ? to - from : null;
+}
+
 export class WorkflowManager {
   readonly engine: WorkflowEngine;
   private unsubscribe: (() => void) | null = null;

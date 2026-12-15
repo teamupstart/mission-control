@@ -517,6 +517,7 @@
   "POST /dispatch/tasks/:taskId/intent-stop-asking": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/tasks/:taskId/retro": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/tasks/:taskId/send": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
+  "POST /dispatch/workflow-fixes": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /hooks/:event": "401 {\"error\":\"unauthorized\"}",
   "POST /ingest/conductor": "401 {\"error\":\"unauthorized\"}",
   "POST /mcp/awaiting": "401 {\"error\":\"unauthorized\"}",

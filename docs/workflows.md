@@ -3109,6 +3109,27 @@ without them.
 The session never invents a move: it can only run the request a choice carries. What each move
 does server-side, permissions and the set of moves are unchanged.
 
+### Recovery from a headless client
+
+With `headless-mode` on, a run that is **blocked** also lists its fixes in the headless inbox, so
+the operator can unblock it from the Claude Code pane without the desktop app. This needs no
+preview of its own and does not depend on the session recovery preview above. The offer is the
+same one: `recoveryChoicesFor` (`src/shared/workflow-recovery-moves.ts`) builds it for the
+dashboard's Runs page, for `get_workflow_run` and for the inbox, so the labels, explanations,
+order, main fix and confirmation text are identical on every surface. Running, completed,
+cancelled, failed and replaced runs list no fixes, and the daemon does not read their detail to
+find out.
+
+A fix a headless client can run is a typed recovery move, run through the dashboard's own route in
+process, so it has exactly the dashboard's effect and the dashboard's idempotency. A move that
+needs the dashboard (a fresh capture with an image evidence packet, or skipping a judge) is listed
+with the plain reason and cannot be run here. See
+[the headless inbox](headless-mode.md#running-a-workflow-fix) for the request and its refusals.
+
+A fix run from a headless client leaves a `headless_fix_run` event in the run's history with the
+fix, the calling session, the surface (`headless`) and, for a grant, the rounds it added, beside
+the dashboard's own event for the move (`repair_rounds_granted` for a grant).
+
 ### One run, one lifecycle state
 
 A run says where it is in three stored columns - its status, its phase, and a free-form detail

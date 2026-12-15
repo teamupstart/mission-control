@@ -846,6 +846,7 @@ export interface WorkflowSessionEvidenceList extends WorkflowStagedEvidenceList 
 export interface WorkflowAgentEvidenceLocator {
   kind: "agent";
   clientItemId: string;
+  replacesClientItemId?: string;
   path: string;
   caption: string;
   repositoryScope: WorkflowEvidenceRepositoryScope;
@@ -854,6 +855,7 @@ export interface WorkflowAgentEvidenceLocator {
 export interface WorkflowAgentTextEvidenceLocator {
   kind: "text";
   clientItemId: string;
+  replacesClientItemId?: string;
   path: string;
   caption: string;
   repositoryScope: WorkflowEvidenceRepositoryScope;

@@ -1472,7 +1472,11 @@ with the snoozable flag. The daemon accepts that format and records the review's
 Existing rows without provenance still use their stored snoozable flag.
 Submit an input-review answer in the Mission Control desktop app to give it authority over
 the run's requirements. The daemon verifies the exact answer through the desktop before
-recording that authority. Other clients can still answer the question for the session.
+recording that authority. A single unmodified **Retry the failed call** selection on the
+owning session's current, daemon-worded recovery form stays in review history as an operational
+answer. It leaves the requirements digest intact so the retry can use the same snapshot.
+Added instructions, edited forms and unrecognized offers retain ordinary decision handling.
+Other clients can still answer the question for the session.
 If the desktop app is connected to a standalone daemon, it asks before sending an
 answer to the session without recording it in workflow history.
 When the same run moves between sessions, both reviewers receive eligible answers recorded
@@ -1632,6 +1636,8 @@ submission and therefore the same reserved bytes.
 A repository snapshot can also block capture. The free-space guard records
 `artifact_storage_space` when a write would cut into the 64 MiB reserve.
 `ENOSPC` means the filesystem reported that it ran out of space during capture.
+If the checkout also changed, the failure names the affected input and keeps the
+disk-space remedy. Automatic capture attempts stop at the first space refusal.
 Free space on the volume holding Mission Control state. For the latest failed
 manual or session-triggered submission, **Retry repository capture** reuses the
 same round and its reserved evidence, even at the repair limit. If the operator
@@ -1642,6 +1648,19 @@ repair round and select its images. Granting rounds alone leaves the reservation
 or external-source replay path. Prior review evidence and snapshots remain available
 under the normal retention policy.
 
+When both candidate captures detect repository changes, a new local submission can report
+`repository_capture_changed`. This includes an edit after sealing that leaves a stable
+checkout different from the sealed candidate. An unknown or discarded candidate cannot
+establish a repository change. Each attempt names the check that failed. Wait for checkout
+writes to finish before choosing **Retry repository capture** in Runs or through the owning
+session's recovery question. This rechecks every input using the same evidence reservation.
+An ordinary trigger replay or daemon restart cannot restart that failed capture. Mixed
+failures and historical `repository_capture_unavailable` errors do not establish this remedy.
+If a snapshot write fails with an I/O error such as `EIO` during sealing or promotion,
+check that Mission Control can write to its data volume before capturing again. Runs identifies the failed write
+and reports any concurrent checkout change. The write failure stops automatic capture
+and the original reservation remains ineligible for retry.
+
 The refusal names the registered item's display name and client id. The run page shows what
 capture found, which item failed, that no reviewer ran and no repair round was spent, and the
 recovery path that applies.
@@ -1649,7 +1668,7 @@ recovery path that applies.
 For new agent-file failures in full-workflow submissions, an active, live binding with automatic
 resumption and a compatible bound session receives an `evidence_capture_repair` packet. The agent
 registers valid replacement proof and updates its coverage links. After confirmed delivery and a
-settled session, changed evidence or an explicitly restaged valid parent item triggers a child
+settled session, replacement proof for the failed source triggers a child
 segment in the same round. Changed reserved content needs a new item id; the failed submission
 and its reservations stay intact. No manual resubmission or new Persona repair round is needed.
 The limits and exclusions are described in [Automatic recovery before review](#automatic-recovery-before-review).
@@ -1675,8 +1694,9 @@ queue rather than deleted.
 Registering byte-identical evidence under an id a previous submission already reserved returns
 it to the mutable tray for the next submission instead of doing nothing. That is not new
 evidence about the work, so it does not move the staged generation or by itself resume an ordinary
-readiness wait. A pending automatic capture repair can use an explicitly restaged parent item to
-trigger its same-round child after confirmed delivery and a settled session. Restaging does not
+readiness wait. A pending automatic capture repair can use the explicitly restaged failed id to
+trigger its same-round child once the rest of the batch is accounted for, delivery is confirmed
+and the session has settled. Restaging does not
 detach anything from the submission that reserved it: that submission's frozen bytes are
 immutable. Registering genuinely different content under a reserved id is still refused.
 
@@ -1962,16 +1982,27 @@ sufficient or the implementation is correct.
 New agent-file capture failures on active, live bindings with automatic resumption now send an
 `evidence_capture_repair` packet to the bound session. It names the failure and reserved sources,
 explains how to register replacements and update coverage, and asks the agent to finish its turn
-without manually resubmitting. Changed reserved content needs a new item id; unchanged valid
-content can be restaged under its existing id. Uncaptured items must be registered again. Already
-frozen proof carries forward, and the failed submission and its reservations remain in history.
+without manually resubmitting. Account for each unfrozen registration separately, even when
+several ids refer to the same file. Restage valid proof, including command output, under its
+original id. Each changed file registration needs its own new id at the same path with the
+same proof kind and repository scope. Unfrozen operator images require the dashboard. Already
+frozen proof carries forward by reservation even if its tray entry was later removed or
+rewritten. An exact restage of a frozen screenshot reuses its verified parent bytes in
+the same-round repair. A rewrite gets a distinct identity and requires fresh capture.
+The original submission keeps its client id and scope. If the original registration of
+an unfrozen item is missing or has changed, automatic repair stays blocked. The failed
+submission and its reservations remain in history.
 
-After confirmed delivery, a new registration for the failed source or an explicitly restaged
-parent item and a settled compatible session permit an atomic `evidence_capture_repair` child in
-the same round. Unrelated evidence and coverage registrations do not spend repair attempts.
-When a replacement uses a new path, also restage a valid parent item unchanged to identify the
-registration as a repair. If no valid parent item remains, regenerate the failed source at its
-original path and register its final bytes under a new item id.
+After confirmed delivery and a settled compatible session, a complete batch permits an atomic
+`evidence_capture_repair` child in the same round. Restaging a different parent item alone
+cannot replace missing proof. Unrelated registrations do not spend repair attempts.
+Only the failed item may move to a new path. Set `replacesClientItemId` on the new image or
+text artifact to the failed item's original `clientItemId`. The daemon resolves that id
+within the session and checks the original kind, checkout and repository scope. Restaging a
+different item cannot link the replacement. If two fresh items explicitly replace the
+same failed item, automatic repair waits until only one remains. If the tool lacks this
+field, regenerate the failed source at its original path and register its final bytes
+under a new item id.
 There are at most three automatic capture-repair children per round. The 15-minute idle allowance
 starts at the first eligible sweep after confirmed delivery, persists across restart, and resets
 when the session works or awaits permission. Without relevant evidence progress during that idle
@@ -3107,9 +3138,12 @@ a blocked run never opens its submission payloads for nothing.
    a stable `requestId`, so repeating it after a lost response answers with the move that already
    ran. A choice with `mode: "dashboard-only"` carries a `reason` and no request. A fresh capture
    that needs an image evidence packet is the case today: the operator makes it in the dashboard.
-   The result also holds `ask`, ready to pass to `request_input`, with every runnable choice plus
-   **Leave blocked**. The choices stay in the "too large" fallback of `get_workflow_run`.
-3. **The question.** The session asks the operator through `request_input` and runs a move only
+   When a session can take a move, `ask` includes every runnable choice plus **Leave blocked**.
+   When every move needs the dashboard, `ask` is null. The session gives directions to the
+   run and its named controls once, without filing a question. Pending automatic evidence
+   repair or mapping recovery suppresses both the note and the offer. Obsolete marked questions
+   are refused or withdrawn. The choices stay in the "too large" fallback of `get_workflow_run`.
+3. **The question.** With a non-null `ask`, the session asks the operator through `request_input` and runs a move only
    when the operator picked it. Reading or running a move on another session's run needs **Control
    other sessions**, as before.
 4. **First answer wins.** The question carries a marker for what was on offer. When the operator
@@ -3899,6 +3933,10 @@ prompt directs the Inspector to read the repository brief and applicable standar
 checkout, skip optional guidance confirmed absent, and review the changes against the workflow
 goal. Before accepting a verdict, the stage requires a successful repository query that returns
 at least one item.
+If the patch exceeds the model's byte limit, Local Inspector requests the same comparison
+once more with zero unchanged context lines. It checks every allowed path and the aggregate
+byte limit again, retaining additions, deletions and hunk positions. A patch that still exceeds
+the limit blocks before provider review. The repository query and verdict gates still apply.
 The run records the publication tree, base ref, merge base, threshold and outcome. Open findings
 carry forward on the next submission and are available under **Load findings**. Closing a
 finding outside the new diff requires an audited read of its file or confirmation that its

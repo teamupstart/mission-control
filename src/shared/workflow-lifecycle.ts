@@ -896,7 +896,7 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
   if (maxRepairRounds === null && parkedPhase === null) return null;
   const storedFailure = parkedPhase === "capture_error" ? asRecord(detail.captureFailure) : null;
   const failure = storedFailure && captureFailure(storedFailure);
-  return { maxRepairRounds, parkedPhase, ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: failure } : {}) };
+  return { maxRepairRounds, parkedPhase, ...(failure && isRetryableRepositoryCaptureCode(failure.code) ? { captureFailure: failure } : {}) };
 }
 
 function checkCleanupBlock(
@@ -1091,6 +1091,10 @@ export function workflowCaptureFailure(
 
 export function isRepositoryCaptureSpaceCode(code: unknown): code is "artifact_storage_space" | "ENOSPC" {
   return code === "artifact_storage_space" || code === "ENOSPC";
+}
+
+export function isRetryableRepositoryCaptureCode(code: unknown): boolean {
+  return isRepositoryCaptureSpaceCode(code) || code === "repository_capture_changed";
 }
 
 /** What a spent run recorded on the way into its block, for the grant that undoes it. */

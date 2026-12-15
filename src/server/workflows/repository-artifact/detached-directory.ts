@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { nativePlanFiles, type RemovalFile } from "../../plans/native.ts";
 import { publishedFilename, RepositoryContentMismatch, unavailable, verifiedManifestFromFd } from "./format.ts";
 import type { DigestRemoval, RepositoryOwnership } from "./ownership.ts";
+import { snapshotWrite, snapshotWriteSync } from "./storage.ts";
 
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const syncFd = promisify(fsync);
@@ -260,9 +261,9 @@ export class DetachedDigestDirectory {
         if ((stat.mode & 0o777) !== 0o400) {
           // A permission repair must not change an alias outside this snapshot.
           if (stat.nlink !== 1) unavailable();
-          fchmodSync(fd, 0o400);
+          snapshotWriteSync(() => fchmodSync(fd, 0o400));
         }
-        await syncFd(fd);
+        await snapshotWrite(() => syncFd(fd));
       }
       return bytes;
     } finally { closeSync(fd); }

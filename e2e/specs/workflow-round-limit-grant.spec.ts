@@ -352,6 +352,7 @@ test("a session recovery question appears in the inbox and is withdrawn when the
   const offered = recoveryChoicesFor(detail);
   expect(offered, "a spent run offers its session a choice").not.toBeNull();
   const choices = offered!;
+  if (!choices.ask) throw new Error("A grant must offer an actionable question");
   const label = choices.choices[0]!.label;
   expect(choices.choices[0]!.mode).toBe("session");
 

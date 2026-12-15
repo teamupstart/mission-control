@@ -10,12 +10,13 @@ import assert from "node:assert/strict";
 import type { WorkflowRunDetail, WorkflowVersion } from "../src/shared/workflow.ts";
 import { WorkflowActionRequestSchema, workflowActionPath, workflowRunTooLargeResult } from "../src/shared/workflow-mcp.ts";
 import {
-  RECOVERY_LEAVE_BLOCKED_LABEL,
   captureAlternativeMove,
   recoveryChoicesFor,
   recoveryMarkerIsCurrent,
   recoveryOfferIsStale,
   recoveryKeysIn,
+  recoveryNoteText,
+  isRecoveryNoteText,
   recoveryQuestionMarker,
   runNextMove,
   spentInspectorGateCondition,
@@ -142,9 +143,13 @@ test("a move that needs the image evidence composer is listed as dashboard-only,
   assert.equal(resubmit.mode, "dashboard-only");
   assert.match((resubmit as { reason: string }).reason, /image evidence packet/);
   assert.equal("request" in resubmit, false, "a dashboard-only move carries no request to run");
-  assert.ok(choices.ask.context.includes(resubmit.label), "it is still shown to the operator");
-  assert.ok(!choices.ask.options.some((option) => option.label === resubmit.label), "and is not an answer option");
-  assert.equal(choices.ask.options.at(-1)!.label, RECOVERY_LEAVE_BLOCKED_LABEL);
+  assert.equal(choices.ask, null);
+  assert.match(choices.instructions, /Start repair round 2/);
+  assert.match(choices.instructions, /#\/runs\/run-1/);
+  assert.equal(recoveryMarkerIsCurrent(detail, choices.key), false);
+  const note = recoveryNoteText(choices, detail.summary.workflowName);
+  assert.doesNotMatch(note, /request_input/);
+  assert.ok(isRecoveryNoteText(note));
 });
 
 test("a runnable choice carries a request the action route accepts, with a stable idempotency key", () => {
@@ -175,7 +180,7 @@ test("choices stay small enough for the MCP result ceiling", () => {
 
 test("the question marker round-trips so a stale question can be found", () => {
   const choices = recoveryChoicesFor(spentGate())!;
-  assert.deepEqual(recoveryKeysIn(choices.ask.context), [choices.key]);
+  assert.deepEqual(recoveryKeysIn(choices.ask!.context), [choices.key]);
   assert.equal(recoveryKeysIn(`Pick one.\n\n${recoveryQuestionMarker("run-1:round_limit:6")}`)[0], "run-1:round_limit:6");
   assert.deepEqual(recoveryKeysIn(`about ${recoveryQuestionMarker("run-1:round_limit:6")} here`), [], "quoted inline, it is not a marker");
 });
@@ -287,8 +292,7 @@ test("a judge's repair-limit pause lists the dashboard's Skip judge move as dash
   const skip = choices.choices.find((c) => c.id === "skip-judge")!;
   assert.equal(skip.label, "Skip judge and continue");
   assert.equal(skip.mode, "dashboard-only");
-  assert.match(choices.ask.context, /Skip judge and continue/);
-  assert.match(choices.ask.context, /dashboard only/);
+  assert.match(choices.ask?.context ?? choices.instructions, /Skip judge and continue/);
 });
 
 test("a re-armed session packet refused again gets a new retry id", () => {
@@ -306,4 +310,15 @@ test("a re-armed session packet refused again gets a new retry id", () => {
   };
   assert.equal(retryId(refused(100)), retryId(refused(100)), "a lost response resends the same id");
   assert.notEqual(retryId(refused(100)), retryId(refused(200)), "the same attempt refused again is a new intent");
+});
+
+test("a round two repository capture failure gives dashboard guidance without a Leave blocked question", () => {
+  const detail = blockedDetail({ phase: "capture_error", round: 2,
+    gateState: { code: "repository_capture_unavailable", error: "repository inputs during sealing" } });
+  const offer = recoveryChoicesFor(detail)!;
+  assert.equal(offer.ask, null);
+  assert.equal(offer.choices[0]?.mode, "dashboard-only");
+  assert.match(offer.instructions, /Start repair round 3/);
+  assert.match(offer.instructions, /#\/runs\/run-1/);
+  assert.doesNotMatch(recoveryNoteText(offer, "Test"), /request_input/);
 });

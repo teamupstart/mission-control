@@ -249,8 +249,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // override. The default-on spoken replies flag exposes the two speaker routes and /mcp/spoken-reply.
   // `trusted-folders` is on by default too, so the trust routes answer in the default build
   // instead of 404, beside the two offer routes it adds.
+  // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "b2c623456a4181a4383aa3baf0e04514d443bdabb4420469cbf74a49757ed295");
+    "c60bccc9db64f1896cda4b2a47d3dafd39b07b0a49650e25b93681cdbd80145f");
 });
 
 function sourceFiles(dir: string): string[] {

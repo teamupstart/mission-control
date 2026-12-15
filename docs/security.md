@@ -205,7 +205,8 @@ never a desktop click, and its profile turns **Control other sessions** off. The
 every session-control tool from Copilot's session with `copilot_tool_not_allowed`, including
 `request_session_control`, so it cannot even ask. Copilot can still act on tasks, schedules and
 settings when you ask, but never on a daily wake. See [Acting for you](copilot.md#acting-for-you).
-On Claude Code its harness's own tools are removed. On its Codex fallback they stay, inside a
+On Claude Code its harness's own tools are removed, except tool search (`ToolSearch`), which only
+loads the definitions of its connector tools on demand and is refused on a daily wake. On its Codex fallback they stay, inside a
 read-only sandbox with no network and no approvals, which the launch checks before Copilot's first
 turn. A shell there can read the machine token but cannot reach the daemon with it. Codex's tools
 that reach outside a sandbox by design, such as the browser, computer use, apps, plugins and web
@@ -402,7 +403,7 @@ with the resident. The Inbox report explains that connectors, tools, logins and 
 differ. Custom servers must authorize the destination harness in either mode.
 
 Copilot, Sidekick and Agent Shepherd default to all native sources. Copilot's Claude Code
-hook denies connector calls on daily wakes. Its Codex fallback cannot check connector calls
+hook denies connector calls and tool search on daily wakes. Its Codex fallback cannot check connector calls
 before they run, so its active MCP snapshot is empty on every turn. Only the restricted
 Mission Control server receives per-tool launch approvals. Command approvals stay at
 `never`, and the daemon enforces Copilot's tool and wake restrictions on every call.

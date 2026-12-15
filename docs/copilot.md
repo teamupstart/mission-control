@@ -354,6 +354,13 @@ including plugin servers and claude.ai connectors. Under **Residents → Copilot
 choose **Pinned at launch** with inheritance off and no servers selected for Mission Control
 alone. Existing selections and explicit source overrides survive upgrades.
 
+Copilot's own Mission Control tools are always in its prompt. By default a connector's tools are
+listed by name only, and Copilot loads the definition of the one it needs through tool search when
+it needs it, so a large connector set costs little until it is used. Two kinds of connector tool
+are sent whole on every request instead: every tool of a server whose own configuration sets
+`alwaysLoad: true`, and any tool a server marks always-load itself, as some claude.ai connectors do
+for their search tool. A connector loaded either way is under the same rules as any other, below.
+
 Before its first call to a connector, Copilot asks you once through
 the inbox whether it may use it and what for. When you agree, it records the grant in its learner
 record and does not ask again. Grants are listed under **Connectors you allowed** in What Copilot
@@ -366,7 +373,8 @@ A connector's calls go from Copilot's harness straight to its server, so the Mis
 sees them.
 
 - **On Claude Code**, Copilot's Agent SDK launch asks Mission Control before each tool call, and on
-  a wake turn every call to a tool that is not Mission Control's own is refused before it is made.
+  a wake turn every call to a tool that is not Mission Control's own is refused before it is made,
+  tool search included, so a wake cannot load a connector either.
 - **On its Codex [fallback](#model-fallback)**, Codex has no such check before a call, so nothing is
   refused at call time. Instead Copilot runs with no connectors at all, on every turn, and the
   Codex tools that reach outside its sandbox are switched off.
@@ -537,9 +545,12 @@ pre-approve those tools, so none waits on a permission answer when Mission Contr
 permission mode at dispatch. Claude Code loads native connectors by default. A
 wake never calls one (see [Connectors](#connectors)).
 
-On Claude Code it also has none of its harness's built-in tools: no shell, no file reads or edits,
-no web fetches, no subagents and no skills. Its Agent SDK launch, and every resume of it, removes
-them from the model rather than denying them when called. Only a harness that can withhold them
+On Claude Code it also has none of its harness's built-in tools but one: no shell, no file reads or
+edits, no web fetches, no subagents and no skills. Its Agent SDK launch, and every resume of it,
+removes them from the model rather than denying them when called. The one it keeps is tool search
+(`ToolSearch`), which only loads tool definitions: without it Claude Code sends every connector's
+full definition on every request, and an install with many connectors overflows the context window
+before Copilot can answer (see [Connectors](#connectors)). Only a harness that can withhold them
 runs Copilot's primary, so its harness picker offers Claude Code alone and the daemon refuses an
 override naming another. Its fallback runs on Codex inside a read-only sandbox instead (see
 [Model fallback](#model-fallback)). For

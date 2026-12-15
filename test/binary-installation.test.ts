@@ -307,6 +307,56 @@ test('enrollment refuses a different managed destination without changing either
   assert.equal(readFileSync(join(f.stateDirectory, 'keep-state'), 'utf8'), 'untouched operator fixture');
 });
 
+test('the command-line installer asks the person to quit, stops the service, waits for the bundle, and frees the state lock before the restarted daemon needs it', async t => {
+  const f = fixture(t);
+  await installBinary(f.args, f.ports);
+  nextRelease(f);
+  const ports = replacementPorts(t, f);
+  t.mock.method(console, 'log', (message: string) => { ports.events.push('say:' + String(message).slice(0, 4)); });
+  ports.acquireState = () => { ports.events.push('probe-acquire'); return () => { ports.events.push('probe-release'); }; };
+  Object.assign(ports.runtime, {
+    suspendService: async () => { ports.events.push('service-stop'); return {jobs: ['com.mission-control.foreman', 'com.mission-control.daemon'], failures: []}; },
+    resumeService: async () => { ports.events.push('service-start'); return {ok: true, failures: []}; },
+  });
+  await installBinary(f.args, ports);
+  // The probe of the state lock is held across the swap and let go before either app's service starts, so the
+  // restarted daemon can take the lock.
+  assert.deepEqual(ports.events, ['say:Quit', 'service-stop', 'probe-acquire', 'probe-release', 'service-start', 'launch']);
+});
+test('the command-line installer stops nothing when the app is still open past the wait', async t => {
+  const f = fixture(t);
+  await installBinary(f.args, f.ports);
+  nextRelease(f);
+  const ports = replacementPorts(t, f);
+  let now = 0;
+  const main = `${f.appPath}/Contents/MacOS/Mission Control`;
+  // A windowed (non-Node-mode) process of the bundle that never exits; the clock moves only when the wait sleeps.
+  Object.assign(ports.mac, {
+    now: () => now, sleep: async (ms: number) => { now += ms; },
+    processArguments: () => ({argv: [main], env: []}),
+    run: async (command: string) => command === '/bin/ps'
+      ? {code: 0, stdout: `1 0 S /sbin/launchd\n7001 1 S ${main}\n`} : {code: 0, stdout: ''},
+  });
+  t.mock.method(console, 'log', () => {});
+  Object.assign(ports.runtime, {
+    suspendService: async () => { ports.events.push('service-stop'); return {jobs: ['com.mission-control.daemon'], failures: []}; },
+    resumeService: async () => { ports.events.push('service-start'); return {ok: true, failures: []}; },
+  });
+  await assert.rejects(installBinary(f.args, ports), /The Mission Control app is still open\. Quit it, then run the installer again\./);
+  assert.ok(!ports.events.includes('service-stop'), 'the service is never stopped under an open app');
+});
+test('when the daemon on the port is the restarted service the installer takes no probe of the state lock, which that daemon holds', async t => {
+  const f = fixture(t);
+  await installBinary(f.args, f.ports);
+  nextRelease(f);
+  const ports = replacementPorts(t, f);
+  let probes = 0;
+  ports.acquireState = () => { probes += 1; return () => {}; };
+  ports.runtime.waitForDaemonExit = (async () => true) as never;
+  await installBinary(f.args, ports);
+  assert.equal(probes, 0, 'an accepted service daemon legitimately holds the lock');
+  // The ordinary path, where a probe is taken, is pinned by the installer-order test above.
+});
 test('unreadable, newer, foreign and symlink receipts never authorize replacement', t => {
   const f = fixture(t); const path = join(f.stateDirectory, 'install-receipt.json');
   for (const value of ['broken', JSON.stringify({schema: 999}), JSON.stringify({schema: 1, repo: 'foreign/repo'})]) {

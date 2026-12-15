@@ -44,16 +44,29 @@ Installing says, and the person agrees to, this: the daemon and Foreman start at
 
 ## Updates and rollback
 
-The detached update helper (`scripts/apply-update.mjs`, using `scripts/launchd-service.mjs`) coordinates with the service because a job running from inside the bundle would block the bundle-exit wait:
+The service's two jobs run the app's own runtime from inside the bundle, and launchd keeps them alive, so neither the wait for the bundle to empty nor the wait for the daemon port can succeed while they run. Every way an update is installed therefore stops the service first and starts it again from whichever app is installed afterwards. That covers the in-place, rename and relocation installs, whether run by the detached update helper, by the command-line installer (`scripts/install-binary.mjs`) or by startup recovery, and the older direct-swap path.
 
-1. After the app exits, it boots out Foreman then the daemon.
-2. It swaps the bundle.
-3. It rewrites the plists if the app binary path changed, and bootstraps the daemon then Foreman from the **new** bundle before launching the app, so the app attaches to a running service.
-4. If the update fails, it boots the service out again, restores the previous bundle and bootstraps the restored app's service.
+The install transaction (`scripts/install-migration.mjs`) does this in a fixed order, and records it in its journal as a `service` record (`state` and the `jobs` it stopped):
 
-The update's launch preflight does not count the service's own two jobs (our labels, carrying the ownership marker) as a launch conflict; any other launchd job that starts the app still refuses the update. If the first launch of the new bundle fails, the service is stopped again before the retry waits for the bundle, and resumed after it. A job that will not stop is logged by the helper, and the bundle wait then refuses the swap rather than replacing a running bundle.
+1. After the app exits, and before any wait for the bundle or the daemon port, it stops the service (Foreman, then the daemon) and durably records which jobs it stopped. This is the only step that asks launchd what is installed. A job that will not stop fails the attempt, and the message names it and says to turn the service off, retry the update and turn it back on.
+2. Once the new build is in place, and before the new app launches, the recorded jobs start from it, so the app attaches to a running service. The jobs follow the app: a plist that names another app's binary is rewritten for the new one, keeping the port and state home it already had. A new app with no matching binary leaves the configuration untouched. The service is recorded as restarted from the new build before launchd is asked, so a crash in between cannot leave a service running that nothing knows about.
+3. **The new app's startup check accepts that one daemon on the port, and only that one.** Readiness and recovery's port wait accept a daemon only when the journal records a restart from the new build, the pid answering `/api/health` is the pid launchd runs for the daemon job, and that process runs from inside the new app. Any other daemon on the port is still refused.
+4. If anything fails after the restart (for example the new app never confirms readiness), the recorded jobs are stopped again before the rollback waits on the bundle, the previous app is restored, and the service starts from the restored app before the previous app reopens. A bundle that never empties still gets its service back before the previous app reopens. A restore or a recovery stops only what its own attempt recorded and never asks launchd what is installed; with no service installed nothing is restarted and launchd is not asked.
+5. Crash recovery: an attempt that did not commit stops the recorded jobs, restores the previous app and starts them from it. A committed attempt leaves a running service alone, loads only a job that is missing, and never restarts a healthy service.
 
-Service steps never fail an update: one that cannot restart is logged and `mctl service restart` recovers it. Database migrations remain the hard limit on rollback, as in [database and migrations](database-and-migrations.md); nothing here makes rollback after a migration safer. A personal-install migration does not touch the service plists.
+A journal whose `service` record names a job that is not one of the service's two labels, or an invalid state, is refused.
+
+The command-line installer asks the person to quit the app, stops the service, then waits for the bundle. It lets go of its probe of the state lock before either app's service starts, so a restarted daemon can take the lock.
+
+The update's launch preflight does not count the service's own two jobs (our labels, carrying the ownership marker) as a launch conflict; any other launchd job that starts the app still refuses the update.
+
+**Self-healing.** If the service ends up stopped after any update outcome (a commit, a rollback, or a crash between stopping and recording), it is running again as soon as the installed app opens: the shell attaches, loads any job that is registered and not loaded, and, when the app the jobs name no longer exists (the app was renamed or moved), points them at the app that opened first, keeping their port and state home. An app never takes a service over from another app that still exists.
+
+**When something still holds the bundle.** A bundle wait held by the service names it: "the background service daemon" or "the background service Foreman worker running under launchd", with the advice to turn the service off, retry the update and turn it back on. The service's processes are identified by the ownership marker in their environment. That environment is read only to test for that one marker and is never stored, logged or shown. Any other script on the bundled runtime whose parent is launchd is described as "whose parent is launchd", never as "whose parent already exited", which stays for workflow checks and app helpers. The waiting message carries no scheduler state, and the progress dialog redraws at most once every two seconds, always ending on the latest text. A person's request to show progress is never delayed.
+
+Service steps never fail an update after the swap: one that cannot restart is logged and the app, or `mctl service restart`, recovers it. Database migrations remain the hard limit on rollback, as in [database and migrations](database-and-migrations.md); nothing here makes rollback after a migration safer.
+
+**Which builds have this.** Each installed build installs the next one with its own updater, so this takes effect only for an update performed by a build that already contains it. A service turned on by an earlier build needs no reinstall: its installed configuration is reused, keeping its port and state home. A user on an affected alpha build with the service on does one thing, once: turn the service off, update, and turn it back on.
 
 ## The preview flag
 
@@ -74,4 +87,4 @@ New installs from Settings are a preview: **Background service** (`background-se
 
 ## Testing
 
-`MISSION_LAUNCHCTL_BIN` replaces the `launchctl` binary. The unit tests (`test/background-service.test.ts`) and the browser spec (`e2e/specs/background-service.spec.ts`) use a fake so nothing touches the real launchd.
+`MISSION_LAUNCHCTL_BIN` replaces the `launchctl` binary. The unit tests (`test/background-service.test.ts`) and the browser spec (`e2e/specs/background-service.spec.ts`) use a fake so nothing touches the real launchd. By default no test can reach it: the unit-test preload and the Playwright config point it at `/usr/bin/false`, and `realLaunchctl` refuses inside a test worker that names no fake, so a test that runs the update helper with its real operations cannot stop a developer's live service. A spec that scripts launchd names its own fake and keeps working. The install transaction's handling is pinned in `test/service-install-transaction.test.ts` and `e2e/specs/update-background-service.spec.ts`.

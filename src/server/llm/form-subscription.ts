@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { locateExecutable } from "../executables/locator.ts";
 import { claudeAuthStatusProblem, isClaudeAuthFailureText } from "../harness/claude/auth-diagnosis.ts";
+import { codexLoginStatusSignedOut } from "../harness/codex/auth.ts";
 import { run } from "../util/exec.ts";
 import { parseReplyObject } from "./structured.ts";
 import { claudeProviderFailure, ProviderFailure, isContextExhaustion, isUsageExhaustion } from "./provider-failure.ts";
@@ -95,7 +96,7 @@ export async function probeFormSubscription(provider: Subscription, signal: Abor
     generation = [fileGeneration(join(config, ".credentials.json"))];
   } else {
     const status = (auth.stdout + "\n" + auth.stderr).split(/\r?\n/).map(line => line.trim());
-    if (status.some(line => /^not logged in$/i.test(line))) return "signed-out";
+    if (codexLoginStatusSignedOut(status.join("\n"))) return "signed-out";
     if (auth.code !== 0 || !status.includes("Logged in using ChatGPT")) return null;
     generation = [...authArgs, fileGeneration(join(codexConfig, "auth.json"))];
   }

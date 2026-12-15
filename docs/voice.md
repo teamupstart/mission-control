@@ -238,7 +238,8 @@ action and gives you two seconds once **Stop voice submission** is visible. If t
 button goes out of view during the countdown, Dispatch stops the send and keeps the draft open.
 Say “stop”, “cancel”, “wait”, “hold on” or “don't send”, or choose **Stop voice submission**.
 Stop also works while Dispatch is preparing
-the submission, until the daemon begins the task write. A “cancel” spoken during a pending
+the submission, until the daemon begins the task write. If Dispatch cannot confirm Stop,
+it shows a warning while waiting for the task response. A “cancel” spoken during a pending
 send keeps the draft open even if recognition finishes after the send was stopped or refused.
 A fresh idle “cancel” closes the form and preserves the draft. A valid spoken correction
 restarts a running countdown. During preparation, it keeps the corrected draft open for
@@ -2194,15 +2195,25 @@ decide what operator reply text is stored and for how long.
 | Setting | Key | Values | Default |
 | --- | --- | --- | --- |
 | When to file | `voice.spokenReplies.replyFiling` | **Only when not fully spoken** (`unspoken`), **Every reply** (`always`) | `unspoken` |
-| Which requests | `voice.spokenReplies.replyScope` | **Spoken requests** (`voice`), **Spoken requests and typed ones that got a spoken cue** (`voice-and-cued`), **All operator requests** (`all`) | `voice-and-cued` |
+| Which requests | `voice.spokenReplies.replyScope` | **Spoken requests** (`voice`), **Spoken requests and typed ones that got a spoken cue** (`voice-and-cued`), **All operator requests** (`all`) | `voice` |
 | Keep replies for (days) | `voice.spokenReplies.replyRetentionDays` | whole days, 1 to 30 | 7 |
 
-A typed request is cued when its start or final line was handed to a listener. **All operator
-requests** includes a dispatch's first prompt. A reply you send from a Reply inherits the scope of
-the Reply it answers: its answer is in scope whenever that Reply's own request is under the current
-setting, so the answer to a typed inbox reply files under the default, and so on down a chain of
-replies. A Reply deleted at its cap passes nothing on. The group also lists **Muted replies** with
+By default only spoken requests are in scope, so a typed request on its own files no Reply even
+when its line was spoken. A typed request is cued when its start or final line was handed to a
+listener. **All operator requests** includes a dispatch's first prompt. A reply you send from a
+Reply is typed, and inherits the scope of the Reply it answers: its answer is in scope whenever
+that Reply's own request is in scope under the current setting. Under the default, the answer to
+a typed inbox reply to a spoken request's Reply files, and so on down a chain of replies. A Reply
+filed for a typed request under a wider scope passes nothing on once the setting is narrowed to
+**Spoken requests**. A Reply deleted at its cap passes nothing on. The group also lists **Muted replies** with
 **Unmute** for each agent.
+
+The default was `voice-and-cued` when this preview first shipped. A stored scope is always kept,
+and the new default applies only where none is stored. Every voice save stores the whole voice
+config, defaults included. So an install whose scope was still the old default when it saved any
+voice setting stores `voice-and-cued`, which cannot be told apart from a deliberate choice, and
+keeps that scope until **Which requests** is changed. An install that had selected **Spoken
+requests** or **All operator requests** stores that selection.
 
 **On a Reply.** **Play** speaks the stored takeaway again in the voice recorded on the Reply,
 through the speech manager's `reply` purpose: interactive, repeatable, and with no announcement

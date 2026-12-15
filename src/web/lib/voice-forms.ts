@@ -15,6 +15,7 @@ export interface VoiceFormSubmissionFeedback {
   status: Extract<FormSubmissionNotice, { kind: "submission" }>["status"] | "presenting" | "executing";
   action?: string;
   until?: number;
+  stopUnconfirmed?: boolean;
 }
 interface Feedback {
   resumed: boolean;
@@ -351,8 +352,15 @@ export class VoiceFormClient {
       b.feedback = { ...b.feedback, submission: { status: "stopped" } };
       this.adapter?.feedback(b.feedback);
     }
-    void exchange({ kind: "stop", windowId: this.windowId, instance: b.instance, reference }).catch(() => {
+    void exchange<true>({ kind: "stop", windowId: this.windowId, instance: b.instance, reference }).catch(() => {
       if (this.binding === b && b.stopped === reference) this.close(true);
+      return null;
+    }).then(confirmed => {
+      if (confirmed === true || this.binding !== b || b.stopKey !== reference || !b.awaitingWrite) return;
+      const submission = b.feedback.submission;
+      if (submission?.status !== "executing") return;
+      b.feedback = { ...b.feedback, submission: { ...submission, stopUnconfirmed: true } };
+      this.adapter?.feedback(b.feedback);
     });
   }
 

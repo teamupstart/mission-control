@@ -34,6 +34,7 @@ export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as 
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 
 /**
  * The one owner of the resident model fallback preview's id. While it is on, a resident profile
@@ -374,6 +375,15 @@ export const FEATURE_FLAGS = [
     keywords: ["residents", "fallback", "usage limit", "harness", "model", "codex", "exhausted"],
   },
   {
+    id: RESIDENT_LOOP_SETTINGS_FLAG_ID,
+    label: "Resident loop settings",
+    description: "Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can give residents access to live schedule edits.",
+    keywords: ["resident", "loop", "active hours", "wake interval", "schedule"],
+  },
+  {
     id: HEADLESS_MODE_FLAG_ID,
     label: "Headless mode",
     description: "Dispatch work to Mission Control from a Claude Code terminal session.",
@@ -527,7 +537,7 @@ export const FEATURE_FLAGS = [
     id: ACHIEVEMENTS_FLAG_ID,
     label: "Achievements",
     description: "Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["achievements", "levels", "goals", "progress"],
   },
@@ -543,7 +553,7 @@ export const FEATURE_FLAGS = [
     id: COPILOT_FLAG_ID,
     label: "Copilot",
     description: "Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Copilot cannot switch itself off.",
     keywords: ["copilot", "guide", "help", "docs", "how do i", "assistant"],
   },
@@ -559,7 +569,7 @@ export const FEATURE_FLAGS = [
     id: SETUP_TOURS_FLAG_ID,
     label: "Guided tours in Setup",
     description: "Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
   },

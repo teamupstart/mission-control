@@ -167,9 +167,7 @@ export function applyProfileOverrides(
 }
 
 /**
- * The settings a system resident runs: overrides merged over defaults and validated as a revision,
- * or why they cannot be. A delay outside the shipped bounds is refused here, because the bounds
- * themselves are not overridable.
+ * Validate effective built-in settings. System residents keep their shipped cadence bounds.
  */
 export function resolveProfileOverrides(
   defaults: ResidentProfileRevision,
@@ -181,7 +179,7 @@ export function resolveProfileOverrides(
     return { ok: false, error: issue ? `${issue.path.join(".") || "settings"}: ${issue.message}` : "these overrides are not valid" };
   }
   const { delaySeconds, minDelaySeconds, maxDelaySeconds } = parsed.data.loop;
-  if (delaySeconds < minDelaySeconds || delaySeconds > maxDelaySeconds) {
+  if (parsed.data.identity.system && (delaySeconds < minDelaySeconds || delaySeconds > maxDelaySeconds)) {
     return { ok: false, error: `loop.delaySeconds: the cadence must be between ${minDelaySeconds} and ${maxDelaySeconds} seconds` };
   }
   return { ok: true, settings: parsed.data };

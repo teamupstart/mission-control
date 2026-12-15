@@ -15,6 +15,7 @@ import {
 } from "../../shared/home-dispatch-resident-profiles.ts";
 import { residentCadenceLabel, residentLoops, type ResidentProfile } from "../../shared/residents.ts";
 import { parseArgs, type FlagSpec } from "../args.ts";
+import type { CompletionSpec } from "../completion/types.ts";
 import { postDaemon, readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
 import { emitJson, usageError } from "../present/output.ts";
@@ -96,6 +97,10 @@ interface ResidentSubcommand {
   summary: string;
   usage: string;
   implemented: boolean;
+  /** What tab completion offers: the flags the subcommand parses and what its positionals take. */
+  flags: readonly FlagSpec[];
+  positionals?: readonly CompletionSpec[];
+  values?: Readonly<Record<string, CompletionSpec>>;
   run: (args: readonly string[], io: CliIo) => Promise<number>;
 }
 
@@ -105,6 +110,8 @@ const SUBCOMMANDS: readonly ResidentSubcommand[] = [
     summary: "Write a new resident profile",
     usage: CREATE_USAGE,
     implemented: true,
+    flags: CREATE_SPECS,
+    values: { mode: { values: MODE_CHOICES.map((c) => c.slug) } },
     run: (args, io) => create(args, io),
   },
   {
@@ -112,6 +119,8 @@ const SUBCOMMANDS: readonly ResidentSubcommand[] = [
     summary: "Launch a resident from its profile",
     usage: START_USAGE,
     implemented: true,
+    flags: START_SPECS,
+    positionals: ["profile"],
     run: (args, io) => start(args, io),
   },
   {
@@ -119,6 +128,7 @@ const SUBCOMMANDS: readonly ResidentSubcommand[] = [
     summary: "List resident profiles and what each is doing",
     usage: LS_USAGE,
     implemented: true,
+    flags: LS_SPECS,
     run: (args, io) => ls(args, io),
   },
 ];
@@ -911,6 +921,16 @@ export const command: CommandSpec = {
   summary: "Author and launch resident profiles",
   get usage() {
     return usageLines();
+  },
+  completion: {
+    subcommands: SUBCOMMANDS.map((s) => ({
+      name: s.name,
+      summary: s.summary,
+      implemented: s.implemented,
+      flags: s.flags,
+      ...(s.positionals ? { positionals: s.positionals } : {}),
+      ...(s.values ? { values: s.values } : {}),
+    })),
   },
   owner: "P10",
   implemented: true,

@@ -19,6 +19,7 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as const;
 export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;

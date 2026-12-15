@@ -244,7 +244,7 @@ import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesRes
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
 import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
-import { PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds } from "./lib/async-questions.ts";
+import { AttentionDismissalsContext, PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds, selectSessionModalReviews } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
 import { detailSessionLookup, residentPlacement as placeResidents, unnumberedResidents } from "./lib/resident-placement.ts";
 import { WorkflowConfirmModal } from "./workflows/WorkflowConfirmModal.tsx";
@@ -664,8 +664,10 @@ export function App(): React.JSX.Element {
   const inboxTitleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
   const editableIntent = resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, featureFlags);
   // Copilot's console: its live run is the system resident's, and its session is found through
-  // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface.
-  const copilotOn = resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
+  // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface. Copilot is on
+  // by default, so before the first snapshot the flag would resolve on even where it was switched
+  // off; nothing of Copilot's mounts or reads its routes until the daemon's choice is known.
+  const copilotOn = hasSnapshot && resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
   // The palette, shortcuts and the inbox key count toward Copilot's learner record (counts only).
   useCopilotFeatureReports(copilotOn, bindings);
   const copilotRun = useMemo(
@@ -4100,7 +4102,7 @@ export function App(): React.JSX.Element {
 
   const modalSession = reviewSessionId ? sessions.find((s) => s.id === reviewSessionId) : null;
   const modalReviews = modalSession
-    ? pendingReviews.filter((r) => r.sessionId === modalSession.id && (!reviewRequest?.questionId || r.id === reviewRequest.questionId))
+    ? selectSessionModalReviews(pendingReviews, modalSession.id, attentionDismissals.dismissed, reviewRequest?.questionId)
     : [];
   // A menu the session is parked on is answered in the same modal as its reviews: a resident
   // card's menu row opens it, as its review rows do.
@@ -5747,6 +5749,7 @@ export function App(): React.JSX.Element {
       <FleetPauseContext.Provider value={fleetPause}>
       <HeldSessionsContext.Provider value={heldIds}>
       <PausedResidentsContext.Provider value={pausedResidents}>
+      <AttentionDismissalsContext.Provider value={attentionDismissals.dismissed}>
       <ResidentNamesContext.Provider value={residentNames}>
       <LiveSessionsContext.Provider value={sessions}>
       <VoiceWindowProvider enabled={spokenNames && !standalone} state={voice} acknowledgeVoiceMode={acknowledgeVoiceMode} openSetup={openVoiceSetup}>
@@ -6782,6 +6785,7 @@ export function App(): React.JSX.Element {
       </VoiceWindowProvider>
       </LiveSessionsContext.Provider>
       </ResidentNamesContext.Provider>
+      </AttentionDismissalsContext.Provider>
       </PausedResidentsContext.Provider>
       </HeldSessionsContext.Provider>
       </FleetPauseContext.Provider>

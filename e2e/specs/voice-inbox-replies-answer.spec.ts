@@ -6,7 +6,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect } from "../fixtures/test.ts";
 import { beSpeaker } from "../fixtures/voice.ts";
-import { api, capture as save, enable, openInbox, prepare, repliesGroup, replyState, send, setFlag, test } from "../fixtures/voice-replies.ts";
+import { api, capture as save, fileCuedTypedRequests, enable, openInbox, prepare, repliesGroup, replyState, send, setFlag, test } from "../fixtures/voice-replies.ts";
 
 // Answering a voice Reply (`voice-inbox-replies`), Phase 4 of
 // `docs/plans/spoken-replies-inbox-and-answer-length/`: a Reply is answered the way a report is.
@@ -45,6 +45,8 @@ async function openReply(page: Page, requestId: string): Promise<Locator> {
 test("Send reply reaches Finch's outbox naming the Reply and removes the row at once; the answer files fresh, and reply, ... answers that one (R3)", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await enable(daemon);
+  // These requests are typed, so their Replies file only under the scope that adds cued typed ones.
+  await fileCuedTypedRequests(daemon);
   const speaker = await beSpeaker(daemon);
   try {
     const { session } = await prepare(page, daemon);
@@ -103,6 +105,8 @@ test("Send reply reaches Finch's outbox naming the Reply and removes the row at 
 test("once Finch's session has ended its Reply offers Start a follow-up task, which follows its task; a cancel brings the Reply back", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await enable(daemon);
+  // These requests are typed, so their Replies file only under the scope that adds cued typed ones.
+  await fileCuedTypedRequests(daemon);
   const speaker = await beSpeaker(daemon);
   try {
     const { session } = await prepare(page, daemon);

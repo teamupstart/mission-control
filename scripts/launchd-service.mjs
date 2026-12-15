@@ -10,8 +10,8 @@
 // Nothing here runs unless a person asked for it. The headless-mode flag never calls it.
 
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 export const DAEMON_LABEL = "com.mission-control.daemon";
 export const FOREMAN_LABEL = "com.mission-control.foreman";
@@ -144,6 +144,12 @@ export function plistExecutable(text) {
 /** Run launchctl. `MISSION_LAUNCHCTL_BIN` replaces the binary, so a browser spec never touches the real launchd. */
 export function realLaunchctl(args) {
   return new Promise((resolve) => {
+    // A test worker never reaches the real launchd: stopping or loading a job here would act on a developer's
+    // live background service. A test that scripts launchd names its fake in `MISSION_LAUNCHCTL_BIN`.
+    if (!process.env.MISSION_LAUNCHCTL_BIN && process.env.NODE_TEST_CONTEXT) {
+      resolve({ code: 1, stdout: "", stderr: "launchctl is disabled under the test runner; set MISSION_LAUNCHCTL_BIN to a fake" });
+      return;
+    }
     execFile(process.env.MISSION_LAUNCHCTL_BIN || "launchctl", args, { timeout: 30_000, encoding: "utf8" }, (error, stdout, stderr) => {
       resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
     });
@@ -345,10 +351,14 @@ export async function restartService({ home, ld = launchd() }) {
  * Boot our jobs out so the bundle they run from has no running process, for an update's bundle swap.
  * Returns the labels that were loaded, which `resumeService` brings back.
  */
-export async function suspendService({ home, ld = launchd(), sleep = realSleep, failures = [] }) {
+export async function suspendService({ home, ld = launchd(), sleep = realSleep, failures = [], bundle }) {
   const suspended = [];
   for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) {
-    if (classifyPlist(readPlist(plistPathFor(home, label))) !== "owned") continue;
+    const text = readPlist(plistPathFor(home, label));
+    if (classifyPlist(text) !== "owned") continue;
+    // With a bundle named, only a job that runs from that app is ours to stop: a second managed copy under the same
+    // macOS user has its own service, and updating this copy must not take it away.
+    if (bundle && !runsFrom(plistExecutable(text), bundle)) continue;
     if (!(await isLoaded(ld, label))) continue;
     // A job that is still loaded is reported, and still listed so the resume has it: the bundle wait that
     // follows refuses a swap under a running process.
@@ -359,23 +369,87 @@ export async function suspendService({ home, ld = launchd(), sleep = realSleep, 
 }
 
 /**
- * Bring the jobs back after a swap or a rollback. When the app paths are given and a plist points
- * elsewhere it is rewritten first. Daemon before Foreman. A job launchd refuses is returned in `failures`.
+ * Boot out exactly the jobs an update attempt recorded, in the order `suspendService` uses (Foreman first). It never
+ * asks launchd what is installed: a restore or crash recovery must not stop a service its own attempt did not stop,
+ * so with nothing recorded it asks launchd nothing at all. A job that stays loaded is returned in `failures`.
  */
-export async function resumeService({ home, labels = SERVICE_LABELS, ld = launchd(), executable, appRoot, stateDir, env = {} }) {
-  const jobs = executable && appRoot && stateDir ? serviceJobs({ executable, appRoot, stateDir, env }) : [];
+export async function stopServiceJobs({ labels, ld = launchd(), sleep = realSleep }) {
+  const failures = [];
+  for (const label of [FOREMAN_LABEL, DAEMON_LABEL]) {
+    if (!labels.includes(label)) continue;
+    if (!(await bootoutAndWait(ld, label, sleep))) failures.push({ label, message: label + " is still loaded after launchctl bootout" });
+  }
+  return { ok: failures.length === 0, failures };
+}
+
+/** Whether `executable` is inside the app bundle `app`, by real path where it can be resolved. */
+export function runsFrom(executable, app) {
+  if (!executable || !app) return false;
+  const real = (path) => { try { return realpathSync(path); } catch { return path; } };
+  return real(executable).startsWith(real(app) + "/");
+}
+
+/** The app binary a plist of the app at `appPath` would name: the one the installed plist runs, under the new bundle. */
+export function retargetedExecutable(text, appPath) {
+  const old = plistExecutable(text);
+  const executable = old ? join(appPath, "Contents", "MacOS", basename(old)) : null;
+  return executable && existsSync(executable) ? executable : null;
+}
+
+/**
+ * Bring the jobs back after a swap, a rollback or a recovery. With `appPath`, every owned plist that runs some other
+ * app's binary is rewritten to run this one, whichever jobs `labels` names (a Foreman job that was registered but not
+ * loaded must not keep naming an app that is about to disappear), keeping the port and state home it already had. With
+ * `from`, only a plist that runs from that app is touched, so another installation's service is left alone. A target with
+ * no matching binary leaves the plist untouched. A rewrite that fails (a read-only plist) is reported as that job's
+ * failure and never thrown. Only the jobs in `labels` are loaded: one that is loaded and was rewritten is booted out
+ * first, because launchd keeps the definition it loaded, and one already running from the right app is left alone.
+ * Daemon before Foreman.
+ */
+export async function resumeService({ home, labels = SERVICE_LABELS, ld = launchd(), sleep = realSleep, appPath, from }) {
   const failures = [];
   for (const label of [DAEMON_LABEL, FOREMAN_LABEL]) {
-    if (!labels.includes(label)) continue;
     const path = plistPathFor(home, label);
     const text = readPlist(path);
     if (classifyPlist(text) !== "owned") continue;
-    const job = jobs.find((j) => j.label === label);
-    if (job && plistExecutable(text) !== executable) writeFileSync(path, renderPlist(job));
-    if (!(await isLoaded(ld, label))) {
-      const r = await ld.bootstrap(path);
-      if (r.code !== 0) failures.push(failure(label, r));
+    let rewritten = false;
+    let rewriteFailed = false;
+    const executable = appPath ? retargetedExecutable(text, appPath) : null;
+    if (executable && plistExecutable(text) !== executable && (!from || runsFrom(plistExecutable(text), from))) {
+      try {
+        const port = plistEnv(text, "MISSION_PORT");
+        const job = serviceJobs({
+          executable, appRoot: join(appPath, "Contents", "Resources", "app"),
+          stateDir: plistEnv(text, "MISSION_HOME") ?? dirname(plistLogPath(text) ?? path),
+          env: port ? { MISSION_PORT: port } : {},
+        }).find((j) => j.label === label);
+        if (job) { writeFileSync(path, renderPlist(job)); rewritten = true; }
+      } catch (error) {
+        rewriteFailed = true;
+        failures.push({ label, message: "could not update " + path + ": " + (error?.message ?? error) });
+      }
     }
+    if (!labels.includes(label) || rewriteFailed) continue;
+    if (await isLoaded(ld, label)) {
+      if (!rewritten) continue;
+      if (!(await bootoutAndWait(ld, label, sleep))) {
+        // launchd still holds the old definition. Put the old plist back so a retry sees the same pending rewrite,
+        // instead of finding a plist that already names the new app and leaving the stale job running.
+        let restored = "";
+        try { writeFileSync(path, text); } catch (error) {
+          restored = "; the previous " + path + " could not be restored (" + (error?.message ?? error) + "), so run mctl service restart to reload it";
+        }
+        failures.push({ label, message: label + " is still loaded after launchctl bootout" + restored });
+        continue;
+      }
+    }
+    const r = await ld.bootstrap(path);
+    if (r.code !== 0) failures.push(failure(label, r));
   }
   return { ok: failures.length === 0, failures };
+}
+
+function plistLogPath(text) {
+  const m = /<key>StandardOutPath<\/key>\s*<string>([^<]*)<\/string>/.exec(text ?? "");
+  return m ? unxml(m[1]) : null;
 }

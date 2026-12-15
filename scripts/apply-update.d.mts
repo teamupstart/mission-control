@@ -145,7 +145,9 @@ export function realApplyOperations(
   logPath: string,
   installTimeoutMs?: number,
   displayProgress?: typeof import("./mac-app-lifecycle.mjs").showUpdateProgress,
+  clock?: { now: () => number; setTimeout: (callback: () => void, ms: number) => { unref?: () => void }; clearTimeout: (timer: unknown) => void },
 ): ApplyOperations;
+export const PROGRESS_REDRAW_MS: number;
 export function runApplyUpdate(
   args: ApplyUpdateArgs,
   ops?: ApplyOperations,

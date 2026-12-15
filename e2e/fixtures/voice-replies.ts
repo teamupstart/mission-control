@@ -83,6 +83,14 @@ export async function prepare(page: Page, daemon: DaemonHandle) {
   return { settings, session, identity };
 }
 
+/**
+ * Widen the Replies scope from its default, spoken requests only, to typed requests that got a
+ * spoken cue too. A spec that files Replies from `send`, which types its requests, needs it.
+ */
+export async function fileCuedTypedRequests(daemon: DaemonHandle) {
+  await api(daemon, "/api/voice/config", { spokenReplies: { replyScope: "voice-and-cued" } }, "PUT");
+}
+
 /** A typed operator request, as the composer sends one. Answers the request id. */
 export async function send(daemon: DaemonHandle, session: Session, text: string): Promise<string> {
   const { pendingTurn } = await api<{ pendingTurn: { id: string } }>(daemon,

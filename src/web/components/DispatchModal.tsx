@@ -4375,6 +4375,7 @@ function DispatchModal({
         {!tourDemo && error && repoTrustCardShown && error.repoRoot && (
           <DispatchTrustCard
             repoRoot={error.repoRoot}
+            offerRefreshKey={repos.join("\n")}
             reason={`${error.message}.`}
             returnFocusTo={primaryButtonRef}
             fallbackFocusTo={intentRef}
@@ -4541,7 +4542,10 @@ function VoiceDispatchSubmission({ value, stopRef, stop }: {
   }[status];
   return (
     <div className="dispatch-voice dispatch-voice-submission">
-      <strong role="status" aria-label="Dispatch voice submission">{text}</strong>
+      <strong role="status" aria-label="Dispatch voice submission">
+        {text}
+        {value.stopUnconfirmed && <span className="dispatch-voice-warning"> Stop could not be confirmed. This submission may still go through.</span>}
+      </strong>
       {stoppable && (
         <Tooltip label="Stop this send and keep editing the draft">
           <button ref={stopRef} type="button" className="btn btn-ghost" onClick={stop}>Stop voice submission</button>

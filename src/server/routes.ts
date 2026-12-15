@@ -171,6 +171,7 @@ import { settingsRefreshDomain } from "@shared/session-settings-metadata.ts";
 import { typedSettings, type SettingsOwners } from "./session-settings-owners.ts";
 import { InvalidSettingValue } from "./settings-dispatcher.ts";
 import { registerSessionSettingsRoutes } from "./session-settings.ts";
+import { residentLoopSettings } from "./residents/settings.ts";
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { TypeOf, ZodTypeAny } from "zod";
@@ -10507,9 +10508,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }, settingsChanged);
   const workflowDefaults = workflowDefaultSettings(workflowManager, applyWorkflowPreferences, settingsChanged);
   const pipelineRuntime = pipelineRuntimeSetting(applyPipelineLaunchRuntime);
-  registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, () => [
+  registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, caller => [
     ...getTypedSettings(), ...specialized, ...workflowDefaults, pipelineRuntime,
     ...taskSourceSettings({ read: getTaskSourcesConfig, apply: applyTaskSourceSettings, changed: settingsChanged }),
+    ...(residents ? residentLoopSettings(residents, registry, caller) : []),
   ]);
 
   app.get("/api/storage/reconciles", (c) => {
@@ -10592,7 +10594,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // side. Each response still gets its own snapshot token, and a read after the round settles
   // probes again.
   app.get("/api/setup/checks", async (c) => {
-    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => { setupRound = null; });
+    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => {
+      setupRound = null;
+      // A Copilot paused because no harness could run it checks again once Setup has looked.
+      deps.copilot?.harnessesChecked();
+    });
     return c.json(setupSnapshots.issue(await setupRound));
   });
 

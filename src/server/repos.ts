@@ -480,6 +480,12 @@ export interface ListReposOptions {
   fresh?: boolean;
   /** Wait for a scan that started after this call. */
   rescan?: boolean;
+  /**
+   * With `rescan`, refuse rather than answer with the held scan when the new walk times out or
+   * is refused over a stuck one. For a caller that must not mistake an old scan for a new one:
+   * the Dispatch trust card confirming a folder's repository count before trusting it.
+   */
+  requireNewScan?: boolean;
 }
 
 /**
@@ -506,7 +512,7 @@ export async function listReposScan(
     try {
       return answer(await scan);
     } catch (error) {
-      if (current && isScanUnavailable(error)) return answer(current);
+      if (current && isScanUnavailable(error) && !options.requireNewScan) return answer(current);
       throw error;
     }
   };

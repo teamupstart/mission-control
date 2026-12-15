@@ -44,7 +44,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The two routes of `mctl complete` and `mctl kill` (`GET /dispatch/sessions/:id/end-plan` and
   // `POST /dispatch/sessions/:id/end`).
   // `GET /dispatch/residents/profiles` and `POST /dispatch/residents/profiles/:id/launch` for `mctl resident ls` and `start`.
-  assert.equal(dispatch.length, 33);
+  // `GET /dispatch/workers/:workerSessionId/launch-context` for a headless dispatcher reading a worker's launch context.
+  assert.equal(dispatch.length, 34);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the private capture and form routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -230,8 +231,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
   // dialog's confirm button, which answers 404 for an unknown session.
   // The automation spend validator now lists voice:form-fill among its accepted roles.
+  // `copilot` and `achievements` are on by default, so their routes answer in the default build
+  // instead of 404 (no route added or removed).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "e2a704e558f6f9c468c60339169247a9fbb47291f7a196e53e7527d0af52f069");
+    "b881dcc4c5c52c4d22dd8404dc902392cfc911628e4d9eec008314d9412a18a4");
 });
 
 function sourceFiles(dir: string): string[] {

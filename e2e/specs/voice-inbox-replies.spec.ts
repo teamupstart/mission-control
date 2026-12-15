@@ -4,7 +4,7 @@ import type { OpenCardsReport } from "../../src/shared/voice-answers.ts";
 import { expect } from "../fixtures/test.ts";
 import { beSpeaker } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
-import { api, capture as save, confirmed, enable, heard, openInbox, prepare, repliesGroup, replyState, send, setFlag, test } from "../fixtures/voice-replies.ts";
+import { api, capture as save, fileCuedTypedRequests, confirmed, enable, heard, openInbox, prepare, repliesGroup, replyState, send, setFlag, test } from "../fixtures/voice-replies.ts";
 
 // Voice replies in the inbox (`voice-inbox-replies`), Phase 2 of
 // `docs/plans/spoken-replies-inbox-and-answer-length/`: the reply to a voice request that was
@@ -55,7 +55,8 @@ test("a work reply named by the inbox cue files one Reply that Mark read clears 
       await expect(peerGroup.getByLabel("Keep replies for (days)")).toHaveValue(value);
     }
     await capture(group, "settings");
-    // Back to the defaults for the rest of the test.
+    // Back to the defaults for the rest of the test, except the scope: the request below is typed,
+    // so it files only under the scope that adds typed requests that got a spoken cue.
     await group.getByLabel("When to file").selectOption("unspoken");
     await group.getByLabel("Which requests").selectOption("voice-and-cued");
     await retention.fill("7");
@@ -88,9 +89,49 @@ test("a work reply named by the inbox cue files one Reply that Mark read clears 
   } finally { await speaker.exit(); }
 });
 
+test("on a fresh profile only spoken requests file Replies: a typed request whose cue was spoken files none, a spoken one files", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  await enable(daemon);
+  const speaker = await beSpeaker(daemon);
+  try {
+    const { settings, session, identity } = await prepare(page, daemon);
+    // Nothing stored for the scope: the control shows the default, spoken requests only.
+    const group = settings.getByRole("group", { name: "Replies in the inbox" });
+    const scope = group.getByLabel("Which requests");
+    await expect(scope).toHaveValue("voice");
+    await expect(scope.locator("option:checked")).toHaveText("Spoken requests");
+    await capture(group, "default-scope");
+
+    // Typed: the cue is spoken, but the reply stays in the conversation and nothing files.
+    const typed = await send(daemon, session, "Fix CI for the spoken adapter probe.");
+    await expect.poll(() => heard(speaker.lastAudio), { timeout: 30_000 }).toEqual({ voice: identity.voiceId, text: "My reply is in the conversation." });
+    await expect.poll(() => confirmed(daemon, typed), { timeout: 15_000 }).not.toBeNull();
+    expect(replyState(daemon, typed)).toBeNull();
+
+    // Spoken: "Finch, fix CI" is in scope, so its cue names the inbox and one Reply files.
+    const latest = () => withDaemonDb(daemon, db => (db.prepare(`SELECT request_id FROM operator_request_deliveries
+      WHERE session_id = ? AND channel = 'voice' ORDER BY delivered_at DESC LIMIT 1`).get(session.id) as { request_id: string } | undefined)?.request_id ?? null);
+    await expect.poll(() => speaker.capturing).toBe(true);
+    const said = await speaker.say("Finch, fix CI for the spoken adapter probe.");
+    expect((await said.json() as { accepted: boolean }).accepted).toBe(true);
+    await expect.poll(latest, { timeout: 20_000 }).not.toBeNull();
+    const spoken = latest()!;
+    await expect.poll(() => heard(speaker.lastAudio), { timeout: 30_000 }).toEqual({ voice: identity.voiceId, text: "My reply is in your inbox." });
+    await expect.poll(() => replyState(daemon, spoken), { timeout: 15_000 }).toBe("filed");
+    expect(replyState(daemon, typed)).toBeNull();
+    const inbox = await openInbox(page);
+    const replies = repliesGroup(inbox);
+    await expect(replies.getByRole("option")).toHaveCount(1);
+    await expect(replies.getByRole("option")).toContainText("The probe passed.");
+    await capture(inbox, "default-scope-inbox");
+  } finally { await speaker.exit(); }
+});
+
 test("a complete takeaway played to the end files nothing; stopped mid-line it files, and it plays after the session exits (R2, R4)", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await enable(daemon);
+  // These requests are typed, so their Replies file only under the scope that adds cued typed ones.
+  await fileCuedTypedRequests(daemon);
   const speaker = await beSpeaker(daemon, { holdPlayback: true });
   try {
     const { session, identity } = await prepare(page, daemon);
@@ -142,6 +183,8 @@ test("a complete takeaway played to the end files nothing; stopped mid-line it f
 test("muting an agent's Replies hides them until Unmute, the flag hides the section in a second window, and voice marks the open Reply read", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await enable(daemon);
+  // These requests are typed, so their Replies file only under the scope that adds cued typed ones.
+  await fileCuedTypedRequests(daemon);
   const speaker = await beSpeaker(daemon);
   try {
     const { settings, session } = await prepare(page, daemon);

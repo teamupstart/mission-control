@@ -6,6 +6,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback-preview) (`resident-model-fallback`),
+[Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice addressing](voice.md) (`voice`),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
@@ -18,15 +19,15 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
 [Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) and
 [Workflow recovery from sessions](workflows.md#recovery-from-a-session-preview) (`workflow-session-recovery`) and
-[Achievements](achievements.md) (`achievements`) and
-[Copilot](copilot.md) (`copilot`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
 [Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
 [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) (`lease-owned-slot-state`) and
 [Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) and
 [Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
-[Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`) and
+[Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
+[Achievements](achievements.md) (`achievements`), [Copilot](copilot.md) (`copilot`),
+[Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`) and
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
@@ -48,7 +49,9 @@ available when re-enabled. Already reviewed workflow drafts retain their pinned 
 See [Pull Request workflow phases](workflows.md#pull-request-actions).
 
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
-agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md). It
+stays a preview, off until chosen: with no deployed catalog it shows the bundled one, which is
+Upstart's, so it is not turned on for every installation.
 
 **Voice form fill** needs Voice addressing and an explicit choice on its own switch.
 Enable all and Alpha updates leave it off. Only the operator can opt in to sending speech,
@@ -69,9 +72,34 @@ can change it because it can let a workflow continue after a judge ran out of re
 
 ## Guided tours in Setup
 
-Turn on **Guided tours in Setup** (`setup-tours`) to replace the sidebar links with an
-illustrated gallery. Turning it off restores the links in every window. A tour already
-running continues. See [where to browse and start tours in Settings](ui.md#guided-tours).
+**Guided tours in Setup** (`setup-tours`) is on by default. It replaces the **Help & tours** links
+at the foot of the Settings sidebar with an illustrated **Guided tours** tab in **Settings >
+Setup**. Turning it off, under **Advanced**, restores the sidebar links in every window. A tour
+already running continues. **Browse tours** in the command palette and each tour's palette row
+work either way. See [where to browse and start tours in Settings](ui.md#guided-tours).
+
+### Promoted to default-on in 2.6.0
+
+Achievements, Copilot and Guided tours in Setup moved from `preview` to `default-on` together.
+An installation that never chose gets each on upgrade, with no Settings change; one that switched
+a flag off keeps it off, and its switch is now under **Advanced**. Switching on Enable all, or
+Alpha updates, keeps that off, as it does for every flag; only Enable all's **Turn them on too**
+answer clears it and turns the flag back on. Each has a **What's new** card, which waits until its
+flag is on. What changes on upgrade:
+
+- **Achievements** count from the records already on the machine: the first dashboard opened after
+  the upgrade shows one backfill summary dialog. Settings > Achievements gains its own **Show
+  achievements** switch. See [Turning it on](achievements.md#turning-it-on).
+- **Copilot** starts with the daemon and its tab appears on every page. Each launch runs one
+  opening turn, before the person opens Copilot, and it wakes once a day; on a machine where
+  neither Claude Code nor its fallback can run, it pauses with the reason and launches nothing. See
+  [On by default](copilot.md#on-by-default).
+- **Guided tours in Setup** moves Help & tours to **Settings > Setup > Guided tours**.
+
+Enterprise package recommendations (`enterprise-packages`) stays a preview, by the operator's
+decision: its bundled catalog is Upstart's, so an installation outside Upstart that turned it on by
+default would be shown an Upstart-only package. An untouched installation shows no recommendations
+section.
 
 ## Factory Droid readiness preview
 
@@ -329,11 +357,12 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
-| `setup-tours` | preview | An illustrated tour gallery with a Start button for each tour | [Guided tours](ui.md#guided-tours) |
-| `achievements` | preview | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
-| `copilot` | preview | The Copilot system resident and its docs lookup routes. On, the daemon's supervisor starts Copilot's one live run when the daemon starts, relaunches it when it ends, and restarts it on new settings. The `builtin:copilot` profile is listed and launchable by that supervisor alone, the Residents page shows its **Copilot** section, and its overrides routes (`/api/residents/profiles/builtin:copilot/overrides`) serve it. The lookup routes are `POST /mcp/copilot/docs/search` and `POST /mcp/copilot/docs/read`, behind `copilot_search_docs` and `copilot_read_doc`. Off, the supervisor stops relaunching and ends the live run when it is next idle, the profile is neither listed nor launchable, the section is not shown, and the overrides and lookup routes answer 404. `GET /api/copilot/status` answers either way and reports whether the flag is on. Not gated: the generated knowledge digest and `dist/copilot/docs-index.json`, which every build carries. Copilot itself can never switch the flag off | [Copilot](copilot.md) |
+| `setup-tours` | default-on | An illustrated tour gallery with a Start button for each tour, in place of the Settings sidebar's Help & tours links | [Guided tours](ui.md#guided-tours) |
+| `achievements` | default-on | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
+| `copilot` | default-on | The Copilot system resident and its docs lookup routes. On, the daemon's supervisor starts Copilot's one live run when the daemon starts, relaunches it when it ends, and restarts it on new settings. The `builtin:copilot` profile is listed and launchable by that supervisor alone, the Residents page shows its **Copilot** section, and its overrides routes (`/api/residents/profiles/builtin:copilot/overrides`) serve it. The lookup routes are `POST /mcp/copilot/docs/search` and `POST /mcp/copilot/docs/read`, behind `copilot_search_docs` and `copilot_read_doc`. Off, the supervisor stops relaunching and ends the live run when it is next idle, the profile is neither listed nor launchable, the section is not shown, and the overrides and lookup routes answer 404. `GET /api/copilot/status` answers either way and reports whether the flag is on. Not gated: the generated knowledge digest and `dist/copilot/docs-index.json`, which every build carries. Copilot itself can never switch the flag off | [Copilot](copilot.md) |
 | `outcome-ledger` | preview | The outcome ledger's completion write (one `task_outcomes` row per task completion, from both writers of `done`), the durable `session_retro_corrections` signal and its 180-day startup prune, the retro report route (`POST /mcp/retros/outcome`, behind `report_retro_outcome`), and `GET /api/outcomes`, `GET /api/outcomes/:id` and `GET /api/lessons`. Off, nothing is written, the routes answer 404, and completion behaves as before. Not gated: the schema 121 and 122 migrations that create the empty tables, the `report_retro_outcome` tool and its launch grant, the retro skill's reporting step, and the review id on a waited `request_plan_decisions` result | [Outcome ledger](outcome-ledger.md) |
 | `inbox-title-bar` | preview | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview), [Inbox in the title bar (preview)](attention-and-alerts.md#inbox-in-the-title-bar-preview) |
+| `enterprise-packages` | preview | The Recommended packages section under each agent in Settings > Setup > Agent CLIs, read from `MISSION_HOME/enterprise-packages.json` or the bundled `config/enterprise-packages.json`, and the catalog error line. Off, no section or error renders and the catalog is not read. Nothing is fetched over the network either way | [Enterprise package recommendations](enterprise-packages.md) |
 | `inbox-file-previews` | preview | Opens checkout links in questions and plans over the inbox. Off, links open the session’s Files tab. | [Attention inbox](attention-and-alerts.md) |
 | `inbox-launch-failures` | preview | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start (preview)](attention-and-alerts.md#did-not-start-preview) |
 | `session-scoped-skills` | default-on | The private per-session skill folder for Claude, Codex, Pi and Gemini sessions Mission Control launches or resumes: Claude's `--add-dir` on terminal launch and resume and `additionalDirectories` on SDK launch, relaunch and restore, with the one-time Claude folder-trust record for the folder root; Codex's `skills/extraRoots/set` call on SDK launch and restore, and its private `CODEX_HOME` on terminal launch and resume; Pi's `--skill` on terminal launch and resume and `additionalSkillPaths` on SDK launch; Antigravity's private `--gemini-dir` with a real `skills` folder; the required-skill gate's per-session answer; the removal of Mission Control's links from the global skills folders of every harness with per-session delivery, with the one-time attention-inbox notice; and the Settings > Skills switch that writes them back. Off, no folder is made, the global links are written as before, and launches and gates are unchanged; a running session keeps the folder it started with. Not gated: updating and sweeping folders that already exist | [Session-scoped skills](skills-and-settings.md#session-scoped-skills) |

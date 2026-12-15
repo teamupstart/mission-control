@@ -1,5 +1,6 @@
 import { command as claude } from "./claude.ts";
 import { command as complete } from "./complete.ts";
+import { command as completion } from "./completion.ts";
 import { command as config } from "./config.ts";
 import { command as daemon } from "./daemon.ts";
 import { command as describe } from "./describe.ts";
@@ -23,7 +24,7 @@ export type { CliIo, CommandOwner, CommandSpec, LinkOpener, PickItem, Picker, Wa
  * Every `mctl` command, in help order (spec 7.13). A phase replaces a command's file and leaves
  * this list alone, so there is nothing to merge here after P2.
  */
-export const COMMANDS: readonly CommandSpec[] = [get, ls, resident, open, describe, logs, complete, kill, status, config, run, claude, setup, trust, doctor, daemon, service];
+export const COMMANDS: readonly CommandSpec[] = [get, ls, resident, open, describe, logs, complete, completion, kill, status, config, run, claude, setup, trust, doctor, daemon, service];
 
 export function findCommand(name: string): CommandSpec | undefined {
   return COMMANDS.find((c) => c.name === name);

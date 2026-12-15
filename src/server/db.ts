@@ -33,6 +33,7 @@ import { dirname } from "node:path";
 import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import { RELEASED_CARDS } from "./whats-new-release.ts";
 import { freshUiConfigSeed } from "./ui-config-seed.ts";
+import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
 import {
   APP_CONFIG_ENTRIES,
   type AppConfigEntry,
@@ -488,7 +489,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 144: record whether the installation predates the name prompt, even with no UI preferences.
 // 145: `workflow_recovery_notes`, a new empty table recording that a run's owning session was told
 //      about one stop (run, phase, round), so the hidden recovery note is sent once, across restarts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 145;
+// 146: a live resident's latest saved schedule revision, separate from its launch revision.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 146;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -640,6 +642,13 @@ function createAppConfig(d: DatabaseSync): void {
   // this runs first inside, so it opens none of its own.
   d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
     .run(APP_CONFIG_ENTRIES.inspector.key, JSON.stringify({ enabled: true, mode: "live" }));
+  // A deployment's first-run feature-flag choices (`MISSION_FEATURE_FLAGS_SEED`), stored as the
+  // panel would store them. Only here, so an existing install's choices are never touched.
+  const flagsSeed = freshFeatureFlagsSeed();
+  if (flagsSeed) {
+    d.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.featureFlags.key, JSON.stringify(flagsSeed));
+  }
   // Even hidden features predate this install. Leave future releases unseen.
   const seen = RELEASED_CARDS.map(card => card.id);
   if (seen.length) {
@@ -6691,6 +6700,7 @@ function migrate(d: DatabaseSync): void {
   migrateRunIntentAdoptions(d);
   migrateSystemResidents(d);
   migrateResidentTurnOrigin(d);
+  addColumn(d, "resident_runs", "schedule_revision", "INTEGER");
   addColumn(d, "resident_runs", "handoff", "TEXT");
   addColumn(d, "resident_runs", "returned_message", "TEXT");
   addColumn(d, "resident_runs", "retained_messages", "TEXT");
@@ -7036,9 +7046,8 @@ function migrateIntentProposals(d: DatabaseSync): void {
 /**
  * Schema 135: system residents (C5 and C6 in `docs/plans/copilot/phased-plan.md`).
  *
- * - `resident_profile_overrides`: one row per system resident the operator customized, the
- *   overrides as canonical JSON (`ResidentProfileOverridesSchema`). Only system residents accept
- *   them; Reset to defaults deletes the row. `revision` counts writes of the row itself.
+ * - `resident_profile_overrides`: one row per customized built-in, stored as canonical JSON.
+ *   System residents accept full overrides. Other built-ins accept schedule-only overrides.
  * - `resident_runs.system_live_slot`: the profile id on a system resident's open run, NULL on
  *   every other run and cleared when the run ends or fails. The partial unique index is what
  *   refuses a second live run of a system resident, whichever launch path asks.
@@ -9192,13 +9201,20 @@ function rowsToTasks(rows: TaskRow[]): Task[] {
  */
 export function systemResidentTaskIds(): Set<string> {
   const rows = openDb().prepare(
-    `SELECT DISTINCT u.task_id AS task_id
-       FROM resident_runs u
-       JOIN resident_profile_revisions r ON r.profile_id = u.profile_id AND r.revision = u.profile_revision
-      WHERE u.profile_id LIKE 'builtin:%' AND json_extract(r.settings_json, '$.identity.system') = 1`,
+    `SELECT DISTINCT task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL})`,
   ).all() as Array<{ task_id: string }>;
   return new Set(rows.map((row) => row.task_id));
 }
+
+/**
+ * Every run a system resident (Copilot) launched, as `id` and `task_id`, read from the revision
+ * each run pinned. The one SQL test for it, for queries that must leave Mission Control's own
+ * resident out, such as the achievements a person earns (`achievements/sources/outcomes.ts`).
+ */
+export const SYSTEM_RESIDENT_RUNS_SQL = `SELECT u.id AS id, u.task_id AS task_id
+       FROM resident_runs u
+       JOIN resident_profile_revisions r ON r.profile_id = u.profile_id AND r.revision = u.profile_revision
+      WHERE u.profile_id LIKE 'builtin:%' AND json_extract(r.settings_json, '$.identity.system') = 1`;
 
 /** `task` with `systemResident` set when `system` holds its id, and without the key otherwise. */
 export function withSystemResidentMark(task: Task, system: ReadonlySet<string>): Task {

@@ -333,6 +333,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   // ping; the phase that reads the stream (P9, P10) overrides it with real frames.
   "GET /dispatch/tasks/:taskId/transcript/stream": () => ({ raw: "event: ping\ndata: \n\n", contentType: "text/event-stream" }),
   "GET /dispatch/tasks/:taskId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
+  "GET /dispatch/workers/:workerSessionId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "POST /dispatch/tasks/:taskId/send": json({ ok: true, at: 1_700_000_003_000 }),
   "GET /dispatch/tasks/:taskId/intent": json({
     goal: CANNED_INTENT_GOAL, history: [CANNED_INTENT_CHANGE], opening: "Fix logging", steering: [],
@@ -382,6 +383,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/tasks/:taskId/transcript": HomeDispatchTranscriptSchema,
   "GET /dispatch/tasks/:taskId/transcript/stream": null,
   "GET /dispatch/tasks/:taskId/launch-context": HomeDispatchLaunchContextSchema,
+  "GET /dispatch/workers/:workerSessionId/launch-context": HomeDispatchLaunchContextSchema,
   "POST /dispatch/tasks/:taskId/send": HomeDispatchSendResultSchema,
   "GET /dispatch/tasks/:taskId/intent": HomeDispatchIntentReadSchema,
   "POST /dispatch/tasks/:taskId/intent": HomeDispatchIntentEditResultSchema,

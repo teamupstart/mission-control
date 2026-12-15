@@ -11,7 +11,10 @@ import {
   autopilotWouldJudge,
   dispatchAutopilotTrustHold,
   draftReposListed,
+  folderPressMessage,
+  folderPressOutcome,
   resolveTrustDraft,
+  type FolderPressRead,
   type RepositoryTrustOfferRead,
   trustFolderButtonLabel,
   trustRepositoryButtonLabel,
@@ -166,4 +169,77 @@ test("before the folder offer lands the card is a labelled group with its reason
   assert.match(html, />Trust only this repository</);
   assert.doesNotMatch(html, /Trust ~\//, "no folder is offered until the daemon says it would accept one");
   assert.doesNotMatch(html, / disabled[ =>]/, "the card never disables anything");
+});
+
+const folderAt = (path: string, repoCount: number | null) => ({ path, displayPath: path.replace("/work", "~"), repoCount });
+const freshOffer = (folder: ReturnType<typeof folderAt> | null): FolderPressRead => ({
+  ok: true,
+  view: { repoRoot: "/work/code/api", grants: { foreman: false, workflows: false, inspector: false }, folder },
+});
+
+test("a press trusts only the folder and count the card showed", () => {
+  assert.deepEqual(folderPressOutcome(folderAt("/work/code", 2), freshOffer(folderAt("/work/code", 2))), { kind: "trust" });
+  assert.deepEqual(folderPressOutcome(folderAt("/work/code", null), freshOffer(folderAt("/work/code", null))), { kind: "trust" },
+    "shown without a count and still uncounted: no count to contradict");
+});
+
+test("a different folder or count is a changed offer, shown instead of trusted", () => {
+  // A different count for the same folder, and the same count for a different folder.
+  for (const now of [folderAt("/work/code", 3), folderAt("/work/other", 2)]) {
+    const fresh = freshOffer(now);
+    assert.deepEqual(folderPressOutcome(folderAt("/work/code", 2), fresh), { kind: "changed", offer: fresh.ok ? fresh.view : null });
+  }
+  const counted = freshOffer(folderAt("/work/code", 2));
+  assert.equal(folderPressOutcome(folderAt("/work/code", null), counted).kind, "changed", "a count appearing is a change too");
+  assert.equal(folderPressOutcome(null, counted).kind, "changed", "nothing shown, something offered");
+});
+
+test("no folder offered any more is withdrawn, carrying the offer without one", () => {
+  const fresh = freshOffer(null);
+  assert.deepEqual(folderPressOutcome(folderAt("/work/code", 2), fresh), { kind: "withdrawn", offer: fresh.ok ? fresh.view : null });
+  assert.equal(folderPressOutcome(folderAt("/work/code", null), fresh).kind, "withdrawn");
+});
+
+test("an uncounted fresh scan cannot confirm a count the card showed", () => {
+  assert.deepEqual(folderPressOutcome(folderAt("/work/code", 2), freshOffer(folderAt("/work/code", null))),
+    { kind: "unconfirmed", reason: null, transient: true, reachedDaemon: true });
+  // A different folder that cannot be counted is unconfirmed too, not a changed offer to press.
+  assert.deepEqual(folderPressOutcome(folderAt("/work/code", 2), freshOffer(folderAt("/work/other", null))),
+    { kind: "unconfirmed", reason: null, transient: true, reachedDaemon: true });
+});
+
+test("a failed read is unconfirmed, and only a failure that may clear is called transient", () => {
+  const failed = (status: number | undefined, error = "boom"): FolderPressRead => ({ ok: false, error, status });
+  for (const status of [undefined, 500, 503, 408, 429]) {
+    assert.equal((folderPressOutcome(folderAt("/work/code", 2), failed(status)) as { transient: boolean }).transient, true, String(status));
+  }
+  for (const status of [400, 403, 404]) {
+    assert.equal((folderPressOutcome(folderAt("/work/code", 2), failed(status)) as { transient: boolean }).transient, false, String(status));
+  }
+  assert.deepEqual(folderPressOutcome(folderAt("/work/code", 2), failed(undefined, "Failed to fetch")),
+    { kind: "unconfirmed", reason: "Failed to fetch", transient: true, reachedDaemon: false });
+});
+
+test("the press message carries the failure's reason and asks to retry only when it may clear", () => {
+  const shownName = "~/code";
+  const notRepo = folderPressOutcome(folderAt("/work/code", 2), { ok: false, error: "not a git repository: /work/code/api", status: 400 });
+  assert.equal(folderPressMessage(notRepo, shownName),
+    "Could not confirm what ~/code covers right now, so nothing was trusted. The daemon answered: not a git repository: /work/code/api.");
+  const flagOff = folderPressOutcome(folderAt("/work/code", 2), { ok: false, error: "This feature is disabled.", status: 404 });
+  assert.equal(folderPressMessage(flagOff, shownName),
+    "Could not confirm what ~/code covers right now, so nothing was trusted. The daemon answered: This feature is disabled.");
+  const busy = folderPressOutcome(folderAt("/work/code", 2), { ok: false, error: "could not tell whether it is a git repository", status: 503 });
+  assert.equal(folderPressMessage(busy, shownName),
+    "Could not confirm what ~/code covers right now, so nothing was trusted. The daemon answered: could not tell whether it is a git repository. Try again.");
+  const offline = folderPressOutcome(folderAt("/work/code", 2), { ok: false, error: "Failed to fetch" });
+  assert.equal(folderPressMessage(offline, shownName),
+    "Could not confirm what ~/code covers right now, so nothing was trusted. The request did not reach the daemon (Failed to fetch). Try again.");
+  const uncounted = folderPressOutcome(folderAt("/work/code", 2), freshOffer(folderAt("/work/code", null)));
+  assert.equal(folderPressMessage(uncounted, shownName),
+    "Could not confirm what ~/code covers right now, so nothing was trusted. The folder could not be counted. Try again.");
+  assert.equal(folderPressMessage(folderPressOutcome(folderAt("/work/code", 2), freshOffer(folderAt("/work/code", 3))), shownName),
+    "~/code now covers 3 repositories, so nothing was trusted yet. Press the folder button again to trust it.");
+  assert.equal(folderPressMessage(folderPressOutcome(folderAt("/work/code", 2), freshOffer(null)), shownName),
+    "That folder can no longer be offered, so nothing was trusted.");
+  assert.equal(folderPressMessage({ kind: "trust" }, shownName), null);
 });

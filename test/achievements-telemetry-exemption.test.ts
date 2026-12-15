@@ -12,6 +12,7 @@ import { isAchievementsPaletteTarget, isAchievementsRoute } from "../src/web/ach
 // dashboard posts to `/api/telemetry/ingress`.
 
 const FLAGS_ON = { enableAll: false, overrides: { achievements: true } };
+const FLAGS_OFF = { enableAll: false, overrides: { achievements: false } };
 
 function stores(over: Partial<PaletteStores> = {}): PaletteStores {
   return {
@@ -66,8 +67,8 @@ test("the palette's Achievements row appears only while achievements are shown, 
   assert.equal(isAchievementsPaletteTarget({ kind: "dispatch" }), false);
 });
 
-test("with the flag off, no Settings > Achievements row is offered", () => {
-  const rows = searchPalette("achievements", stores()).rows;
+test("with the flag switched off, no Settings > Achievements row is offered", () => {
+  const rows = searchPalette("achievements", stores({ featureFlags: FLAGS_OFF })).rows;
   assert.ok(!rows.some((hit) => hit.target.kind === "route" && hit.target.route.page === "settings"
     && hit.target.route.category === "achievements"));
   assert.ok(!rows.some((hit) => hit.id === ACHIEVEMENTS_PALETTE_ROW_ID));

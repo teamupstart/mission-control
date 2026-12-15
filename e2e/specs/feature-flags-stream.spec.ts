@@ -18,6 +18,9 @@ test.afterAll(() => { if (webDir) rmSync(webDir, { recursive: true, force: true 
 // Playwright requires destructured fixture arguments even when this override needs none.
 // eslint-disable-next-line no-empty-pattern
 test.use({ daemonEnv: async ({}, provide) => { await provide({ MISSION_WEB_DIR: webDir }); } });
+// The config starts empty, with no choice stored, so each snapshot and event below carries
+// exactly what this test wrote.
+test.use({ shippedFlagDefaults: true });
 
 test("flag snapshots and live events update state and the resolved hook in two windows without reload", async ({ page, context, daemon }) => {
   const putMaster = async (enabled: boolean) => {

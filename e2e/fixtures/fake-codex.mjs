@@ -340,6 +340,18 @@ function codexWorkflowAnswer(prompt) {
   return "E2E Codex Mock";
 }
 
+/**
+ * `codex login status`, which the daemon runs before a resident launch on Codex. With the spec's
+ * `codex-logged-out` marker in the record dir it answers as the real CLI does when signed out.
+ * Without it the fake keeps its old answer (an unexpected-arguments failure below), which the
+ * daemon reads as "cannot tell" and never as signed out, so no other spec changes.
+ */
+if (process.argv[2] === "login" && process.argv[3] === "status"
+    && recordDir !== undefined && existsSync(join(recordDir, "codex-logged-out"))) {
+  process.stderr.write("Not logged in\n");
+  process.exit(1);
+}
+
 /** The workflow provider path is `codex exec --image ... -`, not the live app-server wire. */
 if (process.argv[2] === "exec") {
   await new Promise((done) => {

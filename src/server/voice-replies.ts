@@ -406,8 +406,10 @@ export class ReplyManager {
       .get(requestId, sessionId) as { channel: "voice" | "typed" } | undefined;
     const session = this.registry.getSession(sessionId);
     if (!delivery || !session) return null;
-    // A typed request is in the default scope only once one of its lines was handed off. The final
-    // line's words are said only if it is handed off, so they assume it will be.
+    // Under `voice`, the default, a typed request is out of scope unless it answers a Reply whose own
+    // request is in scope now (`inheritsScope`). Under `voice-and-cued` it is in scope only once one
+    // of its lines was handed off, decided at filing: the final line's words are said only if it is
+    // handed off, so they assume it will be.
     const scope = settings().replyScope;
     if (delivery.channel !== "voice" && scope === "voice" && !this.inheritsScope(requestId)) return this.drop(requestId);
     if (this.reportBound(requestId)) return this.drop(requestId);

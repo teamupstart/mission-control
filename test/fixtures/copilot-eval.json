@@ -242,7 +242,7 @@
       "id": "Q27",
       "kind": "how-to",
       "question": "How do I start a guided tour?",
-      "expected": "**Browse tours** in **Settings > Help & tours** or the palette, then **Start this tour**.",
+      "expected": "**Start** on a tour's card in **Settings > Setup > Guided tours**, or **Browse tours** in the palette, then **Start this tour**.",
       "citations": [
         "docs/ui.md#guided-tours"
       ]
@@ -251,9 +251,9 @@
       "id": "Q28",
       "kind": "how-to",
       "question": "How do I turn on achievements?",
-      "expected": "Enable the `achievements` preview flag in **Settings > Feature flags**.",
+      "expected": "They are on by default. If hidden, switch on **Show achievements** in **Settings > Achievements**, or the **Achievements** flag under **Settings > Feature flags > Advanced**.",
       "citations": [
-        "docs/achievements.md#achievements-preview"
+        "docs/achievements.md#turning-it-on"
       ]
     },
     {

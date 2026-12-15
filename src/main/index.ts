@@ -453,7 +453,7 @@ app.whenReady().then(async () => {
   // A registered background service owns the daemon and Foreman: the shell attaches and never stops them.
   const attachedService = !process.env.MISSION_DEV_SERVER_URL && serviceRegistered(process.env.HOME ?? homedir());
   if (attachedService) logMain("background service registered: attaching instead of starting the daemon and Foreman");
-  const serviceEnv = { env: process.env };
+  const serviceEnv = { env: process.env, ...(runningBundle ? { appPath: runningBundle } : {}) };
   const requireRestarted = async (): Promise<void> => {
     const result = await restartBackgroundService(serviceEnv);
     if (!result.ok) throw new Error(result.failures.map((f) => `${f.label}: ${f.message}`).join("; "));

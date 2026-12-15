@@ -72,7 +72,11 @@ async function enable(daemon: DaemonHandle, filing = false) {
   await enableVoice(daemon);
   await setFlag(daemon, "voice-spoken-replies", true);
   await setFlag(daemon, "voice-answer-length", true);
-  if (filing) await setFlag(daemon, "voice-inbox-replies", true);
+  if (!filing) return;
+  await setFlag(daemon, "voice-inbox-replies", true);
+  // `send` types its requests, which file a Reply only under the scope that adds typed requests
+  // that got a spoken cue. The default scope is spoken requests only.
+  await api(daemon, "/api/voice/config", { spokenReplies: { replyScope: "voice-and-cued" } }, "PUT");
 }
 
 const settingsRegion = (page: Page) => page.getByRole("region", { name: "Spoken replies" });

@@ -119,14 +119,19 @@ test("with achievements off the page shows its off state and a way back to Setti
   await updateUiConfig({ achievementsEnabled: true });
 });
 
-test("Settings > Achievements: the preview note, the chime row with Hear it, and where to find them", () => {
-  assert.equal(achievementsSwitchShown(), false, "the flag is still a preview");
+test("Settings > Achievements: the Show achievements switch, the chime row with Hear it, and where to find them", () => {
+  assert.equal(achievementsSwitchShown(), true, "the flag is on by default, so its off switch is drawn");
   const html = renderToStaticMarkup(createElement(AchievementsSettingsPanel, { onNavigate: () => {} }));
   assert.match(html, /Goals to reach by using Mission Control, and your level from 0 to 5\./);
-  // During the preview the off switch is a note pointing at the Feature flags row.
+  // Copilot reads progress into its model turns, so the panel says only what holds for everyone.
+  assert.match(html, /Achievement data is kept on this machine and is never sent through telemetry\./);
+  assert.doesNotMatch(html, /never told about achievements/);
+  assert.doesNotMatch(html, /stays on this machine/);
+  // On by default, the off switch is the panel's own checkbox, checked until turned off.
   assert.match(html, /data-anchor="achievements\/show"/);
-  assert.match(html, /Achievements is a preview\./);
-  assert.doesNotMatch(html, /aria-label="Show achievements"/);
+  assert.match(html, /<input type="checkbox"[^>]*aria-label="Show achievements"[^>]*>/);
+  assert.match(html.match(/<input type="checkbox"[^>]*aria-label="Show achievements"[^>]*>/)![0], /checked=""/);
+  assert.doesNotMatch(html, /Achievements is a preview\./);
   // The chime row, on by default, with its Hear it button.
   assert.match(html, /data-anchor="achievements\/chime"/);
   assert.match(html, /<input type="checkbox" aria-label="Play a chime when you unlock something"[^>]*checked=""/);

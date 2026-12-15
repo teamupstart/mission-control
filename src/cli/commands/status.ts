@@ -1,3 +1,4 @@
+import type { FlagSpec } from "../args.ts";
 import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { HomeDispatchGlobalSchema, type HomeDispatchGlobal } from "../../shared/home-dispatch.ts";
 import { statusLine, statusLines } from "../../shared/home-dispatch-status.ts";
@@ -9,7 +10,9 @@ import type { CommandSpec } from "./types.ts";
 /** Short on purpose: a statusline script runs this on every redraw and must never hang. */
 export const STATUS_TIMEOUT_MS = 1500;
 
-const FLAGS = new Set(["--json", "--line"]);
+/** The one list of flags `status` accepts: parsing and tab completion both read it. */
+const FLAG_SPECS: readonly FlagSpec[] = [{ name: "json", takesValue: false }, { name: "line", takesValue: false }];
+const FLAGS = new Set(FLAG_SPECS.map((f) => "--" + f.name));
 
 /** The global block from the daemon, or why there is none, in words a person can act on. */
 type GlobalReading = { global: HomeDispatchGlobal } | { problem: string };
@@ -25,6 +28,7 @@ export const command: CommandSpec = {
   name: "status",
   summary: "Counts by state and slots, across Mission Control",
   usage: "mctl status [--json | --line]",
+  completion: { flags: FLAG_SPECS },
   owner: "P10",
   implemented: true,
   run: async (args, io) => {

@@ -210,10 +210,13 @@ test("the list helpers toggle one id without duplicating or dropping others", ()
 test("the panel offers a checkbox per optional item and a size choice per control", async () => {
   await updateUiConfig({ hiddenTopbarItems: ["cost"], compactTopbarItems: ["scouts"] });
   assert.deepEqual(uiConfig().hiddenTopbarItems, ["cost"]);
-  const html = renderToStaticMarkup(createElement(TopbarPanel));
+  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
+  // Achievements are on by default; switched off here, so the glyph's row is the one exception below.
+  const flagsOff = { enableAll: false, overrides: { achievements: false } };
+  const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flagsOff }, createElement(TopbarPanel)));
   assert.match(html, /data-anchor="display\/topbar"/);
   for (const item of TOPBAR_ITEMS) {
-    // Listed only while achievements are shown; the flag is off here. Pinned in its own test.
+    // Listed only while achievements are shown; the flag is switched off here. Pinned in its own test.
     if (item.id === "achievements") {
       assert.doesNotMatch(html, /aria-label="Achievements"/, "the glyph row is listed while achievements are off");
       continue;

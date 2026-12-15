@@ -4447,7 +4447,8 @@ for (const continuing of [true, false]) {
   });
 }
 
-test("drain holds capacity retries for next startup and lets an active SDK result settle normally", async (t) => {
+for (const expiry of ["during preparation", "before the timer"] as const) test(`drain retains a capacity retry when expiry is ${expiry}`, async (t) => {
+  const expiresWhilePreparing = expiry === "during preparation";
   const { liveRun } = await import("../src/server/live-run.ts");
   t.mock.timers.enable({ apis: ["setTimeout"], now: 1_000_000 });
   let admitting = true;
@@ -4467,10 +4468,23 @@ test("drain holds capacity retries for next startup and lets an active SDK resul
   assert.equal(supervisor.hasInFlightWork(), false, "a pending retry is not an active call");
   assert.equal(getSdkSession(session.id)?.turnInProgress, true, "unfinished retry is durable across shutdown");
   const sends = handle.sent.length;
+  let prepared = false;
+  if (expiresWhilePreparing) {
+    admitting = true;
+    handle.sendIfIdle = async (_turn, assertCanSubmit) => {
+      prepared = true;
+      admitting = false;
+      assertCanSubmit?.();
+      return "started";
+    };
+  }
   t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
   await drain();
+  assert.equal(prepared, expiresWhilePreparing);
   assert.equal(handle.sent.length, sends, "deadline blocks the retry's send");
   assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), false, "deferred retry does not block daemon shutdown");
+  await assert.rejects(supervisor.withIdleCheckout(session.id, async () => assert.fail("checkout is still owned")), /turn to finish/);
 });
 
 test("expiry during driver preparation refuses a serialized send and rolls back its durable reservation", async (t) => {

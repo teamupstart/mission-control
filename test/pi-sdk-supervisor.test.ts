@@ -1,5 +1,5 @@
 import { mkTask } from "./helpers/session-fixture.ts";
-import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
@@ -181,6 +181,52 @@ test("a Pi startup answer during drain returns the unstarted task to the durable
     assert.equal(restored?.worktreePath, null);
     assert.equal(restored?.error, null);
     assert.equal(restored?.completedAt, null);
+  } finally {
+    await supervisor.stopAll(50);
+    await dispatch;
+    scripted.restore();
+  }
+});
+
+test("cancelling a timed Pi dispatch stops its unanswered startup question", { timeout: 30_000 }, async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { Dispatcher } = await import("../src/server/dispatcher.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
+  const origin = join(home, "pi-cancel-origin");
+  const repo = join(home, "pi-cancel-startup");
+  const seed = { branch: "main", files: { "file.txt": "base\n" } };
+  seedGitRepo(origin, seed);
+  seedGitRepo(repo, seed);
+  gitIn(repo, "remote", "add", "origin", origin);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry);
+  const tasks = new TaskManager(registry, undefined, supervisor);
+  const sdk = new FakePiSdk();
+  sdk.trustRequiring = true;
+  const scripted = withScriptedPi(sdk);
+  const task = mkTask({ id: "pi-cancel-startup", agent: "pi", repoRoot: repo, status: "dispatching" });
+  registry.upsertTask(task);
+  const dispatch = new Dispatcher(registry, async () => {}, {
+    supervisor,
+    resolveRuntime: () => "sdk",
+    piExtensionInstalled: async () => true,
+    standingInstructions: async () => ({ text: "", mechanism: "none", sources: [] }),
+  }).dispatch(task.id);
+  try {
+    await waitFor(() => registry.sessionList().some(session => session.paneDialog?.kind === "trust"));
+    const provisional = registry.sessionList().find(session => session.paneDialog?.kind === "trust")!;
+    assert.equal(registry.getTask(task.id)?.sessionId, null);
+    assert.equal(registry.sdkLaunchTaskId(provisional.id), task.id);
+    const cancelled = await tasks.cancel(task.id);
+    assert.equal(cancelled.ok, true, cancelled.error);
+    await dispatch;
+    assert.equal(registry.getTask(task.id)?.status, "cancelled");
+    assert.equal(supervisor.handleFor(provisional.id), null, "Cancel stopped the provisional launch");
+    assert.equal(registry.getSession(provisional.id)?.state, "exited");
+    assert.equal(sdk.runtime.session.deliveries.length, 0);
+    assert.equal(supervisor.hasInFlightWork(), false);
   } finally {
     await supervisor.stopAll(50);
     await dispatch;

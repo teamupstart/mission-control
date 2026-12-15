@@ -2618,9 +2618,9 @@ export class SdkSupervisor {
       // idle-only turn because one was already running.
       releaseInjection(id, CAPACITY_CONTINUATION_PROMPT);
       if (this.capacityRetries.get(id)?.token !== token) return;
-      this.capacityRetries.delete(id);
-      // No new turn started. Keep the previous turn's persisted continuation for restore.
+      // Nothing started. Keep the checkout owned until shutdown; the continuation is durable.
       if (err instanceof LiveRunDraining) return;
+      this.capacityRetries.delete(id);
       // That already-running turn continues the work and its own completion settles the
       // card, so there is nothing left to retry.
       if (err === busy) return;

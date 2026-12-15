@@ -25,6 +25,8 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
     const controller = new AbortController();
     // Returning to a field in the same phrase can still replace its last preview.
     const editors = new WeakMap<HTMLElement, DictationEditor>();
+    // An empty final can arrive after focus moved. Never route it to the new field.
+    const previews = new Map<string, { target: string; field: WeakRef<HTMLElement> }>();
     let field: HTMLElement | null = null;
     let dictationTarget: string | undefined;
     let focused: boolean | undefined;
@@ -157,9 +159,25 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
     };
     const dictate = (event: Event) => {
       const message = (event as CustomEvent<Extract<ServerEvent, { type: "voice_dictation" }>>).detail;
+      if (!message.interim) {
+        const preview = previews.get(message.capture);
+        // A retraction for another target must leave the original preview available.
+        if (!message.text && preview?.target !== message.target) return;
+        previews.delete(message.capture);
+        if (!message.text) {
+          const owner = preview?.field.deref();
+          if (owner?.isConnected) editors.get(owner)?.retract(owner, message.capture);
+          return;
+        }
+      }
       if (!field || message.target !== dictationTarget || field !== focusedDictationField()) return;
       const editor = editors.get(field) ?? new DictationEditor();
       editors.set(field, editor);
+      if (message.interim) {
+        previews.set(message.capture, { target: message.target, field: new WeakRef(field) });
+        // A cancelled capture may never receive a final.
+        if (previews.size > 100) previews.delete(previews.keys().next().value!);
+      }
       editor.insert(field, message);
     };
     window.addEventListener("voice-dictation", dictate);

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { conversationLine } from "./conversation-answer.ts";
 import { VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
 import {
   VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS,
@@ -24,6 +25,7 @@ const unavailable: VoiceSynthesizer = {
 };
 
 interface SpeechDeps {
+  conversation?(): string | undefined;
   directory: string;
   /** Monotonic milliseconds for deadlines, retention and caption pacing. */
   now(): number;
@@ -87,6 +89,8 @@ export interface AnnouncementJob {
    * reads the speaker's call sign from it, so no producer adds or forgets the name itself.
    */
   speaker: string;
+  conversation?: string;
+  playbackStarted?(id: string): void;
   /** The speaker's display name, for the held list when the roster knows no call sign for it. */
   speakerName?: string;
   /**
@@ -157,6 +161,7 @@ export type AnnouncementOutcome = "finished" | "stopped" | "failed" | "timed-out
 function spokenLine(announcement: AnnouncementJob, callSign: string | null, parts = false): string | null {
   // Rendered first: the producer decides which version, and so which budget, as it renders.
   const rendered = announcement.render();
+  if (announcement.conversation) return conversationLine(rendered);
   const level = parts ? announcement.budget?.() ?? null : null;
   const line = level ? boundedSpokenAnswer(rendered, level) : boundedSpokenLine(rendered);
   if (line === null) return null;
@@ -563,12 +568,19 @@ export class VoiceSpeechManager {
     return match;
   }
 
+  // Fetch and playback start are separate listener requests. The call can end between them.
+  private stopIfConversationExpired(item: Playback): boolean {
+    if (!item.announcement?.conversation || item.announcement.valid()) return false;
+    this.stop(item.job.id);
+    return true;
+  }
+
   /** The current part's audio. A multi-part job serves only the part its directive names now. */
   audio(id: string, instance?: string, part?: number) {
     const item = this.jobs.get(id);
     if (!instance || item?.job.holder !== instance) return;
     this.checkPlaybackDeadline(item);
-    if (item.job.state === "stopping") return;
+    if (item.job.state === "stopping" || this.stopIfConversationExpired(item)) return;
     if (part !== undefined && part !== (item.part ?? 1)) return;
     if (item.wav && !item.delivered) {
       const ready = item.announcement?.checkHandoff?.();
@@ -599,6 +611,8 @@ export class VoiceSpeechManager {
     // The one logical claim, before anything is evicted for it: an event already claimed is never
     // heard again, and a refused repeat must not cost a valid waiting notice its place.
     if (announcement && purpose === "announcement" && !this.deps.claims?.admit(announcement.eventKey)) return null;
+    // Claim even a suppressed notice so a duplicate after hangup cannot replay it.
+    if (this.deps.conversation?.() !== announcement?.conversation) return null;
     // A call holds it: the held list owns the claimed line from here, and nothing plays it now. An
     // operator's Play of a stored Reply is never held: it is refused while the call lasts.
     if (announcement && purpose === "announcement" && this.deps.divert?.(announcement)) return null;
@@ -667,7 +681,7 @@ export class VoiceSpeechManager {
       if (!announcement || item.callHeld || !this.jobs.has(item.job.id) || item.job.state === "stopping") continue;
       item.callHeld = true;
       // A Reply's Play is the operator's own replay of a stored line: stopped, never held again.
-      if (!announcement.heldLineId && item.job.purpose === "announcement") hold(announcement, !!item.delivered);
+      if (!announcement.conversation && !announcement.heldLineId && item.job.purpose === "announcement") hold(announcement, !!item.delivered);
       if (!item.hold) item.dropped = true;
       this.stop(item.job.id);
     }
@@ -956,6 +970,9 @@ export class VoiceSpeechManager {
     }
     if (item.job.state === "stopping") return "stopping";
     if (type === "part-ended") return this.partEnded(item, part);
+    // A retry acknowledges the original start, even if the admission window has since closed.
+    if (item.job.state === "speaking") return "accepted";
+    if (this.stopIfConversationExpired(item)) return "stopping";
     if (capturePausePending) return "capture_active";
     if (item.announcement?.checkHandoff && item.wav && !item.delivered) return "audio_unfetched";
     item.delivered = true;
@@ -967,6 +984,7 @@ export class VoiceSpeechManager {
         this.lastStop = undefined;
         item.speakingSince = this.deps.now();
       }
+      item.announcement?.playbackStarted?.(id);
       this.armPlayback(item, item.job.durationMs === null ? VOICE_SPEECH_SYSTEM_LIMIT_MS : item.job.durationMs + VOICE_SPEECH_END_MARGIN_MS);
       this.deps.changed();
     }

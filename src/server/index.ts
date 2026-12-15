@@ -472,9 +472,12 @@ const replies = new ReplyManager(registry, {
   speakerUnavailable: voiceId => voiceStateStore.replyPlayUnavailable(voiceId),
   speechParts: () => voiceStateStore.speechParts(),
 });
+// Voice intake connects its coordinator when the routes are built below.
+const conversation = () => voiceStateStore.conversation;
 const directAnswerScan = setInterval(() => {
   try {
-    scanWrittenReplies(registry, (sessionId, requestId, evidence, final) => admitWrittenAnswer(registry, sessionId, requestId, evidence, final, replies));
+    scanWrittenReplies(registry, (sessionId, requestId, evidence, final) =>
+      admitWrittenAnswer(registry, sessionId, requestId, evidence, final, replies, conversation));
   } catch (error) {
     console.warn("[spoken-replies] Could not check pending written finals", error instanceof Error ? error.name : "error");
   }
@@ -514,6 +517,7 @@ const pauses: PauseManager = new PauseManager({
 pauses.start();
 const sdkSessions: SdkSupervisor = new SdkSupervisor(registry, { pause: pauses });
 const pendingTurns = new PendingTurnManager(registry, sdkSessions, {
+  conversationDelivery: conversation,
   unseenReports: session => unseenReportsNote(reports.openReportsBy(reports.authorFor(session).key)),
   // Bound lazily: the resident loop is built below, and no turn is claimed before startup ends.
   prefaceTurn: (session, turnId) => residentLoop.prefaceHumanTurn(session, turnId),

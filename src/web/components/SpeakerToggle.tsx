@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useContext, useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "@shared/types.ts";
-import { VOICE_FLAG } from "@shared/voice.ts";
+import { VoiceWindow } from "./VoiceIndicators.tsx";
+import { canMessage } from "@shared/pane.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FLAG } from "@shared/voice.ts";
 import { speakerVoiceName, VOICE_SPOKEN_REPLIES_FLAG, type SpeakerSummary } from "@shared/voice-announcements.ts";
 import { api } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -69,12 +71,15 @@ export function SpeakerToggle({ session }: { session: Session }): React.JSX.Elem
   const announcementsOn = useFeatureFlag(VOICE_SPOKEN_REPLIES_FLAG);
   const on = voiceOn && announcementsOn;
   const { speaker, error, reload, setMuted, busy } = useSpeaker(on ? { session: session.id } : null);
-  if (!on) return null;
+  const conversation = useFeatureFlag(VOICE_CONVERSATION_FLAG);
+  if (!on && !conversation) return null;
   const resident = speaker?.sourceKey.startsWith("resident:");
   const muted = speaker?.muted;
   const status = speaker ? (muted ? "Muted" : "On") : "Unknown";
   return (
-    <SessionToolbarMenu label={`Spoken announcements: ${status}`} title="Spoken announcements"
+    <>
+    {conversation && <ConversationToggle session={session} speaker={speaker} />}
+    {on && <SessionToolbarMenu label={`Spoken announcements: ${status}`} title="Spoken announcements"
       icon={<SpeakerIcon />} className={muted ? "speaker-toggle-btn is-muted" : "speaker-toggle-btn"}>
       {close => <SpeakerMenuBody onOpen={reload}>
         <p className="session-toolbar-note">
@@ -94,8 +99,41 @@ export function SpeakerToggle({ session }: { session: Session }): React.JSX.Elem
           : "Kept for this session across restarts."}</p>
         {error && <p className="session-toolbar-error" role="alert">{error}</p>}
       </SpeakerMenuBody>}
-    </SessionToolbarMenu>
+    </SessionToolbarMenu>}
+    </>
   );
+}
+
+function ConversationToggle({ session, speaker }: { session: Session; speaker: SpeakerSummary | null }) {
+  const state = useContext(VoiceWindow)?.state;
+  const call = state?.conversation;
+  const active = call?.target?.sessionId === session.id;
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const label = active ? "End conversation" : call?.target ? "Switch conversation to this session" : "Start conversation";
+  const reason = active ? null : !call ? "Turn on Voice addressing." : call.unavailable ??
+    (!canMessage(session) || session.state === "exited" || session.state === "stopping" ? "Session unavailable."
+      : speaker?.muted ? "Unmute this speaker first." : null);
+  const change = async () => {
+    if (!call || pending || reason) return;
+    setPending(true);
+    setError(null);
+    const result = await api.changeConversation({ action: active ? "end" : "start", sessionId: session.id, generation: call.generation });
+    setPending(false);
+    if (!result.ok) setError(result.error ?? "Conversation unavailable.");
+  };
+  return <>
+    <Tooltip label={reason ?? (active ? "End conversation with " + call.target!.name : label + " · Push-to-talk")}>
+      <button type="button" className="launch-btn session-toolbar-btn conversation-toggle" aria-label={label}
+        aria-pressed={active} aria-disabled={!!reason || pending} onClick={change}>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
+        </svg>
+        <span className="launch-word">{active ? "End" : "Conversation"}</span>
+      </button>
+    </Tooltip>
+    {error && <span className="session-toolbar-error" role="alert">{error}</span>}
+  </>;
 }
 
 function SpeakerMenuBody({ onOpen, children }: { onOpen(): void; children: React.ReactNode }): React.JSX.Element {

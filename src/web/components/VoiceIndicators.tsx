@@ -241,7 +241,20 @@ export function useVoiceComposerHint(sessionId: string): string | null {
 export function VoiceIndicator({ id }: { id: VoiceIndicatorId }): React.JSX.Element | null {
   const voice = useContext(VoiceWindow);
   const ui = useUiConfig();
-  if (!voice || voice.state.mode === "off" || !ui.voice.indicators.includes(id)) return null;
+  if (!voice || voice.state.mode === "off") return null;
+  const call = voice.state.conversation;
+  if (id === "status-line" && call?.target) {
+    const { sessionId, name } = call.target;
+    const status = voice.state.pushToTalkBlocked ? "Not listening" : voice.state.mode === "push-to-talk" ? "Listening"
+      : voice.state.speech.job?.state === "speaking" ? "Speaking" : "Hold to talk";
+    return <div className="vi-status-line vi-conversation">
+      <span role="status">Conversation with <strong>{name}</strong> · {status}</span>
+      <button type="button" className="vi-action" onClick={() => void api.changeConversation({
+        action: "end", sessionId, generation: call.generation,
+      })}>End conversation</button>
+    </div>;
+  }
+  if (!ui.voice.indicators.includes(id)) return null;
   const { state, openSetup, setMuted } = voice;
   const chord = ui.keybindingHints && state.mode !== "unavailable" ? confirmedVoiceHotkey(state) : null;
   const activate = () => {

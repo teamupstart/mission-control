@@ -3122,6 +3122,8 @@ export const api = {
     post<ActionResult & Partial<CallHoldList>>("/api/voice/held/read", ids ? { ids } : {}, voiceSpeechRequestOptions()),
   clearHeldReplies: () => request<ActionResult & Partial<CallHoldList>>("DELETE", "/api/voice/held", undefined, voiceSpeechRequestOptions()),
   /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
+  changeConversation: (change: import("@shared/voice.ts").ConversationMutation) =>
+    put<ActionResult>("/api/voice/conversation", change),
   getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
     request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of
       ? `/api/voice/speakers?session=${encodeURIComponent(of.session)}`

@@ -66,7 +66,10 @@ export async function readPullRequestPublication(
   const observation = { headOid: pr.headSha, state: pr.state };
   const failed = (detail: string) => ({ kind: "failed", detail, observation } as const);
   if (pr.state === "CLOSED") return failed("The reviewed pull request is closed.");
-  if (!publicationBranchMatches(source, pr) || (source.head !== pr.headSha && !publicationTreeMatches(pr, reviewedTree))) {
+  const movedHead = source.head !== pr.headSha;
+  const treePending = movedHead && pr.headTreeOid === undefined && typeof reviewedTree === "string"
+    && FULL_SHA.test(pr.headSha);
+  if (!publicationBranchMatches(source, pr) || (movedHead && !treePending && !publicationTreeMatches(pr, reviewedTree))) {
     return failed("GitHub could not confirm the reviewed repository, source branch, and head of the pull request.");
   }
   if (!publicationBaseMatches(base, pr.baseRefName, pr.defaultBranch)) {
@@ -75,6 +78,7 @@ export async function readPullRequestPublication(
   if (pr.title !== candidate.title || !matchesMarkdown(candidate.body, pr.body, candidate.attachments === "body")) {
     return failed("The published title or body differs from the reviewed pull request draft.");
   }
+  if (treePending) return unavailable;
   const verified = { kind: "verified", ...observation, observedAt } as const;
   if (candidate.comment === undefined) return verified;
 

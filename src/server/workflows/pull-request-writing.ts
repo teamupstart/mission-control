@@ -78,7 +78,7 @@ interface PublicationHandoff {
 
 type KnownPublicationTarget =
   | { kind: "gate"; key: string }
-  | { kind: "poll"; key: string | null; state: PrState; headSha: string | null; observedAt: number };
+  | { kind: "poll"; key: string | null; repository: string | null; state: PrState; headSha: string | null; observedAt: number };
 type PublicationAdoptionPolicy =
   | { kind: "session_request"; url: string }
   | { kind: "branch_lookup"; stillWaiting: () => boolean };
@@ -249,8 +249,12 @@ export class WorkflowPullRequestWriting {
     Extract<KnownPublicationTarget, { kind: "poll" }> | null {
     const observation = sessionId && scope.repoSlot === "repo-01" ? this.registry.prObservationFor(sessionId) : null;
     if (!branch || observation?.branch !== branch || observation.episodeId !== scope.episode) return null;
-    const key = parsePrUrl(observation.url)?.key.toLowerCase() ?? null;
-    return { kind: "poll", key, state: observation.state, headSha: observation.headSha, observedAt: observation.observedAt };
+    const identity = parsePrUrl(observation.url);
+    return {
+      kind: "poll", key: identity?.key.toLowerCase() ?? null,
+      repository: identity ? `${identity.owner}/${identity.repo}`.toLowerCase() : null,
+      state: observation.state, headSha: observation.headSha, observedAt: observation.observedAt,
+    };
   }
 
   private publicationForScope(binding: WorkflowBinding, scope: IssuedPullRequestScope, reviewedBase?: PullRequestReviewBase): PublicationCheckout {
@@ -455,12 +459,16 @@ export class WorkflowPullRequestWriting {
 
     const branch = context.data.session.branch;
     const lookupStartedAt = Date.now();
-    const known = this.knownPublicationTarget(session, handoff, branch);
+    const initialTarget = this.knownPublicationTarget(session, handoff, branch);
     const reviewedBase = snapshotBase(submission);
     const intendedBase = this.publicationForScope(binding, scope, reviewedBase).target.base;
     if (intendedBase.kind === "unknown") throw refuse();
     const repository = await checkoutGitHubOrigin(scope.checkout);
     if (!repository) throw refuse();
+    // Branch discovery uses origin. The general poller may be following a different remote.
+    const scopedTarget = (target: KnownPublicationTarget | null) =>
+      policy.kind === "branch_lookup" && target?.kind === "poll" && target.repository !== repository ? null : target;
+    const known = scopedTarget(initialTarget);
     const url = policy.kind === "session_request" ? policy.url
       : await queryUniqueOpenPrUrl(scope.checkout, branch, repository, intendedBase.kind === "branch" ? intendedBase.name : undefined);
     const target = url ? parsePrUrl(url) : null;
@@ -491,7 +499,7 @@ export class WorkflowPullRequestWriting {
       || current.scope.checkout !== scope.checkout) throw refuse();
     const publication = this.publicationForScope(current.binding, current.scope, reviewedBase);
     if (!isDeepStrictEqual(publication.target.base, intendedBase)) throw refuse();
-    const latestTarget = this.knownPublicationTarget(liveSession, current, branch);
+    const latestTarget = scopedTarget(this.knownPublicationTarget(liveSession, current, branch));
     if (!permitsAdoption(latestTarget, targetKey, policy, known)) throw refuse();
     // A poll read while the lookup was in flight can invalidate the verified head.
     if (latestTarget?.kind === "poll" && latestTarget.key === targetKey && latestTarget.observedAt >= lookupStartedAt

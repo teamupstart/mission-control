@@ -924,10 +924,10 @@ differences between the pushed and checked-out commits can appear as a **PR open
 notice. A packaging commit can have a different ID and still contain the reviewed tree.
 
 When the workflow has a reviewed PR draft, the action also reads back the published title, body,
-and any required comment from GitHub. A temporary read-back failure or a newer observation that
-contradicts the response keeps the adopted attempt waiting. A current mismatch blocks it. If the
-head changes before read-back, the action can continue on the new head once GitHub confirms the
-reviewed tree and draft. When the run finishes,
+and any required comment from GitHub. The adopted attempt keeps waiting if GitHub has yet to return
+the tree of a moved head, a read temporarily fails, or a newer observation contradicts the response.
+A current mismatch blocks the attempt. If the head changes before read-back, the action can
+continue on the new head once GitHub confirms the reviewed tree and draft. When the run finishes,
 **Run this review again** captures the published state for a fresh full workflow run.
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older

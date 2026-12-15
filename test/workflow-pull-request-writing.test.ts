@@ -851,6 +851,7 @@ for (const [index, [scenario, name]] of ([
   ["recheck-during-sweep", "a manual branch recheck queued during a sweep still completes the original attempt"],
   ["pinned-remote", "branch recheck uses origin for discovery and base filtering despite a gh default pin"],
   ["pinned-remote-automatic", "automatic branch discovery retries on origin without a poller candidate"],
+  ["other-repo-during-verification", "branch recheck adopts the origin PR when a pinned remote reports another PR during verification"],
 ] as const).entries()) {
   test(name, async t => {
     const remoteHead = scenario.startsWith("remote-head-");
@@ -860,6 +861,7 @@ for (const [index, [scenario, name]] of ([
     const pollerWrongBase = scenario === "poller-wrong-base";
     const discoverAutomatically = scenario === "pinned-remote-automatic";
     const pinnedRemote = scenario === "pinned-remote" || discoverAutomatically;
+    const pollerReportsOtherRepo = scenario === "other-repo-during-verification";
     const filtersByDefaultBase = pollerWrongBase || pinnedRemote;
     const closesInFlight = scenario === "closed-during-verification" || scenario === "reclosed-during-verification";
     const oldHeadHint = scenario === "old-head-hint";
@@ -869,7 +871,8 @@ for (const [index, [scenario, name]] of ([
       ? { started: false, release: deferred(), armed: false }
       : null;
     const completes = scenario === "matching" || lookupFailures || filtersByDefaultBase || oldHeadHint
-      || scenario === "reopened" || scenario === "remote-head-reviewed" || sweepDuringRecheck || heldSweep !== null;
+      || scenario === "reopened" || scenario === "remote-head-reviewed" || sweepDuringRecheck || heldSweep !== null
+      || pollerReportsOtherRepo;
     const checkout = tempDir("manual-pr-recheck-");
     const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
     const git = (...args: string[]) => gitIn(checkout, ...args);
@@ -877,7 +880,7 @@ for (const [index, [scenario, name]] of ([
     const commit = (...args: string[]) => git(...author, "commit", "--quiet", ...args);
     git("init", "--quiet", "--initial-branch=feature");
     git("remote", "add", "origin", "https://github.com/owner/repo.git");
-    if (pinnedRemote) {
+    if (pinnedRemote || pollerReportsOtherRepo) {
       git("remote", "add", "upstream", "https://github.com/org/parent.git");
       git("config", "remote.upstream.gh-resolved", "base");
     }
@@ -954,6 +957,7 @@ for (const [index, [scenario, name]] of ([
     const url = `https://github.com/owner/repo/pull/${number}`;
     const firstMatch = { number, url, headRefOid: publishedHead };
     const otherMatch = { ...firstMatch, number: 3131, url: "https://github.com/owner/repo/pull/3131" };
+    const upstreamMatch = { ...firstMatch, number: 3130, url: "https://github.com/org/parent/pull/3130" };
     const firstCandidate = { url, state: "OPEN" };
     const otherCandidate = { ...firstCandidate, url: otherMatch.url };
     const rejectedResults: Partial<Record<typeof scenario, Array<typeof firstCandidate>>> = {
@@ -1053,7 +1057,7 @@ for (const [index, [scenario, name]] of ([
 
       github.writeBranchMatches([firstCandidate]);
     }
-    const release = sweepDuringRecheck || (!completes && !unreviewed && !remoteHead && !rejectedLookup)
+    const release = sweepDuringRecheck || pollerReportsOtherRepo || (!completes && !unreviewed && !remoteHead && !rejectedLookup)
       ? github.holdResponse() : null;
     let sweep: Promise<void> | undefined;
     try {
@@ -1089,6 +1093,8 @@ for (const [index, [scenario, name]] of ([
           const otherNumber = 3130;
           const otherUrl = `https://github.com/owner/repo/pull/${otherNumber}`;
           recordPollerMatch({ url: otherUrl, number: otherNumber, headRefOid: head });
+        } else if (pollerReportsOtherRepo) {
+          recordPollerMatch(upstreamMatch);
         } else if (scenario === "operator-question") {
           const session = h.registry.getSession(h.sessionId)!;
           assert.equal(h.registry.completionHeldByQuestion(session), false);
@@ -1145,6 +1151,9 @@ for (const [index, [scenario, name]] of ([
     } else if (movedHead) {
       assert.partialDeepStrictEqual(h.registry.prObservationFor(h.sessionId), { url, state: "open", headSha: movedHead });
       assert.equal(git("rev-parse", "HEAD"), head);
+    } else if (pollerReportsOtherRepo) {
+      assert.equal(h.registry.getSession(h.sessionId)?.prUrl, upstreamMatch.url);
+      assert.equal(getInspectorPr("org/parent#3130"), null);
     } else if (scenario !== "conflicting-pr" && !pollerAmbiguous && !pollerWrongBase) {
       assert.equal(h.registry.getSession(h.sessionId)?.prUrl, null, "the branch poller did not supply the candidate");
     }
@@ -1158,8 +1167,8 @@ for (const [index, [scenario, name]] of ([
       assertStillWaiting();
       return;
     }
-    await waitFor(() => h.store.getRun(runId)?.status === "completed", "the manual recheck did not advance the original run");
     assert.partialDeepStrictEqual(getInspectorPr(key), { source: "workflow", observedHeadSha: publishedHead });
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "the lookup did not advance the original run");
     if (pollerWrongBase) assert.equal(getInspectorPr("owner/repo#3131"), null);
     assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), {
       state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid: publishedHead, acceptedContentTreeOid: reviewedTree } },
@@ -2007,12 +2016,15 @@ for (const [index, [scenario, name]] of ([
   ["adopted-head-closed", "Pull Request read-back waits when GitHub returns the adopted head after Inspector saw a closure"],
   ["stale-closure", "Pull Request read-back retries a stale CLOSED response after a newer poll sees a reopened PR"],
   ["stale-head-mismatch", "Pull Request read-back retries a stale head mismatch after a newer poll sees the reviewed head"],
+  ["missing-moved-tree", "Pull Request read-back retries when the moved head has no tree yet"],
+  ["older-tree-node", "Pull Request read-back retries when GitHub returns the previous commit's tree"],
 ] as const).entries()) {
   test(name, async t => {
     const pollSawMove = scenario === "adopted-head-moved";
     const inspectorSawClosure = scenario === "adopted-head-closed";
     const staleClosure = scenario === "stale-closure";
     const staleHeadMismatch = scenario === "stale-head-mismatch";
+    const missingExactTree = scenario === "missing-moved-tree" || scenario === "older-tree-node";
     const readAdoptedHead = pollSawMove || inspectorSawClosure || staleClosure;
     const checkout = tempDir("pr-moved-during-readback-");
     const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
@@ -2063,8 +2075,12 @@ for (const [index, [scenario, name]] of ([
     // modeling a newer observation of the same PR during that read.
     const readHead = readAdoptedHead ? adoptedHead : movedHead;
     const readTree = readAdoptedHead ? reviewedTree : movedTree;
+    const headCommit = {
+      oid: scenario === "older-tree-node" ? adoptedHead : readHead,
+      ...(scenario === "missing-moved-tree" ? {} : { tree: { oid: readTree } }),
+    };
     const publicationResponse = { ...pr, state: staleClosure ? "CLOSED" : "OPEN", headRefOid: readHead,
-      commits: { nodes: [{ commit: { oid: readHead, tree: { oid: readTree } } }] },
+      commits: { nodes: [{ commit: headCommit }] },
       comments: { nodes: [{ id: "proof", url: `${url}#issuecomment-1`, updatedAt: "2026-12-01T00:00:00Z",
         author: { __typename: "User", login: "operator" },
         body: scenario === "changed-comment" ? "Changed verification notes." : candidate.comment,
@@ -2113,19 +2129,20 @@ for (const [index, [scenario, name]] of ([
         state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid: movedHead, acceptedContentTreeOid: reviewedTree } },
       });
       assert.equal(h.store.latestSubmission(runId)?.parentSubmissionId, original.id);
-    } else if (newerObservation) {
+    } else if (newerObservation || missingExactTree) {
       assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
       assert.equal(h.store.getAttempt(attemptId)?.state, "waiting");
       assert.deepEqual(h.store.listSubmissions(runId), [original]);
-      if (staleClosure || staleHeadMismatch) {
-        github.writePublication({ ...publicationResponse, ...pr, commits: { nodes: [{ commit: {
-          oid: adoptedHead, tree: { oid: reviewedTree },
+      if (staleClosure || staleHeadMismatch || missingExactTree) {
+        const expectedHeadOid = missingExactTree ? movedHead : adoptedHead;
+        github.writePublication({ ...publicationResponse, state: "OPEN", headRefOid: expectedHeadOid, commits: { nodes: [{ commit: {
+          oid: expectedHeadOid, tree: { oid: reviewedTree },
         } }] } });
         await h.manager.sweepSessionActions(SETTLED());
         assert.equal(reads(), 3);
         assert.equal(h.store.getRun(runId)?.status, "completed");
         assert.partialDeepStrictEqual(h.store.getAttempt(attemptId), {
-          state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid: adoptedHead, acceptedContentTreeOid: reviewedTree } },
+          state: "completed", output: { expectation: { pullRequestUrl: url, expectedHeadOid, acceptedContentTreeOid: reviewedTree } },
         });
         assert.equal(h.store.latestSubmission(runId)?.parentSubmissionId, original.id);
         assert.equal(h.store.runSummary(runId)?.round, original.round);

@@ -37,7 +37,7 @@ const registry = new Registry();
 const reviews = new ReviewManager(registry);
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };

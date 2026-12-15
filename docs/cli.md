@@ -33,13 +33,15 @@ Bare `mctl ls` lists every live session: sessions that work a task, residents, a
 | NAME | The call sign, else the session's name. |
 | STATE | `starting`, `idle`, `working`, `awaiting input`, `awaiting review` or `stopping`. With `--all`, also `ended` and `recoverable`. |
 | PROVIDER | The harness display name: Claude Code, Codex, Pi or Gemini (Antigravity). |
-| MODEL | The model the session runs, or `-`. |
+| MODEL | The model the session reports, or the configured model before a report arrives. When the daemon knows its ID, it uses the latest catalog label. `-` means the model is unknown. |
 | TASK | The task title; a resident's profile name; `-` for an ad-hoc session. |
 | REPO@BRANCH | The repository's short name and the branch, or `-` when the session has no repository. |
 | ACTIVE | Time since the last activity, such as `2m ago`. |
 | ASK | `needs you` on a row that holds an open attention-inbox item, blank otherwise. |
 
 `-o wide` adds RUNTIME (`terminal` or `sdk`), EFFORT, COST, CONTEXT (share of the context window used), STARTED (local time) and REPO PATH (the full path, last). When the terminal is too narrow to show those values, `-o wide` leaves the extra columns out, rightmost first, and says so on stderr, rather than cutting every value to an ellipsis; `--json` always carries every field.
+
+EFFORT shows the value reported by the agent. Until the agent reports it, a task-backed session shows the launch effort stored on its task. If neither value is available, the wide table shows `-` and JSON omits `effort`.
 
 ### Order
 
@@ -70,7 +72,7 @@ On a terminal, when a row needs you, a line on stderr says how many, names the f
 
 `mctl ls --watch` (or `-w`) keeps the table on screen and redraws it in place until Ctrl-C. It does not poll: it reads `GET /dispatch/sessions/stream`, a server-sent-event route that sends the same rows, filters and order as the list, so `mctl` keeps no rule of its own. The route sits behind the headless-mode preview and the CLI token like every `/dispatch` route.
 
-- **Rows.** The first frame is a snapshot of the list. After it, a session upsert adds or updates one row, and a removal event removes it. A session whose state becomes `ended` stays listed, marked `ended`, until the daemon drops it. A row that stops matching your filters leaves the table; a session outside them never joins. Without `--all`, a session that is already ended when it first appears is not added.
+- **Rows.** The first frame is a snapshot of the list. After it, a session upsert adds or updates one row, and a removal event removes it. Model labels update when discovery changes the catalog. A session whose state becomes `ended` stays listed, marked `ended`, until the daemon drops it. A row that stops matching your filters leaves the table; a session outside them never joins. Without `--all`, a session that is already ended when it first appears is not added.
 - **Status line.** The first line reads `N sessions  filters: <filters or none>  <connection state>`. The connection state is `connected`, or `reconnecting (attempt N, retry in Ns)`.
 - **Dropped stream.** When the stream drops, or goes silent for three heartbeats, `mctl` retries after 1s, 2s, 4s and so on up to 30s. While it waits, a `STALE: not current` line sits above the table, with when it was last read, and the rows are dimmed on a terminal. A fresh snapshot on reconnect replaces the rows and clears the mark. A refusal (token, preview off) or a daemon that is not answering when the watch starts exits 1 instead of retrying.
 - **Time and size.** Relative times keep advancing between events. A terminal resize lays the table out again, the status, stale and overflow lines are cut to the width so none wraps, and a table taller than the terminal is cut with a `+N more` line. `-o wide` and every filter apply.
@@ -344,6 +346,8 @@ Names resolve through the shared resolver, so an unknown kind, workflow, provide
 - A repository the daemon does not trust is refused with the trust reason when the dispatch would arm a workflow that needs repository trust. The default After work does, and `--after-work none` does not. The message ends with how to fix it: `mctl trust grant <repository>`, with the path quoted when it holds spaces.
 - A model must be one the dashboard offers for the provider, discovered Pi and Codex models included. `mctl get models` lists the same choices.
 
+The `mctl run` summary and `--json` plan use the display name from `mctl get models`. `mctl ls` uses the same names from the daemon's catalog cache, with shipped names before discovery.
+
 A refusal the operator can fix by changing a flag is exit 2. A refusal that is the daemon's policy, such as trust, is exit 1. Both say `Nothing was created`.
 
 ### Dependencies
@@ -388,7 +392,7 @@ On success it prints a short summary on stdout: the task's title and call sign, 
 
 A saved task reads `Saved "<title>" to the backlog`, and a waiting one reads `Created "<title>", waiting on <names>`. Attached repositories, a Persona, a priority, labels and a call sign each add a line when they were set.
 
-`--dry-run` prints the same summary under a `Preview:` line and exits 0 without creating anything.
+`--dry-run` prints the same summary under a `Preview:` line and exits 0 without creating anything. The heading shows the initial title that the daemon would derive from the prompt.
 
 `--json` prints one object on one line and nothing else on stdout, once the daemon has answered the request: for a preview, a created task, a saved or waiting task, a launch that was refused or is still starting, or a refusal before anything was created (`refused` with `reason`, and `fix` for a trust refusal, and no `plan`). A failure before the daemon answered (an unreachable daemon, a refused token, a usage error, an unknown name) prints no JSON: stdout is empty, the reason is on stderr, and the exit code says which kind of failure it was. A script reads the exit code first and the object only on a result exit. The shape is `RunResultSchema` in `src/shared/home-dispatch-run.ts`; a later release only adds fields:
 
@@ -397,7 +401,7 @@ A saved task reads `Saved "<title>" to the backlog`, and a waiting one reads `Cr
 | `outcome` | `running`, `finished` (it launched and has already ended), `starting`, `refused`, `preview`, `saved` (shelved) or `waiting` (created, waiting on other tasks). A request refused before the daemon resolved anything is `refused` with `reason` (and `fix` for a trust refusal) and no `plan`. |
 | `name` | The call sign, else the task's title. Absent for a preview. |
 | `task` | `{ id, title, callSign?, branch? }`. Absent for a preview. |
-| `plan` | Absent only for a refusal before resolution. The resolved `kind`, `repo`, `afterWork`, `provider`, `model` and `effort`. Each setting has `value`, `label` and `default` (true when nobody chose it). It also carries `attached`, `priority`, `labels`, `persona`, `callSign` and `dependsOn` when they were set. |
+| `plan` | Absent only for a refusal before resolution. The resolved `kind`, `afterWork`, `provider`, `model` and `effort` each have `value`, `label` and `default` (true when nobody chose the setting). The primary repository is `plan.repo`, serialized as `{ path, name }`. The plan also carries `attached`, `priority`, `labels`, `persona`, `callSign` and `dependsOn` when they were set. |
 | `waitingOn` | `[{ id, name }]`, the tasks a `saved` or `waiting` task waits on. |
 | `reason` | The daemon's reason, as it gave it, when the outcome is `refused`. With outcome `starting` and exit 1, why the status reads kept failing: the task was accepted, so its `task` is here for the script to check. |
 | `step` | The launch step in progress when the outcome is `starting`. |

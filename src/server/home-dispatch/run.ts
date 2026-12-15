@@ -18,7 +18,6 @@ import { HOME_DISPATCH_KINDS, UNAVAILABLE_WORKFLOW_LABEL } from "@shared/dispatc
 import { dispatchPhase } from "@shared/session.ts";
 import { normalizeSpokenName, soundsLikeReason } from "@shared/voice-names.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
-import { modelLabel } from "@shared/model.ts";
 import { DispatchSchema, type Dispatch } from "@shared/protocol.ts";
 import {
   PRIORITY_LABELS,
@@ -35,7 +34,7 @@ import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { parseBody } from "../http-body.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
 import { stampTaskOrigin } from "./drafts.ts";
-import { liveModelChoices, type ModelChoice } from "./catalog.ts";
+import { catalogModelLabel, liveModelChoices, type ModelChoice } from "./catalog.ts";
 import { repoNameOf } from "./inbox.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
@@ -180,7 +179,7 @@ export function planRun(request: RunRequest, facts: RunFacts): ({ ok: true } & P
     repo: { path: request.repo, name: repoNameOf(request.repo) ?? request.repo },
     afterWork,
     provider: { value: agent, label: agentLabel, default: request.agent === undefined },
-    model: { value: model, label: modelLabel(model) ?? "harness default", default: request.model === undefined },
+    model: { value: model, label: catalogModelLabel(model, models) ?? "harness default", default: request.model === undefined },
     effort: { value: effort, label: effort ?? "harness default", default: request.effort === undefined },
   };
   return { ok: true, plan, kind, agent };

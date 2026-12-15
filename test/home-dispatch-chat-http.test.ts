@@ -30,7 +30,7 @@ const registry = new Registry();
 const reviews = new ReviewManager(registry);
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
@@ -310,7 +310,7 @@ const supervisor = {
 } as unknown as SdkSupervisor;
 const sdkApp = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
   sdkSessions: supervisor,
 });
 const sdkPost = (path: string, body: unknown, h: Record<string, string> = headers) => sdkApp.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
@@ -343,7 +343,7 @@ test("send: a driver that refuses is a 409 with its words, and nothing is claime
   sdkWorker("sr-mine", h.repo, "sdk:sr-mine");
   const refusing = buildApp({
     registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-    workflows: { runs: () => [], localPlanPublication: () => null } as never,
+    workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
     sdkSessions: { async send() { throw new Error("no live driver for session sdk:sr-mine"); } } as unknown as SdkSupervisor,
   });
   const res = await refusing.request("/dispatch/tasks/sr-mine/send", { method: "POST", headers, body: JSON.stringify({ sessionId: h.sessionId, text: "hello" }) });

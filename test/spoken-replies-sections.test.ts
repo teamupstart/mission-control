@@ -43,7 +43,11 @@ test("each anchor drawn in Spoken replies belongs to exactly one section of the 
   }
   const claimed = SPOKEN_REPLIES_SECTIONS.flatMap(section => [...section.anchors]);
   assert.equal(new Set(claimed).size, claimed.length, "no anchor is claimed by two sections");
-  for (const anchor of claimed) assert.equal(voiceTabForAnchor(anchor), "replies", `${anchor} lives on the Spoken replies tab`);
+  for (const anchor of claimed) {
+    assert.equal(voiceTabForAnchor(anchor), "replies", `${anchor} lives on the Spoken replies tab`);
+    const destination = panel(render(ALL_ON, anchor));
+    assert.ok(destination.includes(`data-anchor="${anchor}"`), `${anchor} is missing from the section its jump opens`);
+  }
   assert.equal(spokenRepliesSectionForAnchor("voice/spoken-replies"), null, "the whole tab names no section");
 });
 

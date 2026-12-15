@@ -27,7 +27,7 @@ import { capacityGeometry, type CapacityGeometry } from "../lib/worktree-capacit
 import { BULK_SELECTION_LIMIT, changeSelection } from "../lib/worktree-selection.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import { AutomaticCleanupSettings } from "./AutomaticCleanupSettings.tsx";
+import { AutomaticCleanupPending, AutomaticCleanupSettings } from "./AutomaticCleanupSettings.tsx";
 
 export function bytes(value: number | null): string {
   if (value === null) return "size unknown";
@@ -802,7 +802,7 @@ export function LeftoverCheckouts({
       <div className="settings-section-head wt-group-head">
         <div>
           <h4>Leftover checkouts</h4>
-          <p className="wt-group-note">Folders, checkouts and Git registrations that no task, check or slot owns, so nothing else removes them.</p>
+          <p className="wt-group-note">Folders, checkouts and Git registrations that no task, check or slot owns. Remove them here; while its preview is on, automatic cleanup also removes those that pass every proof.</p>
         </div>
         {removable.length > 1 && (
           <Tooltip label={removable.length > batch.length
@@ -1094,7 +1094,9 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
 
       {config && <RetentionSettings key={config.taskRetentionDays} days={config.taskRetentionDays} save={state.updateConfig} />}
       {config && managedCompletion && <RecoveryDiffRetentionSettings key={config.recoveryDiffRetentionDays} days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
-      {automaticCleanup && <AutomaticCleanupSettings key={automaticCleanup.holdDays} view={automaticCleanup} save={state.updateConfig} refresh={state.refresh} />}
+      {automaticCleanup
+        ? <AutomaticCleanupSettings key={automaticCleanup.holdDays} view={automaticCleanup} save={state.updateConfig} refresh={state.refresh} />
+        : automaticCleanupEnabled && <AutomaticCleanupPending loading={!inventory} />}
 
       <section className="wt-group" data-anchor="worktrees/native-pools">
         <div className="settings-section-head wt-group-head">

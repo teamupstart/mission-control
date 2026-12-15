@@ -30,6 +30,25 @@ function purgeIn(purgeAt: number, now: number): string {
 }
 
 /**
+ * The group's place while its status is not here yet, so a search or deep link to Automatic
+ * cleanup lands on it rather than on nothing: still loading, or a daemon that did not report it.
+ */
+export function AutomaticCleanupPending({ loading }: { loading: boolean }): React.JSX.Element {
+  return (
+    <section className="wt-group" data-anchor="worktrees/automatic-cleanup" aria-label="Automatic cleanup">
+      <div className="settings-section-head wt-group-head">
+        <div>
+          <h4>Automatic cleanup</h4>
+          <p className="wt-group-note">
+            {loading ? "Loading the sweep\u2019s status\u2026" : "The daemon did not report the sweep\u2019s status. Refresh Pools to try again."}
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
  * Settings > Worktrees > Automatic cleanup: the sweep's mode and holding period, then what its
  * last sweep reclaimed and skipped, and what the holding area can still restore. Exported for
  * its markup test.
@@ -86,19 +105,21 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
           <span className="kb-row-desc" id="automatic-cleanup-mode-hint">{MODE_HINTS[view.mode]}</span>
         </div>
         <div className="kb-row-controls">
-          <select id="automatic-cleanup-mode" aria-describedby="automatic-cleanup-mode-hint" value={view.mode}
-            disabled={pending !== null}
-            onChange={(event) => {
-              const mode = event.target.value as AutomaticCleanupMode;
-              if (mode !== "on" && view.pauseRetention === null) {
-                setAskingFor(mode);
-                return;
-              }
-              setAskingFor(null);
-              void act("mode", async () => { await save({ automaticCleanup: { mode } }); return { ok: true }; });
-            }}>
-            {(["on", "dry-run", "off"] as const).map((mode) => <option key={mode} value={mode}>{MODE_LABELS[mode]}</option>)}
-          </select>
+          <Tooltip label="Choose whether the sweep acts, only reports what it would do, or does not run">
+            <select id="automatic-cleanup-mode" aria-describedby="automatic-cleanup-mode-hint" value={view.mode}
+              disabled={pending !== null}
+              onChange={(event) => {
+                const mode = event.target.value as AutomaticCleanupMode;
+                if (mode !== "on" && view.pauseRetention === null) {
+                  setAskingFor(mode);
+                  return;
+                }
+                setAskingFor(null);
+                void act("mode", async () => { await save({ automaticCleanup: { mode } }); return { ok: true }; });
+              }}>
+              {(["on", "dry-run", "off"] as const).map((mode) => <option key={mode} value={mode}>{MODE_LABELS[mode]}</option>)}
+            </select>
+          </Tooltip>
         </div>
       </div>
       {askingFor && (
@@ -111,15 +132,21 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
             not saved until you make it.
           </p>
           <div className="wt-sweep-ask-actions">
-            <button type="button" className="btn btn-secondary" disabled={pending !== null}
-              onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", async () => { await save({ automaticCleanup: { mode, pauseRetention: true } }); return { ok: true }; }); }}>
-              Pause retention too
-            </button>
-            <button type="button" className="btn btn-secondary" disabled={pending !== null}
-              onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", async () => { await save({ automaticCleanup: { mode, pauseRetention: false } }); return { ok: true }; }); }}>
-              Leave retention running
-            </button>
-            <button type="button" className="btn btn-ghost" onClick={() => setAskingFor(null)}>Cancel</button>
+            <Tooltip label="Save this mode, and hold task worktree retention's returns in Dry run and Off too">
+              <button type="button" className="btn btn-secondary" disabled={pending !== null}
+                onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", async () => { await save({ automaticCleanup: { mode, pauseRetention: true } }); return { ok: true }; }); }}>
+                Pause retention too
+              </button>
+            </Tooltip>
+            <Tooltip label="Save this mode, and let task worktree retention keep returning checkouts on its own window">
+              <button type="button" className="btn btn-secondary" disabled={pending !== null}
+                onClick={() => { const mode = askingFor; setAskingFor(null); void act("mode", async () => { await save({ automaticCleanup: { mode, pauseRetention: false } }); return { ok: true }; }); }}>
+                Leave retention running
+              </button>
+            </Tooltip>
+            <Tooltip label="Keep the current mode and answer later">
+              <button type="button" className="btn btn-ghost" onClick={() => setAskingFor(null)}>Cancel</button>
+            </Tooltip>
           </div>
         </div>
       )}
@@ -150,17 +177,19 @@ export function AutomaticCleanupSettings({ view, save, refresh, now = Date.now()
               : "No: task worktree retention keeps returning finished tasks\u2019 checkouts on its own window in every mode."}</span>
         </div>
         <div className="kb-row-controls">
-          <select id="automatic-cleanup-pause-retention" aria-describedby="automatic-cleanup-pause-retention-hint"
-            value={view.pauseRetention === null ? "" : view.pauseRetention ? "yes" : "no"}
-            disabled={pending !== null}
-            onChange={(event) => {
-              const answer = event.target.value === "" ? null : event.target.value === "yes";
-              void act("pause", async () => { await save({ automaticCleanup: { pauseRetention: answer } }); return { ok: true }; });
-            }}>
-            <option value="" disabled={view.mode !== "on"}>Not answered yet</option>
-            <option value="yes">Yes, pause it</option>
-            <option value="no">No, leave it running</option>
-          </select>
+          <Tooltip label="Choose whether Dry run and Off also hold task worktree retention's returns">
+            <select id="automatic-cleanup-pause-retention" aria-describedby="automatic-cleanup-pause-retention-hint"
+              value={view.pauseRetention === null ? "" : view.pauseRetention ? "yes" : "no"}
+              disabled={pending !== null}
+              onChange={(event) => {
+                const answer = event.target.value === "" ? null : event.target.value === "yes";
+                void act("pause", async () => { await save({ automaticCleanup: { pauseRetention: answer } }); return { ok: true }; });
+              }}>
+              <option value="" disabled={view.mode !== "on"}>Not answered yet</option>
+              <option value="yes">Yes, pause it</option>
+              <option value="no">No, leave it running</option>
+            </select>
+          </Tooltip>
         </div>
       </div>
 
@@ -270,7 +299,9 @@ function HoldingArea({ view, now, pending, onRestore }: {
             <article role="listitem" className="wt-legacy-row" key={item.id} aria-label={`Held ${item.originalPath}`}>
               <div>
                 <span className="wt-chip wt-chip-neutral">{item.kind}</span>
-                <code title={item.originalPath}>{item.originalPath}</code>
+                <Tooltip label={item.originalPath}>
+                  <code>{item.originalPath}</code>
+                </Tooltip>
                 <p>{SWEEP_CLASS_LABELS[item.class]} · {item.bytes === null ? "size not measured" : size(item.bytes)} · removed {relativeTime(item.heldAt, now)} · purged {purgeIn(item.purgeAt, now)}</p>
               </div>
               <Tooltip label="Move this back where it was taken from">
@@ -286,10 +317,12 @@ function HoldingArea({ view, now, pending, onRestore }: {
           <span className="settings-hint">
             {loadFailed ? "Older held entries could not be loaded." : `Showing ${items.length} of ${view.heldTotal.count}, newest first.`}
           </span>
-          <button className="btn btn-ghost" type="button" disabled={loading}
-            onClick={() => (loadFailed ? setAttempt((count) => count + 1) : setWanted((count) => count + HELD_PAGE_SIZE))}>
-            {loading ? "Loading…" : loadFailed ? "Try again" : `Show ${Math.min(remaining, HELD_PAGE_SIZE)} more`}
-          </button>
+          <Tooltip label={loadFailed ? "Ask for the older held entries again" : "Load the next older held entries, up to 50"}>
+            <button className="btn btn-ghost" type="button" disabled={loading}
+              onClick={() => (loadFailed ? setAttempt((count) => count + 1) : setWanted((count) => count + HELD_PAGE_SIZE))}>
+              {loading ? "Loading…" : loadFailed ? "Try again" : `Show ${Math.min(remaining, HELD_PAGE_SIZE)} more`}
+            </button>
+          </Tooltip>
         </div>
       )}
     </div>

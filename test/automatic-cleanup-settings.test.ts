@@ -69,7 +69,8 @@ test("a holding area larger than one page offers the rest instead of hiding it",
   const html = render(view({ held, heldTotal: { count: 120, bytes: 120 * 2048 } }));
   assert.match(html, /Holding area: <strong>120<\/strong> held/);
   assert.match(html, /Showing 50 of 120, newest first\./);
-  assert.match(html, /<button class="btn btn-ghost" type="button">Show 50 more<\/button>/);
+  assert.match(html, /<button class="btn btn-ghost" type="button"[^>]*>Show 50 more<\/button>/);
+  assert.match(html, /Load the next older held entries, up to 50/, "the control carries its hover description");
   const one = render(view());
   assert.doesNotMatch(one, /Show \d+ more/, "a holding area that fits shows no Show more");
 });

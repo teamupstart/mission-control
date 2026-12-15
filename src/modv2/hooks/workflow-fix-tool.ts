@@ -86,7 +86,7 @@ export function noteReply(pending: PendingFix, message: string): void {
   pending.approved = phraseHit || AFFIRMATIVE.test(message);
 }
 
-const REVISING = /\b(make it|make that|how about|what about|actually|however|but|only|instead|rather|more|fewer|less)\b|\?/i;
+const REVISING = /\b(make it|make that|how about|what about|actually|however|but|only|instead|rather)\b|\?/i;
 const NUMBER_WORDS: Readonly<Record<string, number>> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, once: 1, twice: 2 };
 
 /**

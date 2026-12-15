@@ -7,6 +7,7 @@ import { parseReleaseVersion } from "../src/shared/update.ts";
 import { FEATURE_FLAGS, TRUSTED_FOLDERS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import { availableCardCategory, cardEnabled, type WhatsNewCard } from "../src/shared/whats-new.ts";
+import { VOICE_CONVERSATION_FLAG } from "../src/shared/voice.ts";
 import { tempDir } from "./temp-root.mjs";
 
 process.env.MISSION_HOME = tempDir("mission-whats-new-");
@@ -27,6 +28,17 @@ test("shipped cards have unique ids, valid release and flag references, and boun
     assert.ok(card.title.trim() && card.body.trim());
     if (card.featureFlag) assert.ok(FEATURE_FLAGS.some(flag => flag.id === card.featureFlag));
     if (card.action) assert.ok(card.action.label.trim());
+  }
+});
+
+test("the 2.6.0 let’s talk card follows the default-off conversation preview, Enable all and individual overrides", () => {
+  const card = releasedCards(WHATS_NEW_CARDS, "2.6.0").find(c => c.id === "voice-conversation-lets-talk");
+  assert.ok(card);
+  assert.equal(card.featureFlag, VOICE_CONVERSATION_FLAG);
+  for (const enableAll of [false, true]) {
+    assert.equal(cardEnabled(card, { enableAll, overrides: {} }), enableAll);
+    assert.equal(cardEnabled(card, { enableAll, overrides: { [VOICE_CONVERSATION_FLAG]: true } }), true);
+    assert.equal(cardEnabled(card, { enableAll, overrides: { [VOICE_CONVERSATION_FLAG]: false } }), false);
   }
 });
 

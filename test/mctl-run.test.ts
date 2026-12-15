@@ -44,12 +44,15 @@ const FACTS: RunFacts = {
   defaultModel: (agent) => (agent === "claude" ? "claude-opus-5-5" : null),
   defaultEffort: (agent) => (agent === "claude" ? "high" : null),
   agentUnavailable: () => null,
+  workflowNeedsLive: () => false,
   persona: () => null,
   taskName: () => null,
   callSignsInUse: () => [],
 };
 
 interface FakeDaemon {
+  /** Facts the daemon's real planner reads. */
+  facts: RunFacts;
   /** Every request to `/dispatch/run`, in order. */
   creates: RunRequest[];
   /** Every URL called, in order. */
@@ -60,6 +63,8 @@ interface FakeDaemon {
   untrusted: Map<string, RunRefusal>;
   /** Workspace repositories the catalog lists; the default fixture's when absent. */
   repos?: string[];
+  /** The provider choices exposed by both the catalog and the run planner. */
+  models?: Awaited<ReturnType<typeof liveModelChoices>>;
   /** A refusal the daemon gives after the task exists is a poll that says so; this is the one before. */
   headlessOff: boolean;
   /** Answers a status read itself, such as one that hangs or reports the gate; the scripted polls otherwise. */
@@ -76,7 +81,7 @@ function status(outcome: RunStatus["outcome"], over: Partial<RunStatus> = {}): R
 }
 
 function daemon(over: Partial<FakeDaemon> = {}): FakeDaemon {
-  return { creates: [], urls: [], polls: [status("running")], untrusted: new Map(), headlessOff: false, ...over };
+  return { facts: FACTS, creates: [], urls: [], polls: [status("running")], untrusted: new Map(), headlessOff: false, ...over };
 }
 
 function fetcher(state: FakeDaemon): NonNullable<CliIo["fetch"]> {
@@ -89,7 +94,7 @@ function fetcher(state: FakeDaemon): NonNullable<CliIo["fetch"]> {
     const catalog = /^\/dispatch\/catalog\/(.+)$/.exec(parsed.pathname)?.[1];
     if (catalog === "kinds") return json(kindsCatalog());
     if (catalog === "workflows") return json(workflowsCatalog({ workflows: WORKFLOWS, configured: {}, planStorage: "repository" }));
-    if (catalog === "models") return json(modelsCatalog());
+    if (catalog === "models") return json(modelsCatalog(state.models));
     if (catalog === "repos") {
       const here = parsed.searchParams.get("here");
       const listed = state.repos ?? REPOS;
@@ -101,7 +106,8 @@ function fetcher(state: FakeDaemon): NonNullable<CliIo["fetch"]> {
     if (parsed.pathname === "/dispatch/run" && init?.method === "POST") {
       const request = RunRequestSchema.parse(JSON.parse(String(init.body)));
       state.creates.push(request);
-      const planned = planRun(request, FACTS);
+      const models = state.models;
+      const planned = planRun(request, models ? { ...state.facts, modelChoices: (agent) => models[agent] } : state.facts);
       if (!planned.ok) return json(planned.refusal, 400);
       const blocked = state.untrusted.get(request.repo);
       if (blocked) return json(blocked, 409);
@@ -252,15 +258,23 @@ test("the pipeline kind is refused with the dashboard's unavailability reason", 
   assert.match(stderr(), /Nothing was created/);
 });
 
-test("an untrusted repository is refused with the trust reason and how to fix it", async () => {
-  const reason = "This repository is not trusted for workflows";
-  const state = daemon({ untrusted: new Map([["/work/mission-control", { error: reason, code: "refused", fix: "workflow-repo-trust" }]]) });
-  const { io, stderr } = harness(state);
-  assert.equal(await run.run(["x"], io), 1);
-  assert.match(stderr(), new RegExp(reason));
-  assert.match(stderr(), /mctl trust grant \/work\/mission-control/);
-  assert.match(stderr(), /Nothing was created/);
+test("a call-sign collision keeps the daemon's final period before Nothing was created", async () => {
+  const { io, stdout, stderr } = harness(daemon({ facts: { ...FACTS, callSignsInUse: () => ["Voyager"] } }));
+  const reason = "the call sign “voyager” is already in use. It can be heard as Voyager, which another agent answers to.";
+  assert.equal(await run.run(["x", "--name", "voyager", "--json"], io), 2);
+  assert.equal(stderr().split("\n")[0], `mctl run: ${reason} Nothing was created`);
+  assert.deepEqual(JSON.parse(stdout()), { outcome: "refused", reason });
 });
+
+for (const ending of ["", ".", "!", "?"]) {
+  test(`a trust refusal ${ending === "" ? "without punctuation" : `ending in ${ending}`} has one break before the fix`, async () => {
+    const reason = "This repository is not trusted for workflows";
+    const state = daemon({ untrusted: new Map([["/work/mission-control", { error: reason + ending, code: "refused", fix: "workflow-repo-trust" }]]) });
+    const { io, stderr } = harness(state);
+    assert.equal(await run.run(["x"], io), 1);
+    assert.equal(stderr(), `mctl run: ${reason}${ending || "."} Fix it with \`mctl trust grant /work/mission-control\`. Nothing was created\n`);
+  });
+}
 
 // ---- 6. a refusal from the daemon after creation ----
 
@@ -590,6 +604,25 @@ test("a model the dashboard discovered is offered by the catalog and accepted by
   const shipped = await liveModelChoices({ modelCatalogs: { getCatalogs: async () => { throw new Error("probe failed"); } } as never });
   assert.ok(shipped.claude.length > 0, "a failed read falls back to the shipped choices");
 });
+
+for (const { id, label, discovered } of [
+  { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", discovered: true },
+  { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", discovered: false },
+]) {
+  test(`mctl run uses the ${discovered ? "discovered" : "shipped"} catalog label in text and JSON`, async () => {
+    const shipped = await liveModelChoices({});
+    const models = discovered ? { ...shipped, codex: [{ id, label }] } : shipped;
+    const args = ["run", "fix it", "--agent", "codex", "--model", label];
+    const rendered = harness(daemon({ models }));
+    assert.equal(await runCli(args, rendered.io), 0, rendered.stderr());
+    assert.equal(rendered.stdout().split("\n").map((line) => line.trimStart()).find((line) => line.startsWith("model ")), `model       ${label}`);
+
+    const json = harness(daemon({ models }));
+    assert.equal(await runCli([...args, "--json"], json.io), 0, json.stderr());
+    const result = RunResultSchema.parse(JSON.parse(json.stdout()));
+    assert.deepEqual(result.plan?.model, { value: id, label, default: false });
+  });
+}
 
 test("--json prints one refused object for a refusal before any plan exists, and keeps the exit code", async () => {
   const state = daemon({ untrusted: new Map([["/work/mission-control", { error: "not trusted", code: "refused", fix: "workflow-repo-trust" }]]) });

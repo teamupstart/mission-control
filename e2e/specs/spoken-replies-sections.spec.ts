@@ -160,6 +160,10 @@ test("a settings search result opens the Spoken replies section that holds its c
   await search("Say who you focused", /^Say who you focused, setting/);
   await expect(section(page, "Names & captions")).toHaveAttribute("aria-selected", "true");
   await expect(page.locator('[data-anchor="voice/focus-spoken"]')).toHaveClass(/settings-flash/);
+  // Returning manually must not replay the last control jump when the section strip remounts.
+  await openVoiceTab(page, "Listening");
+  await openVoiceTab(page, "Spoken replies");
+  await expect(section(page, "Playback")).toHaveAttribute("aria-selected", "true");
   await search("Speech speed", /^Speech speed, setting/);
   await expect(section(page, "Playback")).toHaveAttribute("aria-selected", "true");
   await expect(page.locator('[data-anchor="voice/speech-speed"]')).toHaveClass(/settings-flash/);
@@ -167,9 +171,7 @@ test("a settings search result opens the Spoken replies section that holds its c
   await expect(section(page, "Answers")).toHaveAttribute("aria-selected", "true");
   await expect(page.locator('[data-anchor="voice/plan-forms"]')).toHaveClass(/settings-flash/);
   // The tab's own result keeps the section that is open.
-  await page.keyboard.press("Meta+k");
-  await page.getByRole("combobox", { name: "Search everything" }).fill("answer aloud");
-  await page.getByRole("option", { name: /^Spoken replies, setting/ }).click();
+  await search("answer aloud", /^Spoken replies, setting/);
   await expect(page.locator('[data-anchor="voice/spoken-replies"]')).toHaveClass(/settings-flash/);
   await expect(section(page, "Answers")).toHaveAttribute("aria-selected", "true");
 });

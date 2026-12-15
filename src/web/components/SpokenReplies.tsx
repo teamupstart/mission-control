@@ -150,7 +150,7 @@ function Announcements({ config, update, voice }: {
   const [error, setError] = useState<string | null>(null);
   const modelReady = voice?.speech.model.status === "ready";
   const effective = !playback ? "Off while Speak replies aloud is off. Turn it on to hear announcements."
-    : !modelReady ? "Announcements use the Mission Control voices and stay silent until they are downloaded. No other voice is used."
+    : !modelReady ? "Announcements use only Mission Control voices and stay silent until they are downloaded. Download them in Playback."
     : "Each session and resident speaks in its own Mission Control voice. Mute one from its session toolbar or resident profile.";
   const set = (patch: ReplyPatch) => void update({ spokenReplies: patch });
   return <>

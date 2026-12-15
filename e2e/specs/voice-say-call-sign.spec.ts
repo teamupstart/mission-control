@@ -95,7 +95,9 @@ test("the call sign switch persists, and every spoken line starts with the speak
   await expect(replies.getByRole("checkbox", { name: "Speak replies aloud", exact: true })).toBeVisible();
   await expect(replies.getByRole("checkbox", { name: LABEL, exact: true })).toHaveCount(0);
   await expect(replies.getByRole("checkbox", { name: "Direct answers", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("tablist", { name: "Spoken replies sections" }).getByRole("tab", { name: "Announcements" })).toHaveCount(0);
+  const sections = replies.getByRole("tablist", { name: "Spoken replies sections" });
+  await expect(sections).toBeVisible();
+  await expect(sections.getByRole("tab", { name: "Announcements" })).toHaveCount(0);
   const flag = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT", headers: { "content-type": "application/json" },
     body: JSON.stringify({ kind: "flag", id: "voice-spoken-replies", enabled: true }) });
   expect(flag.ok).toBe(true);

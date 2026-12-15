@@ -2514,7 +2514,12 @@ export class WorktreeManager {
       // Recheck occupancy before committing the return, and require the full
       // guard again if the final sweep still needs to move files.
       const beforeRelease = resumeCleanup ? () => this.occupancyBlocker(slot.path) : occupancy;
-      return await this.finishReturning(slot, pool, target, policy, reference, beforeSweep, beforeRelease, offPreservePaths, options,
+      // A resumed return deletes lease output after the reset too, so it asks what `release`'s
+      // `postReset` asks: the caller's `afterReset` policy, and whether Lease-owned slot state is
+      // still on. Everything `beforeSweep` already checks stays first.
+      const beforeDelete = async () => await beforeSweep() ?? await options.afterReset?.() ??
+        (leaseOwnedSlotState() ? null : "Lease-owned slot state was turned off during reset. The slot's files are kept.");
+      return await this.finishReturning(slot, pool, target, policy, reference, leaseOwned ? beforeDelete : beforeSweep, beforeRelease, offPreservePaths, options,
         // A resume whose exclusive access lapsed may only observe: what appeared since is kept.
         leaseOwned ? accountingOnly ? "observe" : "delete" : undefined);
     } catch (error) {

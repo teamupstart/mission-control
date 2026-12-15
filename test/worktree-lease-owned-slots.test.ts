@@ -459,6 +459,39 @@ test("a resume whose exclusive access lapsed only observes: lease output that ap
   assert.equal(onlySlot(m).state, "available");
 });
 
+/** A return that reset and deleted its output but stopped before publishing, with fresh output since. */
+async function heldReturn(t: TestContext, prefix: string) {
+  const set = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const fixture = repository(prefix);
+  const m = manager();
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  const held = await m.release(lease, { beforePublish: async () => "publication held" });
+  assert.notEqual(held.outcome, "released", JSON.stringify(held));
+  assert.equal(onlySlot(m).state, "returning");
+  mkdirSync(join(lease.path, "dist"), { recursive: true });
+  writeFileSync(join(lease.path, "dist/late.js"), "written after the reset");
+  return { m, lease, set, resumed: { ...lease, slotVersion: onlySlot(m).version } };
+}
+
+test("a resumed return asks the caller's after-reset guard before deleting lease output", async (t) => {
+  const { m, lease, resumed } = await heldReturn(t, "lease-owned-resume-after-reset-");
+  const refused = await m.release(resumed, { afterReset: async () => "write exclusion lapsed" });
+  assert.equal(refused.outcome, "refused", JSON.stringify(refused));
+  if (refused.outcome === "refused") assert.match(refused.reason, /write exclusion lapsed/);
+  assert.equal(readFileSync(join(lease.path, "dist/late.js"), "utf8"), "written after the reset", "nothing is deleted");
+  assert.equal(onlySlot(m).state, "returning", "the slot stays unavailable");
+});
+
+test("a resumed return keeps lease output when Lease-owned slot state is turned off before the deletion", async (t) => {
+  const { m, lease, set, resumed } = await heldReturn(t, "lease-owned-resume-flag-off-");
+  // The flag goes off after the resume began under lease-owned state, just before the deletion.
+  const refused = await m.release(resumed, { afterReset: async () => { set(false); return null; } });
+  assert.equal(refused.outcome, "refused", JSON.stringify(refused));
+  if (refused.outcome === "refused") assert.match(refused.reason, /Lease-owned slot state was turned off/);
+  assert.equal(readFileSync(join(lease.path, "dist/late.js"), "utf8"), "written after the reset", "nothing is deleted");
+  assert.equal(onlySlot(m).state, "returning", "the slot stays unavailable");
+});
+
 test("Rebuild layer refuses a slot path replaced by a link to another directory, and removes nothing there", async (t) => {
   on(t);
   const fixture = repository("lease-owned-rebuild-link-");

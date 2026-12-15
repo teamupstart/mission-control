@@ -51,6 +51,8 @@ const FACTS: RunFacts = {
 };
 
 interface FakeDaemon {
+  /** Facts the daemon's real planner reads. */
+  facts: RunFacts;
   /** Every request to `/dispatch/run`, in order. */
   creates: RunRequest[];
   /** Every URL called, in order. */
@@ -79,7 +81,7 @@ function status(outcome: RunStatus["outcome"], over: Partial<RunStatus> = {}): R
 }
 
 function daemon(over: Partial<FakeDaemon> = {}): FakeDaemon {
-  return { creates: [], urls: [], polls: [status("running")], untrusted: new Map(), headlessOff: false, ...over };
+  return { facts: FACTS, creates: [], urls: [], polls: [status("running")], untrusted: new Map(), headlessOff: false, ...over };
 }
 
 function fetcher(state: FakeDaemon): NonNullable<CliIo["fetch"]> {
@@ -105,7 +107,7 @@ function fetcher(state: FakeDaemon): NonNullable<CliIo["fetch"]> {
       const request = RunRequestSchema.parse(JSON.parse(String(init.body)));
       state.creates.push(request);
       const models = state.models;
-      const planned = planRun(request, models ? { ...FACTS, modelChoices: (agent) => models[agent] } : FACTS);
+      const planned = planRun(request, models ? { ...state.facts, modelChoices: (agent) => models[agent] } : state.facts);
       if (!planned.ok) return json(planned.refusal, 400);
       const blocked = state.untrusted.get(request.repo);
       if (blocked) return json(blocked, 409);
@@ -256,15 +258,23 @@ test("the pipeline kind is refused with the dashboard's unavailability reason", 
   assert.match(stderr(), /Nothing was created/);
 });
 
-test("an untrusted repository is refused with the trust reason and how to fix it", async () => {
-  const reason = "This repository is not trusted for workflows";
-  const state = daemon({ untrusted: new Map([["/work/mission-control", { error: reason, code: "refused", fix: "workflow-repo-trust" }]]) });
-  const { io, stderr } = harness(state);
-  assert.equal(await run.run(["x"], io), 1);
-  assert.match(stderr(), new RegExp(reason));
-  assert.match(stderr(), /mctl trust grant \/work\/mission-control/);
-  assert.match(stderr(), /Nothing was created/);
+test("a call-sign collision keeps the daemon's final period before Nothing was created", async () => {
+  const { io, stdout, stderr } = harness(daemon({ facts: { ...FACTS, callSignsInUse: () => ["Voyager"] } }));
+  const reason = "the call sign “voyager” is already in use. It can be heard as Voyager, which another agent answers to.";
+  assert.equal(await run.run(["x", "--name", "voyager", "--json"], io), 2);
+  assert.equal(stderr().split("\n")[0], `mctl run: ${reason} Nothing was created`);
+  assert.deepEqual(JSON.parse(stdout()), { outcome: "refused", reason });
 });
+
+for (const ending of ["", ".", "!", "?"]) {
+  test(`a trust refusal ${ending === "" ? "without punctuation" : `ending in ${ending}`} has one break before the fix`, async () => {
+    const reason = "This repository is not trusted for workflows";
+    const state = daemon({ untrusted: new Map([["/work/mission-control", { error: reason + ending, code: "refused", fix: "workflow-repo-trust" }]]) });
+    const { io, stderr } = harness(state);
+    assert.equal(await run.run(["x"], io), 1);
+    assert.equal(stderr(), `mctl run: ${reason}${ending || "."} Fix it with \`mctl trust grant /work/mission-control\`. Nothing was created\n`);
+  });
+}
 
 // ---- 6. a refusal from the daemon after creation ----
 

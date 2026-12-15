@@ -242,16 +242,18 @@ test("only an explicit yes is a yes, and the default is no", async () => {
 
 // ---- 3. no terminal: --yes is required, and exit 2 names it ----
 
-test("without a terminal and without --yes, exit 2 names --yes and no action is requested", async () => {
-  for (const argv of [["kill", "nova"], ["complete", "nova"], ["kill", "nova", "--json"]]) {
+for (const [command, ...flags] of [["kill"], ["complete"], ["kill", "--json"]] as const) {
+  test(`${[command, ...flags].join(" ")} without a terminal or --yes names the target once and exits 2 without acting`, async () => {
     const world = newWorld();
     const h = harness(world);
-    assert.equal(await runCli(argv, h.io), 2, argv.join(" "));
-    assert.match(h.err.join(""), /Pass --yes to go ahead/);
+    assert.equal(await runCli([command, "nova", ...flags], h.io), 2);
+    assert.equal(h.err.join("").split("\n")[0], `mctl ${command}: will not ${command} Nova without confirmation, and there is no terminal to ask on. Pass --yes to go ahead`);
     assert.deepEqual(posts(world), []);
     assert.deepEqual(h.out, []);
-  }
-  // A terminal on stdin alone is not enough: stdout is piped, so there is nothing to ask on.
+  });
+}
+
+test("a terminal on stdin alone still requires --yes when stdout is piped", async () => {
   const world = newWorld();
   const h = harness(world, { stdinIsTty: true });
   assert.equal(await runCli(["kill", "nova"], h.io), 2);

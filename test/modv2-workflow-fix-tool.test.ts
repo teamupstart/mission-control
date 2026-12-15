@@ -216,3 +216,20 @@ test("a question that holds a yes or the phrase is discussion, not approval", ()
   }
   assert.equal(pendingOf(offer, ["FORCE IT"]).approved, true);
 });
+
+test("a conditional or qualified yes is not an approval: only a plain yes is", () => {
+  const { offer } = proposed({ task: "Auth refactor", rounds: 2 });
+  for (const conditional of ["Yes, after CI passes", "yes when CI is green", "ok, but only after review", "go ahead tomorrow", "yes, if it is safe", "sure, later", "yes and then restart it"]) {
+    assert.notEqual(fixApprovalRefusal(pendingOf(offer, [conditional])), null, conditional);
+  }
+  for (const plain of ["yes", "Yes!", "go ahead", "ok, do it", "please do", "sounds good", "yes, add two more rounds", "Go for it."]) {
+    assert.equal(fixApprovalRefusal(pendingOf(offer, [plain])), null, plain);
+  }
+});
+
+test("the phrase counts only in a message that is otherwise a plain yes", () => {
+  const { offer } = proposed({ task: "Auth refactor", fix: "Force it through" });
+  assert.equal(pendingOf(offer, ["yes, FORCE IT"]).phraseTyped, true);
+  assert.equal(pendingOf(offer, ["FORCE IT after CI passes"]).phraseTyped, false);
+  assert.equal(pendingOf(offer, ["FORCE IT after CI passes"]).approved, false);
+});

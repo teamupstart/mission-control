@@ -64,41 +64,46 @@ export interface PendingFix {
   phraseTyped: boolean;
 }
 
-const NEGATIVE = /\b(no|nope|nah|don'?t|do not|dont|not|never|cancel|stop|wait|hold|leave|skip|instead|rather|change|abort|undo)\b/i;
-const AFFIRMATIVE = /\b(yes|yeah|yep|yup|y|ok|okay|sure|go ahead|go for it|do it|proceed|confirm|confirmed|approve|approved|please do|run it|sounds good|lgtm|ship it)\b/i;
+/** Words that say yes. A reply approves only if it holds at least one of them. */
+const YES_WORDS: ReadonlySet<string> = new Set(["yes", "yeah", "yep", "yup", "y", "ok", "okay", "sure", "ahead", "proceed", "confirm", "confirmed", "approve", "approved", "lgtm", "do", "run", "ship", "good", "great", "perfect", "absolutely", "definitely", "go"]);
+/** Words that may sit beside a yes without adding a condition, a change or a question. */
+const FILLER_WORDS: ReadonlySet<string> = new Set(["it", "that", "this", "the", "fix", "please", "thanks", "thank", "you", "now", "for", "sounds", "add", "more", "round", "rounds", "repair", "grant", "give", "right", "all"]);
+const NUMBER_WORDS: Readonly<Record<string, number>> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
 
 /**
- * Folds one of the person's own messages into a proposal. Only an affirmative message approves it
- * (a negative word anywhere withdraws approval, and a message that says neither leaves it unapproved),
- * and the exact phrase counts only when typed without a negative. Nothing the person typed is kept.
+ * Whether a message is nothing but a plain yes to this proposal. This is an allowlist, not a search for
+ * bad words: any word it does not know (a condition such as "after CI passes", a change such as "make it",
+ * a refusal, a question) makes the message not an approval, and so does a question mark. A count is
+ * allowed only when it is the proposed one. `needsYes` is false for the rest of a message that held the phrase.
+ */
+function plainYes(message: string, proposed: number | undefined, needsYes: boolean): boolean {
+  if (message.includes("?")) return false;
+  const words = message.toLowerCase().replace(/[.,!;:"()]/g, " ").split(/\s+/).filter(Boolean);
+  let yes = false;
+  for (const word of words) {
+    if (YES_WORDS.has(word)) yes = true;
+    else if (FILLER_WORDS.has(word)) continue;
+    else if ((NUMBER_WORDS[word] ?? (/^\d+$/.test(word) ? Number(word) : undefined)) === proposed && proposed !== undefined) continue;
+    else return false;
+  }
+  return yes || !needsYes;
+}
+
+/**
+ * Folds one of the person's own messages into a proposal. Only a plain yes approves it, so a conditional
+ * ("yes, after CI passes"), a changed count or a question is a reply but not an approval, and the latest
+ * reply governs. The exact phrase counts only inside a message that is otherwise a plain yes or nothing
+ * else. Nothing the person typed is kept.
  */
 export function noteReply(pending: PendingFix, message: string): void {
   pending.replied = true;
   const phrase = pending.offer.phrase;
-  const negative = NEGATIVE.test(message) || revises(message, pending.offer.rounds);
   const phraseHit = phrase !== undefined && message.includes(phrase);
-  if (negative) {
-    pending.approved = false;
-    pending.phraseTyped = false;
-    return;
-  }
-  if (phraseHit) pending.phraseTyped = true;
-  pending.approved = phraseHit || AFFIRMATIVE.test(message);
-}
-
-const REVISING = /\b(make it|make that|how about|what about|actually|however|but|only|instead|rather)\b|\?/i;
-const NUMBER_WORDS: Readonly<Record<string, number>> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, once: 1, twice: 2 };
-
-/**
- * Whether a message changes the proposal instead of approving it: a question, a cue like "make it" or
- * "but", or a count other than the one proposed. "Okay, make it three rounds" is a new request for
- * three, so it cannot approve the proposal for two; Claude proposes again and the person says yes to that.
- */
-function revises(message: string, proposed: number | undefined): boolean {
-  if (REVISING.test(message)) return true;
-  const counts = [...(message.toLowerCase().match(/\b\d+\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|once|twice)\b/g) ?? [])]
-    .map((word) => NUMBER_WORDS[word] ?? Number(word));
-  return counts.some((count) => count !== proposed);
+  const rest = phraseHit ? message.split(phrase).join(" ") : message;
+  const approving = plainYes(rest, pending.offer.rounds, !phraseHit);
+  pending.approved = approving;
+  if (!approving) pending.phraseTyped = false;
+  else if (phraseHit) pending.phraseTyped = true;
 }
 
 export const FIX_NOT_APPROVED = "The person's reply did not clearly approve the fix (it needs a plain yes, such as \"go ahead\", to this exact proposal). If they changed the fix or the count, make the first call again with the change and ask again; otherwise ask them to confirm or change it. Nothing was run.";

@@ -360,3 +360,14 @@ test("a reply that arrives while a confirm reads the inbox withdraws it", async 
   expect(resultText(await confirming)).toMatch(/did not clearly approve/);
   expect(fixPosts(seen).length).toBe(0);
 });
+
+test("a conditional yes does not unlock the confirm", async ($, on) => {
+  reset();
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.tool.run({ tool: TOOL, task: "Auth refactor", rounds: 2 });
+  await $.prompt.submit({ text: "Yes, after CI passes", origin: { kind: "composer" } });
+  await clock.settle();
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-1" }))).toMatch(/did not clearly approve/);
+  expect(fixPosts(seen).length).toBe(0);
+});

@@ -43,6 +43,7 @@ export interface Pair {
 }
 
 export interface Core {
+  edit?: number;
   entryId: string;
   side: "old" | "new";
   start: number;

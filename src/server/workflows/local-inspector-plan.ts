@@ -191,7 +191,7 @@ async function* pack(store: Inventory, frame: Frame, patch: string | undefined, 
             anchors = { ...anchors, [entry.id]: offset(first?.start ?? (span?.side === "new" ? start : 0)) };
           }
           const trial = (to: number) => {
-            const pieces = span ? [...ranges, core(entry.id, span.side, bytes, start, to, line)] : ranges;
+            const pieces = span ? [...ranges, { ...core(entry.id, span.side, bytes, start, to, line), edit: span.edit }] : ranges;
             const single = !n && entries.length === count && (!span || span === entry.ranges.at(-1)) && to === end;
             return frame.unit(store, n + 1, diff + append(to), entries, pieces, cap, anchors, single);
           };
@@ -272,7 +272,7 @@ function ownership(store: Inventory) {
         } else if (index === current.ranges.length) throw new InventoryGap("patch", id);
         while (unit.ranges[i]?.entryId === id) {
           const part = unit.ranges[i++]!, full = current.ranges[index];
-          if (!full || part.side !== full.side || part.start !== offset || part.end <= offset || part.end > full.end)
+          if (!full || part.side !== full.side || part.edit !== full.edit || part.start !== offset || part.end <= offset || part.end > full.end)
             throw new InventoryGap("patch", id);
           offset = part.end === full.end ? current.ranges[++index]?.start ?? 0 : part.end;
         }

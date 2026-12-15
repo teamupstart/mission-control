@@ -136,6 +136,18 @@ function submission(large: boolean, scenario: string) {
     git("add", ".");
     return submit(base);
   }
+  if (scenario.startsWith("packed-")) {
+    // The first unit fits addition A and the old side of replacement B.
+    // The new side of B must spill into a second unit.
+    const path = join(repo, "library.ts");
+    writeFileSync(join(repo, "caller.ts"), 'import "./library";\n');
+    writeFileSync(path, "unchanged();\n// " + "B".repeat(240) + "\n");
+    git("add", ".");
+    const base = git("commit-tree", git("write-tree"), "-m", "base");
+    writeFileSync(path, "// " + "A".repeat(80) + "\nunchanged();\n// " + "C".repeat(300) + "\n");
+    git("add", ".");
+    return submit(base);
+  }
   if (scenario === "independent-edits" || scenario === "replacement-conflict") {
     // Each 300-byte change fits alone. Context separates independent additions.
     const path = join(repo, "library.ts");
@@ -219,7 +231,7 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
       assert.equal(result.status, "cancelled");
     }
   }
-  for (const { id, anchor: { path, byte }, searches, edges } of assignment.items) {
+  for (const { id, anchor: { path, byte }, searches, edges, ranges } of assignment.items) {
     if (scenario === "unit-without-query") {
       verdict.items.push({ id, evidence: randomUUID(), assessment: "Checked", confirmed: [] });
       continue;
@@ -252,6 +264,7 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
     // The reader gives a separate handle per line. A context search gives one
     // multi-line handle for comparison with a fresh read in the next unit.
     const first = request.accounting.attempt === 1;
+    const edit = ranges?.[scenario === "packed-conflict" && first ? 1 : 0]?.[4] ?? 0;
     if (path === "deleted.ts" && assignment.role === "content" && request.accounting.attempt <= 2 &&
         ["consumer-overlap", "consumer-adjacent", "consumer-bytes", "consumer-mixed"].includes(scenario)) {
       const consumer = "survivor.ts";
@@ -266,7 +279,7 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
       assert.equal(hit.status, "ok");
       assert.equal(hit.items.length, 1);
       assert.equal(hit.items[0]!.path, consumer);
-      verdict.interactions.push({ source: id, consumer: hit.items[0]!.evidenceHandleId!,
+      verdict.interactions.push({ source: id, edit, consumer: hit.items[0]!.evidenceHandleId!,
         disposition: first ? "compatible" : "defect", reason: "Checked call site" });
       if (!first) verdict.findings.push(issue(path, "Surviving caller"));
     }
@@ -285,11 +298,11 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
       for (const hit of result.items) {
         // Both partitions see the same import through their required module search.
         // The second reviewer reports a defect where the first saw compatibility.
-        const caller = (hit.path === "caller.ts" && ["independent-edits", "replacement-conflict"].includes(scenario) && !first) ||
+        const caller = (hit.path === "caller.ts" && ["independent-edits", "replacement-conflict", "packed-edits", "packed-conflict"].includes(scenario) && !first) ||
           !scenario.startsWith("old-side-") && hit.path === "survivor.ts" && (query === "removedHelper" ||
           (scenario === "consumer-conflict" && request.accounting.attempt === 2));
         if (scenario === "false-clean" && caller) continue;
-        verdict.interactions.push({ source: id, consumer: hit.evidenceHandleId!,
+        verdict.interactions.push({ source: id, edit, consumer: hit.evidenceHandleId!,
           disposition: caller ? "defect" : "compatible",
           reason: scenario === "divided" ? "Checked consumer. ".repeat(25).trim() : "Checked consumer" });
         if (caller && !verdict.findings.length) verdict.findings.push(issue(path, "Surviving caller"));
@@ -342,10 +355,11 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
       assert.equal(found.status, "ok");
       assert.equal(found.items.length, 1);
       assert.equal(found.items[0]!.path, "survivor.ts");
-      verdict.interactions.push({ source: responsible.id, consumer: found.items[0]!.evidenceHandleId!,
+      verdict.interactions.push({ source: responsible.id, edit: responsible.ranges![0]![4], consumer: found.items[0]!.evidenceHandleId!,
         disposition: "defect", reason: "The second edit breaks the unchanged caller" });
       if (scenario === "nested-defect") verdict.interactions.push({
-        source: group.sources![0]!.sources![0]!.id, consumer: found.items[0]!.evidenceHandleId!,
+        source: group.sources![0]!.sources![0]!.id, edit: group.sources![0]!.sources![0]!.ranges![0]![4],
+        consumer: found.items[0]!.evidenceHandleId!,
         disposition: "compatible", reason: "The first edit preserves this caller's contract",
       });
       verdict.findings.push(issue(responsible.anchor.path, "Integration issue"));
@@ -691,7 +705,7 @@ for (const scenario of ["complete", "mismatch", "outside"]) {
     assert.equal(final.inspectorUnit?.role, "integration", attempt.error ?? "");
     const expected = launches.filter(r => r.inspectorUnit?.role === "content").flatMap(r =>
       assignmentFor(r).items.flatMap(item => {
-        const { ranges } = item as Assignment & { ranges: [string, number, number, string][] };
+        const ranges = item.ranges!;
         return ranges.filter(([side]) => side === "old").map(([, start, end, digest]) => ({ path: item.anchor.path, start, end, digest }));
       }));
     assert.ok(expected.some(r => r.path === "deleted.ts" && r.start > 0));
@@ -735,8 +749,8 @@ for (const scenario of ["crlf-translated", "crlf-unconverted"]) {
     const { attempt, launches, op, match, store } = await exercise(scenario);
     assert.equal(launches.length, 1, attempt.error ?? "");
     const request = launches[0]!;
-    const item = assignmentFor(request).items[0] as Assignment & { ranges: [string, number, number, string][] };
-    assert.equal(item.ranges.find(([side]) => side === "new")![1], Buffer.byteLength("α\n"));
+    const item = assignmentFor(request).items[0]!;
+    assert.equal(item.ranges!.find(([side]) => side === "new")![1], Buffer.byteLength("α\n"));
     assert.deepEqual(item.anchor, { path: "later.txt", byte: Buffer.byteLength("α\r\n") });
     const handle = store.inspectorAudits(request.workloadId).find(a => a.operation === "read")!.handles[0]!;
     assert.equal(handle.range.kind, "byte");
@@ -1133,19 +1147,53 @@ for (const [scenario, ranges] of [
   });
 }
 
-test("independent edits in one file can disagree about the same caller and publish the real finding", async () => {
-  const { attempt, op, launches, replies, store, runId, match, artifacts } = await exercise("independent-edits", true);
-  assert.deepEqual(launches.map(r => r.inspectorUnit?.role), ["content", "content", "integration"], attempt.error ?? "");
-  assert.deepEqual(replies.slice(0, 2).map(r => r.interactions.map(i => i.disposition)), [["compatible"], ["defect"]]);
-  assert.deepEqual(launches.slice(0, 2).map(r => store.inspectorAudits(r.workloadId)
-    .flatMap(a => a.handles).find(h => h.path === "caller.ts")?.range), [lines(1, 2), lines(1, 2)]);
-  assert.equal(op?.state, "accepted");
-  assert.equal(op?.gap_json, null);
-  assert.equal(attempt.state, "completed");
-  assert.equal(WorkflowCheckOutcomeSchema.parse(attempt.output).status, "failed");
-  const retained = artifacts.listForAttempt(attempt.id).find(a => a.kind === "findings")!;
-  assert.deepEqual(artifacts.readLocalInspectorFindings(runId, attempt.id, retained.id).map(f => f.path), ["library.ts"]);
-  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+for (const scenario of ["independent-edits", "packed-edits"]) {
+  test(`${scenario}: independent edits in one file can disagree about the same caller and publish the real finding`, async () => {
+    const { attempt, op, launches, replies, store, runId, match, artifacts } = await exercise(scenario, true);
+    assert.deepEqual(launches.map(r => r.inspectorUnit?.role), ["content", "content", "integration"], attempt.error ?? "");
+    assert.deepEqual(replies.slice(0, 2).map(r => r.interactions.map(i => i.disposition)), [["compatible"], ["defect"]]);
+    assert.deepEqual(launches.slice(0, 2).map(r => store.inspectorAudits(r.workloadId)
+      .flatMap(a => a.handles).find(h => h.path === "caller.ts")?.range), [lines(1, 2), lines(1, 2)]);
+    if (scenario === "packed-edits") {
+      const [first, second] = launches.map(assignmentFor);
+      const context = Buffer.byteLength("unchanged();\n");
+      assert.deepEqual([first!, second!].map(unit => unit.items[0]!.ranges!.map(([side, , , , edit]) => [side, edit])),
+        [[["new", 0], ["old", context]], [["new", context]]]);
+      const integration = assignmentFor(launches[2]!);
+      const edges = integration.items.flatMap(item => item.edges!) as { id: string; assignmentId: string; edit: number; disposition: string }[];
+      assert.deepEqual(edges.map(e => [e.assignmentId, e.edit, e.disposition]), [
+        [first!.items[0]!.id, 0, "compatible"], [second!.items[0]!.id, context, "defect"],
+      ]);
+      assert.deepEqual(integration.items.map(i => i.sources![0]!.ranges), [first!.items[0]!.ranges, second!.items[0]!.ranges]);
+
+      const request = launches[0]!, reply = replies[0]!, link = reply.interactions[0]!;
+      const verify = (interactions: InspectorUnit["interactions"]) => verifyInspectorUnit({
+        unit: first!.unitId, items: first!.items, call: request.workloadId, attempt: attempt.id, snapshot: request.artifact.digest,
+        audits: store.inspectorAudits(request.workloadId), prior: [], changed: new Set(["library.ts"]),
+        raw: JSON.stringify({ ...reply, interactions }),
+      });
+      assert.throws(() => verify([{ ...link, edit: context + 1 }]), { code: "interaction" });
+      const both = verify([link, { ...link, edit: context }]).edges;
+      assert.notEqual(both[0]!.id, both[1]!.id);
+    }
+    assert.equal(op?.state, "accepted");
+    assert.equal(op?.gap_json, null);
+    assert.equal(attempt.state, "completed");
+    assert.equal(WorkflowCheckOutcomeSchema.parse(attempt.output).status, "failed");
+    const retained = artifacts.listForAttempt(attempt.id).find(a => a.kind === "findings")!;
+    assert.deepEqual(artifacts.readLocalInspectorFindings(runId, attempt.id, retained.id).map(f => f.path), ["library.ts"]);
+    assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+    assert.equal(match.kind, "none");
+  });
+}
+
+test("packed edits still conflict when both dispositions concern the same replacement", async () => {
+  const { op, launches, replies, match } = await exercise("packed-conflict", true);
+  assert.equal(launches.length, 2);
+  const context = Buffer.byteLength("unchanged();\n");
+  assert.deepEqual(replies.map(r => r.interactions[0]!.edit), [context, context]);
+  assert.equal(JSON.parse(String(op?.gap_json)).code, "conflict");
+  assert.equal(op?.aggregate_json, null);
   assert.equal(match.kind, "none");
 });
 
@@ -1186,7 +1234,7 @@ test("integration maps each inherited interaction to the exact nested assignment
     const request = launches[index]!;
     assert.equal(request.inspectorUnit!.role, "content");
     const link = replies[index]!.interactions[0]!;
-    const edge = parent.edges.find(e => e.id === digest([child.id, link.source, link.consumer]))!;
+    const edge = parent.edges.find(e => e.id === digest([child.id, link.source, link.edit, link.consumer]))!;
     assert.equal(edge.path, "survivor.ts");
     assert.deepEqual(edge.range, lines(1, 2));
     assert.equal(edge.assignmentId, link.source);

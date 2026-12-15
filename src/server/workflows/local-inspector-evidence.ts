@@ -72,11 +72,13 @@ export function verifyInspectorUnit(input: {
     if (pending.size) throw new ReviewGap(code, unit, [...pending].map(([hash, operations]) => ({ hash, operations })));
   }
 
-  const reported = new Set<string>();
+  const reported = new Map<string, Set<number>>();
   for (const link of reply.interactions) {
     const key = link.source + link.consumer;
-    if (reported.has(key)) throw new ReviewGap("duplicate", link.source);
-    reported.add(key);
+    const edits = reported.get(key) ?? new Set<number>();
+    if (edits.has(link.edit)) throw new ReviewGap("duplicate", link.source);
+    edits.add(link.edit);
+    reported.set(key, edits);
   }
   for (const { id, evidence, confirmed } of reply.items) {
     const item = assigned.get(id);
@@ -103,13 +105,16 @@ export function verifyInspectorUnit(input: {
     .flatMap(a => a.handles.map(h => h.evidenceHandleId)));
   // Top-level receipts own confirmations and anchors. Only their verified
   // content leaves identify a particular edit for a newly discovered link.
-  const sources = new Map<string, Anchor>();
+  const sources = new Map<string, { path: string; edits: Set<number> }>();
   function indexSource(item: Source) {
     if (item.sources) {
       for (const child of item.sources) indexSource(child);
     } else {
       if (sources.has(item.id)) throw new ReviewGap("assignment", item.id);
-      sources.set(item.id, item.anchor);
+      if (!item.ranges) return;
+      // An empty or mode-only file has one implicit edit and no byte ranges.
+      const edits = item.ranges.length ? item.ranges.map(range => range[4]) : [0];
+      sources.set(item.id, { path: item.anchor.path, edits: new Set(edits) });
     }
   }
   for (const item of items) indexSource(item);
@@ -117,7 +122,7 @@ export function verifyInspectorUnit(input: {
     const source = sources.get(link.source);
     const query = audits.find(a => a.handles.some(h => h.evidenceHandleId === link.consumer));
     const handle = query?.handles.find(h => h.evidenceHandleId === link.consumer);
-    if (!source || !handle || handle.range.kind === "diff" ||
+    if (!source?.edits.has(link.edit) || !handle || handle.range.kind === "diff" ||
         (query?.operation !== "search" && query?.readLayer !== "worktree") || !approvedPath(handle.path))
       throw new ReviewGap("interaction", link.source);
     // Coverage is per hit. A hit remains evidence for other distinct source links.
@@ -125,7 +130,8 @@ export function verifyInspectorUnit(input: {
     if (link.disposition === "uncertain") throw new ReviewGap("uncertain", link.source, link);
     if (link.disposition === "defect" && !reply.findings.some(f => f.path === source.path || f.path === handle.path))
       throw new ReviewGap("unsupported_defect", link.source);
-    return { id: digest([unit, link.source, link.consumer]), assignmentId: link.source, source: source.path,
+    return { id: digest([unit, link.source, link.edit, link.consumer]), assignmentId: link.source,
+      edit: link.edit, source: source.path,
       path: handle.path, range: handle.range, disposition: link.disposition, reason: link.reason };
   });
   if (discovered.size) throw new ReviewGap("missing_consumer", unit, [...discovered].slice(0, 16));

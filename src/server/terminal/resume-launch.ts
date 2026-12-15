@@ -63,7 +63,7 @@ export async function launchPreparedResume<T>(
     // checkout and grants reserved across submission as well.
     const guarded = input.mode === "guarded-episode";
     using checkout = guarded
-      ? reserveWorktreeUse([prepared.cwd, ...(prepared.extraDirs ?? [])]) : null;
+      ? reserveWorktreeUse([prepared.cwd], prepared.extraDirs ?? []) : null;
     if (guarded && !checkout) throw new Error("Automatic cleanup currently owns this checkout");
     if (guarded && !input.authorizeSubmission()) throw new Error("Episode launch was cancelled");
     attempted = true;

@@ -231,8 +231,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` off.
   // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
   // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
+  // Automatic worktree cleanup adds GET /api/worktrees/automatic-cleanup/held, which answers 404
+  // with `automatic-worktree-cleanup` off, and POST /api/worktrees/automatic-cleanup/{run,held/:id/restore},
+  // which refuse a request that is not a trusted loopback JSON request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 610);
+  assert.equal(others.length, 613);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -243,7 +246,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The oracle pins Voice off for stable listener state. GET /api/feature-flags reflects that
   // override. The default-on spoken replies flag exposes the two speaker routes and /mcp/spoken-reply.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "1e443f0efbd74e9d1a6911d57a81b58e9ac69e429067b3923ae142e33bfa7daf");
+    "02ac214a3340e4276aed8c301ecc0f0ce23147b4b157fb3efe3efcbfe85b721e");
 });
 
 function sourceFiles(dir: string): string[] {

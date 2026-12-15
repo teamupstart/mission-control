@@ -1,6 +1,8 @@
 import type { ResidentProfileOverridesView } from "../../src/shared/resident-overrides.ts";
-import { COPILOT_PROFILE_ID, copilotRegion, daemonApi, evidence, startCopilot, waitForCopilotIdle } from "../fixtures/copilot.ts";
+import type { ReviewItem } from "../../src/shared/types.ts";
+import { COPILOT_PROFILE_ID, copilotRegion, daemonApi, evidence, setUiConfig, startCopilot, waitForCopilotIdle } from "../fixtures/copilot.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 // Copilot acting for you (Phase 5 of `docs/plans/copilot/`). On a person's turn Copilot creates a
@@ -28,6 +30,110 @@ async function send(console: import("@playwright/test").Locator, text: string) {
   await box.fill(text);
   await box.press("Enter");
 }
+
+test("Copilot's filed questions reach the Inbox, can be replaced and wake it with the operator's answer", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await daemonApi(daemon, "/api/feature-flags", { kind: "flag", id: "inbox-title-bar", enabled: true }, "PUT");
+  await setUiConfig(page, daemon, { residentPlacement: "drawer", residentDrawerPinned: false, layout: "board" });
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  const console = await openConsole(page);
+  const question = "Which additional voice phrases should select an option?";
+  const options = [{ label: "Use option numbers" }, { label: "Use option names" }];
+  const openQuestions = async () => (await daemonApi<ReviewItem[]>(daemon, "/api/reviews"))
+    .filter((review) => review.sessionId === live.sessionId && review.status === "pending");
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  const inboxMark = (count: number) => page.getByRole("button", { name: new RegExp(`^Inbox, ${count} to answer`) });
+
+  await send(console, CALL("request_input", { question, options }));
+  await expect(console.getByText(/request_input answered: Filed, not answered/)).toBeVisible();
+  const [original] = await openQuestions();
+  expect(original).toMatchObject({ title: question, waitMode: "message" });
+  expect(original?.snooze).toBeFalsy();
+
+  // Copilot lives outside the fleet. Its live review event must still update the Inbox.
+  await expect(page.locator(".board-col", { hasText: "Copilot" })).toHaveCount(0);
+  await expect(inboxMark(1)).toBeVisible();
+  await console.getByRole("button", { name: "Close Copilot" }).click();
+  await inboxMark(1).click();
+  await expect(inbox.getByRole("radio", { name: "Use option numbers" })).toBeVisible();
+  await expectContentClearsBorder(inbox);
+
+  // The resident can be paused between turns. The same pending question must change tone
+  // even though the fleet has no Copilot row to supply its pause state.
+  await waitForCopilotIdle(daemon, live.sessionId);
+  await expect(inbox.getByText("Still working", { exact: true })).toBeVisible();
+  await expect(inboxMark(1)).toHaveAccessibleName(/0 blocking, 1 still working/);
+  await daemonApi(daemon, `/api/residents/runs/${live.runId}/pause`, {});
+  await expect(inboxMark(1)).toHaveAccessibleName(/1 blocking, 0 still working/);
+  await expect(inbox.getByText("Stopped, waiting on this answer", { exact: true })).toBeVisible();
+  await expect(inbox.getByRole("radio", { name: "Use option numbers" })).toBeEnabled();
+  await expect.poll(async () => (await openQuestions()).map((review) => review.id)).toEqual([original!.id]);
+  await capture(inbox, "copilot-question-paused");
+  await daemonApi(daemon, `/api/residents/runs/${live.runId}/resume`, {});
+  await expect(inboxMark(1)).toHaveAccessibleName(/0 blocking, 1 still working/);
+
+  await inbox.getByRole("button", { name: "Open session" }).click();
+  await expect(console).toBeVisible();
+  await expect(inbox).toBeHidden();
+
+  await waitForCopilotIdle(daemon, live.sessionId);
+  await send(console, CALL("request_input", {
+    question, context: "Revised choices for voice selection.",
+    options: [options[0], { label: "Use exact option labels" }],
+  }));
+  await expect(inboxMark(2)).toBeVisible();
+  const [replacement] = (await openQuestions()).filter((review) => review.id !== original!.id);
+  expect(replacement).toMatchObject({ title: question, waitMode: "message" });
+  await inboxMark(2).click();
+  const questions = inbox.getByRole("group", { name: "Questions from agents" });
+  await expect(questions.getByRole("option", { name: /^Copilot .*Question · 1 of 2$/ })).toBeVisible();
+  await questions.getByRole("option", { name: /^Copilot .*Question · 2 of 2$/ }).click();
+  await expect(inbox.getByRole("radio", { name: "Use exact option labels" })).toBeVisible();
+  await inbox.getByRole("button", { name: "Open session" }).click();
+
+  await waitForCopilotIdle(daemon, live.sessionId);
+  await send(console, CALL("withdraw_question", { id: original!.id, reason: "The operator asked for revised choices." }));
+  await expect(console.getByText(/withdraw_question answered:.*withdrawn/)).toBeVisible();
+  await expect.poll(async () => (await openQuestions()).map((review) => review.id)).toEqual([replacement!.id]);
+  await inboxMark(1).click();
+  await expect(inbox.getByRole("radio", { name: "Use exact option labels" })).toBeVisible();
+  await expect(inbox.getByRole("radio", { name: "Use option names" })).toHaveCount(0);
+  await page.reload();
+  await inboxMark(1).click();
+  await expect(inbox.getByRole("radio", { name: "Use exact option labels" })).toBeVisible();
+  await capture(inbox, "copilot-question-in-inbox");
+
+  await inbox.getByRole("button", { name: "Remind me later…" }).click();
+  const reminder = inbox.getByRole("group", { name: "Remind me later" });
+  await reminder.getByRole("button", { name: /^Remind me (at|tomorrow)/ }).click();
+  await expect(inboxMark(0)).toHaveAccessibleName(/1 snoozed/);
+  await inbox.getByRole("tab", { name: /^Snoozed 1$/ }).click();
+  const snoozed = inbox.getByRole("region", { name: `Snoozed: ${question}` });
+  await expect(snoozed.getByText("Copilot", { exact: true })).toBeVisible();
+  await expect.poll(async () => (await daemonApi<ReviewItem[]>(daemon, "/api/reviews"))
+    .find((review) => review.id === replacement!.id)?.status).toBe("snoozed");
+  await capture(inbox, "copilot-question-snoozed");
+  await snoozed.getByRole("button", { name: "Answer now" }).click();
+  await expect(inboxMark(1)).toBeVisible();
+  await expect(inbox.getByRole("tab", { name: /^Snoozed 0$/ })).toBeVisible();
+  await inbox.getByRole("tab", { name: /^To answer 1$/ }).click();
+  await expect(inbox.getByRole("radio", { name: "Use exact option labels" })).toBeVisible();
+  await expect.poll(async () => (await openQuestions()).map((review) => review.id)).toEqual([replacement!.id]);
+
+  await inbox.getByRole("radio", { name: "Use exact option labels" }).check();
+  await inbox.getByRole("button", { name: /^Submit/ }).click();
+  await expect.poll(openQuestions).toEqual([]);
+  await expect(inboxMark(1)).toHaveCount(0);
+  await expect.poll(async () => {
+    const transcript = await daemonApi<{ messages: Array<{ role: string; text?: string }> }>(
+      daemon, `/api/sessions/${encodeURIComponent(live.sessionId)}/transcript?turns=10`,
+    );
+    return transcript.messages.some((message) => message.role === "user"
+      && (message.text ?? "").includes(question) && (message.text ?? "").includes("Use exact option labels"));
+  }).toBe(true);
+});
 
 test("asked to schedule work, Copilot creates the task with no confirmation and it is next up on the backlog", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);

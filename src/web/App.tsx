@@ -488,8 +488,8 @@ export function App(): React.JSX.Element {
     latestSessionTransfer,
   } = useEventStream();
   // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
-  // left out of every fleet surface - the Board, the counts, the inbox and its Did not start rows,
-  // the palette - and only the Residents page, which is handed `streamSessions`, draws its run.
+  // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox joins questions against
+  // `streamSessions`, which also feeds the Residents page and Copilot's console.
   // The mark is the task's own (`Task.systemResident`), so it outlives the run.
   const systemResidentTaskIds = useMemo(
     () => new Set(streamTasks.filter((task) => task.systemResident).map((task) => task.id)),
@@ -3544,7 +3544,7 @@ export function App(): React.JSX.Element {
    * questions read as stopped on every surface (`questionAgentStatus`). Components read it from
    * `PausedResidentsContext`; the review chord is handed it through `residentKeysRef`.
    */
-  const pausedResidents = useMemo(() => pausedResidentSessionIds(residentRuns, sessions), [residentRuns, sessions]);
+  const pausedResidents = useMemo(() => pausedResidentSessionIds(residentRuns, streamSessions), [residentRuns, streamSessions]);
   /**
    * What the global key handler needs about residents, read through a ref so the listener does
    * not re-subscribe on every resident or drawer change.
@@ -3647,24 +3647,9 @@ export function App(): React.JSX.Element {
   // Every pause control reads this one fold (`lib/fleet-pause.ts`), so the title bar, the
   // cards and the console cannot count paused sessions differently.
   const fleetPause = useMemo(() => fleetPauseView(sessions, pauseState), [sessions, pauseState]);
-  // What the attention fold answers from, deliberately NARROWER than `pendingReviews`.
-  //
-  // An inbox row is a thing to act on, and a review whose session is gone has nothing left to
-  // answer: it used to leave the topbar counting a question whose only entry point set
-  // `reviewSessionId` to an id `sessions.find` never matched, so the click silently did
-  // nothing. The daemon settles those now (`ReviewManager`'s two eviction halves), which is the
-  // real fix; this is what keeps the count and what opens under it answering the same question
-  // by construction, including in the seconds after a restart before the first discovery sweep
-  // has said which agents are still out there. `pendingReviews` itself stays whole: Foreman's
-  // draft-staleness check asks whether a review was RESOLVED, which is a different question
-  // from whether its agent is still around to hear the answer.
-  const answerableReviews = useMemo(() => {
-    const live = new Set(sessions.map((s) => s.id));
-    return pendingReviews.filter((r) => live.has(r.sessionId));
-  }, [pendingReviews, sessions]);
   // Questions parked with "Remind me later", for the inbox's Snoozed section and the topbar's
   // `snoozed` segment - one list, so the figure and what opens under it cannot disagree.
-  const snoozed = useMemo(() => snoozedQuestions(reviews, sessions), [reviews, sessions]);
+  const snoozed = useMemo(() => snoozedQuestions(reviews, streamSessions), [reviews, streamSessions]);
 
   // Live schedule names by id, so a generated task's provenance mark reads "Scheduled by
   // <name>" without every renderer re-deriving it. Archived schedules leave the live
@@ -3716,7 +3701,8 @@ export function App(): React.JSX.Element {
         ? null
         : {
             sessions,
-            reviews: answerableReviews,
+            reviewSessions: streamSessions,
+            reviews: pendingReviews,
             residentRuns,
             ensembles: ensembleSummaries,
             pipelineRuns,
@@ -3744,7 +3730,8 @@ export function App(): React.JSX.Element {
           },
     [
       sessions,
-      answerableReviews,
+      streamSessions,
+      pendingReviews,
       stalls,
       stalledDrawn,
       ensembleSummaries,
@@ -6534,7 +6521,10 @@ export function App(): React.JSX.Element {
                   onDismiss={attentionDismissals.dismiss}
                   onClose={() => setInbox(null)}
                   onOpenEnsemble={openEnsembleRun}
-                  onOpenSession={focusSession}
+                  onOpenSession={(sessionId) => {
+                    if (sessionId === copilotSession?.id) openCopilotConsole();
+                    else focusSession(sessionId);
+                  }}
                   onOpenPipelineCommission={openPipelineCommission}
                   onShowLaunchFailure={showLaunchFailure}
                   onComplete={setCompleteSessionId}

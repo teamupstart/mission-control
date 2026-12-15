@@ -1,5 +1,5 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -934,6 +934,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["pool", "capacity", "setup", "argv", "repository", "disable", "recovery", "diff", "restore"],
     kind: "jump",
     backup: backupDomains("worktrees"),
+  },
+  {
+    id: "worktree-automatic-cleanup",
+    label: "Automatic worktree cleanup",
+    description: "Whether the background sweep acts, only reports (Dry run) or is off, how long removed leftovers stay restorable, and what the last sweep reclaimed and skipped.",
+    category: "worktrees",
+    anchor: "worktrees/automatic-cleanup",
+    keywords: ["sweep", "cleanup", "dry run", "holding", "restore", "reclaim", "disk", "retention", "leftover", "lease"],
+    kind: "jump",
+    backup: backupDomains("worktrees"),
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
   },
   {
     id: "native-worktree-pools",

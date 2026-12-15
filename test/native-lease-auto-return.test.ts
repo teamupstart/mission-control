@@ -17,6 +17,8 @@ const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
 const { closeDb, getTaskWorktreeRetention } = await import("../src/server/db.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+const { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const {
   createDaemonRetentionObserver, subscribeNativeLeaseReturns, backgroundWorktreeRetentionStatus, RETENTION_WINDOW_MS: WEEK,
 } = await import("../src/server/task-worktree-retention.ts");
@@ -395,6 +397,36 @@ test("after the window, unpublished commits on a named branch go back and the br
   assert.equal(gitIn(w.clone, "rev-parse", w.branch), unpublished, "the branch still points at the unpublished commit");
 });
 
+// With automatic worktree cleanup on, the window no longer forces a return over work that fails
+// the sweep's proofs: local work or a local-only commit holds the slot, and the reason is
+// reported. With the preview off (the tests above), retention archives and resets as before.
+test("with automatic worktree cleanup on, a slot with local work or a local-only commit is held at its deadline, not reset", async (t) => {
+  enable(t);
+  overrideFeatureFlag(t, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, true);
+  const leaveUnpublished = (path: string) => {
+    writeFileSync(join(path, "kept.txt"), "work\n");
+    gitIn(path, "add", "kept.txt");
+    gitIn(path, "commit", "-qm", "local only");
+  };
+  for (const [label, leave, reason] of [
+    ["local work", leaveLocalWork, /uncommitted|untracked|tracked changes/],
+    ["a local-only commit", leaveUnpublished, /unpublished|not published|pushed/],
+  ] as const) {
+    const w = world(t, { prepare: warm, leave });
+    const pass = await w.runToDeadline();
+    assert.deepEqual(pass.cleanups, {}, label);
+    assert.deepEqual(w.state.teardowns, [], `${label}: nothing was reset`);
+    assert.deepEqual(w.state.preserved, [], `${label}: nothing was archived`);
+    assert.ok(w.task().worktreePath, `${label}: the task still holds its slot`);
+    assert.match(w.row()?.lastError ?? "", reason, `${label}: ${w.row()?.lastError}`);
+    assert.ok(existsSync(join(w.path, label === "local work" ? "docs/reports/scout.md" : "kept.txt")), `${label}: the work is in place`);
+  }
+  // A clean, published slot still goes back with the preview on, at its first observation.
+  const clean = world(t, { prepare: warm });
+  assert.deepEqual((await clean.observer.runPass()).cleanups, { reclaimed: 1 });
+  assert.deepEqual(clean.state.teardowns, [clean.id]);
+});
+
 test("after the window, unpublished commits on a detached HEAD are held rather than orphaned", async (t) => {
   enable(t);
   const w = world(t, {
@@ -519,6 +551,55 @@ test("quarantine cleanup schedules task updates without rescheduling its own sum
   assert.deepEqual(scopes, [task.id]);
   registry.upsertTask({ ...task, completedAt: Date.now() });
   assert.deepEqual(scopes, [task.id, task.id]);
+});
+
+test("an automatic cleanup sweep's own summary never schedules another sweep", t => {
+  const registry = new Registry();
+  const scopes: Array<string | null | undefined> = [];
+  t.after(subscribeNativeLeaseReturns(registry, { nudge: (_, scope) => scopes.push(scope) }));
+  registry.emitWorktreesChanged("automatic_cleanup");
+  assert.deepEqual(scopes, [], "the sweep's summary is not a change to answer");
+  registry.emitWorktreesChanged();
+  assert.deepEqual(scopes, [null], "any other worktree change still is");
+});
+
+test("a task that ends failed schedules the task-end sweep, as done and cancelled do", async (t) => {
+  const { TaskWorktreeRetentionObserver, defaultRetentionObserverDeps, RETENTION_NUDGE_DELAY_MS } =
+    await import("../src/server/task-worktree-retention.ts");
+  const registry = new Registry();
+  const triggers: string[] = [];
+  const nudges: Array<() => void> = [];
+  let swept = () => {};
+  const observer = new TaskWorktreeRetentionObserver({
+    ...defaultRetentionObserverDeps,
+    listTasks: () => registry.listTasks(),
+    listOrphans: () => [],
+    afterPass: async (_result, trigger) => { triggers.push(trigger); swept(); },
+    schedule: (fn, delay) => {
+      if (delay === RETENTION_NUDGE_DELAY_MS) nudges.push(fn);
+      return () => {};
+    },
+  });
+  t.after(() => observer.stop());
+  const started = new Promise<void>((resolve) => { swept = resolve; });
+  observer.start();
+  await started;
+  t.after(subscribeNativeLeaseReturns(registry, observer, () => true));
+
+  for (const status of ["running", "failed", "done", "cancelled"] as const) {
+    nudges.length = 0;
+    triggers.length = 0;
+    registry.upsertTask(mkTask({ id: `ends-${status}`, status, worktreePath: null, dispatchedAt: 1, completedAt: 1 }));
+    if (status === "running") {
+      assert.equal(nudges.length, 0, "a task still running ends nothing");
+      continue;
+    }
+    assert.equal(nudges.length, 1, `a task ending ${status} schedules a targeted pass`);
+    const ran = new Promise<void>((resolve) => { swept = resolve; });
+    nudges[0]!();
+    await ran;
+    assert.deepEqual(triggers, ["task-end"], `the pass for a task ending ${status} runs the sweep as a task end`);
+  }
 });
 
 test("in report-only mode the subscription is silent", () => {

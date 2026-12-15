@@ -72,7 +72,7 @@ and `parameters` using the dashboard's existing request body schema:
 
 | Actions | Target | Additional parameters |
 | --- | --- | --- |
-| `grant-rounds` | `runId` | `rounds` |
+| `grant-rounds` | `runId` | `rounds`; with `headless-mode` on only the operator's pick runs it, see [Recovery from a session](#recovery-from-a-session-preview) |
 | `cancel`, `prepare-pr` | `runId` | None |
 | `recheck-inspector` | `runId` | Optional `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
 | `retry` | `runId` | Optional `nodeAttemptId` |
@@ -849,9 +849,18 @@ checkout's Git HEAD and content tree. If either
 changes before a fresh review, stage a corrected candidate or reaffirm the same candidate under
 its original writing pin. The candidate and its checkout proof are saved together. Preflight
 validates the writing pin and assesses the exact title,
-body, and planned comment against the pinned instructions and task and repository requirements
-before Persona review. This content check runs even when all evidence claims map directly.
-Preflight reports draft changes needed for another review. If assessment is unavailable, an
+body, and planned comment against the pinned instructions, task-scoped operator decisions,
+session transcript, and repository requirements before Persona review. This content check runs
+even when all evidence claims map directly. When Preflight returns `needs_changes`, the run
+parks in `waiting_for_session` (`pull_request_draft_preflight`) rather than `capture_error`,
+delivers the actionable findings directly to the owning session, preserves and reuses eligible
+registered screenshots and evidence across same-round segments without spending a Persona repair
+round, and automatically recaptures and reruns Preflight once the session revises the staged
+draft, registers supporting evidence, or submits structured `contestations` for unsupported
+findings. Automatic Preflight repairs are bounded to 3 attempts; if unresolved after the retry
+limit, the run escalates to `blocked` (`pull_request_draft_preflight_exhausted`) with the latest
+findings and any author contestations. Genuine capture failures such as missing staged drafts,
+pin mismatches, or an unavailable assessment model remain distinct in `capture_error`, and an
 unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
 checkout needs no publication even if the author staged a candidate. An action with Pull Request
 completion asks the session to acknowledge the no-change result. Custom actions with a different
@@ -3107,7 +3116,22 @@ session with **Control other sessions**) is given `recoveryChoices`; a read-only
 without them.
 
 The session never invents a move: it can only run the request a choice carries. What each move
-does server-side, permissions and the set of moves are unchanged.
+does server-side and the set of moves are unchanged.
+
+**Repair round grants are the operator's (`headless-mode`).** With `headless-mode` on, the daemon
+refuses `grant-rounds` from `trigger_workflow_action` unless the operator chose that grant, whether
+the session owns the run or controls it through **Control other sessions**. The refusal (403,
+`grant_operator_only`) changes no budget and tells the agent to ask with `recoveryChoices.ask` or
+leave the run blocked for the operator's inbox. The grant runs only when an answered recovery
+question, answered by the operator and not by another session, picked the grant's label, the
+card is the daemon's own wording of the offer the run makes now (`recoveryChoices.ask` as
+`request_input` builds it, word for word, so an agent cannot word a card that shows the operator
+a different run or count), and the request is exactly the one the choice carries, count included. An
+answer to an earlier stop, or a different `rounds`, is refused; a retry of a grant the run already
+recorded still replays. This needs the recovery preview above, since without it no question names
+an offer. The dashboard, the inbox pane and confirmed chat grant as before, and every other action
+a session may run is unchanged. With `headless-mode` off, a session's grant behaves as it always
+did.
 
 ### Recovery from a headless client
 

@@ -670,12 +670,13 @@ The GitHub Inspector comment marker `mission-inspector:v1` is append-only becaus
 The GitHub Inspector owns recurring observation of adopted PRs. Its tick writes `observed_head_sha`,
 `observed_state` and `head_ref_name` onto the adoption ledger beside `head_sha`, which records
 the last completed review. The `pull_request` session action uses the observed columns to check
-whether the branch reached the PR before downstream stages read fresh evidence. When a settled
-Pull Request action has no matching proof, a branch-poll hint or manual recheck triggers a fresh
-lookup in the bound checkout. Both require a single open candidate on the intended base before
-verifying the delivered handoff's publication contract and writing the adoption and observation
-to the same ledger. A closure or conflicting head reported during verification keeps the
-original attempt waiting and preserves the reviewed submission.
+whether the branch reached the PR before downstream stages read fresh evidence. For a settled
+Pull Request action that still needs proof, `WorkflowManager` periodically retries discovery in the
+bound checkout's GitHub origin even when the branch poller has no candidate. A branch-poll hint or
+manual recheck can also prompt a lookup. The manager writes verified adoptions to the same ledger.
+A closure or conflicting head reported during verification keeps the original attempt waiting and
+preserves the reviewed submission. See the [Pull Request workflow guide](../workflows.md#pull-request-actions)
+for candidate selection, publication verification, and recheck eligibility.
 
 The review allowance recovery preview does a narrow, read-only GitHub ref check when an
 operator requests a grant. The transaction records the receipt and releases any backoff

@@ -912,11 +912,13 @@ continues only if exactly one targets the intended base. Before adopting a disco
 supplies by URL during the publication handoff, the daemon verifies the repository, source branch,
 intended base, and reviewed content. If the published commit differs from the bound checkout's HEAD,
 GitHub's tree for the exact PR head must match the reviewed tree.
-Transient GitHub failures leave the action waiting for another observation. In **Runs**, choose
-**Recheck pull request** to look for a new or reopened pull request without resending the
-instruction or starting another review. If a check is already in progress, the requested lookup
-follows it while the action is still waiting. The same recheck is available through
-`trigger_workflow_action` with `action: "retry"`.
+Transient GitHub failures leave the action waiting for another observation.
+
+**Recheck pull request** appears in **Runs** while the Pull Request action is **Awaiting PR**
+(`awaiting_pull_request`) and the run has an active session binding. The same conditions
+apply to `trigger_workflow_action` with `action: "retry"` for that action. A recheck looks for a
+new or reopened pull request in the original action attempt and review round. If a check is already
+in progress, the requested lookup follows it while the action is still waiting.
 
 A pull request URL on the session card is a lookup hint. The adoption ledger can establish
 publication before the poller fills in the session's PR details. For an already-adopted PR,

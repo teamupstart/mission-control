@@ -600,3 +600,18 @@ test("sectionFor falls back to the whole review when no heading names the decisi
   assert.equal(sectionFor(body, { id: "alpha", question: "Commit alpha?" }), "## alpha\nA text");
   assert.equal(sectionFor(body, { id: "gamma", question: "Commit gamma?" }), body);
 });
+
+test("a slug that is the start of another heading's slug never shows that other memory", async () => {
+  const { sectionFor } = await import("../src/modv2/hooks/inbox-form.ts");
+  const body = "## review-evidence-needs-the-pr\nLonger memory\n\n## review-evidence\nShorter memory";
+  assert.equal(sectionFor(body, { id: "review-evidence", question: "Commit it?" }), "## review-evidence\nShorter memory");
+  assert.equal(sectionFor(body, { id: "review-evidence-needs-the-pr", question: "Commit it?" }), "## review-evidence-needs-the-pr\nLonger memory");
+  const twice = "## alpha first\nOne\n\n## alpha second\nTwo";
+  assert.equal(sectionFor(twice, { id: "alpha", question: "Commit alpha?" }), twice, "an ambiguous heading shows the whole review");
+});
+
+test("an option's detail is drawn with the controls, so a choice is never made without it", () => {
+  const detailed = { ...RETRO_FORM, decisions: RETRO_FORM.decisions.map((d) => ({ ...d, options: d.options.map((o) => (o.id === "skip" ? { ...o, detail: "Nothing is written to the repository." } : o)) })) };
+  const lines = formView({}, detailed as typeof RETRO_FORM);
+  assert.ok(lines.some((l) => l.includes("Skip it: Nothing is written to the repository.")), lines.join("\n"));
+});

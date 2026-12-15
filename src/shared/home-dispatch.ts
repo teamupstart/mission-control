@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
+import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
 import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
@@ -455,7 +456,7 @@ export const HomeDispatchAnswerRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("chat_first"), ...AnswerTarget, ...AnswerCaller }),
   // Every decision of a form at once, for the version the person read (`pending.form.revisionHash`).
   z.object({ action: z.literal("answer_decisions"), ...AnswerTarget, ...AnswerCaller,
-    revisionHash: Text, answers: z.array(HomeDispatchDecisionAnswerSchema).min(1) }),
+    revisionHash: Text, answers: z.array(HomeDispatchDecisionAnswerSchema).min(1).max(PLAN_DECISION_LIMITS.decisions) }),
   z.object({ action: z.literal("dismiss_decisions"), ...AnswerTarget, ...AnswerCaller, revisionHash: Text }),
 ]);
 export type HomeDispatchAnswerRequest = z.infer<typeof HomeDispatchAnswerRequestSchema>;

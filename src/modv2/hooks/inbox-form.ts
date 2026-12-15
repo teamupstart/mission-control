@@ -78,6 +78,15 @@ export function answersToSend(form: HomeDispatchDecisionForm, answers: ReadonlyM
   });
 }
 
+/** Whether `text` holds `slug` as a whole word, not as the start or end of a longer slug. */
+function containsWhole(text: string, slug: string): boolean {
+  const word = (char: string | undefined): boolean => char !== undefined && /[\w-]/.test(char);
+  for (let at = text.indexOf(slug); at !== -1; at = text.indexOf(slug, at + 1)) {
+    if (!word(text[at - 1]) && !word(text[at + slug.length])) return true;
+  }
+  return false;
+}
+
 /**
  * The part of the review's body that belongs to one decision: the section under the heading that
  * names it (by the decision's id, which a retro sets to the memory's slug, or by its question),
@@ -95,7 +104,11 @@ export function sectionFor(body: string, decision: { id: string; question: strin
   });
   const id = decision.id.toLowerCase();
   const question = decision.question.toLowerCase();
-  const named = headings.find((h) => h.title.includes(id)) ?? headings.find((h) => h.title !== "" && question.includes(h.title));
+  // A whole slug only (`review-evidence` is not inside `review-evidence-needs-the-pr`), and exactly one
+  // heading: an ambiguous match shows the whole review rather than another memory's text.
+  const byId = headings.filter((h) => containsWhole(h.title, id));
+  const matches = byId.length > 0 ? byId : headings.filter((h) => h.title !== "" && h.title === question);
+  const named = matches.length === 1 ? matches[0] : undefined;
   if (!named) return body.trim();
   const next = headings.find((h) => h.index > named.index && h.level <= named.level);
   return lines.slice(named.index, next ? next.index : lines.length).join("\n").trim();
@@ -133,6 +146,11 @@ export function formNodes(
   // The decision's full text and evidence, never a summary: the person approves these words.
   for (const line of wrap(sectionFor(form.body, decision), width)) out.push(text([span(line, "plain")]));
   out.push(text([span("")]), ...wrap(decision.question, width).map((line) => text([span(line, "strong")])));
+
+  // What each choice means, in the review's own words, above the buttons that make it.
+  for (const option of decision.options) {
+    if (option.detail) out.push(...wrap(`${plain(option.label)}: ${option.detail}`, width).map((line) => text([span(line, "meta")])));
+  }
 
   decision.options.forEach((option) => {
     const chosen = answer?.option === option.id;

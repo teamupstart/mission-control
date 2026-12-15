@@ -850,6 +850,15 @@ test("a form needs every decision answered from its own options, and refuses a c
   assert.equal(row(review.id).status, "pending", "a refusal settles nothing");
 });
 
+test("more answers than a review can have decisions is refused at the schema, before the handler reads them", async () => {
+  const { h, taskId, review, form } = await retroForm("form-oversized");
+  const answers = Array.from({ length: 101 }, (_, i) => ({ decisionId: `d${i}`, option: "add" }));
+  const res = await answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form!.revisionHash, answers });
+  assert.equal(res.status, 400);
+  assert.doesNotMatch(await errorOf(res), /not one of this review's decisions/, "refused by the schema, not the handler");
+  assert.equal(row(review.id).status, "pending");
+});
+
 test("a form dismissed from the pane is a dismissal: nothing is answered", async () => {
   const { h, taskId, review, form } = await retroForm("form-dismiss");
   assert.equal((await answer(h, { action: "dismiss_decisions", taskId, reviewId: review.id, revisionHash: "f".repeat(64) })).status, 409);

@@ -212,6 +212,7 @@ function harness(probe: Probe = { present: true, signedOut: false, blockedUntil:
   const supervisor = {
     handleFor: (id: string) => registry.getSession(id)?.state === "idle" ? {} : null,
     taskLiveness: () => false,
+    reopening: () => false,
     requestStop: () => {},
     stop: async (id: string) => {
       stopped.push(id);
@@ -1494,6 +1495,10 @@ for (const change of ["none", "episode", "conversation", "directory", "session"]
   : `recovery retains the message and returns to primary when only the replacement ${change} changed`, async (t) => {
   const changed = change !== "none";
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  // An episode change is simulated by rewriting the work-episode row in place. With
+  // `managed-session-completion` on (the default) that would strand the session's managed episode
+  // on its old incarnation, which no production path does, so the episode case runs with it off.
+  if (change === "episode") overrideFeatureFlag(t, "managed-session-completion", false);
   const h = harness();
   const first = fallbackFor(h, sessionsView(h), true, { submit: () => ({ ok: false, error: "outbox unavailable" }) });
   const source = await launched(h, profile(h).id, "outbox-recovery");
@@ -1884,9 +1889,12 @@ for (const mode of ["control", "read", "revoked"] as const) test(`scoped opening
   }
 });
 
-for (const mode of ["control", "read", "absent", "revoked", "menu", "menu-read"] as const) {
-  test(`real resident move and return preserve ${mode} scope and close only predecessors`, async (t) => {
+// Both ways a completion closes the predecessor: a session closure row, or, with
+// `managed-session-completion` on (the default), the predecessor's managed episode ending.
+for (const managed of [true, false]) for (const mode of ["control", "read", "absent", "revoked", "menu", "menu-read"] as const) {
+  test(`real resident move and return preserve ${mode} scope and close only predecessors${managed ? "" : " (managed session completion off)"}`, async (t) => {
     overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+    overrideFeatureFlag(t, "managed-session-completion", managed);
     const h = harness();
     const view = sessionsView(h);
     const { fallback } = fallbackFor(h, view);
@@ -1914,7 +1922,11 @@ for (const mode of ["control", "read", "absent", "revoked", "menu", "menu-read"]
       const next = moved.result.run;
       const to = h.registry.getTask(next.taskId)!.sessionId!;
       assert.equal(h.registry.getTask(run.taskId)?.status, "done");
-      assert.equal(openDb().prepare("SELECT session_id FROM task_session_closures WHERE task_id = ?").get(run.taskId)?.session_id, from);
+      // An enrolled predecessor ends through its episode; any other through a closure row.
+      const episode = openDb().prepare("SELECT end_session_id, state FROM managed_episodes WHERE task_id = ?").get(run.taskId);
+      if (!managed) assert.equal(episode, undefined, "nothing enrolls with managed session completion off");
+      if (episode) assert.deepEqual({ ...episode }, { end_session_id: from, state: "ending" });
+      else assert.equal(openDb().prepare("SELECT session_id FROM task_session_closures WHERE task_id = ?").get(run.taskId)?.session_id, from);
       assert.equal(h.registry.getTask(next.taskId)?.status, "running");
       assert.equal(h.registry.sessionControlEnabled(from, "read"), false);
       assert.equal(h.registry.sessionControlEnabled(to, "read"), mode !== "absent" && mode !== "revoked");
@@ -2266,6 +2278,9 @@ test("all-native exhaustion preserves the request and read-only grant through a 
 
 test("a driver exhaustion retries a failed closure transaction without transferring authority early", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  // The failure is injected on the session closure row, the path a completion takes when the
+  // session has no managed episode; `managed-session-completion` is on by default, so it is off here.
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const h = harness();
   const view = sessionsView(h);
   const { completed } = fallbackFor(h, { ...view, registry: h.registry });
@@ -2772,6 +2787,10 @@ for (const path of ["wake", "restart", "revoked", "interrupted retry", "refused 
 for (const change of ["episode", "conversation", "directory"]) for (const newer of [false, true]) {
   test(`return retains unanswered text after a source ${change} change across restart${newer ? " with a new request" : ""}`, async t => {
     overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+    // An episode change is simulated by rewriting the work-episode row in place. With
+    // `managed-session-completion` on (the default) that would strand the session's managed episode
+    // on its old incarnation, which no production path does, so the episode case runs with it off.
+    if (change === "episode") overrideFeatureFlag(t, "managed-session-completion", false);
     const h = harness();
     const view = sessionsView(h);
     const first = fallbackFor(h, view);
@@ -2879,6 +2898,10 @@ for (const change of ["conversation", "directory"]) for (const exhausted of [fal
 
 for (const path of ["read", "revoked", "interrupted", "changed episode"]) test(`later exhaustion retries a refused fallback takeover with ${path} grant handoff`, async t => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  // An episode change is simulated by rewriting the work-episode row in place. With
+  // `managed-session-completion` on (the default) that would strand the session's managed episode
+  // on its old incarnation, which no production path does, so the episode case runs with it off.
+  if (path === "changed episode") overrideFeatureFlag(t, "managed-session-completion", false);
   let h = harness();
   const view = sessionsView(h);
   let active = fallbackFor(h, view);

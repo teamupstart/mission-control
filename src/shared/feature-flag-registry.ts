@@ -251,7 +251,7 @@ export const FEATURE_FLAGS = [
     id: "managed-session-completion",
     label: "Managed session completion",
     description: "Keep managed conversations recoverable until you explicitly complete them.",
-    stage: "preview", optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can change the lifecycle of new sessions.",
     keywords: ["session", "complete", "resume", "checkout"],
   },

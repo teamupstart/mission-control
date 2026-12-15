@@ -2627,7 +2627,12 @@ test("a deferral interrupted by shutdown is not counted toward the bound", async
   }
 });
 
-test("a resume that goes through starts the count of deferrals over", async () => {
+test("a resume that goes through starts the count of deferrals over", async (t) => {
+  // Deferral counting for an ordinary SDK session. With `managed-session-completion` on (the
+  // default), the confirmed resume enrolls the session, and the simulated restart below would
+  // leave it in Session history instead of deferring it, which sdk-unexpected-end.test.ts covers.
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const id = "sdk:resume-decisions-reset";
   upsertSdkSession({
     id,

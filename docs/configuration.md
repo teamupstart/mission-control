@@ -872,6 +872,26 @@ or no value, is the normal behavior.
 See [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for deadline
 recomputation, grace periods, and the destructive cleanup boundary.
 
+### Automatic worktree cleanup
+
+While the [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview)
+preview is on, **Settings > Worktrees > Automatic cleanup** stores `worktrees.automaticCleanup` in
+the same daemon-owned configuration:
+
+- `mode` is `on` (the default), `dry-run` or `off`.
+- `pauseRetention` is the operator's answer to whether Dry run and Off also pause task worktree
+  retention's returns. It starts `null`, unanswered, and `mode` cannot be `dry-run` or `off`
+  while it is: a write that would make it so is refused. `true` makes Dry run and Off select
+  report-only retention as well. `false` leaves retention on its own policy and its
+  `MISSION_WORKTREE_CLEANUP_PREVIEW` brake. `null` can be written back only while the mode is
+  `on`.
+- `holdDays` is how long a removed checkout or leftover stays in the holding area before it is purged. It
+  defaults to **3 days** and accepts whole days from **1 to 30**.
+
+A damaged stored value falls back to these defaults. The dashboard and `mission_settings` share
+validation and persistence. A patch that names one field keeps the others. The bounded run history
+behind the summary is operational state (`worktrees.sweep`) and is not part of a settings backup.
+
 ### Recovery diff retention
 
 **Settings > Worktrees > Recovery diffs** stores `worktrees.recoveryDiffRetentionDays` in the

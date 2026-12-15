@@ -2,8 +2,9 @@ import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction,
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
 import { CheckLeaseStore } from "./workflows/check-lease.ts";
+import { checkoutUseBlocker } from "./worktrees/checkout-use.ts";
 import {
-  noteWorktreeUse, onWorktreeUse, reserveWorktreeCleanup, worktreeCleanupReserved, worktreePathsOverlap, worktreeUseReserved,
+  noteWorktreeUse, onWorktreeUse, reserveWorktreeCleanup, worktreeCleanupReserved, worktreeUseReservedIn, worktreeUseTouches,
 } from "./worktrees/use-reservation.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { selectPinChangeDependencies } from "./plans/pin-change.ts";
@@ -1289,6 +1290,18 @@ export interface TaskPause extends PauseRelease {
  * remove from the list. The registry is the single store; this class is the
  * policy layer routes call into - the task analog of ReviewManager.
  */
+/**
+ * Automatic worktree cleanup's holding area, as retention's removals use it: a registered
+ * disposable checkout moves with Git, an orphaned one Git no longer knows as a plain folder.
+ */
+export interface CheckoutHolding {
+  enabled: () => boolean;
+  /** `beforeMove` is the caller's last proof, run at the move itself; a reason refuses it. */
+  hold: (path: string, repoRoot: string, beforeMove: () => Promise<string | null>) => Promise<void>;
+  /** `beforeMove` is the remover's own last checks, run at the move itself. */
+  holdFolder: (source: string, originalPath: string, beforeMove?: () => Promise<string | null>) => Promise<void>;
+}
+
 export class TaskManager {
   /** Why automatic launches are held right now, or null; nothing without a `PauseManager`. */
   private launchHold(): string | null {
@@ -1544,9 +1557,9 @@ export class TaskManager {
     // Stack readiness follows the same two signals every other "has the prerequisite
     // finished" question here does: a session changing state, and a task (a dependent or its
     // prerequisite) being edited. One coalesced pass per burst.
-    this.subscriptions.push(onWorktreeUse((paths) => {
+    this.subscriptions.push(onWorktreeUse((use) => {
       for (const task of registry.listTasks()) {
-        if (isRetentionRetryable(task) && worktreePathsOverlap(paths, this.cleanupPaths(task))) {
+        if (isRetentionRetryable(task) && worktreeUseTouches(use, this.cleanupPaths(task))) {
           holdTaskWorktreeRetention(task.id, "checkout is in use or reserved for launch", Date.now());
         }
       }
@@ -1593,14 +1606,14 @@ export class TaskManager {
       if (e.type === "session_upsert") {
         this.taskKills.sessionChanged(e.session);
         const sessionPaths = this.sessionCheckoutPaths(e.session);
-        if (e.session.runtime === "sdk") sessionPaths.push(...(getSdkSession(e.session.id)?.extraDirs ?? []));
+        const grants = e.session.runtime === "sdk" ? getSdkSession(e.session.id)?.extraDirs ?? [] : [];
         const episodeTask = taskWorkEpisodeForSession(e.session.id)?.taskId;
         for (const task of registry.listTasks()) {
           if (episodeTask === task.id || this.sessionOwnsTaskResources(e.session, task)) {
             sessionPaths.push(...this.cleanupPaths(task));
           }
         }
-        noteWorktreeUse(sessionPaths);
+        noteWorktreeUse(sessionPaths, grants);
         this.rebindTaskAtCwd(e.session);
         this.bindPipelineTask(e.session);
         this.settleIfEpisodeFinished(e.session);
@@ -3102,6 +3115,60 @@ export class TaskManager {
    * which is the ordering that matters - completion by merge outranks "ended with no
    * outcome recorded", and `agentWentAway` keeps its own `mergedPrFor` check as the belt.
    */
+  /**
+   * Why a running task's agent is NOT provably gone, or null when it is. Read-only.
+   *
+   * Automatic worktree cleanup asks this of a running task whose pool slot no live session
+   * works in. Session removal and the restart reconciliation settle such a task on their own;
+   * this is for one neither reached. Every positive owner those paths respect is respected here:
+   * a tracked or launching session, a live runtime, a transfer, a provider-owned completion,
+   * hibernation, and a completion or recovery already in flight.
+   */
+  departedSessionBlocker(taskId: string): string | null {
+    const task = this.registry.getTask(taskId);
+    if (!task || task.status !== "running") return "the task is not running";
+    if (!this.registry.sessionsObserved()) return "session discovery has not completed";
+    if (providerOwnsTaskCompletion(task.kind)) return "a provider owns this task's completion";
+    if (task.hibernation) return "the task is hibernated";
+    if (this.completing.has(task.id) || this.pipelineRecoveries.has(task.id)) return "the task is already settling";
+    if (transferForTask(task.id)) return "a session transfer still owns the task";
+    // `agentWentAway` declines while a local plan's validation owns completion, so settling it
+    // would report a settle that never happened. Checked here, before anything is called.
+    if (localPlanRecoveryPending(this.registry, task)) return "a local plan's validation still owns the task's completion";
+    // Departure is proved, never assumed: an answer that is missing or unknown blocks. The
+    // proof names the agent (the task's recorded session), has the supervisor answer that the
+    // task's embedded agent is not live (a definite false: null means it cannot tell), finds the
+    // session in no tracked session, runtime or launch, and finds no embedded session for the
+    // task live or able to resume. A terminal agent has no such answer; its departure is proved
+    // by session removal, which settles the task itself.
+    if (!this.supervisor) return "the embedded session supervisor is unavailable, so the agent's departure cannot be proved";
+    const liveness = this.supervisor.taskLiveness(task.id);
+    if (liveness === true) return "the task's agent is still live";
+    if (liveness !== false) return "the supervisor cannot tell whether the task's agent is live, so its departure is not proved";
+    if (!task.sessionId) return "the task records no session, so its agent's departure cannot be proved";
+    if (this.registry.getSession(task.sessionId)) return "the task's session is still tracked";
+    if (this.supervisor.handleFor(task.sessionId)) return "the task's session runtime is still present";
+    if (this.registry.managedPipelineLaunch(task.sessionId)?.taskId === task.id) return "the task's session is still launching";
+    const embedded = [getSdkSession(task.sessionId), ...listSdkSessions().filter((row) => row.taskId === task.id)];
+    if (embedded.some((row) => row && (row.status === null || row.status === "hibernated" || sdkSessionIsLive(row)))) {
+      return "an embedded session of the task may still resume";
+    }
+    return null;
+  }
+
+  /**
+   * Settle a running task whose agent is provably gone, through the same `agentWentAway` that
+   * session removal and restart reconciliation use: merged work reads `done`, anything else
+   * `failed`, and the checkouts are kept for task worktree retention, whose proofs then decide
+   * whether its pool slots go back. Returns the blocker instead when the departure is not proved.
+   */
+  settleDepartedTask(taskId: string): string | null {
+    const blocker = this.departedSessionBlocker(taskId);
+    if (blocker) return blocker;
+    this.agentWentAway(this.registry.getTask(taskId)!);
+    return null;
+  }
+
   private reconcileTasksBoundTo(sessionId: string): void {
     for (const t of this.registry.listTasks()) {
       if (t.sessionId === sessionId) this.agentWentAway(t);
@@ -7523,6 +7590,16 @@ export class TaskManager {
     }
   }
 
+  /**
+   * Automatic worktree cleanup's holding area, for retention's removal of a disposable Git
+   * checkout. Set once by the daemon; absent, retention removes checkouts as it always has.
+   */
+  private checkoutHolding: CheckoutHolding | null = null;
+
+  useCheckoutHolding(holding: CheckoutHolding): void {
+    this.checkoutHolding = holding;
+  }
+
   /** Is some destructive path already holding this task? Read by the non-destructive guards. */
   taskCleanupIsReserved(id: string): boolean {
     return this.cleanupReservations.has(id);
@@ -7679,33 +7756,29 @@ export class TaskManager {
     if (getTaskSessionClosure(task.id)) return "task session closure is still pending";
     if (task.sessionId && this.supervisor?.handleFor(task.sessionId)) return "task session runtime is still present";
     if (task.hibernation || this.completing.has(task.id) || this.pipelineRecoveries.has(task.id) ||
-        worktreeUseReserved(paths)) return "checkout is reserved for another operation";
+        worktreeUseReservedIn(paths)) return "checkout is reserved for another operation";
     const { sessions, hiddenCwds } = this.registry.worktreeSessionInventory();
-    const episode = taskWorkEpisodeForTask(task.id);
-    if (sessions.some((session) => this.sessionOwnsTaskResources(session, task) ||
-        episode?.sessionId === session.id || worktreePathsOverlap(paths, this.sessionCheckoutPaths(session))) ||
-        worktreePathsOverlap(paths, [...hiddenCwds].map(canonicalWorktreePath))) {
-      return "a tracked session still uses a checkout";
-    }
-    if (this.registry.listTasks().some((other) =>
-        other.id !== task.id && worktreePathsOverlap(paths, this.taskReservedPaths(other)))) {
-      return "another task owns or reserves a checkout";
-    }
-    if (listSdkSessions().some((row) =>
-        (row.status === null || row.status === "hibernated" || sdkSessionIsLive(row) ||
-          this.supervisor?.handleFor(row.id) || sessions.some((session) => session.id === row.id)) &&
-        (row.taskId === task.id || row.extraDirs === null ||
-          worktreePathsOverlap(paths, [row.cwd, ...(row.extraDirs ?? [])].map(canonicalWorktreePath))))) {
-      return "an embedded session still holds a checkout or may resume there";
-    }
-    if (unresolvedSessionTransfers().some((transfer) => transfer.taskId === task.id ||
-        worktreePathsOverlap(paths, [canonicalWorktreePath(transfer.facts.cwd)]))) {
-      return "a session transfer still reserves a checkout";
-    }
-    if (worktreePathsOverlap(paths, new CheckLeaseStore().livePaths().map(canonicalWorktreePath))) {
-      return "a workflow check still leases a checkout";
-    }
-    return null;
+    return checkoutUseBlocker({
+      taskId: task.id,
+      paths,
+      sessions: sessions.map((session) => ({
+        id: session.id, ownsTask: this.sessionOwnsTaskResources(session, task), paths: this.sessionCheckoutPaths(session),
+      })),
+      episodeSessionId: taskWorkEpisodeForTask(task.id)?.sessionId ?? null,
+      hiddenCwds: [...hiddenCwds].map(canonicalWorktreePath),
+      otherTasks: this.registry.listTasks().filter((other) => other.id !== task.id).map((other) => this.taskReservedPaths(other)),
+      sdkSessions: listSdkSessions().filter((row) =>
+        row.status === null || row.status === "hibernated" || sdkSessionIsLive(row) ||
+        this.supervisor?.handleFor(row.id) || sessions.some((session) => session.id === row.id))
+        .map((row) => ({
+          taskId: row.taskId, cwd: canonicalWorktreePath(row.cwd),
+          extraDirs: row.extraDirs === null ? null : (row.extraDirs ?? []).map(canonicalWorktreePath),
+        })),
+      transfers: unresolvedSessionTransfers().map((transfer) => ({
+        taskId: transfer.taskId, cwd: canonicalWorktreePath(transfer.facts.cwd),
+      })),
+      checkLeasePaths: new CheckLeaseStore().livePaths().map(canonicalWorktreePath),
+    });
   }
 
   async backgroundWorktreeOccupancyBlocker(task: Task, path?: string): Promise<string | null> {
@@ -7906,7 +7979,9 @@ export class TaskManager {
               throw new Error("local-only files in the orphaned checkout need the archive library");
             }
             return this.archives.withCheckoutFilesHeld(this.checkoutPreservation(task, ref, proof), finish);
-          });
+          },
+          // An orphan Git no longer knows is held as a plain folder, under the slot it came from.
+          this.checkoutHolding?.enabled() ? (aside, beforeMove) => this.checkoutHolding!.holdFolder(aside, slot, beforeMove) : undefined);
   }
 
   async backgroundWorktreeSafety(
@@ -7980,6 +8055,21 @@ export class TaskManager {
    * in them, and every one is clean and published under the ordinary return rules. Anything
    * else is a reason, and the window applies as it always did. Read-only.
    */
+  /**
+   * Why a finished task's pool slots may not go back at their deadline, or null. Used while
+   * automatic worktree cleanup is on: every native slot must pass the same proof as an early
+   * return, clean and published against a refreshed origin, so local work or a local-only
+   * commit holds the slot and is reported instead of being archived and reset.
+   */
+  async backgroundPoolSlotWindowBlocker(task: Task): Promise<string | null> {
+    for (const ref of taskRepoRefs(task)) {
+      if (ref.provider !== "mission" || !ref.worktreePath) continue;
+      const blocked = await this.backgroundWorktreeSafety(task, ref.worktreePath, true);
+      if (blocked) return blocked;
+    }
+    return null;
+  }
+
   async backgroundNativeEarlyReturnBlocker(task: Task): Promise<string | null> {
     if (!nativeLeaseAutoReturnEnabled()) return "automatic pool slot return is off";
     if (!holdsOnlyNativeLeases(task)) return "the task holds a checkout that is not a native pool lease";
@@ -8289,7 +8379,12 @@ export class TaskManager {
           const teardown = this.startupDeps.teardown ?? this.teardownWorktree;
           await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, request.claimIsCurrent ? (path) => guardReturn(path) : undefined,
             request.claimIsCurrent
-              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder, ignoredSweep }
+              ? {
+                ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }),
+                retainedUnder, ignoredSweep,
+                // Read per attempt, so turning the preview off returns retention to plain removal.
+                ...(this.checkoutHolding?.enabled() ? { holdCheckout: this.checkoutHolding.hold } : {}),
+              }
               : {}), (reason) => { blocked ??= reason; });
         } catch (error) {
           const partial = getDurableTask(taskId);

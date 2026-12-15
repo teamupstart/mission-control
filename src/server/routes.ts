@@ -17,6 +17,9 @@ import { resumeManagedEpisode } from "./managed-episode-resume.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
+import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
+import { HoldingRefusal } from "./worktrees/holding.ts";
+import { HELD_PAGE_SIZE, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
@@ -419,6 +422,7 @@ import { advertisedDaemonCapabilities } from "@shared/daemon-protocol.ts";
 import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
+  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -1575,6 +1579,8 @@ export interface RouteDeps {
   worktrees?: WorktreeManager;
   /** Singleton projection/action owner for Settings > Worktrees. */
   worktreeOperations?: WorktreeOperationsService;
+  /** Automatic worktree cleanup. Its status and actions answer 503 without it. */
+  worktreeSweep?: WorktreeSweep;
   /** Daemon-owned model discovery/cache service. */
   modelCatalogs?: HarnessModelCatalogService;
   /** Daemon-owned public issue writer. */
@@ -1676,6 +1682,7 @@ export const ROUTE_DEP_NAMES = [
   "workflowCommands",
   "worktrees",
   "worktreeOperations",
+  "worktreeSweep",
   "modelCatalogs",
   "productIssues",
   "fileComments",
@@ -2025,6 +2032,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     workflowCommands,
     worktrees,
     worktreeOperations,
+    worktreeSweep,
     modelCatalogs,
     productIssues,
     fileComments,
@@ -2351,6 +2359,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   function worktreeFailure(error: unknown) {
+    if (error instanceof InvalidSettingValue) {
+      return { status: 400 as const, body: { error: error.message, code: "invalid" } };
+    }
     if (error instanceof WorktreeOperationError) {
       return { status: error.status, body: { error: error.message, code: error.code } } as const;
     }
@@ -2365,16 +2376,59 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!worktreeOperations) return c.json({ error: "worktree operations unavailable" }, 503);
     try {
       const taskRows = registry.listTasks();
-      const [inventory, disposable, leftovers] = await Promise.all([
+      const [inventory, disposable, leftovers, automaticCleanup] = await Promise.all([
         worktreeOperations.inventory(), disposableWorktreeCensus(taskRows), worktreeOperations.leftoverInventory(),
+        worktreeSweep && featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID) ? worktreeSweep.view() : null,
       ]);
       return c.json({
         ...inventory, retention: await backgroundWorktreeRetentionStatus(taskRows, worktreeSlotPath), disposable,
         ...(leftovers && { leftovers }),
+        ...(automaticCleanup && { automaticCleanup }),
       });
     } catch (error) {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
+    }
+  });
+
+  // Automatic worktree cleanup: run a sweep now, and put a held leftover back. Both 404 while
+  // the preview is off. A sweep already running is joined, never doubled.
+  // Both are browser writes: a cross-site simple request is refused before anything else.
+  app.post("/api/worktrees/automatic-cleanup/run", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const summary = await worktreeSweep.run("manual");
+    return c.json({ summary, view: await worktreeSweep.view() });
+  });
+
+  // Every held entry, a page at a time: the view carries only the newest page, and an older
+  // entry must stay reachable for Restore until its hold runs out.
+  app.get("/api/worktrees/automatic-cleanup/held", async (c) => {
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const offset = Number(c.req.query("offset") ?? "0");
+    const limit = Number(c.req.query("limit") ?? String(HELD_PAGE_SIZE));
+    if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "offset must be a whole number from 0" }, 400);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > HELD_PAGE_SIZE * 10) {
+      return c.json({ error: `limit must be a whole number from 1 through ${HELD_PAGE_SIZE * 10}` }, 400);
+    }
+    return c.json(await worktreeSweep.heldPage(offset, limit) satisfies HeldPage);
+  });
+
+  app.post("/api/worktrees/automatic-cleanup/held/:id/restore", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    try {
+      const restored = await worktreeSweep.restore(c.req.param("id"));
+      return c.json({ restored, view: await worktreeSweep.view() });
+    } catch (error) {
+      if (error instanceof HoldingRefusal) return c.json({ error: error.message }, 409);
+      throw error;
     }
   });
 

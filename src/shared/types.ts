@@ -4624,9 +4624,10 @@ export type ServerEvent =
   /**
    * Native policy, bounded native inventory, or legacy drain classification changed.
    * Content-free because the inventory is an expensive bounded HTTP observation and never
-   * belongs in the reconnect snapshot.
+   * belongs in the reconnect snapshot. `source` marks automatic worktree cleanup's own sweep
+   * summary, which the retention nudger ignores so a sweep never schedules the next one.
    */
-  | { type: "worktrees_changed" }
+  | { type: "worktrees_changed"; source?: "automatic_cleanup" }
   /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing

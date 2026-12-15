@@ -22,6 +22,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
 [Trusted folders](configuration.md#trusted-folders-preview) (`trusted-folders`) and
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts-preview) (`leftover-checkouts`) and
+[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`) and
 [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) (`lease-owned-slot-state`) and
 [Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) and
 [Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
@@ -100,6 +101,31 @@ Enterprise package recommendations (`enterprise-packages`) stays a preview, by t
 decision: its bundled catalog is Upstart's, so an installation outside Upstart that turned it on by
 default would be shown an Upstart-only package. An untouched installation shows no recommendations
 section.
+
+## Automatic worktree cleanup
+
+[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview)
+(`automatic-worktree-cleanup`) ships as an ordinary preview whose mode starts **On**. The
+operator chose this over Dry run in December 2026. Every class it acts on is acted on only after
+its owner's proofs pass. Whatever is removed goes to a restorable holding area first, except an
+empty pool folder, which holds nothing to restore and is removed outright. An installation with
+**Enable all** or **Alpha updates** on therefore starts cleaning up at upgrade. Others start when
+they switch the flag on. The next release moves it to default-on, and a later one retires it,
+following [three pull requests per flag](#three-pull-requests-per-flag).
+
+There are two off switches. **Settings > Worktrees > Automatic cleanup > Mode** offers **Dry run**,
+in which the sweep runs every proof and reports without acting, and **Off**, in which no sweep
+runs. Task worktree retention is not the sweep: whether Dry run and Off also pause its returns is
+the operator's answer to **Dry run and Off also pause task worktree retention**. Answered yes,
+they hold every retention return too. Answered no, retention keeps returning finished tasks'
+checkouts on its own window in every mode. It starts unanswered, and Dry run and Off cannot be
+chosen until it is answered.
+Switching the flag
+off under **Settings > Feature flags** removes the sweep altogether, and retention again removes
+checkouts instead of holding them. With the flag on, retention also stops archiving and
+resetting a pool slot over local work or a local-only commit at its deadline, and holds it
+instead; with the flag off, that archive-and-reset applies again. Neither deletes anything held: the holding area keeps its
+entries until the sweep runs again in On.
 
 ## Factory Droid readiness preview
 
@@ -368,6 +394,7 @@ authority require an operator. Each new feature flag declares its session policy
 | `session-scoped-skills` | default-on | The private per-session skill folder for Claude, Codex, Pi and Gemini sessions Mission Control launches or resumes: Claude's `--add-dir` on terminal launch and resume and `additionalDirectories` on SDK launch, relaunch and restore, with the one-time Claude folder-trust record for the folder root; Codex's `skills/extraRoots/set` call on SDK launch and restore, and its private `CODEX_HOME` on terminal launch and resume; Pi's `--skill` on terminal launch and resume and `additionalSkillPaths` on SDK launch; Antigravity's private `--gemini-dir` with a real `skills` folder; the required-skill gate's per-session answer; the removal of Mission Control's links from the global skills folders of every harness with per-session delivery, with the one-time attention-inbox notice; and the Settings > Skills switch that writes them back. Off, no folder is made, the global links are written as before, and launches and gates are unchanged; a running session keeps the folder it started with. Not gated: updating and sweeping folders that already exist | [Session-scoped skills](skills-and-settings.md#session-scoped-skills) |
 | `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
 | `lease-owned-slot-state` | preview | Native pool slots keep only their prepared layer between leases: every other top-level ignored entry is deleted at return and before a reused slot's next lease, the prepared-layer record and its self-healing, the skipped legacy Go scan for checks, the main checkout's Git-ignored `.env` files copied into every lease as lease output, and **Rebuild layer** with each slot's layer in Settings > Worktrees; automatic rebuild and replacement of lease-free quarantined slots, quarantined slots left out of pool capacity, the archive hold for task slots and the pool rebuild notice; and proved check runs reporting their own result when hand-back fails. On, it takes precedence over `pooled-ignored-sweep` for native slots; disposable Git checkouts keep the sweep. Off, native slots follow the sweep, quarantines wait for an operator, stored layer records and rebuild history are kept | [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state-preview) |
+| `automatic-worktree-cleanup` | preview | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the settings keys `worktrees.automaticCleanup.mode`, `.holdDays` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) |
 | `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `workflow-session-recovery` | preview | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session-preview) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |

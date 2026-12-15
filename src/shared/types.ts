@@ -971,6 +971,13 @@ export interface Session {
    */
   openQuestions: number;
   /**
+   * Count of filed plan forms (`isFiledGate`) the operator snoozed with Remind me later. They are
+   * in neither count above, so the session is not amber, but its agent is still stopped on an
+   * unapproved plan: everything that would hold for an amber session holds for this one too
+   * (`heldBySnoozedPlan`). Absent from an older daemon's snapshot; read it as zero.
+   */
+  snoozedPlanForms?: number;
+  /**
    * The current task projected onto this session's views.
    *
    * Assigned tasks correlate by `Task.sessionId`; dispatched tasks fall back to the

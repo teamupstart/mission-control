@@ -109,7 +109,7 @@ It tells the session to read itself back from
 `GET /api/sessions/:id/transcript` rather than from recollection, to look for the corrections
 a human had to type and the wrong paths a single fact would have prevented, to propose at most
 three memories through the `request_plan_decisions` MCP tool, and to commit only what came
-back approved. A dismissal writes nothing at all.
+back approved. A dismissal writes nothing at all. With the `headless-mode` preview on, a retro's review can be answered in the Claude Code pane one memory at a time, without opening the app; see [the inbox pane](headless-mode.md#the-v2-mods-inbox-pane). The reply is one answer to the same review, so the memories carry the same `approval` id and the outcome report is accepted as it is for the dashboard.
 
 Mission Control's half is one route:
 
@@ -170,7 +170,7 @@ Every retro, in a session or as a follow-up, ends by reporting its result to the
 [outcome ledger](outcome-ledger.md#retro-reports) with the `report_retro_outcome` MCP tool:
 `committed` with the review and the memory commit shas, `none-approved`, `dismissed`, or
 `nothing-to-propose`. The daemon checks that the review is the session's own and was resolved by
-the human, reads what the commits changed under `.agents/memory/` itself, and settles the task's
+the human (the dashboard's answer, or the person's own answer at the headless pane), reads what the commits changed under `.agents/memory/` itself, and settles the task's
 ledger row.
 
 Each memory's decision in the retro's `request_plan_decisions` form has the memory's slug as its
@@ -200,10 +200,28 @@ completion is `repo_commit`: the action is finished when the checkout's HEAD is 
 after the session picked the packet up. A retrospective that discussed three memories and
 wrote none of them does not complete.
 
+### Headless mode
+
+Headless mode asks the daemon the same questions by task rather than by session. The offer rule is
+one function (`retroOfferReasons` in `src/shared/retro-offer-rule.ts`) that the dashboard's
+**Run retro** button and the daemon's inbox both read, so they cannot disagree. Each task in
+`GET /dispatch/inbox` carries a `retro` block, with the reasons in plain words, only while the rule
+holds. `POST /dispatch/tasks/<task-id>/retro` starts the retro: it finds the task's worker and runs
+the same route as above, so a live worker is typed the retro, a worker that cannot receive text gets
+a backlog task, and a merged pull request gets the one follow-up task (asked twice, it is the same
+task). Its refusals are worded for the command line, and a failed delivery says whether the text
+reached the worker's prompt box, so the caller knows whether a retry would type the retro twice. See
+[Headless mode](headless-mode.md#one-global-status).
+
 ## When the dashboard offers one
 
 The server only ever **proposes**; you always click. There is no path anywhere in the daemon
 that delivers a retro on its own.
+
+**Once a retro has started for a session, the offer is withdrawn** everywhere: the card, the
+console, the ladder, the Complete dialog and the headless inbox. The daemon records it durably
+(`session_retro_starts`, dropped with the session row), so a restart does not bring the offer
+back. A refused retro starts nothing and leaves the offer in place.
 
 The offer appears at one moment and is absent the rest of the time, which is the point: a
 Retro button standing on every card for the life of every session says "you could have

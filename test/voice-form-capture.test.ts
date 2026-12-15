@@ -689,11 +689,13 @@ for (const mode of ["direct", "daemon-directed"] as const) {
     assert.ok(binding && binding !== true && binding.kind === "open");
     const fields = dispatchForm.fields;
     const draft: FormState = {
-      snapshot: { formId: dispatchForm.id, version: 4, fields: [
+      snapshot: { formId: dispatchForm.id, version: 6, fields: [
         { ...fields.repository, id: "repository", version: 1, value: "demo", options: [{ id: "demo", label: "Demo" }] },
         { ...fields.kind, id: "kind", version: 2, value: "ship", options: [{ id: "ship", label: "Ship" }] },
         { ...fields.intent, id: "intent", version: 3, value: "Fix login" },
         { ...fields.labels, id: "labels", version: 4, value: "" },
+        { ...fields.model, id: "model", version: 5, value: null },
+        { ...fields.effort, id: "effort", version: 6, value: null },
       ] },
       actions: [dispatchVoiceAction("dispatch", true)],
     };

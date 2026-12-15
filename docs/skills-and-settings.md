@@ -303,12 +303,24 @@ links it. The contract lives in
 
 The **Setup** row sets up or refines a repository for coding agents when someone asks for it.
 The session reads the repository first, without installing, building or running anything. It
-then asks only what the files cannot answer, in at most three short rounds. After that it
-creates or refines a short root `AGENTS.md` with commands, constraints and links. In a
-monorepo it does the same for the one package the person chooses, and never walks every
-package. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
+then asks only what the files cannot answer, one decision at a time, each with options and a
+recommended answer. After that it creates or refines a short root `AGENTS.md` with commands,
+constraints and links. In a monorepo it does the same for the one package the person
+chooses, and never walks every package. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
 overwritten. When only `CLAUDE.md` exists, the person chooses between moving its content
 into `AGENTS.md` and keeping it with a short `AGENTS.md` that points at it.
+
+For the package it covers, the root in a repository with one package, setup also finds the
+patterns the code already follows: how tests, errors, logging, data access and six other
+topics are written. It counts each from the tracked files, never from git history. The
+person ticks the consistent patterns they want agents to follow, and for each topic where
+the code disagrees with itself chooses one pattern, a rule by area, "match the file being
+edited", or to decide later. The chosen rules go word for word into a `## Patterns` section
+of that package's `AGENTS.md`, under a fixed line that tells agents to follow them in new
+and changed code and to leave existing code as it is. Nothing is written for a topic the
+person did not decide, and a topic already decided is not asked again. A package file stays
+within 100 lines and 6 KiB, and setup asks before passing that rather than trimming the
+file.
 
 Once the person confirms the facts, it writes `.agents/repo-facts.json`: one flat JSON object
 whose keys are `archetype`, `api_style`, `language`, `framework`, `domain` and `sub_domain`,
@@ -319,8 +331,11 @@ header-only index and the pointer line in the root doc. Setup never writes a les
 edits `CODEOWNERS`, and never commits, pushes or opens a pull request. It leaves its changes
 in the working tree and ends with a summary of what changed and what is still open.
 
-The skill text names no Mission Control tool, so the same text runs in any harness that
-loads skills. Mission Control does not start it by itself: noticing a repository that has
+One section of the skill text, on asking the user, names `request_input`: in Mission Control
+every question is a `request_input` card with options, never a question in prose. The rest
+of the text names no Mission Control tool, and another harness that loads skills uses the
+section's fallback: its own question tool with options, or numbered questions with lettered
+options in the conversation. Mission Control does not start it by itself: noticing a repository that has
 not been set up, and offering a setup task, is not part of this row. Its routing metadata
 (`metadata.routing` in the frontmatter) gives a lifecycle point of `on-request`. The route
 stage of [task shaping](task-shaping.md) records a skill routed with that point as

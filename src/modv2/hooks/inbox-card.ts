@@ -283,7 +283,8 @@ export function backlogCard(item: HomeDispatchInboxItem, paneColumns: number): I
 export function waitingOn(item: HomeDispatchInboxItem): PaneSpan {
   if (item.pending) {
     const label = PENDING_LABEL[item.pending.kind] ?? item.pending.kind;
-    return span(item.pending.dashboardOnly ? `${label} ↗` : label, "waiting");
+    // A form the pane walks in place is dashboard-only to an older mod, not to this one.
+    return span(item.pending.dashboardOnly && !item.pending.form ? `${label} ↗` : label, "waiting");
   }
   if (item.run?.blockedReason) return span(`blocked · ${plain(item.run.blockedReason)}`, "blocked");
   return span(item.state, item.state === "blocked" || item.state === "failed" ? "blocked" : "waiting");

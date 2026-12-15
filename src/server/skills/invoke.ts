@@ -20,9 +20,19 @@ import { skillSourceDir } from "./catalog.ts";
 import { sessionDelivery } from "./delivery.ts";
 import { globalLinkDelivers, sessionBundleFor, sessionSkillCopyIsCurrent } from "./session-bundle.ts";
 
+/**
+ * Why a skill cannot be used, for the two causes a caller words differently. Absent for every other
+ * cause, which keeps only its `message`.
+ *  - `skills-off`: Skills, or this skill, is switched off.
+ *  - `worker-predates`: the skill is on, but this live session started before it was and has not
+ *    acknowledged the reload that brought it in. Only that case: an install problem (a missing
+ *    link, a bundle without the skill) keeps its own message.
+ */
+export type SkillRefusalReason = "skills-off" | "worker-predates";
+
 export type RequiredSkillCommand =
   | { ok: true; command: string }
-  | { ok: false; message: string };
+  | { ok: false; message: string; reason?: SkillRefusalReason };
 
 export interface RequiredSkillCommandDeps {
   config: () => Pick<SkillsConfig, "enabled" | "skills" | "defaultSkillEnabled" | "generation" | "generationAt">;
@@ -112,6 +122,7 @@ export function skillInvocationForAgent(
       // retro refused because its skill is off would otherwise tell an operator to enable it
       // "before preparing this pull request", which names work nobody asked for.
       message: `Enable Skills and the ${id} skill before sending this instruction.`,
+      reason: "skills-off",
     };
   }
 
@@ -158,6 +169,8 @@ export function requiredSkillCommand(
     id,
     live ? { ...deps, installProblem: () => live(session, id) } : deps,
   );
+  // An install problem keeps its own diagnostic: a missing link is not a worker that is too old,
+  // and ending the worker would not fix it.
   if (!resolved.ok) return resolved;
 
   // A null reload command means the harness watches its skills directory itself. For a
@@ -174,6 +187,7 @@ export function requiredSkillCommand(
       return {
         ok: false,
         message: `Wait for ${AGENT_IDENTITY[session.agent].label} to reload its skills before sending this instruction.`,
+        reason: "worker-predates",
       };
     }
   }

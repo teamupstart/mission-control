@@ -35,6 +35,12 @@ Read .agents/memory/MEMORY.md (this repository's agent memory) before starting w
 
 - `<directory>/`: <what lives there. Only the directories an agent needs to find its way.>
 
+## Patterns
+
+Decided with the maintainers. Follow these in new and changed code. Leave existing code that differs as it is, unless the task says to change it.
+
+- **<Topic>:** <the rule the user chose, word for word. Only in a repository with one package.>
+
 ## More
 
 - [README.md](README.md): <what it covers>
@@ -43,7 +49,9 @@ Read .agents/memory/MEMORY.md (this repository's agent memory) before starting w
 
 ## A package AGENTS.md, in a monorepo
 
-Only what differs from the root. Aim for under about 40 lines.
+Only what differs from the root. Aim for 60 lines. Once setup adds to a package file, it
+holds at most 100 lines and 6 KiB, and the root file, any `AGENTS.md` between and the package
+file together stay within 24 KiB. One rule is one bullet line of at most 240 characters.
 
 ````markdown
 # AGENTS.md: <package>
@@ -60,7 +68,16 @@ Only what differs from the root. Aim for under about 40 lines.
 ## Constraints
 
 - <only the rules that apply to this package and not to the rest>
+
+## Patterns
+
+Decided with the maintainers. Follow these in new and changed code. Leave existing code that differs as it is, unless the task says to change it.
+
+- **<Topic>:** <the rule the user chose, word for word, in the catalog order>
 ````
+
+The Patterns section is the format of [patterns.md](patterns.md#the-patterns-section): the
+fixed opening line, one bullet per decided topic, and nothing else.
 
 ## Refining one that exists
 
@@ -75,6 +92,12 @@ Only what differs from the root. Aim for under about 40 lines.
 - A file that duplicates the README or another doc stays as it is; suggest a link in the
   summary.
 - Never copy text from another agent's rule file into `AGENTS.md`. Link to it.
+- A topic that already has a rule, in a `## Patterns` section or in the maintainers' own
+  words, is decided: do not ask about it again, and do not add a second rule for it.
+- Add new rules to an existing `## Patterns` section in the catalog order. Never rewrap,
+  reorder or reword the lines already there.
+- Never trim an existing file to make room. Past the limits above, step 5 of the skill asks
+  the user first.
 
 ## What never goes in
 

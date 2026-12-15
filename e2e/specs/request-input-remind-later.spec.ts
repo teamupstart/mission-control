@@ -161,6 +161,10 @@ test("Remind me later releases the agent, parks the question in the inbox and co
   const parked = dashboard.locator(".console-detail").getByRole("note", { name: `Snoozed: ${QUESTION}` });
   await expect(parked).toBeVisible();
   await expect(parked).toContainText('meanwhile: go with "eslint" for now');
+  // A short line stays on one row beside the clock (it once wrapped when the row was shared).
+  const line = (await parked.locator(".review-snoozed-line").boundingBox())!;
+  const lineHeight = await parked.locator(".review-snoozed-line").evaluate((el) => parseFloat(getComputedStyle(el).lineHeight) || 18);
+  expect(line.height).toBeLessThan(lineHeight * 1.5);
   // Drawn in the "not now" blue, never the gold of a question still owed.
   const byline = parked.getByText("Snoozed", { exact: true });
   expect(await byline.evaluate((el) => {
@@ -172,6 +176,8 @@ test("Remind me later releases the agent, parks the question in the inbox and co
     return same;
   })).toBe(true);
   await capture(dashboard.locator(".console-detail"), "conversation-snoozed", dashboard);
+  // The entry on its own, for a like-for-like look beside the plan form's (`04b-snoozed-entry`).
+  await capture(parked, "conversation-snoozed-entry", dashboard);
 
   // The snoozed segment opens the same inbox, where Answer now brings it back as a reminder.
   const again = await openInbox(dashboard, "snoozed");

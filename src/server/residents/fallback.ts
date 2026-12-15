@@ -27,7 +27,7 @@ import { daemonAuthorOf } from "../pending-turns.ts";
 import { listPendingTurns, loadPendingReviews } from "../db.ts";
 import { dispatchPermissionMode } from "../dispatcher.ts";
 import type { PermissionMode, ServerEvent, Session, Task } from "@shared/types.ts";
-import { reportBucket } from "@shared/session.ts";
+import { awaitsOperator } from "@shared/session.ts";
 import { locateExecutable } from "../executables/locator.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import type { SdkSpec } from "../harness/types.ts";
@@ -1141,5 +1141,5 @@ export class ResidentFallback {
 /** No turn in progress, no queued human message and nothing waiting on the operator. */
 function idle(session: Session): boolean {
   return session.state === "idle" && !session.workCycle?.active && session.pendingTurns.length === 0
-    && !session.pause && reportBucket(session) !== "needs-you";
+    && !session.pause && !awaitsOperator(session);
 }

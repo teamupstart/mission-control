@@ -641,7 +641,7 @@ test("a filed plan form reads Waiting on your decisions, stopped, with no meanwh
   assert.match(html, /class="review-wait review-wait-stopped"/);
   assert.match(html, />Waiting on your decisions</);
   assert.doesNotMatch(html, /Still working/);
-  assert.doesNotMatch(html, /Remind me later/, "no snooze on a plan form");
+  assert.match(html, /Remind me later…/, "a filed plan form offers Remind me later");
 });
 
 test("a filed plan form's session leads the inbox and its actions say the agent keeps waiting", () => {

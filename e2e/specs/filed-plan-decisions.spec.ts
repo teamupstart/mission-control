@@ -11,7 +11,8 @@ import type { ReviewItem, Session, Task } from "../../src/shared/types.ts";
  * What is at stake: `request_plan_decisions` files its form instead of holding the MCP call open,
  * and the form is still a gate. The session is amber and the form is counted in "to answer" from
  * filing, while the agent is still finishing its turn; the card says the agent is waiting on the
- * operator's decisions and offers no snooze; a half-filled form cannot be submitted; and the
+ * operator's decisions and offers Remind me later (`plan-form-remind-later.spec.ts` covers what it does);
+ * a half-filled form cannot be submitted; and the
  * answer reaches the agent as a message.
  *
  * Real daemon, real routes, real SSE and the real built dashboard. The form is posted on the exact
@@ -96,7 +97,7 @@ async function openInbox(page: Page): Promise<Locator> {
   return inbox;
 }
 
-test("a filed plan form is a gate: amber and counted while its agent still works, no snooze, complete before submit, answered by message", async ({ dashboard: page, daemon }) => {
+test("a filed plan form is a gate: amber and counted while its agent still works, Remind me later offered, complete before submit, answered by message", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   const task = await api<Task>(daemon, "/api/tasks", {
     repoRoot: daemon.repo, title: "Roll out a linter", intent: `${HELD_TURN} roll out a linter`,
@@ -133,14 +134,14 @@ test("a filed plan form is a gate: amber and counted while its agent still works
   await expect(entry.getByRole("button", { name: "Open" })).toBeVisible();
   await capture(page, "02-working-but-amber", page);
 
-  // The card in the inbox: the gate line, Submit and Dismiss, and no Remind me later.
+  // The card in the inbox: the gate line, Submit, Dismiss and Remind me later.
   const inbox = await openInbox(page);
   await expect(inbox).toContainText(PLAN_TITLE);
   const wait = inbox.locator(".review-wait");
   await expect(wait).toContainText("Waiting on your decisions");
   await expect(wait).toContainText(/filed (just now|\d+s ago)/);
   await expect(wait).not.toContainText("Still working");
-  await expect(inbox.getByRole("button", { name: /Remind me later/ })).toHaveCount(0);
+  await expect(inbox.getByRole("button", { name: "Remind me later…" })).toBeVisible();
   await expect(inbox.getByRole("button", { name: "Dismiss", exact: true })).toBeVisible();
   const submit = inbox.getByRole("button", { name: /^Submit/ });
 

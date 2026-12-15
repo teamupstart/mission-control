@@ -58,7 +58,7 @@ function harness(overrides: Partial<InboxControllerDeps> = {}) {
     },
     answer: async (request) => {
       calls.push(`answer:${JSON.stringify(request)}`);
-      const sent = request.action === "approve_plan" ? "Approved" : (("option" in request ? request.option : undefined) ?? request.text ?? "");
+      const sent = request.action === "approve_plan" ? "Approved" : (("option" in request ? request.option : undefined) ?? ("text" in request ? request.text : undefined) ?? "");
       return ok({ taskId: request.taskId, reviewId: request.reviewId, sent, at: 1 });
     },
     residentAction: async (runId, action) => {
@@ -764,4 +764,134 @@ test("A card that could not be read is read again when the person opens it", asy
   ctl.toggleLaunch("a");
   await settle();
   assert.deepEqual(ctl.snapshot().chat?.launch, { read: LAUNCH, open: true, section: null });
+});
+
+// ---- a multi-decision form (a retro's memory review), answered one decision at a time ----
+
+const FORM = (revisionHash = "h1") => ({
+  revisionHash,
+  body: "## memory-one\nFirst memory text.\n\n## memory-two\nSecond.\n\n## memory-three\nThird.",
+  decisions: ["memory-one", "memory-two", "memory-three"].map((id) => ({
+    id, question: `Commit ${id}?`, allowsText: true,
+    options: [{ id: "add", label: "Commit this memory" }, { id: "skip", label: "Skip it" }],
+  })),
+});
+const FORM_PENDING = (form = FORM()) => ({ reviewId: "rf", kind: "plan-decisions" as const, question: "Retro", allowsText: false, dashboardOnly: true, decisions: 3, form });
+const TARGET = (revisionHash = "h1") => ({ taskId: "retro", reviewId: "rf", revisionHash });
+
+function formHarness(overrides: Partial<InboxControllerDeps> = {}) {
+  const state = { form: FORM() };
+  const h = harness({
+    inbox: async () => ok(inbox([item({ taskId: "retro", title: "retro", state: "waiting", pending: FORM_PENDING(state.form) })], ["retro"])),
+    ...overrides,
+  });
+  return { ...h, state };
+}
+
+const sentAnswers = (calls: string[]) => calls.filter((c) => c.startsWith("answer:")).map((c) => JSON.parse(c.slice(7)));
+
+test("A form is walked one decision at a time; going back keeps every answer; Submit waits for all of them", async () => {
+  const { ctl, calls } = formHarness();
+  ctl.setShown(true);
+  await settle();
+  ctl.formChoose(TARGET(), "memory-one", "add");
+  assert.equal(ctl.snapshot().forms?.get("rf")?.step, 1, "choosing moves to the next memory");
+  ctl.formStep(TARGET(), -1);
+  assert.equal(ctl.snapshot().forms?.get("rf")?.step, 0);
+  assert.deepEqual(ctl.snapshot().forms?.get("rf")?.answers.get("memory-one"), { option: "add" }, "going back keeps the answer");
+  await ctl.formSubmit(TARGET());
+  assert.match(ctl.snapshot().notice?.text ?? "", /2 left/);
+  assert.deepEqual(sentAnswers(calls), [], "nothing is sent before every memory has an answer");
+
+  ctl.formChoose(TARGET(), "memory-two", "skip");
+  await ctl.formRewrite(TARGET(), "memory-three", "  my own\nwording ");
+  await ctl.formSubmit(TARGET());
+  await settle();
+  assert.deepEqual(sentAnswers(calls), [{
+    action: "answer_decisions", taskId: "retro", reviewId: "rf", revisionHash: "h1",
+    answers: [
+      { decisionId: "memory-one", option: "add" },
+      { decisionId: "memory-two", option: "skip" },
+      { decisionId: "memory-three", text: "  my own\nwording " },
+    ],
+  }]);
+  assert.deepEqual(ctl.snapshot().sections?.needsYou.map((i) => i.taskId), [], "the answered form leaves Needs you at once");
+  assert.equal(ctl.snapshot().forms?.has("rf"), false);
+});
+
+test("Wording typed but not applied blocks Submit; applying it, choosing an option or clearing it unblocks", async () => {
+  const { ctl, calls } = formHarness();
+  ctl.setShown(true);
+  await settle();
+  for (const id of ["memory-one", "memory-two", "memory-three"]) ctl.formChoose(TARGET(), id, "add");
+  ctl.formStep(TARGET(), -1);
+  ctl.formStep(TARGET(), -1);
+  ctl.formWriting(TARGET(), true);
+  ctl.setFormDraft(TARGET(), "memory-two", "my replacement");
+  await ctl.formSubmit(TARGET());
+  assert.match(ctl.snapshot().notice?.text ?? "", /Use this.*memory-two/);
+  assert.deepEqual(sentAnswers(calls), [], "the earlier choice is not sent over the unapplied wording");
+
+  ctl.setFormDraft(TARGET(), "memory-two", "");
+  await ctl.formSubmit(TARGET());
+  await settle();
+  assert.equal(sentAnswers(calls).length, 1, "a cleared field is not an edit in progress");
+});
+
+test("Applying typed wording sends it; choosing an option drops wording that was never applied", async () => {
+  const one = formHarness();
+  one.ctl.setShown(true);
+  await settle();
+  for (const id of ["memory-one", "memory-two", "memory-three"]) one.ctl.formChoose(TARGET(), id, "add");
+  one.ctl.setFormDraft(TARGET(), "memory-two", "my replacement");
+  await one.ctl.formRewrite(TARGET(), "memory-two", "my replacement");
+  await one.ctl.formSubmit(TARGET());
+  await settle();
+  assert.deepEqual(sentAnswers(one.calls)[0].answers[1], { decisionId: "memory-two", text: "my replacement" });
+
+  const two = formHarness();
+  two.ctl.setShown(true);
+  await settle();
+  for (const id of ["memory-one", "memory-two", "memory-three"]) two.ctl.formChoose(TARGET(), id, "add");
+  two.ctl.setFormDraft(TARGET(), "memory-two", "abandoned");
+  two.ctl.formChoose(TARGET(), "memory-two", "skip");
+  await two.ctl.formSubmit(TARGET());
+  await settle();
+  assert.deepEqual(sentAnswers(two.calls)[0].answers[1], { decisionId: "memory-two", option: "skip" });
+});
+
+test("A blank rewrite is refused; Dismiss sends only a dismissal", async () => {
+  const { ctl, calls } = formHarness();
+  ctl.setShown(true);
+  await settle();
+  await ctl.formRewrite(TARGET(), "memory-one", "   ");
+  assert.equal(ctl.snapshot().notice?.text, "Write your wording first.");
+  assert.equal(ctl.snapshot().forms?.get("rf")?.answers.size ?? 0, 0);
+  ctl.formChoose(TARGET(), "memory-one", "add");
+  await ctl.formDismiss(TARGET());
+  await settle();
+  assert.deepEqual(sentAnswers(calls), [{ action: "dismiss_decisions", taskId: "retro", reviewId: "rf", revisionHash: "h1" }]);
+});
+
+test("A form revised since it was read starts over, and an answer for the old version is not sent", async () => {
+  const { ctl, calls, state, fire } = formHarness();
+  ctl.setShown(true);
+  await settle();
+  ctl.formChoose(TARGET(), "memory-one", "add");
+  state.form = FORM("h2");
+  await fire();
+  assert.equal(ctl.snapshot().forms?.has("rf"), false, "the old answers were for other words");
+  await ctl.formSubmit(TARGET("h1"));
+  assert.deepEqual(sentAnswers(calls), []);
+  assert.match(ctl.snapshot().notice?.text ?? "", /no longer waiting as you read it/);
+});
+
+test("A daemon that refuses the answer keeps the progress for another try", async () => {
+  const { ctl } = formHarness({ answer: async () => ({ kind: "error", status: 409, message: "this review was already settled" }) });
+  ctl.setShown(true);
+  await settle();
+  for (const id of ["memory-one", "memory-two", "memory-three"]) ctl.formChoose(TARGET(), id, "add");
+  await ctl.formSubmit(TARGET());
+  assert.equal(ctl.snapshot().forms?.get("rf")?.answers.size, 3);
+  assert.equal(ctl.snapshot().notice?.tone, "error");
 });

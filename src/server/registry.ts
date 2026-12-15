@@ -22,7 +22,7 @@ import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
 import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
-import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
+import { agentKeepsWorking, heldBySnoozedPlan, isFiledGate, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
 import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals.ts";
 import { waitingHandoffChange, waitingInstructions } from "./goal/waiting.ts";
@@ -406,6 +406,9 @@ import {
   readCarriedMergeLanding,
   loadIntentStopAsking,
   loadIntentStopAskingTaskIds,
+  recordRetroStarted,
+  loadRetroStartedSessionIds,
+  forgetRetroStarted,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -1623,6 +1626,17 @@ export class Registry extends EventEmitter {
    * durable rows, by `seedRetroFromReviews` when a session is first introduced.
    */
   private retroCorrections = new Set<string>();
+  /**
+   * Sessions a memory retro has been started for. Loaded from the database on first read and
+   * written through, because "a retro already started" must survive a restart: an offer that came
+   * back after one would send a second retro. Held until the session ROW goes, like
+   * `retroCorrections`. While a session is here `Session.retro` is absent, so the dashboard and
+   * the headless inbox both stop offering - there is one place that decides it.
+   */
+  private retroStarted: Set<string> | null = null;
+  private retroStartedLoadFailed = false;
+  /** Started retros whose database write failed and is being retried. */
+  private retroStartUnwritten = new Set<string>();
   private lastQueuePrune = 0;
   private pruningUsageLedger = false;
   /**
@@ -3977,6 +3991,7 @@ export class Registry extends EventEmitter {
       workCycle: undefined,
       pendingReviews: prev?.pendingReviews ?? 0,
       openQuestions: this.countOpenQuestions(d.syntheticId),
+      snoozedPlanForms: this.countSnoozedPlanForms(d.syntheticId),
       // Resolved below after `pipeline` is known. A first-seen provider worker is not in
       // `this.sessions` yet, so resolving here cannot follow its commission-to-task join.
       task: null,
@@ -4277,6 +4292,7 @@ export class Registry extends EventEmitter {
       workCycle: undefined,
       pendingReviews: 0,
       openQuestions: this.countOpenQuestions(input.id),
+      snoozedPlanForms: this.countSnoozedPlanForms(input.id),
       task: null,
       prUrl: null,
       prNumber: null,
@@ -8695,6 +8711,13 @@ export class Registry extends EventEmitter {
     // Held until the ROW goes, not until the agent stopped - see `retroCorrections`. This is
     // where "the row goes", so this is where it is forgotten.
     this.retroCorrections.delete(id);
+    this.retroStartedIds().delete(id);
+    this.retroStartUnwritten.delete(id);
+    try {
+      forgetRetroStarted(id);
+    } catch (err) {
+      console.error("[retro] could not forget a started retro for", id, err);
+    }
     this.sdkLaunchTasks.delete(id);
     this.promptReporters.delete(id);
     const leaving = this.sessions.get(id);
@@ -8950,6 +8973,17 @@ export class Registry extends EventEmitter {
   }
 
   /**
+   * Filed plan forms the operator snoozed (`Session.snoozedPlanForms`): its agent is still stopped
+   * on each, though none is amber or counted in "to answer".
+   */
+  private countSnoozedPlanForms(sessionId: string): number {
+    let n = 0;
+    for (const r of this.reviews.values())
+      if (r.sessionId === sessionId && r.status === "snoozed" && isFiledGate(r)) n++;
+    return n;
+  }
+
+  /**
    * Whether an outstanding `request_input` question or filed plan form holds this session's completion: prompted
    * completion, workflow resumption and automatic evidence preparation refuse while it does.
    *
@@ -9180,9 +9214,11 @@ export class Registry extends EventEmitter {
     if (!s) return;
     const n = this.countPending(sessionId);
     const open = this.countOpenQuestions(sessionId);
-    // Both counts in one `session_upsert`, so no frame shows a question counted twice or not at all.
-    if (s.pendingReviews !== n || s.openQuestions !== open) {
-      const next = { ...s, pendingReviews: n, openQuestions: open };
+    const snoozedPlans = this.countSnoozedPlanForms(sessionId);
+    // Every count in one `session_upsert`, so no frame shows a question counted twice or not at
+    // all, and a plan form snoozed or brought back never leaves its session unheld for a frame.
+    if (s.pendingReviews !== n || s.openQuestions !== open || (s.snoozedPlanForms ?? 0) !== snoozedPlans) {
+      const next = { ...s, pendingReviews: n, openQuestions: open, snoozedPlanForms: snoozedPlans };
       this.sessions.set(sessionId, next);
       this.emitSession(next);
     }
@@ -13236,6 +13272,8 @@ export class Registry extends EventEmitter {
    * from the JSON a browser receives - see `Session.retro`.
    */
   private retroSummaryFor(s: Session): RetroSummary | undefined {
+    // A retro that has started is not offered again, whatever else holds.
+    if (this.retroStartedIds().has(s.id) || this.retroStartUnwritten.has(s.id)) return undefined;
     const parsed = s.prUrl ? parsePrUrl(s.prUrl) : null;
     const row = parsed ? this.inspections.get(parsed.key) : undefined;
     return retroSummary({
@@ -13284,6 +13322,67 @@ export class Registry extends EventEmitter {
     }
     const s = this.sessions.get(sessionId);
     if (!s) return;
+    const next: Session = { ...s, retro: this.retroSummaryFor(s) };
+    if (sessionEqual(s, next)) return;
+    this.sessions.set(sessionId, next);
+    this.emitSession(next);
+  }
+
+  private retroStartedIds(): Set<string> {
+    if (!this.retroStarted) {
+      try {
+        this.retroStarted = loadRetroStartedSessionIds();
+        if (this.retroStartedLoadFailed) {
+          // The first read failed, so sessions that had started a retro were offered one again.
+          // Recovered: withdraw those offers (deferred, since this runs inside a summary).
+          this.retroStartedLoadFailed = false;
+          queueMicrotask(() => this.withdrawStartedRetroOffers());
+        }
+      } catch (err) {
+        // Not cached: the next read tries again. Offering meanwhile is the visible, recoverable
+        // side to err on.
+        console.error("[retro] could not read the started retros", err);
+        this.retroStartedLoadFailed = true;
+        return new Set();
+      }
+    }
+    if (this.retroStartUnwritten.size > 0) this.persistRetroStarts();
+    return this.retroStarted;
+  }
+
+  /** Write the starts whose write failed earlier; a start that still fails stays queued. */
+  private persistRetroStarts(): void {
+    for (const id of this.retroStartUnwritten) {
+      try {
+        recordRetroStarted(id, Date.now());
+        this.retroStartUnwritten.delete(id);
+      } catch (err) {
+        console.error("[retro] could not record a started retro for", id, err);
+        return;
+      }
+    }
+  }
+
+  private withdrawStartedRetroOffers(): void {
+    for (const id of this.retroStarted ?? []) this.markRetroStarted(id);
+  }
+
+  /**
+   * A memory retro has started for this session (typed into it, filed as a task, or followed up
+   * after a merge), so it is no longer offered one. Written through to the database so the offer
+   * stays withdrawn after a restart; a write that fails is kept and retried, never forgotten. A
+   * session with no row is ignored, like `recordRetroHumanReview`: an id kept for a row that will
+   * never return is a leak.
+   */
+  markRetroStarted(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    const started = this.retroStartedIds();
+    if (!started.has(sessionId)) {
+      started.add(sessionId);
+      this.retroStartUnwritten.add(sessionId);
+    }
+    if (this.retroStartUnwritten.size > 0) this.persistRetroStarts();
     const next: Session = { ...s, retro: this.retroSummaryFor(s) };
     if (sessionEqual(s, next)) return;
     this.sessions.set(sessionId, next);
@@ -13725,9 +13824,10 @@ export class Registry extends EventEmitter {
     const session = this.sessions.get(id);
     if (!session || noteKeyFor(session) !== input.logicalKey) return null;
     if (session.task?.id !== input.taskId) return null;
-    // Read off the LIVE session at the write, so a blocker reported while the route awaited
-    // the checkout diff still refuses the claim; the route's decision used an earlier object.
-    if (hasBlocker(session) || isAwaiting(session, now)) return null;
+    // Read off the LIVE session at the write, so a blocker reported (or a plan form the operator
+    // snoozed) while the route awaited the checkout diff still refuses the claim; the route's
+    // decision used an earlier object.
+    if (hasBlocker(session) || isAwaiting(session, now) || heldBySnoozedPlan(session)) return null;
     const claimed = dbClaimPromptedRecovery(input, now);
     if (!claimed) return null;
     this.syncSessionsForQueue(input.logicalKey);
@@ -14401,6 +14501,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   workCycle: byJson,
   pendingReviews: byValue,
   openQuestions: byValue,
+  snoozedPlanForms: byValue,
   task: byJson,
   prUrl: byValue,
   prNumber: byValue,

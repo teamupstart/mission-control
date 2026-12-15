@@ -11,6 +11,7 @@ import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
 import { INTENT_PROPOSAL_DECISION } from "./intent.ts";
 import { z } from "zod";
+import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
 import { ModelIdSchema } from "./model-id.ts";
 import { boundedRecord, partialPatch } from "./zod-shapes.ts";
 import { SESSION_PAUSE_MODES, SESSION_PAUSE_REASONS } from "./pause.ts";
@@ -651,16 +652,7 @@ export const RenameSchema = z.object({
 export type Rename = z.infer<typeof RenameSchema>;
 
 /** One selectable choice within a `PlanDecision`. */
-/**
- * How many questions one `plan-decisions` review carries, and how many options one question
- * offers. Shared with the MCP tool that asks them, so an agent and the daemon refuse the same
- * request. Each is far above anything a person could work through on one card; the bound is
- * what lets Zod refuse an oversized list before it parses a single element.
- */
-export const PLAN_DECISION_LIMITS = {
-  decisions: 100,
-  options: 50,
-} as const;
+export { PLAN_DECISION_LIMITS };
 // A managed form may append one final-bundle approval to the agent's questions.
 export const MAX_PLAN_DECISIONS_WITH_APPROVAL = PLAN_DECISION_LIMITS.decisions + 1;
 

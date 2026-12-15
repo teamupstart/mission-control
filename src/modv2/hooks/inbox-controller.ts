@@ -23,12 +23,16 @@ import {
   type InboxTab,
   type ResidentAction,
 } from "./inbox-model.ts";
+import { answersToSend, canSubmit, formOf, isAnswered, unappliedRewrite, type FormAnswer, type FormTarget } from "./inbox-form.ts";
 import type { LaunchCardState } from "./inbox-launch.ts";
 import { isLaunchTurn } from "./inbox-transcript.ts";
 import type { AnswerTarget, ChatSnapshot, FollowTarget, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
 import { isModApiRefusal } from "./version.ts";
 
-type PaneDecision = Extract<HomeDispatchAnswerRequest, { action: "answer" | "approve_plan" | "request_changes" }>;
+type PaneDecision = Extract<HomeDispatchAnswerRequest, { action: "answer" | "approve_plan" | "request_changes" | "answer_decisions" | "dismiss_decisions" }>;
+
+/** `FormProgress` as the controller edits it. The snapshot hands the view a copy. */
+type MutableProgress = { revisionHash: string; step: number; answers: Map<string, FormAnswer>; rewriting: boolean; drafts: Map<string, string> };
 
 /** What the pane sends to `POST /dispatch/answers`, less the calling session, which `inbox-pane.ts` adds. */
 export type InboxAnswerRequest = PaneDecision extends infer R ? (R extends unknown ? Omit<R, "sessionId" | "cwd" | "fromForm"> : never) : never;
@@ -95,6 +99,20 @@ export interface InboxController {
   setChangesDraft: (plan: PlanTarget, text: string) => void;
   /** Sends what should change about the revision the person read. Blank feedback is refused. */
   requestChanges: (plan: PlanTarget, text: string) => Promise<void>;
+  /** Records the option chosen for one decision of a form and moves on to the next. */
+  formChoose: (form: FormTarget, decisionId: string, option: string) => void;
+  /** Records the person's own wording for one decision of a form, as typed, and moves on. Blank is refused. */
+  formRewrite: (form: FormTarget, decisionId: string, text: string) => Promise<void>;
+  /** Opens or closes the field for the person's own wording. */
+  formWriting: (form: FormTarget, open: boolean) => void;
+  /** What was typed in that field, kept per decision so going back loses nothing. */
+  setFormDraft: (form: FormTarget, decisionId: string, text: string) => void;
+  /** Shows the next or previous decision; answers already given stay. */
+  formStep: (form: FormTarget, delta: 1 | -1) => void;
+  /** Sends every answer together, only once every decision has one, for the version of the form the person read. */
+  formSubmit: (form: FormTarget) => Promise<void>;
+  /** Sends nothing but a dismissal, which the agent reads as it reads one from the dashboard. */
+  formDismiss: (form: FormTarget) => Promise<void>;
   /** Runs, pauses or resumes a resident, when its state as last read still allows the action. */
   residentAction: (run: ResidentTarget, action: ResidentAction) => Promise<void>;
   /**
@@ -187,6 +205,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   let changing: string | null = null;
   /** Change requests per plan revision (`askKey`): a revised plan starts with an empty field. */
   const changeDrafts = new Map<string, string>();
+  /** Where the person is in each form they are answering, by `reviewId`; kept across a redraw, a tab and a poll. */
+  const forms = new Map<string, MutableProgress>();
   /** The resident (`runId`) whose action is on its way. One at a time, as v1's pane sends them. */
   let acting: string | null = null;
   /** The Headless mode flag as the last registration answered it. */
@@ -238,6 +258,9 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     for (const key of answered) if (!keys.has(key)) answered.delete(key);
     for (const reviewId of answerDrafts.keys()) if (!reviews.has(reviewId)) answerDrafts.delete(reviewId);
     for (const key of changeDrafts.keys()) if (!keys.has(key)) changeDrafts.delete(key);
+    // A form that is gone, or was revised since the person began, starts over: the answers were for other words.
+    const live = new Map(listed.flatMap((pending) => (pending.form ? [[pending.reviewId, pending.form.revisionHash] as const] : [])));
+    for (const [reviewId, progress] of forms) if (live.get(reviewId) !== progress.revisionHash) forms.delete(reviewId);
     if (changing !== null && !keys.has(changing)) changing = null;
   }
 
@@ -274,6 +297,43 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       answering = null;
       deps.redraw();
     }
+  }
+
+  /**
+   * The form still waiting at the version the person read, with the person's progress in it, or null
+   * with the person told and nothing sent. A form revised since is read again, and its progress is dropped.
+   */
+  function liveForm(target: FormTarget, then: string) {
+    const live = sections?.needsYou.find((candidate) => candidate.taskId === target.taskId && candidate.pending?.reviewId === target.reviewId);
+    const form = live ? formOf(live) : undefined;
+    if (live && form && form.revisionHash === target.revisionHash) {
+      let progress = forms.get(target.reviewId);
+      if (!progress || progress.revisionHash !== form.revisionHash) {
+        progress = { revisionHash: form.revisionHash, step: 0, answers: new Map(), rewriting: false, drafts: new Map() };
+        forms.set(target.reviewId, progress);
+      }
+      return { item: live, form, progress };
+    }
+    forms.delete(target.reviewId);
+    notice = { tone: "error", text: `This review is no longer waiting as you read it. Read it again, then ${then}. Nothing was sent.` };
+    listLoop.now();
+    deps.redraw();
+    return null;
+  }
+
+  /** Records an answer for a decision and shows the next one, if there is one. */
+  function recordAnswer(target: FormTarget, decisionId: string, answer: FormAnswer, then: string): void {
+    const live = liveForm(target, then);
+    if (!live) return;
+    const index = live.form.decisions.findIndex((decision) => decision.id === decisionId);
+    if (index === -1) return;
+    live.progress.answers.set(decisionId, answer);
+    // Choosing an option drops wording typed but never applied; applying wording makes it the answer.
+    if (answer.text === undefined) live.progress.drafts.delete(decisionId);
+    live.progress.rewriting = false;
+    live.progress.step = Math.min(index + 1, live.form.decisions.length - 1);
+    notice = null;
+    deps.redraw();
   }
 
   /**
@@ -385,6 +445,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       answerDrafts: new Map(answerDrafts),
       changing,
       changeDrafts: new Map(changeDrafts),
+      forms: new Map(forms),
       acting,
       shortcuts: shortcuts ? { chords, sheet } : null,
     }),
@@ -530,6 +591,65 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         if (changing === key) changing = null;
         changeDrafts.delete(key);
       });
+    },
+    formChoose: (target, decisionId, option) => recordAnswer(target, decisionId, { option }, "choose again"),
+    formRewrite: async (target, decisionId, text) => {
+      if (text.trim() === "") {
+        notice = { tone: "error", text: "Write your wording first." };
+        return deps.redraw();
+      }
+      // As typed: the agent commits these words, so nothing is trimmed here or on the way.
+      recordAnswer(target, decisionId, { text }, "write it again");
+    },
+    formWriting: (target, open) => {
+      const live = liveForm(target, "rewrite it");
+      if (!live) return;
+      live.progress.rewriting = open;
+      deps.redraw();
+    },
+    setFormDraft: (target, decisionId, text) => {
+      // No redraw, as with the composer: the field already shows what was typed.
+      forms.get(target.reviewId)?.drafts.set(decisionId, text);
+    },
+    formStep: (target, delta) => {
+      const live = liveForm(target, "go on");
+      if (!live) return;
+      live.progress.step = Math.min(Math.max(live.progress.step + delta, 0), live.form.decisions.length - 1);
+      live.progress.rewriting = false;
+      deps.redraw();
+    },
+    formSubmit: async (target) => {
+      // One answer in flight: a second press is not a second answer (`submit` holds the same line).
+      if (answering !== null) return;
+      const live = liveForm(target, "submit");
+      if (!live) return;
+      const unapplied = unappliedRewrite(live.form, live.progress.answers, live.progress.drafts);
+      if (unapplied !== null) {
+        notice = { tone: "error", text: `Press "Use this" for your wording on ${plain(unapplied)}, or clear it, before submitting. Nothing was sent.` };
+        return deps.redraw();
+      }
+      if (!canSubmit(live.form, live.progress.answers)) {
+        const left = live.form.decisions.filter((decision) => !isAnswered(live.progress.answers.get(decision.id))).length;
+        notice = { tone: "error", text: `Answer every memory first: ${left} left. Nothing was sent.` };
+        return deps.redraw();
+      }
+      await submit(
+        live.item.title,
+        askKey(live.item.pending!),
+        { action: "answer_decisions", taskId: target.taskId, reviewId: target.reviewId, revisionHash: target.revisionHash, answers: answersToSend(live.form, live.progress.answers) },
+        () => forms.delete(target.reviewId),
+      );
+    },
+    formDismiss: async (target) => {
+      if (answering !== null) return;
+      const live = liveForm(target, "dismiss it");
+      if (!live) return;
+      await submit(
+        live.item.title,
+        askKey(live.item.pending!),
+        { action: "dismiss_decisions", taskId: target.taskId, reviewId: target.reviewId, revisionHash: target.revisionHash },
+        () => forms.delete(target.reviewId),
+      );
     },
     residentAction: async (target, action) => {
       // One action in flight: a second press is not a second run.

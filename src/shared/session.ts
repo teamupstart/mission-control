@@ -7,7 +7,7 @@ import type { PaneDialog, Session, Task } from "./types.ts";
 import { byBacklogRank } from "./task.ts";
 import { canInterrupt, capabilitiesFor } from "./harness-capabilities.ts";
 import { canWriteTo, innermostPane } from "./pane.ts";
-import { WAITING_ON_ANSWER_REASON, waitingOnOpenQuestion } from "./async-input.ts";
+import { WAITING_ON_ANSWER_REASON, heldBySnoozedPlan, waitingOnOpenQuestion } from "./async-input.ts";
 
 /** The checkout inspected by Files and Diff, with a mixed-version fallback to process cwd. */
 export function sessionWorkspaceRoot(
@@ -457,6 +457,17 @@ export function reportBucket(s: Session, _sessions: Session[] = [s]): ReportBuck
   // running past its question is not amber. A resident is exempt; see `waitingOnOpenQuestion`.
   if (waitingOnOpenQuestion(s)) return "needs-you";
   return "idle"; // confirmed idle, or open without confirmed busy evidence
+}
+
+/**
+ * The operator owns this session's next move: it needs you (`reportBucket`), or its agent is
+ * stopped on a plan form the operator snoozed (`heldBySnoozedPlan`), which is not amber but is
+ * still an unapproved gate. The test every automatic sender (Foreman, the resident loop, workflow
+ * session actions) makes before it types anything into a session, so a snooze can never let one
+ * of them move a plan the operator has not approved.
+ */
+export function awaitsOperator(s: Session, sessions: Session[] = [s]): boolean {
+  return reportBucket(s, sessions) === "needs-you" || heldBySnoozedPlan(s);
 }
 
 /** A one-line reason a session needs you, or null when it doesn't. */

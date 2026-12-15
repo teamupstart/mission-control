@@ -451,6 +451,13 @@ export function BacklogDeleteModalView({
               </label>
             )}
 
+            {recovery.commentState === "unknown" && recovery.reasonText && (
+              <div className="field">
+                <span className="field-label">Saved close reason to verify upstream</span>
+                <p className="backlog-delete-callout is-info">{recovery.reasonText}</p>
+              </div>
+            )}
+
             {recovery.status === "unknown" && (
               <p className="field-hint">
                 Verify{" "}
@@ -463,7 +470,26 @@ export function BacklogDeleteModalView({
                 ) : (
                   externalId
                 )}{" "}
-                upstream first. If it is already closed, choose <strong>Delete local task only</strong>.
+                upstream first.{" "}
+                {recovery.commentState === "unknown" ? (
+                  recoveryCloseAlreadyDone ? (
+                    <>
+                      Check whether the saved close reason comment already landed. If it did, choose{" "}
+                      <strong>Finish without re-posting</strong>; otherwise choose{" "}
+                      <strong>Retry after checking</strong> or <strong>Delete local task only</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Check whether the saved close reason comment already landed. If it did, choose{" "}
+                      <strong>Close without re-commenting</strong>; otherwise choose{" "}
+                      <strong>Retry after checking</strong> or <strong>Delete local task only</strong>.
+                    </>
+                  )
+                ) : (
+                  <>
+                    If it is already closed, choose <strong>Delete local task only</strong>.
+                  </>
+                )}
               </p>
             )}
           </div>

@@ -1040,6 +1040,9 @@ const REVISION_ONLY_BODY_MAX_BYTES = 1024;
  * bounded reason. The multiplier admits JSON's six-byte unicode escape spelling and the
  * fixed allowance covers property names, punctuation, booleans, and whitespace.
  */
+const TASK_SOURCE_DELETE_CLOSE_BODY_MAX_BYTES =
+  (128 + 2000 + 120 + 120 + 256) * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
+
 const WORKFLOW_READINESS_RETRY_BODY_MAX_BYTES = 200 * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
 const WORKFLOW_READINESS_OVERRIDE_BODY_MAX_BYTES =
   (200 + WORKFLOW_LIMITS.readinessOverrideReason) * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
@@ -12426,7 +12429,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    */
   app.post(
     "/api/tasks/:id/delete-with-source-close",
-    async (c) => {
+    async (c, next) => {
       const id = c.req.param("id");
       const flagOn = featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
       if (!flagOn && !hasAnyTaskSourceCloseRecord(id)) {
@@ -12435,6 +12438,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (!isOperatorSourceCloseCaller(c)) {
         return c.json({ error: "Only the operator can close external task-source items." }, 403);
       }
+      return next();
+    },
+    bodyLimit({
+      maxSize: TASK_SOURCE_DELETE_CLOSE_BODY_MAX_BYTES,
+      onError: (c) => c.json({ ok: false, error: "Source-close request is too large" }, 413),
+    }),
+    async (c) => {
+      const id = c.req.param("id");
       const parsed = await parseBody(c, DeleteTaskWithSourceCloseSchema);
       if (!parsed.ok) return parsed.res;
       const r = await deleteTaskWithSourceClose(id, parsed.data, tasks, registry, undefined, {

@@ -820,7 +820,9 @@ function deleteCloseIssueTarget(
           error: `This task links to ${host}, which does not match this GitHub source's configured host (${cfgHost}).`,
         };
       }
-      const qualifiedRepo = host === "github.com" ? urlRepo : `${host}/${urlRepo}`;
+      // Always pin the validated host (including `github.com`) so a machine-level `GH_HOST`
+      // default pointing at an Enterprise instance cannot redirect a github.com write.
+      const qualifiedRepo = `${host}/${urlRepo}`;
       return { ok: true, arg: urlNumber, repo: qualifiedRepo, host };
     }
   }

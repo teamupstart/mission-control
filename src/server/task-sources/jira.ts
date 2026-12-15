@@ -1753,9 +1753,10 @@ export function matchDeleteCloseTransition(
     }
   } else if (want) {
     const lower = want.toLowerCase();
-    const hit =
-      transitions.find((t) => t.name.toLowerCase() === lower) ??
-      transitions.find((t) => t.to.toLowerCase() === lower);
+    // Match explicit target status against transition destinations (`to`, falling back to
+    // `name` only when Jira omitted `to`) so a transition named like a status cannot route
+    // the issue to an unintended destination.
+    const hit = transitions.find((t) => (t.to || t.name).toLowerCase() === lower);
     if (hit) return { transition: hit };
   }
   const from = issue.status ? ` from "${issue.status}"` : "";
@@ -2530,8 +2531,16 @@ async function preflightDeleteClose(
   }
   const status = currentStatusFrom(body);
   const statusCategory = statusCategoryKeyFrom(body);
+  const configuredTarget = cfg.resolveTransition.trim();
+  const alreadyAtConfiguredTarget = Boolean(
+    configuredTarget && status && status.toLowerCase() === configuredTarget.toLowerCase(),
+  );
   const wantedStatus = input.jiraTargetStatus?.trim() || "";
-  if (input.confirmAlreadyClosed && statusCategory === "done" && !input.jiraTransitionId) {
+  if (
+    input.confirmAlreadyClosed &&
+    (statusCategory === "done" || alreadyAtConfiguredTarget) &&
+    !input.jiraTransitionId
+  ) {
     return {
       ok: true,
       alreadyClosed: true,

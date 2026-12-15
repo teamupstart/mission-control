@@ -378,6 +378,14 @@ export async function deleteTaskWithSourceClose(
       recovery: recoveryOf(existing),
     };
   }
+  if (typeof tasks.taskIsBeingAssigned === "function" && tasks.taskIsBeingAssigned(taskId)) {
+    return {
+      ok: false,
+      kind: "conflict",
+      error: "this task is currently being assigned to an agent - wait for it to finish",
+      recovery: recoveryOf(existing),
+    };
+  }
   inFlight.add(taskId);
 
   try {

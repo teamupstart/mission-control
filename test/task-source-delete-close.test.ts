@@ -444,10 +444,10 @@ test("GitHub close with reason closes first, posts comment without leaking inter
   // Verify order: close BEFORE comment.
   const calls = readGhCalls();
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[0]!.argv.slice(0, 5), ["issue", "close", "42", "--repo", "acme/demo"]);
+  assert.deepEqual(calls[0]!.argv.slice(0, 5), ["issue", "close", "42", "--repo", "github.com/acme/demo"]);
   assert.equal(calls[0]!.argv[calls[0]!.argv.indexOf("--reason") + 1], "not planned");
 
-  assert.deepEqual(calls[1]!.argv.slice(0, 5), ["issue", "comment", "42", "--repo", "acme/demo"]);
+  assert.deepEqual(calls[1]!.argv.slice(0, 5), ["issue", "comment", "42", "--repo", "github.com/acme/demo"]);
   const commentBody = calls[1]!.argv[calls[1]!.argv.indexOf("--body") + 1]!;
   assert.match(commentBody, /Duplicate of #40; out of scope for this release\./);
   assert.equal(commentBody.includes("task-secret-id-99"), false, "never leak internal task id");
@@ -2033,14 +2033,15 @@ test("in-flight hold blocks autopilot, delete, bulk-delete, and dismiss; crash r
       comment: async () => ({ error: "HTTP 403 comment refused", outcomeUnknown: false, detail: null }),
     },
   );
-  const startState = await Promise.race([
-    closeStarted.then(() => "started" as const),
-    inFlightPromise.then((res) => ({ early: res })),
-  ]);
-  assert.equal(startState, "started", "close attempt must reach injected close callback");
-
   const loopback = { host: "127.0.0.1:7317" };
+  let firstAttempt!: Awaited<typeof inFlightPromise>;
   try {
+    const startState = await Promise.race([
+      closeStarted.then(() => "started" as const),
+      inFlightPromise.then((res) => ({ early: res })),
+    ]);
+    assert.equal(startState, "started", "close attempt must reach injected close callback");
+
     const heldLive = registry.getTask(task.id)!;
     assert.equal(heldLive.sourceClose?.status, "in_progress");
     assert.equal(
@@ -2069,10 +2070,8 @@ test("in-flight hold blocks autopilot, delete, bulk-delete, and dismiss; crash r
     assert.equal(dismissWhileRunning.status, 409);
   } finally {
     releaseClose?.();
+    firstAttempt = await inFlightPromise;
   }
-
-  // Join the in-flight promise directly so the failed comment checkpoint is guaranteed settled.
-  const firstAttempt = await inFlightPromise;
   assert.equal(firstAttempt.ok, false);
   assert.equal(registry.getTask(task.id)?.sourceClose?.status, "failed");
 
@@ -2790,8 +2789,13 @@ test("Foreman actor, stale recovery revisions, unlisted Jira comment ordering, g
       },
     },
   );
+  let settledHold!: Awaited<typeof inFlightPromise>;
   try {
-    await closeEntered;
+    const startState = await Promise.race([
+      closeEntered.then(() => "started" as const),
+      inFlightPromise.then((res) => ({ early: res })),
+    ]);
+    assert.equal(startState, "started", "hold fixture must enter the injected close callback");
     const dispInFlight = await tasks.dispatch(tHeld.id);
     assert.equal(dispInFlight.ok, false);
     assert.match(dispInFlight.error ?? "", /unfinished upstream source close/i);
@@ -2800,8 +2804,8 @@ test("Foreman actor, stale recovery revisions, unlisted Jira comment ordering, g
     assert.match(assignInFlight.error ?? "", /unfinished upstream source close/i);
   } finally {
     releaseClose();
+    settledHold = await inFlightPromise;
   }
-  const settledHold = await inFlightPromise;
   assert.equal(settledHold.ok, false);
   // Recovery state still holds dispatch and assign after the in-flight call exits.
   const dispRecovery = await tasks.dispatch(tHeld.id);
@@ -2969,4 +2973,70 @@ test("Foreman actor, stale recovery revisions, unlisted Jira comment ordering, g
   assert.match(ghExpiredHtml, /<button[^>]*>Finish without re-posting<\/button>/);
   assert.doesNotMatch(ghExpiredHtml, /disabled=""[^>]*>Finish without re-posting<\/button>/);
   assert.match(ghExpiredHtml, /disabled=""[^>]*>Retry after checking<\/button>/);
+  assert.match(ghExpiredHtml, /Saved close reason to verify upstream/);
+  assert.match(ghExpiredHtml, /Checked upstream/);
+  assert.match(ghExpiredHtml, /Check whether the saved close reason comment already landed/);
+
+  // 8. Oversized source-close POST body is rejected with HTTP 413 before parsing;
+  //    Jira confirmAlreadyClosed accepts configured non-done target status ("Accepted");
+  //    matchDeleteCloseTransition matches destination `to` rather than a misnamed transition.
+  const oversizedRes = await app.request(`/api/tasks/${tForeman.id}/delete-with-source-close`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+    body: JSON.stringify({ operationKey: "op-huge", extra: "x".repeat(32_000) }),
+  });
+  assert.equal(oversizedRes.status, 413);
+
+  const byDest = matchDeleteCloseTransition(
+    [
+      { id: "10", name: "Cancelled", to: "In Progress", doneCategory: false },
+      { id: "20", name: "Drop", to: "Cancelled", doneCategory: true },
+    ],
+    null,
+    "Cancelled",
+    { key: "MC-908", status: "In Review" },
+  );
+  assert.ok("transition" in byDest);
+  assert.equal(byDest.transition.id, "20");
+
+  configureSources([
+    {
+      id: "src-jira-configured",
+      kind: "jira",
+      label: "Configured Target Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "local", site: "acme.atlassian.net", jql: "project = MC", resolveTransition: "Accepted" },
+    },
+  ]);
+  process.env.JIRA_EMAIL = "ops@acme.invalid";
+  process.env.JIRA_API_TOKEN = "jira-secret-token";
+  const tConfigured = seedTask(registry, {
+    id: "task-jira-configured-already",
+    source: {
+      sourceId: "src-jira-configured",
+      externalId: "MC-909",
+      url: "https://acme.atlassian.net/browse/MC-909",
+    },
+  });
+  const confirmConfigured = await withScriptedJiraRest(
+    [
+      {
+        status: 200,
+        body: {
+          fields: { status: { name: "Accepted", statusCategory: { key: "indeterminate" } } },
+          transitions: [],
+        },
+      },
+    ],
+    () =>
+      deleteTaskWithSourceClose(
+        tConfigured.id,
+        { operationKey: "op-configured-already", confirmAlreadyClosed: true },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(confirmConfigured.result.ok, true);
+  assert.equal(confirmConfigured.result.alreadyClosed, true);
+  assert.equal(getTask(tConfigured.id), undefined);
 });

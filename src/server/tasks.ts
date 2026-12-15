@@ -6413,7 +6413,13 @@ export class TaskManager {
           this.registry.getSession(s.id) ?? s,
           withTaskContext(unshapedTurn, shaping.section),
           undefined,
-          () => taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
+          () => {
+            const liveTask = this.registry.getTask(t.id);
+            if (!liveTask || liveTask.status !== "backlog" || liveTask.sourceClose || isTaskSourceCloseInFlight(t.id)) {
+              return "task is no longer eligible for assignment";
+            }
+            return taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged();
+          },
         );
       } catch (err) {
         discardScoutPromptBoundary(boundary);
@@ -7655,6 +7661,11 @@ export class TaskManager {
   /** Is some destructive path already holding this task? Read by the non-destructive guards. */
   taskCleanupIsReserved(id: string): boolean {
     return this.cleanupReservations.has(id);
+  }
+
+  /** Is an assignment currently holding this task? Read by interactive source-close admission. */
+  taskIsBeingAssigned(id: string): boolean {
+    return this.assigningTasks.has(id);
   }
 
   private cleanupPaths(task: Task): string[] {

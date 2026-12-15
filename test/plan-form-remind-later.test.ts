@@ -26,7 +26,6 @@ const { canSnoozeReview, snoozeMeanwhileLabel, PLAN_SNOOZE_MEANWHILE, provisiona
 const { awaitsOperator, reportBucket } = await import("../src/shared/session.ts");
 const { heldBySnoozedPlan } = await import("../src/shared/async-input.ts");
 const { detectStall } = await import("../src/shared/stall.ts");
-const { decideQueueTick } = await import("../src/server/foreman/queue-machine.ts");
 
 const HOUR = 60 * 60_000;
 const decisions: PlanDecision[] = [
@@ -136,18 +135,13 @@ test("a plan task cannot complete, close its session, or have its phase tasks re
   assert.equal(loadHumanResolvedReviews(f.id).some((r) => r.id === filed.id), false);
   assert.equal(f.registry.getReview(filed.id)?.selections, null);
 
-  // Nothing automatic types into the session: the Foreman queue holds, and the stall rule that
-  // would put it back in the inbox as Stuck does not fire.
+  // The stall rule that would put it back in the inbox as Stuck does not fire. (The Foreman queue
+  // hold is covered with its own control in test/queue-machine.test.ts.)
   const task = { id: "task-holds", kind: "ship", status: "running", title: "Roll out a linter" } as unknown as Session["task"];
   const idle: Session = { ...session, task, instrumented: true, stateConfirmed: true, state: "idle", lastActivity: 0 };
   const now = 24 * HOUR;
   assert.equal(detectStall({ ...idle, snoozedPlanForms: 0 }, [], [], new Map(), now)?.kind, "unfinished-work", "the rule fires without the snooze");
   assert.equal(detectStall(idle, [], [], new Map(), now), null);
-  const queue = { items: [{ id: "q1", status: "queued" }] } as unknown as Parameters<typeof decideQueueTick>[0]["queue"];
-  assert.equal(decideQueueTick({
-    session: { ...idle, hooksSeen: true }, bucket: reportBucket(idle), queue, intent: null,
-    cfg: {} as Parameters<typeof decideQueueTick>[0]["cfg"], mayActLive: true, now,
-  }).kind, "none");
 
   // A merge is the operator's own conclusion and still closes it.
   const [closed] = f.reviews.closeQuestionsForMerge(f.id);

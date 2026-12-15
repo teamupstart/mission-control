@@ -42,15 +42,16 @@ test("a line is chosen at random and never the one spoken last", () => {
   assert.ok(seen.size > 5, "the lines vary");
 });
 
-test("the line plays only with its setting, Speak replies aloud, a speaker, no mute or held key, and no call", () => {
+test("the line plays with its setting, Speak replies aloud, a speaker, listening/muted/waiting-for-key, and no call", () => {
   const state = (mode: VoiceState["mode"], available = true) => ({ mode, capabilities: { "speech-output": { available } } }) as unknown as VoiceState;
   const on = VOICE_CONFIG_DEFAULTS;
   assert.equal(on.focusSpoken, true);
   assert.equal(focusLinePossible(on, state("listening"), false), true);
+  assert.equal(focusLinePossible(on, state("muted"), false), true, "microphone mute does not silence focus confirmation");
   assert.equal(focusLinePossible(on, state("waiting-for-key"), false), true, "after a push-to-talk release");
   assert.equal(focusLinePossible({ ...on, focusSpoken: false }, state("listening"), false), false);
   assert.equal(focusLinePossible({ ...on, speech: { ...on.speech, playback: false } }, state("listening"), false), false);
-  for (const mode of ["muted", "auto-muted", "push-to-talk", "off"] as const) assert.equal(focusLinePossible(on, state(mode), false), false, mode);
+  for (const mode of ["auto-muted", "push-to-talk", "off", "unavailable"] as const) assert.equal(focusLinePossible(on, state(mode), false), false, mode);
   assert.equal(focusLinePossible(on, state("listening", false), false), false);
   assert.equal(focusLinePossible(on, state("listening"), true), false, "a call");
 });

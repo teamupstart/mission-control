@@ -179,15 +179,14 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
     assert.equal(job.valid(), false);
   }
   blocked = null;
-  for (const [off, on] of [
-    [{ muted: true }, { muted: false }],
-    [{ speech: { playback: false } }, { speech: { playback: true } }],
-  ] as const) {
-    setVoiceConfig(off);
-    assert.equal(job.valid(), false);
-    setVoiceConfig(on);
-    assert.equal(job.valid(), true);
-  }
+  setVoiceConfig({ muted: true });
+  assert.equal(job.valid(), true, "microphone mute does not suppress direct answers");
+  setVoiceConfig({ muted: false });
+  assert.equal(job.valid(), true);
+  setVoiceConfig({ speech: { playback: false } });
+  assert.equal(job.valid(), false, "turning Speak replies aloud off suppresses direct answers");
+  setVoiceConfig({ speech: { playback: true } });
+  assert.equal(job.valid(), true);
   setVoiceConfig({ spokenReplies: { scope: "explicit" } });
   assert.equal(job.valid(), true, "changing the scope affects future sends");
   setVoiceConfig({ spokenReplies: { scope: "addressed" } });

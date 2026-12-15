@@ -170,11 +170,11 @@ export function askAloudPossible(config: VoiceConfig, state: VoiceState): boolea
 
 /**
  * Whether a voice focus may say who it focused: "Say who you focused" and Speak replies aloud on,
- * a listener that can play speech, and a mode that is listening or waiting for the talk key, so
- * not muted, auto-muted or holding the key, with no call detected. A focus decided at a
+ * a listener that can play speech, and a mode that is listening, muted, or waiting for the talk
+ * key, so not auto-muted or holding the key, with no call detected. A focus decided at a
  * push-to-talk release therefore speaks after the release.
  */
 export function focusLinePossible(config: VoiceConfig, state: VoiceState, callActive: boolean): boolean {
   return config.focusSpoken && config.speech.playback && !callActive &&
-    (state.mode === "listening" || state.mode === "waiting-for-key") && state.capabilities["speech-output"]?.available === true;
+    (state.mode === "listening" || state.mode === "muted" || state.mode === "waiting-for-key") && state.capabilities["speech-output"]?.available === true;
 }

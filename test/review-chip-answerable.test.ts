@@ -48,7 +48,7 @@ test("the fold joins questions to the live stream, and the count and the click b
   const relay = topbar.slice(topbar.indexOf("<FleetPulse"));
   assert.match(
     relay.slice(0, relay.indexOf("/>")),
-    // Under the `inbox-title-bar` preview the Inbox mark draws the total and the pulse none.
+    // Under the `inbox-title-bar` flag the Inbox mark draws the total and the pulse none.
     /inbox=\{props\.inboxMark \? 0 : props\.inbox\}/,
     "the pulse must be handed the bar's own total, untouched",
   );

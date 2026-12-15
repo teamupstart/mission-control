@@ -32,11 +32,13 @@ function apply(config: FeatureFlagsConfig, intent: FeatureFlagIntent) {
   return result.config;
 }
 
-test("Enable all includes workflow Persona fallback and respects an explicit off choice", () => {
+test("workflow Persona fallback is on by default and respects an explicit off choice, with or without Enable all", () => {
   const flag = "workflow-persona-model-fallback";
-  assert.equal(resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS), true);
   assert.equal(resolveFeatureFlag(flag, { enableAll: true, overrides: {} }), true);
-  assert.equal(resolveFeatureFlag(flag, { enableAll: true, overrides: { [flag]: false } }), false);
+  for (const enableAll of [false, true]) {
+    assert.equal(resolveFeatureFlag(flag, { enableAll, overrides: { [flag]: false } }), false);
+  }
 });
 
 test("session-scoped skills default on and preserve an explicit opt-out", () => {
@@ -150,15 +152,15 @@ test("the shipped Factory Droid preview requires explicit opt-in even under Enab
   assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: {} }), false);
   assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: { [id]: true } }), true);
 });
-test("the title-bar Inbox is an ordinary preview: Enable all, and so Alpha updates, turns it on", () => {
+test("the title-bar Inbox is default-on: an untouched install has it, and only a stored off turns it off", () => {
   const id = registry.INBOX_TITLE_BAR_FLAG_ID;
   const flag = registry.FEATURE_FLAGS.find((entry) => entry.id === id) as FeatureFlagDefinition | undefined;
-  assert.equal(flag?.stage, "preview", "not default-on: an install that is not on alpha starts with it off");
-  assert.equal(flag?.optIn, undefined, "no opt-in: Enable all reaches it like any other preview");
+  assert.equal(flag?.stage, "default-on", "an install that never chose starts with it on, on alpha or not");
+  assert.equal(flag?.optIn, undefined, "no opt-in");
   const resolve = (enableAll: boolean, stored?: boolean) =>
     resolveFeatureFlag(id, { enableAll, overrides: stored === undefined ? {} : { [id]: stored } });
   // Master off, master on, stored off, stored on.
-  assert.equal(resolve(false), false);
+  assert.equal(resolve(false), true, "no choice stored and Enable all off");
   assert.equal(resolve(true), true, "the alpha path: Enable all on and no choice stored");
   assert.equal(resolve(true, false), false, "an explicit off wins over Enable all");
   assert.equal(resolve(false, false), false);
@@ -337,4 +339,10 @@ test("Voice form fill requires its own on choice even with Enable all or cleared
     { kind: "master", enabled: true, enableDisabled: true });
   assert.ok(cleared.ok);
   assert.equal(resolveFeatureFlag(id, cleared.config), false);
+});
+
+test("a default-on flag is never opt-in: opt-in only says what Enable all does to a preview", () => {
+  const optInDefaults = registry.FEATURE_FLAGS.filter((flag) =>
+    flag.stage === "default-on" && (flag as FeatureFlagDefinition).optIn === true).map((flag) => flag.id);
+  assert.deepEqual(optInDefaults, [], "Settings would tell the operator Enable all leaves a flag off that is already on");
 });

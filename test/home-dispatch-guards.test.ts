@@ -244,7 +244,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "163a3fdf56424abfb61d78739f09027439ffc22a23a75214bd0355da9395a10f");
+    "e1a250dd229fa8297975c4a810a2c90664df476434fecb6a36dee20723d4b944");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -157,7 +157,7 @@ test("the first entry to open is a notification's report, then the focused sessi
   assert.equal(initialSplitKey(pinned, "s-ask", null), "pinned:r-9");
 });
 
-// ---- the `inbox-title-bar` preview's session-targeted open ----
+// ---- the `inbox-title-bar` flag's session-targeted open ----
 
 /** A session holding a question and a plan form, another holding only a control request, and a report. */
 function targetedFold(over: { reports?: boolean } = {}) {

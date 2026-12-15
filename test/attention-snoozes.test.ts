@@ -9,7 +9,7 @@ import type { QueueManager } from "../src/server/queue.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
 import { tempDir } from "./temp-root.mjs";
 
-// Stuck rows set aside with Remind me later, under the `inbox-title-bar` preview: where the
+// Stuck rows set aside with Remind me later, under the `inbox-title-bar` flag: where the
 // decision is kept (`attention_snoozes`), the routes that write it, the sweep that brings a row
 // back, and what an evicted session takes with it.
 

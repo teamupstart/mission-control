@@ -43,7 +43,7 @@ export function buildSettingsBindings(sources: {
   featureFlags?: FeatureFlagsSettings;
   /**
    * The Settings → Inbox categories, browser-local `UiConfig` booleans with shipped defaults.
-   * Passed only while the `inbox-title-bar` preview is on, because the controls are listed
+   * Passed only while the `inbox-title-bar` flag is on, because the controls are listed
    * only then.
    */
   inboxCategories?: {

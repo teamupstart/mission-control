@@ -34,7 +34,7 @@ export function ReportsSettingsPanel({
   /** Injectable so a render test can own the clock. */
   now?: number;
 }): React.JSX.Element {
-  // Under the `inbox-title-bar` preview a mute silences notifications only: Settings > Inbox's
+  // Under the `inbox-title-bar` flag a mute silences notifications only: Settings > Inbox's
   // Reports category and each report's Dismiss decide what the inbox lists.
   const notifyOnly = useFeatureFlag(INBOX_TITLE_BAR_FLAG_ID);
   return (

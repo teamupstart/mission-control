@@ -2,7 +2,7 @@ import {
   DIRECT_ANSWER_SCOPE_LABELS, DIRECT_ANSWER_INTENT_LABELS, SPOKEN_ANSWER_LEVEL_LABELS,
   type DirectAnswerScope, type DirectAnswerIntent, type SpokenAnswerLevel,
 } from "@shared/voice-direct-answers.ts";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { VOICE_SPEECH_SPEED_CONTROL } from "@shared/settings-controls.ts";
 import { REPLY_RETENTION_DAYS, VOICE_CONFIG_DEFAULTS, type ReplyFilingMode, type ReplyScope, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
 import type { ReplyMute } from "@shared/voice-replies.ts";
@@ -13,7 +13,7 @@ import { OperatorName } from "./OperatorName.tsx";
 import { VOICE_SPEECH_MODELS, VOICE_SPEECH_NEURAL_VOICES } from "@shared/voice-models.ts";
 import { resolveSpeechVoice, VOICE_SPEECH_SPEED_INCREASE, type VoiceSpeechCatalog, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
 import { api } from "../lib/api.ts";
-import { SPOKEN_REPLIES_SECTIONS, spokenRepliesSectionForAnchor, type SpokenRepliesSectionId } from "../lib/voice-settings-tabs.ts";
+import { SPOKEN_REPLIES_SECTIONS, type SpokenRepliesSectionId } from "../lib/voice-settings-tabs.ts";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { VoiceModelProgress } from "./VoiceModelProgress.tsx";
@@ -141,8 +141,10 @@ function Answers({ config, update, announcements, answerLength }: {
  * First the acknowledgments of a task you gave, then which new inbox items are announced in each
  * speaker's own voice, and whether titles may be said.
  */
-function Announcements({ config, update, voice }: {
+function Announcements({ config, update, voice, onOpenPlayback }: {
   config: Config; update: Update; voice: VoiceState | null;
+  /** The voices download from Playback, so a hint that they are missing links there. */
+  onOpenPlayback(): void;
 }): React.JSX.Element {
   const replies = config?.spokenReplies ?? VOICE_CONFIG_DEFAULTS.spokenReplies;
   const playback = config?.speech.playback ?? true;
@@ -165,7 +167,10 @@ function Announcements({ config, update, voice }: {
     </div>
     <div className="spoken-replies-subgroup" role="group" aria-labelledby="inbox-announcements-title" data-anchor="voice/inbox-announcements">
       <h4 className="settings-group-label" id="inbox-announcements-title">New inbox items</h4>
-      <p className="settings-hint" role="note">{effective} Only new items are announced: nothing already in the inbox is read out.</p>
+      <p className="settings-hint" role="note">{effective} Only new items are announced: nothing already in the inbox is read out.
+        {playback && !modelReady && <>{" "}<Tooltip label="Open Playback, where the Mission Control voices download">
+          <button type="button" className="settings-link" onClick={onOpenPlayback}>Download them in Playback</button>
+        </Tooltip></>}</p>
       <SwitchRow label="Announce inbox questions" checked={replies.inboxQuestions} disabled={!config}
         description="When a session or resident files a question or a decision form. On at first."
         tooltip={replies.inboxQuestions ? "Stop announcing new inbox questions" : "Announce new inbox questions aloud"}
@@ -308,16 +313,18 @@ function NamesAndCaptions({ config, update, announcements, overlay }: {
 
 /**
  * Settings > Voice > Spoken replies: one section at a time, picked from a row of section tabs
- * (`SPOKEN_REPLIES_SECTIONS`). The tab opens on Playback. A deep link opens the section that holds
- * its control in the same render, so the settings page's flash finds it on the first try, the
- * same way the Voice tabs follow a jump. A section whose previews are off is not offered.
+ * (`SPOKEN_REPLIES_SECTIONS`). The open section is owned by `VoiceSettingsPanel`, which stays
+ * mounted while this tab comes and goes, follows a deep link to the section that holds its control
+ * in the same render, and keeps the operator's choice across visits. A section whose flag is off
+ * is not offered.
  */
-export function SpokenReplies({ state, voice, replyMutes, jumpAnchor = null, jumpRequestId = null }: {
+export function SpokenReplies({ state, voice, replyMutes, section = "playback", onSectionChange = () => {} }: {
   state: Pick<VoiceConfigState, "config" | "update">; voice: VoiceState | null;
   /** Speakers whose Replies are muted, listed while `voice-inbox-replies` is on. */
   replyMutes?: readonly ReplyMute[];
-  jumpAnchor?: string | null;
-  jumpRequestId?: number | null;
+  /** The section to show. Playback when absent. */
+  section?: SpokenRepliesSectionId;
+  onSectionChange?(section: SpokenRepliesSectionId): void;
 }): React.JSX.Element {
   const [pickerPending, setPickerPending] = useState(false);
   const [stopPending, setStopPending] = useState(false);
@@ -361,19 +368,11 @@ export function SpokenReplies({ state, voice, replyMutes, jumpAnchor = null, jum
   const sampleFailed = last && last.id === sampleId && (last.state === "failed" || last.state === "timed-out");
 
   const sections = SPOKEN_REPLIES_SECTIONS.filter(section => section.flags.every(id => resolveFeatureFlag(id, flags)));
-  const [selection, setSelection] = useState<{ section: SpokenRepliesSectionId; seen: number | null }>({ section: "playback", seen: null });
-  const jumpSection = jumpAnchor ? spokenRepliesSectionForAnchor(jumpAnchor) : null;
-  const unseen = jumpRequestId !== null && jumpRequestId !== selection.seen;
-  const wanted = unseen && jumpSection ? jumpSection : selection.section;
-  // A section whose preview was turned off while it was open falls back to the first one offered.
-  const current = sections.find(section => section.id === wanted) ?? sections[0]!;
-  useEffect(() => {
-    if (jumpRequestId === null || jumpRequestId === selection.seen) return;
-    setSelection(previous => ({ section: jumpSection ?? previous.section, seen: jumpRequestId }));
-  }, [jumpRequestId, jumpSection, selection.seen]);
+  // A section whose flag was turned off while it was open falls back to the first one offered.
+  const current = sections.find(entry => entry.id === section) ?? sections[0]!;
   const tabRefs = useRef(new Map<SpokenRepliesSectionId, HTMLButtonElement>());
   const choose = (next: SpokenRepliesSectionId, focus = false): void => {
-    setSelection(previous => ({ ...previous, section: next }));
+    onSectionChange(next);
     if (focus) tabRefs.current.get(next)?.focus();
   };
   const onTabKey = (event: React.KeyboardEvent): void => {
@@ -534,7 +533,7 @@ export function SpokenReplies({ state, voice, replyMutes, jumpAnchor = null, jum
     switch (id) {
       case "playback": return playbackSection;
       case "answers": return <Answers config={config} update={update} announcements={announcements} answerLength={answerLength} />;
-      case "announcements": return <Announcements config={config} update={update} voice={voice} />;
+      case "announcements": return <Announcements config={config} update={update} voice={voice} onOpenPlayback={() => choose("playback")} />;
       case "inbox": return <RepliesInInbox config={config} update={update} mutes={replyMutes ?? []} />;
       case "names": return <NamesAndCaptions config={config} update={update} announcements={announcements} overlay={overlay} />;
     }

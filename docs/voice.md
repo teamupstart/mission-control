@@ -1652,8 +1652,10 @@ range). Turning Cancel window **Off** keeps the saved duration so re-enabling it
 ### Spoken replies sections
 
 **Spoken replies** shows one section at a time. Its sections are pill tabs under the Voice tabs,
-and a line under them says what the open section covers. The tab opens on **Playback**. Left and
-Right arrow keys move between sections and wrap at the ends. A settings search result or a deep
+and a line under them says what the open section covers. The tab opens on **Playback** and keeps
+the section you chose while you visit other Voice tabs. Left and Right arrow keys move between
+sections and wrap at the ends. Until the Mission Control voices are downloaded, Announcements says
+they are silent and links to **Download them in Playback**. A settings search result or a deep
 link to a control opens the section that holds it before highlighting it. The result for the
 whole tab keeps the section that is open. A section whose flag is off is not offered, and a
 row whose flag is off is not drawn. If the open section's flag turns off, Playback opens. The

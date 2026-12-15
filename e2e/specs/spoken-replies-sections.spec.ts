@@ -214,3 +214,35 @@ test("in the narrowest window the section tabs wrap inside the pane and every ro
   await fits("Answers");
   await capture(page, "narrow-answers-previews-off");
 });
+
+test("leaving and returning to Spoken replies keeps the section you chose, and does not replay an old search jump", async ({ dashboard: page, daemon }) => {
+  await enableAll(daemon);
+  await page.goto(daemon.baseURL + "/#/settings/voice");
+  await page.keyboard.press("Meta+k");
+  await page.getByRole("combobox", { name: "Search everything" }).fill("Plan forms by voice");
+  await page.getByRole("option", { name: /^Plan forms by voice, setting/ }).click();
+  await expect(section(page, "Answers")).toHaveAttribute("aria-selected", "true");
+
+  // A section chosen after the jump survives a visit to another Voice tab.
+  await openSpokenRepliesSection(page, "Names & captions");
+  await openVoiceTab(page, "Listening");
+  await openVoiceTab(page, "Spoken replies");
+  await expect(section(page, "Names & captions"), "the old search result is not replayed").toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-anchor="voice/plan-forms"]')).toHaveCount(0);
+
+  // A new search still opens the section that holds its control.
+  await page.keyboard.press("Meta+k");
+  await page.getByRole("combobox", { name: "Search everything" }).fill("speech speed");
+  await page.getByRole("option", { name: /^Speech speed, setting/ }).click();
+  await expect(section(page, "Playback")).toHaveAttribute("aria-selected", "true");
+});
+
+test("before the voices are downloaded, Announcements says so and links to the download in Playback", async ({ dashboard: page, daemon }) => {
+  await enableAll(daemon);
+  await openSpokenRepliesSection(page, "Announcements", daemon.baseURL);
+  const announcements = panel(page, "Announcements");
+  await expect(announcements).toContainText("stay silent until they are downloaded");
+  await announcements.getByRole("button", { name: "Download them in Playback" }).click();
+  await expect(section(page, "Playback")).toHaveAttribute("aria-selected", "true");
+  await expect(panel(page, "Playback").getByRole("button", { name: /^Download/ })).toBeVisible();
+});

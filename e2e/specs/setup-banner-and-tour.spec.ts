@@ -5,6 +5,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { pinSidebarTourLinks } from "../fixtures/tours.ts";
 import { expectRowStatus, openSetupFamily } from "../fixtures/setup-panel.ts";
 import { expectSpotlight } from "../fixtures/tour-spotlight.ts";
 
@@ -139,6 +140,9 @@ test("the setup reminder is durable, detects a regression, and the tour hands ov
   await expectRowStatus(page, "dependency-gh-cli", "Missing");
   await expect(banner).toBeVisible();
 
+  // The tour starts from the sidebar's Help & tours links, whose button is still on screen on Trust
+  // to take focus back, so Guided tours in Setup (on by default) is switched off first.
+  await pinSidebarTourLinks(daemon);
   const beforeTour = appConfigSnapshot(daemon);
   await page.getByRole("button", { name: "Start Set up this machine tour" }).click();
 

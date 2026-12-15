@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -71,6 +72,8 @@ async function dispatch(page: Page, daemon: DaemonHandle, request = REQUEST): Pr
 }
 
 test("an amendment that drops the objective resolves as steering and leaves wrap-up unpaused", async ({ dashboard, daemon }) => {
+  // Exercise the detailed drawer kept for operators who disabled the Intent tab.
+  await setFeatureFlag(daemon.baseURL, "editable-intent", false);
   const sessionId = await dispatch(dashboard, daemon);
   const opening = await goalOf(daemon, sessionId);
   expect(opening.objective).toBe(REQUEST);

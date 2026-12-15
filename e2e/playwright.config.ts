@@ -11,6 +11,11 @@ import { DEFAULT_SWEEP_MIN_AGE_MS, installTempRoot, memoryTempParent, pruneStale
 // whose fresh database, fixture repositories and browser profile sync to wherever the root is,
 // and a runner with throttled disk writes once kept a whole shard of daemons from answering
 // `/api/health` in time. None of that state outlives its test, so it does not need the disk.
+// No spec, and no daemon or helper it starts, reaches the developer's real launchd: a spec that runs the update
+// transaction with its real operations would stop and start a live background service. `/usr/bin/false` answers
+// every call with a failure. A spec that scripts launchd names its own fake in `MISSION_LAUNCHCTL_BIN`.
+if (!process.env.MISSION_LAUNCHCTL_BIN) process.env.MISSION_LAUNCHCTL_BIN = "/usr/bin/false";
+
 if (!process.env[ROOT_ENV]) {
   sweepTempRoots({ minAgeMs: DEFAULT_SWEEP_MIN_AGE_MS });
   // Before the memory mount is judged: dead roots on it count against its free space.

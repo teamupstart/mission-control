@@ -1,8 +1,13 @@
 import type { RetroReason, Session } from "@shared/types.ts";
-import type { RetroResponse } from "@shared/protocol.ts";
-import { canMessage } from "@shared/pane.ts";
+import {
+  RESIDENT_RETRO_STAYS_OPEN,
+  RETRO_STAYS_OPEN,
+  WHAT_RESIDENT_RETRO_DOES,
+  WHAT_RETRO_DOES,
+} from "@shared/session-end-copy.ts";
+import { isResidentSession, retroBackstopReasons, type ResidentRetroContext } from "@shared/session-end-actions.ts";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
-import { inspectorChipView } from "../components/session-bits.tsx";
+import { retroOfferReasons } from "@shared/retro-offer-rule.ts";
 
 // WHEN the dashboard offers a retro, said once for every surface that offers one.
 //
@@ -32,9 +37,7 @@ export interface RetroOffer {
   reasons: RetroReason[];
 }
 
-const WHAT_IT_DOES =
-  "Ask this session to review its own transcript and propose up to 3 repository memories."
-  + " You approve or reject each one, and nothing is written or committed until you do.";
+const WHAT_IT_DOES = WHAT_RETRO_DOES;
 
 /**
  * Why this session is worth retrospecting, in one clause.
@@ -63,21 +66,6 @@ function because(reasons: RetroReason[]): string {
 }
 
 /**
- * Whether the Inspector has finished with this session's pull request and found nothing left.
- *
- * Reads the CHIP rather than the summary's raw counts, so "clean" means here exactly what the
- * chip means by it on the same card - including the dry-run case, which is clean by the same
- * rule and where the operator chose not to post. A second spelling of the rule is how the
- * offer eventually starts disagreeing with the chip sitting next to it.
- *
- * A null summary is not clean: the Inspector only adopts pull requests it can prove Mission
- * Control opened, so no chip means nothing here reviewed anything.
- */
-function inspectorClean(session: Session): boolean {
-  return inspectorChipView(session.inspector)?.tone === "insp-clean";
-}
-
-/**
  * The retro offer for a session, or null when the moment has not arrived.
  *
  * Two ways the moment can arrive, and it is a disjunction rather than a preference:
@@ -99,10 +87,9 @@ export function retroOffer(
 ): RetroOffer | null {
   // A resident's retro edits its standing instructions rather than repository memory, and it is
   // offered where a resident ends - the Complete dialog - not on its card. See `residentRetroOffer`.
-  if (isResident(session)) return null;
-  const reasons = session.retro?.reasons ?? [];
-  if (reasons.length === 0) return null;
-  if (run?.gate !== "clean" && !inspectorClean(session)) return null;
+  // The rule itself is shared with the daemon's headless inbox: `retroOfferReasons`.
+  const reasons = retroOfferReasons(session, run);
+  if (reasons === null) return null;
   return {
     label: "Run retro",
     tooltip: `${WHAT_IT_DOES} ${because(reasons)}`,
@@ -124,29 +111,20 @@ export function retroBackstopOffer(
   resident: ResidentRetroContext = {},
 ): RetroOffer | null {
   if (isResident(session)) return residentRetroOffer(session, resident);
-  const reasons = session.retro?.reasons ?? [];
-  if (reasons.length === 0) return null;
+  const reasons = retroBackstopReasons(session, resident);
+  if (reasons === null) return null;
   return {
     label: "Run a retro first",
-    tooltip: `${WHAT_IT_DOES} ${because(reasons)} The task stays open and this session stays`
-      + " alive so it can answer.",
+    tooltip: `${WHAT_IT_DOES} ${because(reasons)} ${RETRO_STAYS_OPEN}`,
     reasons,
   };
 }
 
-function isResident(session: Session): boolean {
-  return session.task?.kind === "resident";
-}
+const isResident = isResidentSession;
 
-/** What the dashboard knows about the profile behind a resident session, when it knows. */
-export interface ResidentRetroContext {
-  /** A built-in profile ships with the app; nothing a retro proposes could be written to it. */
-  builtin?: boolean;
-}
+export type { ResidentRetroContext };
 
-const RESIDENT_WHAT_IT_DOES =
-  "Ask this resident to review its conversation and propose changes to its standing instructions"
-  + " or its Persona. You choose which changes to apply, and nothing changes until you do.";
+const RESIDENT_WHAT_IT_DOES = WHAT_RESIDENT_RETRO_DOES;
 
 /**
  * A resident's retrospective, offered when the operator goes to complete it.
@@ -160,16 +138,15 @@ export function residentRetroOffer(
   session: Session,
   resident: ResidentRetroContext = {},
 ): RetroOffer | null {
-  if (!isResident(session) || resident.builtin) return null;
-  if (session.state === "exited" || !canMessage(session)) return null;
-  const reasons = session.retro?.reasons ?? [];
+  if (!isResident(session)) return null;
+  const reasons = retroBackstopReasons(session, resident);
+  if (reasons === null) return null;
   const steered = reasons.includes("corrections")
     ? " Offered because you steered it during the work."
     : "";
   return {
     label: "Run a retro first",
-    tooltip: `${RESIDENT_WHAT_IT_DOES}${steered} The task stays open and this resident stays alive`
-      + " so it can answer.",
+    tooltip: `${RESIDENT_WHAT_IT_DOES}${steered} ${RESIDENT_RETRO_STAYS_OPEN}`,
     reasons,
   };
 }
@@ -220,15 +197,4 @@ export function retroCallView(
 }
 
 /** What each daemon success arm means to the person who clicked, in one line. */
-export function retroOutcome(result: RetroResponse): string {
-  switch (result.kind) {
-    case "delivered":
-      return "Retro sent - the session will propose memories for you to approve.";
-    case "dispatched":
-      return "This session can no longer be typed into, so a retro task was filed in the backlog.";
-    case "started":
-      return `Retro started in a new task: ${result.task.title}. The original task remains complete.`;
-    case "queued":
-      return `Retro follow-up queued as ${result.task.title}. The original task remains complete. ${result.reason}`;
-  }
-}
+export { retroOutcome } from "@shared/session-end-copy.ts";

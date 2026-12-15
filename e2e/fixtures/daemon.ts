@@ -167,6 +167,13 @@ const BOOT_TIMEOUT_MS = 30_000;
 const POLL_MS = 100;
 
 /**
+ * The feature-flag choices every fixture daemon's fresh database starts with
+ * (`MISSION_FEATURE_FLAGS_SEED`, `docs/configuration.md`). An empty value seeds nothing, so the
+ * shipped defaults apply: that is `shippedFlagDefaults` in `test.ts`.
+ */
+export const FIXTURE_FEATURE_FLAGS_SEED = JSON.stringify({ overrides: { copilot: false, achievements: false, voice: false } });
+
+/**
  * A terminal identity for the daemon to leak, seeded so that "it did not leak" can fail.
  *
  * `sdkSubprocessEnv` strips these three before launching an agent, and the launch spec
@@ -288,7 +295,13 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   // unresolved fixture path and the daemon's own view would disagree by a prefix and the
   // conversation would silently never be found.
   const home = realpathSync(tempDir("mc-e2e-"));
-  const workspace = join(home, "workspace");
+  // Normally the OS home and the state directory are one temp dir. A real machine keeps them
+  // apart - the state directory sits beside `~/workspace`, never around it - and Trusted folders
+  // refuses a folder inside Mission Control's state, so a spec that needs the home's default
+  // folders trusted on a fresh install (`trusted-folders-defaults.spec.ts`) asks for an OS home of
+  // its own with `MC_E2E_HOME_OUTSIDE_STATE`. The seeded workspace lives in that home.
+  const osHome = extraEnv.MC_E2E_HOME_OUTSIDE_STATE === "1" ? realpathSync(tempDir("mc-e2e-os-home-")) : home;
+  const workspace = join(osHome, "workspace");
   const port = await freeLoopbackPort();
   const { recordDir, bins } = writeFakeAgents(home);
   // agy has run on this machine: its conversation store exists, as it does after a real login.
@@ -490,7 +503,7 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // The OS home, NOT the state dir. Claude transcripts are derived from `homedir()` as
     // `~/.claude/projects/<mangled cwd>/<session id>.jsonl`, so without this the fake
     // agent would write conversations into the operator's real ~/.claude.
-    HOME: home,
+    HOME: osHome,
     CODEX_HOME: join(home, ".codex"),
     // Keep Claude's global MCP catalog at the fixture's ~/.claude.json. An explicit
     // config directory relocates that file too, so clear any inherited override.
@@ -667,6 +680,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // managed panel opts in through `daemonEnv` with `MISSION_ORGANIZATION=upstart` and a
     // loopback `MISSION_ORGANIZATION_ENDPOINT`.
     MISSION_ORGANIZATION: "none",
+    // Keep fake Copilot sessions, achievement celebrations and Voice call signs and controls
+    // out of unrelated specs. Tests opt into each feature or use shippedFlagDefaults in test.ts.
+    MISSION_FEATURE_FLAGS_SEED: FIXTURE_FEATURE_FLAGS_SEED,
     // No spec reads the real managed Claude Code policy on the Mac that runs the suite. This
     // root holds no policy, so Settings > Cost reads as it does on an unmanaged machine. A
     // spec that drives the managed-policy warning points it at a fixture through `daemonEnv`.

@@ -10,6 +10,8 @@ import type { WorkflowSettingsState } from "../useWorkflowSettings.ts";
 import type { WorkflowSettingsPatch } from "@shared/protocol.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { TrustGrantSummary } from "./TrustPanel.tsx";
 import { TestEvidenceReadinessCard } from "./TestEvidenceReadinessCard.tsx";
 import {
@@ -336,6 +338,7 @@ export function WorkflowSettingsPanel({
   const ageBased = config?.retentionMode === "age-only";
   const repair = config?.retentionNeedsRepair === true;
   const [confirm, setConfirm] = useState<WorkflowConfirmRequest | null>(null);
+  const trustedFolders = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [edits, setRetention] = useState<Partial<RetentionDraft>>({});
@@ -843,6 +846,12 @@ export function WorkflowSettingsPanel({
               repository, that repository joins this list, so its workflows can deliver repairs
               and run Commands there. Turn this off to grant repositories only in Trust.
             </p>
+            {trustedFolders && (
+              <p className="settings-hint">
+                Adds one repository at a time. To trust a whole folder, use Trusted folders in
+                Trust.
+              </p>
+            )}
           </ConsoleCard>
 
 

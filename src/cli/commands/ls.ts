@@ -1,0 +1,169 @@
+import { AGENT_IDENTITY } from "../../shared/agent.ts";
+import {
+  NOT_IN_REPOSITORY_CODE,
+  SESSION_ROW_STATES,
+  SessionListSchema,
+  repoFilterIsPath,
+} from "../../shared/home-dispatch-sessions.ts";
+import { AGENT_TYPES, type AgentType } from "../../shared/types.ts";
+import { parseArgs, type FlagSpec } from "../args.ts";
+import { readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
+import { matchChoice, type Choice } from "../present/choices.ts";
+import { absolutePath } from "../resolve/named.ts";
+import { emitJson, usageError } from "../present/output.ts";
+import { colorFor } from "../present/style.ts";
+import { sessionTable } from "./ls-table.ts";
+import { watchSessions } from "./ls-watch.ts";
+import type { CliIo, CommandSpec } from "./types.ts";
+
+// `mctl ls`: every live session Mission Control knows, one row each. The daemon shapes, filters and
+// orders the rows (`GET /dispatch/sessions`); this file parses flags and draws them with the shared
+// presentation layer in `../present/`.
+
+/** Long enough for a loaded machine, short enough that a stopped daemon is reported, not waited on. */
+export const LS_TIMEOUT_MS = 5000;
+
+const USAGE = "mctl ls [-w|--watch] [-o wide] [--json] [--all] [--here] [--repo <name|path>] [--state <state>] [--provider <provider>] [--no-color]";
+
+const SPECS: readonly FlagSpec[] = [
+  { name: "output", short: "o", takesValue: true },
+  { name: "json", takesValue: false },
+  { name: "watch", short: "w", takesValue: false },
+  { name: "all", takesValue: false },
+  { name: "here", takesValue: false },
+  { name: "no-color", takesValue: false },
+  { name: "repo", takesValue: true, repeatable: true },
+  { name: "state", takesValue: true, repeatable: true },
+  { name: "provider", takesValue: true, repeatable: true },
+];
+
+const STATE_CHOICES: readonly Choice[] = SESSION_ROW_STATES.map((slug) => ({ slug, label: slug.replace(/_/g, " ") }));
+const PROVIDER_CHOICES: readonly Choice<AgentType>[] = AGENT_TYPES.map((slug) => ({ slug, label: AGENT_IDENTITY[slug].label }));
+
+/** The daemon refused `--here` because the working directory is not inside a repository (a usage error, exit 2). */
+function isNotInRepository(status: number | null, body: unknown): boolean {
+  const code = typeof body === "object" && body !== null ? (body as { code?: unknown }).code : undefined;
+  return status === 400 && code === NOT_IN_REPOSITORY_CODE;
+}
+
+const notInRepositoryMessage = (cwd: string): string =>
+  `--here needs a repository, and ${cwd} is not inside one. Run it from a repository, or use --repo <name|path>`;
+
+/**
+ * A `--repo` value as the daemon should read it. A name goes as written. A path is made absolute
+ * against the caller's working directory (and `~` against its home), because the daemon runs
+ * somewhere else and would resolve `./packages/app` against its own directory.
+ */
+function repoFilterValue(value: string, io: Pick<CliIo, "cwd" | "env">): string {
+  return repoFilterIsPath(value) ? absolutePath(value, io) : value;
+}
+
+/** Where to start a session: the command the series is building, and the dashboard that works today. */
+const START_HINT = "Start one with `mctl run`, or from Dispatch in Mission Control.";
+
+/** The one line for an empty list: what to do next, named for the filters that emptied it. */
+function emptyLine(filters: readonly string[], all: boolean): string {
+  if (filters.length > 0) return `No sessions match ${filters.join(" ")}. Drop a filter to see more${all ? "" : ", or add --all to include ended sessions"}.`;
+  return all ? `No sessions. ${START_HINT}` : `No live sessions. ${START_HINT}`;
+}
+
+export const command: CommandSpec = {
+  name: "ls",
+  summary: "List the live sessions Mission Control knows",
+  usage: USAGE,
+  completion: { flags: SPECS, values: { output: { values: ["wide"] } } },
+  owner: "P10",
+  implemented: true,
+  run: async (argv, io: CliIo) => {
+    const parsed = parseArgs(argv, SPECS);
+    if (!parsed.ok) return usageError(io, "ls", parsed.message, USAGE);
+    const { flags, values, positionals } = parsed.args;
+    if (positionals.length > 0) return usageError(io, "ls", `unexpected argument ${positionals[0]}`, USAGE);
+
+    const output = values.get("output")?.[0]?.toLowerCase();
+    if (output !== undefined && output !== "wide" && output !== "json") {
+      return usageError(io, "ls", `unknown output ${values.get("output")![0]}. Valid outputs: wide, json`, USAGE);
+    }
+    const json = flags.has("json") || output === "json";
+    const wide = output === "wide";
+
+    const states: string[] = [];
+    for (const input of values.get("state") ?? []) {
+      const match = matchChoice("state", input, STATE_CHOICES);
+      if (!match.ok) return usageError(io, "ls", match.message, USAGE);
+      states.push(match.slug);
+    }
+    const providers: AgentType[] = [];
+    for (const input of values.get("provider") ?? []) {
+      const match = matchChoice("provider", input, PROVIDER_CHOICES);
+      if (!match.ok) return usageError(io, "ls", match.message, USAGE);
+      providers.push(match.slug);
+    }
+    const repos = values.get("repo") ?? [];
+    const all = flags.has("all");
+
+    const query = new URLSearchParams();
+    if (all) query.set("all", "1");
+    if (flags.has("here")) query.set("here", io.cwd);
+    for (const repo of repos) query.append("repo", repoFilterValue(repo, io));
+    for (const state of states) query.append("state", state);
+    for (const provider of providers) query.append("provider", provider);
+    const suffix = query.size > 0 ? `?${query.toString()}` : "";
+
+    const filterWords = [
+      ...(flags.has("here") ? ["--here"] : []),
+      ...repos.map((r) => `--repo ${r}`),
+      ...states.map((s) => `--state ${s}`),
+      ...providers.map((p) => `--provider ${p}`),
+    ];
+    const color = colorFor(io, flags.has("no-color"));
+
+    if (flags.has("watch")) {
+      // A screen redraw needs a terminal on both ends; a script gets one JSON object per change.
+      const terminal = io.stdinIsTty && io.stdoutIsTty === true;
+      if (!terminal && !json) {
+        return usageError(io, "ls", "--watch needs a terminal. Add --json to write one JSON object per change", USAGE);
+      }
+      return watchSessions(io, {
+        path: `/dispatch/sessions/stream${suffix}`, filters: filterWords, wide, json, color,
+        onRefused: (status, body) => (isNotInRepository(status, body) ? () => usageError(io, "ls", notInRepositoryMessage(io.cwd), USAGE) : null),
+      });
+    }
+
+    const reading = await readDaemon(io, `/dispatch/sessions${suffix}`, LS_TIMEOUT_MS);
+    if (!reading.ok) {
+      if (isNotInRepository(reading.status, reading.body)) return usageError(io, "ls", notInRepositoryMessage(io.cwd), USAGE);
+      io.stderr(`mctl ls: ${reading.problem}\n`);
+      return 1;
+    }
+    const list = SessionListSchema.safeParse(reading.body);
+    if (!list.success) {
+      io.stderr(`mctl ls: ${UNREADABLE_ANSWER_PROBLEM}\n`);
+      return 1;
+    }
+
+    if (json) {
+      emitJson(io, list.data);
+      return 0;
+    }
+    const rows = list.data.sessions;
+    if (rows.length === 0) {
+      io.stdout(`${emptyLine(filterWords, all)}\n`);
+      return 0;
+    }
+    const { lines, dropped } = sessionTable(rows, {
+      wide, color, now: (io.now ?? Date.now)(), maxWidth: io.columns,
+    });
+    io.stdout(`${lines.join("\n")}\n`);
+    const waiting = rows.filter((row) => row.needsYou);
+    if (waiting.length > 0 && io.stdoutIsTty === true) {
+      // The inbox is answered in Mission Control, so the marker points at the hand-off.
+      // The id, quoted for a shell: a name can hold spaces and can be shared, an id is neither.
+      const first = waiting[0]!;
+      const quoted = "'" + first.sessionId.replace(/'/g, "'\\''") + "'";
+      io.stderr(waiting.length + (waiting.length === 1 ? " session needs" : " sessions need") + " you, starting with " + first.name + ". Run `mctl open " + quoted + "` to answer in Mission Control.\n");
+    }
+    if (dropped.length > 0) io.stderr(`mctl ls: ${io.columns} columns is too narrow for -o wide; left out ${dropped.join(", ")}. Widen the terminal or use --json.\n`);
+    return 0;
+  },
+};

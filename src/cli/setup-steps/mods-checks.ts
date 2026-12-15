@@ -4,6 +4,8 @@ import type { ClaudeCli } from "../claude-cli.ts";
 import { readInstalledMod } from "./checks.ts";
 import { SHIPPED_MOD, modPluginId } from "@shared/mod-plugins.ts";
 import type { SetupDeps } from "./context.ts";
+import { serviceStatus } from "../../../scripts/launchd-service.mjs";
+import { daemonAnswers, withServiceEndpoint } from "../../main/background-service.ts";
 import type { DoctorCheck } from "./types.ts";
 
 /**
@@ -44,7 +46,6 @@ export const MODS_CHECK_NAMES = [
   "mods-version", "mods-user-switch", "mods-managed-policy", "mods-sideload-policy",
   "mods-stale-env", "mods-traffic", "mods-can-load",
 ] as const;
-export const FOREMAN_LAUNCH_AGENT_LABEL = "com.mission-control.foreman";
 
 const MODS_FLOOR = [2, 1, 287] as const;
 const MODS_RECOMMENDED = [2, 1, 327] as const;
@@ -202,12 +203,32 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
 }
 
 /**
- * The Foreman service that runs while the app is closed. Optional, so its absence is a `warn`. This reports
- * that the LaunchAgent is installed (its plist exists), not that launchd has it loaded or running.
+ * The background service (daemon and Foreman as launchd jobs) that keeps headless mode working with the app
+ * closed. Optional, so its absence is a `warn`. Installed is not enough: both jobs must be loaded in launchd
+ * and the daemon must answer. The check keeps its old name, which the readiness rows and the sub-menu use.
  */
-export function checkForemanLaunchAgent(deps: SetupDeps): DoctorCheck {
-  const plist = join(deps.home, "Library", "LaunchAgents", FOREMAN_LAUNCH_AGENT_LABEL + ".plist");
-  return existsSync(plist)
-    ? ok("foreman-launch-agent", `the Foreman LaunchAgent is installed at ${plist}`)
-    : warn("foreman-launch-agent", "the Foreman LaunchAgent is not installed, so Foreman runs only while the app is open", "Optional. The service installer for it is not available in this build.");
+export async function checkForemanLaunchAgent(deps: SetupDeps): Promise<DoctorCheck> {
+  const name = "foreman-launch-agent";
+  const status = await serviceStatus({
+    home: deps.home,
+    ...(deps.serviceLaunchd ? { ld: deps.serviceLaunchd } : {}),
+    health: deps.serviceHealth ? (() => deps.serviceHealth!()) : ((pid) => daemonAnswers(1500, withServiceEndpoint(deps.env, deps.home), pid)),
+  });
+  const jobs = `${status.daemon.label} and ${status.foreman.label}`;
+  switch (status.state) {
+    case "not-installed":
+      return warn(name, "the background service is not installed, so the daemon and Foreman run only while the app is open", "Optional. Install it in Settings > Setup, or run `mctl service install`.");
+    case "legacy":
+      return warn(name, "the daemon runs from the legacy `npm run install-service` job, which never runs Foreman", "Replace it with `mctl service install --yes --replace-legacy`.");
+    case "app-missing":
+      return warn(name, `the background service points at an app that is gone (${status.daemon.executable ?? "unknown"})`, "Reinstall Mission Control, then run `mctl service install --yes`, or run `mctl service uninstall`.");
+    case "not-running":
+      return warn(name, `the background service is loaded but has no running process (daemon pid ${status.daemon.pid ?? "none"}, Foreman pid ${status.foreman.pid ?? "none"}); the daemon may be held by the app's own`, "Quit the app, or run `mctl service restart`, then check daemon.log in your Mission Control state folder.");
+    case "installed-not-loaded":
+      return warn(name, `the background service is installed but ${jobs} are not all loaded`, "Run `mctl service restart`.");
+    case "loaded":
+      return status.healthy === false
+        ? warn(name, "the background service is loaded, but the daemon launchd owns does not answer", "Run `mctl service restart`, then check the daemon log in your Mission Control state folder.")
+        : ok(name, `the background service is loaded and healthy (daemon pid ${status.daemon.pid ?? "unknown"}, Foreman pid ${status.foreman.pid ?? "unknown"})`);
+  }
 }

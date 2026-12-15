@@ -1,3 +1,4 @@
+import type { WorkflowJudgeRepairPolicy } from "@shared/workflow.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   WorkflowDefinition,
@@ -21,9 +22,12 @@ interface WorkflowPublishResponse extends WorkflowWriteResponse {
 
 type WorkflowEditableSnapshot = Pick<
   WorkflowDefinition,
-  "name" | "description" | "draft" | "completionPolicy" | "bindingDefaults"
+  "name" | "description" | "draft" | "completionPolicy" | "bindingDefaults" | "evidenceReadinessPolicy"
 >;
 
+export type WorkflowPatch = Partial<WorkflowEditableSnapshot>;
+
+// Use the same fields for change detection, undo/redo and the PATCH payload.
 export function workflowEditableSnapshot(
   workflow: WorkflowDefinition,
 ): WorkflowEditableSnapshot {
@@ -33,6 +37,7 @@ export function workflowEditableSnapshot(
     draft: workflow.draft,
     completionPolicy: workflow.completionPolicy,
     bindingDefaults: workflow.bindingDefaults,
+    evidenceReadinessPolicy: workflow.evidenceReadinessPolicy,
   };
 }
 
@@ -149,15 +154,15 @@ export interface WorkflowDraftState {
   conflict: WorkflowSummary | null;
   error: string | null;
   current: () => WorkflowDefinition | null;
-  update: (patch: Partial<Pick<WorkflowDefinition, "name" | "description" | "draft" | "completionPolicy" | "bindingDefaults">>) => void;
+  update: (patch: WorkflowPatch) => void;
   saveNow: () => Promise<boolean>;
   reload: () => Promise<void>;
   publish: () => Promise<WorkflowVersion | null>;
   publishRetryRevision: number | null;
   discardUnreadablePublish: (() => Promise<void>) | null;
   duplicate: (name: string) => Promise<WorkflowSummary | null>;
-  /** A built-in's maximum repair rounds, its one in-place setting. `null` restores the shipped value. */
-  saveRoundLimit: (maxRepairRounds: number | null) => Promise<boolean>;
+  /** Save built-in repair settings. Null restores the shipped value. */
+  saveRoundLimit: (maxRepairRounds: number | null, judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null) => Promise<boolean>;
   /** A round-limit save or reset is in flight. Held here, not in the field, so a view switch keeps it. */
   savingRoundLimit: boolean;
   /** A saved round limit landed but the version list it changed could not be refetched. */
@@ -291,7 +296,7 @@ export function useWorkflowDraft(
     if (action === "reload") void reload();
   }, [dirty, reload, saving, savingRoundLimit, streamedSummary]);
 
-  const update = useCallback((patch: Partial<Pick<WorkflowDefinition, "name" | "description" | "draft" | "completionPolicy" | "bindingDefaults">>): void => {
+  const update = useCallback((patch: WorkflowPatch): void => {
     const current = workflowRef.current;
     if (!current) return;
     const next = { ...current, ...patch };
@@ -353,11 +358,7 @@ export function useWorkflowDraft(
             method: "PATCH",
             body: JSON.stringify({
               expectedDraftRevision: submitted.draftRevision,
-              name: submitted.name,
-              description: submitted.description,
-              draft: submitted.draft,
-              completionPolicy: submitted.completionPolicy,
-              bindingDefaults: submitted.bindingDefaults,
+              ...workflowEditableSnapshot(submitted),
             }),
           });
           const refreshHistory = workflowPublishMetadataChanged(submitted, response.workflow);
@@ -448,7 +449,7 @@ export function useWorkflowDraft(
           // `manual` workflow - every shipped built-in before version 7 - into one that
           // resubmits its own repair rounds.
           resumptionPolicy: current.resumptionPolicy,
-          // Phase 1 duplicates always remain advisory and cannot publish enforcement.
+          // Copies start advisory. Their owners can opt in on the new draft.
           evidenceReadinessPolicy: "off",
           bindingDefaults: current.bindingDefaults,
         }),
@@ -460,7 +461,8 @@ export function useWorkflowDraft(
     }
   }, []);
 
-  const saveRoundLimit = useCallback(async (maxRepairRounds: number | null): Promise<boolean> => {
+  const saveRoundLimit = useCallback(async (maxRepairRounds: number | null,
+    judgeRepairPolicy?: WorkflowJudgeRepairPolicy | null): Promise<boolean> => {
     const current = workflowRef.current;
     // Not the draft autosave: a built-in has no draft to save, and this writes nothing else.
     if (!current?.builtin) return false;
@@ -474,7 +476,7 @@ export function useWorkflowDraft(
     try {
       const response = await workflowRequest<WorkflowWriteResponse>(`/api/workflows/${current.id}/round-limit`, {
         method: "PUT",
-        body: JSON.stringify({ maxRepairRounds }),
+        body: JSON.stringify({ maxRepairRounds, judgeRepairPolicy }),
       });
       if (workflowIdRef.current !== current.id) return true;
       workflowRef.current = response.workflow;
@@ -500,7 +502,7 @@ export function useWorkflowDraft(
       }
       return true;
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Could not save the repair rounds");
+      setError(caught instanceof Error ? caught.message : "Could not save repair settings");
       return false;
     } finally {
       roundLimitInFlight.current = false;

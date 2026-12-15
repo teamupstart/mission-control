@@ -17,9 +17,10 @@ import { getVoiceConfig, setVoiceConfig } from "../src/server/voice/config.ts";
 import { featureEnabled } from "../src/server/feature-flags/index.ts";
 import { VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_INSTANCE_HEADER } from "../src/shared/voice-speech.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_SPEECH_NEURAL_VOICES } from "../src/shared/voice-models.ts";
 import type { CallHoldList } from "../src/shared/voice-call-holds.ts";
+import type { LongAnswerLevel } from "../src/shared/voice-direct-answers.ts";
 
 // Spoken replies held during a call: the real voice state, speech manager, inbox announcer,
 // listener protocol and held-list routes, with a call reported the way the desktop shell does.
@@ -59,18 +60,18 @@ function rig(t: TestContext, store = memoryCallHoldStore(), speakerMuted?: (sour
     return { status: response.status, body: await response.json() as CallHoldList & { reason?: string } };
   };
   const player = {
-    async start() {
+    async start(audioParts = false) {
       const report = await server.request("/voice/listener/supervised", { method: "POST", headers: { "content-type": "application/json",
         "x-harness-token": token, [VOICE_SUPERVISOR_PROOF_HEADER]: supervisor.proof("started") },
         body: JSON.stringify({ instance: supervisor.instance, state: "started" }) });
       assert.equal(report.status, 200);
       const hello = await request("/voice/listener/hello", { version: VOICE_LISTENER_PROTOCOL_VERSION, backend: "fluidaudio", devices: [],
-        modelLoaded: true, microphone: "granted", speech: { audio: true, systemVoices: [] } });
+        modelLoaded: true, microphone: "granted", speech: { audio: true, audioParts, systemVoices: [] } });
       assert.equal(hello.status, 200);
     },
     async poll() { return (await request("/voice/listener/directive")).json(); },
-    event(id: string, type: "started" | "ended") {
-      return request("/voice/speech/jobs/" + id + "/events", { type, ...(type === "ended" && { outcome: "finished" }) });
+    event(id: string, type: "started" | "ended", part?: number) {
+      return request("/voice/speech/jobs/" + id + "/events", { type, part, ...(type === "ended" && { outcome: "finished" }) });
     },
     /** Play whatever the listener is offered to the end, and say what it was. */
     async playOffered(): Promise<string | null> {
@@ -250,6 +251,107 @@ test("held lines survive a restart, and a call that ends with nothing held leave
   assert.equal(list.body.summary.active, false);
 });
 
+function offerAnswer(voice: VoiceStateStore, words: string, level: LongAnswerLevel | null) {
+  const speaker = "session:sdk:Steve";
+  voice.speech.open("announcement", "", null, {
+    eventKey: randomUUID(), priority: "interactive", speaker, kind: "reply",
+    voice: { engine: "neural", id: speakerStore.voice(speaker) },
+    valid: () => true, render: () => words, budget: () => level, tail: () => "More is in your inbox.",
+  });
+}
+
+for (const [level, sentences, words] of [[null, 2, 25], ["detailed", 5, 90], ["extended", 10, 160]] as const) {
+  test(`a call holds ${level ?? "brief"} answers at ${sentences} sentences or ${words} words and rejects one over each limit`, async t => {
+    settle(t);
+    const { voice, player, call, held, synthesized } = rig(t);
+    await player.start(true);
+    call(true);
+    // One word per sentence, then one sentence for the entire word budget.
+    const atSentences = Array(sentences).fill("Done.").join(" ");
+    const atWords = Array(words).fill("word").join(" ");
+    offerAnswer(voice, atSentences, level);
+    offerAnswer(voice, atSentences + " More.", level);
+    offerAnswer(voice, atWords, level);
+    offerAnswer(voice, atWords + " more", level);
+    await flush();
+    const { body } = await held();
+    assert.deepEqual(body.lines.map(line => [line.text, line.level]), [
+      [atSentences, level ?? undefined], [atWords, level ?? undefined],
+    ]);
+    assert.equal(body.summary.unread, 2);
+    assert.equal(synthesized.length, 0);
+  });
+}
+
+test("a call holds a long answer whole under its own budget, and an older listener leaves it unread", async t => {
+  settle(t);
+  const store = memoryCallHoldStore();
+  const first = rig(t, store);
+  await first.player.start(true);
+  const text = "First. Second. Third.";
+  offerAnswer(first.voice, text, "detailed");
+  await flush();
+  assert.equal((await first.player.poll()).speak.kind, "audio");
+  first.call(true);
+  offerAnswer(first.voice, text, null);
+  offerAnswer(first.voice, "One. Two. Three. Four. Five. Six.", "detailed");
+  assert.deepEqual((await first.held()).body.lines.map(line => [line.text, line.level]), [[text, "detailed"]]);
+  first.voice.reset();
+
+  const restarted = rig(t, store);
+  await restarted.player.start();
+  const refused = await restarted.held("/api/voice/held/play", {});
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.reason!, /listener/);
+  assert.equal(refused.body.summary.unread, 1);
+  assert.equal(restarted.synthesized.length, 0);
+});
+
+test("turning off Spoken answer length refuses or stops a long replay and leaves the answer unread", async t => {
+  settle(t);
+  const { voice, player, held, call, synthesized } = rig(t);
+  const previous = featureEnabled(VOICE_ANSWER_LENGTH_FLAG);
+  const answerLength = (enabled: boolean) => {
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_ANSWER_LENGTH_FLAG, enabled });
+    voice.publish();
+  };
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: VOICE_ANSWER_LENGTH_FLAG, enabled: previous }));
+  answerLength(true);
+  await player.start(true);
+  assert.equal(voice.speechParts(), true);
+  call(true);
+  offerAnswer(voice, "First. Second. Third.", "detailed");
+  call(false);
+  const [answer] = (await held()).body.lines;
+  assert.equal(answer?.level, "detailed");
+
+  answerLength(false);
+  const refused = await held("/api/voice/held/play", {});
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.reason ?? "", /Spoken answer length/);
+  assert.equal(refused.body.summary.unread, 1);
+  assert.equal(refused.body.summary.playing, null);
+  assert.equal(synthesized.length, 0);
+
+  answerLength(true);
+  assert.equal((await held("/api/voice/held/play", {})).status, 200);
+  await flush();
+  const { speak } = await player.poll();
+  assert.equal(speak.part, 1);
+  assert.equal(speak.last, false);
+  assert.equal((await player.event(speak.id, "started", speak.part)).status, 200);
+  assert.equal((await held()).body.summary.playing, answer.id);
+  answerLength(false);
+  assert.deepEqual((await player.poll()).speak, { id: speak.id, stop: true });
+  assert.equal((await player.event(speak.id, "ended", speak.part)).status, 200);
+  await flush();
+  const stopped = (await held()).body;
+  assert.equal(stopped.summary.playing, null);
+  assert.equal(stopped.summary.unread, 1);
+  assert.deepEqual(stopped.lines, [answer]);
+  assert.equal((await player.poll()).speak, null);
+});
+
 test("with the hold off, a call drops lines and keeps none; a direct answer counts as unavailable only without the hold", async t => {
   settle(t);
   const { voice, synthesized, player, held, call } = rig(t);
@@ -269,9 +371,9 @@ test("with the hold off, a call drops lines and keeps none; a direct answer coun
   assert.equal((await player.poll()).speak, null);
 });
 
-test("while the operator muted Voice a call holds nothing, since nothing would have spoken", async t => {
+test("while the microphone is muted a call still holds lines and replays them while muted; playback off holds nothing", async t => {
   settle(t);
-  t.after(() => setVoiceConfig({ muted: false }));
+  t.after(() => setVoiceConfig({ muted: false, speech: { playback: true } }));
   const { voice, synthesized, player, held, call } = rig(t);
   await player.start();
   setVoiceConfig({ muted: true });
@@ -280,18 +382,51 @@ test("while the operator muted Voice a call holds nothing, since nothing would h
   reviews.create("sdk:Will", "input", "Muted call question", "Held while muted?");
   await reports.post(registry.getSession("sdk:Will")!, { title: "Muted call report", body: "Held while muted?" });
   await flush();
-  assert.equal((await held()).body.summary.total, 0);
+  assert.equal((await held()).body.summary.total, 2, "mic mute does not prevent holding replies during a call");
   assert.equal(synthesized.length, 0);
+
+  call(false);
+  assert.equal(voice.state().mode, "muted");
+  assert.equal((await held("/api/voice/held/play", {})).status, 200, "held lines can replay while the microphone is muted");
+  await flush();
+  const first = await player.poll();
+  assert.equal(first.capture, false);
+  assert.equal(first.speak.kind, "audio");
+  await player.event(first.speak.id, "started");
+  await player.event(first.speak.id, "ended");
+  await flush();
+  const second = await player.poll();
+  assert.equal(second.capture, false);
+  assert.equal(second.speak.kind, "audio");
+  await player.event(second.speak.id, "started");
+  await player.event(second.speak.id, "ended");
+  await flush();
+  assert.equal((await held()).body.summary.unread, 0);
+
+  // Turning Speak replies aloud off keeps calls from holding lines, since nothing would have spoken.
+  setVoiceConfig({ speech: { playback: false } });
+  call(true);
+  reviews.create("sdk:Will", "input", "Playback off call question", "Held when playback off?");
+  await flush();
+  assert.equal((await held()).body.summary.total, 0);
 });
 
-test("a saved Voice mute holds nothing even with no listener, when the mode reads unavailable", async t => {
+test("a saved microphone mute still holds lines without a listener, while playback off holds nothing even without a listener", async t => {
   settle(t);
-  t.after(() => setVoiceConfig({ muted: false }));
+  t.after(() => setVoiceConfig({ muted: false, speech: { playback: true } }));
   const { voice, held, call } = rig(t);
   setVoiceConfig({ muted: true });
   call(true);
   assert.equal(voice.state().mode, "unavailable", "no listener said hello");
   reviews.create("sdk:Will", "input", "Muted without a listener", "Held while muted?");
+  await flush();
+  assert.equal((await held()).body.summary.total, 1);
+
+  call(false);
+  await held("/api/voice/held", undefined, "DELETE");
+  setVoiceConfig({ speech: { playback: false } });
+  call(true);
+  reviews.create("sdk:Will", "input", "Playback off without a listener", "Held when playback off?");
   await flush();
   assert.equal((await held()).body.summary.total, 0);
 });

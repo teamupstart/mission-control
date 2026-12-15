@@ -26,11 +26,14 @@ import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import { CONTROL_DISPATCH_COMMAND, LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
+import type { CardElements } from "./launcher-card.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import { isPersonReply } from "./launcher-tool.ts";
+import { WORKFLOW_FIX_TOOL_ID, startWorkflowFix, stopWorkflowFix, workflowFixPromptSubmitted, workflowFixRegistered, workflowFixTool } from "./workflow-fix.ts";
 import {
   LAUNCHER_TOOL_ID,
   PICKER_PANE_ID,
+  cycleChipSlot,
   launcherKey,
   launcherPickerClosed,
   launcherPromptSubmitted,
@@ -38,6 +41,7 @@ import {
   launcherSubmit,
   launcherTool,
   launcherToolReady,
+  renderToolCard,
   renderLauncherBand,
   renderLauncherPicker,
   startLauncher,
@@ -45,8 +49,10 @@ import {
   headlessRefusal,
   summonLauncher,
   toggleLauncher,
+  workerLaunchSections,
 } from "./launcher.ts";
 import { noticeText, type Notice } from "./notices.ts";
+import { ADDED_COMMAND, resetBands, showDetails, withLaunchBand, type BandElements } from "./launch-band.ts";
 import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
@@ -109,6 +115,7 @@ function stopWiring(): void {
   poller?.stop();
   poller = null;
   stopInbox();
+  stopWorkflowFix();
 }
 
 /**
@@ -191,6 +198,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       if (answer.kind === "ok") announceTrust($, answer.value);
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
+      if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
       return answer;
     }).finally(() => {
       inFlight = null;
@@ -200,6 +208,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   registerNow = register;
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
+  startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
   startInbox($, { fetcher, sessionId, cwd, register });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
@@ -293,6 +302,10 @@ async function runShortcut($: EngineInterface, target: ShortcutTarget): Promise<
     }
     case "dispatch": {
       const refused = await toggleLauncher($);
+      return refused === null ? {} : toastRefusal($, refused);
+    }
+    case "chip": {
+      const refused = await cycleChipSlot($, target.slot);
       return refused === null ? {} : toastRefusal($, refused);
     }
     case "sheet": {
@@ -395,6 +408,7 @@ export function register(on: On, options: PluginOptions): void {
     );
     await $.command.register(LAUNCHER_COMMAND);
     await $.command.register(CONTROL_DISPATCH_COMMAND);
+    await $.command.register(ADDED_COMMAND);
     // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
     freshStart = true;
     launch = { cwd: e.cwd, isInteractive: e.isInteractive };
@@ -415,6 +429,8 @@ export function register(on: On, options: PluginOptions): void {
   // the session id has changed, so the poller registers the new one with the daemon.
   on("session.load", async ($, e, next) => {
     const result = await next(e);
+    // The tasks of the conversation that is gone are not in the one that loaded.
+    await resetBands($);
     if (launch && result.id !== undefined) {
       // The directory may have changed since the process started, so the new session registers the
       // one it is bound to now, not the one captured at start-up.
@@ -429,6 +445,7 @@ export function register(on: On, options: PluginOptions): void {
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
     // The person's own message after Claude proposed a task is their reply, which its confirm needs.
     launcherPromptSubmitted(e);
+    workflowFixPromptSubmitted(e);
     // A task chip from the menu takes the prompt as the task's description; a slash command never is one.
     // Only the person's own message can become a task's description: a prompt from a notification, a
     // peer or a plugin is not them describing the task.
@@ -459,7 +476,37 @@ export function register(on: On, options: PluginOptions): void {
   // The run comes after the person's permission: a first call proposes, a confirm files.
   on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
 
+  // The same two-call rule for a fix to a blocked workflow run: a first call proposes, a confirm runs it after the person's reply.
+  on("tool.run", { tool: WORKFLOW_FIX_TOOL_ID }, async ($, e) => ({ result: await workflowFixTool($, e as unknown as Record<string, unknown>) }));
+
+  // A display-only card for the call's row; anything it cannot read leaves the row as Claude Code draws it.
+  on("ui.render", { component: "ToolUse" }, async ($, e, next) => {
+    if (e.props.tool !== LAUNCHER_TOOL_ID) return next(e);
+    const els = $.ui.resolve(e);
+    const drawn = await renderToolCard($, els as unknown as CardElements, {
+      toolUseId: e.props.tool_use_id,
+      input: e.props.input,
+      output: e.props.output,
+      isRunning: e.props.isRunning,
+      isErrored: e.props.isErrored,
+      isExpanded: e.props.isExpanded === true,
+      isInterrupted: e.props.isInterrupted === true,
+    }).catch(() => null);
+    // What Mission Control added to the started worker goes under the row, whichever way the row was drawn.
+    // Only while Headless mode is live: once it is off, a band read earlier is no longer drawn.
+    const base = drawn ?? (await next(e));
+    if (!launcherToolReady()) return base;
+    return withLaunchBand($, els as unknown as BandElements, base, {
+      toolUseId: e.props.tool_use_id,
+      isExpanded: e.props.isExpanded === true,
+      isRunning: e.props.isRunning === true,
+      isErrored: e.props.isErrored === true,
+      isInterrupted: e.props.isInterrupted === true,
+    }, (workerSessionId) => workerLaunchSections($, workerSessionId));
+  });
+
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
+  on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherToolReady() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
 
   on("turn.complete", async ($, e, next) => {

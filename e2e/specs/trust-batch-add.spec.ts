@@ -11,6 +11,9 @@ const EVIDENCE = artifactsDir("trust-batch-add");
 /**
  * Trust adds many repositories at once, and an add grants the defaults.
  *
+ * Runs on the default Trusted folders path (`trusted-folders` is default-on): the path field
+ * takes a repository or a folder, and an add writes its grants through `POST /api/trust/grants`.
+ *
  * The page is two panes side by side: "Add repositories" picks any number of the workspace's
  * checkouts (or a typed path) and adds them in one batch, and "Trusted" is the matrix with a
  * filter of its own. Every repository an add writes gets Foreman, Workflows and GitHub
@@ -45,7 +48,7 @@ for (const subsystem of ["foreman", "inspector"] as const) {
     await dashboard.setViewportSize({ width: 1440, height: 900 });
     await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
     const addPane = dashboard.getByRole("group", { name: "Add repositories" });
-    const path = addPane.getByRole("textbox", { name: "Repository path" });
+    const path = addPane.getByRole("textbox", { name: "Repository or folder path" });
     const button = addPane.getByRole("button", { name: /^Add/ });
     await path.fill(daemon.repo);
     await expect(button).toBeEnabled();
@@ -99,7 +102,7 @@ for (const { subsystem, duringWrite } of [
     await dashboard.clock.pauseAt(now + 1000);
     await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
     const addPane = dashboard.getByRole("group", { name: "Add repositories" });
-    const path = addPane.getByRole("textbox", { name: "Repository path" });
+    const path = addPane.getByRole("textbox", { name: "Repository or folder path" });
     const button = addPane.getByRole("button", { name: /^Add/ });
     await path.fill(daemon.repo);
     await expect(button).toBeEnabled();
@@ -114,17 +117,19 @@ for (const { subsystem, duringWrite } of [
     const poll = new Promise<void>((resolve) => { releasePoll = resolve; });
     let reads = 0;
     let writes = 0;
+    // Trusted folders is on by default, so an add's grants go to the daemon as one change to all
+    // three lists (`POST /api/trust/grants`) rather than one whole-list PUT per subsystem. Holding
+    // the second add's change still opens the window in which a stale snapshot could revoke.
+    await dashboard.route("**/api/trust/grants", async (route) => {
+      writes += 1;
+      if (writes === 2) await write;
+      await route.continue();
+    });
     await dashboard.route(`**/api/${subsystem}/config`, async (route) => {
-      if (route.request().method() === "PUT") {
-        writes += 1;
-        if (writes === 2) await write;
-        await route.continue();
-      } else {
-        const response = await route.fetch();
-        reads += 1;
-        await (reads === 1 ? first : reads === 2 && duringWrite ? poll : later);
-        await route.fulfill({ response });
-      }
+      const response = await route.fetch();
+      reads += 1;
+      await (reads === 1 ? first : reads === 2 && duringWrite ? poll : later);
+      await route.fulfill({ response });
     });
     try {
       await button.click();
@@ -151,6 +156,10 @@ for (const { subsystem, duringWrite } of [
       await expect(button).toHaveText("Add repositories");
       await expect.poll(() => allowlist(daemon.baseURL, subsystem))
         .toEqual([daemon.repo, daemon.secondRepo]);
+      // The matrix agrees: the stale snapshot never takes the second repository's cell away.
+      const column = subsystem === "foreman" ? "Foreman sends live" : "GitHub Inspector posts reviews";
+      const table = dashboard.getByRole("table", { name: "Repository trust grants" });
+      await expect(table.getByRole("button", { name: `Revoke: ${column} for ${daemon.secondRepo}` })).toBeVisible();
 
       const third = daemon.twinRepos![0];
       await path.fill(third);
@@ -282,8 +291,9 @@ test("a typed path is added with the defaults, and a path already trusted is ref
 
   const addPane = dashboard.getByRole("group", { name: "Add repositories" });
   const table = dashboard.getByRole("table", { name: "Repository trust grants" });
-  const path = addPane.getByRole("textbox", { name: "Repository path" });
-  const addOne = addPane.getByRole("button", { name: "Add 1 repository" });
+  const path = addPane.getByRole("textbox", { name: "Repository or folder path" });
+  // With Trusted folders on by default a typed path may be a folder, so its button reads Add path.
+  const addOne = addPane.getByRole("button", { name: "Add path" });
 
   await path.fill(daemon.repo);
   await expect(addPane.getByText("Waiting for GitHub Inspector to answer before adding"))
@@ -313,7 +323,7 @@ test("a typed path is added with the defaults, and a path already trusted is ref
   // The same checkout again is refused rather than written twice, and the typed path stays
   // so it can be corrected.
   await path.fill(daemon.repo);
-  await addPane.getByRole("button", { name: "Add 1 repository" }).click();
+  await addOne.click();
   await expect(addPane.getByText(`${daemon.repo} is already in the matrix.`)).toBeVisible();
   await expect(path).toHaveValue(daemon.repo);
   await expect(table.locator(".trust-repo-path")).toHaveCount(1);

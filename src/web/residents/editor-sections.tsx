@@ -795,7 +795,7 @@ function ResidentLoopSection({ draft, update, disabled, spendUnavailable }: Resi
       <p id="resident-compaction-focus-hint" className="field-hint">{RESIDENT_COMPACTION_FOCUS_HINT}</p>
       <p className="field-hint">Compaction before wakes is active. Native backstop: {capabilitiesFor(draft.execution.agent).residentCompaction?.nativeBackstop ? "active" : "unavailable on this harness"}.</p>
       {loops
-        ? <p className="field-hint">Guardrails pause the resident. Clear a cap to disable it. Profile edits apply on the next launch.</p>
+        ? <p className="field-hint">Guardrails pause the resident. Clear a cap to disable it. Guardrail edits apply on the next launch.</p>
         : <p className="field-hint">On call, a turn that ends above the threshold is compacted while the resident stands by, and your next message restates its standing task. The loop's cadence and caps are kept for when you switch back to a loop.</p>}
     </div>
     <div className="resident-loop-limits">
@@ -1017,8 +1017,7 @@ function ActiveHoursSection({ draft, update, disabled }: ResidentEditorSectionPr
       <p className="field-hint resident-schedule-now" role="status">{scheduleNowLine(schedule, now)}</p>
       <p className="field-hint">
         While asleep the resident keeps running but gets no loop prompt and spends no tokens. A wake
-        that falls due waits for the next window. Your messages and Run now still reach it. Running
-        residents keep the hours they launched with.
+        that falls due waits for the next window. Your messages and Run now still reach it.
       </p>
     </div>
   );

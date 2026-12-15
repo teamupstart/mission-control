@@ -2,7 +2,7 @@ import { namedInboxCommand, spokenInboxAction } from "@shared/voice-inbox.ts";
 import { cardFillText, choiceLike, VoicePlanForms, formChoices, isFormChoice, withoutRepeatedCallSign } from "./plan-forms.ts";
 import { addressedCards, focusedVoiceCard, planVoiceTarget, spokenOrdinal, VOICE_DASHBOARD_CONFIRM_MS, VOICE_INBOX_ACTION_TIMEOUT_MS, voiceFocusClockSkewMs, type VoiceAnswer } from "@shared/voice-answers.ts";
 import type { ReviewItem } from "@shared/types.ts";
-import { explicitAnswerText, matchAnswer, requestedChoice, spokenIndex, verbChoice, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
+import { explicitAnswerText, matchAnswer, requestedChoice, singleOptionVerbChoice, spokenIndex, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
 import {
   fillerOnlyCapture,
   isUnaddressedInboxCommand,
@@ -399,6 +399,38 @@ export function resolveVoiceDecision(
 }
 
 export class VoiceRouter {
+  formOwner?: import("./form-owner.ts").VoiceFormOwner;
+  stopFormCapture?: () => void;
+
+  formEditorClaimed() {
+    // An activity onset may differ from the ordinary speech detector's onset.
+    // Never promote a phrase that has already written an editor preview.
+    return Array.from(this.dictationCaptures.values()).some(capture => capture.field !== undefined);
+  }
+
+  inboxReview(id: string) {
+    const inbox = this.questions?.inbox;
+    return this.questions?.pending().find(r => r.id === id) ??
+      (inbox?.formsEnabled() ? inbox.forms().find(r => r.id === id) : undefined);
+  }
+
+  reserveReview(id: string) {
+    if (this.forms.isMatching(id) || this.forms.submitting(id)) return false;
+    for (const item of this.open.values()) {
+      if (item.answerAttempt?.reviewId === id && !this.cancel(item.card.id)) return false;
+    }
+    return true;
+  }
+
+  formSpeechProtected(text: string, openingForm?: string) {
+    const state = this.state();
+    if (openingForm !== "inbox" && isUnaddressedInboxCommand(text, state)) return true;
+    if (parseVoiceVerbCommand(text, state.roster)) return true;
+    if (!state.backend || !state.roster.length) return false;
+    const decision = routeUtterance({ text, id: "probe", words: [], capturedAt: Date.now(), backend: state.backend }, state);
+    return decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest";
+  }
+
   readonly forms = new VoicePlanForms();
   private readonly inboxRequests = new Map<string, { claimed: boolean; timer: NodeJS.Timeout; finish(result: InboxActionResult): void }>();
   /**
@@ -407,6 +439,7 @@ export class VoiceRouter {
    */
   private readonly focusRequests = new Map<string, FocusRequest>();
   readonly openCards = new VoiceOpenCards(() => {
+    this.formOwner?.reconcile();
     for (const item of this.open.values()) {
       if (!item.answer) continue;
       const owner = this.openCards.footerOwner(item.answer.reviewId);
@@ -427,6 +460,8 @@ export class VoiceRouter {
   private readonly dictationCaptures = new Map<string, {
     field?: { windowId: string; target: string };
     boundSequence: number;
+    formKey?: string;
+    activityKey?: string;
     timeout: ReturnType<typeof setTimeout>;
   }>();
   private probeSequence = 0;
@@ -531,6 +566,11 @@ export class VoiceRouter {
     const text = entry.text ?? "";
     this.heard.record({ id, time: entry.time ?? Date.now(), text, outcome: "failed", matchedName: null,
       rule: "not-sent", pauseMs: null, detail });
+    this.publishNotSent(id, detail, text);
+  }
+
+  /** Attach the notice to an already recorded capture without adding a second history row. */
+  publishNotSent(id: string, detail: string, text = ""): void {
     this.publish({ id, state: "cancelled", reason: "not-sent", detail, deadline: null, candidates: [],
       parts: text ? [{ target: null, text }] : [], openQuestions: 0 });
   }
@@ -588,6 +628,7 @@ export class VoiceRouter {
   }
 
   reviewSettled(reviewId: string): void {
+    if (this.formOwner?.ownsReview(reviewId)) this.formOwner.dispose();
     this.forms.settled(reviewId);
     this.lastAnswer.delete(reviewId);
     for (const item of this.open.values()) {
@@ -642,13 +683,50 @@ export class VoiceRouter {
       .reverse().sort((a, b) => offsetUs(b, time) - offsetUs(a, time));
   }
 
-  async probeDictationCapture(key: string, authorized: () => boolean, preview?: string): Promise<boolean> {
+  enterConversation() {
+    // A countdown cannot remain armed once a released "cancel" becomes ordinary message text.
+    // Accepted outbox rows and the questions behind these cards keep their existing owners.
+    for (const item of this.open.values()) this.settleUnsent(item, "cancelled", "Conversation started.");
+    this.retractPreviews();
+  }
+
+  /** Attach the regular outbox receipt without a countdown, picker, or resendable capture. */
+  trackConversation(session: Session, utterance: VoiceUtterance, turnId: string) {
+    const target = this.state().roster.find(entry => entry.sessionId === session.id) ?? null;
+    const restoredSession = target ? undefined : { id: session.id, name: session.name };
+    const card: VoiceCard = { id: utterance.id, state: "queued", deadline: null,
+      parts: [{ target, restoredSession, text: utterance.text, turnId }], candidates: [], reason: "outbox",
+      openQuestions: this.deliverer.openQuestions?.(session.id) ?? session.pendingReviews };
+    const entry: HeardEntry = { id: utterance.id, time: utterance.capturedAt, text: utterance.text, outcome: "queued",
+      matchedName: target?.name ?? null, rule: "conversation", pauseMs: null, detail: "Conversation" };
+    this.rememberUtterance(utterance.id);
+    this.heard.record(entry, "push-to-talk");
+    const delivery: CardDelivery = { card, entry: new WeakRef(entry), results: [{ outcome: "queued" }], ready: true, routingDetail: "" };
+    this.outbox.set(turnId, { delivery, index: 0 });
+  }
+
+  retractPreviews(only?: string) {
+    for (const [key, capture] of this.dictationCaptures) {
+      if (only && key !== only) continue;
+      const field = capture.field;
+      if (field) this.questions?.dictate?.(field.windowId, field.target, "", key, false);
+      this.speechFinished(key);
+    }
+  }
+
+  async probeDictationCapture(key: string, authorized: () => boolean, preview?: string, activityKey?: string): Promise<boolean> {
     const capture = this.dictationCaptures.get(key);
     if (!capture) return false;
+    // Remember the activity onset even if the listener loses its form stream
+    // before a later preview. Either identity can already belong to a form.
+    capture.activityKey ??= activityKey;
+    const blocked = () => this.formOwner?.blocksPreview(capture.formKey ?? key) ||
+      (capture.activityKey !== undefined && this.formOwner?.claimed(capture.activityKey));
+    if (blocked()) return false;
     const sequence = ++this.probeSequence;
     capture.timeout.refresh();
     const field = await this.resolveDictation();
-    if (!field || !authorized() || this.dictationCaptures.get(key) !== capture || sequence < capture.boundSequence) return false;
+    if (!field || !authorized() || blocked() || this.dictationCaptures.get(key) !== capture || sequence < capture.boundSequence) return false;
     if (!capture.field) this.releaseSpeechReservation(key);
     capture.field = field;
     capture.boundSequence = sequence;
@@ -665,7 +743,7 @@ export class VoiceRouter {
    * `held` marks an onset inside a push-to-talk hold. Its transcript is posted only after key-up,
    * which can come a full hold after the onset, so a countdown it reserves waits that long too.
    */
-  speechStarted(key: string, onsetUs: number, options: { held?: boolean; direct?: boolean } = {}): void {
+  speechStarted(key: string, onsetUs: number, options: { held?: boolean; direct?: boolean; formKey?: string } = {}): void {
     const ageMs = (this.hostNowUs() - onsetUs) / 1000;
     if (this.dictationCaptures.has(key) || onsetUs <= this.expiredDictationThroughUs || ageMs < -MAX_CAPTURE_CLOCK_SKEW_MS) return;
     const { captureSeconds, holdLimitMs: holdLimit = VOICE_LEGACY_HOLD_MS } = this.state();
@@ -679,7 +757,7 @@ export class VoiceRouter {
       this.dictationCaptures.delete(key);
     }, holdLimit + resultTimeout);
     timeout.unref();
-    this.dictationCaptures.set(key, { boundSequence: 0, timeout });
+    this.dictationCaptures.set(key, { boundSequence: 0, formKey: options.formKey, timeout });
     if (ageMs < 0 || ageMs > (options.direct ? holdLimit : ONSET_TRANSIT_MS) || this.speechCaptures.has(key) || this.speechCaptures.size >= HISTORY_LIMIT) return;
     const time = { openedAt: Date.now() - ageMs, openedAtHostUs: onsetUs };
     for (const action of this.actionsAt(time)) {
@@ -1133,18 +1211,20 @@ export class VoiceRouter {
       // With card fill, a call sign always starts a message: only unnamed speech answers a card.
       const cardFill = state.cardFill === true;
       const named = decision.kind === "addressed" || decision.kind === "needs-model";
-      const inbox = this.routeInbox(utterance, decision, entry, time, options.heldSends, roster, options.practice, { cardFill });
+      let capturedAtMonotonicMs: number | undefined;
+      const questionCaptureTime = () => capturedAtMonotonicMs ??= this.questionTime(time);
+      const inbox = this.routeInbox(utterance, decision, entry, time, questionCaptureTime, options.heldSends, roster, options.practice, { cardFill });
       if (inbox !== false) return inbox;
-      const routed = cardFill && named ? false : this.routeQuestion(utterance, decision, entry, time, unsureCards, options.heldSends, options.practice);
+      const routed = cardFill && named ? false : this.routeQuestion(utterance, decision, entry, time, questionCaptureTime, unsureCards, options.heldSends, options.practice);
       if (routed !== false) return routed;
       const fill = !fillerOnly && !options.practice && (cardFill || this.practiceQuestionFocused(roster))
         ? this.cardFill(utterance, decision) : undefined;
       if (fill) {
         // Fixed phrases fill directly. Other speech for a plan form goes to the decision model with the whole form.
-        const filled = this.routeInbox(fill.utterance, decision, entry, time, options.heldSends, roster, options.practice,
+        const filled = this.routeInbox(fill.utterance, decision, entry, time, questionCaptureTime, options.heldSends, roster, options.practice,
           { cardFill, modelFill: !fill.fixed, fill: true, answer: fill.answer });
         if (filled !== false) return filled;
-        const answered = this.routeQuestion(fill.utterance, decision, entry, time, unsureCards, options.heldSends, options.practice);
+        const answered = this.routeQuestion(fill.utterance, decision, entry, time, questionCaptureTime, unsureCards, options.heldSends, options.practice);
         if (answered !== false) return answered;
       }
     }
@@ -1595,7 +1675,7 @@ export class VoiceRouter {
       answer: answer !== undefined } : undefined;
   }
 
-  private routeInbox(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry, time: ActionTime,
+  private routeInbox(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry, time: ActionTime, questionCaptureTime: () => number,
     heldSends?: Set<string>, roster: readonly SpokenName[] = this.state().roster, practice?: ReadonlySet<string>,
     mode: { cardFill?: boolean; modelFill?: boolean; fill?: boolean; answer?: boolean } = {}): boolean | Promise<boolean> {
     const inbox = this.questions?.inbox;
@@ -1638,13 +1718,14 @@ export class VoiceRouter {
     }
     if (planCommand && target && !form && forms.some(f => f.sessionId === target.sessionId)) return notOpen();
     if (form && windowId) {
+      if (this.formOwner?.ownsReview(form.id)) return notice("Finish the active voice form first.", "question-notice");
       const signal = this.lifetime.signal;
       const current = () => {
         const live = this.openCards.current;
         return !signal.aborted && live?.windowId === windowId && planVoiceTarget(live.cards, address)?.id === form.id &&
           inbox.formsEnabled() && inbox.forms().some(f => f.id === form.id);
       };
-      const capturedAtMonotonicMs = this.questionTime(time);
+      const capturedAtMonotonicMs = questionCaptureTime();
       if (!eligibleCapture(capturedAtMonotonicMs)) return notice("The open card changed. Say it again.", "question-notice");
       entry.rule = submit ? "form-submit" : "form-fill";
       entry.outcome = "control";
@@ -1670,7 +1751,7 @@ export class VoiceRouter {
       }).finally(match.finish);
     }
     // Explicit question-answer phrases retain their phase 13 meaning even beside an inbox reply box.
-    if (target && (requestedChoice(body) !== undefined || explicitAnswerText(body) !== undefined)) return false;
+    if (target && (explicitAnswerText(body) !== undefined || this.isQuestionChoice(body, [target], questionCaptureTime))) return false;
     let actionCard = card;
     if (target) {
       // A named command identifies its control across the agent's open cards. Plain
@@ -1711,7 +1792,7 @@ export class VoiceRouter {
     }
     if (!item.inboxAction) {
       if (!actionCard || !windowId || (actionCard.kind !== "report" && actionCard.kind !== "stuck" && actionCard.kind !== "reply")) return false;
-      if (!eligibleCapture(this.questionTime(time))) return notice("The open card changed. Say it again.", "question-notice");
+      if (!eligibleCapture(questionCaptureTime())) return notice("The open card changed. Say it again.", "question-notice");
       const action = spokenInboxAction(actionCard.actions ?? [], body, !!reply);
       if (!action || action.action === "stop") return false;
       const { kind, id } = actionCard;
@@ -1756,7 +1837,7 @@ export class VoiceRouter {
   }
 
   private routeQuestion(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry,
-    time: ActionTime, unsure: VoiceCard[], heldSends?: Set<string>, practice?: ReadonlySet<string>): boolean | Promise<boolean> {
+    time: ActionTime, questionCaptureTime: () => number, unsure: VoiceCard[], heldSends?: Set<string>, practice?: ReadonlySet<string>): boolean | Promise<boolean> {
     const words = utterance.text.trim();
     const correction = /^no(?:,\s*|\s+)(.+)$/iu.exec(words);
     if (correction) {
@@ -1794,10 +1875,10 @@ export class VoiceRouter {
       : ambiguous!.text.trim();
     if (!body) return false;
     const answer = explicitAnswerText(body);
-    const choiceCommand = requestedChoice(body) !== undefined;
+    const choiceCommand = this.isQuestionChoice(body, target ? [target] : ambiguous?.candidates ?? [], questionCaptureTime);
     const explicit = !reply && (answer !== undefined || choiceCommand);
     if (!explicit && !(reply && this.openCards.replyWindows().length)) return false;
-    const monotonicMs = this.questionTime(time);
+    const monotonicMs = questionCaptureTime();
     if (this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) return true;
     const content = explicit ? answer ?? body : body;
     const item: OpenCard = { entry, time, message: body, heldSends, answerCapture: { ...time, monotonicMs, sequence: ++this.answerSequence },
@@ -1818,22 +1899,41 @@ export class VoiceRouter {
     return this.routeCapturedAnswer(item, target, content, choiceCommand, true);
   }
 
-  /** `messageFallback`: the utterance is still unrouted, so returning false delivers it as a message. */
-  private routeCapturedAnswer(item: OpenCard, target: SpokenName | null, content: string, choiceCommand: boolean,
-    messageFallback = false): boolean | Promise<boolean> {
-    const monotonicMs = item.answerCapture!.monotonicMs;
+  private capturedQuestions(target: SpokenName | null, monotonicMs: number): ReviewItem[] {
     const reviews = target ? (target.sessionId ? this.questions!.forSession(target.sessionId) : []) : this.questions!.pending();
-    const candidates = reviews.filter(review => {
+    return reviews.filter(review => {
       const times = this.questionTimes.get(review);
       // Restored pending questions predate this listener. A question that closed
       // during transcription still counts, so its answer cannot move to a neighbor.
       return (times?.created === undefined || times.created <= monotonicMs) &&
         (review.status === "pending" || (times?.closed !== undefined && times.closed >= monotonicMs));
     });
+  }
+
+  private isQuestionChoice(words: string, targets: readonly SpokenName[], questionCaptureTime: () => number): boolean {
+    const choice = requestedChoice(words);
+    if (!Array.isArray(choice)) return choice !== undefined;
+    if (!targets.length) return false;
+    const capturedAt = questionCaptureTime();
+    // Keep an indeterminate named list on the answer route so it gets the clock-change notice.
+    if (!Number.isFinite(capturedAt)) return true;
+    // A named badge list can claim an answer only when every possible question takes checkboxes.
+    // An explicit reply uses the confirmed card and matches its options after choosing the target.
+    return targets.every(target => {
+      const candidates = this.capturedQuestions(target, capturedAt);
+      return candidates.length > 0 && candidates.every(q => q.decisions?.[0]?.multiSelect === true);
+    });
+  }
+
+  /** `messageFallback`: the utterance is still unrouted, so returning false delivers it as a message. */
+  private routeCapturedAnswer(item: OpenCard, target: SpokenName | null, content: string, choiceCommand: boolean,
+    messageFallback = false): boolean | Promise<boolean> {
+    const candidates = this.capturedQuestions(target, item.answerCapture!.monotonicMs);
     const pending = candidates.filter(q => q.status === "pending");
     recordMatchedName(item.entry, target);
     if (!target && !pending.length) return false;
-    if (!pending.length && messageFallback && choiceCommand && verbChoice(content)) return false;
+    // A badge list that took the answer route had a checkbox question at capture time.
+    if (!pending.length && messageFallback && choiceCommand && singleOptionVerbChoice(content)) return false;
     if (!pending.length) {
       this.questionNotice(item, spokenNameLabel(target!) + " has no open questions");
       return true;
@@ -1942,6 +2042,10 @@ export class VoiceRouter {
     const capture = correction
       ? { ...correction.time, monotonicMs: this.questionTime(correction.time), sequence: ++this.answerSequence }
       : item.answerCapture!;
+    if (this.formOwner?.ownsReview(review.id)) {
+      if (this.open.get(id) === item) this.take(item);
+      return this.questionNotice(item, "Finish the active voice form first.");
+    }
     const attempt = { ...capture, reviewId: review.id };
     const accepted = this.lastAnswer.get(review.id);
     if (accepted && compareAnswerCaptures(attempt, accepted) < 0) {
@@ -2593,6 +2697,7 @@ export class VoiceRouter {
   }
 
   reset(): void {
+    this.stopFormCapture?.();
     // What a resend can reach next starts as it does when the daemon starts.
     this.clearActionsAndHistory("daemon-start");
     this.epochStart = this.clockSampleAt = performance.now();

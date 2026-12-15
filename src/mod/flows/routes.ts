@@ -114,6 +114,8 @@ export interface DraftChange {
   repo?: string;
   words?: string;
   context?: string;
+  agent?: HomeDispatchDraftCreate["agent"];
+  model?: string;
 }
 
 export function updateDraft(

@@ -10,6 +10,7 @@ import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { readModVersion } from "../../server/mod-stage.ts";
 import type { SetupDeps } from "./context.ts";
 import { checkKeys } from "./keys.ts";
+import { checkRetroSkill } from "./skills.ts";
 import { checkForemanLaunchAgent, checkModsCanLoad } from "./mods-checks.ts";
 import type { DoctorCheck } from "./types.ts";
 
@@ -411,7 +412,8 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
   }
   checks.push(await checkModCalls(claude, deps));
   checks.push(await checkKeys(deps));
-  checks.push(checkForemanLaunchAgent(deps));
+  checks.push(await checkRetroSkill(deps));
+  checks.push(await checkForemanLaunchAgent(deps));
   return checks;
 }
 
@@ -423,5 +425,5 @@ async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorC
   // Nothing is installed in dev mode, and the `mods-can-load` row is dropped below, so hand it an
   // answer rather than let it run `claude plugin list` to produce a row nobody reads.
   const { checks } = await baselineChecks(deps, () => Promise.resolve({ mods: { v1: null, v2: null }, mod: null }));
-  return [...checks.filter((c) => c.name !== "mods-can-load"), await checkDevPlugin(pluginDir), await checkKeys(deps), checkForemanLaunchAgent(deps)];
+  return [...checks.filter((c) => c.name !== "mods-can-load"), await checkDevPlugin(pluginDir), await checkKeys(deps), await checkRetroSkill(deps), await checkForemanLaunchAgent(deps)];
 }

@@ -3,7 +3,7 @@ import test from "node:test";
 import type { FlowSession } from "../src/mod/flows/routes.ts";
 import type { DaemonFetcher } from "../src/modv2/hooks/daemon.ts";
 import type { TaskProposal } from "../src/modv2/hooks/launcher-model.ts";
-import { CONFIRM_LOST_LINE, NEEDS_REPO_LINE, NEEDS_REPO_TOOL_LINE, NO_FACTS, fetchChipFacts, fileTask, loadChipFacts, progressLine } from "../src/modv2/hooks/launcher-routes.ts";
+import { CONFIRM_LOST_LINE, NEEDS_REPO_LINE, NEEDS_REPO_TOOL_LINE, NO_FACTS, chipFactsFrom, fetchChipFacts, fileTask, loadChipFacts, progressLine } from "../src/modv2/hooks/launcher-routes.ts";
 
 const SESSION: FlowSession = { sessionId: "s-1", cwd: "/tmp/outside" };
 const TASK: TaskProposal = { kind: "ship", repo: null, afterWork: null, when: "now" };
@@ -36,10 +36,10 @@ test("a draft refused for its missing repo is kept, and the retry updates it in 
     update: [{ status: 200, body: summary("d-1", "/code/web") }],
   });
   const first = await fileTask(fetcher, SESSION, TASK, "add a flag");
-  assert.deepEqual(first, { ok: false, line: NEEDS_REPO_LINE, draftId: "d-1" });
+  assert.deepEqual(first, { ok: false, line: NEEDS_REPO_LINE, draftId: "d-1", repo: true });
   assert.ok(!calls.some((call) => call.body.choice === "cancel"), "the kept draft is not cancelled");
   const second = await fileTask(fetcher, SESSION, { ...TASK, repo: "web" }, "add a flag", "d-1");
-  assert.deepEqual(second, { ok: true, line: "Started: Ship a change in web." });
+  assert.deepEqual(second, { ok: true, line: "Started: Ship a change in web.", started: true });
   const update = calls.find((call) => call.path === "/dispatch/drafts/d-1")!;
   assert.equal(update.body.repo, "web");
   assert.equal(calls.filter((call) => call.path === "/dispatch/drafts").length, 1, "no second draft is created");
@@ -49,8 +49,9 @@ test("an unknown repository on the retry keeps the draft and asks for another", 
   const { fetcher } = daemon({ update: [{ status: 400, body: { error: "unknown repository nope" } }] });
   assert.deepEqual(await fileTask(fetcher, SESSION, { ...TASK, repo: "nope" }, "add a flag", "d-1"), {
     ok: false,
-    line: "unknown repository nope. Press Tab to type another repo.",
+    line: "unknown repository nope. Type another repo in Task details.",
     draftId: "d-1",
+    repo: true,
   });
 });
 
@@ -67,7 +68,7 @@ test("a refusal for Claude says what to ask the person, never which key to press
     create: [{ status: 200, body: summary("d-2", "") }],
     confirm: [{ status: 400, body: { error: "the task needs a repo" } }],
   });
-  assert.deepEqual(await fileTask(missing.fetcher, SESSION, TASK, "add a flag", undefined, () => undefined, "tool"), { ok: false, line: NEEDS_REPO_TOOL_LINE, draftId: "d-2" });
+  assert.deepEqual(await fileTask(missing.fetcher, SESSION, TASK, "add a flag", undefined, () => undefined, "tool"), { ok: false, line: NEEDS_REPO_TOOL_LINE, draftId: "d-2", repo: true });
   const unknown = daemon({ create: [{ status: 400, body: { error: "unknown repository nope" } }] });
   const refused = await fileTask(unknown.fetcher, SESSION, { ...TASK, repo: "nope" }, "add a flag", undefined, () => undefined, "tool");
   assert.equal(refused.ok, false);
@@ -143,6 +144,37 @@ test("a session that ends while the draft is being created never confirms it", a
   assert.ok(!calls.some((call) => call.path.endsWith("/confirm") && call.body.choice !== "cancel"), "nothing is started for a session that has gone");
 });
 
+test("the agent and model on the chip are filed with the draft, and only when they are set", async () => {
+  const picked = daemon({ create: [{ status: 200, body: summary("d-3", "/code/web") }], confirm: [{ status: 200, body: { choice: "start", taskId: "t1", started: true } }] });
+  await fileTask(picked.fetcher, SESSION, { ...TASK, agent: "codex", model: "gpt-6.2-sol" }, "add a flag");
+  const create = picked.calls.find((call) => call.path === "/dispatch/drafts")!;
+  assert.equal(create.body.agent, "codex");
+  assert.equal(create.body.model, "gpt-6.2-sol");
+  const plain = daemon({ create: [{ status: 200, body: summary("d-4", "/code/web") }], confirm: [{ status: 200, body: { choice: "start", taskId: "t2", started: true } }] });
+  await fileTask(plain.fetcher, SESSION, TASK, "add a flag");
+  const bare = plain.calls.find((call) => call.path === "/dispatch/drafts")!;
+  assert.equal("agent" in bare.body, false, "omitting both is today's request");
+  assert.equal("model" in bare.body, false);
+});
+
+test("the options answer carries the agents that can run the kind, which the chip reads", () => {
+  const facts = chipFactsFrom({ questions: [], agents: [{ value: "claude", label: "Claude Code", defaultModel: "Opus 5.5" }] });
+  assert.deepEqual(facts.agents, [{ value: "claude", label: "Claude Code", defaultModel: "Opus 5.5" }]);
+  assert.equal("agents" in chipFactsFrom({ questions: [] }), false, "a daemon that predates the slot sends none");
+});
+
+test("a kept draft's retry says Default explicitly, so an earlier model cannot survive the update", async () => {
+  const retry = daemon({ update: [{ status: 200, body: summary("d-1", "/code/web") }], confirm: [{ status: 200, body: { choice: "start", taskId: "t", started: true } }] });
+  await fileTask(retry.fetcher, SESSION, { ...TASK, repo: "web" }, "add a flag", "d-1");
+  assert.equal(retry.calls.find((call) => call.path === "/dispatch/drafts/d-1")!.body.model, "");
+});
+
+test("the facts carry the kind's own agent and say the daemon has answered", () => {
+  const facts = chipFactsFrom({ questions: [], agents: [{ value: "claude", label: "Claude Code", defaultModel: null }], kindAgent: "pi" });
+  assert.equal(facts.kindAgent, "pi");
+  assert.equal(facts.loaded, true);
+});
+
 type Reply = { status: number; body: unknown } | "lost";
 
 /**
@@ -172,7 +204,7 @@ const original = (choice: string, started: boolean) => ({ status: 200, body: { c
 
 test("a lost confirm is asked again, and the daemon's original result is the receipt, with no cancel", async () => {
   const { fetcher, calls, confirmsSent } = lostConfirm([original("start", true)]);
-  assert.deepEqual(await fileTask(fetcher, SESSION, TASK, "add a flag"), { ok: true, line: "Started: Ship a change in web." });
+  assert.deepEqual(await fileTask(fetcher, SESSION, TASK, "add a flag"), { ok: true, line: "Started: Ship a change in web.", started: true });
   assert.equal(cancels(calls), 0, "a draft that became a task is not cancelled");
   assert.deepEqual(confirmsSent().map((call) => call.body.choice), ["start", "start"], "the same confirm is replayed, never a new draft");
   assert.equal(calls.filter((call) => call.path === "/dispatch/drafts").length, 1);
@@ -180,14 +212,14 @@ test("a lost confirm is asked again, and the daemon's original result is the rec
 
 test("a lost confirm for a backlog task replays as a backlog receipt, not a start", async () => {
   const { fetcher, calls } = lostConfirm([original("backlog", false)]);
-  assert.deepEqual(await fileTask(fetcher, SESSION, { ...TASK, when: "backlog" }, "add a flag"), { ok: true, line: "Saved to the backlog: Ship a change in web." });
+  assert.deepEqual(await fileTask(fetcher, SESSION, { ...TASK, when: "backlog" }, "add a flag"), { ok: true, line: "Saved to the backlog: Ship a change in web.", started: false });
   assert.equal(cancels(calls), 0);
 });
 
 test("a lost confirm whose task the daemon filed but could not start is never reported as started", async () => {
   const { fetcher, calls } = lostConfirm([{ status: 409, body: { error: "launches are held", taskId: "t-9", started: false } }]);
   const filed = await fileTask(fetcher, SESSION, TASK, "add a flag");
-  assert.deepEqual(filed, { ok: true, line: 'Saved to the backlog: Ship a change in web. It did not start: launches are held' });
+  assert.deepEqual(filed, { ok: true, line: 'Saved to the backlog: Ship a change in web. It did not start: launches are held', started: false });
   assert.equal(cancels(calls), 0);
 });
 

@@ -1,0 +1,236 @@
+import { homedir } from "node:os";
+import { dirname, isAbsolute } from "node:path";
+import { fileURLToPath } from "node:url";
+import { BASE_URL, resolveStateDir } from "@shared/harness-runtime.mjs";
+import {
+  DAEMON_LABEL, classifyPlist, installService, installedEndpoint, plistExecutable, plistPathFor, restartService, resumeService, serviceStatus, uninstallService,
+  type AppPaths, type InstallResult, type Launchd, type ServiceStatus,
+} from "../../scripts/launchd-service.mjs";
+import { existsSync, readFileSync } from "node:fs";
+import { daemonBaseUrl } from "../mod/daemon-link.ts";
+
+/**
+ * The per-user background service (launchd), as the CLI, the daemon's Settings route and the desktop
+ * shell see it. The launchd mechanics live in `scripts/launchd-service.mjs`, which the detached update
+ * helper also loads. Nothing here runs unless a person asked: the headless-mode flag never calls it.
+ */
+
+export interface ServiceEnv {
+  env: Readonly<Record<string, string | undefined>>;
+  home?: string;
+  /** Tests replace launchctl. */
+  ld?: Launchd;
+  /** The app this process is running from, when it is an installed bundle: a service whose app is gone follows it. */
+  appPath?: string;
+  /** Whether the daemon answers on its port; tests replace it. */
+  health?: () => Promise<boolean>;
+}
+
+export const serviceHome = (e: ServiceEnv): string => e.home ?? e.env.HOME ?? homedir();
+
+/** The packaged app's binary and root, or why this process cannot say. */
+export function resolveServiceApp(
+  env: Readonly<Record<string, string | undefined>>,
+  executable: string = process.execPath,
+  here: string = import.meta.url,
+): { ok: true; app: AppPaths } | { ok: false; message: string } {
+  const stateDir = resolveStateDir(env, env.HOME ?? homedir());
+  let exe = env.MISSION_APP_EXECUTABLE;
+  let root = env.MISSION_APP_ROOT;
+  if (!exe || !root) {
+    // `dist/cli/mctl.mjs` inside the app: two folders up is the app root.
+    const script = fileURLToPath(here);
+    exe = executable;
+    root = dirname(dirname(dirname(script)));
+  }
+  if (!isAbsolute(exe) || !isAbsolute(root) || !/\.app\/Contents\/MacOS\/[^/]+$/.test(exe)) {
+    return { ok: false, message: "only the installed Mission Control app can provide the background service; this is not a packaged app" };
+  }
+  return { ok: true, app: { executable: exe, appRoot: root, stateDir, env } };
+}
+
+/** `env` with the port an installed service runs on, unless the caller named one: a shell opened from Finder has neither. */
+export function withServiceEndpoint(
+  env: Readonly<Record<string, string | undefined>>,
+  home: string,
+): Readonly<Record<string, string | undefined>> {
+  if (env.MISSION_PORT ?? env.FLEET_PORT ?? env.HARNESS_PORT) return env;
+  const endpoint = installedEndpoint(home);
+  return endpoint?.port ? { ...env, MISSION_PORT: endpoint.port } : env;
+}
+
+/** `env` with the installed service's port and state home for whichever of them the caller named under no name. */
+export function withInstalledEndpoint(
+  env: Readonly<Record<string, string | undefined>>,
+  home: string,
+): Readonly<Record<string, string | undefined>> {
+  const withPort = withServiceEndpoint(env, home);
+  const stateDir = installedEndpoint(home)?.stateDir;
+  return stateDir && !(env.MISSION_HOME ?? env.FLEET_HOME ?? env.HARNESS_HOME) ? { ...withPort, MISSION_HOME: stateDir } : withPort;
+}
+
+/**
+ * Whether the daemon answers `/api/health`. With `env`, the port is that environment's `MISSION_PORT`. With
+ * `expectPid`, the answer must come from that process: the app's own daemon on the same port is not the service.
+ */
+export async function daemonAnswers(
+  timeoutMs = 1500,
+  env?: Readonly<Record<string, string | undefined>>,
+  expectPid?: number | null,
+): Promise<boolean> {
+  try {
+    const base = env ? daemonBaseUrl(env) : BASE_URL;
+    const res = await fetch(base + "/api/health", { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) return false;
+    if (expectPid == null) return true;
+    const body = (await res.json().catch(() => null)) as { pid?: unknown } | null;
+    // The answer has to name the process launchd owns: the app's own daemon on the same port is not the service.
+    return typeof body?.pid === "number" && body.pid === expectPid;
+  } catch {
+    return false;
+  }
+}
+
+export function readServiceStatus(e: ServiceEnv): Promise<ServiceStatus> {
+  return serviceStatus({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}), health: e.health ? (() => e.health!()) : ((pid) => daemonAnswers(1500, withServiceEndpoint(e.env, serviceHome(e)), pid)) });
+}
+
+export async function installBackgroundService(e: ServiceEnv, options: { replaceLegacy?: boolean } = {}): Promise<InstallResult> {
+  // Re-installing keeps the endpoint the installed jobs already run on for anything this shell does not name.
+  const app = resolveServiceApp(withInstalledEndpoint(e.env, serviceHome(e)));
+  if (!app.ok) return { ok: false, reason: "launchctl", message: app.message };
+  return installService({ home: serviceHome(e), ...app.app, ...(e.ld ? { ld: e.ld } : {}), ...(options.replaceLegacy ? { replaceLegacy: true } : {}) });
+}
+
+/**
+ * Load an installed job that is not loaded, leaving a running one alone: a healthy daemon is not restarted for a missing Foreman.
+ *
+ * This is also how a service that an update left stopped heals itself when the installed app opens. When the app the
+ * jobs name no longer exists (the app was renamed or moved), they are pointed at this app first, keeping their port and
+ * state home. An app is never taken over from a live one: a plist whose app still exists is loaded as it is.
+ */
+export const loadMissingServiceJobs = (e: ServiceEnv) => {
+  const home = serviceHome(e);
+  let appPath: string | undefined;
+  try {
+    const text = readFileSync(plistPathFor(home, DAEMON_LABEL), "utf8");
+    const executable = plistExecutable(text);
+    if (e.appPath && classifyPlist(text) === "owned" && executable && !existsSync(executable)) appPath = e.appPath;
+  } catch { /* nothing installed */ }
+  return resumeService({ home, ...(e.ld ? { ld: e.ld } : {}), ...(appPath ? { appPath } : {}) });
+};
+export const uninstallBackgroundService = (e: ServiceEnv) => uninstallService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
+export const restartBackgroundService = (e: ServiceEnv) => restartService({ home: serviceHome(e), ...(e.ld ? { ld: e.ld } : {}) });
+
+/** True when our daemon plist exists, so the desktop shell attaches instead of owning the processes. */
+export function serviceRegistered(home: string): boolean {
+  try {
+    return classifyPlist(readFileSync(plistPathFor(home, DAEMON_LABEL), "utf8")) === "owned";
+  } catch {
+    return false;
+  }
+}
+
+export { BACKGROUND_SERVICE_CONSENT as SERVICE_CONSENT } from "../shared/background-service.ts";
+
+export interface AttachOptions {
+  compatibility: () => Promise<"compatible" | "incompatible" | "unreachable">;
+  /** Load the jobs when they are installed but not loaded. */
+  load: () => Promise<void>;
+  /** Restart the jobs in place, for a daemon from another build. */
+  restart: () => Promise<void>;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+  log?: (line: string) => void;
+}
+
+/**
+ * The shell with a registered service: wait for the service's daemon instead of spawning or stopping one.
+ * A daemon from another build is restarted through launchd rather than refused. Never throws and never
+ * stops anything: when the service does not come up in time the window's own health polling keeps
+ * showing the starting screen, and Quit still only quits the UI.
+ */
+export async function attachToService(options: AttachOptions): Promise<{ adopted: true; answered: boolean; stop: () => Promise<void> }> {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const deadline = Date.now() + (options.timeoutMs ?? 45_000);
+  const log = options.log ?? (() => undefined);
+  const controller = { adopted: true as const, answered: true, stop: async () => {} };
+  let first = await options.compatibility();
+  if (first === "compatible") return controller;
+  try {
+    if (first === "incompatible") { log("background service: restarting the daemon from another build"); await options.restart(); }
+    else { log("background service: loading the registered service"); await options.load(); }
+  } catch (error) {
+    log("background service: " + (error instanceof Error ? error.message : String(error)));
+  }
+  while (Date.now() < deadline) {
+    first = await options.compatibility();
+    if (first === "compatible") return controller;
+    await sleep(500);
+  }
+  log("background service: the daemon did not answer in time; the window keeps waiting");
+  return { ...controller, answered: false };
+}
+
+/** Nothing for the shell to own: the Foreman job belongs to launchd. */
+export const attachedForeman = { stop: async () => {} };
+
+/**
+ * While the shell is attached, watch for the service being removed (Settings > Turn off, or
+ * `mctl service uninstall`). The shell never spawned the processes it attached to, so once the plist is
+ * gone and the service's daemon has left, nothing would run: `takeOver` starts the shell's own daemon and
+ * Foreman, exactly as an app with no service would. It fires once, unless `takeOver` reports that the service still owns the daemon (a removal that failed and was undone), in which case it keeps watching. Returns a function that stops watching.
+ */
+export function watchServiceRemoval(options: {
+  registered: () => boolean;
+  /** Resolves false when the service still owns the daemon (a removal that failed and was undone): keep watching. */
+  takeOver: () => Promise<boolean | void>;
+  intervalMs?: number;
+  log?: (line: string) => void;
+}): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const arm = (): void => {
+    timer = setInterval(() => {
+      if (stopped || options.registered()) return;
+      if (timer) clearInterval(timer);
+      timer = null;
+      options.log?.("background service removed: the app is starting its own daemon and Foreman");
+      void options.takeOver().then((tookOver) => {
+        if (tookOver !== false || stopped) return;
+        options.log?.("background service is still registered: watching for its removal again");
+        arm();
+      }).catch((error: unknown) => options.log?.("takeover failed: " + (error instanceof Error ? error.message : String(error))));
+    }, options.intervalMs ?? 2000);
+    timer.unref?.();
+  };
+  arm();
+  return () => { stopped = true; if (timer) clearInterval(timer); };
+}
+
+export type RecoveryChoice = "restart" | "turn-off" | "wait";
+
+/**
+ * The desktop's own way out when a registered service never answers. The Settings controls call the daemon's
+ * HTTP routes, which cannot help when that daemon is the thing that is down, so this asks the person (before
+ * the dashboard has anything to show) and acts through launchd directly. Turning the service off removes its
+ * plist, which the shell's removal watcher turns into the app starting its own processes.
+ */
+export async function recoverUnavailableService(options: {
+  choose: () => Promise<RecoveryChoice>;
+  restart: () => Promise<{ ok: boolean; failures?: ReadonlyArray<{ label: string; message: string }> }>;
+  uninstall: () => Promise<{ ok: boolean; failures?: ReadonlyArray<{ label: string; message: string }> }>;
+  /** Waits for the daemon after a restart and says whether it answered. */
+  answered: () => Promise<boolean>;
+  log?: (line: string) => void;
+}): Promise<"answered" | "turned-off" | "waiting"> {
+  const log = options.log ?? (() => undefined);
+  for (;;) {
+    const choice = await options.choose();
+    if (choice === "wait") return "waiting";
+    const result = await (choice === "restart" ? options.restart() : options.uninstall());
+    for (const failure of result.failures ?? []) log("background service: " + failure.label + ": " + failure.message);
+    if (choice === "turn-off") return result.ok ? "turned-off" : "waiting";
+    if (await options.answered()) return "answered";
+  }
+}

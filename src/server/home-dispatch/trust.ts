@@ -7,6 +7,7 @@ import { repoAllowlisted } from "@shared/allowlist.ts";
 import type { HomeSessionTrust } from "@shared/home-dispatch.ts";
 import { REPO_ALLOWLIST_MAX, type WorkflowPolicyPatch } from "@shared/protocol.ts";
 import type { WorkflowPolicy } from "@shared/workflow.ts";
+import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
 import { getWorkflowPolicy, patchWorkflowPolicy } from "../workflows/config.ts";
 
 export interface TrustPolicyStore {
@@ -38,6 +39,14 @@ export function autoTrustRepository(
   if (covered || !grant || !policy.autoTrustRepos) {
     return { repoTrusted: covered, autoTrusted: false, liveEnabled: policy.liveEnabled };
   }
+  // A repository at the home directory (a dotfiles checkout) or around Mission Control's own
+  // state would trust every repository beneath it, so auto-trust never writes one while the
+  // `trusted-folders` preview is on.
+  const broad = existingWriterBroadEntryRefusal(repoRoot);
+  if (broad) {
+    console.error(`[trust] not trusting ${repoRoot}: ${broad}`);
+    return { repoTrusted: false, autoTrusted: false, liveEnabled: policy.liveEnabled };
+  }
   // Registration must go on whatever the policy's state: a full list would be refused (and a read
   // of an over-long one resets the whole policy), and a policy that needs repair makes the patch
   // throw. Either way the repository is simply not trusted, and the operator's policy is untouched.
@@ -63,6 +72,8 @@ export function autoTrustRepository(
 export const WorkflowTrustChangeSchema = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("grant"), repo: z.string().min(1).max(4096), enableLive: z.boolean() }),
   z.strictObject({ op: z.literal("revoke"), repo: z.string().min(1).max(4096) }),
+  // Only the machine-wide switch: no repository entry is read or written.
+  z.strictObject({ op: z.literal("enable-live") }),
 ]);
 export type WorkflowTrustChange = z.infer<typeof WorkflowTrustChangeSchema>;
 
@@ -92,11 +103,18 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
       liveChanged = true;
     }
     if (!repoAllowlisted(change.repo, change.repo, current.repoAllowlist)) {
+      const broad = existingWriterBroadEntryRefusal(change.repo);
+      if (broad) throw new Error(broad);
       if (current.repoAllowlist.length >= REPO_ALLOWLIST_MAX) {
         throw new Error(`the Workflows allowlist already holds ${REPO_ALLOWLIST_MAX} repositories`);
       }
       patch.repoAllowlist = [...current.repoAllowlist, change.repo];
       repoChanged = true;
+    }
+  } else if (change.op === "enable-live") {
+    if (!current.liveEnabled) {
+      patch.liveEnabled = true;
+      liveChanged = true;
     }
   } else {
     const kept = current.repoAllowlist.filter((entry) => stripSlash(entry) !== stripSlash(change.repo));

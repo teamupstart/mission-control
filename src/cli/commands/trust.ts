@@ -1,10 +1,16 @@
+import type { FlagSpec } from "../args.ts";
 import { realExec } from "../claude-cli.ts";
 import { DaemonAnswerError } from "../daemon-call.ts";
 import { grantWorkflowTrust, readWorkflowTrust, repoRootOf, revokeWorkflowTrust, type TrustDeps } from "../trust.ts";
 import { repoAllowlisted } from "../../shared/allowlist.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
-// Owner: P14. Workflow trust from the command line. `grant` is the explicit act that also turns Live delivery on; `mctl setup` trusts the repository only.
+// Owner: P14. Workflow trust from the command line. `grant` is the explicit act that also turns Live delivery on (`--repo-only` trusts the repository and leaves Live delivery as it is); `mctl setup` trusts the repository only.
+
+/** The one list of flags `trust` accepts: parsing and tab completion both read it. */
+const FLAGS: readonly FlagSpec[] = [{ name: "json", takesValue: false }, { name: "repo-only", takesValue: false }];
+const JSON_FLAG = "--" + FLAGS[0]!.name;
+const REPO_ONLY_FLAG = "--" + FLAGS[1]!.name;
 
 const ACTIONS = ["status", "grant", "revoke"] as const;
 type Action = (typeof ACTIONS)[number];
@@ -27,7 +33,8 @@ function usageError(io: CliIo, message: string): number {
 export const command: CommandSpec = {
   name: "trust",
   summary: "Show, grant or revoke workflow trust for a repository",
-  usage: "mctl trust [status [--json] | grant | revoke] [path]",
+  usage: "mctl trust [status [--json] | grant [--repo-only] | revoke] [path]",
+  completion: { flags: FLAGS, positionals: [[{ values: ACTIONS }, "file"], "file"] },
   owner: "P14",
   implemented: true,
   run: async (args, io) => {
@@ -35,12 +42,14 @@ export const command: CommandSpec = {
     const named = first !== undefined && isAction(first);
     const action: Action = named ? first : "status";
     const operands = named ? rest : args;
-    const json = operands.includes("--json");
-    const paths = operands.filter((a) => a !== "--json");
+    const json = operands.includes(JSON_FLAG);
+    const repoOnly = operands.includes(REPO_ONLY_FLAG);
+    const paths = operands.filter((a) => a !== JSON_FLAG && a !== REPO_ONLY_FLAG);
     const unknown = paths.find((a) => a.startsWith("-"));
     if (unknown !== undefined) return usageError(io, `unexpected argument ${unknown}`);
     if (paths.length > 1) return usageError(io, "give at most one path");
     if (json && action !== "status") return usageError(io, "--json applies to status only");
+    if (repoOnly && action !== "grant") return usageError(io, `${REPO_ONLY_FLAG} applies to grant only`);
 
     const deps = depsOf(io);
     const repoRoot = await repoRootOf(deps.exec, paths[0] ?? ".", io.cwd);
@@ -51,7 +60,7 @@ export const command: CommandSpec = {
 
     try {
       if (action === "grant" && repoRoot) {
-        const { changes } = await grantWorkflowTrust(deps, repoRoot, { enableLive: true });
+        const { changes } = await grantWorkflowTrust(deps, repoRoot, { enableLive: !repoOnly });
         io.stdout(changes.length > 0 ? `${changes.join(" and ")}\n` : `${repoRoot} is already trusted for workflows\n`);
         return 0;
       }

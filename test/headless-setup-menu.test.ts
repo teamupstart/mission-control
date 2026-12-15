@@ -96,5 +96,5 @@ test("the sub-menu waits while a change to its own flag or the master switch is 
   assert.doesNotMatch(render({ kind: "flag", id: "headless-mode", enabled: true }), /aria-label="mctl setup"/);
   assert.doesNotMatch(render({ kind: "master", enabled: true }), /aria-label="mctl setup"/);
   // Another flag changing leaves the menu where it is.
-  assert.match(render({ kind: "flag", id: "modv2-launcher", enabled: true }), /aria-label="mctl setup"/);
+  assert.match(render({ kind: "flag", id: "task-shaping", enabled: true }), /aria-label="mctl setup"/);
 });

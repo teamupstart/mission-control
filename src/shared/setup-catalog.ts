@@ -53,6 +53,7 @@ export const SETUP_DEPENDENCY_IDS = [
   "gemini-mcp-trust",
   "agy-cli",
   "agy-auth",
+  "agy-mcp-trust",
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
@@ -195,7 +196,14 @@ export interface SetupGuideLink {
  * fact about this machine right now, and it is the one an operator with Herdr installed is
  * far more likely to be missing.
  */
-export const SETUP_SERVICE_IDS = ["herdr-server", "cmux-app", "cmux-socket-control", "claude-mcp-trust", "codex-mcp-trust"] as const;
+export const SETUP_SERVICE_IDS = [
+  "herdr-server",
+  "cmux-app",
+  "cmux-socket-control",
+  "claude-mcp-trust",
+  "codex-mcp-trust",
+  "agy-mcp-trust",
+] as const;
 
 export type SetupServiceId = (typeof SETUP_SERVICE_IDS)[number];
 
@@ -211,7 +219,7 @@ export type SetupServiceId = (typeof SETUP_SERVICE_IDS)[number];
  */
 export const SETUP_SERVICE_INFO: Record<
   SetupServiceId,
-  { id: SetupServiceId; label: string; started: string; refused: string; retry: string }
+  { id: SetupServiceId; label: string; started: string; refused: string; retry: string; flag?: FeatureFlagId }
 > = {
   "claude-mcp-trust": {
     id: "claude-mcp-trust",
@@ -226,6 +234,14 @@ export const SETUP_SERVICE_INFO: Record<
     started: "Mission Control MCP is allowed by default in Codex. Explicit restrictions still apply. Restart sessions to apply.",
     refused: "The Codex MCP trust setting could not be written.",
     retry: "Fix the file named above as described, then press Re-check.",
+  },
+  "agy-mcp-trust": {
+    id: "agy-mcp-trust",
+    label: "Gemini (Antigravity) Mission Control MCP trust",
+    started: "Mission Control MCP is allowed by default in Gemini (Antigravity). Explicit restrictions still apply. Restart Gemini sessions to apply.",
+    refused: "The Gemini (Antigravity) MCP trust setting could not be written.",
+    retry: "Fix the file named above as described, then press Re-check.",
+    flag: GEMINI_INTEGRATION_FLAG_ID,
   },
   "herdr-server": {
     id: "herdr-server",
@@ -740,6 +756,21 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
       purpose: "sign-in",
       argv: ["agy", "acp", "--login"],
       note: "Sign the Antigravity CLI in with your Google account in a terminal, then press Re-check.",
+    },
+  },
+  "agy-mcp-trust": {
+    id: "agy-mcp-trust",
+    label: "Gemini (Antigravity) Mission Control MCP trust",
+    family: "extensions",
+    requirement: "recommended",
+    flag: GEMINI_INTEGRATION_FLAG_ID,
+    after: "codex-mcp-trust",
+    enables: "Allows Mission Control MCP tools by default in Gemini (Antigravity) sessions. Existing explicit ask and deny rules still apply.",
+    remedy: {
+      kind: "service",
+      service: "agy-mcp-trust",
+      label: "Trust Mission Control in Gemini (Antigravity)",
+      note: "Add mcp(mission-control/*) to permissions.allow in ~/.gemini/antigravity-cli/settings.json, preserving other settings and a recovery copy. Restart Gemini sessions to apply.",
     },
   },
 };

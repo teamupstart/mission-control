@@ -4,21 +4,39 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { Hono } from "hono";
-import { applyFeatureFlagIntent, home, inboxAnnouncer, registry, reports, reviews, token } from "./helpers/voice-http.ts";
+import { applyFeatureFlagIntent, cards, home, inboxAnnouncer, listenerId, name, registry, reports, reviews, sdk,
+  token, voiceStateStore } from "./helpers/voice-http.ts";
+import { TaskManager } from "./helpers/task-manager-fixture.ts";
+import { buildApp } from "../src/server/routes.ts";
+import { PendingTurnManager } from "../src/server/pending-turns.ts";
+import { QueueManager } from "../src/server/queue.ts";
+import { claimNextPendingTurn, createPendingTurn, openDb, retireDeliveredPendingTurnKey } from "../src/server/db.ts";
+import { bindWrittenReply, stageWrittenReply } from "../src/server/voice/direct-answer-records.ts";
+import { admitWrittenAnswer } from "../src/server/voice/direct-answer-playback.ts";
+import { toMessage } from "../src/server/harness/claude/transcript.ts";
+import { parseWrittenReply } from "../src/shared/voice-direct-answers.ts";
+import { speechModelManager } from "../src/server/voice/models.ts";
+import { NeuralSynthesizer } from "../src/server/voice/synthesizer.ts";
+import { VOICE_TURN_PREFIX } from "../src/shared/voice-delivery.ts";
 import { VOICE_SUPERVISOR_PROOF_HEADER } from "../src/server/voice/supervisor-auth.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
-import { VoiceStateStore } from "../src/server/voice/state.ts";
-import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
+import type { ConversationPorts } from "../src/server/voice/conversation.ts";
+import type { ConversationTurn } from "../src/server/voice/conversation-listener.ts";
+import { VoiceStateStore, wireVoiceStateEvents } from "../src/server/voice/state.ts";
+import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "../src/server/voice/routes.ts";
 import { registerSpeakerRoutes } from "../src/server/voice/speaker-routes.ts";
 import { InboxAnnouncer } from "../src/server/voice/announcements.ts";
 import { ReviewManager } from "../src/server/reviews.ts";
+import { ReplyManager } from "../src/server/voice-replies.ts";
 import type { ReviewItem } from "../src/shared/types.ts";
-import { speakerStore } from "../src/server/voice/speakers.ts";
+import { SpeakerStore, speakerStore } from "../src/server/voice/speakers.ts";
 import { announcementClaims } from "../src/server/voice/announcement-claims.ts";
 import { getVoiceConfig, setVoiceConfig } from "../src/server/voice/config.ts";
 import { featureEnabled } from "../src/server/feature-flags/index.ts";
-import { VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
+import { VOICE_CAPTURE_END_HEADER, VOICE_CAPTURE_START_HEADER, VOICE_CONVERSATION_FLAG, VOICE_FLAG, VOICE_HELD_REVISION_HEADER,
+  VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VOICE_SPEECH_START_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_INSTANCE_HEADER } from "../src/shared/voice-speech.ts";
+import { VoiceUtteranceSchema } from "../src/shared/voice-routing.ts";
 import { SPEAKER_VOICE_IDS, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_SPEECH_NEURAL_VOICES } from "../src/shared/voice-models.ts";
 
@@ -29,12 +47,14 @@ const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resol
 /** A speech store whose neural model is ready, a supervised player, and the announcer wired to both. */
 function rig(t: TestContext) {
   const synthesized: Array<{ text: string; voice: string }> = [];
+  const unavailableVoices = new Set<string>();
   const store = new VoiceStateStore({
     now: () => performance.now(), enabled: featureEnabled, config: getVoiceConfig, announcementClaims,
     speechDirectory: join(home, "spoken-replies-" + randomUUID(), "voice"),
     speechBackend: {
       model: () => ({ ...VOICE_MODEL_STATE_NONE, status: "ready" }),
-      neural: () => VOICE_SPEECH_NEURAL_VOICES.map(({ id, name, detail }) => ({ id, name, detail })),
+      neural: () => VOICE_SPEECH_NEURAL_VOICES.filter(({ id }) => !unavailableVoices.has(id))
+        .map(({ id, name, detail }) => ({ id, name, detail })),
       synthesizer: { warm() {}, stop() {}, synthesize: async (text, voice) => {
         synthesized.push({ text, voice: voice.id });
         return { durationMs: 40, wav: new Uint8Array([82, 73, 70, 70]) };
@@ -48,9 +68,11 @@ function rig(t: TestContext) {
     enabled: featureEnabled, config: getVoiceConfig, now: Date.now });
   inboxAnnouncer.current = announcer;
   t.after(() => { inboxAnnouncer.current = null; store.reset(); });
+  return { store, server, synthesized, unavailableVoices, ...supervisedPlayer(server, randomUUID()) };
+}
 
+function supervisedPlayer(server: Hono, listener: string) {
   const supervisor = fixtureVoiceSupervisor("dev");
-  const listener = randomUUID();
   const headers = { host: "localhost", "content-type": "application/json", "x-harness-token": token,
     "x-voice-listener-id": listener, [VOICE_INSTANCE_HEADER]: supervisor.instance };
   const request = (path: string, body?: unknown) => server.request(path, { method: body === undefined ? "GET" : "POST", headers, body: JSON.stringify(body) });
@@ -64,12 +86,15 @@ function rig(t: TestContext) {
         modelLoaded: true, microphone: "granted", speech: { audio: true, systemVoices: [] } });
       assert.equal(hello.status, 200);
     },
-    async poll() { return (await request("/voice/listener/directive")).json(); },
-    event(id: string, type: "started" | "ended") {
-      return request("/voice/speech/jobs/" + id + "/events", { type, ...(type === "ended" && { outcome: "finished" }) });
+    async poll(revision?: string) {
+      return (await request("/voice/listener/directive" + (revision ? "?revision=" + encodeURIComponent(revision) : ""))).json();
+    },
+    audio(id: string) { return request("/voice/speech/jobs/" + id + "/audio"); },
+    event(id: string, type: "started" | "ended", outcome: "finished" | "stopped" = "finished") {
+      return request("/voice/speech/jobs/" + id + "/events", { type, ...(type === "ended" && { outcome }) });
     },
   };
-  return { store, server, synthesized, player };
+  return { player, headers };
 }
 
 function enable(on: boolean) {
@@ -113,9 +138,9 @@ test("a filed question and a posted report reach the listener once, in the sessi
   assert.equal(synthesized.length, 2);
 });
 
-test("private mode keeps the title out of synthesis, and manual mute stops the line and drops what waits", async t => {
+test("private mode keeps the title out of synthesis; manual mic mute preserves playback while turning playback off stops and drops waiting lines", async t => {
   enable(true);
-  t.after(() => { enable(false); setVoiceConfig({ muted: false, spokenReplies: { privateAnnouncements: false } }); });
+  t.after(() => { enable(false); setVoiceConfig({ muted: false, speech: { playback: true }, spokenReplies: { privateAnnouncements: false } }); });
   setVoiceConfig({ muted: false, speech: { playback: true }, spokenReplies: { inboxQuestions: true, reports: true, privateAnnouncements: true } });
   const { synthesized, player, store } = rig(t);
   await player.start();
@@ -130,11 +155,27 @@ test("private mode keeps the title out of synthesis, and manual mute stops the l
   await player.event(directive.speak.id, "started");
   setVoiceConfig({ muted: true });
   store.publish();
-  assert.deepEqual((await player.poll()).speak, { id: directive.speak.id, stop: true });
+  assert.equal(store.state().mode, "muted");
+  const afterMute = await player.poll();
+  assert.equal(afterMute.capture, false);
+  assert.equal(afterMute.speak.id, directive.speak.id);
+  assert.equal(afterMute.speak.kind, "audio", "muting the microphone does not stop the playing announcement");
   await player.event(directive.speak.id, "ended");
   await flush();
-  assert.equal(store.speech.live, null, "the second report was dropped, not replayed after mute");
-  assert.equal(synthesized.length, 1);
+  const second = await player.poll();
+  assert.equal(second.capture, false);
+  assert.equal(second.speak.kind, "audio", "the waiting report still plays while the microphone is muted");
+  assert.equal(synthesized.length, 2);
+  await player.event(second.speak.id, "started");
+  await reports.post(session, { title: "Third report", body: "Dropped when playback turns off." });
+  await flush();
+  setVoiceConfig({ speech: { playback: false } });
+  store.publish();
+  assert.deepEqual((await player.poll()).speak, { id: second.speak.id, stop: true }, "turning Speak replies aloud off stops playback");
+  await player.event(second.speak.id, "ended");
+  await flush();
+  assert.equal(store.speech.live, null, "the third report was dropped when playback turned off");
+  assert.equal(synthesized.length, 2);
 });
 
 test("speaker routes read identity and mute separately, gate on the preview, and a mute silences the source", async t => {
@@ -197,31 +238,40 @@ test("without the call hold, a call detected mid-line stops the announcement and
   assert.equal(store.callHolds.summary().total, 0, "with the hold off, nothing is kept for after the call");
 });
 
-test("a call detected mid-Play stops a playing Reply in its recorded voice, and Play is refused while the call lasts", async t => {
-  enable(true);
+function storedReply(t: TestContext, store: VoiceStateStore) {
   applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: true });
-  const { openDb } = await import("../src/server/db.ts");
-  const { ReplyManager } = await import("../src/server/voice-replies.ts");
+  const voiceId = SPEAKER_VOICE_IDS[2]!;
+  openDb().prepare(`INSERT INTO voice_replies (request_id, session_id, speaker_key, voice_id, author_name, channel, written_text,
+    takeaway, state, staged_at, confirmed_at, filed_at) VALUES ('call-reply', 'sdk:Steve', 'session:sdk:Steve', ?, 'Atlas', 'voice',
+    'CI passed on the branch.', 'CI passed on the branch.', 'filed', 1, 1, ?)`).run(voiceId, Date.now());
+  const replies = new ReplyManager(registry, { speech: () => store.speech,
+    speakerUnavailable: id => store.replyPlayUnavailable(id) });
   t.after(() => {
+    replies.stop();
     applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
+    openDb().exec("DELETE FROM voice_replies WHERE request_id = 'call-reply'");
+  });
+  return { replies, voiceId };
+}
+
+test("the speaker overlay uses a filed Reply's stored author without a roster name, and a call stops and blocks Play", async t => {
+  enable(true);
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-speaker-overlay", enabled: true });
+  t.after(() => {
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-speaker-overlay", enabled: false });
     enable(false);
     setVoiceConfig({ autoMuteDuringCalls: true });
-    openDb().exec("DELETE FROM voice_replies");
   });
   setVoiceConfig({ muted: false, autoMuteDuringCalls: false, speech: { playback: true } });
   const { synthesized, player, store } = rig(t);
   await player.start();
-  const voiceId = SPEAKER_VOICE_IDS[2]!;
-  openDb().prepare(`INSERT INTO voice_replies (request_id, session_id, speaker_key, voice_id, author_name, channel, written_text,
-    takeaway, state, staged_at, confirmed_at, filed_at) VALUES ('call-reply', 'sdk:Steve', 'session:sdk:Steve', ?, 'Steve', 'voice',
-    'CI passed on the branch.', 'CI passed on the branch.', 'filed', 1, 1, ?)`).run(voiceId, Date.now());
-  const replies = new ReplyManager(registry, { speech: () => store.speech,
-    speakerUnavailable: id => store.replyPlayUnavailable(id) });
+  const { replies, voiceId } = storedReply(t, store);
   // Its job's own validity check also reads "A call is in progress.": this manager ignores calls, so
   // only the store stopping every `reply` job on the call can end the line below.
   const ignoringCalls = new ReplyManager(registry, { speech: () => store.speech, speakerUnavailable: () => null });
-  t.after(() => { replies.stop(); ignoringCalls.stop(); });
+  t.after(() => ignoringCalls.stop());
 
+  assert.deepEqual(store.state().roster, [], "the stored author differs from the live session and has no roster entry");
   const played = ignoringCalls.play("call-reply");
   assert.equal(played.ok, true, JSON.stringify(played));
   await flush();
@@ -230,8 +280,10 @@ test("a call detected mid-Play stops a playing Reply in its recorded voice, and 
   assert.deepEqual(synthesized.at(-1), { text: "CI passed on the branch.", voice: voiceId }, "spoken in the Reply's recorded voice");
   assert.equal(store.speech.live?.purpose, "reply");
   assert.equal((await player.event(directive.speak.id, "started")).status, 200);
+  assert.equal(store.state().speech.overlay?.current?.name, "Atlas");
 
   store.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true }));
+  assert.equal(store.state().speech.overlay?.current, null);
   assert.deepEqual((await player.poll()).speak, { id: directive.speak.id, stop: true }, "the playing Reply is told to stop");
   assert.equal((await player.event(directive.speak.id, "ended")).status, 200);
   await flush();
@@ -275,6 +327,771 @@ test("turning a category off mid-line stops only that line, the other category s
   assert.equal((await player.poll()).speak, null);
   assert.equal(store.speech.live, null);
   assert.equal(synthesized.length, 2);
+});
+
+function conversationSession(label: string) {
+  const entry = name(label);
+  const sessionId = entry.sessionId!;
+  if (!registry.getSession(sessionId)) {
+    registry.registerSdkSession({ id: sessionId, agent: "claude", name: entry.name, cwd: home, agentSessionId: entry.key });
+  }
+  return { ...entry, sessionId };
+}
+
+async function conversationRig(t: TestContext, submit: ConversationPorts["submit"] = () => assert.fail("Unexpected turn")) {
+  const finch = conversationSession("Finch");
+  const sessionId = finch.sessionId;
+  const sourceKey = "session:" + sessionId;
+  enable(true);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CONVERSATION_FLAG, enabled: true });
+  t.after(() => {
+    speakerStore.setMuted(sourceKey, false);
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_CONVERSATION_FLAG, enabled: false });
+    enable(false);
+    setVoiceConfig({ listeningMode: "always-on" });
+  });
+  setVoiceConfig({ listeningMode: "push-to-talk", muted: false, speech: { playback: true } });
+  const { server, store, player, synthesized, headers, unavailableVoices } = rig(t);
+  store.useRoster(() => [finch]);
+  store.connectConversation({ registry, operatorName: () => "Avery", retract() {}, submit });
+  await player.start();
+  const registerShortcut = () => store.acceptShellReport(VoiceShellReportSchema.parse({
+    capabilities: { hotkey: { available: true } }, registeredHotkey: getVoiceConfig().hotkey,
+    pushToTalkSession: store.state().pushToTalkSession, reportedAtHostUs: voiceHostTimeUs(),
+  }));
+  registerShortcut();
+  const put = async (path: string, body: unknown) => {
+    const response = await server.request("/api/voice/" + path, { method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal(response.status, 200, await response.text());
+  };
+  const conversation = () => store.state().conversation!;
+  const start = () => put("conversation", { action: "start", sessionId, generation: conversation().generation });
+  const playNext = async (text: string) => {
+    await flush();
+    const directive = await player.poll();
+    assert.equal(directive.capture, false);
+    // After a hold the listener must acknowledge the microphone pause before receiving audio.
+    const { speak } = directive.speak ? directive : await player.poll(directive.revision);
+    assert.equal(speak.kind, "audio");
+    assert.equal(synthesized.at(-1)?.text, text);
+    assert.equal((await player.audio(speak.id)).status, 200);
+    assert.equal((await player.event(speak.id, "started")).status, 200);
+    assert.equal(store.speech.live?.state, "speaking");
+    return speak.id;
+  };
+
+  return { server, store, player, synthesized, sessionId, sourceKey, put, conversation, start, headers, registerShortcut, unavailableVoices, playNext };
+}
+
+for (const [label, setting] of [
+  ["Voice addressing", VOICE_FLAG],
+  ["Spoken inbox announcements", VOICE_SPOKEN_REPLIES_FLAG],
+  ["Speak replies aloud", "playback"],
+  ["Push-to-talk", "listeningMode"],
+] as const) {
+  test(`disabling ${label} retires Finch and restoring it requires an explicit start`, async t => {
+    const { store, sessionId, conversation, start, put, registerShortcut } = await conversationRig(t);
+    t.after(wireVoiceStateEvents(() => {}, store));
+    const set = async (enabled: boolean) => {
+      if (setting === "listeningMode") await put("config", { listeningMode: enabled ? "push-to-talk" : "always-on" });
+      else if (setting === "playback") await put("config", { speech: { playback: enabled } });
+      else applyFeatureFlagIntent({ kind: "flag", id: setting, enabled });
+    };
+    await start();
+    const connected = conversation();
+    assert.equal(connected.status, "connected");
+    assert.equal(connected.target?.sessionId, sessionId);
+    await set(false);
+    // Voice off hides the projection, so check the coordinator before restoring settings.
+    const call = store.conversation!;
+    assert.equal(call.current, null);
+    assert.notEqual(call.epoch, connected.generation);
+    const retired = call.epoch;
+    if (setting === "listeningMode") {
+      assert.equal(conversation().unavailable, "Choose Push-to-talk in Voice settings.");
+      assert.equal(conversation().target, null);
+      assert.equal(conversation().status, "idle");
+    }
+    await set(true);
+    if (setting === VOICE_FLAG || setting === "listeningMode") registerShortcut();
+    assert.equal(conversation().status, "idle");
+    assert.equal(conversation().target, null);
+    assert.equal(conversation().generation, retired);
+    assert.equal(conversation().unavailable, null);
+    await start();
+    assert.equal(conversation().status, "connected");
+    assert.equal(conversation().target?.sessionId, sessionId);
+    assert.notEqual(conversation().generation, retired);
+  });
+}
+
+test("disabling only the conversation preview rejects a stale dashboard Start with 404 and no Finch greeting", async t => {
+  const { server, store, sessionId, conversation, player, synthesized } = await conversationRig(t);
+  t.after(wireVoiceStateEvents(() => {}, store));
+  const idle = conversation();
+  assert.equal(idle.status, "idle");
+  assert.equal(idle.unavailable, null);
+  const start = { action: "start", sessionId, generation: idle.generation };
+
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CONVERSATION_FLAG, enabled: false });
+  const response = await server.request("/api/voice/conversation", {
+    method: "PUT", headers: { host: "localhost", origin: "http://localhost", "content-type": "application/json" },
+    body: JSON.stringify(start),
+  });
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: "This feature is disabled.", feature: VOICE_CONVERSATION_FLAG });
+  await flush();
+  assert.equal(store.state().conversation, undefined);
+  assert.equal(store.conversation!.current, null);
+  assert.equal(store.speech.live, null);
+  assert.equal((await player.poll()).speak, null);
+  assert.deepEqual(synthesized, []);
+});
+
+test("a stale Start returns 409 after playback is disabled and restored while idle, then a fresh Start connects Finch", async t => {
+  const { server, store, sessionId, conversation, put } = await conversationRig(t);
+  t.after(wireVoiceStateEvents(() => {}, store));
+  const start = (generation: string) => server.request("/api/voice/conversation", {
+    method: "PUT", headers: { host: "localhost", origin: "http://localhost", "content-type": "application/json" },
+    body: JSON.stringify({ action: "start", sessionId, generation }),
+  });
+  const initial = conversation();
+  assert.equal(initial.status, "idle");
+  assert.equal(initial.unavailable, null);
+  await put("config", { speech: { playback: false } });
+  assert.equal(conversation().unavailable, "Turn on Speak replies aloud.");
+  await put("config", { speech: { playback: true } });
+  const restored = conversation();
+  assert.equal(restored.status, "idle");
+  assert.equal(restored.target, null);
+  assert.equal(restored.unavailable, null);
+
+  const stale = await start(initial.generation);
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), { error: "The conversation changed. Try again." });
+  assert.notEqual(restored.generation, initial.generation);
+  assert.deepEqual(conversation(), restored);
+
+  assert.equal((await start(restored.generation)).status, 200);
+  assert.equal(conversation().status, "connected");
+  assert.equal(conversation().target?.sessionId, sessionId);
+});
+
+test("a stale End returns 409 after Finch reconnects and only the current generation can end the second call", async t => {
+  const { server, sessionId, conversation, start } = await conversationRig(t);
+  const end = (generation: string) => server.request("/api/voice/conversation", {
+    method: "PUT", headers: { host: "localhost", origin: "http://localhost", "content-type": "application/json" },
+    body: JSON.stringify({ action: "end", sessionId, generation }),
+  });
+  await start();
+  const first = conversation();
+  assert.equal(first.status, "connected");
+  assert.equal(first.target?.sessionId, sessionId);
+  assert.equal((await end(first.generation)).status, 200);
+  assert.equal(conversation().status, "idle");
+
+  await start();
+  const second = conversation();
+  assert.equal(second.status, "connected");
+  assert.deepEqual(second.target, first.target);
+  assert.notEqual(second.generation, first.generation);
+
+  const stale = await end(first.generation);
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), { error: "The conversation changed. Try again." });
+  assert.deepEqual(conversation(), second);
+
+  assert.equal((await end(second.generation)).status, 200);
+  assert.equal(conversation().status, "idle");
+  assert.equal(conversation().target, null);
+});
+
+test("a trusted dashboard hangup with an unexpected field returns 400 and keeps Finch connected", async t => {
+  const { server, sessionId, conversation, start } = await conversationRig(t);
+  await start();
+  const connected = conversation();
+  assert.equal(connected.status, "connected");
+  assert.equal(connected.target?.sessionId, sessionId);
+
+  const end = { action: "end", sessionId, generation: connected.generation };
+  const response = await server.request("/api/voice/conversation", {
+    method: "PUT", headers: { host: "localhost", origin: "http://localhost", "content-type": "application/json" },
+    body: JSON.stringify({ ...end, unexpected: true }),
+  });
+  assert.equal(response.status, 400);
+  const { error } = await response.json();
+  const [issue] = JSON.parse(error);
+  assert.equal(issue.code, "unrecognized_keys");
+  assert.deepEqual(issue.keys, ["unexpected"]);
+  assert.deepEqual(conversation(), connected);
+});
+
+test("an untrusted origin cannot end Finch's conversation with the current session and generation", async t => {
+  const { server, sessionId, conversation, start } = await conversationRig(t);
+  await start();
+  const connected = conversation();
+  assert.equal(connected.status, "connected");
+  assert.equal(connected.target?.sessionId, sessionId);
+
+  const end = (origin: string) => server.request("/api/voice/conversation", {
+    method: "PUT", headers: { host: "localhost", origin, "content-type": "application/json" },
+    body: JSON.stringify({ action: "end", sessionId, generation: connected.generation }),
+  });
+  const denied = await end("http://untrusted.example");
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { error: "forbidden" });
+  assert.deepEqual(conversation(), connected);
+
+  // The identical request succeeds when only its origin changes to the dashboard's.
+  assert.equal((await end("http://localhost")).status, 200);
+  assert.equal(conversation().status, "idle");
+});
+
+test("connecting Finch from idle stops the playing report and greets only after acknowledgment without replay", async t => {
+  const { store, player, synthesized, sessionId, conversation, start, playNext } = await conversationRig(t);
+  setVoiceConfig({ spokenReplies: { reports: true, privateAnnouncements: false } });
+  await reports.post(registry.getSession("sdk:Steve")!, { title: "Build complete", body: "All green." });
+  const report = "I published “Build complete” in your inbox.";
+  const reportId = await playNext(report);
+  assert.equal(conversation().status, "idle");
+  await start();
+  assert.equal(conversation().target?.sessionId, sessionId);
+  assert.deepEqual((await player.poll()).speak, { id: reportId, stop: true });
+  assert.deepEqual(synthesized.map(line => line.text), [report]);
+
+  assert.equal((await player.event(reportId, "ended", "stopped")).status, 200);
+  const greeting = "Finch here. Ready to listen.";
+  const greetingId = await playNext(greeting);
+  assert.notEqual(greetingId, reportId);
+  assert.equal((await player.event(greetingId, "ended")).status, 200);
+  await flush();
+  assert.equal((await player.poll()).speak, null);
+  assert.equal(store.speech.live, null);
+  assert.deepEqual(synthesized.map(line => line.text), [report, greeting]);
+});
+
+type HoldOptions = { interrupt?: string; utteranceId?: string };
+
+async function beginHold(t: TestContext, store: VoiceStateStore, server: Hono,
+  { player, headers }: ReturnType<typeof supervisedPlayer>, text: string, { interrupt, utteranceId }: HoldOptions = {}) {
+  const controls = { capabilities: { hotkey: { available: true } }, registeredHotkey: getVoiceConfig().hotkey,
+    pushToTalkSession: store.state().pushToTalkSession };
+  const press = store.hostNowUs() + 1_000;
+  let now = press;
+  t.mock.method(store, "hostNowUs", () => now);
+  store.acceptShellReport(VoiceShellReportSchema.parse({ ...controls, reportedAtHostUs: press,
+    pushToTalk: true, pushToTalkPressedAtHostUs: press }));
+  if (interrupt) {
+    const stopping = await player.poll();
+    assert.equal(stopping.capture, false);
+    assert.deepEqual(stopping.speak, { id: interrupt, stop: true });
+    assert.equal((await player.event(interrupt, "ended", "stopped")).status, 200);
+  }
+  const held = await player.poll();
+  assert.equal(held.capture, true);
+  now += 50_000;
+  const onsetUs = now;
+  const query = "?revision=" + encodeURIComponent(held.revision);
+  const onset = await server.request("/voice/listener/speech" + query, {
+    method: "POST", headers, body: JSON.stringify({ phase: "start", speechStartUs: onsetUs }),
+  });
+  assert.equal(onset.status, 200);
+  assert.deepEqual(await onset.json(), { accepted: true });
+  const utterance = VoiceUtteranceSchema.parse({ id: utteranceId ?? randomUUID(), text, backend: "fluidaudio", capturedAt: Date.now() });
+  now += 500_000;
+  const release = () => store.acceptShellReport(VoiceShellReportSchema.parse({
+    ...controls, reportedAtHostUs: now, pushToTalkReleasedAtHostUs: now,
+  }));
+  const upload = () => server.request("/voice/utterances" + query, {
+    method: "POST", headers: { ...headers, [VOICE_CAPTURE_START_HEADER]: String(onsetUs),
+      [VOICE_SPEECH_START_HEADER]: String(onsetUs), [VOICE_CAPTURE_END_HEADER]: String(Math.floor(now / 1000)) },
+    body: JSON.stringify(utterance),
+  });
+  return { press, utterance, revision: held.revision, release, upload };
+}
+
+async function releaseHold(t: TestContext, store: VoiceStateStore, server: Hono,
+  listener: ReturnType<typeof supervisedPlayer>, text: string,
+  { afterOnset, ...options }: HoldOptions & { afterOnset?: () => void } = {}) {
+  const { press, utterance, release, upload } = await beginHold(t, store, server, listener, text, options);
+  afterOnset?.();
+  release();
+  const response = await upload();
+  assert.equal(response.status, 200);
+  return { press, utterance, result: await response.json() };
+}
+
+async function routedConversation(t: TestContext) {
+  const submitted: ConversationTurn[] = [];
+  const fixture = await conversationRig(t, (turn, queued) => {
+    submitted.push(turn);
+    queued(turn.utterance.id);
+    return "sent";
+  });
+  const server = new Hono();
+  const dictated: string[] = [];
+  const router = registerVoiceUtteranceRoutes(server, { deliver: async () => assert.fail("Unexpected ordinary delivery") },
+    () => {}, undefined, {
+      pending: () => [], forSession: () => [], resolve: async () => false,
+      publish() {}, removeCompanion() {}, open() {}, confirmFocus() {},
+      dictate: (_window, _target, text) => dictated.push(text),
+    }, undefined, fixture.store);
+  t.after(() => router.reset());
+  await fixture.start();
+  return { ...fixture, server, submitted, router, dictated };
+}
+
+test("an upload without talk-key release leaves Finch connected and reaches neither conversation nor dictation", async t => {
+  const fixture = await routedConversation(t);
+  const { store, server, player, playNext, conversation, sessionId, submitted, router, dictated } = fixture;
+  const greeting = await playNext("Finch here. Ready to listen.");
+  assert.equal((await player.event(greeting, "ended")).status, 200);
+  const connected = conversation();
+  assert.equal(connected.status, "connected");
+  assert.equal(connected.target?.sessionId, sessionId);
+  t.after(router.openCards.connect("dashboard"));
+  assert.ok(router.openCards.report({ windowId: "dashboard", focused: true, cards: [], dictationTarget: "composer" }));
+  assert.deepEqual(await router.resolveDictation(), { windowId: "dashboard", target: "composer" });
+  const ordinary = t.mock.method(router, "accept");
+  const hold = await beginHold(t, store, server, fixture, "Check the build.");
+
+  // Expire the HTTP wait without advancing the listener lease or reporting key-up.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const waiting = hold.upload();
+  await flush();
+  t.mock.timers.tick(25_000);
+  const response = await waiting;
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get(VOICE_HELD_REVISION_HEADER), hold.revision);
+  assert.deepEqual(await response.json(), { accepted: false });
+  assert.equal(store.releasedCapture(hold.revision), undefined);
+  assert.deepEqual(conversation(), connected);
+
+  // Even a current capture grant alone cannot authorize a conversation turn or ordinary routing.
+  t.mock.method(store, "classifyUtterance", () => ({ kind: "current" as const }));
+  const retry = await hold.upload();
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { accepted: false });
+  assert.deepEqual(submitted, []);
+  assert.deepEqual(dictated, []);
+  assert.equal(ordinary.mock.callCount(), 0);
+  assert.deepEqual(conversation(), connected);
+});
+
+test("the utterance route rejects an accepted ID on a new valid hold and accepts a fresh ID without reconnecting", async t => {
+  const fixture = await routedConversation(t);
+  const { store, server, player, playNext, conversation, sessionId, submitted } = fixture;
+  const greeting = await playNext("Finch here. Ready to listen.");
+  assert.equal((await player.event(greeting, "ended")).status, 200);
+  const connected = conversation();
+  assert.equal(connected.status, "connected");
+  assert.equal(connected.target?.sessionId, sessionId);
+  const words = "Check the build.";
+  const first = await releaseHold(t, store, server, fixture, words);
+  assert.deepEqual(first.result, { accepted: true });
+  assert.equal(submitted.length, 1);
+
+  // Verify the second press passed the capture and key-up checks before its ID was rejected.
+  const classify = t.mock.method(store, "classifyUtterance");
+  const repeated = await releaseHold(t, store, server, fixture, words, { utteranceId: first.utterance.id });
+  assert.ok(repeated.press > first.press);
+  const disposition = classify.mock.calls.at(-1)?.result;
+  assert.ok(disposition?.kind === "released");
+  assert.equal(disposition.release.pressedAtUs, repeated.press);
+  assert.deepEqual(repeated.result, { accepted: false });
+  assert.equal(submitted.length, 1);
+  assert.deepEqual(conversation(), connected);
+
+  const fresh = await releaseHold(t, store, server, fixture, words);
+  assert.ok(fresh.press > repeated.press);
+  assert.notEqual(fresh.utterance.id, first.utterance.id);
+  assert.deepEqual(fresh.result, { accepted: true });
+  assert.deepEqual(submitted.map(turn => [turn.pressedAtUs, turn.utterance.id]), [
+    [first.press, first.utterance.id], [fresh.press, fresh.utterance.id],
+  ]);
+  assert.deepEqual(conversation(), connected);
+});
+
+test("the speech and utterance routes reject a mid-hold call-sign reassignment and switch on a fresh hold", async t => {
+  const fixture = await routedConversation(t);
+  const { store, server, player, playNext, conversation, sessionId, submitted } = fixture;
+  const greeting = await playNext("Finch here. Ready to listen.");
+  assert.equal((await player.event(greeting, "ended")).status, 200);
+  const connected = conversation();
+  assert.equal(connected.target?.sessionId, sessionId);
+
+  // Keep the capture revision valid. Of two entries named Luna, only the running one owns the call sign.
+  const original = conversationSession("Luna");
+  const replacement = { ...conversationSession("Steve"), name: "Luna" };
+  const finch = name("Finch");
+  store.useRoster(() => [finch, original, { ...replacement, state: "hibernated" }]);
+  store.publish();
+  const words = "Talk to Luna.";
+  const first = await releaseHold(t, store, server, fixture, words, { afterOnset() {
+    store.useRoster(() => [finch, { ...original, state: "hibernated" }, replacement]);
+    store.publish();
+  } });
+  assert.deepEqual(first.result, { accepted: false });
+  assert.deepEqual(conversation(), connected);
+  assert.deepEqual(submitted, []);
+  const failure = await playNext("I couldn’t switch. Check the call sign and speaker.");
+  assert.equal((await player.event(failure, "ended")).status, 200);
+
+  const fresh = await releaseHold(t, store, server, fixture, words);
+  assert.deepEqual(fresh.result, { accepted: true });
+  assert.deepEqual(conversation().target, { sessionId: replacement.sessionId, name: "Luna" });
+  assert.notEqual(conversation().generation, connected.generation);
+  assert.deepEqual(submitted, []);
+});
+
+test("the utterance route submits the same talk-key press and exact interrupted playback job with Finch's follow-up turn", async t => {
+  const { store, player, sessionId, server, headers, submitted } = await routedConversation(t);
+  await flush();
+  const { speak } = await player.poll();
+  assert.equal(speak.kind, "audio");
+  assert.equal((await player.audio(speak.id)).status, 200);
+  assert.equal((await player.event(speak.id, "started")).status, 200);
+  assert.equal(store.speech.live?.state, "speaking");
+
+  const { press, utterance, result } = await releaseHold(t, store, server, { player, headers }, "Talk to the team.", { interrupt: speak.id });
+  assert.deepEqual(result, { accepted: true });
+  assert.equal(submitted.length, 1);
+  const followUp = submitted[0]!;
+  assert.equal(followUp.sessionId, sessionId);
+  assert.equal(followUp.utterance.id, utterance.id);
+  assert.equal(followUp.utterance.text, utterance.text);
+  assert.equal(followUp.pressedAtUs, press);
+  assert.equal(followUp.interruptedJob, speak.id);
+});
+
+test("the utterance route reports an outbox refusal once and keeps the conversation without a turn or reply grant", async t => {
+  // Leave the outbox in its startup state so submitSpoken returns a real refusal before committing.
+  const pendingTurns = new PendingTurnManager(registry, sdk);
+  const submit = t.mock.method(pendingTurns, "submitSpoken");
+  const previousRouter = registry.voiceRouter;
+  const server = buildApp({ registry, reviews, pendingTurns, tasks: new TaskManager(registry), queues: new QueueManager(registry) });
+  const store = voiceStateStore;
+  const spoken: string[] = [];
+  t.mock.method(speechModelManager, "state", () => ({ ...VOICE_MODEL_STATE_NONE, status: "ready" }));
+  t.mock.method(NeuralSynthesizer.prototype, "warm", () => {});
+  t.mock.method(NeuralSynthesizer.prototype, "synthesize", async (text: string) => {
+    spoken.push(text);
+    return { durationMs: 40, wav: new Uint8Array([82, 73, 70, 70]) };
+  });
+  t.after(() => {
+    store.reset();
+    registry.voiceRouter!.reset();
+    registry.voiceRouter = previousRouter;
+    pendingTurns.stop();
+    applyFeatureFlagIntent({ kind: "flag", id: VOICE_CONVERSATION_FLAG, enabled: false });
+    enable(false);
+    setVoiceConfig({ listeningMode: "always-on" });
+  });
+  enable(true);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CONVERSATION_FLAG, enabled: true });
+  setVoiceConfig({ listeningMode: "push-to-talk", muted: false, speech: { playback: true } });
+  const listener = supervisedPlayer(server, listenerId);
+  await listener.player.start();
+  store.acceptShellReport(VoiceShellReportSchema.parse({
+    capabilities: { hotkey: { available: true } }, registeredHotkey: getVoiceConfig().hotkey,
+    pushToTalkSession: store.state().pushToTalkSession, reportedAtHostUs: voiceHostTimeUs(),
+  }));
+  const sessionId = "sdk:Steve";
+  const call = store.conversation!;
+  assert.equal(call.change({ action: "start", sessionId, generation: call.epoch }), null);
+  const connected = store.state().conversation!;
+  assert.equal(connected.status, "connected");
+  assert.equal(connected.target?.sessionId, sessionId);
+  const finishLine = async () => {
+    await flush();
+    const directive = await listener.player.poll();
+    assert.equal(directive.capture, false);
+    // Acknowledge the microphone pause after the hold before fetching the failure cue.
+    const { speak } = directive.speak ? directive : await listener.player.poll(directive.revision);
+    assert.equal(speak.kind, "audio");
+    assert.equal((await listener.player.audio(speak.id)).status, 200);
+    assert.equal((await listener.player.event(speak.id, "started")).status, 200);
+    assert.equal((await listener.player.event(speak.id, "ended")).status, 200);
+  };
+  await finishLine();
+  const { utterance, result } = await releaseHold(t, store, server, listener, "Check the build.");
+  assert.deepEqual(result, { accepted: false });
+  assert.equal(submit.mock.callCount(), 1);
+  const attempt = submit.mock.calls[0]!;
+  assert.deepEqual(attempt.arguments.slice(0, 3), [sessionId, utterance.text, utterance.id]);
+  assert.equal(attempt.arguments[4], "conversation");
+  assert.equal(attempt.result?.ok, false);
+  assert.equal(attempt.result?.pendingTurn, undefined);
+  const requestId = VOICE_TURN_PREFIX + utterance.id;
+  assert.equal(openDb().prepare("SELECT 1 FROM spoken_outbox_ids WHERE turn_id = ?").get(requestId), undefined);
+  assert.deepEqual(registry.getSession(sessionId)!.pendingTurns, []);
+  assert.equal(call.guidance(sessionId, requestId), null);
+  await finishLine();
+  await flush();
+  assert.equal((await listener.player.poll()).speak, null);
+  assert.deepEqual(spoken, ["Steve here. Ready to listen.", "I couldn’t send that message."]);
+  assert.deepEqual(store.state().conversation, connected);
+  assert.deepEqual(cards.map(card => [card.id, card.reason, card.detail]), [[utterance.id, "not-sent", "Message not sent."]]);
+  assert.deepEqual(registry.voiceRouter!.heard.list().map(entry => [entry.id, entry.text, entry.outcome]),
+    [[utterance.id, utterance.text, "failed"]]);
+});
+
+test("explicit unmute preserves Finch's Push-to-talk conversation and mute toggle retires its generation", async t => {
+  const { server, sessionId, conversation, start } = await conversationRig(t);
+  const mute = async (command: { muted: boolean } | { toggle: true }) => {
+    const response = await server.request("/api/voice/mute", {
+      method: "POST", headers: { host: "localhost", "content-type": "application/json" },
+      body: JSON.stringify(command),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).state.conversation, conversation());
+  };
+  await start();
+  const connected = conversation();
+  assert.equal(connected.status, "connected");
+  assert.equal(connected.target?.sessionId, sessionId);
+
+  await mute({ muted: false });
+  assert.deepEqual(conversation(), connected);
+
+  await mute({ toggle: true });
+  const idle = conversation();
+  assert.equal(idle.status, "idle");
+  assert.equal(idle.target, null);
+  assert.notEqual(idle.generation, connected.generation);
+});
+
+async function playingFinchReply(t: TestContext) {
+  const fixture = await conversationRig(t, (turn, queued) => {
+    queued(turn.utterance.id);
+    return "sent";
+  });
+  const { store, player, synthesized, sessionId, conversation, start, playNext } = fixture;
+  await start();
+  const connected = conversation();
+  assert.equal(connected.target?.sessionId, sessionId);
+  const greetingId = await playNext("Finch here. Ready to listen.");
+  assert.equal((await player.event(greetingId, "ended")).status, 200);
+
+  const call = store.conversation!;
+  const { listener, voiceId, identity } = call.current!;
+  const requestId = randomUUID();
+  const text = "Did CI pass?";
+  const utterance = VoiceUtteranceSchema.parse({ id: requestId, text, backend: "fluidaudio", capturedAt: Date.now() });
+  const press = voiceHostTimeUs();
+  const turn = call.input.complete(press, press, utterance, listener, connected.generation, call.current);
+  assert.ok(turn && call.accept(turn, null));
+  const queued = createPendingTurn({ noteKey: sessionId, id: requestId, text, spokenWords: text, now: Date.now(),
+    operatorTarget: { sessionId, answerPolicy: "conversation" } });
+  const delivery = claimNextPendingTurn(sessionId, Date.now(), queued, words => words)!;
+  retireDeliveredPendingTurnKey(requestId, delivery.revision, Date.now(), null, sessionId, identity);
+  const writtenAnswer = "All four checks passed.\n\n<spoken>CI passed.</spoken>";
+  const receipt = stageWrittenReply(sessionId, identity, { requestId, kind: "information", final: true,
+    takeaway: "CI passed.", writtenAnswer }, null, null, call)?.receipt;
+  assert.ok(receipt);
+  const native = toMessage({ type: "assistant", uuid: randomUUID(), message: {
+    role: "assistant", stop_reason: "end_turn", content: writtenAnswer + "\n\n[mission-control:final receipt=" + receipt + "]",
+  } })!;
+  assert.equal(bindWrittenReply(identity, native), requestId);
+  admitWrittenAnswer(registry, sessionId, requestId, "receipt",
+    { recordId: native.id, text: parseWrittenReply(native.text)!.answer }, undefined, () => store.conversation);
+  const replyId = await playNext("CI passed.");
+  assert.notEqual(replyId, greetingId);
+  assert.equal(synthesized.at(-1)?.voice, voiceId);
+  assert.deepEqual(conversation(), connected);
+  return { ...fixture, connected, listener, voiceId, identity, replyId };
+}
+
+test("manual Play of a stored reply leaves Finch's verified audio intact and succeeds only on a fresh request after hangup", async t => {
+  const { store, player, synthesized, conversation, connected, sessionId, replyId, put, playNext } = await playingFinchReply(t);
+  const { replies, voiceId } = storedReply(t, store);
+  assert.equal(replies.playUnavailable("call-reply"), null);
+  const open = t.mock.method(store.speech, "open");
+  assert.deepEqual(replies.play("call-reply"), { ok: false, status: 409, reason: "Speech is busy. Try again after playback ends." });
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(open.mock.calls[0]!.arguments[0], "reply");
+  assert.equal(open.mock.calls[0]!.result, null);
+  assert.deepEqual(conversation(), connected);
+  assert.equal(store.speech.live?.state, "speaking");
+  const playing = (await player.poll()).speak;
+  assert.equal(playing.id, replyId);
+  assert.equal(playing.kind, "audio");
+
+  await put("conversation", { action: "end", sessionId, generation: connected.generation });
+  assert.equal((await player.audio(replyId)).status, 404);
+  assert.deepEqual((await player.poll()).speak, { id: replyId, stop: true });
+  assert.equal((await player.event(replyId, "ended", "stopped")).status, 200);
+  await flush();
+  assert.equal((await player.poll()).speak, null);
+  assert.deepEqual(synthesized.map(line => line.text), ["Finch here. Ready to listen.", "CI passed."]);
+
+  const fresh = replies.play("call-reply");
+  assert.ok(fresh.ok);
+  assert.equal(await playNext("CI passed on the branch."), fresh.jobId);
+  assert.equal(store.speech.live?.purpose, "reply");
+  assert.equal(synthesized.at(-1)?.voice, voiceId);
+  assert.equal((await player.event(fresh.jobId, "ended")).status, 200);
+});
+
+test("repeating Start for Finch during a verified reply returns 200 and keeps the same generation and audio job without another greeting", async t => {
+  const { store, player, synthesized, put, sessionId, conversation, connected, replyId } = await playingFinchReply(t);
+  await put("conversation", { action: "start", sessionId, generation: connected.generation });
+  assert.deepEqual(conversation(), connected);
+  assert.equal(store.speech.live?.state, "speaking");
+  const playing = (await player.poll()).speak;
+  assert.equal(playing.id, replyId);
+  assert.equal(playing.kind, "audio");
+
+  // Let the reply finish so a greeting queued behind it would be observable.
+  assert.equal((await player.event(replyId, "ended", "finished")).status, 200);
+  await flush();
+  assert.equal((await player.poll()).speak, null);
+  assert.deepEqual(synthesized.map(line => line.text), ["Finch here. Ready to listen.", "CI passed."]);
+});
+
+test("disabling the conversation preview stops Finch's exact verified reply and restoring it leaves the call idle without replay", async t => {
+  const { store, player, synthesized, conversation, connected, replyId } = await playingFinchReply(t);
+  t.after(wireVoiceStateEvents(() => {}, store));
+  assert.equal(store.speech.live?.id, replyId);
+  assert.equal(store.speech.live?.state, "speaking");
+
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CONVERSATION_FLAG, enabled: false });
+  // Check retirement before a listener poll can trigger another revalidation.
+  assert.equal(store.conversation!.current, null);
+  assert.equal(store.speech.live?.state, "stopping");
+  assert.deepEqual((await player.poll()).speak, { id: replyId, stop: true });
+  assert.equal((await player.event(replyId, "ended", "stopped")).status, 200);
+  await flush();
+  assert.equal(store.speech.live, null);
+
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CONVERSATION_FLAG, enabled: true });
+  await flush();
+  const idle = conversation();
+  assert.equal(idle.status, "idle");
+  assert.equal(idle.target, null);
+  assert.notEqual(idle.generation, connected.generation);
+  assert.equal(idle.unavailable, null);
+  assert.equal((await player.poll()).speak, null);
+  assert.equal(store.speech.live, null);
+  assert.deepEqual(synthesized.map(line => line.text), ["Finch here. Ready to listen.", "CI passed."]);
+});
+
+test("switching during Finch's verified reply publishes only Luna's new generation and stops Finch's exact job", async t => {
+  const { store, player, put, conversation, connected, replyId, playNext } = await playingFinchReply(t);
+  const luna = conversationSession("Luna");
+  const { sessionId } = luna;
+  const roster = [...store.state().roster, luna];
+  store.useRoster(() => roster);
+  assert.equal(store.speech.live?.id, replyId);
+  assert.equal(store.speech.live?.state, "speaking");
+
+  const published: ReturnType<typeof conversation>[] = [];
+  const unsubscribe = store.onChange(state => published.push(state.conversation!));
+  try {
+    await put("conversation", { action: "start", sessionId, generation: connected.generation });
+  } finally {
+    unsubscribe();
+  }
+  const switched = conversation();
+  assert.equal(switched.status, "connected");
+  assert.deepEqual(switched.target, { sessionId, name: luna.name });
+  assert.notEqual(switched.generation, connected.generation);
+  assert.ok(published.length > 0);
+  for (const projection of published) assert.deepEqual(projection, switched);
+
+  assert.deepEqual((await player.poll()).speak, { id: replyId, stop: true });
+  assert.equal((await player.event(replyId, "ended", "stopped")).status, 200);
+  const greeting = await playNext("Luna here. Ready to listen.");
+  assert.equal((await player.event(greeting, "ended")).status, 200);
+});
+
+test("reassigning Finch's speaker during a verified reply retires the conversation and stops that job while both voices remain playable", async t => {
+  const { store, player, sessionId, sourceKey, connected, listener, voiceId, identity, replyId } = await playingFinchReply(t);
+  const replacement = SPEAKER_VOICE_IDS.find(id => id !== voiceId);
+  assert.ok(replacement);
+  assert.equal(speakerStore.voice(sourceKey), voiceId);
+  assert.equal(store.replyPlayUnavailable(voiceId), null);
+  assert.equal(store.replyPlayUnavailable(replacement), null);
+
+  // Adopt only the speaker assignment from a fresh fixture source, keeping Finch's session and work episode.
+  const assign = (id: string) => new SpeakerStore({ random: () => SPEAKER_VOICE_IDS.indexOf(id) })
+    .adoptSession(randomUUID(), sessionId);
+  t.after(() => assign(voiceId));
+  assign(replacement);
+  assert.equal(speakerStore.voice(sourceKey), replacement);
+  assert.equal(speakerStore.muted(sourceKey), false);
+  const idle = store.publish().conversation!;
+  assert.equal(idle.status, "idle");
+  assert.equal(idle.target, null);
+  assert.notEqual(idle.generation, connected.generation);
+  assert.equal(store.conversationListener(), listener);
+  assert.equal(registry.operatorReplyIdentity(sessionId), identity);
+  assert.equal(store.replyPlayUnavailable(voiceId), null);
+  assert.equal(store.replyPlayUnavailable(replacement), null);
+  assert.deepEqual((await player.poll()).speak, { id: replyId, stop: true });
+  assert.equal((await player.event(replyId, "ended", "stopped")).status, 200);
+  await flush();
+  assert.equal((await player.poll()).speak, null);
+});
+
+test("losing Finch's selected voice stops the exact verified reply and restoring it neither reconnects nor replays", async t => {
+  const { store, player, synthesized, sessionId, conversation, unavailableVoices, connected, listener, voiceId, identity, replyId } =
+    await playingFinchReply(t);
+
+  const published: ReturnType<typeof conversation>[] = [];
+  t.after(store.onChange(state => published.push(state.conversation!)));
+  unavailableVoices.add(voiceId);
+  store.publish();
+  const idle = published.at(-1)!;
+  assert.equal(idle.status, "idle");
+  assert.equal(idle.target, null);
+  assert.notEqual(idle.generation, connected.generation);
+  assert.equal(idle.unavailable, null);
+  assert.equal(store.conversationListener(), listener);
+  assert.equal(registry.operatorReplyIdentity(sessionId), identity);
+  assert.equal(store.replyPlayUnavailable(voiceId), "This voice is unavailable.");
+  const other = store.state().speech.catalog.neural.find(voice => voice.id !== voiceId);
+  assert.ok(other);
+  assert.equal(store.replyPlayUnavailable(other.id), null);
+  assert.deepEqual((await player.poll()).speak, { id: replyId, stop: true });
+  assert.equal((await player.event(replyId, "ended", "stopped")).status, 200);
+
+  unavailableVoices.delete(voiceId);
+  store.publish();
+  await flush();
+  assert.equal(store.replyPlayUnavailable(voiceId), null);
+  assert.deepEqual(conversation(), idle);
+  assert.equal((await player.poll()).speak, null);
+  assert.equal(store.speech.live, null);
+  assert.deepEqual(synthesized.map(line => line.text), ["Finch here. Ready to listen.", "CI passed."]);
+});
+
+test("muting Finch through the speaker endpoint ends the conversation and unmuting requires an explicit restart", async t => {
+  const { store, player, sessionId, sourceKey, put, conversation, start } = await conversationRig(t);
+  await start();
+  const connected = conversation();
+  assert.equal(connected.status, "connected");
+  assert.equal(connected.target?.sessionId, sessionId);
+  await flush();
+  const greeting = (await player.poll()).speak;
+  await player.event(greeting.id, "started");
+  await player.event(greeting.id, "ended");
+  await flush();
+  assert.equal(store.speech.live, null);
+
+  // Read the projection before another listener event can trigger revalidation.
+  await put("speakers/mute", { sourceKey, muted: true });
+  const idle = conversation();
+  assert.equal(idle.status, "idle");
+  assert.equal(idle.target, null);
+  assert.notEqual(idle.generation, connected.generation);
+  await put("speakers/mute", { sourceKey, muted: false });
+  assert.deepEqual(conversation(), idle);
+  await start();
+  assert.equal(conversation().status, "connected");
+  assert.equal(conversation().target?.sessionId, sessionId);
+  assert.notEqual(conversation().generation, idle.generation);
 });
 
 test("muting a source mid-line stops its playing line and drops its waiting one, and unmuting replays neither", async t => {

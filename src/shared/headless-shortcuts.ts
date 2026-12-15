@@ -37,10 +37,14 @@ export function keybindingsDir(configDir: string | undefined | null, home: strin
 /** The prefix of a keybinding action that runs a slash command. */
 export const COMMAND_ACTION_PREFIX = "command:";
 
+/** The choices a launcher chip lets a chord cycle from the prompt. */
+export type ChipSlot = "agent" | "model" | "afterWork";
+
 /** What a shortcut does, which the plugin dispatches on. */
 export type ShortcutTarget =
   | { kind: "pane" }
   | { kind: "dispatch" }
+  | { kind: "chip"; slot: ChipSlot }
   | { kind: "session"; slot: number }
   | { kind: "resident"; slot: number }
   | { kind: "step"; delta: 1 | -1 }
@@ -69,6 +73,9 @@ const slots = (make: (slot: number) => HeadlessShortcut): HeadlessShortcut[] =>
 export const HEADLESS_SHORTCUTS: readonly HeadlessShortcut[] = [
   { chord: "ctrl+x i", command: PANE_SHORTCUT_COMMAND, description: "Open, close, or back to list", target: { kind: "pane" } },
   { chord: "ctrl+x d", command: "mission-key-dispatch", description: "Open the dispatch launcher", target: { kind: "dispatch" } },
+  { chord: "ctrl+x a", command: "mission-key-agent", description: "Cycle the task's agent", target: { kind: "chip", slot: "agent" } },
+  { chord: "ctrl+x m", command: "mission-key-model", description: "Cycle the task's model", target: { kind: "chip", slot: "model" } },
+  { chord: "ctrl+x w", command: "mission-key-after-work", description: "Cycle the task's After work", target: { kind: "chip", slot: "afterWork" } },
   ...slots((slot) => ({
     chord: `ctrl+x ${slot}`,
     command: `mission-session-${slot}`,

@@ -267,7 +267,7 @@ export async function residentWorkspaceForTask(agent: AgentType, taskId: string 
     // Fallback eligibility must never change a primary's own command policy.
     // Inspect its native settings on launch and restore, fail only the move.
     const fallback = run.settings.execution.fallback;
-    if (!fallback || !featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID) || run.settings.mcp.nativeSources === "all"
+    if (!fallback || !featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID)
       || !required || mode !== required || !capabilitiesFor(fallback.agent).permissionModes?.residentWorkspaceMode) return undefined;
     return "observe";
   }
@@ -290,8 +290,9 @@ export async function residentNativeCompactionForTask(taskId: string | null, tok
 
 /**
  * How a system resident's own harness tools are kept inside its read-only boundary. On its
- * primary, a harness that removes them (`builtinToolAllowlist`) launches with Copilot's list
- * (`builtinTools`). On its fallback, a harness that cannot remove them may run it inside a
+ * primary, a harness that removes them (`builtinToolAllowlist`) launches with Copilot's list plus
+ * the harness's tool search (`builtinTools`), so its connectors' definitions load on demand
+ * rather than all on every request. On its fallback, a harness that cannot remove them may run it inside a
  * read-only sandbox with no network (`systemResidentSandbox`), by the operator's choice for
  * Copilot's GPT Terra fallback (Phase 5): its shell can read but cannot write or reach the daemon.
  */
@@ -311,8 +312,9 @@ export async function residentSystemBoundaryForTask(agent: AgentType, taskId: st
   if (!run || !isSystemResident(run)) return undefined;
   const problem = systemResidentHarnessProblem(agent, run.executionSlot);
   if (problem) throw new Error(problem);
-  return capabilitiesFor(agent).builtinToolAllowlist
-    ? { kind: "builtin-tools", runId: run.id, builtinTools: COPILOT_BUILTIN_TOOLS }
+  const allowlist = capabilitiesFor(agent).builtinToolAllowlist;
+  return allowlist
+    ? { kind: "builtin-tools", runId: run.id, builtinTools: [...COPILOT_BUILTIN_TOOLS, allowlist.toolSearch] }
     : { kind: "read-only-sandbox", runId: run.id };
 }
 
@@ -325,9 +327,12 @@ export async function residentSystemBoundaryForTask(agent: AgentType, taskId: st
  */
 export async function systemResidentWakeToolRefusal(runId: string, missionServer: string): Promise<(toolName: string) => string | null> {
   const { residentTurnOrigin } = await import("./loop-store.ts");
-  const own = `mcp__${missionServer}__`;
+  const { copilotRequirementTools } = await import("../mission-mcp.ts");
+  // A native server name may itself contain "__". Only exact Mission tools
+  // qualify for the daemon-side check, never a matching prefix.
+  const own = new Set(copilotRequirementTools().map(tool => `mcp__${missionServer}__${tool}`));
   return (toolName) => {
-    if (toolName.startsWith(own)) return null;
+    if (own.has(toolName)) return null;
     return residentTurnOrigin(runId) === "wake"
       ? `Copilot may not call ${toolName} on a wake turn: a wake only suggests, and never acts through a connector. Keep it as a suggestion for the next time the person talks to you.`
       : null;

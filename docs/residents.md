@@ -19,7 +19,7 @@ Open **Residents** from the ⌘K palette, with **Shift+A**, from **Manage reside
 
 | Section | What it decides | Default |
 |---|---|---|
-| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** preview on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
+| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** flag on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
 | Mode | **Keeps working on a loop** or **Wakes only when I talk to it**; see [On-call residents](#on-call-residents) | wakes only when you talk to it, for a new profile |
 | Persona | The Library Persona whose guidance becomes the resident's standing role | none |
 | Board presence | The marker color, its label, and **Pin to top of column** | first color, label from the name, pinned |
@@ -46,6 +46,8 @@ refused on save and at launch. Leave the Persona at **No Persona** to run a resi
 profile instructions alone. The Persona dropdown also ends in **Create a new Persona**, which
 opens a blank Persona in the Library.
 
+With the headless-mode preview on, `mctl resident create` writes a new profile from a terminal and takes the same defaults and checks; see [mctl resident create](cli.md#mctl-resident-create). `mctl resident start` launches one and `mctl resident ls` lists the roster with live status; see [mctl resident start](cli.md#mctl-resident-start) and [mctl resident ls](cli.md#mctl-resident-ls).
+
 Every save writes a new, immutable **revision**, compare-and-set on the revision the editor
 opened, so two windows cannot overwrite each other silently. **Archive** removes a profile from
 the list and from Dispatch and frees its name; nothing is deleted.
@@ -62,8 +64,8 @@ preview off, a saved reference name is kept but names nothing. Its field
 checks the name as you type, with the same warnings and meter as a session's call sign, and never
 blocks a save. Cleared, it is saved blank, which means none.
 
-The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** previews
-on) is the voice the resident uses for direct answers, work acknowledgments and inbox announcements. Choose from the
+The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** flags
+on, as they are by default) is the voice the resident uses for direct answers, work acknowledgments and inbox announcements. Choose from the
 ten built-in Mission Control voices F1 to F5 and M1 to M5. A change applies at the next launch.
 A running resident keeps the voice it launched with. A profile with no choice shows **Assigned**
 and uses a voice drawn once at random for that profile. The **Mute** box beside the voice picker
@@ -92,7 +94,7 @@ Mission Control installs these optional profiles. Choose **Launch** to start one
 
 | Resident | What it does |
 |---|---|
-| Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. Its default voice reference name is **Shepherd**. It runs Claude Code with Sonnet 5.5 at extra-high effort, and **Control other sessions** is on |
+| Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. Its default voice reference name is **Shepherd**. It runs Claude Code with Sonnet 5.5 at extra-high effort, uses [all native sources](#all-native-sources) by default, and **Control other sessions** is on |
 | Bug Fix Inspector | Helps improve Mission Control over time by checking recent logs, sessions, and workflows for bugs affecting users. Its default voice reference name is **Bugfix**. It runs Claude Sonnet 5.5 at extra-high effort, waits 45 minutes between automatic passes, and has a $20 spend cap per rolling 24 hours. A desktop Launch click grants read-only access to other sessions and workflows. The grant cannot steer sessions or change their workflows. It resumes inspection from a separate checkpoint for each source after an outage. |
 | Sidekick | The project manager on call. Its role is the built-in **Sidekick** Persona, and its own profile instructions ship empty. It knows what work is in progress and what is in the backlog, answers questions about their status, and helps the operator plan and schedule new work. It may run scouts and sub-agents through Mission Control and schedule work when an outcome the operator set needs it. Before it communicates with anyone else on the operator's behalf it asks the operator through `request_input`, and it asks again for ongoing authorization unless that is saved in its notes. Its default voice reference name is **Sidekick**. It runs Claude Code with Sonnet 5.5 at extra-high effort, uses [all native sources](#all-native-sources) by default, runs [on call](#on-call-residents), and **Control other sessions** is on |
 
@@ -109,17 +111,23 @@ unsaved profile named `<name> copy` with the same settings. Your copy is an ordi
 editable, archivable, and never touched by an upgrade. Every saved profile also offers
 **Duplicate**.
 
-With **Settings → Feature flags → Resident model fallback** enabled, Sidekick, Agent Shepherd,
-Bug Fix Inspector, and [Copilot](copilot.md#model-fallback) switch to **GPT-6.1 Terra on Codex at
-extra-high effort** when Claude reports an account usage or spend limit during a turn. The
-fallback requires Codex. Sidekick, Agent Shepherd, and Bug Fix Inspector require Claude Code
+With **Resident model fallback** on, as it is by default, Sidekick, Agent Shepherd,
+Bug Fix Inspector, and [Copilot](copilot.md#model-fallback) can switch to **GPT-6.1 Terra on Codex
+at extra-high effort** when Claude reports an account usage or spend limit during a turn. The move
+happens only when Codex is installed and signed in and stays within the loop's caps; otherwise the
+run stays on Claude and shows "Fallback blocked", as [Model fallback](#model-fallback) describes.
+Sidekick, Agent Shepherd, and Bug Fix Inspector require Claude Code
 for their initial launch.
 
-While the preview is on, new Sidekick launches pin their MCP sources so the daemon can
-verify the same servers on both harnesses. Turning the preview off restores all native sources
-for new Sidekick launches, including Claude-native plugins and claude.ai connectors. A running
-Sidekick keeps its launch revision until you use **Restart on new profile**.
-See [Model fallback](#model-fallback-preview) for the sandbox and MCP requirements and how the
+Sidekick, Agent Shepherd and Copilot default to [all native sources](#all-native-sources)
+whether the fallback flag is on or off. Sidekick and Agent Shepherd load each harness's
+own sources and logins. [Copilot's fallback](copilot.md#connectors) is Mission Control only.
+Bug Fix Inspector keeps its pinned set. Upgrades leave existing runs on their launch revision
+and leave duplicates untouched. Use **Restart on new profile** to adopt updated defaults.
+Copilot keeps explicit overrides. If an older server selection or inheritance change omitted
+the source mode, Mission Control preserves the mode from the saved profile revision.
+Resetting its overrides restores the shipped defaults.
+See [Model fallback](#model-fallback) for the sandbox and MCP requirements and how the
 resident returns to Claude.
 
 Fresh installs include these defaults. On upgrade, Mission Control adds a new revision to each
@@ -162,7 +170,9 @@ resident already running keeps the revision it launched with. Use **Restart on n
 pick up the update. In the desktop app, that Restart click authorizes session control for the
 new run when the new profile revision has **Control other sessions** on.
 
-The daemon refuses edits and archives of a built-in even when they do not come from the editor.
+The daemon refuses full profile edits and archives of a built-in. The
+[Resident loop settings preview](#resident-loop-settings-preview) lets a built-in resident save
+its own active hours and wake cadence as overrides on its shipped defaults.
 New profiles and renames cannot take a built-in's name. A profile you authored under that name
 before it shipped keeps the name and everything in it. Both stay listed: yours under **Yours**,
 the built-in under **Built-in**. The dock and Dispatch tag the built-in, and its Launch button
@@ -180,10 +190,11 @@ See [guided tours](ui.md#meet-your-residents).
 
 ### Copilot, the system resident
 
-Copilot, Mission Control's built-in guide, is the one **system resident**. With **Settings →
-Feature flags → Copilot** on, Mission Control starts it, relaunches it when its run ends and
-restarts it on new settings. You never launch it: it is not in the Residents drawer, the dock,
-Dispatch, the palette or the Board. Its lifecycle and cost are in
+Copilot, Mission Control's built-in guide, is the one **system resident**. It is on by default:
+unless **Settings → Feature flags → Advanced → Copilot** is switched off, Mission Control starts
+it, relaunches it when its run ends and restarts it on new settings. You never launch it: it is
+not in the Residents drawer, the dock, Dispatch, the palette, the Board or the headless pane's
+Residents tab. Its lifecycle and cost are in
 [Copilot](copilot.md#lifecycle-and-cost).
 
 It has a section of its own, **Copilot**, at the top of the Residents rail. Opening it shows its
@@ -201,8 +212,9 @@ change some of its settings:
 **Save** stores only the fields you changed, as overrides on the settings it ships with, and each
 changed field is marked **Overridden** on its card. An upgrade updates every field you have not
 changed, so a new default model reaches it unless you chose one. Setting a field back to its
-shipped value removes that override. **Reset to defaults** removes them all. Each save restarts
-Copilot when it is next idle.
+shipped value removes that override. **Reset to defaults** removes them all. With the
+[Resident loop settings preview](#resident-loop-settings-preview) on, schedule-only saves apply
+to Copilot's running session. Other saves that change the profile restart Copilot when it is next idle.
 
 **View state** reads its durable notes like any resident's. Its run is always live while the flag
 is on, so **Reset state** does not wait for you to close it: it ends Copilot's current
@@ -327,10 +339,10 @@ is already running.
 - **Hiding the marker.** **Settings → Display → Session display → Resident marker** takes the
   glow and chip off cards and rail rows. The pin still applies, and the Console band and the
   dock still name the resident.
-- **Resident name beside the call sign (preview).** While voice can hear you (Always-on listening,
+- **Resident name beside the call sign.** While voice can hear you (Always-on listening,
   or Push-to-talk waiting for the shortcut or held), a resident with a
   [reference name](voice.md#reference-names) is titled on its Board card by that call sign in
-  double quotes. With the **Resident names on cards** preview (`resident-card-names`) on,
+  double quotes. With **Resident names on cards** (`resident-card-names`) on, as it is by default,
   **Settings → Display → Board card → Resident name with call sign** offers two checkboxes
   that also show the profile name on that card. Turn on either, or both. **Subtitle** puts it on a
   muted line under the call sign and makes the card one short line taller. **Expanding chip**
@@ -339,7 +351,7 @@ is already running.
   marker** on to have a chip to expand. Both start unchecked, which shows the call sign alone. A
   card titled by its session name, and one whose call sign is the profile name, show one name
   whatever is checked, so while voice is not listening neither style adds anything; the setting
-  says so and its preview card keeps its own title too. Turning the preview off hides the checkboxes and the extra name; what was
+  says so and its preview card keeps its own title too. Turning the flag off under **Settings → Feature flags → Advanced** hides the checkboxes and the extra name; what was
   checked is kept for when it comes back.
 
 In **Drawer** placement there is no card or rail row for the marker or the pin to act on, so
@@ -518,6 +530,10 @@ control for one conversation, as it can for any session, and that grant ends at 
   restarts first, that launch is not granted and needs a new Launch click.
 - **Until you turn it off.** Choose **Off** in the session control menu to revoke it. A restart
   does not bring it back.
+- **From the terminal, with the flag.** `mctl resident start <profile> --control-sessions` is the
+  command-line equivalent of the Launch click. It grants control only when the profile allows it
+  and the flag is passed; without the flag the resident starts without control. The run records
+  that the CLI granted it. See [mctl resident start](cli.md#mctl-resident-start).
 - **Launched anywhere else, it starts without control.** Before you launch from the browser
   dashboard, Dispatch says the launch will not carry control. A desktop app attached to a daemon
   it did not start cannot pass the click on either. Dispatch still closes as soon as that launch
@@ -597,7 +613,7 @@ with its reason and is never relaunched; launch the profile again.
 
 ### After an unexpected exit
 
-With the **Managed session completion** preview on, an unexpected exit would normally leave a
+With **Managed session completion** on, as it is by default, an unexpected exit would normally leave a
 session in **Session history** for you to resume or complete. Unexpected exits include a Mission
 Control crash, a reboot, or macOS ending the resident's agent process while Mission Control keeps
 running. A resident ships nothing, so Mission Control handles its exit itself:
@@ -654,8 +670,8 @@ A profile's **Mode** card chooses how the resident works:
 
 A new profile starts on call: the editor's **New** and a profile created through the API that
 does not set `loop.enabled` are on call. A settings restore keeps what each profile had. To
-change the mode of a profile, choose the other option in its **Mode** card. Like every profile
-setting it is pinned at launch, so a running resident keeps the mode it launched with. Saving a
+change the mode of a profile, choose the other option in its **Mode** card. The mode is pinned
+at launch, so a running resident keeps its current mode until it restarts. Saving a
 mode change asks first: with no live run the dialog says it applies at the next launch; with live
 runs it offers **Save only** or **Save and restart N runs**, which restarts each live run on the
 new revision as [Restart on new profile](#the-persistent-loop) does.
@@ -746,7 +762,10 @@ you, or a compaction - Run now queues the iteration instead of refusing. The sta
 first; the queued iteration then runs once, on the next idle moment, without waiting for the
 cadence. The request is durable across reloads and daemon restarts. Pausing drops it, and Run
 now on a paused, busy resident resumes the loop and queues.
-After a profile edit, **Restart on new profile** ends the old run, so its session stops waking,
+With the [Resident loop settings preview](#resident-loop-settings-preview) on, edits to active
+hours and the default wake cadence apply to the running resident's next scheduled wake. Launch
+settings, such as instructions and permissions, take effect on the next launch.
+To apply those settings now, **Restart on new profile** ends the old run, so its session stops waking,
 and launches the latest revision in a new conversation. The old task and session stay open, and
 Restart ends by opening the Complete dialog for the old session, wherever you clicked it: complete
 it there, or cancel to keep it. The old session's Console band also says it was restarted on the
@@ -800,11 +819,46 @@ On a daylight-saving night that skips the chosen start time, the window opens wh
 jumps past it, never before: a 02:30 start on a spring-forward night opens at 03:00. A start
 time the clocks repeat in autumn opens at its first occurrence.
 
-Like every profile setting, a running resident keeps the hours its launch pinned; **Restart on
-new profile** adopts edited ones. A draft whose active hours cannot be saved, such as one with no
+With the [Resident loop settings preview](#resident-loop-settings-preview) off, a running resident
+adopts edited hours on **Restart on new profile**. A draft whose active hours cannot be saved, such as one with no
 day chosen, keeps the card on screen with the reason under the editor, and **Save** stays disabled
 until a day is chosen or active hours are turned off, so the problem stays reachable and the draft
 can still be fixed and saved.
+
+#### Resident loop settings preview
+
+Turn on **Resident loop settings** in **Settings > Feature flags** and grant session settings
+access in the desktop app's **Settings > Trust**. In `mission_settings`, use `find` with the
+profile name. The label names the profile, and the key `residents.<profile-id>.loopSchedule`
+survives renames. Registered sessions can read each available profile. A live resident can write
+its own schedule, including on a built-in profile. The tool follows the existing convention that
+writes are made at the operator's request after granting desktop Trust consent. No separate
+per-write confirmation is required. Built-in self-edits are limited to schedule fields and
+survive updates to the shipped defaults. Copilot keeps its existing human-turn restriction and
+shipped cadence bounds.
+
+Use `get`, then pass its `version` as `expectedVersion` to `set` with the complete schedule
+object. A dashboard edit can make that version stale. If `set` reports a version conflict, call
+`get` again.
+The value contains `enabled` (whether to sleep outside the window), `days` (Sunday is 0 and
+Saturday is 6), `start` and `end` (HH:MM), `timeZone` (an IANA name, or `null` for the daemon's
+zone), and `delaySeconds` (60 to 604800). Use an end later than the start for same-day windows,
+or matching times for a 24-hour window. The tool can read a saved overnight window. Use the
+dashboard to edit one.
+To schedule all seven days at four-hour intervals, use `days: [0,1,2,3,4,5,6]` and
+`delaySeconds: 14400` with the intended hours. Use `enabled: false` for unrestricted hours.
+
+Saving a custom profile through the dashboard or the tool creates a new profile revision.
+Built-in profiles get a new revision when their effective settings change. Active hours and
+default cadence apply to running residents when saved. The scheduler recalculates the default
+wake from the same turn completion. Explicit pacing and compaction retry deadlines keep their
+timing, subject to the current active hours. The loop's on-call switch, guardrails, launch
+instructions and permissions keep their launch behavior. Disabling the preview stops new live
+edits and keeps schedules already applied to a running resident.
+
+To apply a schedule saved while the preview was off, re-enable the preview and set the saved
+schedule through `mission_settings`. On a built-in profile, reapplying unchanged settings can
+catch up a running resident at the existing profile revision.
 
 ### Compaction and guardrails
 
@@ -914,14 +968,21 @@ Sent and released delivery rows are retained for seven days. Unresolved claims a
 before pruning, and uncertain deliveries stay until the run ends. Pruning never decreases the
 cumulative iteration or reuses a sequence. Pacing receipts remain for the run's lifetime.
 
-## Model fallback (preview)
+## Model fallback
 
-Behind the **Resident model fallback** preview flag (`resident-model-fallback`), a profile can
+Behind the **Resident model fallback** flag (`resident-model-fallback`), on by default, a profile can
 name a second harness, model and effort for its resident to run on when its primary cannot. The
 profile editor offers it with the profile's harness, model and effort. The fallback must use a
 different harness from the primary. If you switch the primary to the fallback's harness, saving
-clears that fallback. A profile saved before the preview starts without a fallback, and a saved
-fallback stays configured while the flag is off.
+clears that fallback. A profile saved before fallbacks existed starts without one, and a saved
+fallback stays configured while the flag is off. Because the flag is on by default, every saved
+fallback applies without a further choice, including the GPT-6.1 Terra on Codex fallback that the
+[built-in residents](#built-in-residents) ship with, so a built-in whose Claude account runs out of
+usage can continue on your Codex account, when Codex is installed and signed in and the move stays
+within the loop's caps. Which residents move, when, and how a move is announced are described in
+the [upgrade note](feature-flags.md#five-previews-on-by-default). Turn the flag off
+under **Settings → Feature flags → Advanced**; what that does to a run already on its fallback is
+described below, after **Returning**.
 
 Two things move a resident to its fallback, and the profile can turn off either:
 
@@ -1040,6 +1101,42 @@ earlier request under its original identity, even if a new request arrives
 before the SDK records the change. Return waits for the stored and live
 identities to agree. Only the current unanswered request follows the return.
 
+**Fallback blocked.** If a usage limit triggers a move and verification fails,
+the resident stays on its primary. Look for **Fallback blocked** in the dock,
+drawer or Board and open the resident in the Console to read the cause. The
+notice survives a reload and clears when the primary answers an operator turn
+or the run ends. The daemon log also records the refusal. A later eligible
+exhaustion checks the policy again. A newer request replaces the saved request.
+
+If Claude Code reports **no command sandbox**, Auto mode alone is insufficient.
+Review the effective Claude Code settings for this workspace. A compatible
+sandbox for a resident with no additional repositories looks like this, with
+the placeholder replaced by the absolute path of that profile's state directory.
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "autoAllowBashIfSandboxed": false,
+    "allowUnsandboxedCommands": false,
+    "excludedCommands": [],
+    "network": { "allowedDomains": [], "strictAllowlist": true },
+    "filesystem": { "allowWrite": ["<resident state directory>"] }
+  }
+}
+```
+
+Include every additional workspace in `allowWrite`. The current working directory
+is implicit and may also appear once. The order of those paths does not matter.
+Keep each resident's state private. Adding a shared parent or another resident's
+state directory blocks the move. If the notice also mentions **custom permission
+rules**, review the user, project and managed settings.
+Keep any required restrictions in place. If they cannot transfer, wait for
+the primary's limit to reset or launch a separate profile with the other
+harness selected as primary after reviewing its permissions. A new manual
+launch starts a separate conversation and does not resend the saved request.
+
 **Access during a move.** When the predecessor has session access, the replacement
 starts its driver and checks its identity and permissions before sending any opening
 work. Pending reviews or queued work keep the opening on hold. Successful takeover
@@ -1091,19 +1188,23 @@ run before resuming it. After restart it recognizes the message only in the same
 directory and work episode. It does not send another copy. An answer or a newer message
 retires the saved text.
 
-**MCP compatibility.** For automatic moves choose **Pinned** sources. At launch the daemon
-resolves selections and inherited global servers against the primary harness. Later moves in
-either direction use the running snapshot, even if a catalog changes. The target gets fresh
-per-start tickets for the same stdio, HTTP and SSE servers. A same-named target default cannot
-replace a server. Include both harnesses in each custom server's allowed harnesses.
-All native sources (including plugins and account connectors) cannot be enumerated reliably.
-A native login, missing secret, incompatible name or harness-specific options such as tool
-filters can also prevent a move. The launch error or daemon log names the problem. Choose
-pinned servers with portable credentials, then launch the updated profile. A failed move
-leaves the existing run available. [Copilot](copilot.md#model-fallback) retains its stricter
-sandbox and connector restrictions. Its Codex fallback has no connectors. Only the return
-to Claude Code can restore the pinned primary set. Custom servers used exclusively on that
-primary need only authorize Claude Code.
+**MCP compatibility.** With **All native sources (not pinned)**, the fallback and returning
+primary each load their own native configuration and saved logins. The workspace and approval
+checks still apply. After a successful switch, including launch directly on the fallback,
+Mission Control posts an informational report in the Inbox. Connectors, tools, logins and
+access can differ between harnesses. The report requires no response.
+
+With **Pinned at launch**, the daemon resolves selections and inherited global servers
+against the primary harness. Later moves in either direction use the running snapshot, even if a
+catalog changes. The target gets fresh per-start tickets for the same stdio, HTTP and SSE
+servers. A same-named target default cannot replace a server. A pinned server that depends on
+a native login or harness-specific options such as tool filters blocks the move.
+
+In either mode, selected custom servers must authorize the destination harness and keep their
+scoped credentials. A missing secret or a conflicting name can prevent takeover. The launch
+error or daemon log names the problem and the existing run stays available. [Copilot](copilot.md#model-fallback)
+uses a connector-free Codex fallback. Its custom or pinned servers are available only on return to
+Claude Code, so custom servers used exclusively there need only authorize Claude Code.
 
 If a move to the fallback or a return to the primary leaves the resident without access, open the replacement
 conversation's **Session control** menu in the desktop app. Choose **On** for Agent Shepherd or
@@ -1181,7 +1282,7 @@ Text in **Other** goes back to the resident as guidance and is never applied.
 **Dismiss** or **Chat about it** writes nothing.
 
 - **Only your answer applies a proposal.** Foreman and sessions with session control cannot
-  approve one, and no tool lets a resident write its profile or Persona directly (see
+  approve one, and a resident cannot write its profile instructions or Persona directly (see
   [security](security.md#resident-instruction-changes)). The answer applies when you give it, even
   if the resident's tool call timed out first.
 - **Every selection applies.** A proposal is checked against the current text before you see it:
@@ -1193,11 +1294,11 @@ Text in **Other** goes back to the resident as guidance and is never applied.
   longer names, the answer applies none of it and the resident is told to read the text again. A
   selection that would leave the resident with no role, or exceed the instruction limits, also
   writes nothing.
-- **Built-ins stay read-only.** A built-in resident's profile and a built-in Persona cannot be
-  edited. Duplicate the resident to shape its instructions.
+- **Built-in instructions stay read-only.** Duplicate the resident to shape its instructions.
 
-The running resident keeps the revision it launched with. Its band shows **Profile changed since
-launch (now revision N)**; choose **Restart on new profile** when you want it to run on the change.
+A running resident keeps the instructions from its launch revision. After a profile instruction
+edit, its band shows **Profile changed since launch (now revision N)**. Choose **Restart on new
+profile** to run with the updated instructions.
 
 ### Retro before completing
 
@@ -1247,6 +1348,16 @@ Mission Control's server and any custom server the profile selects.
   configuration, and enabled plugins. Codex presents its saved OAuth login to servers such as
   Vercel. For a previously pinned profile, select **All native sources (not pinned)** under
   **MCP servers**, confirm, save and launch. If a login has expired, sign in again through Codex.
+
+Native sources can bring thousands of tools. By default both harnesses send their definitions on
+demand rather than on every request: Claude Code lists connector tools by name and loads one
+through tool search (`ToolSearch`) when the resident needs it, and Codex sends no connector
+definitions up front, only each server's name.
+A system resident whose other built-in tools are removed keeps tool search for this reason
+([Copilot](copilot.md#connectors)). Two kinds of tool are sent whole on every request instead, and
+Mission Control honors both: every tool of a server whose configuration explicitly sets
+`alwaysLoad: true`, and any tool a server marks always-load itself, as some claude.ai connectors do
+for their search tool.
 
 Switching a pinned profile to native sources asks for confirmation. Native configuration is read again at each start or
 resume, and the resident can use the permissions of the harness's saved logins. Mission Control

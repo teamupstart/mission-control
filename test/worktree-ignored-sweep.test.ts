@@ -3,11 +3,11 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
-import test, { afterEach, type TestContext } from "node:test";
+import test, { afterEach, before, type TestContext } from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
-import { deleteAppConfig, hasAppConfigRow, openDb } from "../src/server/db.ts";
-import { reloadFeatureFlags } from "../src/server/feature-flags/index.ts";
-import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { deleteAppConfig, openDb } from "../src/server/db.ts";
+import { applyFeatureFlagIntent, reloadFeatureFlags } from "../src/server/feature-flags/index.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "../src/shared/protocol.ts";
 import { run } from "../src/server/util/exec.ts";
 import { CheckLeaseManager } from "../src/server/workflows/check-lease.ts";
@@ -23,6 +23,10 @@ import { deferred } from "./helpers/deferred.ts";
 import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
+
+before(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
+});
 
 afterEach(() => {
   openDb().exec("DELETE FROM worktree_slots; DELETE FROM worktree_pools;");
@@ -106,8 +110,8 @@ test("links between sweep candidates still resolve after both reach the same evi
   assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
 });
 
-test("by default, return and check acquire preserve dependencies and sweep ignored output by rename", async (t) => {
-  assert.equal(hasAppConfigRow(APP_CONFIG_ENTRIES.featureFlags), false);
+test("with lease-owned state off, the sweep defaults to preserving dependencies and moving other ignored output", async (t) => {
+  assert.equal(Object.hasOwn(reloadFeatureFlags().overrides, POOLED_SWEEP_FLAG_ID), false);
   const legacy = t.mock.fn(async () => ({ ok: true } as const));
   const { path, manager, lease, acquire } = await fixture(undefined, { inspectCheckInputs: legacy });
   const kept = ["node_modules/unpinned/src/main.go", ".build/checkouts/swift/source.go", "apps/ui/node_modules/dep/index.js", "cache/custom/deps/file"];
@@ -933,7 +937,7 @@ for (const retry of ["owner", "reconcile"] as const) {
     if (retry === "owner") {
       const work = await collectNativeLocalWork(path, () => manager.retentionReturnTarget(path, { path, leaseId: lease.leaseId }));
       assert.equal(work.kind, "files");
-      assert.deepEqual(work.retainedUnder, { sha: target, preservePaths: [".tools"], omittedPaths: [".tools/compiler"] });
+      assert.deepEqual(work.retainedUnder, { sha: target, preservePaths: [".tools"], omittedEnvCopies: [], omittedPaths: [".tools/compiler"] });
       assert.deepEqual(await manager.release(interrupted.lease, { ownerAuthorized: true, retainedUnder: work.retainedUnder }),
         { outcome: "released" });
     }
@@ -1115,7 +1119,7 @@ test("automatic lease return holds installed dependencies if its archive used an
   const { origin, path, lease, manager } = await fixture();
   const priorTarget = await manager.retentionReturnTarget(path);
   assert.ok(priorTarget);
-  const retainedUnder = { ...priorTarget, omittedPaths: ["node_modules/installed"] };
+  const retainedUnder = { ...priorTarget, omittedEnvCopies: [], omittedPaths: ["node_modules/installed"] };
   put(path, "node_modules/installed", "warm bytes");
   put(origin, "new-default-file");
   gitIn(origin, "add", ".");
@@ -1128,7 +1132,7 @@ test("automatic lease return holds installed dependencies if its archive used an
   assert.equal(readFileSync(join(path, "node_modules/installed"), "utf8"), "warm bytes");
   const currentTarget = await manager.retentionReturnTarget(path);
   assert.ok(currentTarget);
-  assert.deepEqual(await manager.release(lease, { retainedUnder: { ...currentTarget, omittedPaths: retainedUnder.omittedPaths } }), { outcome: "released" });
+  assert.deepEqual(await manager.release(lease, { retainedUnder: { ...currentTarget, omittedEnvCopies: [], omittedPaths: retainedUnder.omittedPaths } }), { outcome: "released" });
 });
 
 test("a linked Python virtual environment remains usable after lease return and check reuse", async () => {
@@ -2185,7 +2189,7 @@ test("selective reset rejects an archived omission under a tracked replacement b
   const outgoing = gitIn(path, "rev-parse", "HEAD");
   const target = await manager.retentionReturnTarget(path);
   assert.ok(target);
-  const result = await manager.release(lease, { retainedUnder: { ...target, omittedPaths: ["ordinary/tool"] } });
+  const result = await manager.release(lease, { retainedUnder: { ...target, omittedEnvCopies: [], omittedPaths: ["ordinary/tool"] } });
   assert.equal(result.outcome, "outcomeUnknown");
   assert.match(result.reason, /Reset would replace a dependency omitted from the archive/);
   assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);

@@ -269,6 +269,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
   const timerButton = <Tooltip label="Deliver this message before the countdown ends">
     <button type="button" aria-label="Send now" disabled={busy} onClick={() => act("send-now")}
       className={pill ? "vc-ring" : "vc-time-button vc-seconds"}
+      data-fractional={pill && !Number.isInteger(seconds) ? "" : undefined}
       style={pill ? { background: `conic-gradient(var(--working) ${progress}, var(--border) ${progress})` } : undefined}><span>{time}</span></button>
   </Tooltip>;
   const job = actions.speechJob;

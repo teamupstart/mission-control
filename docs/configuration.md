@@ -30,11 +30,11 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_WORKFLOW_PERSONA_MODEL` | `claude-sonnet-5-5` (Claude), `gpt-6.2-sol` (Codex) | Model for workflow Persona reviews. See [Persona routing](workflows.md#persona-routing) for precedence. |
 | `MISSION_WORKFLOW_PERSONA_TIMEOUT_MS` | `600000` | [Personas](workflows.md#workflows-and-personas): hard cap on one Persona call. Sized with the `MISSION_INSPECTOR_TIMEOUT_MS` of the time (600000, before reviews moved to `xhigh` effort) rather than with the 120s default below, because a Persona reads the same shape of evidence - a diff and a transcript window - and the cost of the budget being too small is paid three times: a timeout is an infrastructure failure, and the engine retries one twice more before failing the submission. Counted in awake time: a host sleep does not spend it ([host sleep](workflows.md#automatic-recovery-before-review)) |
 | `MISSION_ENSEMBLE_COMPARISON_MODEL` | provider's cheap model | [Ensembles](ensembles.md#multi-agent-ensembles): the model behind every ensemble evaluation - the Best-of-N comparison, the Consensus divergence pass, and each Panel-vote judge's ballot. An explicit evaluator or judge model wins, then a judging Persona's model override; otherwise **Settings → Models → Ensemble evaluation**, then this variable, then the provider's cheap default |
-| `OPENAI_API_KEY` | unset | [Voice addressing](voice.md#faster-routing): with the `voice` preview on and **Decision model** on Automatic, this key alone switches OpenAI Decisions on for [ambiguous spoken requests](security.md#voice-routing). Read as spelled, not through the `MISSION_` prefixes. A key saved in **Settings → Voice** overrides it on that machine; **Off** there stops it |
-| `TYPESAFE_API_KEY` | unset | [Voice addressing](voice.md#faster-routing): the same for Jev. On Automatic, a saved key of either provider and `OPENAI_API_KEY` come first |
+| `OPENAI_API_KEY` | unset | After [explicit Voice opt-in](voice.md#the-model-step), **Automatic** can use this key for OpenAI Decisions on [ambiguous spoken requests](security.md#voice-routing). The shipped default grants no consent. Read as spelled without a `MISSION_` prefix. Saved keys take priority. **Off** skips key providers |
+| `TYPESAFE_API_KEY` | unset | After [explicit Voice opt-in](voice.md#the-model-step), **Automatic** can use this key for Jev. A saved key of either provider and `OPENAI_API_KEY` come first |
 | `MISSION_TASK_TITLE_TIMEOUT_MS` | `15000` | dispatch: hard cap on one titling attempt - a timeout isn't retried, so a missing or slow `claude` costs this once and the first-line title stands. Sized above Haiku's measured 7-8s; a successful call returns as soon as the model does, so lowering it only buys a faster failure |
 | `MISSION_LLM_RUNNER` | `claude` | [Models](models.md): which provider does the app's own offline work when nothing nearer has chosen - the background jobs, each of Foreman's four roles, and the GitHub Inspector's review. A provider chosen under **Settings → Models → Default provider** outranks this; left on *Default*, that control follows this variable and says so. A job, a Foreman role, or the Inspector that names its own provider outranks it; Foreman's roles have one further rung between them, its **All roles** value. An id this build does not have falls back to the default rather than failing, and the panel names what it dropped. `gemini` is accepted while the `gemini-integration` preview flag is on; while it is off a stored or environment `gemini` is treated the same way, kept as written and reported, and the next rung down runs instead |
-| `MISSION_CLAUDE_TRANSPORT` | `sdk` | Claude's headless wire protocol: `sdk` uses one fresh Agent SDK `query()` with deterministic setting sources and AbortController cancellation; `print` uses `claude -p`. Tool-less calls keep every tool disabled; GitHub Inspector reviews and replies keep their existing `Read,Grep,Glob` grant and provider-enforced deny rules. The stored `llm.claudeTransport` choice wins where set, then this environment fallback, then `sdk`. The daemon resolves that ladder and shares the result with the separate Foreman worker over `/api/llm/status`, so Foreman's review, queue verify, backlog planner, and Tier 1 triage calls follow the same choice without opening the database. Pin `print` to diagnose an SDK compatibility problem or temporarily roll back the transport while preserving every caller above it |
+| `MISSION_CLAUDE_TRANSPORT` | `sdk` | Claude's headless wire protocol: `sdk` uses one fresh Agent SDK `query()` with deterministic setting sources and AbortController cancellation; `print` uses `claude -p`. Tool-less calls keep every tool disabled, and a `print` call that names neither an MCP tool nor `ToolSearch`, in its tool list or its pre-approvals, also loads no MCP server (`--strict-mcp-config`), because `--tools ""` removes tool search and any server that loaded would send every definition on every request, and a `print` call that names an MCP tool in either always keeps tool search (`ToolSearch` is added when the caller's list leaves it out), so the native servers it loads stay deferred except for tools a server marks always-load or a server configured with `alwaysLoad: true`; the account's claude.ai connectors load only for a `print` call that names a claude.ai connector tool, so a `ToolSearch`-only call discovers user, project and plugin servers but not claude.ai connectors; GitHub Inspector reviews and replies keep their existing `Read,Grep,Glob` grant and provider-enforced deny rules. The stored `llm.claudeTransport` choice wins where set, then this environment fallback, then `sdk`. The daemon resolves that ladder and shares the result with the separate Foreman worker over `/api/llm/status`, so Foreman's review, queue verify, backlog planner, and Tier 1 triage calls follow the same choice without opening the database. Pin `print` to diagnose an SDK compatibility problem or temporarily roll back the transport while preserving every caller above it |
 | `MISSION_SKILLS_DIR` | app's `skills/` | [skills](skills-and-settings.md#skills-every-session-mixed-reload-behavior) catalog dir (the symlinks' target) |
 | `MISSION_FOREMAN_INSTRUCTIONS` | app's `personas/FOREMAN.md` | the seed for [Foreman's standing instructions](foreman.md#its-standing-instructions-foremanmd). Only the DEFAULT - once saved through the API the stored value wins, and this is what a reset restores |
 | `MISSION_MCP_SERVER` | app's `dist/mcp/server.mjs` | path to the bundled MCP server that dispatched sessions are pointed at through [the ask channel](sessions.md#the-ask-channel)'s `--mcp-config`. What a bad path costs depends on what the launch asked for. An ordinary dispatch degrades quietly: the channel is skipped entirely and the session keeps Claude's built-in menu. A launch that **requires** Mission MCP tools - every scout, every ensemble member - is refused before the agent spawns instead, because a session that cannot submit its result cannot finish its normal task contract. A human may later confirm closing a scout without its report, but dispatch does not start work expecting that exception. Both launch failures are refusals: a path that does not exist, and a bundle that exists but does not publish a required tool. The daemon also reports the second at startup - see [Adding or changing a tool means rebuilding the bundle](sessions.md#review-channel-mcp). The Pi extension bakes this resolved absolute path at build time and honors the override at runtime |
@@ -43,6 +43,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_ACLI_BIN` | `acli` | the [Atlassian CLI](dispatch-and-backlog.md#jira) used by acli Jira sources for auth status, sweeps, preflight and linked reads. Uses acli's own OAuth login; no Jira environment variables or stored Mission Control credential. Read per call, empty means unset. The browser suite redirects this seam at a recording fake |
 | `MISSION_DROID_BIN` | unset | executable override for the [Factory Droid readiness preview](feature-flags.md#factory-droid-readiness-preview). Without an override, Mission Control checks `~/.local/bin/droid` before searching PATH. `FLEET_DROID_BIN` and `HARNESS_DROID_BIN` are compatibility fallbacks |
 | `MISSION_PROFILES_BIN` | `/usr/bin/profiles` | macOS's configuration-profile tool. Mission Control runs only `profiles status -type enrollment`, read-only and bounded, to recognize a Mac its [organization manages](observability.md#organization-defaults). Never run on other platforms |
+| `MISSION_FEATURE_FLAGS_SEED` | unset | Flags a fresh install starts with switched off, as JSON: `{"overrides":{"copilot":false}}`. Stored once, when the daemon creates a new state database, exactly as switching those flags off in [Settings > Feature flags](feature-flags.md#operator-controls) would store them; ignored on an existing database. It can only switch flags off: a value that switches one on, sets `enableAll`, or is not valid is ignored with a warning. The end-to-end fixtures normally start each daemon with Copilot, Achievements and Voice switched off. Specs for untouched installations set `shippedFlagDefaults` to skip the seed. Not a Settings control |
 | `MISSION_ORGANIZATION` | unset | Diagnostic override for [organization defaults](observability.md#organization-defaults). `none` turns organization detection off. An organization id (`upstart`) forces that organization, bypassing detection, but only together with a loopback `MISSION_ORGANIZATION_ENDPOINT`. Otherwise the force is ignored and logged. Not a Settings control |
 | `MISSION_ORGANIZATION_ENDPOINT` | unset | The collector a forced `MISSION_ORGANIZATION` sends to, replacing the organization's own endpoint. Must be an `http(s)` URL on this machine, so a forced organization can never reach a real gateway |
 | `MISSION_MANAGED_SETTINGS_ROOT` | `/` | Prefixes the three paths Mission Control reads Claude Code's macOS managed settings from, to name a policy that [redirects or disables Claude Code's metrics](sessions.md#when-a-managed-policy-decides-where-metrics-go) in **Settings > Cost**. Exists so tests use a fixture directory instead of the real `/Library` policy. Under the test runner, nothing is read unless it is set |
@@ -61,8 +62,8 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_SCOUT_RECONCILE_MS` | `60000` | [Archives](archives.md): how often the daemon rescans `$MISSION_HOME/archives`, and the legacy `$MISSION_HOME/scouts`, for new, changed, or removed bundles. The scan is the AUTHORITY - a filesystem watcher runs beside it as a latency hint, and watchers drop events on exactly the synchronised directories foreign bundles arrive through. Each pass is jittered by up to 20% so several daemons, or a daemon and a sync tool, do not settle into lockstep. An unchanged bundle costs one `stat`, so the steady-state cost is proportional to the number of archives rather than their size. `0` (or any non-positive value) turns recurring reconciliation off, leaving only the bootstrap pass and the watcher; an unparseable value falls back to the default |
 | `MISSION_RESIDENT_LAUNCH_WAIT_MS` | `120000` | [Residents](residents.md): how long a resident launch request waits for its session to start before answering "still starting". Dispatch asks to be answered once the launch is accepted, meaning its task exists, and closes then; that wait has its own bound and is not shortened by this value. The launch carries on either way, and the dock keeps its request id and replays it until the launch settles, so a lower value never creates a second resident. Non-negative integers only; anything else uses the default |
 | `MISSION_SKILLS_SETTLE_MS` | `10000` | skills: how long a session must sit idle before the daemon types `/reload-skills` into it |
-| `MISSION_SNOOZE_SWEEP_MS` | `15000` | How often the daemon's snooze sweep brings back snoozed questions and, under the `inbox-title-bar` preview, [snoozed Stuck rows](attention-and-alerts.md#inbox-categories-preview) whose time has passed. It also sweeps once at startup. Positive whole numbers of milliseconds only; anything else uses the default. Read once at launch. Exists so browser specs can wait out an automatic expiry |
-| `MISSION_ATTENTION_SNOOZE_DELAY_MS` | unset | When set to a positive whole number of milliseconds, the length of every Stuck **Remind me later** preset under the `inbox-title-bar` preview, in place of the preset's own. Question snoozes are unaffected. Read once at launch and never from a request. Exists so browser specs can snooze for seconds rather than minutes |
+| `MISSION_SNOOZE_SWEEP_MS` | `15000` | How often the daemon's snooze sweep brings back snoozed questions and, under the `inbox-title-bar` flag, [snoozed Stuck rows](attention-and-alerts.md#inbox-categories) whose time has passed. It also sweeps once at startup. Positive whole numbers of milliseconds only; anything else uses the default. Read once at launch. Exists so browser specs can wait out an automatic expiry |
+| `MISSION_ATTENTION_SNOOZE_DELAY_MS` | unset | When set to a positive whole number of milliseconds, the length of every Stuck **Remind me later** preset under the `inbox-title-bar` flag, in place of the preset's own. Question snoozes are unaffected. Read once at launch and never from a request. Exists so browser specs can snooze for seconds rather than minutes |
 | `MISSION_RETRO_SCAN_MS` | `10000` | [Repository memory](repository-memory.md#when-the-dashboard-offers-one): how often to look for a human turn beyond a live session's opening brief, which is half of whether the dashboard offers that session a retro. Far cheaper than the interval suggests: a session that has already flipped is never read again, and one whose transcript has not grown costs a single `stat`. `0` switches transcript scanning off entirely - the other half of the condition, resolved GitHub Inspector findings, comes out of a ledger query that runs anyway and keeps working |
 | `CLAUDE_SKILLS_DIR` | `~/.claude/skills` | skills: where Claude's symlinks are written; set, it wins outright. With the default `session-scoped-skills` flag on, this and the three directories below are written only when Settings > Skills > **Also install for sessions Mission Control didn't start** is on, and otherwise hold none of Mission Control's links ([session-scoped skills](skills-and-settings.md#session-scoped-skills)). Overridable so tests never touch your real one - though setting `MISSION_HOME` is the better isolation, because it covers every harness at once and so covers the ones added later. Left unset, a daemon on an explicit `MISSION_HOME` writes to `<MISSION_HOME>/claude-skills` instead - it doesn't own the machine's shared dir, and reconciling that dir against an isolated daemon's own Skills selection could change the real install's links. That applies only to a `MISSION_HOME` that is not the default state dir: the packaged app is launched with `MISSION_HOME` naming `~/.mission-control` (or the older-named dir it still uses), and that daemon writes to `~/.claude/skills` like one with nothing set, because its Skills selection is the real install's. On its first start after upgrading it removes the links an older build left in `<MISSION_HOME>/claude-skills` and the other per-harness folders there, which no harness ever read. Under the `node --test` runner a reconcile pass over any of the three real directories below is **refused outright**, whatever the config says: pinning one variable and forgetting the others is how `npm run test` came to silently uninstall the machine's live Codex and Pi skills on every run |
 | `CODEX_SKILLS_DIR` | `~/.agents/skills` | the same override for Codex's skills directory; on an explicit `MISSION_HOME` other than the default state dir it falls back to `<MISSION_HOME>/codex-skills`, for the same reason. Point both at one path and the reconciler still walks it once |
@@ -74,7 +75,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_INSPECTOR_MODEL` | `claude-sonnet-5` | GitHub Inspector: the model both the review and the follow-up replies run on. **Settings → Models** wins where it is set, then this, then the shipped default. Named rather than left to the `claude` CLI: an unset `--model` inherits whatever that CLI defaults to, which is the priciest tier available and is not recorded anywhere |
 | `MISSION_INSPECTOR_TIMEOUT_MS` | `1200000` | GitHub Inspector: hard cap on one review. Far larger than the Foreman reviewer's 120s because this one has tool round-trips inside it: a 10KB five-file diff measured 225s on Opus and 272s on Sonnet, so a wire near either is a guaranteed failure rather than a safety net - the run is killed, the head never advances, and the PR climbs the retry backoff having produced nothing. Those timings are at default effort; a review now runs at `xhigh`, which is unmeasured, so the cap was doubled from 600000 |
 | `MISSION_INSPECTOR_REPLY_TIMEOUT_MS` | `300000` | GitHub Inspector: hard cap on one follow-up reply - a smaller job than a review, but the same shape (the diff in the prompt, the same read-only tools), so it was sized from the same measurements as the review's ceiling. It runs at the provider's default effort, so it did not move when the review cap doubled for `xhigh` |
-| `INSPECTOR_MAX_DIFF_BYTES` | `400000`, or `1000000` on a 1M-token model | GitHub Inspector and Local Inspector: cap on the diff put in a prompt, in UTF-8 **bytes**. Unset, it follows the context window of the Inspector model in **Settings → Models**: `1000000` for a model with a 1M-token window (the shipped `claude-sonnet-5` is one), `400000` for a 200k-token window or a model whose window is unknown. Set, it replaces both defaults. Counted in bytes - so a diff of CJK, emoji or box-drawing content counts the 3-4 bytes each of those costs, and the cut lands on a character boundary rather than halfway through one. Read bare, unlike every other row here; `MISSION_INSPECTOR_MAX_DIFF_BYTES` (and the `FLEET_` / `HARNESS_` forms) still work and win where both are set. A refactor past this isn't reviewable in one pass anyway; the GitHub Inspector's prompt says it was truncated so the model never concludes anything from the absence, while the Local Inspector blocks the submission for the operator instead of reviewing part of it. Separately, a diff too large to hold in memory at all (16MB) is declined rather than reviewed - the PR is parked, and a later push that shrinks it below the ceiling gets reviewed |
+| `INSPECTOR_MAX_DIFF_BYTES` | `400000`, or `1000000` for at least 1M context tokens | Both Inspectors count UTF-8 **bytes**. With only the model ID from **Settings → Models**, they assume a context window of at least 1M tokens for GPT Terra, Sol and Astra, all Claude models, and Gemini 4 and later. Known Gemini 2.5 and 3 models also qualify. An explicit size marker such as `[200k]` takes precedence over the family default. Smaller or unknown windows get `400000` bytes. These estimates do not set output limits or override runtime measurements. Set this variable to replace either cap. The `MISSION_`, `FLEET_` and `HARNESS_` forms take precedence over the bare name, in that order. Local Inspector blocks oversized submissions before review. GitHub Inspector truncates at a character boundary and tells the reviewer. Its separate 16 MB buffer ceiling parks larger PRs until a later push shrinks the diff. |
 | `MISSION_CODEX_BIN` | `codex` | Codex CLI path override - both for dispatched agents and for every headless `codex exec` the app runs when Codex is the selected [provider](models.md) |
 | `MISSION_CODEX_TRANSPORT` | `exec` | Codex's headless wire protocol, the mirror of `MISSION_CLAUDE_TRANSPORT`: `exec` spawns `codex exec` and decodes its `--json` stream by hand; `sdk` drives the same binary through `@openai/codex-sdk` and reads typed thread events instead. The stored `llm.codexTransport` choice wins where set, then this environment fallback, then `exec`. **This is a parsing choice, not a faster path.** The SDK spawns the same executable, so both transports pay the identical model round trip - measured on `gpt-5.6-luna`, a title call is 4.5-7.7s wall of which only ~0.3-0.6s is the process. Pinning `sdk` buys typed events and a supported cancellation path; it does not buy latency, and it must not be chosen to fix a slow dispatch. The SDK is always pinned to the same binary `MISSION_CODEX_BIN` names, because installing it drops a second, differently versioned `codex` into `node_modules` and an unpinned SDK would silently run that one instead. Tool grants and image attachments are refused on `sdk` rather than dropped |
 | `MISSION_CODEX_TIMEOUT_MS` | `120000` | hard cap on a single headless `codex exec`, the mirror of `MISSION_CLAUDE_TIMEOUT_MS`. A caller that sets its own budget (the GitHub Inspector, the Goal refiner, the dispatch titler) passes it instead |
@@ -526,11 +527,323 @@ and legacy-write preservation. Defaults are major, observed origin/HEAD, 45 minu
 executions. Enabled unavailable reviews block with Setup diagnostics; exhausted allowance
 always warns and skips. See [workflow behavior](workflows.md#local-coderabbit-command).
 
+## Trusted folders
+
+**Trusted folders** (`trusted-folders`) trusts a whole folder such as `~/code` instead of one
+repository at a time. It is on by default. Turning it off in **Settings > Feature flags** hides
+the controls below and refuses the routes, but removes no grant: a folder entry already stored
+keeps covering its repositories until you stop trusting it in Trust. Not the same as **Trust
+repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds one repository at a
+time to the Workflows allowlist only.
+
+### Defaults on a new install and on an upgrade
+
+A **new install** trusts every default indexed directory that exists when its database is
+created: `~/workspace`, `~/code`, `~/dev` and `~/upstart`, only those that are on disk, silently.
+Each one is written into the Foreman, Workflows and GitHub Inspector allowlists, as trusting it in
+Trust would. A default that does not exist yet is never trusted in advance, so an agent cannot
+create `~/code` later and clone into a folder nobody chose. Each default must pass the same
+checks as a folder you trust yourself (listed under
+[Trusting a folder in Trust](#trusting-a-folder-in-trust)), so one that is a repository, at or
+above your home directory, or inside Mission Control's state is skipped. Nothing is seeded when
+`MISSION_WORKSPACE_DIRS` sets the indexed directories, because you named them yourself, or when a
+`MISSION_FEATURE_FLAGS_SEED` first-run seed switches `trusted-folders` off.
+
+An **existing install** trusts nothing on upgrade. Instead **Settings > Setup > Repositories**
+shows a one-time **Trust your repository folders** card above the Repositories rows. It lists
+each default indexed directory that exists and passes those checks - the same folders a new
+install trusts, an empty one included - with its repository count ("no repositories yet" for an
+empty one) and a ticked checkbox. Trusting an empty folder covers each repository later cloned
+into it. **Trust selected folders** trusts
+the ticked folders and **Not now** trusts nothing; either answer retires the card for good. The
+card is shown only while it is unanswered and no folder is trusted yet, and never on a new
+install, even after you stop trusting the folders it seeded. It is never shown while
+`MISSION_WORKSPACE_DIRS` sets the indexed directories either: as on a new install, the defaults
+are not indexed then, so there is nothing to offer. If a folder you picked is refused,
+nothing is trusted, the card stays with the daemon's sentence, and you can try again. The routes
+are `GET` and `POST /api/trust/folders/offer`; the answer is recorded in the `trustedFolders.offer`
+app-config row, which settings backups never restore.
+
+### Trusting a folder in Trust
+
+In **Settings > Trust**, **Add repositories** lists repositories under one group per indexed
+directory that exists, each with a **Trust every repository in …** switch. Turning it on trusts
+the whole directory. Repositories the trusted folders give all three grants stay listed in their
+group as "trusted by folder" and can no longer be picked; one a folder grants only partly stays
+pickable for the grants it lacks (see below), and one with its own row is listed as "in the
+matrix". **N available** counts only the ones that can be picked. Typing a
+folder path into the path field trusts that folder and indexes it in one step. Only a repository
+root (a work tree's top level, a linked worktree's included, or a bare repository) is added as a
+repository; any other folder is trusted as a folder, including one inside another repository's
+work tree, such as `~/code` under a dotfiles repository at home. The daemon's refusal sentence
+appears under the field when it cannot be trusted, and the path stays there to fix. Repositories outside
+every indexed directory keep the plain list.
+
+The **Trusted** matrix draws each trusted folder as one row, collapsed by default: its path (its
+resolved path on hover), how many indexed repositories it covers, dashed **folder** pills for
+Foreman, Workflows and GitHub Inspector, and "per repo" under YOLO merges. Opening the row lists
+the covered repositories under it. A dashed cell is the folder's grant and is not a toggle; a
+solid cell is the repository's own grant and toggles as on any row, so a covered repository's
+YOLO merges cell is one click. A folder entry saved before the broad-entry check existed is drawn
+amber and offers only removal, and a folder whose path now resolves somewhere else says where.
+The filter matches folder paths and the repositories nested under them, and opens a folder whose
+repository matches. YOLO on a covered repository whose folder grants GitHub Inspector is not
+flagged as a blind spot, and the ‡ Commands note names each trusted folder once.
+
+A folder entry can hold fewer than the three grants, for example one saved through Foreman's own
+allowlist. Grants from overlapping folders add up: a repository counts as trusted by folder only
+when the folders covering it give it all three between them, and a group's switch reads on only
+when they do. So a partial folder under a folder that gives the rest reads on. Otherwise its
+switch reads off, and switching it on completes the entry. Its repositories stay pickable for
+the grants they lack, except one that already has its own row in the matrix: the group lists it
+as in the matrix, and it takes the missing grants from its own row's cells instead.
+
+While the flag is on, every Trust write to the Foreman, Workflows or GitHub Inspector allowlist
+(an add, a cell click, removing a row, Grant the review) is sent to `POST /api/trust/grants` as
+entries to add and entries to remove, never as a replacement list. The daemon applies them to
+the lists as it holds them, all in one transaction, under the same broad-entry refusal and
+500-entry cap as every other writer. So a change sent this way never drops an entry another
+change saved meanwhile, such as a folder's. That protection covers only the changes this route
+applies. A writer that still replaces a whole list can overwrite an entry saved after it read
+the list: Trust with the flag off, which writes each list whole as before, or a client that
+sends a subsystem its whole configuration. A refused change writes nothing, and the pane shows
+the daemon's sentence; the write can be tried again. The matrix draws the lists the daemon answers
+at once, so a grant just saved is on screen even while a subsystem's next status read is slow.
+
+Until the pane has a folder view read against each of the three allowlists as it currently holds
+them, it cannot tell a folder entry from a repository or say which grants a folder gives. That
+covers the first read, and any change to any one list since the view was read: a new entry, or a
+path already in one list added to another. Every control that writes a grant is paused
+meanwhile, and the pane says why. A failed read, the first or a refresh, is retried every few
+seconds until one answers.
+
+The folder row's remove button and switching its group off ask first. Folder trust writes are
+sent one at a time, so their answers are applied in order. The confirmation covers every
+repository the pane knows the folder covers, including ones listed under a trusted folder inside
+it. It names which lose all trust, which lose some grants (and which grants), and which keep
+every grant, from grants of their own or another trusted folder. That list is only as complete as
+the pane's last view. When the repository scan behind it did not answer, the confirmation says
+which repositories are inside is unknown right now, never that none are, and that every one of
+them loses the trust the folder gives. When the newest read of the folders failed, it keeps the
+last list and warns that it may be missing repositories added inside the folder since. It always
+offers **Stop trusting …** and
+**Cancel**. It adds **Keep each as its own grant instead** only when that would change something
+and can be done safely: the list of covered repositories is known (not after a scan that failed),
+at least one listed repository would lose a grant, and the entry is not one too broad to be
+allowed today. Settings search finds
+the folder groups as **Trusted folders**.
+
+Trusting a folder writes its resolved path once into the **Foreman**, **Workflows** and **GitHub
+Inspector** allowlists, the same grants **Add repositories** gives one repository. Every
+repository inside the folder, at any depth, is covered the moment it exists on disk, including one
+an agent clones there later. A trusted folder never grants **YOLO merges**. If no indexed
+directory covers the folder, it is added to the indexed directories in the same write. When it
+cannot be, because 16 directories are already indexed or `MISSION_WORKSPACE_DIRS` sets them and
+does not cover the folder, the folder is refused and nothing changes. Indexing a directory never
+trusts it.
+
+The daemon refuses, each with its own sentence:
+
+- a relative path, a path that does not exist, or one that is not a folder;
+- the filesystem root, your home directory, or anything above it;
+- Mission Control's state directory or its worktree roots, a folder inside them, and a folder
+  that contains them;
+- a repository itself, the top level of a work tree or a bare repository. Add it in **Add
+  repositories** instead. A folder that only sits inside another work tree, such as `~/code` under
+  a dotfiles repository at home, is allowed.
+
+While the flag is on, the root, home and Mission Control root refusals also apply to every
+newly added entry in the Foreman, Workflows, GitHub Inspector and Shipping allowlists, to `mctl
+trust`, and to **Trust repositories Claude Code starts in**. Entries already stored are left
+alone. With the flag off those writers behave as before. Those writers still store each entry
+as given. A folder trusted through the trusted-folders routes is stored as its resolved path, so
+re-pointing a symlink later never moves or widens that folder's trust.
+
+Stopping trust removes the folder's entry from all three lists. **Keep each as its own grant**
+first gives every covered repository its own entry, and is refused while the repository scan
+cannot answer. Covered means found by the scan taken just before the write, so a repository cloned while you
+confirm still keeps its own grant and one deleted since the last scan gets none; if that scan
+cannot finish, what an earlier scan in the request found counts too. A write that would take any list past 500 entries is refused before any list
+changes, and every write commits in one transaction, so a failure part-way changes nothing.
+If the repository scan cannot answer after a write has committed, the write still succeeds and
+its answer carries `repositoryScanError`: the covered repositories are then unknown, not none.
+Removing a folder whose path now resolves to another folder removes only the entry you named.
+Removal goes by the stored entry, not by what the path holds today, so a trusted folder that has
+since become a Git repository can still be removed; Shipping's list is never changed. The routes are `GET`, `POST` and
+`DELETE /api/trust/folders`, `POST /api/trust/grants` and `GET` and `POST /api/trust/folders/offer`;
+with the flag off they answer 404, and folder entries already stored are still honoured. Sessions cannot change trusted folders: `mission_settings` refuses the
+`trust.folders` key for reads and writes.
+
+### New arrivals
+
+A repository that lands in a trusted folder, whether cloned in a terminal, by a script or by an
+agent, is trusted the moment it exists on disk. Trust tags it **new** so you can see it arrived.
+This tag is the only arrival signal: no inbox notice is raised, and no repository inside a
+trusted folder can be excluded. Only an arrival into a folder that is trusted when the repository
+landed is tagged, and only a folder entry counts: a repository's own grant is never a trusted
+folder, so a clone nested inside a granted repository is not tagged. A walk never looks inside a
+repository either, so a repository nested in one is the baseline, not an arrival, when the one
+above it stops being a repository. The same holds inside a folder a walk skips (`node_modules`,
+`vendor` and other build output, and hidden folders): a walk of the directory above never looks
+there, so it neither tags nor drops what an index root inside one finds. A repository cloned into an indexed folder before you trust it is not tagged
+when you do, and one cloned while a folder is trusted stays tagged if you stop trusting the
+folder and trust it again. Trust takes a walk just before it trusts or stops trusting a folder,
+so a clone made since the last walk is judged by the trust it landed under. That walk also covers
+the folder itself, as deep as walks have gone there before, when the index does not reach that far
+inside it: out of the index, or below a depth limit lowered since. If part of the folder that was
+searched before cannot be read just then, or a folder above it cannot, trusting it is refused,
+naming what could not be read. Stopping trust is never refused for that. It marks the folder, if a trusted folder still covers it then:
+the next walk that searches all of it - every part readable, as deep as walks have gone there
+before - treats anything new it finds there as having landed while the folder was trusted. That
+covers a part that could not be read, and a clone made after the walk passed its directory but
+before the change landed. It errs toward tagging: a clone made just after trust is removed, before
+that next walk, is tagged too if you trust the folder again. Trusting a folder errs the same way,
+on purpose: a clone made after the walk passed its directory but before the grant is written is
+tagged. Nothing can tell it from a clone made just after the grant, it was not in the scope you
+confirmed, and leaving it untagged would leave such a clone silently trusted. If what the walk finds cannot be saved, trusting a folder is refused with that reason and
+nothing changes, while stopping trust still goes ahead, since removing trust matters more than the
+tag; arrivals there since the last saved walk are then not tagged. If the walk cannot run at all,
+as on a stalled mount, either change goes ahead. Trusting then errs toward tagging, as it does
+for a clone made while the grant is written: a repository that landed since the last saved walk
+is tagged once a walk reaches it, since nothing recorded whether it came before the grant. A `POST /api/trust/grants` that both adds and
+removes folder entries applies its removals even when its additions are refused, and answers the
+refusal with the lists as they now stand. To keep one out, move it out of the folder or stop trusting the
+folder.
+
+The tag appears in three places until you mark that arrival seen:
+
+- The folder's row in the **Trusted** matrix shows **+N new** beside its count, even while
+  collapsed, and a **Mark seen** button.
+- Each arrival's own row under the folder carries **new**. Hover it to see when it was first seen.
+- In **Add repositories**, the folder's group lists its arrivals first, each tagged **new**.
+
+**Mark seen** marks every arrival the **Trusted** matrix is showing as seen, under every folder
+and inside collapsed ones, and a reload keeps them cleared. With the matrix filter in use it
+marks only the arrivals the filter keeps, and each folder's **+N new** counts the same ones. Each arrival is marked by itself, so one Trust is not showing is never
+cleared with them: an arrival whose directory is out of the index at that moment, for example,
+is still tagged when the directory is indexed again. If the daemon cannot save it, the tags stay
+and Trust says so under the matrix; press **Mark seen** again.
+
+An arrival is found by the next repository walk of the indexed directories. Trust asks for a
+walk when it opens and whenever the window regains focus, so a clone made in another terminal is
+tagged when you come back to the window. Mission Control keeps a baseline across walks: every
+repository a walk has listed, and how far each directory has been walked (up to the deepest
+`MISSION_REPOS_MAX_DEPTH` limit it was walked to). A repository a walk lists is recorded as
+arriving when the walk started if an earlier walk reached where it is and it is not in the
+baseline. So a clone into a trusted folder is tagged whatever happens before the next walk:
+another indexed directory added or removed, a restart, or the folder itself out of the index
+while the clone landed, in which case it is tagged when the folder is indexed again. What a
+directory walked for the first time or a raised depth limit reveals was already there, and is
+not tagged. The same goes for a folder no walk has been able to read yet: what the first walk
+that can read it finds there is not tagged. That is the one limit: a walk of a place no walk has
+searched before cannot tell a fresh clone from a repository that was always there, so a repository cloned into a folder
+before its first walk, or below the depth limit before the limit is raised, is not tagged. The
+first walk of a newly trusted folder runs as soon as Trust or the dispatch form next reads the
+repositories. An arrival stays tagged until you mark it seen, even if its directory leaves the
+index or a lower depth limit hides it for a while: it is tagged again when the walk reaches it.
+It is dropped from the record only when a walk that reaches where it was, and searches there, no
+longer finds it, because it is gone from disk. A walk does not look inside a repository or a
+folder it cannot read, so an arrival whose own folder cannot be read, or one below such a folder - a parent folder that has since become a
+repository, say - keeps its tag until it can be seen again. One that is gone from disk and
+comes back arrives again, tagged. After the upgrade that brings this in, the baseline starts from the last walk the previous version saved, so a
+repository cloned since then is tagged and one that was already there is not. Only a fresh
+install, with no earlier walk at all, starts from its first walk and records nothing then. The baseline is stored, so a repository cloned while Mission
+Control was not running is still tagged. If the record cannot be saved, the walk still answers
+and the daemon logs the failure once; the arrival is recorded by the next walk that can save,
+including when the first save after the upgrade is the one that fails, and across a restart
+before it succeeds. A record that exists but cannot be read, or is not valid, is never written
+over: walks, **Mark seen** and stopping trust leave it exactly as it is and the failure is
+logged, Trust shows no tags meanwhile, and once it reads again its unseen arrivals are tagged
+as before and the next walk records what arrived in between.
+
+The record of arrivals, which of them you have marked seen, and the baseline is kept on this
+machine only, in `repo-arrivals/state.json` in the state directory beside the repository scan
+cache, never in the database: walks run behind read-only requests, which must not write to it. Settings backups do not include it, and a restore never adds or clears
+tags. `GET /api/trust/folders` reports each covered repository's `firstSeenAt` while it is an
+arrival not yet marked seen, and null otherwise. No two arrivals are ever recorded at the same
+time: one found in the same millisecond as another is stamped a millisecond later. **Mark seen**
+sends `POST /api/trust/folders/arrivals/seen` with each shown arrival and the time it was shown
+with, so an arrival that has since left and arrived again is never marked by it. One request takes at most 10,000
+arrivals, so Trust sends more in batches. A write that fails answers 500 and marks nothing. With
+the flag off it answers 404.
+
+### Fixing trust from Dispatch
+
+With the flag on (the default), the dispatch form fixes missing trust where you meet it instead of sending
+you to **Settings > Trust**. A card appears in two cases:
+
+- A workflow that uses Live delivery is refused because this repository is not granted ("This
+  workflow uses Live delivery, which is not granted for this repository"). The card replaces the
+  **Grant it in Trust** link. After a trust write, a refusal that saved nothing clears, so
+  **Dispatch now** works on the next press. When the task was already saved, the form says
+  "Trusted. The saved task can launch from the backlog." The machine-wide **Turn on Live
+  delivery** link is unchanged, because that is a switch in Settings, not a grant.
+- Before you submit, Foreman is enabled, Live and running with backlog autopilot on, the draft
+  keeps **Allow backlog autopilot** on, and one of its repositories is not trusted for Foreman.
+  A repository the picker lists is judged at once. A path you type that the picker does not list
+  is judged once the field has stopped changing for half a second, and the card appears only
+  after the daemon confirms it is a repository, so a path still being typed raises no card. Each
+  repository is judged as the main checkout the daemon resolves it to, the one a trust grant
+  names and a filed task carries, so a subdirectory or a linked worktree is held, and cleared, as
+  its main checkout. If the daemon cannot answer for a repository, the form retries, backing off
+  to every 30 seconds while the form stays open, and leaves that repository out meanwhile rather
+  than hiding the card for the others. The card appears in the dispatch form, above its buttons, with the backlog's own sentence
+  ("Autopilot cannot schedule this task: … Manual launch still works."). It shows even while
+  **Backlog details**, which holds the autopilot switch, is collapsed. With several untrusted
+  repositories it offers them one at a time, and it leaves once Foreman's allowlist covers every
+  repository.
+
+The card offers **Trust ~/code (N repositories)** when an indexed directory covers the repository
+and the daemon would accept it as a trusted folder, and **Trust only this repository**, which
+writes the same Foreman, Workflows and GitHub Inspector grants **Add repositories** writes, never
+YOLO merges. A list that already covers the repository through a folder is left alone. If the
+daemon cannot yet say which folder to offer, the card offers only the repository and keeps asking,
+on the same backoff, while it is shown; the folder button appears once the daemon answers. A
+closed form stops asking. Pressing the folder button first asks the daemon for a fresh scan of
+the folder and compares it with what the card shows:
+
+The outcomes, in the order they are checked:
+
+- If the request itself fails (no answer, or the daemon refuses it), nothing is trusted, the card
+  keeps the offer it showed and says the scope could not be confirmed and why. It asks you to try
+  again only when the failure may clear (no answer, a server error, a timeout or a rate limit).
+  A new scan that stalls or is refused does not fail the request: the daemon answers with the
+  folder's count unknown, and the count rules below decide.
+- If the folder is no longer offered, nothing is trusted and the card says so.
+- If the card showed a count but the scan cannot count the folder it now names (including a scan
+  that stalled or was refused), whether that is the same folder or a different one, nothing is
+  trusted, the card keeps the offer it showed and says the folder could not be counted.
+- If the scan names a different folder or a different count, nothing is trusted, and the card
+  shows the new offer to press again.
+- If it names the same folder with the same count, the folder is trusted. That includes a folder
+  the card showed without a count (**Trust ~/code**, because the daemon could not count it) that
+  the scan still cannot count, for example because it stalled again: no count was offered, so
+  there is none to contradict.
+
+The comparison is made when you press, and trusting the folder is a separate request after it. A
+repository that lands in the folder in between, or at any time afterwards, is trusted too: a
+trusted folder covers whatever it holds, which is what trusting a folder means.
+
+The card
+never disables or blocks a dispatch: you can still send or shelve the task untrusted. A refusal
+from the daemon is shown inside the card. The routes are `GET /api/trust/repositories?path=`, which
+answers which grants already cover the repository and the folder it may offer, and
+`POST /api/trust/repositories`. Both expand `~` and resolve the path to the main checkout of the
+repository it belongs to, so a subdirectory or a linked worktree trusts the repository that owns
+it. They refuse a path that is not inside a repository and a checkout whose main checkout cannot be
+proven, such as one whose Git metadata was relocated outside `<root>/.git`, and the write also refuses every entry the broad-entry rule above refuses. When git
+cannot answer whether the path is a repository, both answer 503 and the write changes nothing. With the flag off both answer 404 and the **Grant it in Trust**
+link works as before.
+
+This is not **Trust repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds
+one repository at a time to the Workflows allowlist when a Claude Code session first starts in it.
+
 ## Mission Control MCP trust
 
 After installing the Mission Control MCP integration, open **Settings > Setup > Agent
-extensions** and use **Trust Mission Control in Claude Code** or **Trust Mission Control in
-Codex**. Each row reads the current user settings; viewing Setup never changes them.
+extensions** and use **Trust Mission Control in Claude Code**, **Trust Mission Control in
+Codex**, or (when `gemini-integration` is on) **Trust Mission Control in Gemini (Antigravity)**.
+Each row reads the current user settings; viewing Setup never changes them.
 
 - Claude Code adds `mcp__mission-control__*` to `permissions.allow` in
   `~/.claude/settings.json` (honoring `CLAUDE_CONFIG_DIR` and the installer's
@@ -538,15 +851,25 @@ Codex**. Each row reads the current user settings; viewing Setup never changes t
 - Codex sets `default_tools_approval_mode = "approve"` in the existing
   `[mcp_servers.mission-control]` table in `~/.codex/config.toml`, honoring `CODEX_HOME`.
   It requires an installed server registration and preserves per-tool overrides.
-- Gemini has no trust row. Gemini sessions run on the Antigravity CLI, which receives Mission
-  Control's server in each session it launches, so nothing is registered or trusted on the
-  machine (the retired `gemini-mcp-trust` row is no longer offered). A `mission-control` entry
-  an earlier build wrote into `~/.gemini/settings.json` is left untouched; remove it if you like.
+- Gemini (Antigravity) adds `mcp(mission-control/*)` to `permissions.allow` in
+  `~/.gemini/antigravity-cli/settings.json` (the `agy-mcp-trust` row, gated by
+  `gemini-integration`). Gemini sessions receive Mission Control's MCP server per session over
+  ACP, so no machine-wide MCP registration in `~/.gemini/config/mcp_config.json` is needed.
+  Antigravity parses `settings.json` as strict JSON (comments and trailing commas are refused as
+  Unknown and left untouched), evaluates rules as `Deny > Ask > Allow`, and leaves unrelated MCP
+  servers untouched. Because `agy acp` reads `settings.json` once at process startup, already-running
+  Gemini sessions must be restarted or resumed to pick up the change; newly launched sessions
+  (including launches using a private `--gemini-dir`, which links `antigravity-cli` back to
+  `~/.gemini/antigravity-cli`) apply it automatically. The retired `gemini-mcp-trust` row is not
+  reused, and any `mission-control` entry an earlier build wrote into `~/.gemini/settings.json`
+  is left untouched.
 
 These are server-specific defaults, including for auto mode. They do not change sandboxing,
-global approval policies, other MCP servers or explicit restrictions. Managed and project
-settings can take precedence. Restart agent sessions after applying the change. Ready means
-the user-level default is present, not that every effective policy permits every tool.
+global approval policies, other MCP servers, Mission Control's own authorization checks (such as
+`Control other sessions`), operator decision prompts (`request_input` and
+`request_plan_decisions`), or explicit restrictions. Managed and project settings can take
+precedence. Restart agent sessions after applying the change. Ready means the user-level default
+is present, not that every effective policy permits every tool.
 
 Repairs preserve comments and unrelated settings and keep the previous file in a private
 `<settings-file>.mission-migration-<id>/attempt-*/original` recovery copy. Repeating a
@@ -584,6 +907,26 @@ or no value, is the normal behavior.
 See [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for deadline
 recomputation, grace periods, and the destructive cleanup boundary.
 
+### Automatic worktree cleanup
+
+While the [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview)
+preview is on, **Settings > Worktrees > Automatic cleanup** stores `worktrees.automaticCleanup` in
+the same daemon-owned configuration:
+
+- `mode` is `on` (the default), `dry-run` or `off`.
+- `pauseRetention` is the operator's answer to whether Dry run and Off also pause task worktree
+  retention's returns. It starts `null`, unanswered, and `mode` cannot be `dry-run` or `off`
+  while it is: a write that would make it so is refused. `true` makes Dry run and Off select
+  report-only retention as well. `false` leaves retention on its own policy and its
+  `MISSION_WORKTREE_CLEANUP_PREVIEW` brake. `null` can be written back only while the mode is
+  `on`.
+- `holdDays` is how long a removed checkout or leftover stays in the holding area before it is purged. It
+  defaults to **3 days** and accepts whole days from **1 to 30**.
+
+A damaged stored value falls back to these defaults. The dashboard and `mission_settings` share
+validation and persistence. A patch that names one field keeps the others. The bounded run history
+behind the summary is operational state (`worktrees.sweep`) and is not part of a settings backup.
+
 ### Recovery diff retention
 
 **Settings > Worktrees > Recovery diffs** stores `worktrees.recoveryDiffRetentionDays` in the
@@ -593,7 +936,7 @@ restorable. It defaults to **14 days** and accepts whole days from **1 to 365**.
 `mission_settings` share its validation, persistence and access policy, the same as task worktree
 retention. Invalid writes are rejected without a change. A damaged stored value reads as 14. A
 change applies to recovery diffs saved afterwards: each saved diff keeps the expiry it was given.
-The panel shows the setting while the `managed-session-completion` preview is on.
+The panel shows the setting while `managed-session-completion` is on, as it is by default.
 
 ## Agent environment
 

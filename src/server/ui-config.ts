@@ -6,13 +6,14 @@ import {
   UI_CONFIG_DEFAULTS,
   UiConfigSchema,
 } from "@shared/protocol.ts";
-import type { UiConfig, UiConfigPatch, UiConfigView } from "@shared/protocol.ts";
+import type { NamePromptAnswer, UiConfig, UiConfigPatch, UiConfigView } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import type { SettingDescriptor } from "./settings-dispatcher.ts";
 import { SKINS, isSkinId, skinById, type SkinId } from "@shared/skins.ts";
 import { STATE_DIR } from "./config.ts";
 import { getAppConfig, setAppConfig } from "./db.ts";
+import { readUiConfigSeed } from "./ui-config-seed.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG, VOICE_INDICATORS_MAX, VOICE_UI_DEFAULTS, VoiceUiConfigSchema, type VoiceIndicatorId, type VoiceRevision } from "@shared/voice.ts";
 import { rememberWindowBackground, windowBackgroundPath } from "./window-background.ts";
@@ -120,10 +121,12 @@ function migrateGuidedTour(raw: unknown): unknown {
  * `migrateGuidedTour` reads, and it holds for the same reason - an older build cannot have
  * written a key this one invented.
  */
-function migrateAnnouncedTours(raw: unknown): unknown {
+function migrateOnboarding(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
   const stored = raw as Record<string, unknown>;
-  return "announcedTours" in stored ? raw : { ...stored, announcedTours: [] };
+  if ("announcedTours" in stored && "namePromptSeen" in stored) return raw;
+  // A saved record missing either acknowledgement predates that prompt.
+  return { announcedTours: [], namePromptSeen: false, ...stored };
 }
 
 /**
@@ -154,18 +157,20 @@ function persistUiConfig(config: UiConfig, stored: unknown, choosesSkin: boolean
 /** The current config, with schema defaults applied over whatever was stored. */
 export function getUiConfig(persistMigration = true): UiConfig {
   const stored = getAppConfig(CONFIG_ENTRY);
+  const seed = readUiConfigSeed(stored);
+  if (stored === undefined || seed) {
+    return UiConfigSchema.parse({ ...seed, namePromptSeen: !getAppConfig(APP_CONFIG_ENTRIES.predatesNamePrompt) });
+  }
   // `seedHiddenDisplayItems` is shared rather than written here, for the reason its own
   // comment gives: the browser's `localStorage` copy is what the FIRST PAINT reads, so a
   // migration only the daemon performed would show the item switched on for one frame and
   // then correct itself. Runs on the raw record, like the two above, so the absence of its
   // marker still means "written before this build".
-  const migrated = stored === undefined
-    ? {}
-    : seedHiddenDisplayItems(migrateAnnouncedTours(
-      migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
-    ));
+  const migrated = seedHiddenDisplayItems(migrateOnboarding(
+    migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
+  ));
   const config = UiConfigSchema.parse(migrated);
-  if (persistMigration && migrated !== stored && stored !== undefined) {
+  if (persistMigration && migrated !== stored) {
     persistUiConfig(config, stored, false);
   }
   return config;
@@ -179,7 +184,8 @@ export function getUiConfig(persistMigration = true): UiConfig {
  * would call that unset and let the dashboard adopt stale `localStorage` over it.
  */
 export function uiConfigView(): UiConfigView {
-  const configured = getAppConfig(CONFIG_ENTRY) !== undefined;
+  const stored = getAppConfig(CONFIG_ENTRY);
+  const configured = stored !== undefined && !readUiConfigSeed(stored);
   const config = getUiConfig();
   if (featureEnabled(VOICE_FLAG)) return { configured, config, voiceIndicatorVersion: voiceIndicatorVersion(config.voice) };
   // Behind its flag like every voice surface: with it off the response is the one an install
@@ -201,6 +207,21 @@ function withAnnouncementsAdded(current: UiConfig, patch: UiConfigPatch): UiConf
   return { ...patch, announcedTours: [...new Set([...current.announcedTours, ...patch.announcedTours])] };
 }
 
+/** The daemon is the sole writer. Keep this check and write synchronous so the first answer wins. */
+export function answerNamePrompt(answer: NamePromptAnswer): boolean {
+  if (getUiConfig(false).namePromptSeen) return false;
+  writeUiConfig({ ...answer, namePromptSeen: true });
+  return true;
+}
+
+type DaemonUiPatch = UiConfigPatch & Pick<UiConfig, "whatsNewSeen">;
+
+export function setUiConfig(patch: DaemonUiPatch): UiConfig {
+  // A full config can satisfy a partial TypeScript type even with extra fields.
+  if ("namePromptSeen" in patch) throw new Error("namePromptSeen is owned by the name prompt");
+  return writeUiConfig(patch.operatorName === undefined ? patch : { ...patch, namePromptSeen: true });
+}
+
 /**
  * Merge a patch over the current config, persist, and return the result.
  *
@@ -210,16 +231,26 @@ function withAnnouncementsAdded(current: UiConfig, patch: UiConfigPatch): UiConf
  * per-key would make a reset-to-default unexpressible - dropping an override is exactly
  * an absent key - and `resetAll` would silently do nothing.
  */
-export function setUiConfig(patch: UiConfigPatch): UiConfig {
+function writeUiConfig(patch: DaemonUiPatch & { namePromptSeen?: true }): UiConfig {
   // The stored schema reads an unknown skin as Default (a downgrade must still open), so the
   // merged parse below would quietly store Default for a bad id. Refuse it here instead, as
   // the route's patch schema does, so no caller can write a skin by accident.
   if (patch.skin !== undefined) SkinIdSchema.parse(patch.skin);
   const stored = getAppConfig(CONFIG_ENTRY);
   const current = getUiConfig();
+  if (patch.whatsNewSeen !== undefined) {
+    patch = { ...patch, whatsNewSeen: [...new Set([...(current.whatsNewSeen ?? []), ...patch.whatsNewSeen])] };
+  }
   patch = withAnnouncementsAdded(current, patch);
   const next = UiConfigSchema.parse({ ...current, ...patch });
-  persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);
+  // A dismissal can arrive before the browser has adopted its legacy preferences.
+  // Keep just the history until the first actual preference write.
+  const history = readUiConfigSeed(patch);
+  if (history && (stored === undefined || readUiConfigSeed(stored))) {
+    setAppConfig(CONFIG_ENTRY, history);
+  } else {
+    persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);
+  }
   if (patch.voice) {
     voiceIndicatorVersion(next.voice, true);
     for (const listener of indicatorListeners) {
@@ -243,7 +274,7 @@ export function setUiConfig(patch: UiConfigPatch): UiConfig {
 
 /**
  * Give the Inbox's Reports category the old "Agent reports are listed in the inbox" switch's
- * value, once, the first time the `inbox-title-bar` preview is seen on: an operator who had turned
+ * value, once, the first time the `inbox-title-bar` flag is seen on: an operator who had turned
  * reports out of the inbox keeps them out. Run in the daemon, at launch and on every feature-flag
  * change, so every window reads one answer. Returns whether it wrote anything; a record already
  * seeded, or a flag that is off, is left alone.

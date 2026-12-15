@@ -83,6 +83,35 @@ older build with no precomputed run identity can still bind once when a child in
 inside a projected provider worktree. A discovered child can confirm a matching prebound identity,
 but cannot replace it with a different run.
 
+## Filling Dispatch by voice
+
+With [Voice form fill](voice.md#voice-form-fill-preview) enabled, say “Dispatch” outside
+an editor. You can continue with the task in the same breath. Dispatch identifies a resumed
+draft and fills **Repo**, **Task**, **Kind** (also called “ship type”) and explicitly spoken
+**Labels**. Say “label it auth” to add a new label. Only indexed primary repositories are
+offered. Additional repositories, attachments and advanced controls stay manual.
+
+A request like “Dispatch fix login in demo repo using GPT Sol 6.2 at high effort” also
+sets **Model** and **Effort**. Dispatch looks up the spoken name in the same catalog as
+the Model picker and selects the compatible agent when the match is unique. Include
+the harness in the request if it offers a model also available on another harness,
+for example “GPT 5.6 Sol on Codex”. Effort must be available for the model that will
+launch. Follow up with “actually use medium effort” to change only **Effort**. Say
+“clear the model override” or “clear the effort override” to restore that field's default.
+
+**Check Model** or **Check Effort** means Dispatch needs clarification. A rejected
+model-and-effort pair leaves both selections in place and marks both for clarification.
+Repeat the pair to correct both together. If a highlighted field blocks a voice send,
+say the correction or edit the field in the retained draft, then send again. Manual
+changes take precedence over a reply already in flight.
+See [Sending Dispatch by voice](voice.md#sending-dispatch-by-voice) for the spoken commands
+and countdown.
+
+If Dispatch attempts a task write and cannot confirm its outcome, it keeps the draft and
+disables resubmission. Check Fleet and the backlog for the original task before clearing
+the draft. A confirmed refusal leaves the draft available to retry.
+Voice fill remains scoped to the ordinary single-task draft.
+
 ## The guided pass
 
 The form has eight controls, and for most dispatches five of them are already right. Guided
@@ -200,7 +229,7 @@ A [resident](residents.md) takes its Persona from its profile and never from thi
 
 ## A call sign for the task
 
-With the **Voice addressing** preview on, **Advanced** also offers a **Call sign**: a short name
+With the **Voice addressing** flag on (the default), **Advanced** also offers a **Call sign**: a short name
 you can say to address the task's session by [voice](voice.md#spoken-names). It is optional, 1 to
 40 characters, and every kind offers it. Under the field, the sentence you would say ("**Alice,**
 check the build") sits above a four-step meter that loses a step for each warning: an everyday
@@ -578,7 +607,9 @@ no list and no scan has answered yet.
 
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,
-**Settings → Trust**, **Standing instructions**, and **Task sources**.
+**Standing instructions**, and **Task sources**. **Settings → Trust** has its own list, with the
+picker's name matching and labels; when that list refreshes is described under
+[Trust](skills-and-settings.md#trust-who-may-act-in-which-repository).
 
 Each row is the checkout's **directory name**, not its path: every repo under one workspace
 root shares a long leading prefix, and a list of paths as narrow as the field ellipsizes away
@@ -1085,9 +1116,9 @@ dispatches a Backlog kind, or a chat a Recurring Mission filed, again as the sam
 failure, and **Report bug** on every failure except a report session's own (see below). The
 top bar counts open failures as **N did not start**, and a toast appears the moment one
 happens; it goes away as soon as its failure is dismissed or answered. With the
-`inbox-launch-failures` preview on, each open failure is also a row in the attention inbox that
+`inbox-launch-failures` flag on (the default), each open failure is also a row in the attention inbox that
 says what Mission Control will do next, and **N did not start** opens the inbox on it (see
-[Did not start (preview)](attention-and-alerts.md#did-not-start-preview)). Dismissing answers the
+[Did not start](attention-and-alerts.md#did-not-start)). Dismissing answers the
 failure without erasing it: the task keeps its reason. A failure also clears itself when the
 same work later starts - for a resident, a launch of the same profile, whatever it is named now
 and however many other profiles share its name; for anything else, the same kind, repository
@@ -1275,8 +1306,14 @@ poll can change several rows together, and announcing every affected row would c
 Only the persisted launch-error recovery message retains the notification position's
 `role="status"`; **Manage trust** stays outside any live region.
 
-**Every repository needs its own grant.** A multi-repo task stays withheld until its primary
-and every attached repository are covered by the allowlist. A task waiting on a prerequisite
+**Every repository needs to be covered.** A multi-repo task stays withheld until its primary
+and every attached repository are covered by the allowlist. A repository's own grant covers it,
+and so does a [trusted folder](configuration.md#trusted-folders) that holds it. A new install
+usually trusts its existing default indexed directories, so a task in a repository under `~/code`
+is not withheld there once `~/code` is trusted. That holds only when the folder was seeded or you
+trusted it yourself: no folder is seeded when `MISSION_WORKSPACE_DIRS` sets the index, when a
+first-run flag seed switches Trusted folders off, or for a default the trusted-folder checks
+refuse (see [the defaults](configuration.md#defaults-on-a-new-install-and-on-an-upgrade)). A task waiting on a prerequisite
 still shows the trust warning beside `after X`, because finishing that prerequisite cannot
 grant repository access. A parked task keeps `autopilot will skip this`, and a backlog task
 carrying a launch error keeps its retry reason; those more specific task-local explanations
@@ -1285,9 +1322,15 @@ queue-level condition explained by Foreman's controls rather than repeated on ev
 
 The notice changes no launch policy. **Manual launch still works**, using the same existing
 button or task editor path, and the notice itself grants nothing. **Manage trust** closes the
-open backlog surface and deep-links to **Settings → Trust**, which remains the only editor and
-confirmation surface for repository grants. Once every missing Foreman cell is granted, the
-normal config update removes all affected notices without a page reload.
+open backlog surface and deep-links to **Settings → Trust**, the full editor for repository
+grants, where every grant can be reviewed, changed or removed. Once every missing Foreman cell is
+granted, the normal config update removes all affected notices without a page reload. With
+[Trusted folders](configuration.md#trusted-folders) on (the default), two shortcuts grant trust
+without leaving the surface you are on: when you dispatch a task that autopilot would hold for
+this reason, the Dispatch form's [trust card](configuration.md#fixing-trust-from-dispatch) offers
+**Trust ~/x (N repositories)** and **Trust only this repository** in place before you file it,
+and an upgraded install's one-time Setup card offers its default folders. Both write the same
+allowlist entries Trust shows, and Trust is where they are changed or removed later.
 
 ### Resolve a stopped dependency
 
@@ -1437,9 +1480,13 @@ with no layout change and no stylesheet edit. The master toggle sits above them 
 each supported harness's declared auto-mode posture. Claude's terminal launch carries
 `--permission-mode auto`, while its embedded driver applies the same mode directly. Codex's
 embedded driver applies **Approve for me** through app-server; a terminal launch uses
-Codex's own widened-sandbox launch treatment instead. Claude's terminal mode is on the
-launch argv, not typed in afterwards, so it holds even when a fresh worktree's folder-trust
-dialog is still covering the session's mode-line footer.
+Codex's own widened-sandbox launch treatment instead. Gemini's embedded driver requests
+Antigravity's **Auto** approval mode before sending the first prompt. If Antigravity
+doesn't offer Auto or refuses it, Mission Control can continue in the existing, more
+restrictive mode and reports the reason when the first turn settles. With the toggle off,
+Gemini keeps Antigravity's own starting mode. Bypass permissions is a separate launch option.
+Claude's terminal launch sets the mode in its arguments, so it applies even when a fresh
+worktree's folder-trust dialog covers the session's mode-line footer.
 
 ### Default model
 

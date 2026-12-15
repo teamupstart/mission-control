@@ -44,6 +44,7 @@ const { ActionBar } = await import("../src/web/components/ActionBar.tsx");
 const { setBinding, resetAll, formatChord } = await import("../src/web/lib/keybindings.ts");
 const { updateUiConfig } = await import("../src/web/lib/uiConfig.ts");
 const { mkSession } = await import("./helpers/session-fixture.ts");
+const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
 
 /** Every keycap the markup prints, in order. */
 function keycaps(html: string): string[] {
@@ -51,15 +52,20 @@ function keycaps(html: string): string[] {
     .map((m) => m[1] ?? "");
 }
 
+// `managed-session-completion` is on by default, and it offers a session that is not bound to its
+// task Kill alone until it enrolls. These renders draw the end actions with it switched off;
+// its own end actions are covered by complete-kill-modal-render.test.ts.
+const MANAGED_COMPLETION_OFF = { enableAll: false, overrides: { "managed-session-completion": false } };
+
 function actionBar(): string {
-  return renderToStaticMarkup(
+  return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: MANAGED_COMPLETION_OFF },
     createElement(ActionBar, {
       session: mkSession({ task: null }),
       onRequeue: () => {},
       onReset: () => {},
       onComplete: () => {},
       onKill: () => {},
-    }),
+    })),
   );
 }
 

@@ -53,6 +53,7 @@ export interface ResidentSessionMark extends ResidentChipMark {
   readOnlyMenu?: boolean;
   /** What its fallback chip says, when the run is on its fallback. Absent or null on its primary. */
   fallback?: ResidentRunSummary["fallback"];
+  fallbackProblem?: string;
 }
 
 /**
@@ -203,6 +204,7 @@ export function residentSessionMark(
     controlOtherSessions: run.settings.authority.controlOtherSessions,
     ...(residentSessionMenuScope(run.settings.authority) === "read" ? { readOnlyMenu: true } : {}),
     fallback: run.fallback,
+    ...(run.fallbackProblem && { fallbackProblem: run.fallbackProblem }),
   };
 }
 

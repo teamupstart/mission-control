@@ -31,6 +31,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { BUNDLE_COPY_ARGUMENTS } from "./app-bundle-swap.mjs";
+import { resumeService, suspendService } from "./launchd-service.mjs";
 import { readMigrationJson, validateMigrationPlan, updateMigrationReceipt, runMigration, recoverMigration, readMigrationJournal } from "./install-migration.mjs";
 import { migrationRuntimePorts } from "./migration-runtime.mjs";
 import { fileURLToPath } from "node:url";
@@ -43,6 +44,8 @@ import {
 export const UPDATE_OUTCOME_SCHEMA = 1;
 const PARENT_EXIT_TIMEOUT_MS = 120_000;
 const PARENT_POLL_MS = 250;
+/** The most often the progress dialog is redrawn for a changed text. */
+export const PROGRESS_REDRAW_MS = 2000;
 
 /**
  * How long the build may take before it is treated as hung.
@@ -205,6 +208,7 @@ export function realApplyOperations(
   logPath,
   installTimeoutMs = INSTALL_TIMEOUT_MS,
   displayProgress = showUpdateProgress,
+  clock = {now: Date.now, setTimeout, clearTimeout},
 ) {
   const mac = realMacAppOps(dirname(logPath));
   let closeProgress = null;
@@ -214,15 +218,32 @@ export function realApplyOperations(
   let lastWaiting = '';
   let requestPath = null;
   let requestPoll = null;
+  // Every redraw closes the native dialog and opens a new one, so a text that changes often would flash it. A
+  // changed text redraws at most once per PROGRESS_REDRAW_MS and the dialog always ends on the latest text. A
+  // person's own request to see progress (`revealProgress`) is never delayed.
+  let lastDraw = Number.NEGATIVE_INFINITY;
+  let redrawTimer = null;
+  const cancelRedraw = () => { if (redrawTimer !== null) { clock.clearTimeout(redrawTimer); redrawTimer = null; } };
   const revealProgress = () => {
+    cancelRedraw();
     closeProgress?.();
     progressHidden = false;
+    lastDraw = clock.now();
     closeProgress = displayProgress(progressMessage, undefined, () => { progressHidden = true; });
+  };
+  const scheduleRedraw = () => {
+    const wait = lastDraw + PROGRESS_REDRAW_MS - clock.now();
+    if (wait <= 0) { revealProgress(); return; }
+    // One pending redraw reads the latest text when it fires, so later changes need no second timer.
+    if (redrawTimer === null) {
+      redrawTimer = clock.setTimeout(() => { redrawTimer = null; if (!progressHidden && closeProgress) revealProgress(); }, wait);
+      redrawTimer.unref?.();
+    }
   };
   const progress = (message, nonce) => {
     if (message !== progressMessage) {
       progressMessage = message;
-      if (!progressHidden) revealProgress();
+      if (!progressHidden) scheduleRedraw();
     }
     if (nonce && !requestPath) {
       requestPath = updateProgressRequestPath(dirname(logPath), nonce);
@@ -236,7 +257,9 @@ export function realApplyOperations(
     return () => {
       if (requestPoll) { clearInterval(requestPoll); requestPoll = null; }
       if (requestPath) { rmSync(requestPath, {force: true}); requestPath = null; }
-      closeProgress?.(); closeProgress = null; progressMessage = ""; progressHidden = false;
+      // A redraw still pending when progress closes must never reopen it.
+      cancelRedraw();
+      closeProgress?.(); closeProgress = null; progressMessage = ""; progressHidden = false; lastDraw = Number.NEGATIVE_INFINITY;
     };
   };
   const log = (line) => {
@@ -358,6 +381,27 @@ export function realApplyOperations(
     bundleCommit: bundleSourceCommit,
     lock: realHelperLockOperations(),
     launch: (appPath, nonce) => openAppForRelaunch(appPath, nonce),
+    // The background service runs from inside the bundle, so it must be gone before the swap and back
+    // after it, or after a rollback. Neither may ever fail an update: a person without the service
+    // sees nothing, and one whose service cannot restart can run `mctl service restart`.
+    suspendService: async () => {
+      try {
+        const failures = [];
+        const labels = await suspendService({ home: process.env.HOME, failures });
+        for (const failed of failures) log(`the background service job ${failed.label} did not stop: ${failed.message}`);
+        return labels;
+      }
+      catch (error) { log(`could not stop the background service: ${error?.message ?? error}`); return []; }
+    },
+    resumeService: async (labels, appPath) => {
+      if (!labels?.length) return;
+      try {
+        // The jobs follow the app: when the installed bundle's binary is not the one a plist names, the plist is
+        // rewritten for it, keeping the port and state home it already had.
+        const resumed = await resumeService({ home: process.env.HOME, labels, appPath });
+        for (const failed of resumed.failures ?? []) log(`could not restart the background service job ${failed.label}: ${failed.message}`);
+      } catch (error) { log(`could not restart the background service: ${error?.message ?? error}`); }
+    },
     log,
   };
 }
@@ -375,7 +419,7 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     // from MCP env settings in a second, unbounded temp handoff after it is consumed.
     const privateManifest = join(dirname(dirname(fileURLToPath(import.meta.url))), "migration-plan.json");
     if (resolve(args.migrationPlan) === privateManifest) rmSync(privateManifest, {force: true});
-    const ports = ops.migrationPorts?.(handoff) ?? migrationRuntimePorts(handoff);
+    const ports = ops.migrationPorts?.(handoff) ?? migrationRuntimePorts({...handoff, log: ops.log});
     ops.setProcessOwners?.(handoff.processOwners);
     const stopTarget = ports.stopTarget;
     ports.stopTarget = async (journal) => {
@@ -406,6 +450,10 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
       // bundle - see `inspectAppLaunches` for why that matters to the readiness window.
       await waitForSource();
       await ops.preflightAll([plan.source, plan.target]);
+    };
+    // The transaction stops the background service between the two: its jobs run from inside the bundle and
+    // launchd keeps them alive, so this wait cannot succeed while they run.
+    ports.waitForBundle = async () => {
       await ops.waitForBundle(plan.source);
       await ops.waitForBundle(plan.target);
       await ops.preflightAll([plan.source, plan.target]);
@@ -433,6 +481,7 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
   let heldEntry = null;
   let launchAttempted = false;
   let swapAttempted = false;
+  let suspendedService = [];
   const launchNonce = randomBytes(16).toString("hex");
 
   const record = (outcome) => writeOutcome(outcomePath, outcome);
@@ -464,6 +513,9 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     if (swapAttempted) {
       try {
         if (launchAttempted) await ops.stopLaunch(args.appPath, launchNonce);
+        // A service resumed from the new bundle would hold it open; stop it again before the rollback.
+        const again = (await ops.suspendService?.()) ?? [];
+        if (!suspendedService.length) suspendedService = again;
         await ops.waitForBundle(args.appPath);
         await ops.preflight(args.appPath);
       } catch (error) {
@@ -529,6 +581,9 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     } catch (launchError) {
       ops.log(`could not relaunch the working app: ${launchError?.message ?? launchError}`);
     }
+    // Whatever bundle is installed now (the restored one after a rollback, the untouched one otherwise)
+    // gets its background service back.
+    if (recoverySafe) await ops.resumeService?.(suspendedService, args.appPath);
     return { ok: false, message };
   };
 
@@ -578,6 +633,7 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     await ops.preflight(args.appPath);
     if (parent) await migrationRuntimePorts({parent, port: 1}).waitForParent();
     else await ops.waitForParent(args.parentPid);
+    suspendedService = (await ops.suspendService?.()) ?? [];
     await ops.waitForBundle(args.appPath);
     await ops.preflight(args.appPath);
     if (!ops.exists(args.appPath)) throw new Error("the installed app is missing before the update");
@@ -603,6 +659,8 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
     if (alpha && ops.bundleCommit?.(args.appPath) !== args.targetTag) {
       throw new Error("The installed app does not match the requested main commit.");
     }
+    // The new bundle is in place: its service comes back before the app does, so the app attaches to it.
+    await ops.resumeService?.(suspendedService, args.appPath);
     await ops.prepareLaunch(args.appPath);
     for (let attempt = 0; attempt < 2; attempt++) {
       await ops.preflight(args.appPath);
@@ -615,7 +673,11 @@ export async function runApplyUpdate(args, ops = realApplyOperations(args.logPat
         ops.log(`launch attempt ${attempt + 1} failed: ${error?.message ?? error}`);
         if (attempt === 1) throw error;
         await ops.stopLaunch(args.appPath, launchNonce);
+        // The service resumed from this bundle holds it open, so the wait below would run out its 120 seconds.
+        const again = (await ops.suspendService?.()) ?? [];
+        if (!suspendedService.length) suspendedService = again;
         await ops.waitForBundle(args.appPath);
+        await ops.resumeService?.(suspendedService, args.appPath);
         await ops.prepareLaunch(args.appPath);
       }
     }

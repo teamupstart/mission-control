@@ -115,7 +115,7 @@ test("Remind me later releases the agent, parks the question in the inbox and co
 
   // Snoozed from the attention inbox, the queue an operator drains across sessions.
   const inbox = await openInbox(dashboard, "to answer");
-  await inbox.getByRole("button", { name: "Remind me later…" }).click();
+  await inbox.getByRole("button", { name: "Remind me later", exact: true }).click();
   const sheet = inbox.getByRole("group", { name: "Remind me later" });
   await expect(sheet).toBeVisible();
   await sheet.getByRole("radio", { name: "2 hours" }).check();
@@ -161,6 +161,10 @@ test("Remind me later releases the agent, parks the question in the inbox and co
   const parked = dashboard.locator(".console-detail").getByRole("note", { name: `Snoozed: ${QUESTION}` });
   await expect(parked).toBeVisible();
   await expect(parked).toContainText('meanwhile: go with "eslint" for now');
+  // A short line stays on one row beside the clock (it once wrapped when the row was shared).
+  const line = (await parked.locator(".review-snoozed-line").boundingBox())!;
+  const lineHeight = await parked.locator(".review-snoozed-line").evaluate((el) => parseFloat(getComputedStyle(el).lineHeight) || 18);
+  expect(line.height).toBeLessThan(lineHeight * 1.5);
   // Drawn in the "not now" blue, never the gold of a question still owed.
   const byline = parked.getByText("Snoozed", { exact: true });
   expect(await byline.evaluate((el) => {
@@ -172,6 +176,8 @@ test("Remind me later releases the agent, parks the question in the inbox and co
     return same;
   })).toBe(true);
   await capture(dashboard.locator(".console-detail"), "conversation-snoozed", dashboard);
+  // The entry on its own, for a like-for-like look beside the plan form's (`04b-snoozed-entry`).
+  await capture(parked, "conversation-snoozed-entry", dashboard);
 
   // The snoozed segment opens the same inbox, where Answer now brings it back as a reminder.
   const again = await openInbox(dashboard, "snoozed");
@@ -189,7 +195,7 @@ test("Remind me later releases the agent, parks the question in the inbox and co
   // The answer settles it; the agent hears it as a message, since its call already returned.
   await again.getByRole("radio", { name: /eslint/ }).check();
   await again.getByRole("button", { name: /^Submit/ }).click();
-  await expect(again.getByText("Nothing to answer")).toBeVisible();
+  await expect(again).toBeHidden();
   expect(await agentWait(daemon, id)).toMatchObject({ status: "answered" });
 });
 
@@ -202,16 +208,16 @@ test("an open-ended question can be held, and a card request_input did not raise
   const dialog = await openReview(dashboard);
   const plainCard = dialog.locator("section.review", { hasText: "Confirm the public issue text" });
   const openCard = dialog.locator("section.review", { hasText: "What should the release notes call this?" });
-  await expect(plainCard.getByRole("button", { name: "Remind me later…" })).toHaveCount(0);
+  await expect(plainCard.getByRole("button", { name: "Remind me later", exact: true })).toHaveCount(0);
 
   await openCard.getByPlaceholder("Your answer…").fill("half a thought");
-  await openCard.getByRole("button", { name: "Remind me later…" }).click();
+  await openCard.getByRole("button", { name: "Remind me later", exact: true }).click();
   const sheet = openCard.getByRole("group", { name: "Remind me later" });
   await capture(dialog, "modal-sheet", dashboard);
   // Back returns to the answer form with what was typed; reopening works as before.
   await sheet.getByRole("button", { name: "Back" }).click();
   await expect(openCard.getByPlaceholder("Your answer…")).toHaveValue("half a thought");
-  await openCard.getByRole("button", { name: "Remind me later…" }).click();
+  await openCard.getByRole("button", { name: "Remind me later", exact: true }).click();
   // No options to carry on with: best judgment or hold.
   await expect(sheet.getByRole("radio", { name: /^Go with/ })).toHaveCount(0);
   await sheet.getByRole("radio", { name: "15 minutes" }).check();

@@ -130,7 +130,7 @@ export function SessionTile({
   /**
    * Open what this session is asking, from its ask flags (`review`, `N questions open`). The
    * caller decides where: the Inbox on the session's first pending item under the
-   * `inbox-title-bar` preview, the session's review queue without it. Absent, the flags are labels.
+   * `inbox-title-bar` flag, the session's review queue without it. Absent, the flags are labels.
    */
   onOpenAsks?: () => void;
   onComplete?: () => void;
@@ -528,7 +528,7 @@ export function SessionTile({
 
       {/* The menu's popover is portalled, and React still bubbles a portal's clicks through
           this tree, so without the stop every menu action would also open the session. */}
-      <ResidentFallbackChip fallback={resident?.fallback} />
+      <ResidentFallbackChip fallback={resident?.fallback} problem={resident?.fallbackProblem} />
       {resident?.loop && <span className="resident-card-loop">
         <ResidentLoopStatusLine loop={resident.loop} session={session} />
         <span className="resident-card-loop-menu" role="presentation" onClick={(event) => event.stopPropagation()}>

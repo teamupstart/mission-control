@@ -1297,3 +1297,25 @@ test("cleanup preserves an evicted scout's prompt trail without admitting a live
   });
   assert.equal(h.registry.getTask(task.id), undefined);
 });
+
+test("deleting an aged-out assigned scout cannot archive later work in its former session", async () => {
+  const h = harness();
+  const tree = makeWorktree();
+  const task = mkScout({ status: "failed", repoRoot: tree.repoRoot, updatedAt: 1 });
+  const session = bindSession(h, task, tree.worktreePath);
+
+  for (let index = 0; index <= 50; index++) {
+    h.registry.upsertTask(baseTask({ id: `newer-outcome-${index}`, status: "done", updatedAt: Date.now() }));
+  }
+  assert.equal(h.registry.getTask(task.id), undefined);
+  assert.equal(getTask(task.id)?.sessionId, session.id);
+
+  // Nobody assigned another task to this session. The operator used it for unrelated work
+  // after the scout stopped, so the old task still carries its session id.
+  const reportDir = mkdirp(join(tree.worktreePath, "docs/reports/later"));
+  writeFileSync(join(reportDir, "report.html"), validReportHtml());
+
+  assert.deepEqual(await h.tasks.remove(task.id), { ok: true });
+  assert.equal(getTask(task.id), undefined);
+  assert.deepEqual(new ArchiveCaptureStore(db).forTask(task.id), []);
+});

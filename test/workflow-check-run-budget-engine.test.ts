@@ -26,6 +26,7 @@ import type {
   WorkflowCheckSlot,
   WorkflowCommandView,
   WorkflowContextSnapshot,
+  WorkflowJudgeRepairPolicy,
 } from "../src/shared/workflow.ts";
 import { emptyWorkflowCommandView } from "../src/shared/workflow.ts";
 import { gitIn, seedGitHistory } from "./helpers/git-fixture.ts";
@@ -154,6 +155,7 @@ function seedSubmission(
   id: string,
   maxRepairRounds = 5,
   graph: PublishedWorkflowGraph = budgetGraph,
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy,
 ): InstanceType<typeof WorkflowStore> {
   seedVersion(id, graph);
   const store = new WorkflowStore();
@@ -169,6 +171,7 @@ function seedSubmission(
     triggerMode: "manual",
     deliveryMode: "preview",
     maxRepairRounds,
+    judgeRepairPolicy,
     now: 1,
   });
   store.createInitialSubmission(
@@ -860,6 +863,9 @@ test("CodeRabbit retries when the lease settles before its withheld result reach
   }
 });
 
+// These fixtures exhaust the Command allowance while the judge continues reviewing.
+const longCommandBudgetJudgePolicy: WorkflowJudgeRepairPolicy = { maxRounds: 20, exhaustion: "skip" };
+
 test("CodeRabbit returns the allowance after hand-back failure and skips only after ten charged executions", { timeout: 300_000 }, async (t) => {
   const root = realpathSync(mkdtempSync(join(home, "coderabbit-engine-")));
   const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -869,7 +875,7 @@ test("CodeRabbit returns the allowance after hand-back failure and skips only af
   git("checkout", "-qb", "feature"); writeFileSync(join(root, "file"), "changed"); git("commit", "-qam", "change");
   const graph: PublishedWorkflowGraph = { ...budgetGraph, nodes: budgetGraph.nodes.map((node) => node.kind === "check" ? { ...node, slot: "coderabbit" } : node) };
   const id = "coderabbit-ten";
-  const store = seedSubmission(id, 20, graph);
+  const store = seedSubmission(id, 20, graph, longCommandBudgetJudgePolicy);
   openDb().prepare("UPDATE workflow_bindings SET session_cwd = ?, session_repo_root = ? WHERE id = ?").run(root, root, `binding-${id}`);
   const yaml = { source: ".coderabbit.yaml" as const, digest: "a".repeat(64), enabled: true, state: "enabled" as const, diagnostic: "enabled" };
   const capture = (submissionId: string) => {
@@ -972,7 +978,7 @@ for (const maxRuns of [10, 2, 3]) test(
     ],
   };
   const id = `coderabbit-budget-${maxRuns}`;
-  const store = seedSubmission(id, 20, graph);
+  const store = seedSubmission(id, 20, graph, longCommandBudgetJudgePolicy);
   openDb().prepare("UPDATE workflow_bindings SET session_cwd = ?, session_repo_root = ? WHERE id = ?").run(root, root, `binding-${id}`);
   const yaml = { source: ".coderabbit.yaml" as const, digest: "a".repeat(64), enabled: true, state: "enabled" as const, diagnostic: "enabled" };
   const capture = (submissionId: string, description = "Original PR description") => {
@@ -1616,6 +1622,11 @@ test("a CodeRabbit disconnect during a host sleep keeps its incomplete review fo
   assert.equal(kept?.review?.status, "incomplete");
   assert.equal(kept?.review?.diagnostic, "WebSocket closed");
   assert.equal(store.hostSuspendedAttempts(submissionId, "gate"), 1);
+  // The engine stopped with the retry still waiting. Every test shares this database, and the
+  // next engine to start resumes a due retry, so leave none: an earlier copy of this one was
+  // picked up by the following test's engine and ran its check runner a fifth time.
+  assert.ok(store.cancelRun(`run-${id}`, "test finished"));
+  assert.equal(store.latestAttemptForNode(submissionId, "gate")?.state, "cancelled");
 });
 
 test("a check runner that throws during a host sleep is retried without spending an attempt", async () => {

@@ -44,8 +44,10 @@ every egress guard the read path applies applies here unchanged.
 
 ## Voice routing
 
-With the `voice` preview on, a spoken sentence that names alone cannot settle goes to one model
-step ([Voice addressing](voice.md#the-model-step)). Each model asked receives the spoken sentence
+Voice is available by default. Ambiguous speech stays local for manual selection until you
+explicitly turn on **Voice addressing** or choose [Allow model routing](voice.md#the-model-step).
+This applies to both key providers and the signed-in routing job, including after an upgrade.
+Each model asked receives the spoken sentence
 as text. To resolve an unclear name, it receives the candidate names and compares their sound.
 Task titles and resident descriptions stay out of the request. To distinguish a split from a
 mention, it receives the first and later names and the location of the later name in the
@@ -53,18 +55,18 @@ sentence when available. For a spoken answer to a card, it receives the card que
 offered option labels and any option details. Session transcripts and files stay out of these
 requests. Audio stays with the listener.
 
-- **A decision model** (OpenAI Decisions or Jev) receives it over HTTPS when one is in use. **A
-  key in the environment is enough**: with **Settings → Voice → Decision model** on Automatic,
-  `OPENAI_API_KEY` or `TYPESAFE_API_KEY` in the daemon's environment switches it on with no other
-  step, which is how an organization enables it with one variable. Settings names the provider in
+- **A decision model** (OpenAI Decisions or Jev) receives it over HTTPS when one is in use.
+  After opt-in, **Automatic** can use `OPENAI_API_KEY` or `TYPESAFE_API_KEY` from the
+  daemon's environment if neither key was saved in Settings. Settings names the provider in
   use and says what is sent to it, so a key picked up from the environment is not hidden. Choose
   **Off** there to stop it; nothing is sent to either provider while it is Off, whatever keys
   exist. A provider chosen by name is only ever sent its own key. The daemon rejects HTTP
   redirects from the provider or its configured gateway. A gateway must use HTTPS unless its
   address is loopback, where plain HTTP is allowed for a local stand-in. Gateway URLs may include
   a path prefix. Query strings and fragments are rejected.
-- **The `voice-routing` job** runs on the provider the agents use, through the CLI already logged
-  in on this machine, the same way every background job does, with tools disabled.
+- **The `voice-routing` job** can use signed-in Codex with tools disabled after opt-in,
+  including when there is no key, **Decision model** is **Off**, or the key provider fails.
+  Turn **Voice addressing** off in **Feature flags > Advanced** to stop both paths and Voice.
 
 ### Saved voice decision keys
 
@@ -187,12 +189,15 @@ as task creation, dispatch and deletion, without a **Control other sessions** gr
 
 The per-session **Control other sessions** grant is opt-in and held by the Registry for the
 current daemon run. Its identity includes the process, native conversation id, working
-directory, work episode and task. Exactly three things create a grant, and each is a trusted
-click in the desktop dashboard: the session's own control menu, **Accept** on the session's own
+directory, work episode and task. Exactly four things create a grant. Three are trusted clicks in
+the desktop dashboard: the session's own control menu, **Accept** on the session's own
 ask for control (see [Session control requests](#session-control-requests)), and the **Launch**
 click for a resident profile whose pinned revision turns **Control other sessions** on (see
-[Resident launch grants](#resident-launch-grants)). Dispatch defaults, a launch from any other
-surface and session-control tools cannot create one; a tool can only ask. Resetting or
+[Resident launch grants](#resident-launch-grants)). The fourth is the operator's explicit
+`mctl resident start --control-sessions` for such a profile, which needs the machine token and
+the headless-mode preview (see [Resident launch grants](#resident-launch-grants)). Dispatch
+defaults, a launch from any other surface and session-control tools cannot create one; a tool can
+only ask. Resetting or
 replacing that identity revokes it.
 
 Copilot, the built-in guide, never holds a session-control grant. Its supervisor launches it,
@@ -200,7 +205,8 @@ never a desktop click, and its profile turns **Control other sessions** off. The
 every session-control tool from Copilot's session with `copilot_tool_not_allowed`, including
 `request_session_control`, so it cannot even ask. Copilot can still act on tasks, schedules and
 settings when you ask, but never on a daily wake. See [Acting for you](copilot.md#acting-for-you).
-On Claude Code its harness's own tools are removed. On its Codex fallback they stay, inside a
+On Claude Code its harness's own tools are removed, except tool search (`ToolSearch`), which only
+loads the definitions of its connector tools on demand and is refused on a daily wake. On its Codex fallback they stay, inside a
 read-only sandbox with no network and no approvals, which the launch checks before Copilot's first
 turn. A shell there can read the machine token but cannot reach the daemon with it. Codex's tools
 that reach outside a sandbox by design, such as the browser, computer use, apps, plugins and web
@@ -269,7 +275,16 @@ its own. It lets the operator's **Launch** or **Restart on new profile** click i
 app give a resident run the grant above. Restart authorizes the replacement launch, never
 copies the old run's grant.
 
-An [automatic model fallback or return](residents.md#model-fallback-preview) continues the same
+`mctl resident start <profile> --control-sessions` is the command-line equivalent of that click and
+is the only other way to give a launch the grant. It takes two keys together: the profile's pinned
+revision must allow control, and this launch must pass the flag. The daemon refuses a flag on a
+profile that does not allow it before it reserves a run, and no default, config value or
+environment variable stands in for the flag. The grant is applied and recorded exactly like a
+consumed click, consumes no desktop click, and the run records which surface granted it (`cli` or
+`desktop`), so an audit can tell them apart. A launch without the flag starts without control even
+when the profile allows it.
+
+An [automatic model fallback or return](residents.md#model-fallback) continues the same
 authorized work on the same revision. A daemon-only reservation links the two runs. A request
 id, profile preference or previous audit entry grants nothing. On restart, a legacy
 reservation without a handoff record cannot transfer a grant or authorize closure
@@ -350,7 +365,7 @@ the session, conversation and directory against the stored SDK session before
 allowing a return without that text.
 Copilot never participates in grant transfer.
 
-Ordinary automatic moves require [compatible sandbox and approval controls](residents.md#model-fallback-preview)
+Ordinary automatic moves require [compatible sandbox and approval controls](residents.md#model-fallback)
 on both harnesses. The original primary keeps its native policy on launch and resume.
 For launch-time fallback from signed-out Claude Code, the daemon opens a temporary
 CLI query without a prompt, tools, hooks or MCP servers. It supplies no sandbox
@@ -368,6 +383,10 @@ The live driver must confirm the policy before a move and again at takeover. Cod
 access and on-request automatic review. Claude Code must run in auto mode with command
 sandboxing required, no unsandboxed fallback and an empty network allowlist. A missing
 Claude Code settings report or a merged sandbox override fails the check.
+The write roots may appear in any order. Each additional workspace and the
+resident state directory must still appear explicitly. The Console and daemon
+log report sandbox and permission checks separately, without copying rule
+contents or raw SDK errors into the refusal.
 The daemon refreshes Claude's live permission rules and workspace directories
 before dispatch and at takeover. Claude must report every tool approval supplied by Mission Control
 and the denial of `AskUserQuestion` that routes questions to the attention inbox.
@@ -377,11 +396,19 @@ apply to command execution. External MCP servers retain their separately authori
 
 The replacement has fresh session credentials. Pinned server definitions and their secret
 values stay in daemon storage under the new run. Scoped launchers receive single-use tickets
-for that run, server and start. Native logins, all-native configurations and untranslatable
-tool policies block a move. Custom servers must authorize the destination harness.
+for that run, server and start. A pinned server that requires a native login or uses
+untranslatable tool policies blocks a move. In **All native sources (not pinned)** mode, each
+harness loads its own native configuration and logins. Only the scoped custom snapshot travels
+with the resident. The Inbox report explains that connectors, tools, logins and access may
+differ. Custom servers must authorize the destination harness in either mode.
 
-Copilot's Codex fallback cannot check connector calls on wakes. Its active MCP snapshot
-is empty. The daemon stores the pinned Claude Code definitions and secrets separately
+Copilot, Sidekick and Agent Shepherd default to all native sources. Copilot's Claude Code
+hook denies connector calls and tool search on daily wakes. Its Codex fallback cannot check connector calls
+before they run, so its active MCP snapshot is empty on every turn. Only the restricted
+Mission Control server receives per-tool launch approvals. Command approvals stay at
+`never`, and the daemon enforces Copilot's tool and wake restrictions on every call.
+Claude Code reloads native sources on return. The daemon stores selected custom servers
+(or the pinned set) and their secrets separately
 under a return-only key, outside the run IDs used for ticket issuance and redemption.
 The same backup redaction and end-of-run cleanup apply. A return checks the saved set
 and custom server eligibility before issuing fresh process credentials. A missing or

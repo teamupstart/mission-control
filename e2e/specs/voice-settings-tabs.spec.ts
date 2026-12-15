@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { enableVoice } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // Settings > Voice, organised as the operator-selected "Tabs by job" design: the mode line stays
 // above five tabs (Listening, Names & routing, Spoken replies, On screen, Recently heard), each
@@ -72,6 +72,7 @@ test("each Voice tab holds one job's controls, below a status line every tab sha
   await openVoiceTab(page, "Spoken replies");
   const replies = panel(page, "Spoken replies");
   await expect(replies.getByRole("region", { name: "Spoken replies" }).getByRole("combobox", { name: "Voice" })).toBeVisible();
+  await openSpokenRepliesSection(page, "Answers");
   const planForms = replies.getByRole("checkbox", { name: "Plan forms by voice" });
   await expect(planForms).toBeChecked();
   await planForms.uncheck();
@@ -90,7 +91,7 @@ test("each Voice tab holds one job's controls, below a status line every tab sha
   await capture(page, "recently-heard");
 
   // A change made on one tab is still there after visiting the others.
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await expect(page.getByRole("checkbox", { name: "Plan forms by voice" })).not.toBeChecked();
 });
 
@@ -114,6 +115,43 @@ test("arrow keys move between Voice tabs and wrap at the ends", async ({ dashboa
   await expect(panel(page, "Listening")).toBeVisible();
 });
 
+test("Speech speed defaults to 25% faster and saves both keyboard endpoints", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  await page.goto(daemon.baseURL + "/#/settings/voice");
+  await page.keyboard.press("Meta+k");
+  await page.getByRole("combobox", { name: "Search everything" }).fill("speech speed");
+  await page.getByRole("option", { name: /^Speech speed, setting/ }).click();
+  await expect(tab(page, "Spoken replies")).toHaveAttribute("aria-selected", "true");
+
+  const replies = panel(page, "Spoken replies");
+  const slider = replies.getByRole("slider", { name: "Speech speed" });
+  await expect(slider).toHaveValue("25");
+  await expect(replies.getByText("25% faster")).toBeVisible();
+  await expect(slider).toHaveAccessibleDescription("Applies to Mission Control voices. Apple voices use their usual speed.");
+  await capture(page, "speech-speed-default");
+
+  const savedSpeed = async () => {
+    const response = await page.request.get(daemon.baseURL + "/api/voice/config");
+    return (await response.json()).config.speech.speedIncrease;
+  };
+  // The slider stays disabled until the daemon's voice config has loaded, and a key pressed on a
+  // disabled range is dropped, which a loaded machine exposed. Press it only once it takes input.
+  await expect(slider).toBeEnabled();
+  await slider.press("End");
+  await expect(slider).toHaveValue("100");
+  await expect(slider).toHaveAttribute("aria-valuetext", "100% faster");
+  await expect.poll(savedSpeed).toBe(100);
+
+  await expect(slider).toBeEnabled();
+  await slider.press("Home");
+  await expect(slider).toHaveValue("0");
+  await expect(replies.getByText("0% (Normal)")).toBeVisible();
+  await expect.poll(savedSpeed).toBe(0);
+  await page.reload();
+  await openVoiceTab(page, "Spoken replies");
+  await expect(slider).toHaveValue("0");
+});
+
 test("a settings search result opens the Voice tab that holds its control and flashes it", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
   await page.goto(daemon.baseURL + "/#/settings/voice");
@@ -127,6 +165,7 @@ test("a settings search result opens the Voice tab that holds its control and fl
 
   await search("Plan forms by voice", /^Plan forms by voice, setting/);
   await expect(tab(page, "Spoken replies")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tablist", { name: "Spoken replies sections" }).getByRole("tab", { name: "Answers" })).toHaveAttribute("aria-selected", "true");
   const planForms = page.locator('[data-anchor="voice/plan-forms"]');
   await expect(planForms).toBeVisible();
   await expect(planForms).toHaveClass(/settings-flash/);
@@ -159,7 +198,7 @@ test("a settings search result opens the Voice tab that holds its control and fl
   await expect(tab(page, "Names & routing")).toHaveAttribute("aria-selected", "true");
 });
 
-test("Push-to-talk disables the Listening controls only Always-on uses, and says why", async ({ dashboard: page, daemon }) => {
+test("Push-to-talk explains which controls apply to Always-on", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
   await page.goto(daemon.baseURL + "/#/settings/voice");
   const listening = panel(page, "Listening");
@@ -171,7 +210,7 @@ test("Push-to-talk disables the Listening controls only Always-on uses, and says
   await expect(ending.getByRole("combobox", { name: "Cancel window" })).toBeEnabled();
   await expect(ending.getByRole("textbox", { name: "Separator word" })).toBeDisabled();
   await expect(ending.locator('[data-anchor="voice/separator"]')).toContainText("Applies to Always-on listening. In Push-to-talk the word is ordinary speech.");
-  await expect(listening.getByRole("checkbox", { name: "Auto-mute on calls" })).toBeDisabled();
+  await expect(listening.getByRole("checkbox", { name: "Auto-mute on calls" })).toBeEnabled();
   await expect(listening.locator('[data-anchor="voice/auto-mute"]')).toContainText("Applies to Always-on listening.");
   await expect(listening.locator('[data-anchor="voice/hotkey"]')).toContainText("Push-to-talk hotkey");
   await capture(page, "listening-push-to-talk");

@@ -14,7 +14,8 @@ export async function api(daemon: DaemonHandle, path: string, body?: unknown, me
     headers: { "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  expect(response.ok, `${path}: ${response.status}`).toBe(true);
+  // The refusal's body says why; a bare status leaves a 409 undiagnosable from the report.
+  expect(response.ok, `${path}: ${response.status}${response.ok ? "" : ` ${await response.clone().text()}`}`).toBe(true);
   return response.json();
 }
 

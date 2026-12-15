@@ -10,7 +10,7 @@ import { expect, test } from "../fixtures/test.ts";
 
 // A dispatch that did not start was a task error, a toast and a top bar figure: nothing in the
 // attention inbox said why, how often, or what Mission Control would do about it. Under the
-// `inbox-launch-failures` preview each open failure is a Did not start row. This fails a real
+// `inbox-launch-failures` flag each open failure is a Did not start row. This fails a real
 // dispatch at a real boundary - the fixture repository's origin points at a path that does not
 // exist, so the daemon's own `git fetch origin` refuses it - and follows it into the inbox and
 // back out through the launch failure's own Dismiss. Every agent is the fake: no model tokens.

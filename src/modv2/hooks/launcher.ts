@@ -1,14 +1,20 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, PromptBox, RenderElement } from "claude-code";
-import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import type { HomeDispatchLaunchContextSection, HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import type { ChipSlot } from "@shared/headless-shortcuts.ts";
 import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
-import type { DaemonResult } from "../../mod/client.ts";
+import { fetchWorkerLaunchContext, type DaemonResult } from "../../mod/client.ts";
+import { readLaunchContextNow, recordWorkerSession } from "./launch-band.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
-import { CHIP_BUSY, CHIP_TAKEN, PICKER_BLOCKED, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
-import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, openPickerPane, pickerBlockedByDraft, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
+import { CHIP_BUSY, CHIP_TAKEN, PICKER_BLOCKED, PICKER_FAILED, PICKER_TITLE, chordHint, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type ChipControls, type LauncherElements, type PickerField } from "./launcher-draw.ts";
+import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, kindEdit, openPickerPane, pickerBlockedByDraft, slotEdit, step, takesPromptText, type ChipChoices, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
+import { EMPTY_CARD_STATE, cardModel, cardStateOf, drawCard, withCall, withProposal, withToggled, type CallRecord, type CardElements, type ProposalRecord } from "./launcher-card.ts";
+import { SLOT_LABEL, cycledValue, slotViews } from "./launcher-slots.ts";
+import { claimConfirmTarget, registerConfirmTarget } from "./confirm-target.ts";
+import { readBoundChords } from "./shortcuts.ts";
 import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, type ChipFacts, type Filed, type RefusalAudience } from "./launcher-routes.ts";
 import {
   LAUNCHER_TOOL,
@@ -19,8 +25,11 @@ import {
   confirmRefusal,
   confirmationText,
   isPersonReply,
+  proposalAfterWork,
   proposalFrom,
+  proposalRepo,
   resolveAfterWork,
+  resolveLaunchPick,
   type PendingProposal,
   type SubmittedPrompt,
 } from "./launcher-tool.ts";
@@ -35,6 +44,9 @@ import {
 
 /** Bumped on every change, so the band and the picker redraw. */
 const launcherAtom = atom({ plugin: "mission-controller", key: "launcher" } as const, 0, { shape: "launcher-1" });
+
+/** What the `start_dispatch` rows know: proposals by code, calls by id, and which briefs are open. */
+const cardAtom = atom({ plugin: "mission-controller", key: "dispatch-card" } as const, EMPTY_CARD_STATE, { shape: "dispatch-card-1" });
 
 export const PICKER_PANE_ID = "mission-controller-task";
 /** Said when a chip's description holds an attached image, which Mission Control cannot take. */
@@ -76,11 +88,21 @@ const rows = launcherMenuRows();
 let toolRegistered = false;
 /** The daemon's latest answer: the flag is on. The tool stays registered for the session, but only works while this holds. */
 let toolEnabled = false;
+/** The daemon's latest answer: the tool-call card preview is on. Off, every row draws as Claude Code does. */
+let cardEnabled = false;
+/** The daemon's latest answer: Headless mode is on, so the chip's hint names the chords. */
+let keysOn = false;
+/** The chords the person bound, read once a chip needs them; `null` until then. */
+let boundChordMap: ReadonlyMap<string, string> | null = null;
 /** The text the launcher put in the box itself (`/mission-dispatch {kind} {words}`, a restored refusal): Enter files it even when it reads as a slash command. */
 let prefilled: string | null = null;
 /** Claude's latest `start_dispatch` proposal, until it is confirmed or replaced. */
 let pending: PendingProposal | null = null;
 let proposals = 0;
+// A proposal made by another tool takes the confirmation target: the person's next yes is for that one only.
+registerConfirmTarget("task", () => {
+  pending = null;
+});
 let waitTimer: { cancel: () => void } | null = null;
 let pickerOpen = false;
 /**
@@ -125,6 +147,8 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   factsFailedKind = null;
   pending = null;
   prefilled = null;
+  keysOn = false;
+  boundChordMap = null;
   await syncPicker($);
 }
 
@@ -133,7 +157,13 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   if (!wiring) return;
   repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
   outsideRepo = !answer.repoRoot;
+  const wasEnabled = toolEnabled;
   toolEnabled = answer.launcherMenu === true;
+  // A row already on screen redraws, so a band read earlier goes away when Headless mode is turned off.
+  if (wasEnabled !== toolEnabled) $.ui.invalidate("ui.render");
+  cardEnabled = answer.dispatchCard === true;
+  keysOn = answer.keyboardShortcuts === true;
+  if (!keysOn) boundChordMap = null;
   // The preview was turned off under an open menu or chip: they close, so Enter cannot file a task. The
   // description stays in the box (a chip's draft is dropped, the words are the person's to keep); a
   // filing already under way finishes.
@@ -170,7 +200,8 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
         break;
       case "fillPrompt":
         prefilled = effect.text.trim();
-        void restorePrompt($, effect.text);
+        // Awaited: a refusal about the repository opens Task details at once, which lifts the box's text out.
+        await restorePrompt($, effect.text);
         break;
       case "clearPrompt":
         void clearPromptIf($, effect.text);
@@ -184,15 +215,38 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
     }
   }
   ensureFacts($);
+  ensureChords($);
   await syncPicker($);
   await redraw($);
+}
+
+/** Reads the person's bound chords once a chip is up with Headless mode on, for the hint's chord line. */
+function ensureChords($: EngineInterface): void {
+  if (!keysOn || boundChordMap !== null || state.phase !== "chip") return;
+  const mine = generation;
+  boundChordMap = new Map();
+  void readBoundChords($).then(async (chords) => {
+    if (mine !== generation) return;
+    boundChordMap = chords;
+    await redraw($);
+  }).catch(() => undefined);
+}
+
+/** The agent the open chip shows, which a chosen model is pinned to. */
+function shownAgent(): TaskProposal["agent"] {
+  return state.phase === "chip" ? slotViews(state.task, facts).agent.current as TaskProposal["agent"] : null;
+}
+
+/** The three slots as the chip stands now, for the keys. */
+function chipChoices(): ChipChoices | undefined {
+  return state.phase === "chip" ? slotViews(state.task, facts) : undefined;
 }
 
 /**
  * Files the task through `fetcher` and tells the state machine how it went: the one path the menu chip
  * and Claude's confirm share. Returns the line, or `null` when the session changed before the daemon answered.
  */
-async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined, audience: RefusalAudience): Promise<string | null> {
+async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined, audience: RefusalAudience, settled?: (ok: boolean, started: boolean, workerSessionId?: string) => void): Promise<string | null> {
   const mine = generation;
   const progressed = (line: string): void => {
     if (mine === generation) void launcherEvent($, { type: "progress", line });
@@ -204,9 +258,10 @@ async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session
     line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
   }));
   if (mine !== generation) return null;
+  settled?.(filed.ok, filed.ok && filed.started, filed.ok ? filed.workerSessionId : undefined);
   await launcherEvent($, filed.ok
     ? { type: "filed", line: filed.line }
-    : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }) });
+    : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }), ...(filed.repo ? { repo: true as const } : {}) });
   return filed.line;
 }
 
@@ -335,8 +390,18 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
     const highlight = Math.min(state.highlight, rows.length - 1);
     return drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
   }
-  if (state.phase === "chip" || state.phase === "filing") return drawChip(ui, state, facts, repoName, parked?.text ?? null) as RenderElement;
+  if (state.phase === "chip" || state.phase === "filing") return drawChip(ui, state, facts, repoName, parked?.text ?? null, chipControls($)) as RenderElement;
   return null;
+}
+
+/** What the chip's slots do when pressed, and the chord line its hint ends with. */
+function chipControls($: EngineInterface): ChipControls {
+  return {
+    chords: keysOn && boundChordMap ? chordHint(boundChordMap) : null,
+    onFocus: (target) => void launcherEvent($, { type: "focus", target }),
+    onOpenMore: () => void launcherEvent($, { type: "openPicker" }),
+    onPickModel: (value) => void launcherEvent($, slotEdit("model", value, shownAgent())),
+  };
 }
 
 /** The picker pane's tree, or `null` when the picker is not up. */
@@ -346,7 +411,7 @@ export async function renderLauncherPicker($: EngineInterface, ui: LauncherEleme
   const kinds = rows.flatMap((row) => (row.id === "kind" ? [{ value: row.kind, label: row.label }] : []));
   const fields = pickerFields(state.task, facts, kinds);
   const typed = repoEntryFor(state.task, facts, outsideRepo);
-  return drawPicker(ui, fields, (field, value) => void launcherEdit($, field, value), typed) as RenderElement;
+  return drawPicker(ui, fields, (field, value) => void launcherEdit($, field, value), typed, state.pickerOn ?? null) as RenderElement;
 }
 
 async function launcherEdit($: EngineInterface, field: PickerField["key"], value: string): Promise<void> {
@@ -354,14 +419,13 @@ async function launcherEdit($: EngineInterface, field: PickerField["key"], value
   switch (field) {
     case "kind": {
       const kind = rows.find((row) => row.id === "kind" && row.kind === value);
-      if (kind?.id === "kind") await launcherEvent($, { type: "edit", change: { kind: kind.kind } });
+      if (kind?.id !== "kind") return;
+      await launcherEvent($, { type: "edit", change: kindEdit(state.task, kind.kind, shownAgent()) });
       return;
     }
     case "repo":
       // An emptied typed field gives the repository back to the daemon to resolve.
       return launcherEvent($, { type: "edit", change: { repo: value === "" ? null : value } });
-    case "afterWork":
-      return launcherEvent($, { type: "edit", change: { afterWork: value } });
     case "when":
       return launcherEvent($, { type: "edit", change: { when: value === "backlog" ? "backlog" : "now" } });
   }
@@ -369,7 +433,7 @@ async function launcherEdit($: EngineInterface, field: PickerField["key"], value
 
 /** Whether the launcher takes a key pressed at the prompt. Answers within the engine's 50 ms. */
 export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boolean> {
-  const decision = decideKey(state, e, rows);
+  const decision = decideKey(state, e, rows, chipChoices());
   if (!decision) return false;
   if (decision.whenPromptEmpty) {
     const typed = (await $.prompt.read()).text;
@@ -396,6 +460,21 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
   }
   if (event) await launcherEvent($, event);
   return decision.take;
+}
+
+/**
+ * The `ctrl+x a`, `ctrl+x m` and `ctrl+x w` chords: cycle the open chip's Agent, Model or After work
+ * one choice on, from the prompt, wrapping at the end. Returns the line to toast when it cannot, or
+ * `null` once it has cycled. A chip that is filing, or has Task details open, is left alone.
+ */
+export async function cycleChipSlot($: EngineInterface, slot: ChipSlot): Promise<string | null> {
+  if (state.phase !== "chip") return state.phase === "filing" ? LAUNCHER_BUSY : "Open a task first: ctrl+x d, then pick a kind.";
+  if (state.picker) return "Close Task details first, then cycle again.";
+  const view = slotViews(state.task, facts)[slot];
+  const next = cycledValue(view, 1);
+  if (next === null) return view.reason ? `${SLOT_LABEL[slot]} has one choice: ${view.shown} (${view.reason}).` : `${SLOT_LABEL[slot]} has one choice: ${view.shown}.`;
+  await launcherEvent($, slotEdit(slot, next, shownAgent()));
+  return null;
 }
 
 /**
@@ -436,13 +515,13 @@ export async function headlessRefusal(): Promise<string | null> {
 
 /**
  * `/mission-dispatch` opening the menu, or a kind's chip, at any point in the session. The flag is
- * read fresh from a registration first, because flags apply live: with `modv2-launcher` off the
+ * read fresh from a registration first, because flags apply live: with Headless mode off the
  * person is told so and nothing is drawn. Returns the line to show, or `null` once the launcher is up.
  */
 export async function summonLauncher(
   $: EngineInterface,
   request: { kind?: TaskKind; words?: string },
-  /** `/mission-control-dispatch` is behind Headless mode alone, so it skips the `modv2-launcher` check. */
+  /** `/mission-control-dispatch` skips the flag check: an older daemon answers `launcherMenu` from a flag of its own. */
   options: { requireLauncherFlag?: boolean } = {},
 ): Promise<string | null> {
   if (!wiring) return LAUNCHER_UNAVAILABLE;
@@ -490,40 +569,127 @@ export async function launcherTool($: EngineInterface, input: Record<string, unk
   if (!wiring) return TOOL_UNAVAILABLE;
   if (!toolEnabled) return TOOL_OFF;
   const code = confirmCodeFrom(input);
-  return code === undefined ? proposeTask($, wiring, input) : confirmTask($, wiring, code);
+  const run = code === undefined ? await proposeTask($, wiring, input) : await confirmTask($, wiring, code);
+  await recordCall($, input, run.call, run.proposal);
+  // A started task is recorded even when the daemon named no session, so it is still the newest one.
+  if (run.call.type === "confirmed" && run.call.ok && run.call.started) {
+    await recordWorker($, input, run.workerSessionId ?? "");
+    // Read what was added while the call is still running, so the row's first completed draw has its band.
+    if (run.workerSessionId) await readLaunchContextNow($, run.workerSessionId, (id) => workerLaunchSections($, id));
+  }
+  return run.text;
 }
 
-async function proposeTask($: EngineInterface, current: LauncherWiring, input: Record<string, unknown>): Promise<string> {
+/** What one call answered, and what the transcript row needs to know about it. */
+interface ToolRun {
+  text: string;
+  call: CallRecord;
+  proposal?: { code: string; record: ProposalRecord };
+  /** The started task's worker session, as the daemon named it in the confirm result. */
+  workerSessionId?: string;
+}
+
+const refusedRun = (text: string): ToolRun => ({ text, call: { type: "refused", line: text } });
+
+/**
+ * Notes the call for its transcript row: display only, so a failure here never reaches the call. Kept
+ * only while the card preview is on, so with it off nothing is recorded and no row changes.
+ */
+async function recordCall($: EngineInterface, input: Record<string, unknown>, call: CallRecord, proposal: ToolRun["proposal"]): Promise<void> {
+  const id = typeof input.tool_use_id === "string" ? input.tool_use_id : "";
+  if (!cardEnabled || id === "") return;
+  await update($, cardAtom, (stored) => {
+    const card = cardStateOf(stored);
+    return withCall(proposal ? withProposal(card, proposal.code, proposal.record) : card, id, call);
+  }).catch(() => undefined);
+}
+
+/** Notes which worker session a started task got, for the "Added by Mission Control" band under its row. Display only. */
+async function recordWorker($: EngineInterface, input: Record<string, unknown>, workerSessionId: string): Promise<void> {
+  await recordWorkerSession($, typeof input.tool_use_id === "string" ? input.tool_use_id : "", workerSessionId);
+}
+
+/**
+ * What Mission Control added to a worker's launch, as the daemon read it for this home session, or
+ * `null` when it cannot be read (no session wired, the daemon down, a refusal, an answer this build
+ * cannot parse). The band then adds nothing.
+ */
+export async function workerLaunchSections($: EngineInterface, workerSessionId: string): Promise<HomeDispatchLaunchContextSection[] | null> {
+  if (!wiring) return null;
+  const fetcher = await createDaemonFetcher($);
+  const reply = await fetchWorkerLaunchContext(fetcher, { workerSessionId, sessionId: wiring.session.sessionId });
+  return reply.kind === "ok" ? reply.value.sections : null;
+}
+
+async function proposeTask($: EngineInterface, current: LauncherWiring, input: Record<string, unknown>): Promise<ToolRun> {
   const proposal = proposalFrom(input);
-  if (!proposal) return NEEDS_BRIEF;
+  if (!proposal) return refusedRun(NEEDS_BRIEF);
   const fetcher = await createDaemonFetcher($);
   const offered = await fetchChipFacts(fetcher, current.session, proposal.kind).catch(() => null);
-  if (offered === null) return OPTIONS_UNAVAILABLE;
+  if (offered === null) return refusedRun(OPTIONS_UNAVAILABLE);
   const resolved = resolveAfterWork(input.afterWork, proposal.kind, offered);
-  if ("refusal" in resolved) return resolved.refusal;
-  const task: TaskProposal = { ...proposal, afterWork: resolved.afterWork };
+  if ("refusal" in resolved) return refusedRun(resolved.refusal);
+  // Agent and model are checked here, in the first call, against what the chip offers.
+  const pick = resolveLaunchPick(input.agent, input.model, offered);
+  if ("refusal" in pick) return refusedRun(pick.refusal);
+  const task: TaskProposal = { ...proposal, afterWork: resolved.afterWork, ...(pick.agent ? { agent: pick.agent } : {}), ...(pick.model ? { model: pick.model } : {}) };
   proposals += 1;
   // A new proposal replaces the last: only the latest code files, and only after a reply to it.
   pending = { code: `mc-${proposals}`, task, replied: false };
-  return confirmationText(task, offered, repoName, pending.code);
+  claimConfirmTarget("task");
+  const text = confirmationText(task, offered, repoName, pending.code);
+  const record: ProposalRecord = { kind: task.kind, title: task.title ?? null, intent: task.when, repo: proposalRepo(task, offered, repoName), afterWork: proposalAfterWork(task, offered) };
+  return { text, call: { type: "proposed", code: pending.code }, proposal: { code: pending.code, record } };
 }
 
-async function confirmTask($: EngineInterface, current: LauncherWiring, code: string): Promise<string> {
+async function confirmTask($: EngineInterface, current: LauncherWiring, code: string): Promise<ToolRun> {
   const refused = confirmRefusal(pending, code);
-  if (refused !== null) return refused;
-  if (chipOwnsKeys(state)) return TOOL_BUSY;
+  if (refused !== null) return refusedRun(refused);
+  if (chipOwnsKeys(state)) return refusedRun(TOOL_BUSY);
   const task = pending!.task;
-  if (task.repo === null && outsideRepo) return NEEDS_REPO_TOOL_LINE;
+  if (task.repo === null && outsideRepo) return refusedRun(NEEDS_REPO_TOOL_LINE);
   // The proposal was made while the preview was on; whether it still is is the daemon's to say now.
   const live = await previewState(current);
-  if (live === "off") return TOOL_OFF;
-  if (live === "unknown") return PREVIEW_UNCONFIRMED_TOOL;
-  if (pending === null || pending.code !== code) return CONFIRM_UNKNOWN_AFTER_CHECK;
+  if (live === "off") return refusedRun(TOOL_OFF);
+  if (live === "unknown") return refusedRun(PREVIEW_UNCONFIRMED_TOOL);
+  if (pending === null || pending.code !== code) return refusedRun(CONFIRM_UNKNOWN_AFTER_CHECK);
   pending = null;
   const mine = generation;
   await launcherEvent($, { type: "toolFiling", task });
   const fetcher = await createDaemonFetcher($);
   // The session may have ended while the fetcher was made: nothing is filed for a session that is gone.
-  if (mine !== generation) return TOOL_ENDED;
-  return (await fileAndReport($, fetcher, current.session, task, task.words ?? "", undefined, "tool")) ?? TOOL_ENDED;
+  if (mine !== generation) return refusedRun(TOOL_ENDED);
+  let ok = false;
+  let started = false;
+  let workerSessionId: string | undefined;
+  const line = await fileAndReport($, fetcher, current.session, task, task.words ?? "", undefined, "tool", (filed, wasStarted, worker) => {
+    ok = filed;
+    started = wasStarted;
+    workerSessionId = worker;
+  });
+  return line === null ? refusedRun(TOOL_ENDED) : { text: line, call: { type: "confirmed", code, ok, started, line }, ...(workerSessionId ? { workerSessionId } : {}) };
+}
+
+/** The preview is on: `start_dispatch` rows draw as a card. */
+export function launcherCardOn(): boolean {
+  return cardEnabled;
+}
+
+/**
+ * A `start_dispatch` row as a card, or `null` to draw it as Claude Code does: the preview is off, the
+ * row is drawn in full (ctrl+o, `--verbose`), or what it holds is not what the card reads.
+ */
+export async function renderToolCard($: EngineInterface, ui: CardElements, row: ToolCardRow): Promise<RenderElement | null> {
+  if (!cardEnabled) return null;
+  const card = cardStateOf(await read($, cardAtom));
+  const model = cardModel(row, card);
+  if (model === null) return null;
+  return drawCard(ui, model, card.open.includes(row.toolUseId), () => void toggleCard($, row.toolUseId)) as RenderElement;
+}
+
+/** The row parts the card reads, as `ToolUse` gives them. */
+export type ToolCardRow = Parameters<typeof cardModel>[0];
+
+async function toggleCard($: EngineInterface, toolUseId: string): Promise<void> {
+  await update($, cardAtom, (stored) => withToggled(cardStateOf(stored), toolUseId));
 }

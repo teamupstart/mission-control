@@ -88,11 +88,12 @@ test("Ctrl+C keeps an interrupted Codex session idle after late child activity",
 
   await composer.fill(HELD_TURN);
   await composer.press("Enter");
-  await expect(card).toContainText("working");
+  // The intent instructions in the transcript also contain the word "working".
+  const badge = card.locator("span.badge").first();
+  await expect(badge).toHaveText("working");
 
   await composer.focus();
   await composer.press(INTERRUPT);
-  const badge = card.locator("span.badge").first();
   await expect(badge).toHaveText("idle", { timeout: WELL_BEFORE_THE_TURN_WOULD_END });
   await expect(
     card.locator(".turn-user:not(.pending-turn)").getByText(INTERRUPTED_MARKER, { exact: true }),
@@ -158,7 +159,8 @@ test("Ctrl+C stops the turn, drops the queue, and leaves the cursor in the compo
   await expect(
     card.locator(".turn-user:not(.pending-turn)").getByText(HELD_TURN, { exact: true }),
   ).toBeVisible();
-  await expect(card).toContainText("working");
+  const badge = card.locator("span.badge").first();
+  await expect(badge).toHaveText("working");
 
   // And queue one behind it. `sendWhenIdle` only ever delivers to an idle driver, so while
   // the held turn runs this row sits in Mission Control's own durable outbox - which is the
@@ -185,7 +187,6 @@ test("Ctrl+C stops the turn, drops the queue, and leaves the cursor in the compo
   await composer.focus();
   await composer.press(INTERRUPT);
 
-  const badge = card.locator("span.badge").first();
   try {
     await expect(badge).toHaveText("interrupting", {
       timeout: WELL_BEFORE_THE_TURN_WOULD_END,
@@ -251,7 +252,8 @@ test("Ctrl+C over a selection copies instead of stopping the agent", async ({
 
   const turn = card.locator(".turn-user:not(.pending-turn)").getByText(HELD_TURN, { exact: true });
   await expect(turn).toBeVisible();
-  await expect(card).toContainText("working");
+  const badge = card.locator("span.badge").first();
+  await expect(badge).toHaveText("working");
 
   // Leave the composer, so the keypress arrives on the read-only path. This is the case the
   // typing guard does NOT cover and the one a bypass-local selection check would break.
@@ -309,7 +311,7 @@ test("Ctrl+C over a selection copies instead of stopping the agent", async ({
   // something never became false, and a web-first assertion would poll happily past the
   // point where the held turn ends on its own and report that as a pass.
   await dashboard.waitForTimeout(1_000);
-  await expect(card).toContainText("working");
+  expect(await badge.textContent()).toBe("working");
 
   // The positive control, on the same page and the same key: drop the selection and press
   // again. Without it this spec would pass just as well against a build where ⌃C did nothing
@@ -323,7 +325,7 @@ test("Ctrl+C over a selection copies instead of stopping the agent", async ({
       { message: "with nothing selected the chord belongs to the agent" },
     )
     .toBe(true);
-  await expect(card).not.toContainText("working", {
+  await expect(badge).toHaveText("idle", {
     timeout: WELL_BEFORE_THE_TURN_WOULD_END,
   });
 });

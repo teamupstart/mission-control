@@ -138,6 +138,9 @@ test("the sheet lists every shortcut with its chord, slots as one row, and leads
   assert.deepEqual(rows.map((r) => r.replace(/\s+/g, " ")), [
     "⌃x i Open, close, or back to list",
     "⌃x d Open the dispatch launcher",
+    "⌃x a Cycle the task's agent",
+    "⌃x m Cycle the task's model",
+    "⌃x w Cycle the task's After work",
     "⌃x 1 … ⌃x 9 Open running session 1 to 9",
     "⌃x r 1 … ⌃x r 9 Open resident chat 1 to 9",
     "⌃x ] Next session or resident",

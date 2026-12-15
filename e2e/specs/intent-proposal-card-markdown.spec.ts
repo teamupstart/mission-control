@@ -120,7 +120,6 @@ async function expectRenderedMessage(page: Page, card: Locator): Promise<Locator
 }
 
 async function startInboxSession(dashboard: Page, daemon: DaemonHandle, current: string) {
-  await setFlag(dashboard, daemon, "editable-intent", true);
   await setFlag(dashboard, daemon, "inbox-title-bar", true);
   const id = await dispatch(dashboard, daemon, current);
   await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
@@ -330,7 +329,6 @@ test("Advanced reveals both full intents and Keep declines the proposal from a n
 
 test("a subagent hand-back files no intent card, and reopening the Inbox exposes the saved Markdown edit", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1400, height: 900 });
-  await setFlag(dashboard, daemon, "editable-intent", true);
   await setFlag(dashboard, daemon, "inbox-title-bar", true);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);
   const session = (await api<Array<{ id: string; agentSessionId: string | null; cwd: string }>>(daemon, "/api/sessions"))
@@ -416,7 +414,6 @@ test("a subagent hand-back files no intent card, and reopening the Inbox exposes
 
 test("the Review modal renders the same card's Markdown, and Keep current intent still answers it", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1400, height: 900 });
-  await setFlag(dashboard, daemon, "editable-intent", true);
   // With the title-bar Inbox off, the Intent tab's banner opens the card in the Review modal.
   await setFlag(dashboard, daemon, "inbox-title-bar", false);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);

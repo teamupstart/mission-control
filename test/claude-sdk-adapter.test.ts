@@ -26,6 +26,8 @@ import type {
 } from "../src/server/harness/claude/sdk-types.ts";
 import type { SdkEvent } from "../src/server/harness/types.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
+import { ResidentWorkspaceError } from "../src/server/harness/resident-workspace.ts";
+import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 
 // What is at stake: this adapter is the only thing standing between the vendor's message
 // stream and every surface in the app. If a permission callback is projected wrongly, a
@@ -417,11 +419,15 @@ test("secondary worktrees reach the driver as additionalDirectories, and only wh
 });
 
 test("a launch's built-in tool list reaches the driver as tools, and an ordinary launch keeps the default set", async () => {
-  // A system resident (Copilot) launches with no built-ins: `tools: []` compiles to `--tools ""`,
-  // which removes Bash, file edits, web fetches, subagents and skills from the model.
+  // A system resident (Copilot) launches with tool search alone: `--tools ToolSearch` removes Bash,
+  // file edits, web fetches, subagents and skills from the model, and keeps its connectors deferred.
   const system = fakeDeps();
-  await claudeSdkSpec(system.deps).launch(launchOpts({ builtinTools: [] }));
-  assert.deepEqual((await system.started).options.tools, []);
+  await claudeSdkSpec(system.deps).launch(launchOpts({ builtinTools: ["ToolSearch"] }));
+  const systemOptions = (await system.started).options;
+  assert.deepEqual(systemOptions.tools, ["ToolSearch"]);
+  // Its own Mission tools stay in the prompt rather than behind tool search, which a wake refuses.
+  const systemMission = systemOptions.mcpServers?.["mission-control"] as { alwaysLoad?: boolean } | undefined;
+  assert.equal(systemMission?.alwaysLoad, true);
 
   const named = fakeDeps();
   await claudeSdkSpec(named.deps).launch(launchOpts({ builtinTools: ["Read"] }));
@@ -430,7 +436,11 @@ test("a launch's built-in tool list reaches the driver as tools, and an ordinary
   // Absent, not empty, on every other launch: an empty list would strip every session's tools.
   const plain = fakeDeps();
   await claudeSdkSpec(plain.deps).launch(launchOpts());
-  assert.equal("tools" in (await plain.started).options, false);
+  const plainOptions = (await plain.started).options;
+  assert.equal("tools" in plainOptions, false);
+  const plainMission = plainOptions.mcpServers?.["mission-control"] as Record<string, unknown> | undefined;
+  assert.ok(plainMission);
+  assert.equal("alwaysLoad" in plainMission, false);
 });
 
 test("a session skill folder rides additionalDirectories after the worktrees, and nothing changes without one", async () => {
@@ -2473,6 +2483,28 @@ test("a launch's per-call refusal is a PreToolUse deny, before any allow rule; w
   assert.deepEqual(await plainHooks.PreToolUse![0]!.hooks[0]!({ tool_name: "mcp__github__create_issue", tool_input: {}, tool_use_id: "t3" }), {});
 });
 
+test("Claude SDK PreToolUse denies a stale PR edit and allows the current writing digest", async t => {
+  const edit = prEditHookFixture(t);
+  const { deps, started } = fakeDeps();
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({ prompt: "" }));
+  t.after(() => handle.stop());
+  const { query, options } = await started;
+  query.emit(INIT("claude-pr-edit"));
+  await collect(handle.events, event => event.kind === "bound");
+  const hooks = options.hooks as Record<string, Array<{ hooks: Array<(input: Record<string, unknown>) => Promise<unknown>> }>>;
+  const pre = hooks.PreToolUse![0]!.hooks[0]!;
+  const call = (command: string, toolUseId: string) =>
+    pre({ session_id: "claude-pr-edit", tool_name: "Bash", tool_input: { command }, tool_use_id: toolUseId });
+
+  assert.deepEqual(await call(edit.staleCommand, "stale"), {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: edit.reason,
+    },
+  });
+  assert.deepEqual(await call(edit.currentCommand, "current"), {});
+  edit.assertRequests("claude", "claude-pr-edit", "/wt/one");
+});
+
 test("resident handoff requires Claude automatic review and fails closed without its command sandbox", async () => {
   const { deps, started } = fakeDeps();
   await assert.rejects(claudeSdkSpec(deps).launch(launchOpts({ residentWorkspace: true, permissionMode: "bypassPermissions" })), /automatic review/);
@@ -2519,7 +2551,114 @@ test("resident primary observes Claude network settings without overriding them 
   }
 });
 
-test("live Claude policy accepts implicit cwd but still requires every additional write root", async () => {
+test("a resident with no native sandbox and user approvals reports both blockers without exposing rules", async () => {
+  const { deps, started } = fakeDeps();
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({
+    residentWorkspace: "observe", permissionMode: "auto", extraDirs: [], residentStateDir: "/state",
+  }));
+  const { query, options } = await started;
+  assert.equal(options.sandbox, undefined);
+  const { state } = await query.listPermissionRules!();
+  query.getSettings = async () => ({ effective: {} });
+  query.listPermissionRules = async () => ({ state: { ...state, rules: [...state.rules,
+    ...Array.from({ length: 19 }, () => ({
+      behavior: "allow", source: "userSettings", rule: "Bash(private command)", editability: "persistent",
+    } as const))] } });
+  await assert.rejects(handle.refreshResidentWorkspace!(), (error: Error) => {
+    assert.match(error.message, /no command sandbox/);
+    assert.match(error.message, /custom permission rules/);
+    assert.doesNotMatch(error.message, /private command/);
+    return true;
+  });
+  assert.equal(handle.residentWorkspaceApplied, false);
+  query.listPermissionRules = async () => { throw new Error("private transport output"); };
+  await assert.rejects(handle.refreshResidentWorkspace!(), /could not read tool permissions/);
+  assert.equal(handle.residentWorkspaceApplied, false);
+  await handle.stop();
+});
+
+for (const failure of [
+  "timeout", "rejected settings", "a synchronous getSettings throw", "a synchronous listPermissionRules throw", "invalid settings",
+] as const) {
+  test(`Claude workspace refresh invalidates prior verification and explains ${failure}`, async t => {
+    const { deps, started } = fakeDeps();
+    const handle = await claudeSdkSpec(deps).launch(launchOpts({ residentWorkspace: true, permissionMode: "auto" }));
+    t.after(() => handle.stop());
+    assert.equal(handle.residentWorkspaceApplied, true);
+    const { query, options } = await started;
+    if (failure === "timeout") {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      query.listPermissionRules = () => new Promise(() => {});
+      const refresh = handle.refreshResidentWorkspace!();
+      t.mock.timers.tick(5000);
+      await assert.rejects(refresh, /timed out reporting its sandbox and tool permissions\. Retry after Claude responds/);
+    } else if (failure === "rejected settings" || failure === "a synchronous getSettings throw") {
+      const { state } = await query.listPermissionRules!();
+      const providerError = new Error("private provider error");
+      query.getSettings = failure === "rejected settings"
+        ? () => Promise.reject(providerError)
+        : () => { throw providerError; };
+      query.listPermissionRules = async () => ({ state: { ...state, rules: [...state.rules,
+        { source: "userSettings", behavior: "deny", rule: "Bash(private command)", editability: "persistent" }] } });
+      await assert.rejects(handle.refreshResidentWorkspace!(), (error: Error) => {
+        assert.match(error.message, /could not read the command sandbox\. Check the Claude Code version and relaunch/);
+        assert.match(error.message, /cannot transfer custom permission rules\. Review user and project settings before relaunching/);
+        assert.doesNotMatch(error.message, /private|could not read tool permissions/);
+        return true;
+      });
+    } else if (failure === "a synchronous listPermissionRules throw") {
+      query.getSettings = async () => ({ effective: {} });
+      query.listPermissionRules = () => { throw new Error("private transport output"); };
+      await assert.rejects(handle.refreshResidentWorkspace!(), (error: Error) => {
+        assert.match(error.message, /no command sandbox\. Require sandboxed commands with workspace-only writes and no direct network access/);
+        assert.match(error.message, /could not read tool permissions\. Check for withheld or invalid settings and update Claude Code/);
+        assert.doesNotMatch(error.message, /private transport output/);
+        return true;
+      });
+    } else {
+      query.getSettings = async () => ({ effective: { sandbox: options.sandbox }, errors: [{ message: "private settings" }] });
+      await assert.rejects(handle.refreshResidentWorkspace!(), {
+        message: "Claude Code reported settings errors. Fix the invalid settings and relaunch.",
+      });
+    }
+    assert.equal(handle.residentWorkspaceApplied, false);
+  });
+}
+
+test("a superseded Claude workspace refresh rejects with retry guidance and preserves the newer verification", async t => {
+  const { deps, started } = fakeDeps();
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({ residentWorkspace: true, permissionMode: "auto" }));
+  t.after(() => handle.stop());
+  const { query } = await started;
+  const getSettings = query.getSettings!;
+  let signalReady!: () => void;
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { signalReady = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  query.getSettings = async () => {
+    const report = await getSettings();
+    signalReady();
+    await held;
+    return report;
+  };
+
+  const older = handle.refreshResidentWorkspace!();
+  await ready;
+  assert.equal(handle.residentWorkspaceApplied, false);
+  query.getSettings = getSettings;
+  await handle.refreshResidentWorkspace!();
+  assert.equal(handle.residentWorkspaceApplied, true);
+
+  release();
+  await assert.rejects(older, (error: unknown) => {
+    assert.ok(error instanceof ResidentWorkspaceError);
+    assert.equal(error.message, "Claude permissions changed during verification. Retry the move.");
+    return true;
+  });
+  assert.equal(handle.residentWorkspaceApplied, true);
+});
+
+test("live Claude policy accepts implicit cwd but requires each additional write root exactly once", async t => {
   const { deps } = fakeDeps();
   const start = deps.query;
   const dirs = ["/secondary", "/state/profile"];
@@ -2535,9 +2674,23 @@ test("live Claude policy accepts implicit cwd but still requires every additiona
     residentWorkspace: true, permissionMode: "auto", extraDirs: [dirs[0]!], residentStateDir: dirs[1],
   }));
   assert.equal(handle.residentWorkspaceApplied, true);
-  for (roots of [dirs.slice(1), [...dirs, "/other"]]) {
-    await assert.rejects(handle.refreshResidentWorkspace!(), /command sandbox/);
-    assert.equal(handle.residentWorkspaceApplied, false);
+  roots = [dirs[1]!, "/wt/one", dirs[0]!];
+  await handle.refreshResidentWorkspace!();
+  assert.equal(handle.residentWorkspaceApplied, true, "the same explicit roots in a different order are portable");
+  for (const [reason, invalidRoots] of [
+    ["missing root", dirs.slice(1)],
+    ["extra root", [...dirs, "/other"]],
+    ["duplicate masking a missing root", [dirs[0]!, dirs[0]!]],
+    ["duplicate with every required root present", [...dirs, dirs[0]!]],
+  ] as const) {
+    await t.test(reason, async () => {
+      roots = [...invalidRoots];
+      await assert.rejects(handle.refreshResidentWorkspace!(), /could not confirm the applied command sandbox/);
+      assert.equal(handle.residentWorkspaceApplied, false);
+      roots = dirs;
+      await handle.refreshResidentWorkspace!();
+      assert.equal(handle.residentWorkspaceApplied, true);
+    });
   }
   await handle.stop();
 });
@@ -2572,7 +2725,7 @@ test("resident primary attests matching native Claude settings only while its pe
 });
 
 for (const direction of ["observe", true] as const) {
-  test(`resident handoff checks live Claude rules on ${direction === true ? "replacement" : "primary"} and invalidates stale approval`, async () => {
+  test(`resident handoff checks live Claude rules on ${direction === true ? "replacement" : "primary"} and invalidates stale approval`, async t => {
     const { deps, started } = fakeDeps();
     const start = deps.query;
     deps.query = async params => {
@@ -2580,31 +2733,47 @@ for (const direction of ["observe", true] as const) {
       if (direction === "observe") q.getSettings = async () => ({ effective: { sandbox: {
         enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false,
         excludedCommands: [], network: { allowedDomains: [], strictAllowlist: true },
-        filesystem: { allowWrite: ["/wt/one"] },
+        filesystem: { allowWrite: ["/wt/one", "/wt/two", "/state"] },
       } } });
       return q;
     };
-    const handle = await claudeSdkSpec(deps).launch(launchOpts({ residentWorkspace: direction, permissionMode: "auto" }));
+    const handle = await claudeSdkSpec(deps).launch(launchOpts({
+      residentWorkspace: direction, permissionMode: "auto", extraDirs: ["/wt/two"], residentStateDir: "/state",
+    }));
     const { query } = await started;
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(handle.residentWorkspaceApplied, true);
     const { state } = await query.listPermissionRules!();
+    const dirs = state.workspaceDirectories;
+    assert.deepEqual(dirs.map(dir => dir.path), ["/wt/two", "/state"]);
     const allowance = state.rules.find(entry => entry.behavior === "allow")!;
     const redirect = state.rules.find(entry => entry.behavior === "deny" && entry.rule === "AskUserQuestion")!;
     assert.ok(allowance && redirect);
-    for (const [reason, rules] of [
-      ["empty report", []],
-      ["missing one approval", state.rules.filter(entry => entry !== allowance)],
-      ["missing question redirect", state.rules.filter(entry => entry !== redirect)],
-      ["duplicate approval masking missing denial", state.rules.map(entry => entry === redirect ? allowance : entry)],
-      ["inactive approval", state.rules.map(entry => entry === allowance ? { ...entry, notInEffect: true } : entry)],
-    ] as const) {
-      query.listPermissionRules = async () => ({ state: { ...state, rules: [...rules] } });
-      await assert.rejects(handle.refreshResidentWorkspace!(), /tool permissions/, reason);
-      assert.equal(handle.residentWorkspaceApplied, false, reason);
-      query.listPermissionRules = async () => ({ state: { ...state, rules: [...state.rules].reverse() } });
-      await handle.refreshResidentWorkspace!();
-      assert.equal(handle.residentWorkspaceApplied, true, "a complete report in any order restores eligibility");
+    const missingRedirect = "Claude Code tool permissions lack the AskUserQuestion denial. Update Claude Code and relaunch.";
+    const duplicate = "Claude Code tool permissions include duplicate or custom permission rules. Check the launch approvals and restrictions.";
+    const workspaceMismatch = "Claude Code reported different workspace directories. Check the working directory and additional directories.";
+    const cases: [string, Partial<typeof state>, string][] = [
+      ["extra workspace directory with every required directory present",
+        { workspaceDirectories: [...dirs, { path: "/other", source: "cliArg" }] }, workspaceMismatch],
+      ["missing workspace directory without extra directories", { workspaceDirectories: dirs.slice(1) }, workspaceMismatch],
+      ["empty report", { rules: [] }, missingRedirect],
+      ["missing Mission Control approval", { rules: state.rules.filter(entry => entry !== allowance) },
+        "Claude Code tool permissions lack required Mission Control approvals. Update Claude Code and relaunch."],
+      ["missing AskUserQuestion denial", { rules: state.rules.filter(entry => entry !== redirect) }, missingRedirect],
+      ["duplicate CLI approval with all required rules", { rules: [...state.rules, allowance] }, duplicate],
+      ["duplicate approval masking missing denial", { rules: state.rules.map(entry => entry === redirect ? allowance : entry) }, duplicate],
+      ["inactive approval", { rules: state.rules.map(entry => entry === allowance ? { ...entry, notInEffect: true } : entry) },
+        "Claude Code tool permissions are inactive. Check managed policy before relaunching."],
+    ];
+    for (const [reason, change, message] of cases) {
+      await t.test(reason, async () => {
+        query.listPermissionRules = async () => ({ state: { ...state, ...change } });
+        await assert.rejects(handle.refreshResidentWorkspace!(), { message });
+        assert.equal(handle.residentWorkspaceApplied, false);
+        query.listPermissionRules = async () => ({ state: { ...state, rules: [...state.rules].reverse() } });
+        await handle.refreshResidentWorkspace!();
+        assert.equal(handle.residentWorkspaceApplied, true, "a complete report in any order restores eligibility");
+      });
     }
     for (const behavior of ["deny", "ask", "allow"] as const) {
       query.listPermissionRules = async () => ({ state: { ...state, rules: [...state.rules,

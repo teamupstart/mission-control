@@ -6,14 +6,17 @@ import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
 import { VoiceIndicatorSettings } from "./VoiceIndicators.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
 import { HeldReplies } from "./HeldReplies.tsx";
+import { showHeldReplies } from "../lib/held-replies.ts";
 import { clearHeardLog, useVoiceSettingsActions } from "../lib/voice-settings-actions.ts";
 import { HEARD_LOG_RETENTION_DAYS } from "@shared/voice-heard-log.ts";
 import {
+  VOICE_CANCEL_WINDOW_CHOICES,
   VOICE_CANCEL_WINDOW_SECONDS,
   VOICE_CAPTURE_SECONDS,
   VOICE_END_OF_SPEECH_MS,
   TRANSCRIPT_WORD_LIMIT,
   VOICE_CONFIG_DEFAULTS,
+  VOICE_FLAG,
   VOICE_CALL_POLL_RETRY,
   VOICE_INPUT_DEVICE_BUILT_IN,
   VOICE_INPUT_DEVICE_SYSTEM_DEFAULT,
@@ -55,10 +58,11 @@ import {
 } from "../lib/voice-roster.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { useVoiceDecisionKey, useVoiceDevices, type VoiceConfigState, type VoiceDecisionKeyState } from "../useVoiceConfig.ts";
+import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { SpokenReplies } from "./SpokenReplies.tsx";
 import { PracticeNameHolders } from "./PracticeNameHolders.tsx";
 import { SeparatorWordRow } from "./VoiceSeparatorRow.tsx";
-import { VOICE_SETTINGS_TABS, voiceTabForAnchor, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
+import { spokenRepliesSectionForAnchor, VOICE_SETTINGS_TABS, voiceTabForAnchor, type SpokenRepliesSectionId, type VoiceSettingsTabId } from "../lib/voice-settings-tabs.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { VoiceCustomWords, type CustomWordDraft } from "./VoiceCustomWords.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
@@ -99,7 +103,7 @@ function HeardLogSetting({ state }: { state: VoiceConfigState }): React.JSX.Elem
 }
 
 /** The lengths the cancel window offers. A stored length outside the list is offered as well. */
-const CANCEL_WINDOW_CHOICES = [2, 3, 4, 5, 6, 8, 10, 15, 20, 30] as const;
+const CANCEL_WINDOW_CHOICES = VOICE_CANCEL_WINDOW_CHOICES;
 
 const UNSURE_CHOICES: readonly { id: VoiceWhenUnsure; label: string; description: string }[] = [
   { id: "ask", label: "Ask", description: "Ask aloud which agent you meant, and answer by name." },
@@ -157,8 +161,11 @@ function sentence(parts: readonly string[]): string {
  * The line at the top of Settings > Voice: the mode, and when voice cannot listen, every reason
  * it cannot, with a link to the Setup family that fixes them.
  */
-function ModeLine({ voice, onOpenSetup }: { voice: VoiceState | null; onOpenSetup(): void }): React.JSX.Element {
+function ModeLine({ voice, onOpenSetup, onOpenHeld }: {
+  voice: VoiceState | null; onOpenSetup(): void; onOpenHeld?: () => void;
+}): React.JSX.Element {
   const mode = voice?.mode ?? null;
+  const hold = voice?.callHold;
   const tone = modeTone(mode);
   const reasons = mode === "unavailable" ? voice?.reasons ?? [] : [];
   return (
@@ -175,6 +182,13 @@ function ModeLine({ voice, onOpenSetup }: { voice: VoiceState | null; onOpenSetu
               ? "Another app is using the microphone."
               : null}
       </span>
+      {onOpenHeld && showHeldReplies(hold) && (
+        <Tooltip label="View held replies in Recently heard">
+          <button type="button" className="settings-link" onClick={onOpenHeld}>
+            Held replies{hold.unread > 0 ? ` · ${hold.unread} ${hold.active ? "held" : "to play"}` : hold.active ? " · Call detected" : ""}
+          </button>
+        </Tooltip>
+      )}
       {reasons.length > 0 && (
         <Tooltip label="Open the Voice family in Settings > Setup, where each missing piece has its fix">
           <button type="button" className="settings-link" onClick={onOpenSetup}>Open Setup</button>
@@ -405,20 +419,23 @@ function DecisionKeyRow({ provider, keys }: {
  * sentence, and each provider's key. The line at the top names the provider in use and says what
  * is sent to it, so a key picked up from the environment is visible and one choice from Off.
  */
-function FasterRoutingGroup({ state, keys, children }: {
+function FasterRoutingGroup({ state, keys, flags, children }: {
   state: VoiceConfigState;
   keys: VoiceDecisionKeyState;
+  flags?: FeatureFlagsSettings;
   /** Rows that decide an unclear sentence before a decision model is asked. */
   children?: React.ReactNode;
 }): React.JSX.Element {
   const { config, update, confirmedDecisionProvider } = state;
   // A key report observes the selection and effective provider together, even if the
-  // independent config poll is stalled. Keep an optimistic selection until its write settles.
+  // independent config poll is stalled. A newer committed selection supersedes a pending write.
   const stored = state.pendingDecisionProvider !== undefined ? state.pendingDecisionProvider
     : keys.report ? keys.report.selection : confirmedDecisionProvider;
   const chosen = DECISION_PROVIDER_CHOICES.find((choice) => choice.stored === stored)?.value ?? "unknown";
   const provider = keys.report?.provider ?? null;
-  const status = keys.report ? fasterRoutingLine(provider, keys.report.savedKeysUnavailable)
+  const status = keys.report?.routingOptInRequired
+    ? "Model routing is off. You choose when a sentence is unclear. If you opt in, a decision provider or signed-in Codex can receive the sentence as text with candidate names or card questions, options and details. Audio stays local."
+    : keys.report ? fasterRoutingLine(provider, keys.report.savedKeysUnavailable)
     : keys.report === null ? "Key status unavailable"
     : confirmedDecisionProvider === "off" ? VOICE_ROUTING_WITHOUT_PROVIDER : "Reading…";
   return (
@@ -428,15 +445,24 @@ function FasterRoutingGroup({ state, keys, children }: {
       <p data-anchor="voice/faster-routing" className={`voice-routing-line${provider ? " is-on" : ""}`} role="status" aria-label="Decision model in use">
         {status}
       </p>
+      {keys.report?.routingOptInRequired && flags && (
+        <Tooltip label="Save Voice addressing as explicitly on. Turn it off in Feature flags to stop Voice and model routing.">
+          <button type="button" className="btn" disabled={!flags.ready || !!flags.pending || flags.config.overrides[VOICE_FLAG] !== undefined}
+            onClick={() => void flags.set({ kind: "flag", id: VOICE_FLAG, enabled: true })}>
+            Allow model routing
+          </button>
+        </Tooltip>
+      )}
+      {flags?.errors[VOICE_FLAG] && <p className="settings-error">{flags.errors[VOICE_FLAG]}</p>}
       {keys.error && <p className="settings-error">{keys.error}</p>}
 
       <div className="kb-row" data-anchor="voice/decision-provider">
         <div className="kb-row-text">
           <span className="kb-row-label">Decision model</span>
           <span className="kb-row-desc">
-            Settles a sentence the names alone could not. Automatic uses the first key it finds: one
+            After opt-in, Automatic uses the first key it finds: one
             saved here, then <code>{VOICE_KEY_ENV.openai}</code> or <code>{VOICE_KEY_ENV.jev}</code> in
-            the environment. Off never sends anything to either.
+            the environment. Off skips both key providers. The Voice routing job can still use Codex after opt-in.
           </span>
         </div>
         <div className="kb-row-controls">
@@ -592,6 +618,7 @@ export function MuteHotkey({ state, voice }: { state: VoiceConfigState; voice: V
  */
 export function VoiceSettingsPanel({
   state,
+  featureFlagsSettings,
   voice,
   replyMutes,
   sessions = [],
@@ -602,6 +629,7 @@ export function VoiceSettingsPanel({
   jumpRequestId = null,
 }: {
   state: VoiceConfigState;
+  featureFlagsSettings?: FeatureFlagsSettings;
   voice: VoiceState | null;
   /** Speakers whose voice Replies are muted; absent while `voice-inbox-replies` is off. */
   replyMutes?: readonly ReplyMute[];
@@ -618,6 +646,8 @@ export function VoiceSettingsPanel({
   const detection = voice?.capabilities["call-detection"];
   const pollFailed = detection?.reason?.startsWith(VOICE_CALL_POLL_RETRY) ||
     detection?.reason?.startsWith("CoreAudio input query failed"); // Older desktop shells.
+  const detectionUnavailable = detection?.available === false && !pollFailed;
+  const autoMute = config?.autoMuteDuringCalls ?? true;
   const seconds = config?.cancelWindow.seconds ?? 4;
   const lengths = CANCEL_WINDOW_CHOICES.includes(seconds as (typeof CANCEL_WINDOW_CHOICES)[number])
     ? CANCEL_WINDOW_CHOICES
@@ -627,16 +657,25 @@ export function VoiceSettingsPanel({
   const devices = useVoiceDevices(true);
   const inputDevice = config?.inputDevice ?? VOICE_INPUT_DEVICE_BUILT_IN;
   const inputs = voiceInputChoices(devices.devices, inputDevice);
-  const keys = useVoiceDecisionKey(true, state);
+  const pendingFlag = featureFlagsSettings?.pending;
+  const optedIn = featureFlagsSettings?.config.overrides[VOICE_FLAG] === true &&
+    !(pendingFlag?.kind === "flag" && pendingFlag.id === VOICE_FLAG);
+  const keys = useVoiceDecisionKey(optedIn, state);
 
-  const [selection, setSelection] = useState<{ tab: VoiceSettingsTabId; seen: number | null }>({ tab: "listening", seen: null });
+  // The open Spoken replies section lives here beside the open tab, because only the open tab's
+  // panel is mounted: kept in SpokenReplies it would reset on every visit, and a jump this panel
+  // already consumed would look new to the remounted section strip and reopen its old section.
+  const [selection, setSelection] = useState<{ tab: VoiceSettingsTabId; section: SpokenRepliesSectionId; seen: number | null }>(
+    { tab: "listening", section: "playback", seen: null });
   const jumpTab = jumpAnchor ? voiceTabForAnchor(jumpAnchor) : null;
+  const jumpSection = jumpAnchor ? spokenRepliesSectionForAnchor(jumpAnchor) : null;
   const unseen = jumpRequestId !== null && jumpRequestId !== selection.seen;
   const tab = unseen && jumpTab ? jumpTab : selection.tab;
+  const repliesSection = unseen && jumpSection ? jumpSection : selection.section;
   useEffect(() => {
     if (jumpRequestId === null || jumpRequestId === selection.seen) return;
-    setSelection((current) => ({ tab: jumpTab ?? current.tab, seen: jumpRequestId }));
-  }, [jumpRequestId, jumpTab, selection.seen]);
+    setSelection((current) => ({ tab: jumpTab ?? current.tab, section: jumpSection ?? current.section, seen: jumpRequestId }));
+  }, [jumpRequestId, jumpTab, jumpSection, selection.seen]);
   const customWords = useFeatureFlag(VOICE_CUSTOM_WORDS_FLAG);
   // Fix a word in Recently heard opens a new custom word, prefilled, on Names & routing.
   // The group clears the draft once it has opened it, so returning to the tab does not open it
@@ -696,13 +735,16 @@ export function VoiceSettingsPanel({
       <div className="kb-row" data-anchor="voice/auto-mute">
         <div className="kb-row-text">
           <span className="kb-row-label">Auto-mute on calls</span>
-          <span className="kb-row-desc">{dedicated ? "Applies to Always-on listening." : voice?.capabilities["call-detection"]?.reason}</span>
+          <span className="kb-row-desc">
+            Applies to Always-on listening. Push-to-talk still works during calls.
+            {detection?.reason ? ` ${detection.reason}` : detectionUnavailable && " Call detection is unavailable."}
+          </span>
         </div>
         <div className="kb-row-controls">
-          <ConsoleSwitch label="Auto-mute on calls" tone="ok" checked={config?.autoMuteDuringCalls ?? true}
-            disabled={!config || dedicated || (detection?.available === false && !pollFailed)}
+          <ConsoleSwitch label="Auto-mute on calls" tone="ok" checked={autoMute}
+            disabled={!config || (detectionUnavailable && !autoMute)}
             onChange={autoMuteDuringCalls => void update({ autoMuteDuringCalls })}
-            tooltip="Stop listening while another app is using the microphone" />
+            tooltip="Pause Always-on listening while another app is using the microphone" />
         </div>
       </div>
     </div>
@@ -776,7 +818,7 @@ export function VoiceSettingsPanel({
   </>;
 
   const routing = <>
-    <FasterRoutingGroup state={state} keys={keys}>
+    <FasterRoutingGroup state={state} keys={keys} flags={featureFlagsSettings}>
       <div className="kb-row" data-anchor="voice/when-unsure">
         <div className="kb-row-text">
           <span className="kb-row-label">When unsure</span>
@@ -821,34 +863,8 @@ export function VoiceSettingsPanel({
     {customWords && <VoiceCustomWords state={state} roster={voice?.roster ?? []} draft={wordDraft} onDraftOpened={draftOpened} />}
   </>;
 
-  const replies = <>
-    <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} />
-    <div className="settings-group" role="group" aria-labelledby="voice-answering-heading">
-      <p className="settings-group-label" id="voice-answering-heading">Answering by voice</p>
-      <div className="kb-row" data-anchor="voice/plan-forms">
-        <div className="kb-row-text">
-          <span className="kb-row-label">Plan forms by voice</span>
-          <span className="kb-row-desc">
-            Let speech fill a plan-decision form. A form still waits for you to say submit or
-            to click it. Voice keeps working everywhere else when this is off.
-          </span>
-        </div>
-        <div className="kb-row-controls">
-          <Tooltip label="Let speech fill a plan-decision form, which still waits for submit">
-            <label className="skill-switch">
-              <input
-                type="checkbox"
-                checked={config?.planFormsByVoice ?? true}
-                disabled={!config}
-                onChange={(e) => void update({ planFormsByVoice: e.target.checked })}
-                aria-label="Plan forms by voice"
-              />
-            </label>
-          </Tooltip>
-        </div>
-      </div>
-    </div>
-  </>;
+  const replies = <SpokenReplies state={state} voice={voice} replyMutes={replyMutes} section={repliesSection}
+    onSectionChange={(section) => setSelection((current) => ({ ...current, section }))} />;
 
   const screen = <>
     <div className="settings-group" role="group" aria-labelledby="voice-transcript-heading" data-anchor="voice/transcript">
@@ -901,21 +917,29 @@ export function VoiceSettingsPanel({
     <VoiceIndicatorSettings />
   </>;
 
+  // Search centers the matched element. Centering the entire history can hide the queue
+  // above the viewport when there are many recently heard utterances.
+  const showQueue = showHeldReplies(voice?.callHold);
   const panels: Record<VoiceSettingsTabId, React.ReactNode> = {
     listening,
     routing,
     replies,
     screen,
     heard: <>
+      {showQueue && <div data-anchor="voice/heard">
+        <HeldReplies summary={voice?.callHold} roster={voice?.roster ?? []} mode={voice?.mode} />
+      </div>}
       <HeardLogSetting state={state} />
-      <HeldReplies summary={voice?.callHold} roster={voice?.roster ?? []} mode={voice?.mode} />
-      <RecentlyHeard roster={voice?.roster ?? []} onFixWord={customWords ? fixWord : undefined} />
+      <div data-anchor={showQueue ? undefined : "voice/heard"}>
+        <RecentlyHeard roster={voice?.roster ?? []} onFixWord={customWords ? fixWord : undefined} />
+      </div>
     </>,
   };
 
   return (
     <section className="settings-section voice-settings">
-      <ModeLine voice={voice} onOpenSetup={() => onNavigate("setup", "setup/family-voice")} />
+      <ModeLine voice={voice} onOpenSetup={() => onNavigate("setup", "setup/family-voice")}
+        onOpenHeld={tab === "heard" ? undefined : () => choose("heard", true)} />
       {error && <p className="settings-error">{error}</p>}
       <div className="settings-tabs voice-tabs" role="tablist" aria-label="Voice settings">
         {VOICE_SETTINGS_TABS.map((entry) => (

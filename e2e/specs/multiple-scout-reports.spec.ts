@@ -31,7 +31,7 @@ test("a ship session publishes separate reports and its Scouts tab refreshes liv
   await dashboard.keyboard.press("Shift+Y");
   const scoutsTab = dashboard.getByRole("tab", { name: /Scouts/ });
   await expect(scoutsTab).toHaveAttribute("aria-selected", "true");
-  const tabOrder = [/Conversation/, /Work queue/, /Workflows/, /Scouts/, /Diff/, /Files/];
+  const tabOrder = [/Conversation/, /Intent/, /Work queue/, /Workflows/, /Scouts/, /Diff/, /Files/];
   await expect(dashboard.getByRole("tab")).toHaveText(tabOrder);
   await dashboard.setViewportSize({ width: 1160, height: 900 });
   await expect(scoutsTab).toBeVisible();

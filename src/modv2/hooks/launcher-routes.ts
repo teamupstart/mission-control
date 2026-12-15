@@ -1,6 +1,6 @@
-import type { HomeDispatchDraftSummary, HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
+import type { HomeDispatchAgentChoice, HomeDispatchDraftSummary, HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
-import type { TaskKind } from "@shared/types.ts";
+import type { AgentType, TaskKind } from "@shared/types.ts";
 import { filedButNotStarted, isNoSuchDraft, isRepoSelectorRefusal, unreachableLine } from "../../mod/flows/dispatch.ts";
 import { confirmDraft, createDraft, fetchOptions, updateDraft, type FlowSession, type Outcome } from "../../mod/flows/routes.ts";
 import type { DaemonFetcher } from "./daemon.ts";
@@ -23,6 +23,15 @@ export interface ChipFacts {
   afterWork: PickOption[];
   /** Repositories to choose from; empty when the session is inside one (the daemon resolves it). */
   repos: PickOption[];
+  /**
+   * The agents that can run the kind now, its own first, each with the model it runs by default.
+   * Absent until the daemon has said (and from a daemon that predates the slot).
+   */
+  agents?: HomeDispatchAgentChoice[];
+  /** The agent the kind runs on when none is picked, which may not be one of `agents`. */
+  kindAgent?: AgentType;
+  /** Set once the daemon has answered, so a slot can tell "none for this kind" from "not told yet". */
+  loaded?: true;
 }
 
 export const NO_FACTS: ChipFacts = { afterWork: [], repos: [] };
@@ -35,7 +44,13 @@ export function chipFactsFrom(response: HomeDispatchOptionsResponse): ChipFacts 
       .flatMap((question) => question.options)
       .filter((option) => option.value !== "more" && option.value !== "other")
       .map((option) => ({ value: option.value, label: option.label }));
-  return { afterWork: optionsOf("after-work"), repos: optionsOf("repo") };
+  return {
+    afterWork: optionsOf("after-work"),
+    repos: optionsOf("repo"),
+    ...(response.agents === undefined ? {} : { agents: response.agents }),
+    ...(response.kindAgent === undefined ? {} : { kindAgent: response.kindAgent }),
+    loaded: true,
+  };
 }
 
 /** What the daemon offers for a kind, or `null` when it could not say. */
@@ -77,9 +92,10 @@ export function progressLine(when: TaskProposal["when"], what: { title?: string;
 }
 
 /** A refusal carries `draftId` when the daemon kept the draft for a retry with another repository. */
-export type Filed = { ok: true; line: string } | { ok: false; line: string; draftId?: string };
+/** `started` is whether the daemon started the task; false is a task filed to the backlog or one that could not start. */
+export type Filed = { ok: true; line: string; started: boolean; workerSessionId?: string } | { ok: false; line: string; draftId?: string; repo?: true };
 
-export const NEEDS_REPO_LINE = "This task needs a repo. Press Tab to choose or type one.";
+export const NEEDS_REPO_LINE = "This task needs a repo. Choose or type one in Task details.";
 /** The same refusal said to Claude, which has no Tab to press: it asks the person instead. */
 export const NEEDS_REPO_TOOL_LINE = "This task needs a repo. Nothing was created. Ask the person which repository, then make the first call again with `repo`.";
 
@@ -101,7 +117,7 @@ function refusal(outcome: Failure, audience: RefusalAudience): string {
   if (outcome.error === "the task needs a repo") return audience === "chip" ? NEEDS_REPO_LINE : NEEDS_REPO_TOOL_LINE;
   if (!isRepoSelectorRefusal(outcome)) return unreachableLine(outcome);
   return audience === "chip"
-    ? `${outcome.error}. Press Tab to type another repo.`
+    ? `${outcome.error}. Type another repo in Task details.`
     : `${outcome.error}. Nothing was created. Ask the person which repository, then make the first call again with \`repo\`.`;
 }
 
@@ -117,6 +133,9 @@ async function draftFor(fetcher: DaemonFetcher, session: FlowSession, task: Task
     ...(task.context === undefined ? {} : { context: task.context }),
     ...(task.repo === null ? {} : { repo: task.repo }),
     ...(task.afterWork === null ? {} : { workflowId: task.afterWork }),
+    ...(task.agent ? { agent: task.agent } : {}),
+    // A kept draft is updated in place and an update leaves out what it does not name: an empty model says Default.
+    ...(task.model ? { model: task.model } : draftId === undefined ? {} : { model: "" }),
   };
   if (draftId !== undefined) {
     const updated = await updateDraft(fetcher, session, draftId, fields);
@@ -143,7 +162,7 @@ export async function fileTask(
   audience: RefusalAudience = "chip",
 ): Promise<Filed> {
   const drafted = await draftFor(fetcher, session, task, words, draftId);
-  if (!drafted.ok) return { ok: false, line: refusal(drafted, audience), ...(drafted.kept === undefined ? {} : { draftId: drafted.kept }) };
+  if (!drafted.ok) return { ok: false, line: refusal(drafted, audience), ...(drafted.kept === undefined ? {} : { draftId: drafted.kept }), ...(isRepoRefusal(drafted) ? { repo: true as const } : {}) };
   const summary = drafted.value;
   const what = { ...(task.title === undefined ? {} : { title: task.title }), kind: summary.kind, repoRoot: summary.repoRoot };
   onProgress(progressLine(task.when, what));
@@ -162,13 +181,13 @@ export async function fileTask(
       if (confirmed.status === 409 && confirmed.error === "this draft is being confirmed") return { ok: false, line: CONFIRM_LOST_LINE, draftId: summary.draftId };
     }
   }
-  if (confirmed.ok) return { ok: true, line: receiptLine(confirmed.value.started, what) };
+  if (confirmed.ok) return { ok: true, line: receiptLine(confirmed.value.started, what), started: confirmed.value.started, ...(confirmed.value.started && confirmed.value.workerSessionId ? { workerSessionId: confirmed.value.workerSessionId } : {}) };
   // The daemon filed the task but could not start it: it exists, shelved, so this is a receipt too.
   if (filedButNotStarted(confirmed) !== null && confirmed.kind === "refused") {
-    return { ok: true, line: `${receiptLine(false, what)} It did not start: ${confirmed.error}` };
+    return { ok: true, line: `${receiptLine(false, what)} It did not start: ${confirmed.error}`, started: false };
   }
   // A refusal about the repository keeps the draft, so the retry with another one updates it in place.
-  if (isRepoRefusal(confirmed)) return { ok: false, line: refusal(confirmed, audience), draftId: summary.draftId };
+  if (isRepoRefusal(confirmed)) return { ok: false, line: refusal(confirmed, audience), draftId: summary.draftId, repo: true };
   // Nothing was filed: the draft is dropped so a retry starts clean. Best effort; it expires anyway.
   await confirmDraft(fetcher, session, summary.draftId, "cancel").catch(() => undefined);
   return { ok: false, line: refusal(confirmed, audience) };

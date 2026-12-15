@@ -8,6 +8,7 @@ import {
   WORKFLOW_EVIDENCE_READINESS_GAP_CODES,
   WORKFLOW_EVIDENCE_READINESS_POLICIES,
   WORKFLOW_EVIDENCE_READINESS_STATUSES,
+  WORKFLOW_SUBMISSION_REFINEMENT_REASONS,
 } from "@shared/workflow.ts";
 import type {
   PersonaSnapshot,
@@ -294,7 +295,7 @@ const ReadinessEvaluationRecordSchema = z.object({
   status: z.enum(WORKFLOW_EVIDENCE_READINESS_STATUSES),
   round: z.number().int().positive(),
   segment: z.number().int().nonnegative(),
-  refinementReason: z.enum(["session_action", "evidence_preflight"]).nullish(),
+  refinementReason: z.enum(WORKFLOW_SUBMISSION_REFINEMENT_REASONS).nullish(),
   criteriaCount: z.number().int().nonnegative(),
   mappedClaimCount: z.number().int().nonnegative(),
   warningCount: z.number().int().nonnegative(),

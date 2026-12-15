@@ -39,12 +39,11 @@ import {
   sessionActionWaitsOnOperator,
   verdictAuthor,
   workflowResumptionWithheldSentence,
-  workflowRunGaveUp,
   workflowRunIsOpen,
   workflowRunResumesItself,
 } from "@shared/workflow.ts";
 import type { WorkflowCaptureFailure } from "@shared/workflow-lifecycle.ts";
-import { blockedPhaseClause, isRepositoryCaptureSpaceCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
+import { blockedPhaseClause, isRetryableRepositoryCaptureCode, workflowCaptureFailure, workflowCheckCleanupBlock, workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -59,10 +58,22 @@ import {
   sessionActionStatus,
   submissionIsVerifiedShipping,
   verdictOf,
+  judgeRepairSkipped,
 } from "@shared/workflow-stage-status.ts";
 import type { InheritedPass } from "@shared/workflow-stage-status.ts";
 import type { ElapsedSpan, PipelineStatus } from "./pipeline-bits.tsx";
 import type { WorkflowConfirmDescriptor } from "./run-actions.ts";
+import {
+  sessionActionRedeliveryOffered,
+  spentInspectorGateCondition,
+  type SpentInspectorEvidenceProblem,
+  type SpentInspectorGateCondition,
+} from "@shared/workflow-recovery-moves.ts";
+
+// The verdict now lives in `src/shared/workflow-recovery-moves.ts` so the session path reads the
+// same one. Re-exported so existing dashboard imports keep their path.
+export { sessionActionRedeliveryOffered, spentInspectorGateCondition };
+export type { SpentInspectorEvidenceProblem, SpentInspectorGateCondition };
 import { WorkflowApiError } from "./workflowApi.ts";
 
 /** The stage tone path lives in `src/shared/workflow-stage-status.ts`, so the daemon can read it too. */
@@ -536,6 +547,12 @@ export function segmentProvenance(round: RoundView): SegmentProvenance | null {
       clause: "verified shipping, no further review",
     };
   }
+  if (round.refinementReason === "pull_request_draft_preflight") {
+    return {
+      sentence: `Evidence ${round.segment + 1} of round ${round.round}, captured to rerun pull request draft preflight. This refinement does not spend a Persona repair round.`,
+      clause: "no repair round spent",
+    };
+  }
   if (["evidence_preflight", "evidence_recovery", "evidence_capture_repair"].includes(round.refinementReason ?? "")) {
     return {
       sentence: `Evidence ${round.segment + 1} of round ${round.round}, captured to repair evidence preparation. This refinement does not spend a Persona repair round.`,
@@ -782,116 +799,6 @@ export function gateWaitSentence(reason: WorkflowGateWaitReason | null): string 
     : GATE_WAIT_SENTENCES[reason];
 }
 
-/** Why a spent Inspector-only gate cannot treat the current ledger as clean proof. */
-export type SpentInspectorEvidenceProblem =
-  | "missing_inspection"
-  | "pull_request_mismatch"
-  | "pull_request_closed"
-  | "missing_observation"
-  | "head_mismatch"
-  | "review_not_live"
-  | "review_error"
-  | "finding_ledger_inconsistent";
-
-/**
- * The current Inspector condition beside a spent gate's immutable historical observation.
- *
- * This is presentation only. In particular, `clean_exact_head` does not pass the gate: it
- * merely earns the contextual label on the existing grant route. The daemon still re-enters
- * the gate, observes the head again and owns the immutable Inspector-only submission.
- */
-export type SpentInspectorGateCondition =
-  | {
-      kind: "historical_findings_open";
-      currentOpenFindings: number;
-      historicalOpenFindings: number;
-    }
-  | { kind: "current_findings_open"; currentOpenFindings: number }
-  | { kind: "awaiting_current_review"; observedHeadSha: string }
-  | { kind: "clean_exact_head"; headSha: string }
-  | { kind: "evidence_unavailable"; problem: SpentInspectorEvidenceProblem };
-
-/**
- * Reconcile one spent Inspector-only gate with the CURRENT Inspector ledger.
- *
- * Every clean prerequisite is positive: an open observed PR, identical observed and reviewed
- * heads, a live review under a currently live Inspector posture, no review error, zero open
- * findings, tally agreement, and a resolved row for every historical fingerprint. A missing
- * or contradictory fact fails closed instead of promoting historical state into current truth.
- */
-export function spentInspectorGateCondition(
-  detail: WorkflowRunDetail,
-): SpentInspectorGateCondition | null {
-  const gate = detail.inspectorGate;
-  const latest = orderedSubmissions(detail).at(-1);
-  if (
-    !gate
-    || latest?.mode !== "inspector_only"
-    || !workflowRunGaveUp({
-      status: detail.run.status,
-      phase: detail.run.currentPhase,
-      round: detail.summary.round,
-      maxRepairRounds: detail.summary.maxRepairRounds,
-    })
-  ) return null;
-
-  const inspection = gate.inspection;
-  if (!inspection) return { kind: "evidence_unavailable", problem: "missing_inspection" };
-  if (!gate.state.prKey || inspection.key !== gate.state.prKey) {
-    return { kind: "evidence_unavailable", problem: "pull_request_mismatch" };
-  }
-  if (inspection.state !== "open" || inspection.observedState !== "OPEN") {
-    return { kind: "evidence_unavailable", problem: "pull_request_closed" };
-  }
-  if (!inspection.observedHeadSha) {
-    return { kind: "evidence_unavailable", problem: "missing_observation" };
-  }
-
-  const openRows = gate.findings.filter((finding) => finding.status !== "resolved");
-  const resolvedRows = gate.findings.filter((finding) => finding.status === "resolved");
-  const findingsByFingerprint = new Map(
-    gate.findings.map((finding) => [finding.fingerprint, finding]),
-  );
-  const historicalRows = gate.state.findingFingerprints.map((fingerprint) =>
-    findingsByFingerprint.get(fingerprint));
-  if (
-    openRows.length !== inspection.openFindings
-    || resolvedRows.length !== inspection.resolvedFindings
-    || historicalRows.some((finding) => !finding)
-  ) {
-    return { kind: "evidence_unavailable", problem: "finding_ledger_inconsistent" };
-  }
-
-  const historicalOpenFindings = historicalRows.filter((finding) =>
-    finding?.status !== "resolved").length;
-  if (historicalOpenFindings > 0) {
-    return {
-      kind: "historical_findings_open",
-      currentOpenFindings: openRows.length,
-      historicalOpenFindings,
-    };
-  }
-  if (openRows.length > 0) {
-    return { kind: "current_findings_open", currentOpenFindings: openRows.length };
-  }
-  if (inspection.lastError !== null) {
-    return { kind: "evidence_unavailable", problem: "review_error" };
-  }
-  if (inspection.headSha === null) {
-    return {
-      kind: "awaiting_current_review",
-      observedHeadSha: inspection.observedHeadSha,
-    };
-  }
-  if (inspection.headSha !== inspection.observedHeadSha) {
-    return { kind: "evidence_unavailable", problem: "head_mismatch" };
-  }
-  if (inspection.reviewPosture !== "live" || gate.inspector.posture !== "live") {
-    return { kind: "evidence_unavailable", problem: "review_not_live" };
-  }
-  return { kind: "clean_exact_head", headSha: inspection.observedHeadSha };
-}
-
 const SPENT_EVIDENCE_SENTENCES: Record<SpentInspectorEvidenceProblem, string> = {
   missing_inspection: "Current Inspector evidence is unavailable for this stopped workflow.",
   pull_request_mismatch: "Current Inspector evidence belongs to a different pull request than this workflow's historical gate.",
@@ -1052,6 +959,7 @@ const DELIVERY_KIND_LABELS: Record<WorkflowDeliveryKind, string> = {
   parked_repair_reminder: "Reminder",
   evidence_readiness: "Evidence preflight",
   evidence_capture_repair: "Evidence capture repair",
+  pull_request_draft_preflight: "PR draft preflight",
 };
 
 export function deliveryKindLabel(kind: WorkflowDeliveryKind): string {
@@ -1913,6 +1821,7 @@ export function runParkedSentence(detail: WorkflowRunDetail): string | null {
     const condition = hold.state === "sending" ? "sending its packet"
       : hold.kind === "evidence_readiness" ? "waiting for evidence readiness"
       : hold.kind === "evidence_capture_repair" ? "waiting for evidence capture repair"
+      : hold.kind === "pull_request_draft_preflight" ? "waiting for pull request draft preflight repair"
       : hold.kind === "session_action" ? "waiting for its session action to finish"
       : hold.kind === "pr_handoff" ? "waiting for the session to prepare its pull request"
       : hold.kind === "inspector_feedback" ? "waiting for the session to address Inspector feedback"
@@ -2042,11 +1951,17 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
         || (reason === null && !refusalStanding)
       );
       if (auto) {
+        if (detail.run.currentPhase === "pull_request_draft_preflight") {
+          return autoPosture(parked
+            ?? "Pull request draft preflight asked the session to revise or support its staged draft. Preflight reruns automatically once the session settles.");
+        }
         return autoPosture(parked
           ?? "The next round opens on its own once the session settles. Nothing is needed from you.");
       }
       return yoursPosture(parked
-        ?? "This review is standing still. The path forward is yours to pick.");
+        ?? (detail.run.currentPhase === "pull_request_draft_preflight"
+          ? "Pull request draft preflight requires changes before review. Revise or support the staged draft, then resubmit."
+          : "This review is standing still. The path forward is yours to pick."));
     }
     case "blocked": {
       const cleanup = workflowCheckCleanupBlock({ status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null });
@@ -2074,6 +1989,18 @@ export function runPosture(detail: WorkflowRunDetail): RunPosture | null {
       if (sessionActionRecheckOffered(detail)) {
         return yoursPosture("This action stopped because its session was away. It is checked again"
           + " on its own when the session is running, or check it again now. No repair round was spent.");
+      }
+      if (detail.run.currentPhase === "pull_request_draft_preflight_exhausted") {
+        const gate = detail.run.gateState && typeof detail.run.gateState === "object" && !Array.isArray(detail.run.gateState)
+          ? detail.run.gateState as Record<string, unknown>
+          : null;
+        const limit = typeof gate?.limit === "number" ? gate.limit : null;
+        const summary = typeof gate?.summary === "string" && gate.summary.trim() ? gate.summary.trim() : null;
+        return yoursPosture(
+          `Pull request draft preflight stayed unresolved after ${limit ?? "the configured"} automatic repair attempts.`
+          + (summary ? ` Latest finding: ${summary}` : "")
+          + " Review the draft or record a decision, then resubmit.",
+        );
       }
       if (sessionActionRedeliveryOffered(detail)) {
         return yoursPosture("This action's instruction was refused before it reached the session, so"
@@ -2154,7 +2081,7 @@ function captureRefusedSentence(detail: WorkflowRunDetail): string | null {
     gateState: detail.run.gateState ?? null,
   });
   if (!failure) return null;
-  if (isRepositoryCaptureSpaceCode(failure.code) && (detail.run.currentPhase === "capture_error" || detail.run.currentPhase === "round_limit")) {
+  if (isRetryableRepositoryCaptureCode(failure.code) && (detail.run.currentPhase === "capture_error" || detail.run.currentPhase === "round_limit")) {
     return failure.error;
   }
   const item = captureFailureItem(failure);
@@ -2370,12 +2297,6 @@ export function actionBlockSentence(code: SessionActionBlockCode, recheckOffered
     ? "The bound session was away before the turn finished. It is checked again when the session"
       + " is running, without spending a repair round."
     : ACTION_BLOCK_SENTENCES[code];
-}
-
-/** The daemon's `retry` re-sends a refused session action packet rather than re-checking one. */
-export function sessionActionRedeliveryOffered(detail: WorkflowRunDetail): boolean {
-  return detail.run.status === "blocked" && detail.summary.recovery?.redeliversSessionAction === true
-    && detail.summary.recovery.operations.includes("retry");
 }
 
 /**
@@ -2693,7 +2614,10 @@ function horizonRound(folded: FoldedRun, asOfRound: number | null): number | nul
  * leniency a durable row has already been through on its way in.
  */
 function parsedVerdict(attempt: WorkflowNodeAttempt): PersonaVerdict | null {
-  const parsed = PersonaVerdictSchema.safeParse(attempt.verdict);
+  const { output } = attempt;
+  const original = judgeRepairSkipped(attempt) && output && typeof output === "object" && !Array.isArray(output)
+    ? output.originalVerdict : undefined;
+  const parsed = PersonaVerdictSchema.safeParse(original ?? attempt.verdict);
   return parsed.success ? parsed.data : null;
 }
 
@@ -2707,7 +2631,8 @@ function parsedVerdict(attempt: WorkflowNodeAttempt): PersonaVerdict | null {
  * `repeat-offender.ts` excludes checks by the same test.
  */
 function failedPersonaAttempt(folded: FoldedAttempt | undefined): boolean {
-  return folded?.attempt.persona != null && folded.verdict?.verdict === "fail";
+  return folded?.attempt.persona != null && folded.verdict?.verdict === "fail"
+    && !judgeRepairSkipped(folded.attempt);
 }
 
 /**
@@ -2792,18 +2717,17 @@ function changeState(
   inWindow: readonly number[],
   row: { nodeId: string; lastRound: number },
 ): Pick<ChangeWorklistRow, "state" | "resolvedRound"> {
-  const later = inWindow
-    .filter((round) => round > row.lastRound)
-    .map((round) => ({ round, verdict: folded.rounds.get(round)?.get(row.nodeId)?.verdict }))
-    .filter((spoke): spoke is { round: number; verdict: PersonaVerdict } =>
-      spoke.verdict != null);
-  if (later.length === 0) return { state: "open", resolvedRound: null };
-  // The EARLIEST later pass, because that is the round the reviewer confirmed in. A pass says
-  // it has nothing left to ask, which settles every earlier ask along with this one.
-  const passed = later.find((spoke) => spoke.verdict.verdict === "pass");
-  return passed
-    ? { state: "resolved", resolvedRound: passed.round }
-    : { state: "unconfirmed", resolvedRound: null };
+  const later = inWindow.flatMap((round) => {
+    const entry = folded.rounds.get(round)?.get(row.nodeId);
+    return entry && round >= row.lastRound ? [{ round, ...entry }] : [];
+  });
+  // Only an earned pass settles an ask. A skipped judge leaves its findings unconfirmed.
+  const passed = later.find(({ round, verdict, attempt }) =>
+    round > row.lastRound && verdict?.verdict === "pass" && !judgeRepairSkipped(attempt));
+  if (passed) return { state: "resolved", resolvedRound: passed.round };
+  const unconfirmed = later.some(({ round, verdict, attempt }) =>
+    judgeRepairSkipped(attempt) || (round > row.lastRound && verdict !== null));
+  return { state: unconfirmed ? "unconfirmed" : "open", resolvedRound: null };
 }
 
 /**

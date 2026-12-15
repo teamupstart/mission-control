@@ -1,3 +1,8 @@
+import {
+  PullRequestDraftContestationSchema,
+  PullRequestDraftSchema,
+  PullRequestReviewBaseSchema,
+} from "./pull-request-writing.ts";
 import { LocalInspectorReviewSchema } from "./inspector-review.ts";
 export { FeatureFlagIntentSchema } from "./feature-flags.ts";
 export { shapingConfigView, ShapingIntentSchema, ShapingTestRequestSchema } from "./shaping.ts";
@@ -5,11 +10,13 @@ export type { ShapingConfigView, UnsupportedShaperView } from "./shaping.ts";
 import type { TaskSkillPrompt } from "./shaping.ts";
 import { INBOX_MESSAGE_KINDS, type InboxMessageKind } from "./inbox.ts";
 import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_DEFAULT_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, RECOVERY_DIFF_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
+import { AutomaticCleanupConfigSchema, AutomaticCleanupPatchSchema, CLEANUP_HOLD_DEFAULT_DAYS } from "./worktree-automatic-cleanup.ts";
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
 import { INTENT_PROPOSAL_DECISION } from "./intent.ts";
 import { z } from "zod";
+import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
 import { ModelIdSchema } from "./model-id.ts";
 import { boundedRecord, partialPatch } from "./zod-shapes.ts";
 import { SESSION_PAUSE_MODES, SESSION_PAUSE_REASONS } from "./pause.ts";
@@ -20,7 +27,6 @@ import { STACK_DEPTH_LIMITS } from "./stacking.ts";
 import { HOOK_BACKGROUND_TASKS_MAX, HOOK_SUBAGENT_TEXT_MAX } from "./hook-subagents.mjs";
 import {
   HARNESS_LAUNCHED_TASK_KINDS,
-  GRILL_FIRST_TASK_KINDS,
   MAX_LABELS,
   MAX_TASK_DEPENDENCIES,
   MAX_TASK_EXTRA_REPOS,
@@ -36,7 +42,7 @@ import {
 } from "./task.ts";
 import { LaunchResidentSchema, NewResidentProfileSettingsSchema, ResidentProfileRevisionRequestSchema } from "./residents.ts";
 import { ResidentProfileOverridesSchema } from "./resident-overrides.ts";
-import type { GrillFirstTaskKind, HarnessLaunchedTaskKind } from "./task.ts";
+import type { HarnessLaunchedTaskKind } from "./task.ts";
 import {
   PipelineActionRequestSchema,
   PipelineConsoleRequestSchema,
@@ -178,6 +184,7 @@ import {
   WORKFLOW_EVIDENCE_PROOF_ROLES,
   WORKFLOW_EVIDENCE_READINESS_GAP_CODES,
   WORKFLOW_EVIDENCE_READINESS_POLICIES,
+  WORKFLOW_JUDGE_EXHAUSTION_ACTIONS,
   WORKFLOW_EVIDENCE_READINESS_STATUSES,
   WORKFLOW_EVIDENCE_READINESS_WARNING_CODES,
   WORKFLOW_MISSING_PR_ACTIONS,
@@ -343,6 +350,16 @@ export const HookIngestSchema = z.object({
   env: EnvSchema,
   // Selected fields lifted from the raw hook JSON; everything is optional.
   toolName: z.string().optional(),
+  pullRequestEdit: z.object({
+    writingDigest: z.hash("sha256").nullable(),
+    checkout: z.string().max(4096).refine(path => path.startsWith("/") && ![...path].some(char => char.charCodeAt(0) < 32))
+      .nullable().optional().catch(null),
+    targetPullRequest: z.object({
+      repository: z.string().max(256).regex(/^[\w.-]+\/[\w.-]+$/),
+      number: z.int().positive(),
+    }).optional().catch(undefined),
+    checkOnly: z.literal(true).optional(),
+  }).optional().catch(undefined),
   prompt: z.string().optional(),
   message: z.string().optional(),
   source: z.string().optional(),
@@ -640,16 +657,7 @@ export const RenameSchema = z.object({
 export type Rename = z.infer<typeof RenameSchema>;
 
 /** One selectable choice within a `PlanDecision`. */
-/**
- * How many questions one `plan-decisions` review carries, and how many options one question
- * offers. Shared with the MCP tool that asks them, so an agent and the daemon refuse the same
- * request. Each is far above anything a person could work through on one card; the bound is
- * what lets Zod refuse an oversized list before it parses a single element.
- */
-export const PLAN_DECISION_LIMITS = {
-  decisions: 100,
-  options: 50,
-} as const;
+export { PLAN_DECISION_LIMITS };
 // A managed form may append one final-bundle approval to the agent's questions.
 export const MAX_PLAN_DECISIONS_WITH_APPROVAL = PLAN_DECISION_LIMITS.decisions + 1;
 
@@ -1710,6 +1718,13 @@ export type TourDispatch = z.infer<typeof TourDispatchSchema>;
 export const ResolveRepoSchema = z.object({
   path: z.string().min(1),
 });
+
+/**
+ * The `reason` `POST /api/repos/resolve` adds to its 400 when no repository holds the path, so
+ * a caller that treats such a path differently (Trust trusts it as a folder) reads a stable
+ * code rather than the wording of `error`, which stays the sentence people read.
+ */
+export const RESOLVE_REPO_NOT_A_REPOSITORY = "not-a-repository" as const;
 
 /**
  * Reset a session's worktree to origin's default branch. The body is optional;
@@ -3116,73 +3131,6 @@ export type AwayConfigPatch = z.infer<typeof AwayConfigPatchSchema>;
 
 // ---- Custom skills (dashboard-wide skill toggles) ----
 
-/** Skill rows one config may name: the catalog is a few hundred at most. */
-export const SKILLS_CONFIG_MAX_ENTRIES = 5_000;
-
-/**
- * Which catalog skills are symlinked into `~/.claude/skills`, and how far the sessions
- * have been told about it. Same partial-patch shape as ForemanConfig, over the same
- * `app_config` KV, so a new key needs no migration.
- *
- * An absent Skills record is initialized by the daemon with both switches on.
- * Schema defaults retain the meaning of sparse records saved by older builds.
- */
-export const SkillsConfigSchema = z.object({
-  /** Shared by direct skill invocations and workflow PR phases. */
-  alwaysDraftPr: z.boolean().default(false),
-  /** Pinned by new managed plans; rendered previews are retained regardless. */
-  commitPlanHtml: z.boolean().default(false),
-  planStorage: z.enum(["repository", "local"]).default("repository"),
-  /**
-   * Grill me first: the kinds whose new tasks start with it on, from Settings -> Tasks. Empty,
-   * so every kind starts off. Pinned on each task at creation and overridable per dispatch.
-   * On, the session runs the Grill session action before its work; off, the task is exactly
-   * the task it always was. Bounded by the kinds that offer it: each appears at most once.
-   */
-  grillFirstKinds: z.array(z.enum(GRILL_FIRST_TASK_KINDS as unknown as [GrillFirstTaskKind, ...GrillFirstTaskKind[]]))
-    .max(GRILL_FIRST_TASK_KINDS.length)
-    .default([]),
-  /** Master switch. Off symlinks NOTHING, whatever `skills` says. */
-  enabled: z.boolean().default(false),
-  /** Missing row overrides use this policy. Legacy stored rows default to off. */
-  defaultSkillEnabled: z.boolean().default(false),
-  /**
-   * "Also install for sessions Mission Control didn't start". Under the `session-scoped-skills`
-   * preview, each session Mission Control launches gets its own skill folder, and the global
-   * skills folders get our links only while this is on. Ignored while that preview is off, when
-   * the links are written as they always were. One switch for every harness; off by default.
-   */
-  globalInstall: z.boolean().default(false),
-  /** Catalog id -> enabled. Ids absent from the catalog are ignored, not an error. */
-  skills: boundedRecord(z.string(), z.boolean(), SKILLS_CONFIG_MAX_ENTRIES).default({}),
-  /**
-   * The reload watermark - the whole coalescing story, and a WATERMARK, NOT A QUEUE.
-   *
-   * A session never needs more than one reload to become current no matter how many
-   * skills were flipped: `/reload-skills` re-reads the directory, so one reload reads
-   * whatever is there NOW. Flip five skills in ten seconds and this lands at 5; a
-   * session that reloads once is done. A queue would have typed five commands into
-   * every pane.
-   *
-   * Bumped ONLY when the reconciler actually changed the symlink set - never on any
-   * config write. Bumping it on an unrelated write would reload every session, and
-   * each reload writes a command and its response into a session's context.
-   */
-  generation: z.number().int().default(0),
-  /**
-   * When `generation` last moved (epoch ms). Not decoration: it is what stops a
-   * session that booted AFTER the change from being told to pick it up.
-   *
-   * Claude scans `~/.claude/skills` at startup, so a session whose process started
-   * once the symlink was already on disk loaded the current set by construction and
-   * has nothing to reload. Without this, every newly discovered session - forever -
-   * would have an unsolicited `/reload-skills` typed into it the first time it went
-   * idle, because it has no ack row and `0 < generation`.
-   */
-  generationAt: z.number().int().default(0),
-});
-export type SkillsConfig = z.infer<typeof SkillsConfigSchema>;
-
 /**
  * The one-time notice for the first removal of Mission Control's global skill links
  * (`session-scoped-skills`). Stored once, at that first removal, and never rewritten: its
@@ -3196,13 +3144,6 @@ export const GlobalSkillCleanupNoticeSchema = z.object({
   deliveredAt: z.number().int().nullable(),
 }).strict();
 export type GlobalSkillCleanupNotice = z.infer<typeof GlobalSkillCleanupNoticeSchema>;
-
-/** Partial update of the skills config from the dashboard. */
-export const SkillsConfigPatchSchema = partialPatch(
-  SkillsConfigSchema.pick({ enabled: true, skills: true, commitPlanHtml: true, planStorage: true, grillFirstKinds: true, alwaysDraftPr: true, globalInstall: true }),
-)
-  .refine((o) => Object.keys(o).length > 0, { message: "empty config update" });
-export type SkillsConfigPatch = z.infer<typeof SkillsConfigPatchSchema>;
 
 // ---- Harnesses (dispatch-time defaults for launched sessions) ----
 
@@ -3366,6 +3307,8 @@ export const InspectorInspectionSchema = z.object({
   headRefName: z.string().nullable(),
   title: z.string().nullable(),
   baseRefName: z.string().nullable().optional(),
+  observedDefaultBranch: z.string().nullable().optional(),
+  observedHeadRepository: z.string().nullable().optional(),
   reviewedBaseRef: z.string().nullable().optional(),
   reviewedBaseSha: z.string().nullable().optional(),
   mergeCommitSha: z.string().nullable().optional(),
@@ -3998,6 +3941,8 @@ const RecoveryDiffRetentionDaysSchema = z.number().int().min(RECOVERY_DIFF_RETEN
 export const WorktreesConfigSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.default(TASK_RETENTION_DEFAULT_DAYS),
+    /** Automatic worktree cleanup's mode and holding period. Read only while its preview is on. */
+    automaticCleanup: AutomaticCleanupConfigSchema.default({ mode: "on", holdDays: CLEANUP_HOLD_DEFAULT_DAYS, pauseRetention: null }),
     recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.default(RECOVERY_DIFF_RETENTION_DEFAULT_DAYS),
     enabled: z.boolean().default(true),
     maxSlots: z
@@ -4042,6 +3987,8 @@ const WorktreeRepositoryConfigPatchSchema = z
 export const WorktreesConfigPatchSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.optional(),
+    /** Merged field by field into the stored automatic cleanup settings. */
+    automaticCleanup: AutomaticCleanupPatchSchema.optional(),
     recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.optional(),
     enabled: z.boolean().optional(),
     maxSlots: z
@@ -4818,6 +4765,15 @@ export function seedHiddenDisplayItems(raw: unknown): unknown {
  */
 export const ANNOUNCED_TOURS = ["residents", "voice-practice"] as const;
 
+export const OPERATOR_NAME_MAX = 80;
+export const OperatorNameSchema = z.string().trim().min(1).max(OPERATOR_NAME_MAX)
+  .regex(/^[^\p{Cc}\p{Zl}\p{Zp}<>]+$/u, "Enter a single line without angle brackets.");
+export const NamePromptAnswerSchema = z.union([
+  z.strictObject({ operatorName: OperatorNameSchema }),
+  z.strictObject({ namePromptSeen: z.literal(true) }),
+]);
+export type NamePromptAnswer = z.infer<typeof NamePromptAnswerSchema>;
+
 export const UI_CONFIG_DEFAULTS = {
   /**
    * Board, which is the product's intended first view. Retiring Cards (#706) moved this to
@@ -4881,7 +4837,7 @@ export const UI_CONFIG_DEFAULTS = {
   },
   /**
    * Which kinds of row the Inbox lists and counts (Settings > Inbox, behind the
-   * `inbox-title-bar` preview). Every category defaults on: turning one off is the operator's
+   * `inbox-title-bar` flag). Every category defaults on: turning one off is the operator's
    * choice, never the shipped state.
    */
   inbox: {
@@ -4898,6 +4854,9 @@ export const UI_CONFIG_DEFAULTS = {
   guidedDispatch: true,
   // Retained for clients that used the former one-time orientation.
   guidedTour: true,
+  operatorName: "Commander",
+  // Only profiles upgrading from a build without this setting are owed the prompt.
+  namePromptSeen: true,
   showToursOnStartup: true,
   /** Every announced tour: a fresh profile has nothing in the catalog to be told is new. */
   announcedTours: [...ANNOUNCED_TOURS] as readonly string[],
@@ -5156,6 +5115,8 @@ export const UiConfigSchema = z.object({
   guidedDispatch: z.boolean().default(UI_CONFIG_DEFAULTS.guidedDispatch),
   /** Legacy one-time orientation flag, no longer consumed by this dashboard. */
   guidedTour: z.boolean().default(UI_CONFIG_DEFAULTS.guidedTour),
+  operatorName: OperatorNameSchema.default(UI_CONFIG_DEFAULTS.operatorName),
+  namePromptSeen: z.boolean().default(UI_CONFIG_DEFAULTS.namePromptSeen),
   /** Offer the tour catalog once per dashboard document, including upgraded profiles. */
   showToursOnStartup: z.boolean().default(UI_CONFIG_DEFAULTS.showToursOnStartup),
   /**
@@ -5172,6 +5133,8 @@ export const UiConfigSchema = z.object({
     .array(z.string().min(1))
     .max(UI_CONFIG_LIST_MAX)
     .default([...UI_CONFIG_DEFAULTS.announcedTours]),
+  /** The daemon records released card ids here, even when their feature flags are off. */
+  whatsNewSeen: z.array(z.string()).optional(),
   /**
    * Repos the Trust panel has STAGED - added to the matrix but granted nothing yet.
    *
@@ -5351,8 +5314,16 @@ function bridgeLineDensityPatch(raw: unknown): unknown {
 }
 
 export const UiConfigPatchSchema = z.preprocess(
-  bridgeLineDensityPatch,
-  partialPatch(UiConfigSchema).extend({
+  (raw, ctx) => {
+    // Reject a copied snapshot as a whole. Stripping the marker alone would leave
+    // its default operatorName looking like a deliberate Settings edit.
+    if (raw && typeof raw === "object" && "namePromptSeen" in raw) {
+      ctx.addIssue({ code: "custom", path: ["namePromptSeen"], message: "Use the name prompt to acknowledge onboarding." });
+      return z.NEVER;
+    }
+    return bridgeLineDensityPatch(raw);
+  },
+  partialPatch(UiConfigSchema.omit({ namePromptSeen: true, whatsNewSeen: true })).extend({
     // Strict, unlike the stored field's `.catch`: a `.partial()` of that would quietly turn
     // `{ skin: "nope" }` into a successful write of Default.
     skin: SkinIdSchema.optional(),
@@ -7282,14 +7253,20 @@ export const WorkflowEvidenceReadinessPolicySchema = z.enum(
   WORKFLOW_EVIDENCE_READINESS_POLICIES,
 );
 
+const WorkflowRepairRoundCountSchema = z.number().int()
+  .min(WORKFLOW_LIMITS.repairRoundsMin)
+  .max(WORKFLOW_LIMITS.repairRoundsMax);
+
+export const WorkflowJudgeRepairPolicySchema = z.object({
+  maxRounds: WorkflowRepairRoundCountSchema,
+  exhaustion: z.enum(WORKFLOW_JUDGE_EXHAUSTION_ACTIONS),
+}).strict();
+
 export const WorkflowBindingDefaultsSchema = z.object({
   triggerMode: z.enum(WORKFLOW_TRIGGER_MODES),
   deliveryMode: z.enum(WORKFLOW_DELIVERY_MODES),
-  maxRepairRounds: z
-    .number()
-    .int()
-    .min(WORKFLOW_LIMITS.repairRoundsMin)
-    .max(WORKFLOW_LIMITS.repairRoundsMax),
+  maxRepairRounds: WorkflowRepairRoundCountSchema,
+  judgeRepairPolicy: WorkflowJudgeRepairPolicySchema.optional(),
 });
 
 /** Recursive, JSON-only durable payload validation for later-phase audit columns. */
@@ -7554,12 +7531,14 @@ const WorkflowEvidenceLocatorFields = {
 export const WorkflowAgentEvidenceLocatorSchema = z.object({
   kind: z.literal("agent"),
   ...WorkflowEvidenceLocatorFields,
+  replacesClientItemId: WorkflowEvidenceLocatorFields.clientItemId.optional(),
   path: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.relativePathChars),
 });
 
 export const WorkflowAgentTextEvidenceLocatorSchema = z.object({
   kind: z.literal("text"),
   clientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars),
+  replacesClientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars).optional(),
   caption: z.string().trim().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.captionChars),
   repositoryScope: WorkflowEvidenceRepositoryScopeSchema,
   path: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.relativePathChars),
@@ -7795,6 +7774,7 @@ export const WorkflowHumanDecisionSchema = z.object({
     kind: z.enum(["transcript", "review", "foreman_episode"]),
     id: z.string().min(1).max(500),
   }),
+  verified: z.boolean().optional(),
 });
 
 const WorkflowOperatorAnswerFields = z.object({
@@ -7879,6 +7859,9 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
   state: z.enum(["enabled", "disabled", "missing", "invalid", "unreadable"]), diagnostic: z.string().max(1000),
 });
 const WorkflowContextSnapshotFields = z.object({
+  pullRequestDraft: PullRequestDraftSchema.nullable().optional(),
+  pullRequestDraftContestations: z.array(PullRequestDraftContestationSchema).max(10).optional(),
+  pullRequestBase: PullRequestReviewBaseSchema.optional(),
   primaryGoal: z.object({
     rawPrompt: z.string().max(16_000),
     openingAsk: z.string().nullable().optional(),
@@ -7959,6 +7942,7 @@ const WorkflowContextSnapshotFields = z.object({
       content: z.string().max(48_000),
       timestamp: z.number().int().nonnegative().optional(),
       omittedMiddleBytes: z.number().int().positive().optional(),
+      nonOperator: z.literal(true).optional(),
     })).max(100),
     transcriptAnchor: z.number().int().nonnegative().nullable(),
     transcriptSeal: z.object({ file: z.hash("sha256"), prefix: z.hash("sha256") }).nullable().optional(),
@@ -8219,12 +8203,8 @@ export const UpdateWorkflowDraftSchema = UpdateWorkflowSchema;
  * rather than having the rest silently dropped. `null` returns to the shipped value.
  */
 export const UpdateBuiltinWorkflowRoundLimitSchema = z.object({
-  maxRepairRounds: z
-    .number()
-    .int()
-    .min(WORKFLOW_LIMITS.repairRoundsMin)
-    .max(WORKFLOW_LIMITS.repairRoundsMax)
-    .nullable(),
+  maxRepairRounds: WorkflowRepairRoundCountSchema.nullable(),
+  judgeRepairPolicy: WorkflowJudgeRepairPolicySchema.nullable().optional(),
 }).strict();
 export type UpdateBuiltinWorkflowRoundLimit = z.infer<typeof UpdateBuiltinWorkflowRoundLimitSchema>;
 
@@ -10608,3 +10588,17 @@ export { ScheduleNextIterationSchema as ScheduleNextIterationRequestSchema } fro
 /** Skill-source mutations share one validated config contract. */
 export { UpdateResidentSkillSourcesSchema } from "./resident-skills.ts";
 export const RescanResidentSkillsSchema = z.object({}).strict();
+
+/**
+ * Complete a session's task and close the session: the one operation behind the Complete dialog's
+ * confirm button and `mctl complete`. The daemon owns the sequence (record the task, then stop the
+ * session unless completion already requested the stop) and the outcome default (`completed`), so
+ * neither surface keeps a copy. The choices are the dialog's: an optional note, whether to unblock
+ * the tasks waiting on this one, and the second confirmation for a scout with no verifiable report.
+ */
+export const CompleteAndCloseSchema = z.object({
+  outcome: z.string().optional(),
+  satisfyDependents: z.boolean().optional(),
+  confirmIncompleteScout: z.boolean().optional(),
+});
+export type CompleteAndClose = z.infer<typeof CompleteAndCloseSchema>;

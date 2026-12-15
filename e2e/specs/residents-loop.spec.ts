@@ -396,7 +396,7 @@ test("Restart on new profile preserves a resident's no-repository workspace mode
   const dialog = page.getByRole("dialog", { name: "Complete task and close session" });
   await expect(dialog).toBeVisible();
   await capture(page, "workspace-replaced-complete");
-  await dialog.getByRole("button", { name: "Complete & close" }).click();
+  await dialog.getByRole("button", { name: "End without shipping", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect.poll(async () => (await request<Task[]>(daemon, "/api/tasks", undefined, "GET"))
     .find(task => task.id === oldTask.id)?.status).toBe("done");
@@ -438,7 +438,7 @@ test("a replaced session keeps its Complete offer after its replacement has ende
   await capture(page, "replaced-after-replacement-ended");
   await band.getByRole("button", { name: "Complete & close" }).click();
   const dialog = page.getByRole("dialog", { name: "Complete task and close session" });
-  await dialog.getByRole("button", { name: "Complete & close" }).click();
+  await dialog.getByRole("button", { name: "End without shipping", exact: true }).click();
   await expect.poll(async () => (await request<Task[]>(daemon, "/api/tasks", undefined, "GET"))
     .find(task => task.id === oldTask.id)?.status).toBe("done");
   await expect(band).toHaveCount(0);
@@ -496,7 +496,7 @@ test("Restart's prompt completes the replaced session in one step", async ({ dae
   await expect(prompt.getByRole("status")).toHaveText(RESTART_PROMPT);
   await expect(prompt).toContainText("Prompted watcher");
   await capture(page, "restart-prompt-from-residents-page");
-  await prompt.getByRole("button", { name: "Complete & close" }).click();
+  await prompt.getByRole("button", { name: "End without shipping", exact: true }).click();
   await expect(prompt).toHaveCount(0);
   await expect.poll(async () => (await request<Task[]>(daemon, "/api/tasks", undefined, "GET"))
     .find(task => task.id === oldTask.id)?.status).toBe("done");
@@ -612,6 +612,10 @@ for (const detached of [false, true]) for (const resolution of ["answer", "dismi
   if (detached) {
     await daemon.crash();
     await daemon.restart();
+    // The original conversation must still hold its question after managed recovery.
+    await expect.poll(async () => (await request<Array<{ id: string; pendingReviews: number }>>(
+      daemon, "/api/sessions", undefined, "GET",
+    )).find(candidate => candidate.id === session!.id)?.pendingReviews, { timeout: 60_000 }).toBe(1);
     await page.reload();
   }
   // Visit every resident surface while the real review is pending.

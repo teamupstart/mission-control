@@ -16,7 +16,8 @@ import {
   type HomeDispatchDraftSummary,
 } from "@shared/home-dispatch.ts";
 import { TASK_KIND_INFO, hasReviewableDiff, taskKindAllowsBacklog, taskKindBacklogRefusal } from "@shared/task.ts";
-import type { Task, TaskKind } from "@shared/types.ts";
+import type { AgentType, Task, TaskKind } from "@shared/types.ts";
+import { modelLabel } from "@shared/model.ts";
 import { grillFirstDispatchBlock } from "../grill-first.ts";
 import { parseBody } from "../http-body.ts";
 import { openDb } from "../db.ts";
@@ -26,6 +27,7 @@ import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { prepareTaskRepositories } from "../task-repository-preparation.ts";
 import { TaskDependencyError, TaskEffortUnsupportedError, TaskHarnessUnavailableError, TaskPersonaError } from "../tasks.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
+import { launchPick } from "./launch-choices.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
 import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
@@ -37,6 +39,21 @@ import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 // task gets the runtime a dashboard task of its kind gets and Focus works on it (plan 4.2).
 
 /** A draft expires this long after its last change (7.6). */
+/**
+ * How long a started confirm waits for the launch to bind the worker's session. `TaskManager.dispatch`
+ * returns before the launch has made the session, so the id is read back from the task row, polled
+ * until it appears. The wait stays well inside the mod's 10 second request deadline, because a
+ * confirm that outlasts it reads as a failure for a task that has already started. A launch that
+ * has not bound one by then answers without it: the task still
+ * started, and the home session simply draws no band for it.
+ */
+export let WORKER_BIND_WAIT_MS = 4_000;
+const WORKER_BIND_POLL_MS = 100;
+/** For tests: a short wait, so the unbound case does not take the production wait. */
+export function setWorkerBindWaitMs(ms: number): void {
+  WORKER_BIND_WAIT_MS = ms;
+}
+
 export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface Draft {
@@ -49,6 +66,10 @@ interface Draft {
   workflowId: string | null | undefined;
   words: string;
   context: string | null;
+  /** The agent the person picked; `undefined` follows the kind's configured agent. */
+  agent: AgentType | undefined;
+  /** A model of that agent the person picked; `undefined` follows its default. */
+  model: string | undefined;
   changedAt: number;
   /** Set while a confirm is filing this draft, so a second confirm or an edit cannot race it. */
   confirming: boolean;
@@ -181,6 +202,8 @@ function summarize(deps: HomeDispatchDeps, draft: Draft): HomeDispatchDraftSumma
     needs,
     brief: briefText({ words: draft.words, context: draft.context }),
     text: draftSummaryText({ repoRoot, kindLabel, afterWork, words: draft.words, context: draft.context }),
+    ...(draft.agent === undefined ? {} : { agent: draft.agent }),
+    ...(draft.model === undefined ? {} : { model: modelLabel(draft.model) ?? draft.model }),
   };
 }
 
@@ -203,6 +226,8 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   const workflowId = workflowPick(body.workflowId);
   const blocked = selectionBlock(deps, workflowId);
   if (blocked) return c.json(blocked.body, blocked.status);
+  const pick = await launchPick(body.kind, body.agent, body.model || undefined);
+  if ("refusal" in pick) return c.json({ error: pick.refusal }, 400);
   let repoRoot = acting.session.repoRoot;
   if (body.repo !== undefined) {
     const resolved = await resolveRepoSelector(body.repo, acting.session);
@@ -221,6 +246,8 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     workflowId,
     words: body.words ?? "",
     context: body.context?.trim() || null,
+    agent: body.agent,
+    model: pick.model,
     changedAt: Date.now(),
     confirming: false,
   };
@@ -246,6 +273,23 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
   const workflowId = workflowPick(body.workflowId);
   const blocked = selectionBlock(deps, workflowId);
   if (blocked) return c.json(blocked.body, blocked.status);
+  // The agent and model are checked as the draft will hold them once this change lands: a new agent
+  // without a model drops the old model, which belonged to the agent it replaces.
+  // Only a request that touches the kind, agent or model needs them checked, and it writes only the
+  // fields it changed: a words-only update that overlaps an agent change must not put the old pick back.
+  const checksPick = body.kind !== undefined || body.agent !== undefined || body.model !== undefined;
+  const seen = { agent: draft.agent, model: draft.model, kind: draft.kind };
+  const agentChanged = body.agent !== undefined && body.agent !== seen.agent;
+  const writesModel = body.model !== undefined || agentChanged;
+  const nextAgent = body.agent ?? seen.agent;
+  // An empty model is an explicit Default: it clears what the draft held.
+  const askedModel = body.model !== undefined ? (body.model === "" ? undefined : body.model) : (agentChanged ? undefined : seen.model);
+  let nextModel: string | undefined = seen.model;
+  if (checksPick) {
+    const pick = await launchPick(body.kind ?? draft.kind, nextAgent, askedModel);
+    if ("refusal" in pick) return c.json({ error: pick.refusal }, 400);
+    nextModel = pick.model;
+  }
   let repoRoot = draft.repoRoot;
   if (body.repo !== undefined) {
     const resolved = await resolveRepoSelector(body.repo, acting.session);
@@ -259,7 +303,15 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     draft.kind = body.kind;
     draft.workflowId = undefined;
   }
+  // What was checked is what is held: another update that changed the pick during the awaits above
+  // would make this check stale, so the caller retries against the draft as it now stands.
+  // The kind counts too when this request leaves it alone: it decides the agent an unpicked draft runs on.
+  if (checksPick && (draft.agent !== seen.agent || draft.model !== seen.model || (body.kind === undefined && draft.kind !== seen.kind))) {
+    return c.json({ error: "this draft changed while it was being updated; try again" }, 409);
+  }
   if (workflowId !== undefined) draft.workflowId = workflowId;
+  if (body.agent !== undefined) draft.agent = body.agent;
+  if (writesModel) draft.model = nextModel;
   draft.repoRoot = repoRoot;
   if (body.words !== undefined) draft.words = body.words;
   if (body.context !== undefined) draft.context = body.context.trim() || null;
@@ -282,6 +334,7 @@ async function fileTask(
     primary: draft.repoRoot!,
     extras: [],
     kind: draft.kind,
+    agent: draft.agent,
     shortNameSelectors: "none",
   });
   if (!prepared.ok) return fail(prepared.status, prepared.error);
@@ -311,6 +364,7 @@ async function fileTask(
       intent: briefText({ words: draft.words, context: draft.context }),
       kind: draft.kind,
       agent: prepared.agent,
+      ...(draft.model === undefined ? {} : { model: draft.model }),
       workflowId: policy.workflowId,
       enabled: false,
       backlog: true,
@@ -370,8 +424,8 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
 
   /** Removes this draft only, never a newer one the session has created since. */
   const spend = () => { if (drafts.get(body.sessionId) === draft) drafts.delete(body.sessionId); };
-  const result = (taskId: string | null, started: boolean): HomeDispatchConfirmResult =>
-    ({ choice: body.choice, taskId, started });
+  const result = (taskId: string | null, started: boolean, workerSessionId?: string): HomeDispatchConfirmResult =>
+    ({ choice: body.choice, taskId, started, ...(started && workerSessionId ? { workerSessionId } : {}) });
   /** Remembers, from the moment the task exists, what this confirm will answer: pending until the start settles. */
   const rememberFiled = (answer: Promise<FiledAnswer>) => {
     filedConfirms.set(draft.id, { sessionId: body.sessionId, choice: body.choice, answer, at: Date.now() });
@@ -411,9 +465,21 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
   // answer is remembered before the launch begins, so a retry while it runs shares its one result.
   const launched: Promise<FiledAnswer> = deps.tasks.dispatch(filed.task.id, { overrideDisabled: true })
     .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))
-    .then((started): FiledAnswer => started.ok
-      ? { status: 200, body: result(filed.task.id, true) }
+    .then(async (started): Promise<FiledAnswer> => started.ok
+      ? { status: 200, body: result(filed.task.id, true, await workerSessionOf(deps, filed.task.id, started.task.sessionId)) }
       : { status: 409, body: { error: started.error, taskId: filed.task.id, started: false } });
   rememberFiled(launched);
   return answerFiled(await launched);
 };
+
+/** The worker session the launch bound to the task: already on the row, or polled for up to `WORKER_BIND_WAIT_MS`. */
+async function workerSessionOf(deps: HomeDispatchDeps, taskId: string, known: string | null | undefined): Promise<string | undefined> {
+  if (known) return known;
+  const deadline = Date.now() + WORKER_BIND_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, WORKER_BIND_POLL_MS));
+    const bound = deps.registry.getTask(taskId)?.sessionId;
+    if (bound) return bound;
+  }
+  return undefined;
+}

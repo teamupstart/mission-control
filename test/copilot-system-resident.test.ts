@@ -16,12 +16,14 @@ process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ResidentManager, SYSTEM_RESIDENT_LAUNCH_REFUSAL } = await import("../src/server/residents/manager.ts");
+const { residentLoopSettings } = await import("../src/server/residents/settings.ts");
+const { dispatchSetting } = await import("../src/server/settings-dispatcher.ts");
 const store = await import("../src/server/residents/store.ts");
 const { openDb } = await import("../src/server/db.ts");
 const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
 const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
-const { CopilotSupervisor, COPILOT_PROFILE_ID, COPILOT_RELAUNCH_DELAY_MS, COPILOT_RETRY_DELAYS_MS, COPILOT_SHORT_RUN_MS } =
+const { CopilotSupervisor, COPILOT_PROFILE_ID, COPILOT_RELAUNCH_DELAY_MS, COPILOT_RETRY_DELAYS_MS, COPILOT_SHORT_RUN_MS, COPILOT_UNAVAILABLE_RECHECK_MS } =
   await import("../src/server/copilot/supervisor.ts");
 const { readSystemResidentSupervision, writeSystemResidentSupervision } = await import("../src/server/copilot/supervision-store.ts");
 const { COPILOT_DIGEST_HASH } = await import("../src/server/copilot/knowledge.generated.ts");
@@ -29,9 +31,11 @@ const { copilotLaunchInputsHash } = await import("../src/server/copilot/supervis
 const { SERVICE_VERSION } = await import("../src/server/version.ts");
 const LAUNCH_INPUTS_HASH = copilotLaunchInputsHash();
 const flags = await import("../src/server/feature-flags/index.ts");
-const { COPILOT_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { COPILOT_FLAG_ID, RESIDENT_LOOP_SETTINGS_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { isSystemResident, residentLaunchInput } = await import("../src/shared/residents.ts");
+const { residentHarnessesUnavailable } = await import("../src/server/residents/fallback.ts");
 const { ResidentProfileOverridesSchema } = await import("../src/shared/resident-overrides.ts");
+const { settingsFailure } = await import("../src/shared/settings-mcp.ts");
 
 type Registry = InstanceType<typeof Registry>;
 type Manager = InstanceType<typeof ResidentManager>;
@@ -52,6 +56,10 @@ beforeEach(() => {
   openDb().exec(`DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;
     DELETE FROM resident_profile_overrides; DELETE FROM system_resident_supervision; DELETE FROM sdk_sessions; DELETE FROM tasks;`);
   setFlag(true);
+  // `resident-model-fallback` is on by default, and this machine's Claude Code may be missing or
+  // signed out, which would move Copilot to its fallback. The supervisor tests are about the
+  // primary, so they switch the fallback off; the fallback tests below switch it on.
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: RESIDENT_MODEL_FALLBACK_FLAG_ID, enabled: false }).ok, true);
   clock = 1_000_000;
   store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, clock);
 });
@@ -92,7 +100,7 @@ function harness(mode: { current: DispatchMode } = { current: "start" }, availab
 }
 
 /** A supervisor on the test's clock, with timers the test fires by hand. */
-function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; stopSession?: (sessionId: string) => Promise<void> } = {}) {
+function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; stopSession?: (sessionId: string) => Promise<void>; unavailable?: () => Promise<string | null> } = {}) {
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const completed: string[] = [];
   const flagListeners = new Set<() => void>();
@@ -117,6 +125,7 @@ function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; s
     clearTimer: (timer) => { (timer as unknown as { cleared: boolean }).cleared = true; },
     resetWait: { attempts: 1, intervalMs: 1 },
     stopSession: over.stopSession,
+    unavailable: over.unavailable,
   });
   supervisors.push(supervisor);
   const pending = () => timers.filter((timer) => !timer.cleared);
@@ -372,7 +381,7 @@ test("Copilot runs only on a harness that can withhold its built-in tools", asyn
 const seededRunId = (taskId: string): string =>
   (openDb().prepare("SELECT id FROM resident_runs WHERE task_id = ? AND ended_at IS NULL").get(taskId) as { id: string }).id;
 
-test("a system resident's run keeps no built-in tools and never reopens in a terminal", async () => {
+test("a system resident's run keeps only tool search among its built-ins and never reopens in a terminal", async () => {
   const { residentSystemBoundaryForTask } = await import("../src/server/residents/launch.ts");
   const { resumeContext, SYSTEM_RESIDENT_TERMINAL_REFUSAL } = await import("../src/server/resume-context.ts");
   const { prepareTerminalResume } = await import("../src/server/harness/resume.ts");
@@ -380,7 +389,7 @@ test("a system resident's run keeps no built-in tools and never reopens in a ter
   seedResidentRun("copilot-task");
   seedResidentRun("shepherd-task", "builtin:agent-shepherd");
   const copilotRun = seededRunId("copilot-task");
-  assert.deepEqual(await residentSystemBoundaryForTask("claude", "copilot-task"), { kind: "builtin-tools", runId: copilotRun, builtinTools: [] });
+  assert.deepEqual(await residentSystemBoundaryForTask("claude", "copilot-task"), { kind: "builtin-tools", runId: copilotRun, builtinTools: ["ToolSearch"] });
   await assert.rejects(residentSystemBoundaryForTask("codex", "copilot-task"), /built-in tools cannot be limited/);
   assert.equal(await residentSystemBoundaryForTask("claude", "shepherd-task"), undefined);
   assert.equal(await residentSystemBoundaryForTask("claude", null), undefined);
@@ -439,6 +448,95 @@ test("consecutive failures back off at five and fifteen minutes, then stop with 
   assert.equal(runs().filter((run) => run.failed).length, 3);
 });
 
+test("with no harness that can run it, Copilot pauses with the reason: no run, no task, no failure, and it checks again", async () => {
+  const h = harness();
+  const reason: { current: string | null } = { current: "Claude Code not installed" };
+  const s = supervise(h, { unavailable: async () => reason.current });
+  s.supervisor.start();
+  await settle();
+  assert.equal(runs().length, 0, "nothing is launched");
+  assert.equal(h.registry.listTasks().length, 0, "no task is created");
+  let status = s.supervisor.status();
+  assert.deepEqual([status.unavailableReason, status.failures, status.stoppedReason], ["Claude Code not installed", 0, null]);
+  // It checks again on its own every 15 minutes, still counting no failure.
+  assert.equal(await s.fire(), COPILOT_UNAVAILABLE_RECHECK_MS);
+  assert.equal(runs().length, 0);
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.failures ?? 0, 0);
+  assert.equal(s.pending()[0]?.ms, COPILOT_UNAVAILABLE_RECHECK_MS);
+  // The console's Try again checks too, and answers the reason.
+  const refused = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
+  assert.deepEqual(refused, { ok: false, error: "Copilot cannot start: Claude Code not installed." });
+  // Claude Code is set up and Setup checks the machine: Copilot launches at once, not in 15 minutes.
+  reason.current = null;
+  s.supervisor.harnessesChecked();
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  status = s.supervisor.status();
+  assert.deepEqual([status.unavailableReason, status.failures], [null, 0]);
+});
+
+test("a flag change during a readiness check rechecks before the pause timer expires", async () => {
+  const h = harness();
+  let finishProbe!: (reason: string) => void;
+  const probe = new Promise<string>(resolve => { finishProbe = resolve; });
+  let calls = 0;
+  const s = supervise(h, { unavailable: async () => ++calls === 1 ? probe : "both signed out" });
+  s.supervisor.start();
+  await settle();
+  assert.equal(calls, 1);
+  await s.flagChanged();
+  finishProbe("primary signed out");
+  await settle();
+  assert.equal(s.supervisor.status().unavailableReason, "both signed out");
+  assert.equal(s.pending().length, 1);
+  assert.equal(runs().length, 0);
+});
+
+test("a readiness check still running when shutdown begins or the flag goes off launches nothing", async () => {
+  for (const interrupt of ["shutdown", "flag off"] as const) {
+    const h = harness();
+    let answer!: (reason: string | null) => void;
+    const s = supervise(h, { unavailable: () => new Promise<string | null>((resolve) => { answer = resolve; }) });
+    s.supervisor.start();
+    await settle();
+    const stopping = interrupt === "shutdown" ? s.supervisor.stop() : (setFlag(false), Promise.resolve());
+    answer(null);
+    await stopping;
+    await settle();
+    assert.equal(runs().length, 0, `${interrupt}: the answer that arrives after it starts no run`);
+    assert.equal(h.registry.listTasks().length, 0, `${interrupt}: and no task`);
+    setFlag(true);
+  }
+});
+
+test("a Setup check while Copilot can run starts nothing extra", async () => {
+  const h = harness();
+  const s = supervise(h, { unavailable: async () => null });
+  s.supervisor.start();
+  await settle();
+  assert.equal(liveRuns().length, 1);
+  s.supervisor.harnessesChecked();
+  await settle();
+  assert.equal(runs().length, 1);
+});
+
+test("Copilot's readiness asks the fallback only while its preview is on", async () => {
+  const profile = store.getAvailableResidentProfile(COPILOT_PROFILE_ID)!;
+  const missing = new Set<string>(["claude"]);
+  const availability = {
+    present: async (agent: string) => !missing.has(agent),
+    accountProblem: async () => null,
+    verifyResidentWorkspace: async () => true,
+    usageBlockedUntil: async () => null,
+  } as unknown as Parameters<typeof residentHarnessesUnavailable>[1];
+  assert.equal(await residentHarnessesUnavailable(profile.settings, availability, false), "Claude Code not installed");
+  assert.equal(await residentHarnessesUnavailable(profile.settings, availability, true), null, "Codex can run it");
+  missing.add("codex");
+  assert.equal(await residentHarnessesUnavailable(profile.settings, availability, true), "Claude Code not installed, and its fallback Codex not installed");
+  missing.clear();
+  assert.equal(await residentHarnessesUnavailable(profile.settings, availability, false), null);
+});
+
 test("a run that ends right after it starts counts as a failure rather than relaunching each minute", async () => {
   const h = harness();
   const s = supervise(h);
@@ -488,6 +586,34 @@ test("a reset stops the ended run's session, which completing its task leaves op
   assert.deepEqual(stopped, [session]);
   assert.equal(liveRuns().length, 1);
   assert.notEqual(liveRuns()[0]!.id, first.id);
+});
+
+test("a reset also stops the session an earlier ended run left open, such as one turning the flag off completed", async () => {
+  const h = harness();
+  const stopped: string[] = [];
+  const s = supervise(h, {
+    stopSession: async (sessionId) => {
+      stopped.push(sessionId);
+      const row = getSdkSession(sessionId)!;
+      upsertSdkSession({
+        id: row.id, agent: row.agent ?? "claude", agentSessionId: row.agentSessionId, cwd: row.cwd, taskId: row.taskId,
+        model: row.model, effort: row.effort, permissionMode: row.permissionMode, status: "exited", turnInProgress: false,
+      });
+    },
+  });
+  s.supervisor.start();
+  await settle();
+  const sessionOf = (runId: string) => h.registry.getTask(store.getResidentRun(runId)!.run.taskId)!.sessionId!;
+  const first = liveRuns()[0]!;
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  // A plain restart ends the first run and leaves its session open, as a flag-off completion does.
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart"), { ok: true });
+  assert.deepEqual(stopped, []);
+  const second = liveRuns()[0]!;
+  clock += COPILOT_SHORT_RUN_MS + 1;
+  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "reset", { resetState: true }), { ok: true });
+  assert.deepEqual(stopped, [sessionOf(second.id), sessionOf(first.id)]);
+  assert.equal(liveRuns().length, 1);
 });
 
 test("a restart while the relaunch timer is armed cancels it, so only one replacement starts", async () => {
@@ -740,6 +866,105 @@ test("the supervisor launches nothing while another run of the profile is live",
   assert.equal(s.completed.length, 0);
 });
 
+test("Copilot enforces its cadence bounds through mission_settings and adopts a schedule-only revision without a restart", async t => {
+  const setSchedules = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({
+    kind: "flag", id: RESIDENT_LOOP_SETTINGS_FLAG_ID, enabled,
+  }).ok, true);
+  setSchedules(true);
+  t.after(() => setSchedules(false));
+  const h = harness();
+  const defaults = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  assert.ok(h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, defaults.revision, {
+    loop: { spendCapUsd: 4 }, teachingLevel: "advanced",
+  }).ok);
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const live = liveRuns()[0]!;
+  const task = h.registry.getTask(store.getResidentRun(live.id)!.run.taskId)!;
+  const session = h.registry.registerSdkSession({
+    id: `sdk:${task.id}`, taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: "native-copilot", initialState: "idle",
+  });
+  h.registry.upsertTask({ ...task, sessionId: session.id });
+
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  const overrides = store.readResidentProfileOverrides(profile.id);
+  const run = store.getResidentRun(live.id);
+  const schedule = { ...profile.settings.schedule, enabled: true, timeZone: "UTC" };
+  const key = `residents.${profile.id}.loopSchedule`;
+  const catalog = () => residentLoopSettings(h.residents, h.registry, session.id);
+  const get = () => dispatchSetting({ operation: "get", key }, catalog(), () => null);
+  const before = get();
+  assert.ok(before.ok && before.operation === "get" && before.version);
+  const set = (value: typeof schedule & { delaySeconds: number }) =>
+    dispatchSetting({ operation: "set", key, expectedVersion: before.version, value }, catalog(), () => null);
+
+  const descriptor = catalog().find(entry => entry.key === key);
+  assert.ok(descriptor?.access === "read-write" && descriptor.replacement === "composite");
+  const outsideBounds = { ...schedule, delaySeconds: 60 };
+  assert.ok(descriptor.schema.safeParse(outsideBounds).success);
+  assert.deepEqual(set(outsideBounds), settingsFailure("invalid_value"));
+  assert.deepEqual(store.getResidentProfile(profile.id), profile);
+  assert.deepEqual(store.readResidentProfileOverrides(profile.id), overrides);
+  assert.deepEqual(store.getResidentRun(live.id), run);
+  assert.deepEqual(get(), before);
+
+  const delaySeconds = 172_800;
+  const allowed = { ...schedule, delaySeconds };
+  assert.deepEqual(set(allowed), { ok: true, operation: "set", key, value: allowed });
+  assert.equal(store.getResidentProfile(profile.id)?.revision, profile.revision + 1);
+  const after = get();
+  assert.ok(after.ok && after.operation === "get" && after.version);
+  assert.notEqual(after.version, before.version);
+  assert.deepEqual(after.value, allowed);
+  assert.deepEqual(store.readResidentProfileOverrides(profile.id)?.overrides, {
+    loop: { spendCapUsd: 4, delaySeconds }, schedule: { enabled: true, timeZone: "UTC" }, teachingLevel: "advanced",
+  });
+  assert.deepEqual(store.getResidentRun(live.id)?.run.settings.schedule, schedule);
+  assert.equal(store.getResidentRun(live.id)?.run.settings.loop.delaySeconds, delaySeconds);
+  await s.flagChanged();
+  assert.equal(s.supervisor.status().waitingForIdle, null);
+  assert.deepEqual(liveRuns(), [live]);
+  assert.deepEqual(s.completed, []);
+});
+
+test("setting the saved Copilot schedule catches up a live run after re-enabling the preview", async t => {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  const { completeResidentGeneration } = await import("../src/server/residents/loop-store.ts");
+  const setPreview = overrideFeatureFlag(t, RESIDENT_LOOP_SETTINGS_FLAG_ID, false);
+  const h = harness();
+  const launch = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:saved-schedule" }, { systemLaunch: true });
+  assert.ok(launch.ok && launch.result.state === "launched");
+  const runId = launch.result.run.id;
+  const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
+  const run = () => store.getResidentRun(runId)!.run;
+  assert.ok(completeResidentGeneration(runId, 1, clock));
+  assert.equal(run().nextWakeAt, clock + profile.settings.loop.delaySeconds * 1000);
+
+  const schedule = { ...profile.settings.schedule, enabled: true, timeZone: "UTC" };
+  const delaySeconds = 172_800;
+  const saved = h.residents.writeProfileOverrides(profile.id, profile.revision, { schedule, loop: { delaySeconds } });
+  assert.ok(saved.ok && saved.changed);
+  assert.equal(run().settings.loop.delaySeconds, profile.settings.loop.delaySeconds);
+  assert.equal(run().nextWakeAt, clock + profile.settings.loop.delaySeconds * 1000);
+
+  const announcements: number[] = [];
+  h.registry.subscribe(event => {
+    if (event.type === "resident_profile_upsert" && event.profile.id === profile.id) announcements.push(event.profile.revision);
+  });
+  setPreview(true);
+  const applied = h.residents.updateLoopSchedule(profile.id, saved.profile.revision, { schedule, delaySeconds });
+  assert.ok(applied.ok);
+  assert.equal(applied.profile.revision, saved.profile.revision);
+  assert.deepEqual(run().settings.schedule, schedule);
+  assert.equal(run().settings.loop.delaySeconds, delaySeconds);
+  assert.equal(run().nextWakeAt, clock + delaySeconds * 1000);
+  assert.deepEqual(announcements, [saved.profile.revision]);
+  assert.ok(h.residents.updateLoopSchedule(profile.id, saved.profile.revision, { schedule, delaySeconds }).ok);
+  assert.deepEqual(announcements, [saved.profile.revision], "a run already using the schedule needs no rearm");
+});
+
 test("turning the flag off stops relaunching and completes the live run", async () => {
   const h = harness();
   const s = supervise(h);
@@ -904,7 +1129,6 @@ test("on a fallback that cannot withhold its built-in tools, Copilot runs with n
 
 test("a failed move leaves Copilot in its original live slot", async (t) => {
   const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
-  const { RESIDENT_MODEL_FALLBACK_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   const { ResidentFallback } = await import("../src/server/residents/fallback.ts");
   const loopStore = await import("../src/server/residents/loop-store.ts");
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);

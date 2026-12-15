@@ -76,7 +76,9 @@ struct Segment {
     var startedAtHostMs: Int64 { startNs / 1_000_000 }
     var startedAtHostUs: Int64 { startNs / 1000 }
     var speechStartHostUs: Int64 { (startNs + Int64(firstVoicedSample) * Self.sampleNs) / 1000 }
-    var endedAt: Int64 { (startNs + Int64(samples.count) * Self.sampleNs + 999_999) / 1_000_000 }
+    private var endNs: Int64 { startNs + Int64(samples.count) * Self.sampleNs }
+    var endedAtHostUs: Int64 { endNs / 1000 }
+    var endedAt: Int64 { (endNs + 999_999) / 1_000_000 }
 
     static func completeSamples(_ count: Int, startingAt startNs: Int64, through releaseMs: Int64) -> Int {
         guard releaseMs > startNs / 1_000_000 else { return 0 }
@@ -335,7 +337,8 @@ final class SpeechSegmenter {
         return voiced && samples.reduce(0) { $0 + $1 * $1 } > Float(samples.count) * SpeechGate.activityFloor * SpeechGate.activityFloor
     }
 
-    func consume(_ samples: [Float], endNs: Int64, onSpeechStart: (Int64) -> Void = { _ in }) -> [Segment] {
+    func consume(_ samples: [Float], endNs: Int64, formFeed: FormAudioFeed? = nil,
+                 onSpeechStart: (Int64) -> Void = { _ in }) -> [Segment] {
         var result: [Segment] = []
         var offset = 0
         while offset < samples.count {
@@ -350,9 +353,21 @@ final class SpeechSegmenter {
             // internal hangover can mark digital silence as speech; start counting
             // the configured silence interval immediately when the signal is already quiet.
             let frameEnd = endNs - Int64(samples.count - offset) * Segment.sampleNs
-            if let segment = gate.feed(pending, active: isSpeech(pending), endNs: frameEnd,
-                                       toUnixMs: { self.pendingStart?.clock.unixMs($0) ?? CaptureClock().unixMs($0) },
-                                       onSpeechStart: onSpeechStart) { result.append(segment) }
+            let active = isSpeech(pending)
+            var onset: Int64?
+            let segment = gate.feed(pending, active: active, endNs: frameEnd,
+                toUnixMs: { self.pendingStart?.clock.unixMs($0) ?? CaptureClock().unixMs($0) },
+                onSpeechStart: { onset = $0; onSpeechStart($0) })
+            if let formFeed {
+                let start = frameEnd - Int64(pending.count) * Segment.sampleNs
+                let voiced = active ? pending.firstIndex { abs($0) > SpeechGate.activityFloor } : nil
+                formFeed.frame(from: start / 1000, through: frameEnd / 1000,
+                               voiceUs: voiced.map { (start + Int64($0) * Segment.sampleNs) / 1000 }, newOnsetUs: onset)
+            }
+            if let segment {
+                formFeed?.endPhrase()
+                result.append(segment)
+            }
             pending.removeAll(keepingCapacity: true)
             pendingStart = nil
         }
@@ -368,7 +383,12 @@ final class InputSegmenter {
     var preview: Segment? { segmenter.preview }
     private var segmenter: SpeechSegmenter
     private let held: Bool
-    func updateEndOfSpeechMs(_ duration: Int) -> Segment? { segmenter.updateEndOfSpeechMs(duration) }
+    var formFeed: FormAudioFeed?
+    func updateEndOfSpeechMs(_ duration: Int) -> Segment? {
+        let segment = segmenter.updateEndOfSpeechMs(duration)
+        if segment != nil { formFeed?.endPhrase() }
+        return segment
+    }
 
     // Each held interruption starts a discard through 800 ms of silence. At most three
     // interrupted phrases can therefore overlap a two-second release grace period.
@@ -409,6 +429,7 @@ final class InputSegmenter {
     }
 
     private func interrupt() {
+        formFeed?.interrupt()
         converter.reset()
         converterDelay = 0
         if held, let end = deliveredThrough, segmenter.canRecover, let next = try? segmenter.afterInterruptedPhrase() {
@@ -522,7 +543,8 @@ final class InputSegmenter {
             count = Segment.completeSamples(count, startingAt: startNs, through: cutoff)
         }
         let samples = Array(UnsafeBufferPointer(start: channel, count: count))
-        return segmenter.consume(samples, endNs: startNs + Int64(count) * Segment.sampleNs, onSpeechStart: onSpeechStart)
+        return segmenter.consume(samples, endNs: startNs + Int64(count) * Segment.sampleNs,
+                                 formFeed: formFeed, onSpeechStart: onSpeechStart)
     }
 }
 
@@ -582,6 +604,18 @@ struct HeldSpeech {
 final class Microphone {
     private let engine: AVAudioEngine
     var preview: Segment? { tapLock.withLock { segmenter?.preview } }
+    func installFormFeed(_ feed: FormAudioFeed?) {
+        tapLock.withLock {
+            // A hold enrolled after its first speech still belongs to its original onset.
+            // Only its authorized final is available to the new stream.
+            if let heldSpeech, heldSpeech.onset != nil || heldSpeech.lost {
+                segmenter?.formFeed = nil
+                return
+            }
+            if segmenter?.preview != nil { feed?.attachedDuringSpeech() }
+            segmenter?.formFeed = feed
+        }
+    }
     /// The whole hold so far, for a live preview that keeps the words before each pause.
     var heldPreview: HeldPreview? {
         tapLock.withLock {

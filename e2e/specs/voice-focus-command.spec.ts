@@ -11,13 +11,14 @@ import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.t
 import { FOCUS_AUDIO_SAID_AS, focusPlaylist, operatorFocusClips, type FocusSet, type FocusWindow } from "../fixtures/voice-focus-fixtures.ts";
 import { nativeListener } from "../fixtures/voice-native-listener.ts";
 import { beListener, beSpeaker, enableVoice, sayAccepted, startSpeech } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import {
   FOCUS_CORPUS_CASES, FOCUS_CORPUS_ROSTER, FOCUS_DEVELOPMENT_CASES, FOCUS_HOLDOUT_CASES, expectedFocusOutcome, scoreFocusCorpus, wrongAgent,
   type FocusCase, type FocusOutcome,
 } from "../../test/fixtures/voice-focus-corpus.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // "focus Steve" ("switch to Steve", "swap to Steve"): open that agent's conversation and put the caret at the end of its message box,
 // from anywhere in the dashboard, sending nothing (docs/voice.md, "Focus a session by voice").
@@ -86,6 +87,8 @@ async function noMessagesSent(page: Page, daemon: DaemonHandle, before: Map<Sess
 }
 
 test("with voice off, focus Steve changes nothing", async ({ dashboard: page, daemon }) => {
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   const response = await fetch(daemon.baseURL + "/api/voice/focus-requests/none/claim", { method: "POST" });
   expect(response.status).toBe(404);
   await expect(page.locator(".voice-card")).toHaveCount(0);
@@ -389,7 +392,7 @@ test("both focus settings appear in Settings > Voice and are found by settings s
   await expect(page.locator('[data-anchor="voice/focus-bring-forward"]')).toContainText("Off: the conversation is prepared and a notice says to switch.");
   await expect(page.locator('[data-anchor="voice/focus-bring-forward"]')).toContainText("When you say “focus”, “switch to” or “swap to” and a name");
   await captureCard(page.locator('[data-anchor="voice/focus-bring-forward"]'), "focus-bring-forward-setting");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Names & captions");
   const spoken = page.getByRole("checkbox", { name: "Say who you focused" });
   await expect(spoken).toBeChecked();
   await spoken.uncheck();

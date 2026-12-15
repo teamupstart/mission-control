@@ -11,7 +11,7 @@ test.use({ daemonEnv: { MC_E2E_CODEX_THREAD_ID: "01999999-7777-7000-8000-0000000
 
 for (const [agent, inheritDefaults] of [["claude", true], ["codex", false], ["codex", true]] as const) {
   const defaults = agent === "codex" && inheritDefaults;
-  test(`a ${agent} resident without a repository survives restart and removes its workspace on Complete & close${defaults ? " with default MCP inheritance" : ""}`, async ({ dashboard: page, daemon }) => {
+  test(`a ${agent} resident without a repository survives restart and removes its workspace on End without shipping${defaults ? " with default MCP inheritance" : ""}`, async ({ dashboard: page, daemon }) => {
     const topic = defaults ? "residents-default-mcp" : "residents-no-repo";
     const evidence = artifactsDir(process.env.MC_E2E_RESIDENT_EVIDENCE_TOPIC ? `${process.env.MC_E2E_RESIDENT_EVIDENCE_TOPIC}/${topic}` : topic);
     if (process.env.MC_E2E_EVIDENCE) mkdirSync(evidence, { recursive: true });
@@ -180,7 +180,7 @@ for (const [agent, inheritDefaults] of [["claude", true], ["codex", false], ["co
     await complete.click();
     const closing = page.getByRole("dialog", { name: "Complete task and close session" });
     await expectContentClearsBorder(closing);
-    await closing.getByRole("button", { name: "Complete & close" }).click();
+    await closing.getByRole("button", { name: "End without shipping", exact: true }).click();
     await expect(closing).toBeHidden();
     await expect.poll(async () => (await read<Task[]>("/api/tasks")).find((candidate) => candidate.id === task.id)?.status).toBe("done");
     await expect.poll(() => existsSync(task.repoRoot), { timeout: 30_000 }).toBeFalsy();

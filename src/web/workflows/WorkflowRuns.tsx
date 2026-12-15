@@ -1,3 +1,4 @@
+import { judgeRepairSkipped } from "@shared/workflow-stage-status.ts";
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
 import {
@@ -50,7 +51,7 @@ import {
   workflowRunIsOpen,
 } from "@shared/workflow.ts";
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
-import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
+import { blockedPhaseClause, workflowJudgeRepairBlock } from "@shared/workflow-lifecycle.ts";
 import { nodeLabel } from "@shared/workflow-stages.ts";
 import { workflowRequest } from "./workflowApi.ts";
 import { authorizeSessionControl, authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
@@ -723,6 +724,17 @@ function VerdictCard({
     `attempt ${attempt.attempt}`,
     attempt.persona ? `Persona revision ${attempt.persona.sourceRevision}` : null,
   ].filter((part): part is string => part !== null);
+  if (judgeRepairSkipped(attempt)) {
+    return (
+      <article className="wf-run-card wf-run-verdict">
+        <header className="wf-run-card-head">
+          <span className="workflow-chip workflow-stopped">Skipped</span>
+          <strong>{attempt.persona?.name ?? "Missing persona"}</strong>
+        </header>
+        <p className="wf-run-summary">{verdict.summary}</p>
+      </article>
+    );
+  }
   return (
     <article className={`wf-run-card wf-run-verdict is-${verdict.verdict}`}>
       <header className="wf-run-card-head">
@@ -1075,14 +1087,14 @@ function WorklistRailRow({
       }
       case "verdict":
         return {
-          chip: {
+          chip: judgeRepairSkipped(item.attempt) ? { label: "Skipped", tone: "stopped" } : {
             label: item.verdict.verdict === "pass" ? "Passed" : "Changes requested",
             tone: item.verdict.verdict === "pass" ? "passed" : "failed",
           },
           title: item.attempt.persona?.name ?? "Missing persona",
-          hint: item.verdict.verdict === "pass"
-            ? "Show this reviewer's approval rationale and the evidence behind it"
-            : "Show this reviewer's whole verdict",
+          hint: judgeRepairSkipped(item.attempt) ? "Show why this reviewer was skipped"
+            : item.verdict.verdict === "pass" ? "Show this reviewer's approval rationale and the evidence behind it"
+              : "Show this reviewer's whole verdict",
           lines: [item.verdict.summary],
         };
       case "attempt": {
@@ -1256,7 +1268,7 @@ export function runWorklistSegments(
   ];
   const passed: WorklistItem[] = [
     ...verdicts
-      .filter(({ verdict }) => verdict.verdict === "pass")
+      .filter(({ attempt, verdict }) => verdict.verdict === "pass" && !judgeRepairSkipped(attempt))
       .map(({ attempt, verdict }): WorklistItem => ({
         kind: "verdict",
         key: attemptKey(attempt),
@@ -1289,8 +1301,11 @@ export function runWorklistSegments(
       attempt,
       name: attempt.persona?.name ?? nameOfNode(attempt.nodeId) ?? "Reviewer",
     }));
-  const archive: WorklistItem[] = archived
-    .map((row): WorklistItem => ({ kind: "change", key: changeKey(row), row }));
+  const archive: WorklistItem[] = [
+    ...archived.map((row): WorklistItem => ({ kind: "change", key: changeKey(row), row })),
+    ...verdicts.filter(({ attempt }) => judgeRepairSkipped(attempt))
+      .map(({ attempt, verdict }): WorklistItem => ({ kind: "verdict", key: attemptKey(attempt), attempt, verdict })),
+  ];
   return { blocking, passed, pending, archive };
 }
 
@@ -3967,6 +3982,7 @@ export function WorkflowRunView({
    * posture sentence IS `runParkedSentence`'s, so the banner is where that sentence now lives.
    */
   const posture = runPosture(detail);
+  const judgeRepairBlock = workflowJudgeRepairBlock(detail.run);
   const movePending = Boolean((nextMove && isActionPending(nextMove.id)) || (alternativeMove && isActionPending(alternativeMove.id)));
   const refusedSentence = runRefusedSentence(detail);
   const refusedClaimSentence = runRefusedCompletionSentence(detail);
@@ -4093,7 +4109,10 @@ export function WorkflowRunView({
               refuses - and naming where the decision lives is what keeps the header from
               pretending one button settles an Inspector finding or an uncertain delivery. It
               renders only when `runNextMove` found nothing, so it never argues with a primary. */}
-          {noMoveReason && (
+          {judgeRepairBlock && <p className="wf-run-why">
+            {judgeRepairBlock.persona} reached its limit of {judgeRepairBlock.maxRounds} repair {judgeRepairBlock.maxRounds === 1 ? "round" : "rounds"}.
+          </p>}
+          {!judgeRepairBlock && noMoveReason && (
             <p className="wf-run-why">
               <b>{noMoveReason.cause}</b> {noMoveReason.consequence}
             </p>
@@ -4114,6 +4133,15 @@ export function WorkflowRunView({
         </div>
 
         <div className="wf-run-actions">
+          {judgeRepairBlock && onToggleNodesDisabled && (
+            <Tooltip label="Leave this judge out for the rest of the run and continue the review">
+              <button type="button" className="btn btn-primary"
+                disabled={isActionPending(`set-nodes-disabled:true:${judgeRepairBlock.nodeId}`)}
+                onClick={() => onToggleNodesDisabled([judgeRepairBlock.nodeId], true)}>
+                Skip judge and continue
+              </button>
+            </Tooltip>
+          )}
           {[nextMove, alternativeMove].map(move => {
             if (!move) return null;
             const override = move === nextMove && posture?.tone === "auto";
@@ -4413,9 +4441,11 @@ export function WorkflowRunView({
           inspectorDetail={isLatest && inspectorGate
             ? inspectorGateSentence(detail)
             : null}
-          repair={detail.summary.maxRepairRounds > 0
-            ? "Any fail returns the submission to Session for repair, then a new round starts."
-            : null}
+          repair={detail.binding.judgeRepairPolicy
+            ? "Findings can start a repair round. At its limit, a judge can be skipped or the run can pause."
+            : detail.summary.maxRepairRounds > 0
+              ? "Any fail returns the submission to Session for repair, then a new round starts."
+              : null}
           disabledNodeIds={detail.run.disabledNodeIds ?? []}
           disabledChipFor={(nodeId) =>
             // Scoped to the VIEWED round via `latestAttemptByNode`: scrubbing to an

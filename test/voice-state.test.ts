@@ -7,9 +7,11 @@ import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
 import assert from "node:assert/strict";
 import test, { before, type TestContext } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { mkSession } from "./helpers/session-fixture.ts";
 import {
   canonicalVoiceState,
   VOICE_CONFIG_DEFAULTS,
+  VOICE_CONVERSATION_FLAG,
   VOICE_FIRST_PREVIEW_HOLD_FLAG,
   VOICE_FIRST_PREVIEW_VOICED_MS,
   VOICE_HELLO_LAPSE_MS,
@@ -33,8 +35,9 @@ import {
   type VoiceShellReport,
   type VoiceState,
 } from "../src/shared/voice.ts";
-import { VoiceStateStore } from "../src/server/voice/state.ts";
-import { voiceMicrophoneSetupStatus } from "../src/shared/voice-models.ts";
+import { VoiceStateStore, type VoiceStateDeps } from "../src/server/voice/state.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
+import { VOICE_SPEECH_NEURAL_VOICES, voiceMicrophoneSetupStatus } from "../src/shared/voice-models.ts";
 import { tempDir } from "./temp-root.mjs";
 
 Object.assign(process.env, fixtureSupervisorEnv);
@@ -88,8 +91,8 @@ test("the config schema holds every contract A field with its default", () => {
     separatorWord: "bagel",
     showTranscript: true, transcriptWords: 20, transcriptStyle: "card", transcriptCorner: "bottom-right",
     cancelWindow: { enabled: true, seconds: 4 },
-    whenUnsure: "show", speech: { voice: null, playback: true },
-    spokenReplies: { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" },
+    whenUnsure: "show", speech: { voice: null, playback: true, speedIncrease: 25 },
+    spokenReplies: { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" },
     planFormsByVoice: true,
     focusBringsForward: false,
     focusSpoken: true,
@@ -115,13 +118,15 @@ const REPORT: VoiceShellReport = {
   capabilities: {}, microphone: null, callActive: false, pushToTalk: false, hotkeyError: null,
 };
 
-function harness(options: { speechDirectory?: string; flags?: Set<string>; config?: Partial<VoiceConfig> } = {}) {
+function harness(options: { speechDirectory?: string; speechBackend?: VoiceStateDeps["speechBackend"];
+  flags?: Set<string>; config?: Partial<VoiceConfig> } = {}) {
   let now = 1_000_000;
   const flags = options.flags ?? new Set(ALL_FLAGS);
   let config: VoiceConfig = { ...VOICE_CONFIG_DEFAULTS, ...options.config };
   const timers: Array<{ fn: () => void; at: number }> = [];
   const store = new VoiceStateStore({
     speechDirectory: options.speechDirectory,
+    speechBackend: options.speechBackend,
     now: () => now,
     hostNowUs: () => now * 1000,
     enabled: (id) => flags.has(id),
@@ -293,6 +298,108 @@ test("a late listener hello invalidates a held shortcut before renewing the leas
     pushToTalkPressedAtHostUs: h.hostNowUs() });
   assert.ok(h.store.directive().capture);
 });
+
+function conversationBeforeLeaseExpiry(t: TestContext) {
+  const speechDirectory = tempDir("voice-conversation-lease-");
+  const h = harness({
+    speechDirectory, config: { listeningMode: "push-to-talk" },
+    flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG, VOICE_SPOKEN_REPLIES_FLAG, VOICE_CONVERSATION_FLAG]),
+    speechBackend: {
+      model: () => ({ ...VOICE_MODEL_STATE_NONE, status: "ready" }),
+      neural: () => VOICE_SPEECH_NEURAL_VOICES,
+      synthesizer: { warm() {}, stop() {}, async synthesize() { assert.fail("No announcement claims configured"); } },
+    },
+  });
+  const { store } = h;
+  t.after(() => { store.reset(); rmSync(speechDirectory, { recursive: true, force: true }); });
+  const finch = mkSession({ id: "finch", name: "Finch", runtime: "sdk", state: "idle", task: null });
+  store.connectConversation({
+    registry: {
+      getSession: id => id === finch.id ? finch : undefined, getTask: () => undefined, listResidentRuns: () => [],
+      operatorReplyIdentity: () => "episode", subscribe: () => () => {},
+    },
+    operatorName: () => "Avery", retract() {}, submit: () => assert.fail("Unexpected turn"),
+  });
+  const { instance, proof } = fixtureVoiceSupervisor();
+  store.speech.supervised(instance, "started", proof("started"));
+  const hello: VoiceListenerHello = { ...HELLO, backend: "fluidaudio", version: "4.3", speech: { audio: true, systemVoices: [] } };
+  const register = () => store.acceptShellReport({ ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+    capabilities: { hotkey: { available: true, reason: null } }, reportedAtHostUs: h.hostNowUs(),
+    pushToTalkSession: store.state().pushToTalkSession });
+  assert.ok(store.acceptHello(listenerId, hello, instance).ok);
+  register();
+  const conversation = () => store.state().conversation!;
+  const start = () => store.conversation!.change({ action: "start", sessionId: finch.id, generation: conversation().generation });
+  assert.equal(start(), null);
+  const connected = conversation();
+  assert.equal(connected.status, "connected");
+  assert.equal(connected.target?.sessionId, finch.id);
+
+  // Keep the shortcut and direct capture grant live across the listener's original deadline.
+  const directive = store.directive();
+  assert.ok(directive.localHold);
+  store.directiveServed(listenerId, directive);
+  h.elapseWithoutTimers(VOICE_HELLO_LAPSE_MS - 1);
+  register();
+  assert.deepEqual(conversation(), connected);
+  const renew = (speechInstance = instance) => store.acceptHello(listenerId, hello, speechInstance);
+  return { h, finch, instance, connected, conversation, start, renew };
+}
+
+test("renewing the same listener and speech instance just before lease expiry preserves Finch and the conversation generation", t => {
+  const { h, connected, conversation, renew } = conversationBeforeLeaseExpiry(t);
+  assert.ok(renew().ok);
+  assert.deepEqual(conversation(), connected);
+
+  // Revalidate past the old deadline to prove the renewal extended the lease.
+  h.advance(2);
+  assert.deepEqual(h.store.publish().conversation, connected);
+});
+
+test("replacing the speech instance under the same live listener retires Finch until an explicit restart", t => {
+  const { h, finch, instance, connected, conversation, start, renew } = conversationBeforeLeaseExpiry(t);
+  const replacement = fixtureVoiceSupervisor();
+  assert.notEqual(replacement.instance, instance);
+  assert.equal(h.store.speech.supervised(replacement.instance, "started", replacement.proof("started")), "accepted");
+  assert.deepEqual(conversation(), connected);
+
+  // The original lease still has one millisecond left. Only the speech instance changes.
+  assert.ok(renew(replacement.instance).ok);
+  assert.ok(h.store.ownsCapture(listenerId));
+  const idle = conversation();
+  assert.equal(idle.status, "idle");
+  assert.equal(idle.target, null);
+  assert.notEqual(idle.generation, connected.generation);
+  assert.equal(idle.unavailable, null);
+
+  h.advance(2);
+  assert.ok(renew(replacement.instance).ok);
+  assert.deepEqual(conversation(), idle);
+  assert.equal(start(), null);
+  assert.equal(conversation().status, "connected");
+  assert.equal(conversation().target?.sessionId, finch.id);
+  assert.notEqual(conversation().generation, idle.generation);
+});
+
+for (const [when, pastExpiryMs] of [["exactly at", 0], ["one millisecond after", 1]] as const) {
+  test(`renewing the same listener and speech instance ${when} lease expiry retires the conversation until an explicit restart`, t => {
+    const { h, finch, connected, conversation, start, renew } = conversationBeforeLeaseExpiry(t);
+    // The fixture stops one millisecond before the deadline. Renewal must detect expiry itself.
+    h.elapseWithoutTimers(1 + pastExpiryMs);
+    assert.ok(h.store.ownsCapture(listenerId));
+    assert.ok(renew().ok);
+    const idle = conversation();
+    assert.equal(idle.status, "idle");
+    assert.equal(idle.target, null);
+    assert.notEqual(idle.generation, connected.generation);
+    assert.equal(idle.unavailable, null);
+
+    assert.equal(start(), null);
+    assert.equal(conversation().status, "connected");
+    assert.equal(conversation().target?.sessionId, finch.id);
+    assert.notEqual(conversation().generation, idle.generation);
+  });
+}
 
 test("a hold crossing its cutoff during publication schedules immediate capture revocation", t => {
   const h = harness({ config: { listeningMode: "push-to-talk" } });
@@ -654,11 +761,11 @@ test("speech output belongs to the daemon and needs a supervised, capable listen
   h.store.acceptHello(listenerId, { ...HELLO, speech: { audio: false, systemVoices: [] } }, instance);
   assert.equal(capability()?.code, "speech_playback_unsupported");
   h.store.acceptHello(listenerId, { ...HELLO, speech }, instance);
-  h.setConfig({ speech: { voice: null, playback: false } });
+  h.setConfig({ speech: { ...VOICE_CONFIG_DEFAULTS.speech, playback: false } });
   assert.deepEqual(capability(), { available: false, code: "speech_playback_off", reason: "Spoken replies are off." });
   assert.equal(h.store.state().speech.voice, null, "no voice is offered while spoken replies are off");
   assert.deepEqual(h.store.state().speech.catalog.system.map(v => v.id), ["speaker"], "the picker still lists the listener's voices");
-  h.setConfig({ speech: { voice: null, playback: true } });
+  h.setConfig({ speech: VOICE_CONFIG_DEFAULTS.speech });
   assert.deepEqual(capability(), { available: true, reason: null });
   assert.equal(JSON.stringify(h.published).includes(instance), false);
 });
@@ -1121,7 +1228,7 @@ for (const version of ["4.2", "4.3"]) {
   });
 }
 
-// Auto-mute on calls applies to Always-on only: Settings disables the row in Push-to-talk and says so.
+// Settings saves call auto-mute in either mode, and only Always-on uses it.
 // A direct hold during a call must capture exactly as a daemon-directed hold does.
 for (const autoMuteDuringCalls of [true, false]) {
   test(`a call keeps the direct grant and captures the hold in dedicated Push-to-talk with auto-mute ${autoMuteDuringCalls ? "on" : "off"} saved`, t => {

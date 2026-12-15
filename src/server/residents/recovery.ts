@@ -39,6 +39,8 @@ export interface ResidentRecoveryDeps {
    * check reads it as gone and forgets the record.
    */
   afterReopen?(runId: string): void;
+  /** Task ids whose recovery is still pending, even if reading the session failed. */
+  afterScan?(waitingTasks: ReadonlySet<string>): void;
   /** `TaskManager.completeManagedEpisode`. */
   complete(episodeId: string, expected: EndManagedEpisode): Promise<{ ok: true } | { ok: false; error: string }>;
   /** `ResidentManager.launch`. */
@@ -130,19 +132,25 @@ export class ResidentRecovery {
     const scan = (async () => {
       do {
         this.rescan = false;
+        const waitingTasks = new Set<string>();
         for (const stored of this.openRuns()) {
           if (this.stopped) return;
           const runId = stored.run.id;
           if (this.inFlight.has(runId)) continue;
           this.inFlight.add(runId);
           try {
-            await this.recoverRun(stored);
+            if (await this.recoverRun(stored) === "waiting") waitingTasks.add(stored.run.taskId);
           } catch (error) {
+            // The run already names its task even when the lookup that would identify
+            // the session failed. A failed scan cannot prove its reviews are orphaned.
+            waitingTasks.add(stored.run.taskId);
+            this.retryLater(runId, this.departureRetryMs);
             this.log(`could not recover resident run ${runId}: ${error instanceof Error ? error.message : String(error)}`);
           } finally {
             this.inFlight.delete(runId);
           }
         }
+        if (!this.stopped) this.deps.afterScan?.(waitingTasks);
       } while (this.rescan && !this.stopped);
     })().finally(() => { this.scanning = null; });
     this.scanning = scan;
@@ -157,7 +165,7 @@ export class ResidentRecovery {
     await this.scanning?.catch(() => {});
   }
 
-  private async recoverRun({ run }: StoredResidentRun): Promise<void> {
+  private async recoverRun({ run }: StoredResidentRun): Promise<"waiting" | undefined> {
     if (run.launchState !== "launched" || run.endedAt !== null) return;
     const task = this.deps.task(run.taskId);
     // Only a task still running on the session: a hibernated or settled one was ended on purpose.
@@ -176,7 +184,15 @@ export class ResidentRecovery {
         this.settle(run.id, episode.sessionId);
         return;
       }
-      const blocker = await this.deps.departureBlocker(episode);
+      let blocker: string | null;
+      try {
+        blocker = await this.deps.departureBlocker(episode);
+      } catch (error) {
+        // A failed probe leaves departure unconfirmed. Keep the same deadline and
+        // protect the session's pending reviews while the retry is outstanding.
+        blocker = "Original runtime departure could not be checked";
+        this.log(`resident run ${run.id}: ${blocker}: ${error instanceof Error ? error.message : String(error)}`);
+      }
       if (this.stopped) return;
       if (blocker) {
         const now = this.now();
@@ -184,7 +200,7 @@ export class ResidentRecovery {
         this.blockedSince.set(run.id, since);
         if (now - since < this.departureWaitMs) {
           this.retryLater(run.id, Math.min(this.departureRetryMs, since + this.departureWaitMs - now));
-          return;
+          return "waiting";
         }
         this.log(`resident run ${run.id}: ${blocker}; relaunching instead of reopening`);
       } else {

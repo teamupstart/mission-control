@@ -145,7 +145,7 @@ test("cancelling active preparation aborts and stops synthesis before starting t
   const manager = new VoiceSpeechManager({
     directory: join(home, "voice"), now: Date.now, changed() {},
     target: () => ({ instance, voice: { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } }),
-    synthesizer: { warm() {}, stop() { events.push("stop"); }, synthesize: (text, _voice, signal) => new Promise(resolve => {
+    synthesizer: { warm() {}, stop() { events.push("stop"); }, synthesize: (text, _voice, { signal } = {}) => new Promise(resolve => {
       events.push("start " + text);
       signal?.addEventListener("abort", () => events.push("abort " + text), { once: true });
       complete = () => resolve({ wav: new Uint8Array([1]), durationMs: 10 });

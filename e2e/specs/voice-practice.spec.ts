@@ -9,7 +9,7 @@ import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { SKINS, textContrast } from "../fixtures/text-contrast.ts";
 import { holdToTalk, setupCards } from "../fixtures/voice-cards.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openVoiceTab } from "../fixtures/voice-settings.ts";
 import { beListener, enableVoice, sayAccepted, startSpeech } from "../fixtures/voice.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -322,7 +322,8 @@ async function expectLongRowWraps(page: Page, text: string, detail: string): Pro
   const row = table.getByRole("row").filter({ hasText: "then-look-at-this-very-long-unbroken-token" });
   await expect(row).toBeVisible();
   const cells = row.getByRole("cell");
-  await expect(cells.nth(1)).toHaveText(text);
+  // Settings > Voice adds the Fix a word button custom words (on by default) offers on a spoken row.
+  await expect(cells.nth(1)).toHaveAccessibleName(heardCellName(text));
   await expect(cells.nth(4)).toContainText(detail.trim());
   for (let at = 0; at < 5; at += 1) {
     const [scroll, client] = await cells.nth(at).evaluate((cell) => [cell.scrollWidth, cell.clientWidth]);
@@ -373,6 +374,10 @@ test("regression: a bare \"option B\" that Echo thanks you for passes the questi
     await expect(heading(page, "Answer a question")).toBeVisible();
     await practiceReady(page, daemon);
     await askForQuestion(page, daemon);
+    const hint = page.getByRole("dialog", { name: "Attention inbox" }).locator(".vh-foot");
+    await expect(hint).toHaveText("Say option B. Focus the Other field to dictate your answer.");
+    await hint.scrollIntoViewIfNeeded();
+    await evidence(page, "step-8-card-fill-on");
     await sayAccepted(daemon, "option B");
     // The cause, as the router records it: a delivered voice answer with no agent matched.
     await expect.poll(async () => {
@@ -400,8 +405,9 @@ test("with Voice card fill without a name off, the default, a bare \"option B\" 
     // Echo's own message and the inbox's voice hint name the same words, without a call sign.
     await expect(page.getByLabel("Echo's reply")).toContainText('say "option B"', { timeout: 30_000 });
     const hint = page.getByRole("dialog", { name: "Attention inbox" }).locator(".vh-foot");
-    await expect(hint).toContainText("or your answer in your own words.");
+    await expect(hint).toHaveText("Say option B. Focus the Other field to dictate your answer.");
     await expect(hint).not.toContainText("Echo");
+    await hint.scrollIntoViewIfNeeded();
     await evidence(page, "step-8-card-fill-off");
     await sayAccepted(daemon, "option B");
     await expect(heading(page, "Make it yours")).toBeVisible({ timeout: 30_000 });
@@ -677,7 +683,7 @@ test("the login picker advertises voice practice to a profile that predates it, 
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, announcedTours: ["residents"] }));
+    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, announcedTours: ["residents"] }));
   });
   await page.goto(`${daemon.baseURL}/#/fleet`);
   const picker = page.getByRole("dialog", { name: "Explore Mission Control" });

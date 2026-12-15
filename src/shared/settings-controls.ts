@@ -1,5 +1,5 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -65,6 +65,7 @@ export interface SettingsControl {
 }
 
 export const SETUP_TOURS_ANCHOR = "setup/tours";
+export const OPERATOR_NAME_ANCHOR = "setup/your-name";
 
 export const SHIPPING_LIFECYCLE_CONTROL = {
   id: "shipping-lifecycle",
@@ -187,6 +188,17 @@ const KEYBOARD_CONTROLS: SettingsControl[] = ACTIONS.map((a) => ({
   backup: backupDomains("ui"),
   ...(a.featureFlag ? { featureFlag: a.featureFlag } : {}),
 }));
+
+export const VOICE_SPEECH_SPEED_CONTROL = {
+  id: "voice-speech-speed",
+  label: "Speech speed",
+  description: "Applies to Mission Control voices. Apple voices use their usual speed.",
+  category: "voice",
+  anchor: "voice/speech-speed",
+  keywords: ["spoken replies", "rate", "playback", "pace", "faster", "Supertonic"],
+  kind: "jump",
+  backup: backupDomains("voice"),
+} satisfies SettingsControl;
 
 /**
  * Every settings control worth searching for, in a stable order (the empty-query preview
@@ -576,6 +588,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("derived-status"),
   },
   {
+    id: "operator-name",
+    label: "Your name",
+    description: "Choose what sessions call you in conversation mode.",
+    category: "setup",
+    anchor: OPERATOR_NAME_ANCHOR,
+    keywords: ["voice", "spoken replies", "commander", "operator", "nickname"],
+    kind: "jump",
+    backup: backupDomains("ui"),
+  },
+  {
     id: "setup-tours",
     label: "Guided tours",
     description: "Browse and start Mission Control walkthroughs.",
@@ -743,10 +765,10 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-heard",
     label: "Recently heard",
-    description: "Review recent utterances, their matching rule and routing outcome, and older ones from the heard log.",
+    description: "Play held replies after a call or review recent utterances, routing outcomes and the heard log.",
     category: "voice",
     anchor: "voice/heard",
-    keywords: ["diagnostics", "history", "utterances", "match"],
+    keywords: ["diagnostics", "history", "utterances", "match", "held replies", "play after call"],
     kind: "jump",
     backup: backupNotApplicable("derived-status"),
   },
@@ -813,7 +835,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-auto-mute",
     label: "Auto-mute on calls",
-    description: "Stop listening while another app, such as a call, is using the microphone.",
+    description: "Pause Always-on listening while another app, such as a call, is using the microphone.",
     category: "voice",
     anchor: "voice/auto-mute",
     keywords: ["call", "meeting", "microphone", "mute", "zoom"],
@@ -848,10 +870,11 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
       "work started", "completion acknowledgment", "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice",
-      "call sign", "say call sign", "who is speaking", "agent name", "hold during calls", "held replies", "zoom", "meeting", "play after call"],
+      "call sign", "say call sign", "who is speaking", "speaker overlay", "live captions", "agent name", "hold during calls", "zoom", "meeting"],
     kind: "jump",
     backup: backupDomains("voice"),
   },
+  VOICE_SPEECH_SPEED_CONTROL,
   {
     id: "voice-plan-forms",
     label: "Plan forms by voice",
@@ -911,6 +934,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["pool", "capacity", "setup", "argv", "repository", "disable", "recovery", "diff", "restore"],
     kind: "jump",
     backup: backupDomains("worktrees"),
+  },
+  {
+    id: "worktree-automatic-cleanup",
+    label: "Automatic worktree cleanup",
+    description: "Whether the background sweep acts, only reports (Dry run) or is off, how long removed leftovers stay restorable, and what the last sweep reclaimed and skipped.",
+    category: "worktrees",
+    anchor: "worktrees/automatic-cleanup",
+    keywords: ["sweep", "cleanup", "dry run", "holding", "restore", "reclaim", "disk", "retention", "leftover", "lease"],
+    kind: "jump",
+    backup: backupDomains("worktrees"),
+    featureFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
   },
   {
     id: "native-worktree-pools",
@@ -1011,6 +1045,17 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["pull request", "PR", "draft", "review", "workflow", "human"],
     kind: "toggle",
     backup: backupDomains("skills"),
+  },
+  {
+    id: "skills-pull-request-writing",
+    label: "Pull request writing instructions",
+    description: "Review, edit or import the Markdown used to draft pull requests on this machine.",
+    category: "skills",
+    anchor: "skills/pull-request-writing",
+    keywords: ["pull request", "Markdown", "SKILL.md", "personal copy"],
+    kind: "jump",
+    backup: backupDomains("skills"),
+    featureFlag: PULL_REQUEST_WRITING_FLAG_ID,
   },
   {
     id: "standing-instructions-default",
@@ -1673,6 +1718,19 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["allowlist", "repo", "repository", "permission", "grant", "matrix"],
     kind: "jump",
     backup: backupDomains("ui", "foreman", "workflow-policy", "inspector", "shipping"),
+  },
+  {
+    id: "trusted-folders",
+    label: "Trusted folders",
+    description: "Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector.",
+    category: "trust",
+    anchor: "trust/folders",
+    keywords: ["folder", "directory", "workspace", "code", "trust folder", "whole folder", "allowlist", "indexed"],
+    kind: "jump",
+    featureFlag: TRUSTED_FOLDERS_FLAG_ID,
+    // A trusted folder is an entry in the Foreman, Workflows and GitHub Inspector allowlists,
+    // and trusting a folder outside the index also adds it to the indexed directories.
+    backup: backupDomains("foreman", "workflow-policy", "inspector", "repo-index"),
   },
 ];
 

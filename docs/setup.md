@@ -88,6 +88,18 @@ without a separate **Re-check**. While `MISSION_WORKSPACE_DIRS` is set, the edit
 override and keeps the saved list read-only. Indexing offers a checkout to pickers; it grants
 nothing, and Trust stays separate.
 
+An install that existed before [Trusted folders](configuration.md#trusted-folders) became the
+default also sees a one-time **Trust your repository folders** card above the row. It lists each
+default indexed directory that exists and passes the trusted-folder checks, empty or not (the
+same folders a new install trusts), with its repository count and a ticked checkbox, and says
+what trusting them grants: Foreman, Workflows and GitHub Inspector for every repository inside,
+never YOLO merges. A default that is itself a repository, resolves to your home directory or
+above, or sits inside Mission Control's state is left out; see
+[Defaults on a new install and on an upgrade](configuration.md#defaults-on-a-new-install-and-on-an-upgrade). **Trust selected folders** trusts the ticked folders;
+**Not now** trusts nothing. Either answer retires the card. A new install never sees it: it
+trusted those folders silently when it was created. The card is gone, too, once any folder is
+trusted, and with `MISSION_WORKSPACE_DIRS` set.
+
 This used to be its own **Settings → Repositories** category. A kept `#/settings/repositories`
 link now opens Setup.
 
@@ -114,7 +126,7 @@ The row links to [Running Mission Control at Upstart](upstart.md), which include
 plugin installation, sign-in, restart, daemon certificate, and verification steps. Machines
 without the plugin remain free of Upstart-specific setup chrome.
 
-The **Voice** family appears only while the **Voice addressing** preview is on. The panel
+The **Voice** family appears while the **Voice addressing** flag is on, which it is by default. The panel
 re-reads the machine when that flag changes. **Microphone access** reads the permission the voice listener or the desktop app last
 reported, reads **Not checked yet** until one has, and says where macOS keeps the switch.
 **Voice speech model** reads **Missing** with **Download** while the model is not on disk.

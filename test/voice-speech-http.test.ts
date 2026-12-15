@@ -2344,7 +2344,7 @@ for (const playing of [false, true]) {
   });
 }
 
-test("a late start or a stop before pickup waits for the holder; muting permits only an audition", async t => {
+test("a late start or a stop before pickup waits for the holder; muting stops Ask aloud while permitting an audition", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   t.mock.method(performance, "now", Date.now);
   const p = player();

@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { SETUP_TOURS_ANCHOR } from "@shared/settings-controls.ts";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import type { TourId } from "../tour/contracts.ts";
-import { TourIllustration } from "./TourPicker.tsx";
+import { CardArt } from "./CardArt.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 interface TourActions {
@@ -25,9 +25,7 @@ function TourGallery({ tours, onBrowseTours, onStartTour }: TourActions): React.
       <div className="setup-tours-grid">
         {tours.map(({ id, title, settings, preview, stopCount, page }) => (
           <article className="setup-tour-card" key={id} aria-labelledby={`setup-tour-${id}`}>
-            <div className="setup-tour-art" data-kind={preview.illustration}>
-              <TourIllustration kind={preview.illustration} />
-            </div>
+            <CardArt kind={preview.illustration} />
             <h3 id={`setup-tour-${id}`}>{title}</h3>
             <p>{settings.description}</p>
             <footer>

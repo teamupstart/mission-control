@@ -1,4 +1,4 @@
-import { createContext, useEffect, useRef } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef } from "react";
 import { VOICE_CALIBRATING_HEADER, VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER, VOICE_CONFIRM_FOCUS_HEADER, VOICE_FOCUS_TIME_HEADER, VOICE_MONOTONIC_TIME_HEADER, VOICE_OBSERVATION_ID_HEADER, VOICE_REPORT_REVISION_HEADER, voiceFocusClockSkewMs, voiceReplyState, type OpenCardsReport, type VoiceInboxEvent, type VoiceTimeBounds } from "@shared/voice-answers.ts";
 
 import { newRequestId } from "./request-id.ts";
@@ -12,7 +12,12 @@ export const VoiceAnswersContext = createContext<{ planFormsByVoice?: boolean; a
 
 /** Read the drawn cards in the top overlay, including keyboard focus. Supersede stale requests;
  * per-window revisions also order writes that reach the daemon after a timeout. */
-export function useVoiceOpenCards(windowId: string | undefined, dashboard: boolean): void {
+export function useVoiceOpenCards(windowId: string | undefined, dashboard: boolean, targets?: () => Pick<OpenCardsReport, "formTargets" | "inboxGeneration">): void {
+  const forms = useRef(targets);
+  useLayoutEffect(() => {
+    forms.current = targets;
+    window.dispatchEvent(new Event("voice-targets"));
+  }, [targets]);
   // Hash navigation keeps the same SSE stream. Its report order must survive role changes.
   const stream = useRef<{ id: string; timeOrigin: number; focusAtUs: number; revision: number } | null>(null);
   useEffect(() => {
@@ -20,6 +25,8 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
     const controller = new AbortController();
     // Returning to a field in the same phrase can still replace its last preview.
     const editors = new WeakMap<HTMLElement, DictationEditor>();
+    // An empty final can arrive after focus moved. Never route it to the new field.
+    const previews = new Map<string, { target: string; field: WeakRef<HTMLElement> }>();
     let field: HTMLElement | null = null;
     let dictationTarget: string | undefined;
     let focused: boolean | undefined;
@@ -71,7 +78,7 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
         focused = hasFocus;
         clock.focusAtUs = Math.max(clock.focusAtUs + 1, Math.round((clock.timeOrigin + performance.now()) * 1000));
       }
-      const payload: OpenCardsReport = { windowId, dictationTarget, focused: hasFocus, cards: dashboard ? drawnVoiceCards() : [] };
+      const payload: OpenCardsReport = { windowId, ...(dashboard && forms.current?.()), dictationTarget, focused: hasFocus, cards: dashboard ? drawnVoiceCards() : [] };
       const state = voiceReplyState(payload);
       if (state !== observed?.state) observed = state ? { state, at: performance.now(), id: ++clock.revision } : undefined;
       const body = JSON.stringify(payload);
@@ -126,7 +133,7 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
       }
     }, 60_000);
     const observer = new MutationObserver(() => void report());
-    const events = ["focus", "blur", "focusin", "focusout", "visibilitychange"];
+    const events = ["voice-targets", "focus", "blur", "focusin", "focusout", "visibilitychange"];
     observer.observe(document.body, { childList: true, subtree: true, attributes: true,
         attributeFilter: ["data-overlay-top", "data-voice-question", "data-voice-id", "data-voice-kind", "data-voice-key", "data-voice-action", "inert", "hidden", "disabled", "readonly", "type", "contenteditable"] });
     for (const event of events) window.addEventListener(event, report, true);
@@ -152,9 +159,25 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
     };
     const dictate = (event: Event) => {
       const message = (event as CustomEvent<Extract<ServerEvent, { type: "voice_dictation" }>>).detail;
+      if (!message.interim) {
+        const preview = previews.get(message.capture);
+        // A retraction for another target must leave the original preview available.
+        if (!message.text && preview?.target !== message.target) return;
+        previews.delete(message.capture);
+        if (!message.text) {
+          const owner = preview?.field.deref();
+          if (owner?.isConnected) editors.get(owner)?.retract(owner, message.capture);
+          return;
+        }
+      }
       if (!field || message.target !== dictationTarget || field !== focusedDictationField()) return;
       const editor = editors.get(field) ?? new DictationEditor();
       editors.set(field, editor);
+      if (message.interim) {
+        previews.set(message.capture, { target: message.target, field: new WeakRef(field) });
+        // A cancelled capture may never receive a final.
+        if (previews.size > 100) previews.delete(previews.keys().next().value!);
+      }
       editor.insert(field, message);
     };
     window.addEventListener("voice-dictation", dictate);

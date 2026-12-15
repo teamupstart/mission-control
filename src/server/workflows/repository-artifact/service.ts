@@ -18,7 +18,6 @@ import { renameNoReplaceAsync } from "../../symlink-publication.ts";
 import { cleanupBinding, type AllocationIdentity } from "./cleanup-native.ts";
 import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
-import { isRepositoryCaptureSpaceCode } from "@shared/workflow-lifecycle.ts";
 import { nativePlanFiles, type RemovalFile } from "../../plans/native.ts";
 import { STATE_DIR } from "../../config.ts";
 import { workflowErrorCode, workflowLog } from "../log.ts";
@@ -43,18 +42,16 @@ import {
 } from "./format.ts";
 import { locatorFor, RepositoryOwnership, type DigestRemoval } from "./ownership.ts";
 import { seal, sampleCheckoutBoundary, type RepositoryCaptureInput } from "./seal.ts";
-import { RepositoryArtifactStorage } from "./storage.ts";
+import {
+  RepositoryArtifactStorage,
+  RepositoryCaptureSpaceError,
+  RepositorySnapshotWriteError,
+  snapshotWrite,
+  snapshotWriteSync,
+} from "./storage.ts";
 import { DetachedDigestDirectory } from "./detached-directory.ts";
 
-/** Only these capture failures have a known operator remedy. Keep OS paths out of run state. */
-export class RepositoryCaptureSpaceError extends Error {
-  constructor(readonly code: "artifact_storage_space" | "ENOSPC", cause: unknown) {
-    const reason = code === "artifact_storage_space"
-      ? "The repository snapshot would leave too little free disk space."
-      : "The filesystem ran out of space while writing the repository snapshot.";
-    super(reason + " Free space on the Mission Control data volume, then retry capture.", { cause });
-  }
-}
+export { RepositoryCaptureSpaceError };
 
 export interface WorkflowRepositoryArtifactCandidate {
   readonly boundary: string;
@@ -88,7 +85,7 @@ type ActiveRequestLookup = (workloadId: string) => RepositoryMaterializationRequ
 
 function syncDirectory(path: string) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  try { fsyncSync(fd); } finally { closeSync(fd); }
+  try { snapshotWriteSync(() => fsyncSync(fd)); } finally { closeSync(fd); }
 }
 
 // Only flat artifact files may be removed or displaced, even in a digest directory we own.
@@ -360,15 +357,18 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       return await fn();
     } catch (error) {
       if (error instanceof RepositoryCaptureChanged) throw error;
-      const code = workflowErrorCode(error);
+      const write = error instanceof RepositorySnapshotWriteError ? error : null;
+      const cause = write ? write.cause : error;
+      const code = workflowErrorCode(cause);
       workflowLog("warn", { event, error: code });
-      if ((event === "repository_seal" || event === "repository_promote")
-        && error instanceof Error && "code" in error && isRepositoryCaptureSpaceCode(error.code)) {
-        this.failuresByCode[error.code]++;
-        throw new RepositoryCaptureSpaceError(error.code, error);
+      const capturing = event === "repository_seal" || event === "repository_promote";
+      const space = capturing ? RepositoryCaptureSpaceError.from(cause) : null;
+      if (space) {
+        this.failuresByCode[space.code]++;
+        throw space;
       }
       this.failuresByCode.artifact_unavailable++;
-      throw new RepositoryArtifactUnavailable(event === "repository_seal" ? { cause: error } : undefined);
+      throw new RepositoryArtifactUnavailable(capturing ? { cause, write } : undefined);
     } finally {
       workflowLog("info", { event, duration_ms: Date.now() - start });
     }
@@ -386,7 +386,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           if (containsDigests) this.ownership.unavailable(null);
           try { await fs.mkdir(directory, { mode: 0o700 }); }
           catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST")
+              throw kind === "digests" ? new RepositorySnapshotWriteError(error) : error;
           }
           entry = await fs.lstat(directory, { bigint: true });
         }
@@ -597,13 +598,15 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   sampleBoundary(checkout: string, signal: AbortSignal) {
     return this.measured("repository_boundary", () => sampleCheckoutBoundary(checkout, signal, { storage: this.storage }));
   }
-  async stillCurrent(candidate: WorkflowRepositoryArtifactCandidate, signal: AbortSignal) {
+  async stillCurrent(candidate: WorkflowRepositoryArtifactCandidate, signal: AbortSignal, reportChange = false) {
     const checkout = this.sealed.get(candidate)?.checkout;
     if (!checkout || this.candidates.get(candidate.id) !== candidate) return false;
     try {
-      return await this.sampleBoundary(checkout, signal) === candidate.boundary;
+      const matches = await this.sampleBoundary(checkout, signal) === candidate.boundary;
+      if (!matches && reportChange) throw new RepositoryCaptureChanged("sealed checkout boundary");
+      return matches;
     } catch (error) {
-      if (error instanceof RepositoryCaptureChanged) return false;
+      if (!reportChange && error instanceof RepositoryCaptureChanged) return false;
       throw error;
     }
   }
@@ -643,7 +646,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       try {
         for (const name of hashes.keys()) {
           signal.throwIfAborted();
-          if (!authenticated.has(name)) io.linkMissingEntry(source.fd, directory.fd, name);
+          if (!authenticated.has(name)) snapshotWriteSync(() => io.linkMissingEntry(source.fd, directory.fd, name));
         }
       } finally { await source.close(); }
       // Keep both directories intact. A concurrent writer through a held
@@ -657,7 +660,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         const hash = hashes.get(file.name) ?? unavailable();
         await DetachedDigestDirectory.verifyFileContents(directory.fd, file.name, file, hash, { seal: true, signal });
       }
-      await directory.sync();
+      await snapshotWrite(() => directory.sync());
     } finally { await directory.close(); }
   }
   private async publicationEntry(dest: string, retirement: DigestRemoval | null) {
@@ -725,8 +728,10 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     } else syncDirectory(verifiedPath);
     const persistCandidate = () => {
       if (recordIntent) {
-        writeFileSync(join(pending, "promotion.tmp"), digest, { mode: 0o600, flush: true });
-        renameSync(join(pending, "promotion.tmp"), join(pending, "promotion"));
+        snapshotWriteSync(() => {
+          writeFileSync(join(pending, "promotion.tmp"), digest, { mode: 0o600, flush: true });
+          renameSync(join(pending, "promotion.tmp"), join(pending, "promotion"));
+        });
       }
       if (!verifyAllocation) this.syncAllocationPath(pending);
     };
@@ -753,8 +758,10 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         const from = openSync(pending, flags);
         try {
           const to = openSync(dirname(dest), flags);
-          try { nativePlanFiles().renamePlanEntry(from, "artifact", digest, false, to); }
-          finally { closeSync(to); }
+          try {
+            const io = nativePlanFiles();
+            snapshotWriteSync(() => io.renamePlanEntry(from, "artifact", digest, false, to));
+          } finally { closeSync(to); }
         } finally { closeSync(from); }
       }
       syncDirectory(pending);

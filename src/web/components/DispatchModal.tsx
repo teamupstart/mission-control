@@ -1,9 +1,14 @@
+import { VoiceFormSubmission } from "./VoiceFormSubmission.tsx";
+import { dispatchForm, dispatchOperation, dispatchOperations, dispatchSubmissionDigest, dispatchVoiceAction,
+  type DispatchOperation, type DispatchClaimBinding } from "@shared/voice-form-targets.ts";
+import { useVoiceFormAdapter, type VoiceFormClient } from "../lib/voice-forms.ts";
+import { dispatchVoiceEfforts, spokenDispatchEffort, spokenDispatchModel } from "../lib/voice-dispatch-selection.ts";
 import { PinnedPlanChange, type PinnedPlanSelection } from "./PinnedPlanChange.tsx";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { managedPlanPreview, type TaskPlanDependencyRequirements } from "@shared/managed-plans.ts";
 import { dependencyInputKey, dependencyInputOf } from "@shared/task-bulk.ts";
 import { STACKING_SHIPPED_DEFAULT, type StackingMode } from "@shared/stacking.ts";
-import { useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
   TASK_KINDS,
   type Task,
@@ -28,10 +33,11 @@ import {
   pickableAgentTypes,
   visibleAgentTypes,
 } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
 import {
+  DispatchSchema,
   SEE_WORK_TOUR_DEMO_INTENT,
   type HarnessesConfig,
   type TaskDependencyInput,
@@ -70,6 +76,7 @@ import {
   fetchSkills,
   fetchTaskSources,
   onCachedReposDropped,
+  type DispatchInput,
   type DispatchResult,
 } from "../lib/api.ts";
 import {
@@ -85,10 +92,18 @@ import {
   draftStackStartEdge,
   draftsEqual,
   parseLabelInput,
+  voiceLabelInput,
   taskUpdatePatch,
   type DispatchDraft,
 } from "../lib/task-draft.ts";
-import { stackEdgeLabel } from "../lib/backlog-copy.ts";
+import { backlogTrustNoticeText, stackEdgeLabel, type BacklogTrustView } from "../lib/backlog-copy.ts";
+import {
+  autopilotWouldJudge,
+  dispatchAutopilotTrustHold,
+  draftReposListed,
+  resolveTrustDraft,
+} from "../lib/dispatch-trust.ts";
+import { useRepositoryTrustOffers } from "../useRepositoryTrustOffers.ts";
 import { formatScheduledFor } from "../lib/schedules.ts";
 import { repoLeaf } from "../lib/format.ts";
 import {
@@ -98,7 +113,7 @@ import {
   useHarnessModelCatalogs,
 } from "../model-catalog.tsx";
 import { AttachedRepoChips } from "./AttachedRepoChips.tsx";
-import { RepoCombobox } from "./RepoCombobox.tsx";
+import { repoOptionLabels, RepoCombobox } from "./RepoCombobox.tsx";
 import { RepositoryName } from "./RepositoryName.tsx";
 import {
   AttachmentStrip,
@@ -111,6 +126,7 @@ import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { DeleteButton } from "./DeleteButton.tsx";
 import { LabelChips, ScheduleSwitch } from "./session-bits.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { DispatchTrustCard } from "./DispatchTrustCard.tsx";
 import { GRILL_FIRST_TIP } from "../lib/grill-first.ts";
 import { DispatchModeToggle } from "./DispatchModeToggle.tsx";
 import { DispatchPersonaField, dispatchPersonaSummary } from "./DispatchPersonaField.tsx";
@@ -174,6 +190,9 @@ import { StandingInstructionsNote } from "./StandingInstructionsNote.tsx";
 import type { EnsembleStrategyId } from "@shared/ensemble.ts";
 import { supportsManagedPipelineHost, type PipelineLaunchRuntime } from "@shared/pipeline.ts";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
+
+/** How long the repository fields must stay unchanged before an unlisted path is judged. */
+const TRUST_HOLD_SETTLE_MS = 500;
 
 /** The runtime-specific provider contract shown where a pipeline launch is chosen. */
 export function pipelineDispatchConstraint(runtime: PipelineLaunchRuntime | null): string {
@@ -239,6 +258,24 @@ function freshDispatchDraft(repoRoot = readLastDispatchRepo()): DispatchDraft {
 interface DispatchRefusal {
   message: string;
   fix: WorkflowLaunchFix | null;
+  /**
+   * The task row was saved and only its launch was refused ("saved, but ..."), so a trust
+   * write from the Dispatch trust card leaves a task to launch from the backlog rather than a
+   * draft to send again.
+   */
+  saved: boolean;
+  /**
+   * The primary repository of the draft that was submitted, as it was submitted. The Dispatch
+   * trust card trusts this one, not whatever the repository field holds now: the field commits
+   * on every keystroke, and an edit after the refusal must not turn the card into a request per
+   * key for text nobody submitted.
+   */
+  repoRoot: string | null;
+  /**
+   * `notice` for the one line this slot prints that is not a refusal: the Dispatch trust card's
+   * "Trusted." follow-up, which reports an outcome and must not read as a failure.
+   */
+  tone: "refusal" | "notice";
 }
 
 interface TourDispatchSlot {
@@ -654,6 +691,8 @@ export function harnessDefaultsLine(
  * from, and a reopen whose row has moved on drops it and starts from the row.
  */
 function DispatchDraftOwner({
+  formClient,
+  onVoiceOpen,
   opening,
   suspended = false,
   tasks = [],
@@ -661,6 +700,7 @@ function DispatchDraftOwner({
   personas = [],
   workflowSummaries = [],
   foremanEnabled = false,
+  backlogTrust = null,
   harnessesRevision = 0,
   pipelinesRevision = "count:0",
   stackingDefault = STACKING_SHIPPED_DEFAULT,
@@ -672,6 +712,8 @@ function DispatchDraftOwner({
   residentProfiles = [],
   onEditResidentProfile,
 }: {
+  formClient?: VoiceFormClient;
+  onVoiceOpen?: () => void;
   /**
    * What this opening is FOR, or `null` for a closed form.
    *
@@ -697,6 +739,11 @@ function DispatchDraftOwner({
   workflowSummaries?: WorkflowSummary[];
   /** Whether the completion detector needed by an after-work Workflow is running. */
   foremanEnabled?: boolean;
+  /**
+   * Foreman's loaded posture (`App`'s `backlogTrust`), for the Dispatch trust card's autopilot
+   * hold. Null until both Foreman reads land, so the card never guesses at a hold.
+   */
+  backlogTrust?: BacklogTrustView | null;
   /**
    * `MissionState.harnessesRevision`. Forwarded to the modal so a change to the per-harness
    * defaults re-reads them WHILE THE MODAL IS OPEN - the read used to happen only on open,
@@ -938,6 +985,17 @@ function DispatchDraftOwner({
     [onClose],
   );
 
+  const beginVoiceWrite = useCallback((submitted: DispatchDraft, claim: string) => {
+    const current = draftRef.current;
+    if (current.voiceWrite || !draftsEqual(current, submitted)) return;
+    const pending: DispatchDraft = { ...current, voiceWrite: { claim, status: "pending" } };
+    draftRef.current = pending;
+    setDraft(pending);
+    return (outcomeKnown: boolean) => setDraft(draft => draft.voiceWrite?.claim === claim
+      ? { ...draft, voiceWrite: outcomeKnown ? undefined : { claim, status: "unknown" } }
+      : draft);
+  }, []);
+
   // A successful tour dispatch consumes only the temporary slot. The operator's draft and
   // guided-pass progress underneath it are deliberately left byte-for-byte as they were.
   const onTourSubmitted = useCallback(
@@ -1078,6 +1136,15 @@ function DispatchDraftOwner({
     [onClose, onEnsembleLaunched],
   );
 
+  const eligible = !suspended && !openingProblem && launchMode === "single" &&
+    (!requested || (requested.kind === "new" && !requested.followUp));
+  useLayoutEffect(() => {
+    if (eligible && onVoiceOpen) return formClient?.offer(dispatchForm.id, () => {
+      setGuidedPass(current => endGuidedPass(current ?? NO_GUIDED_PASS));
+      onVoiceOpen();
+    });
+  }, [eligible, formClient, onVoiceOpen]);
+
   if (openingProblem) return refuse(openingProblem);
   if (requested === null || suspended) return null;
   refused.current = null;
@@ -1171,6 +1238,7 @@ function DispatchDraftOwner({
         onOpenEnvironmentFix={onOpenEnvironmentFix}
         workflowSummaries={workflowSummaries}
         foremanEnabled={foremanEnabled}
+        backlogTrust={backlogTrust}
         harnessesRevision={harnessesRevision}
         pipelinesRevision={pipelinesRevision}
         stackingDefault={stackingDefault}
@@ -1205,6 +1273,7 @@ function DispatchDraftOwner({
         onOpenEnvironmentFix={onOpenEnvironmentFix}
         workflowSummaries={workflowSummaries}
         foremanEnabled={foremanEnabled}
+        backlogTrust={backlogTrust}
         harnessesRevision={harnessesRevision}
         pipelinesRevision={pipelinesRevision}
         stackingDefault={stackingDefault}
@@ -1218,6 +1287,8 @@ function DispatchDraftOwner({
       tasks={tasks}
       sessions={sessions}
       draft={draft}
+      formClient={eligible ? formClient : undefined}
+      beginVoiceWrite={beginVoiceWrite}
       onDraftChange={setDraft}
       provisionalWorkflowRef={draftProvisionalWorkflow}
       onAttachmentsChange={onAttachmentsChange}
@@ -1229,6 +1300,7 @@ function DispatchDraftOwner({
       onOpenEnvironmentFix={onOpenEnvironmentFix}
       workflowSummaries={workflowSummaries}
       foremanEnabled={foremanEnabled}
+      backlogTrust={backlogTrust}
       harnessesRevision={harnessesRevision}
       pipelinesRevision={pipelinesRevision}
       stackingDefault={stackingDefault}
@@ -1243,7 +1315,7 @@ export function DispatchLayer({ repairFollowUpId, ...props }: React.ComponentPro
   // Keep the regular owner's drafts and guided progress mounted underneath the temporary form.
   return <>
     <DispatchDraftOwner {...props} opening={followUp ? null : props.opening} />
-    {retainedId && <DispatchDraftOwner key={retainedId} {...props} opening={followUp ? props.opening : null} />}
+    {retainedId && <DispatchDraftOwner key={retainedId} {...props} formClient={undefined} opening={followUp ? props.opening : null} />}
   </>;
 }
 
@@ -1263,6 +1335,8 @@ export function DispatchLayer({ repairFollowUpId, ...props }: React.ComponentPro
  * only the transient UI state (repo index, in-flight action, error) is local here.
  */
 function DispatchModal({
+  formClient,
+  beginVoiceWrite,
   mode,
   tasks,
   sessions,
@@ -1278,6 +1352,7 @@ function DispatchModal({
   onOpenEnvironmentFix,
   workflowSummaries = [],
   foremanEnabled = false,
+  backlogTrust = null,
   harnessesRevision = 0,
   pipelinesRevision = "count:0",
   stackingDefault = STACKING_SHIPPED_DEFAULT,
@@ -1293,6 +1368,8 @@ function DispatchModal({
    * the union and the reason; the only thing this component derives is which fields it may
    * read, and it derives that from `mode.kind` alone.
    */
+  formClient?: VoiceFormClient;
+  beginVoiceWrite?: (draft: DispatchDraft, claim: string) => ((outcomeKnown: boolean) => void) | undefined;
   mode: DispatchMode;
   tasks: Task[];
   sessions: Session[];
@@ -1311,6 +1388,8 @@ function DispatchModal({
   onOpenEnvironmentFix?: (check: EnvironmentCheckId) => void;
   workflowSummaries?: WorkflowSummary[];
   foremanEnabled?: boolean;
+  /** Foreman's loaded posture, for the Dispatch trust card's autopilot hold. */
+  backlogTrust?: BacklogTrustView | null;
   /**
    * `MissionState.harnessesRevision`. Watched so the "Default - …" labels re-read when the
    * defaults change under an open modal, rather than only when the modal is reopened.
@@ -1321,7 +1400,7 @@ function DispatchModal({
   /** Live Personas, for the Advanced fold's Persona choice. */
   personas?: PersonaView[];
 }): React.JSX.Element {
-  const { resolve: resolveModels } = useHarnessModelCatalogs();
+  const { resolve: resolveModels, snapshot: modelCatalog } = useHarnessModelCatalogs();
   /**
    * The mode's own inputs, unpacked once.
    *
@@ -1350,6 +1429,16 @@ function DispatchModal({
   const tourInputRef = useTourTargetRef<HTMLLabelElement>("see-work:dispatch-input");
   const tourWorkflowRef = useTourTargetRef<HTMLDivElement>("see-work:dispatch-workflow");
   const tourSubmitRef = useTourTargetRef<HTMLButtonElement>("see-work:dispatch-submit");
+  // Where focus goes once a Dispatch trust card leaves with the button that was pressed: the
+  // control that takes the step the card cleared. The primary after a Live-delivery refusal,
+  // since the next press dispatches; Add to backlog after an autopilot hold, never the primary,
+  // so a key press after trusting cannot launch an agent the operator meant to shelve.
+  const primaryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const shelveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const setPrimaryButton = useCallback((element: HTMLButtonElement | null) => {
+    primaryButtonRef.current = element;
+    tourSubmitRef(element);
+  }, [tourSubmitRef]);
   // The workflows tour reads the same two surfaces under its own namespace, so each element
   // carries one merged callback rather than choosing which tour may spotlight it.
   const workflowsTourModalRef = useTourTargetRef<HTMLElement>("workflows:dispatch-modal");
@@ -1465,6 +1554,8 @@ function DispatchModal({
   // Which action is in flight, not merely whether one is: every footer button reaches the
   // daemon, and only the one that was pressed should say so.
   const [pending, setPending] = useState<null | "shelve" | "dispatch" | "delete" | "push">(null);
+  const submitting = useRef(false);
+  const voiceStop = useRef<HTMLButtonElement>(null);
   const [pinPreviewPending, setPinPreviewPending] = useState(false);
   const busy = pending !== null || pinPreviewPending;
   /**
@@ -1475,8 +1566,8 @@ function DispatchModal({
    * here answers with a sentence alone.
    */
   const [error, setError] = useState<DispatchRefusal | null>(null);
-  const fail = (message: string, fix?: WorkflowLaunchFix): void =>
-    setError({ message, fix: fix ?? null });
+  const fail = (message: string, fix?: WorkflowLaunchFix, saved = false, repoRoot: string | null = null): void =>
+    setError({ message, fix: fix ?? null, saved, tone: "refusal", repoRoot });
   // Read out of state once, so the door's label, its tooltip and what it opens are the same
   // answer rather than three reads a later refusal could land between.
   const errorFix = error?.fix ?? null;
@@ -1591,6 +1682,44 @@ function DispatchModal({
   // Voice addressing: the Advanced fold's call sign, checked against who else answers to a name.
   const voiceNames = useFeatureFlag(VOICE_FLAG);
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
+  // The Dispatch trust card (`DispatchTrustCard`): missing trust fixed in place rather than by a
+  // trip to Settings. Off, the Live-delivery refusal keeps its Grant it in Trust door.
+  const trustedFoldersOn = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
+  // The repositories that would keep this draft from being taken by backlog autopilot, asked
+  // before submit so the card can offer the grant while the operator is still here. Never a
+  // reason to disable a control: "Add to backlog" still files the task, held, as it always did.
+  //
+  // A repository the picker lists is read at once. Any other path is read only after the
+  // repository fields have stopped changing for `TRUST_HOLD_SETTLE_MS`: the field commits on
+  // every keystroke, and reading each partial path would start a git-backed daemon read per key.
+  //
+  // The hold is then judged on the main checkouts the daemon resolved the paths to, the roots a
+  // trust grant names and a filed task carries, so the grant the card writes always clears it:
+  // a linked worktree outside its main checkout is never covered by the grant on that checkout.
+  // A path the daemon refuses is not a repository and raises no card.
+  const draftReposKnown = draftReposListed(draft, repos);
+  const draftRepoKey = [draft.repoRoot.trim(), ...attachedRepoRoots(draft)].join("\n");
+  const [settledRepoKey, setSettledRepoKey] = useState(draftRepoKey);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettledRepoKey(draftRepoKey), TRUST_HOLD_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [draftRepoKey]);
+  const draftReposJudged = draftReposKnown || settledRepoKey === draftRepoKey;
+  const autopilotJudges = trustedFoldersOn && backlogCompatible && !tourDemo && !ensembleMode
+    && autopilotWouldJudge(draft, backlogTrust, editing?.scheduleId ?? null);
+  const trustOffers = useRepositoryTrustOffers(
+    autopilotJudges && draftReposJudged ? draftRepoKey.split("\n") : [],
+    // The folder offer's count and validity depend on the indexed repositories as well as the
+    // allowlist, so a rescan that changes the list reads the offers again too.
+    [backlogTrust?.repoAllowlist.join("\n") ?? "", repos.join("\n")].join("\u0000"),
+  );
+  const resolvedTrustDraft = autopilotJudges && draftReposJudged ? resolveTrustDraft(draft, trustOffers) : null;
+  const autopilotTrustMissing = resolvedTrustDraft
+    ? dispatchAutopilotTrustHold(resolvedTrustDraft.draft, backlogTrust, editing?.scheduleId ?? null)
+    : null;
+  // A Live-delivery refusal for this repository is answered by the trust card, not the door.
+  // A refusal that names no submitted repository keeps the door, so it is never left unanswered.
+  const repoTrustCardShown = trustedFoldersOn && errorFix === "workflow-repo-trust" && Boolean(error?.repoRoot);
   const voiceRoster = useContext(VoiceRosterContext);
   const callSignRoster = useMemo(
     () => rosterWithout(voiceRoster, editing ? taskSpokenNameKey(editing.id) : null),
@@ -1714,6 +1843,7 @@ function DispatchModal({
     return sessions.find((session) => session.task?.id === dependency.taskId)?.prState !== "merged";
   }).length;
   const selectedDependenciesUnmet = unmetDependencyCount > 0;
+  const primaryOperation = dispatchOperation(true, selectedDependenciesUnmet);
   const publishedWorkflows = useMemo(
     () =>
       workflowSummaries.filter(
@@ -1745,12 +1875,12 @@ function DispatchModal({
   const selectableAgents = managedPipeline
     ? baseSelectableAgents.filter(supportsManagedPipelineHost)
     : baseSelectableAgents;
-  const kindAvailable = (kind: TaskKind): boolean => {
+  const kindAvailable = (kind: TaskKind, root = draft.repoRoot): boolean => {
     const behavior = TASK_KIND_BEHAVIOR[kind];
     if (behavior.repoAvailability === "workspace") return true;
     // Pipeline is never offered while the ai-conductor integration is hidden, whatever
     // repository consent is still stored for it.
-    return CONDUCTOR_INTEGRATION_ENABLED && pipelineRepos.has(draft.repoRoot.trim());
+    return CONDUCTOR_INTEGRATION_ENABLED && pipelineRepos.has(root.trim());
   };
   const kindUnavailable =
     !availableTaskKinds.includes(draft.kind) || !kindAvailable(draft.kind);
@@ -1793,7 +1923,7 @@ function DispatchModal({
   // Merge one field's change into the lifted draft.
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-  function update(patch: Partial<DispatchDraft>): void {
+  function writeDraft(patch: Partial<DispatchDraft>): void {
     onDraftChange({ ...latestDraft.current, ...patch });
   }
 
@@ -1815,6 +1945,49 @@ function DispatchModal({
    */
   const ownProvisionalWorkflow = useRef<ProvisionalWorkflow | null>(null);
   const provisionalWorkflow = provisionalWorkflowRef ?? ownProvisionalWorkflow;
+
+  // These Kind side effects are local to Dispatch and never enter provider snapshots.
+  // Save them once per speculative capture. Manual choices supersede their own undo.
+  const kindUndo = useRef<{
+    preview: string;
+    fields: Partial<DispatchDraft>;
+    workflow: StashedWorkflowId;
+    provisional: ProvisionalWorkflow | null;
+    dependencies: StashedDependencies;
+  } | null>(null);
+  // Model and Effort versions live in the form adapter. Keep the native
+  // harness overrides alongside them so retracting a preview can restore the crew.
+  const voiceCrewUndo = useRef<{
+    preview: string;
+    fields: Pick<DispatchDraft, "agent" | "agentPinned" | "model" | "effort" | "advisorModel">;
+  } | null>(null);
+
+  function editVoiceCrew(field?: "model" | "effort") {
+    // A manual choice can change the harness or the model an outstanding effort refers to.
+    voiceCrewUndo.current = null;
+    if (field) formClient?.edited(field, [field === "model" ? "effort" : "model"]);
+    else {
+      formClient?.edited("model");
+      formClient?.edited("effort");
+    }
+  }
+
+  function update(patch: Partial<DispatchDraft>): void {
+    const saved = kindUndo.current;
+    if ("kind" in patch) kindUndo.current = null;
+    else if (saved) {
+      // Overrides belong to a harness. If the operator picked one for the
+      // preview's agent, keep that agent on rewind, including through the
+      // effect that normally follows the restored Kind's default.
+      if (!("agent" in patch) && ("model" in patch || "effort" in patch || "advisorModel" in patch) &&
+          saved.fields.agent && saved.fields.agent !== draft.agent) {
+        const { agent, model, effort, advisorModel } = draft;
+        Object.assign(saved.fields, { agent, model, effort, advisorModel, agentPinned: true });
+      }
+      for (const key of Object.keys(patch) as (keyof DispatchDraft)[]) delete saved.fields[key];
+    }
+    writeDraft(patch);
+  }
 
   /**
    * A kind switch arms that kind's After work row under Settings -> Tasks.
@@ -1874,7 +2047,7 @@ function DispatchModal({
       workflowConfig.kindWorkflowDefaults,
       draft.planStorage ?? planStorage ?? "repository",
     );
-    if (resolved !== guess.workflowId) update({ workflowId: resolved });
+    if (resolved !== guess.workflowId) writeDraft({ workflowId: resolved });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the rows arrive, or once a save settles
   }, [workflowConfig, busy]);
 
@@ -1907,12 +2080,18 @@ function DispatchModal({
    * form changes shape instead of leaving Dispatch enabled for a request the daemon refuses.
    */
   function selectKind(kind: TaskKind): void {
+    formClient?.edited("kind");
+    editVoiceCrew();
+    update(kindChanges(kind));
+  }
+
+  function kindChanges(kind: TaskKind): Partial<DispatchDraft> {
     const normalizedPipelineAgent = pipelineAgentForKindTransition(
       kind,
       pipelineLaunchRuntime,
       draft.agent,
     );
-    update({
+    return {
       kind,
       ...afterWorkForKind(kind),
       // A row edited into a mission chat takes None, whatever the kind's Settings row arms.
@@ -1929,7 +2108,7 @@ function DispatchModal({
             ...overridesForAgent(normalizedPipelineAgent),
           }
         : {}),
-    });
+    };
   }
 
   /**
@@ -1957,7 +2136,7 @@ function DispatchModal({
   // The two agent-following effects below answer a change of kind, runtime or defaults, not
   // every render: these read the latest draft writer and agent list without becoming triggers.
   const switchDraftAgent = useEffectEvent((agent: AgentType) => {
-    update({ agent, ...overridesForAgent(agent) });
+    writeDraft({ agent, ...overridesForAgent(agent) });
   });
   const resetUnavailableAgent = useEffectEvent((agent: AgentType) => {
     update({ agent, agentPinned: false, ...overridesForAgent(agent) });
@@ -2126,7 +2305,7 @@ function DispatchModal({
     // and arrows through it, so a second list here would be a copy of a control the operator is
     // already looking at. See `answeredBy` on the step.
     repo: [],
-    kind: availableTaskKinds.filter(kindAvailable).map((k) => ({
+    kind: availableTaskKinds.filter(kind => kindAvailable(kind)).map((k) => ({
       value: k,
       label: TASK_KIND_INFO[k].label,
       sub: TASK_KIND_INFO[k].blurb,
@@ -2158,6 +2337,7 @@ function DispatchModal({
       // And identical to the Agent `<select>`'s, `overridesForAgent` and all - including its
       // guard, which is what keeps confirming the current harness from dropping anything.
       commit: () => {
+        editVoiceCrew();
         update({ agent: a, agentPinned: true, ...overridesForAgent(a) });
       },
       ...(managedPipeline
@@ -2700,6 +2880,7 @@ function DispatchModal({
   // again" starts; for an edit it means the task as the daemon still holds it, which
   // is the only "start again" an edit has.
   function clearDraft(): void {
+    formClient?.close();
     revokeAttachments(draft.attachments);
     onRevert();
     setPinSelection(null);
@@ -2755,41 +2936,47 @@ function DispatchModal({
   /**
    * The draft's Workflow, with a kind-switch guess still standing from before the rows loaded
    * resolved against the real rows first: saved as-is it would pin a built-in the operator
-   * may have replaced. A create that cannot read them sends no Workflow, so the daemon
-   * resolves the row itself. An edit cannot: no Workflow there keeps the old kind's, so it
-   * comes back unresolved and the save is refused until the rows can be read.
+   * may have replaced. On a manual create the daemon can resolve a missing default.
+   * A voice attempt needs a resolved choice before claiming, and an edit needs it
+   * because omitting the Workflow would keep the previous kind's choice.
    */
   async function settledWorkflowId(
     d: DispatchDraft,
+    requireKnownDefault = false,
   ): Promise<{ resolved: true; workflowId: DispatchDraft["workflowId"] } | { resolved: false }> {
     const guess = provisionalWorkflow.current;
     if (workflowConfig || !guess || guess.kind !== d.kind || guess.workflowId !== d.workflowId) {
       return { resolved: true, workflowId: d.workflowId };
     }
     const config = await workflowRequest<WorkflowConfig>("/api/workflows/config").catch(() => null);
-    if (!config) return editing ? { resolved: false } : { resolved: true, workflowId: undefined };
+    if (!config) return editing || requireKnownDefault ? { resolved: false } : { resolved: true, workflowId: undefined };
     return {
       resolved: true,
       workflowId: kindAfterWork(d.kind, config.kindWorkflowDefaults, d.planStorage ?? planStorage ?? "repository"),
     };
   }
 
-  async function submit(dispatchNow: boolean): Promise<void> {
+  function canSubmit(operation: DispatchOperation, projectVoiceActions = false): boolean {
     // Ensemble has no route through here. Its primary action and Cmd/Ctrl+Enter follow
     // Review-then-Launch through `useEnsembleLaunch`; its shelve button is not rendered.
     // An Ensemble goes out whole, never as a single task built from this draft.
-    if (mode.kind === "ensemble") return;
     // A new task with unmet dependencies is filed into the backlog even from the primary
     // action. It is not launching yet, so an unavailable Foreman must not erase the user's
     // after-work choice or prevent the task from being saved for later.
-    const launchesNow = dispatchNow && !selectedDependenciesUnmet;
+    const { backlog, id } = dispatchOperations[operation];
+    const launchesNow = !backlog;
+    const dispatchNow = id === "primary";
+    // A voice POST disables the buttons, but its own pending state is not an edit.
+    const voiceWritePending = projectVoiceActions && draft.voiceWrite?.status === "pending";
     // An image still uploading has no path yet, so dispatching now would launch the
     // agent on a task missing the screenshot it was written around. The buttons say
     // so; this also guards ⌘Enter, which doesn't.
-    if (
+    return !(
+      mode.kind === "ensemble" ||
+      (!voiceWritePending && (draft.voiceWrite !== undefined || busy)) ||
+      pinPreviewPending ||
       !draft.repoRoot.trim() ||
       !draft.intent.trim() ||
-      busy ||
       pinPreviewRequired ||
       drop.uploading ||
       repoSetBlocked ||
@@ -2799,22 +2986,79 @@ function DispatchModal({
       (!dependenciesAllowed && draft.dependencies.length > 0) ||
       (!backlogCompatible &&
         (!dispatchNow || editing !== null || ensembleMode || draft.dependencies.length > 0))
-    ) return;
-    setPending(dispatchNow ? "dispatch" : "shelve");
+    );
+  }
+
+  function nativeDispatchInput(submitted: DispatchDraft, workflowId: DispatchDraft["workflowId"], operation: DispatchOperation): DispatchInput {
+    const { backlog } = dispatchOperations[operation];
+    return {
+      repoRoot: submitted.repoRoot.trim(),
+      extraRepoRoots: attachedRepoRoots(submitted),
+      intent: withAttachments(submitted.intent.trim(), readyAttachments(submitted.attachments)),
+      kind: submitted.kind,
+      agent: submitted.agent,
+      priority: submitted.priority || null,
+      labels: parseLabelInput(submitted.labels),
+      title: submitted.title.trim() || undefined,
+      model: submitted.model || undefined,
+      effort: submitted.effort || undefined,
+      personaId: draftPersonaId(submitted) ?? undefined,
+      // A hidden call sign is not part of the draft being sent.
+      callSign: voiceNames ? draftCallSign(submitted) ?? undefined : undefined,
+      workflowId,
+      ...(submitted.kind === "plan" ? { planStorage: submitted.planStorage } : {}),
+      grillFirst: isGrillFirstTaskKind(submitted.kind) ? submitted.grillFirst : undefined,
+      dependencies: submitted.dependencies,
+      backlog,
+      enabled: backlog ? submitted.enabled : true,
+    };
+  }
+
+  async function submit(operation: DispatchOperation, authorize?: (binding: DispatchClaimBinding) => Promise<string | undefined>): Promise<void> {
+    if (submitting.current || !canSubmit(operation)) return;
+    // Voice resolves native preparation while the attempt is still revocable.
+    // Claim it immediately before the shared submission takes the draft.
+    const prepared = authorize ? await settledWorkflowId(draft, true) : undefined;
+    if (prepared?.resolved === false) {
+      if (!submitting.current && latestDraft.current === draft) fail(UNRESOLVED_KIND_DEFAULT);
+      return;
+    }
+    if (submitting.current) return;
+    let voice: { claim: string; input: DispatchInput } | undefined;
+    if (authorize) {
+      if (!prepared?.resolved) return;
+      const input = nativeDispatchInput(draft, prepared.workflowId, operation);
+      const parsed = DispatchSchema.safeParse(input);
+      if (!parsed.success) {
+        if (latestDraft.current === draft) fail(parsed.error.issues[0]?.message ?? "Invalid Dispatch draft");
+        return;
+      }
+      const claim = await authorize({ target: dispatchForm.id, submissionDigest: dispatchSubmissionDigest(parsed.data) });
+      if (!claim || submitting.current) return;
+      voice = { claim, input };
+    }
+    submitting.current = true;
+    if (!authorize) formClient?.close();
+    setPending(dispatchOperations[operation].id === "primary" ? "dispatch" : "shelve");
     setError(null);
+    try {
+      await submitDraft(operation, prepared, voice);
+    } finally {
+      submitting.current = false;
+      setPending(null);
+    }
+  }
+
+  async function submitDraft(operation: DispatchOperation,
+    prepared?: Awaited<ReturnType<typeof settledWorkflowId>>, voice?: { claim: string; input: DispatchInput }) {
+    const { id } = dispatchOperations[operation];
+    const dispatchNow = id === "primary";
     // Submitting is an async network POST, so this promise can resolve after the
     // modal has been closed - even a short round-trip leaves room for a quick
     // Escape, a reopen, and fresh typing. Hand the exact draft we sent back to the
     // owner, which clears it only if nothing newer has been typed since - see
     // onSubmitted in DispatchLayer.
     const submitted = draft;
-    // Paths ride at the end of the intent, which the dispatcher already delivers
-    // as one bracketed paste - so the agent's first prompt cites the screenshot
-    // exactly as a terminal drag would have.
-    const intent = withAttachments(
-      submitted.intent.trim(),
-      readyAttachments(submitted.attachments),
-    );
     // An edit sends a PATCH of what actually changed, a create sends the whole form.
     // The asymmetry is the point: there is no row behind a create to leave alone, while
     // an edit posting all nine fields posts the ones it was merely seeded with too, and
@@ -2831,15 +3075,17 @@ function DispatchModal({
     // field, update sends an explicit null to take an override back off a row that has
     // one. Either way the daemon resolves the default at launch, so a task shelved
     // today runs on the default in force when it is finally picked up.
-    const settled = await settledWorkflowId(submitted);
+    const settled = prepared ?? await settledWorkflowId(submitted);
     if (!settled.resolved) {
-      setPending(null);
       fail(UNRESOLVED_KIND_DEFAULT);
       return;
     }
     const { workflowId } = settled;
-    const draftPatch = editing ? taskUpdatePatch(editing, { ...submitted, workflowId }, intent, voiceNames) : null;
+    const draftPatch = editing ? taskUpdatePatch(editing, { ...submitted, workflowId },
+      withAttachments(submitted.intent.trim(), readyAttachments(submitted.attachments)), voiceNames) : null;
     const patch = pinChange ? { ...draftPatch, planInputChange: pinChange } : draftPatch;
+    const finishVoiceWrite = voice ? beginVoiceWrite?.(submitted, voice.claim) : undefined;
+    if (voice && !finishVoiceWrite) return;
     // One call per mode, chosen by the mode itself rather than by asking which optional inputs
     // happen to be present: an edit PATCHes its row, the tour hands its own fixed dispatcher
     // the repo and nothing else, and a Single dispatch posts the form.
@@ -2853,32 +3099,11 @@ function DispatchModal({
         : { ok: true }
       : mode.kind === "tour"
         ? await mode.demo.dispatch(submitted.repoRoot.trim(), submitted.model)
-        : await api.dispatch({
-          repoRoot: submitted.repoRoot.trim(),
-          extraRepoRoots: attachedRepoRoots(submitted),
-          intent,
-          kind: submitted.kind,
-          agent: submitted.agent,
-          // "" is the empty option: no priority, which is a different answer from "low".
-          priority: submitted.priority || null,
-          labels: parseLabelInput(submitted.labels),
-          title: submitted.title.trim() || undefined,
-          model: submitted.model || undefined,
-          effort: submitted.effort || undefined,
-          personaId: draftPersonaId(submitted) ?? undefined,
-          // Only while the field is drawn: a name typed before voice was switched off is not
-          // sent from a form that no longer shows it.
-          callSign: voiceNames ? draftCallSign(submitted) ?? undefined : undefined,
-          workflowId,
-          ...(submitted.kind === "plan" ? { planStorage: submitted.planStorage } : {}),
-          // Omitted unless chosen here, so the daemon pins the Settings default itself.
-          grillFirst: isGrillFirstTaskKind(submitted.kind) ? submitted.grillFirst : undefined,
-          dependencies: submitted.dependencies,
-          backlog: !launchesNow,
-          // The switch governs a task left in the backlog. An immediate dispatch is
-          // launching now, so it cannot meaningfully arrive parked.
-          enabled: launchesNow ? true : submitted.enabled,
-        });
+        : await api.dispatch(voice?.input ?? nativeDispatchInput(submitted, workflowId, operation),
+          voice ? { claim: voice.claim, operation } : undefined);
+    const outcomeUnknown = voice !== undefined && !(r.ok ? r.id : r.confirmedRefusal === true);
+    finishVoiceWrite?.(!outcomeUnknown);
+    if (outcomeUnknown) return;
     // An edit is a save first and a launch second, so the two are two calls: the save
     // has landed by the time the dispatch is asked for, and a refused dispatch leaves
     // the modal open over a task whose text is already stored - nothing to lose, and
@@ -2890,7 +3115,6 @@ function DispatchModal({
     }
     const launched =
       r.ok && editing && dispatchNow ? await api.dispatchBacklog(editing.id, true) : null;
-    setPending(null);
     // Seed the next dispatch with this repo, once the daemon has accepted it - a repo
     // that was rejected is not one to hand the next task. Shelving counts as much as
     // launching: both are "the repo I'm working in right now", which is the whole
@@ -2908,10 +3132,10 @@ function DispatchModal({
     // keeps the modal open with the fields intact so you can retry.
     if (!r.ok) fail(editing
       ? `${dispatchNow ? "Could not save task; dispatch was not attempted" : "Could not save task"}: ${r.error ?? "save rejected"}`
-      : r.error ?? "dispatch failed", r.fix);
+      : r.error ?? "dispatch failed", r.fix, false, submitted.repoRoot.trim());
     else if (launched && !launched.ok) {
       if (pinChange && r.task) update({ dependencies: r.task.dependencies.map(dependencyInputOf) });
-      fail(`saved, but ${launched.error ?? "could not dispatch"}`, launched.fix);
+      fail(`saved, but ${launched.error ?? "could not dispatch"}`, launched.fix, true, submitted.repoRoot.trim());
     }
     else onSubmitted(submitted, pinChange ? r.task : undefined);
   }
@@ -2928,12 +3152,170 @@ function DispatchModal({
     guidedKeyRef.current(event);
   }, []);
 
+  const voiceDraftIdentity = useRef(draft);
+  if (!draftsEqual(voiceDraftIdentity.current, draft)) voiceDraftIdentity.current = draft;
+  const voiceFill = useVoiceFormAdapter(formClient, {
+    id: dispatchForm.id,
+    identity: voiceDraftIdentity.current,
+    resumed: !isEmptyDispatchDraft(draft, seedRepo),
+    ready: !reposLoading && planStorage !== null && !busy,
+    fields() {
+      const fields = dispatchForm.fields;
+      const roots = [...new Set(repos)].filter(root => !draft.extraRepoRoots.includes(root));
+      return [
+        { id: "repository", ...fields.repository, value: roots.includes(draft.repoRoot) ? draft.repoRoot : null,
+          options: repoOptionLabels(roots).map(({ repo, name, hint }) => ({ id: repo, label: hint ? `${name} (${hint})` : name })) },
+        { id: "intent", ...fields.intent, value: draft.intent },
+        { id: "kind", ...fields.kind, value: draft.kind,
+          options: offeredKinds.map(id => ({ id, label: TASK_KIND_INFO[id].label })) },
+        { id: "labels", ...fields.labels, value: draft.labels },
+        { id: "model", ...fields.model, value: `${draft.agent}: ${draft.model || "Default"}` },
+        { id: "effort", ...fields.effort, value: draft.effort ? `Selected: ${draft.effort}` : "Inherited" },
+      ];
+    },
+    actions() {
+      const actions = [];
+      if (primaryButtonRef.current) actions.push(dispatchVoiceAction(primaryOperation, canSubmit(primaryOperation, true)));
+      if (shelveButtonRef.current) actions.push(dispatchVoiceAction("backlog", canSubmit("backlog", true)));
+      return actions;
+    },
+    countdownVisible() {
+      const bounds = voiceStop.current?.getBoundingClientRect();
+      return !!bounds && bounds.width > 0 && bounds.height > 0 && bounds.top >= 0 && bounds.left >= 0 &&
+        bounds.bottom <= window.innerHeight && bounds.right <= window.innerWidth;
+    },
+    close: onClose,
+    async submit(action, authorize) {
+      if (dispatchForm.acceptsAction(action)) await submit(action.operation, authorize);
+    },
+    apply(changes, speech, preview, uncertain) {
+      const patch: Partial<DispatchDraft> = {};
+      const refused: string[] = [];
+      const repository = changes.repository;
+      if (repository !== undefined) {
+        if (speech !== null && draft.repoRoot && !repos.includes(draft.repoRoot)) refused.push("repository");
+        else if (typeof repository === "string" && repos.includes(repository) && !draft.extraRepoRoots.includes(repository)) {
+          patch.repoRoot = repository;
+        } else if (speech === null && repository === null) patch.repoRoot = "";
+        else refused.push("repository");
+      }
+      if (changes.intent !== undefined && !Array.isArray(changes.intent)) patch.intent = changes.intent ?? "";
+      if (changes.labels !== undefined && !Array.isArray(changes.labels)) {
+        const raw = changes.labels ?? "";
+        const accepted = speech === null ? raw : voiceLabelInput(draft.labels, raw, speech);
+        if (accepted !== undefined) patch.labels = accepted;
+        else refused.push("labels");
+      }
+      // A rewind can restore a repository and a Kind unavailable at the
+      // current root together. Validate against the proposed root below.
+      const kind = TASK_KINDS.find(k => k === changes.kind);
+      const root = patch.repoRoot ?? draft.repoRoot;
+      if (changes.kind !== undefined) {
+        if (!kind || !availableTaskKinds.includes(kind) || planStorage === null || !kindAvailable(kind, root) ||
+            (!taskKindAllowsBacklog(kind) && draft.dependencies.length > 0) ||
+            (TASK_KIND_BEHAVIOR[kind].launch === "pipeline" && draft.extraRepoRoots.length > 0)) {
+          refused.push("kind");
+        } else if (speech === null && kindUndo.current) {
+          const saved = kindUndo.current;
+          kindUndo.current = null;
+          if ("workflowId" in saved.fields) {
+            stashedWorkflowId.current = saved.workflow;
+            provisionalWorkflow.current = saved.provisional;
+          }
+          if ("dependencies" in saved.fields) stashedDependencies.current = saved.dependencies;
+          Object.assign(patch, saved.fields, { kind });
+        } else if (kind !== draft.kind) {
+          if (preview && kindUndo.current?.preview !== preview) {
+            const { workflowId, dependencies, agent, agentPinned, model, effort, advisorModel } = draft;
+            const crew = voiceCrewUndo.current?.preview === preview ? voiceCrewUndo.current.fields : undefined;
+            kindUndo.current = {
+              preview, fields: { workflowId, dependencies, agent, agentPinned, model, effort, advisorModel, ...crew },
+              workflow: stashedWorkflowId.current, provisional: provisionalWorkflow.current,
+              dependencies: stashedDependencies.current,
+            };
+          }
+          Object.assign(patch, kindChanges(kind));
+        }
+      }
+      if (patch.repoRoot && !kindAvailable(patch.kind ?? draft.kind, root)) {
+        delete patch.repoRoot;
+        refused.push("repository");
+      }
+      if (speech === null) {
+        const undo = voiceCrewUndo.current;
+        if (undo && undo.preview === preview) {
+          voiceCrewUndo.current = null;
+          const { agent, agentPinned, model, effort, advisorModel } = undo.fields;
+          if (changes.model !== undefined) {
+            patch.agent ??= agent;
+            patch.agentPinned ??= agentPinned;
+            patch.model ??= model;
+            patch.advisorModel ??= advisorModel;
+          }
+          if (changes.effort !== undefined) patch.effort ??= effort;
+        }
+      } else if (changes.model !== undefined || changes.effort !== undefined) {
+        refused.push(...applySpokenCrew(patch, changes, speech, preview, uncertain ?? []));
+      }
+      if (Object.keys(patch).length) writeDraft(patch);
+      return refused;
+    },
+    reveal(fields) {
+      if (fields.includes("labels")) setDetailsOpen(true);
+    },
+  });
+
+  function applySpokenCrew(
+    patch: Partial<DispatchDraft>,
+    changes: { model?: unknown; effort?: unknown },
+    speech: string,
+    preview: string | undefined,
+    uncertain: readonly string[],
+  ): string[] {
+    const requested = Object.keys(changes).filter(id => id === "model" || id === "effort");
+    const next = { ...draft, ...patch };
+    if (TASK_KIND_BEHAVIOR[next.kind].launch !== "harness") return requested;
+    const kindAgent = defaults && !next.agentPinned ? taskKindAgent(defaults, next.kind) : next.agent;
+    const baseAgent = baseSelectableAgents.includes(kindAgent) ? kindAgent : next.agent;
+    const modelAgents = modelCatalog.phase === "loading" ? [] : baseSelectableAgents;
+    const selection = changes.model !== undefined
+      ? spokenDispatchModel(changes.model, speech, baseAgent, modelAgents, resolveModels) : undefined;
+    if (changes.model !== undefined && !selection) return requested;
+    if (uncertain.includes("model") || uncertain.includes("effort")) return requested;
+
+    const agent = selection?.agent ?? baseAgent;
+    const model = selection?.model ?? (agent === next.agent ? next.model : "");
+    const effectiveModel = defaults ? launchModelFor(defaults, agent, next.kind, model || null, null) : model || null;
+    const previousEffort = agent === next.agent ? next.effort : "";
+    const effort = changes.effort !== undefined
+      ? spokenDispatchEffort(changes.effort, speech, agent, effectiveModel, resolveModels) : previousEffort;
+    // Apply an explicitly requested pair together. Also keep a prior effort pin
+    // when a model-only correction would make it invalid on the same harness.
+    if (effort === undefined) return requested;
+    if (effort && !dispatchVoiceEfforts(agent, effectiveModel, resolveModels).includes(effort)) return ["model"];
+    if (preview && voiceCrewUndo.current?.preview !== preview) {
+      const { agent, agentPinned, model, effort, advisorModel } = draft;
+      voiceCrewUndo.current = { preview, fields: { agent, agentPinned, model, effort, advisorModel } };
+    }
+    const agentPinned = next.agentPinned || Boolean(selection?.model && model !== next.model) || agent !== baseAgent;
+    Object.assign(patch, overridesForAgent(agent), { agent, agentPinned, model, effort });
+    return [];
+  }
+
+  function selectModelOrEffort(field: "model" | "effort", patch: Pick<Partial<DispatchDraft>, "model" | "effort">) {
+    editVoiceCrew(field);
+    // A pending voice Kind change may still land. It cannot clear a newer
+    // manual override by making the draft follow a different harness default.
+    update(voiceFill?.status === "processing" ? { ...patch, agentPinned: true } : patch);
+  }
+
+  const uncertain = (id: string) => voiceFill?.unsure.includes(id) || undefined;
   // The brief - repo, title, task - is shared by both modes but arranged differently:
   // Single leads repo-then-task with the title folded into Backlog details, Ensemble puts
   // repo and title side by side above the shared composer. One JSX definition each, so the
   // two arrangements cannot drift apart in behavior.
   const repoField = (
-    <label className={`field${guidedDimUnless("repo")}`}>
+    <label data-voice-unsure={uncertain("repository")} className={`field${guidedDimUnless("repo")}`}>
       <span className="field-label">
         Repo{" "}
         {/* The question rides in the field's own hint slot, which is the one place on this
@@ -2960,7 +3342,7 @@ function DispatchModal({
         repos={repos}
         value={draft.repoRoot}
         inputRef={repoInputRef}
-        onChange={(v) => update({ repoRoot: v })}
+        onChange={(v) => { formClient?.edited("repository"); update({ repoRoot: v }); }}
         // Taking a row from the list ANSWERS the Repo question, by the rule the other three
         // steps already keep: a question answered through its own control moves the pass on,
         // rather than leaving it parked over a form that has already moved. Inert unless that
@@ -3045,7 +3427,7 @@ function DispatchModal({
   );
 
   const taskField = (
-    <label ref={tourInputRef} className={`field${guidedDim}`}>
+    <label data-voice-unsure={uncertain("intent")} ref={tourInputRef} className={`field${guidedDim}`}>
       <span className="field-label">
         {draft.kind === "chat" && !editing ? "What would you like to talk about?" : "Task"}{" "}
         <span className="field-hint">
@@ -3066,7 +3448,7 @@ function DispatchModal({
           required
           rows={5}
           value={draft.intent}
-          onChange={(e) => update({ intent: e.target.value })}
+          onChange={(e) => { formClient?.edited("intent"); update({ intent: e.target.value }); }}
           onPaste={drop.onPaste}
         />
         <AttachmentStrip attachments={draft.attachments} onRemove={drop.remove} />
@@ -3182,6 +3564,26 @@ function DispatchModal({
         />
       )}
 
+      {voiceFill && (
+        <div className="dispatch-voice" role="status" aria-label="Voice form fill" aria-atomic="true">
+          <strong>{voiceFill.status === "manual" ? "Voice fill stopped" : voiceFill.status === "processing" ? "Filling draft…" : "Voice fill active"}</strong>
+          {voiceFill.resumed && <span>Resumed your draft.</span>}
+          {voiceFill.finalOnly && <span>Final speech only.</span>}
+          {voiceFill.status === "manual" && <span>Finish manually.</span>}
+          {!draft.voiceWrite && !voiceFill.submission && voiceFill.status !== "manual" && <span>Submit manually or say “send it”.</span>}
+          {voiceFill.model && <small>{voiceFill.model}</small>}
+          {voiceFill.unsure.length > 0 && <span className="dispatch-voice-warning">Check {voiceFill.unsure.map(id =>
+            ({ repository: "Repo", labels: "Labels", intent: "Task", kind: "Kind", model: "Model", effort: "Effort" })[id]).join(", ")}.</span>}
+        </div>
+      )}
+      {voiceFill?.submission && (
+        <VoiceFormSubmission target="Dispatch" value={voiceFill.submission} stopRef={voiceStop} stop={() => formClient?.stop()} />
+      )}
+      {draft.voiceWrite?.status === "unknown" && (
+        <p className="dispatch-error" role="alert">
+          Dispatch could not be confirmed. Check Fleet and Backlog before clearing this draft.
+        </p>
+      )}
       <div className="modal-bleed dispatch-body">
         {editing?.scheduleId && (
           <div className="rm-provenance-note">
@@ -3308,6 +3710,7 @@ function DispatchModal({
                         // While the pass is asking this question, using the control it is
                         // about answers it - the same write, and the pass moves on.
                         if (guidedTakeValue("harness", agent)) return;
+                        editVoiceCrew();
                         update({ agent, agentPinned: true, ...overridesForAgent(agent) });
                       }}
                     >
@@ -3332,7 +3735,7 @@ function DispatchModal({
               role="group"
               aria-label="Task type selection"
             >
-              <label className={`field${guidedDimUnless("kind")}`}>
+              <label data-voice-unsure={uncertain("kind")} className={`field${guidedDimUnless("kind")}`}>
                 <span className="field-label">Kind</span>
                 <Tooltip label={KIND_FIELD_TIP}>
                   <select
@@ -3365,7 +3768,7 @@ function DispatchModal({
               </label>
               {guidedPickerFor("kind", KIND_FIELD_TIP)}
             </div>
-            <label className={`field${guidedDim}`}>
+            <label data-voice-unsure={uncertain("model")} className={`field${guidedDim}`}>
               <span className="field-label">Model</span>
               <Tooltip label={tourDemo
                 ? "The model this tour launches with"
@@ -3376,7 +3779,7 @@ function DispatchModal({
                   className="field-input"
                   value={draft.model}
                   disabled={!usesHarness || Boolean(tourDemo)}
-                  onChange={(e) => update({ model: e.target.value })}
+                  onChange={(e) => selectModelOrEffort("model", { model: e.target.value })}
                 >
                   {tourDemo ? (
                     <option value={draft.model}>{draft.model}</option>
@@ -3392,7 +3795,7 @@ function DispatchModal({
                 </select>
               </Tooltip>
             </label>
-            <label className={`field${guidedDim}`}>
+            <label data-voice-unsure={uncertain("effort")} className={`field${guidedDim}`}>
               <span className="field-label">Effort</span>
               <Tooltip label={managedPipeline
                 ? "The Engineer host uses this harness's configured default; Conductor owns downstream effort selection"
@@ -3401,7 +3804,7 @@ function DispatchModal({
                   className="field-input"
                   value={draft.effort}
                   disabled={!usesHarness}
-                  onChange={(e) => update({ effort: e.target.value as ThinkingLevel | "" })}
+                  onChange={(e) => selectModelOrEffort("effort", { effort: e.target.value as ThinkingLevel | "" })}
                   aria-label={`Effort for dispatched ${AGENT_IDENTITY[draft.agent].label} session`}
                 >
                 <option value="">
@@ -3697,7 +4100,7 @@ function DispatchModal({
                       </select>
                     </Tooltip>
                   </label>
-                  <label className="field">
+                  <label className="field" data-voice-unsure={uncertain("labels")}>
                     <span className="field-label">
                       Labels <span className="field-hint">optional - comma separated</span>
                     </span>
@@ -3705,7 +4108,7 @@ function DispatchModal({
                       className="field-input"
                       placeholder="e.g. bug, infra"
                       value={draft.labels}
-                      onChange={(e) => update({ labels: e.target.value })}
+                      onChange={(e) => { formClient?.edited("labels"); update({ labels: e.target.value }); }}
                     />
                     {/* Previews what will actually be stored - deduped, trimmed and capped by
                         the same function the server applies - so a trailing comma or a repeat
@@ -3948,8 +4351,53 @@ function DispatchModal({
             standing in a modal and the grant is three navigations away; and it closes the form
             first, since the destination is a full page this dialog would otherwise sit over.
             The draft survives that close, so coming back finds the launch exactly as typed. */}
-        {!tourDemo && error && (
-          <p className="dispatch-error">
+        {/* With the trusted-folders preview on, a refusal for a repository Live delivery is not
+            granted in gets the trust card in place of the door: the grant is made here and the
+            operator stays on the launch they typed. Trusting clears a refusal that saved
+            nothing, so the next press dispatches; a saved task is left to launch from the
+            backlog. The machine-wide Live delivery switch keeps its door to Settings. */}
+        {/* The autopilot hold, offered before submit. Here rather than under the autopilot
+            switch it is about: that switch lives in the Backlog details fold, which is usually
+            collapsed, and a card folded away is no offer. Deliberately not keyed by the
+            repository: trusting the first of several missing repositories moves this same card
+            to the next, so keyboard focus stays on it instead of being handed off as if the card
+            had left. It leaves once Foreman's allowlist re-reads and covers them all, and a
+            Live-delivery refusal card for the same draft already writes the same grants. */}
+        {autopilotTrustMissing && !(error && repoTrustCardShown) && (
+          <DispatchTrustCard
+            repoRoot={autopilotTrustMissing[0]!}
+            offer={resolvedTrustDraft?.offers.get(autopilotTrustMissing[0]!)}
+            reason={backlogTrustNoticeText(autopilotTrustMissing)}
+            missingCount={autopilotTrustMissing.length}
+            returnFocusTo={shelveButtonRef}
+            fallbackFocusTo={intentRef}
+            onTrusted={() => {}}
+          />
+        )}
+        {!tourDemo && error && repoTrustCardShown && error.repoRoot && (
+          <DispatchTrustCard
+            repoRoot={error.repoRoot}
+            offerRefreshKey={repos.join("\n")}
+            reason={`${error.message}.`}
+            returnFocusTo={primaryButtonRef}
+            fallbackFocusTo={intentRef}
+            onTrusted={() => {
+              // Only while the refusal this write answered is still the one shown. Dispatch stays
+              // available while the write is in flight, so a newer submit may already have
+              // replaced it, and a late answer must not erase that newer outcome.
+              const answered = error;
+              setError((current) => current !== answered ? current
+                : answered.saved
+                  ? { message: "Trusted. The saved task can launch from the backlog.", fix: null, saved: true, tone: "notice", repoRoot: null }
+                  : null);
+            }}
+          />
+        )}
+        {!tourDemo && error && !repoTrustCardShown && (
+          <p
+            className={error.tone === "notice" ? "dispatch-notice" : "dispatch-error"}
+            role={error.tone === "notice" ? "status" : undefined}
+          >
             {error.message}
             {errorFix && onOpenLaunchFix && (
               <>
@@ -4000,17 +4448,10 @@ function DispatchModal({
         {!tourDemo && !ensembleMode && backlogCompatible && (
           <Tooltip label={pinPreviewRequired ? pinPreviewHint : editing ? "Keep it in the backlog" : "Shelve it without launching an agent"}>
             <button
+              ref={shelveButtonRef}
               className="btn btn-ghost"
-              onClick={() => void submit(false)}
-              disabled={
-                busy
-                || pinPreviewRequired
-                || drop.uploading
-                || !draft.repoRoot.trim()
-                || !draft.intent.trim()
-                || repoSetBlocked
-                || kindUnavailable
-              }
+              onClick={() => void submit("backlog")}
+              disabled={!canSubmit("backlog")}
             >
             {editing
               ? pending === "shelve"
@@ -4018,7 +4459,7 @@ function DispatchModal({
                 : "Save"
               : pending === "shelve"
                 ? "Shelving…"
-                  : "Add to backlog"}
+                : dispatchOperations.backlog.label}
             </button>
           </Tooltip>
         )}
@@ -4027,8 +4468,8 @@ function DispatchModal({
             className="btn btn-ghost"
             onClick={mode.kind === "ensemble" ? mode.onEnsembleClear : clearDraft}
             disabled={
-              busy ||
-              (ensembleMode ? false : editing ? !editDirty : isEmptyDispatchDraft(draft, seedRepo))
+              busy || draft.voiceWrite?.status === "pending" ||
+              (ensembleMode ? false : editing ? !editDirty : !draft.voiceWrite && isEmptyDispatchDraft(draft, seedRepo))
             }
           >
             {editing ? "Revert" : "Clear"}
@@ -4055,31 +4496,17 @@ function DispatchModal({
             }
           >
             <button
-              ref={tourSubmitRef}
+              ref={setPrimaryButton}
               data-dialog-default
               className={`btn btn-primary${selectedDependenciesUnmet && !editing ? " btn-wait" : ""}`}
-              onClick={() => void submit(true)}
-              disabled={
-                busy ||
-                pinPreviewRequired ||
-                drop.uploading ||
-                !draft.repoRoot.trim() ||
-                !draft.intent.trim() ||
-                repoSetBlocked ||
-                kindUnavailable ||
-                (selectedWorkflowBlocked && !selectedDependenciesUnmet) ||
-                Boolean(editing && selectedDependenciesUnmet)
-              }
+              onClick={() => void submit(primaryOperation)}
+              disabled={!canSubmit(primaryOperation)}
             >
             {pending === "dispatch"
               ? "Dispatching…"
               : drop.uploading
                 ? "Uploading…"
-                : selectedDependenciesUnmet
-                  ? editing
-                    ? "Waiting for dependencies"
-                    : "Schedule after dependencies"
-                    : "Dispatch now"}
+                : selectedDependenciesUnmet && editing ? "Waiting for dependencies" : dispatchOperations[primaryOperation].label}
             </button>
           </Tooltip>
         )}

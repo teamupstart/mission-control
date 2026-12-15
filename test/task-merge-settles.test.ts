@@ -11,6 +11,7 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-task-merge-settles-");
 process.env.HARNESS_HOME = home;
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
@@ -500,7 +501,9 @@ test("closing after merge records completion before it terminates the agent", as
   assert.match(outcomeAtClose ?? "", /merged/);
 });
 
-test("closing after merge waits for a working agent's later idle transition", async () => {
+test("closing after merge waits for a working agent's later idle transition", async (t) => {
+  // The close-after-merge setting controls unmanaged sessions.
+  overrideFeatureFlag(t, "managed-session-completion", false);
   setShippingConfig({ closeSessionAfterMerge: true });
   const closeAttempted = deferred();
   const killed: string[] = [];
@@ -935,6 +938,8 @@ for (const status of ["completed", "cancelled"] as const) {
 
 for (const failureStage of ["publication", "completion"] as const) {
   test(`rolled-over settlement distinguishes ${failureStage} failure and permits a later retry`, async (t) => {
+    // Inject failure into the ordinary registry write. Managed completion writes in a transaction.
+    overrideFeatureFlag(t, "managed-session-completion", false);
     const { LADDER_SUMMARY } = await import("./helpers/workflow-ladder.ts");
     setShippingConfig({ closeSessionAfterMerge: false });
     const failure = new Error(`${failureStage} unavailable`);

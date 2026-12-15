@@ -219,9 +219,12 @@ export class RegistryArchiveTaskGateway implements ArchiveTaskGateway {
   }
 
   subjectForTask(taskId: string, kind: ArchiveKind, scope: "live" | "cleanup" = "live"): ArchiveSubject | null {
-    const task = this.registry.getTask(taskId) ?? (scope === "cleanup" ? getDurableTask(taskId) : undefined);
+    const live = this.registry.getTask(taskId);
+    const task = live ?? (scope === "cleanup" ? getDurableTask(taskId) : undefined);
     if (!task || captureKindOf(task) !== kind) return null;
-    const session = task.sessionId ? this.registry.getSession(task.sessionId) : undefined;
+    // A historical session id can match a session now doing unrelated work. For a
+    // durable-only task, use its stored checkout and existing jobs, not the live cwd.
+    const session = live?.sessionId ? this.registry.getSession(live.sessionId) : undefined;
     return this.subject(task, session ?? null, kind);
   }
 
@@ -238,9 +241,10 @@ export class RegistryArchiveTaskGateway implements ArchiveTaskGateway {
   }
 
   scoutPromptTrailFor(subject: ArchiveSubject): ArchiveManifestPromptTrail | null {
-    const task = subject.taskId ? this.registry.getTask(subject.taskId) ?? getDurableTask(subject.taskId) : undefined;
+    const live = subject.taskId ? this.registry.getTask(subject.taskId) : undefined;
+    const task = live ?? (subject.taskId ? getDurableTask(subject.taskId) : undefined);
     if (!task || !isScoutTask(task)) return null;
-    const session = subject.sessionId ? this.registry.getSession(subject.sessionId) : undefined;
+    const session = live && subject.sessionId ? this.registry.getSession(subject.sessionId) : undefined;
     return this.collectPromptTrail(task, subject.episodeId, session ?? null).trail;
   }
 
@@ -264,7 +268,8 @@ export class RegistryArchiveTaskGateway implements ArchiveTaskGateway {
    */
   private subject(task: Task, session: Session | null, kind: ArchiveKind): ArchiveSubject {
     const episodeId = this.registry.workEpisodeForTask(task.id)?.episodeId ?? null;
-    const recordedEpisode = session ? this.registry.recordedWorkEpisodeForSession(session.id) : null;
+    const sessionId = session?.id ?? task.sessionId;
+    const recordedEpisode = sessionId ? this.registry.recordedWorkEpisodeForSession(sessionId) : null;
     // Reading one Phase 1 row preserves the exit/restart title fallback without walking the
     // transcript. The bounded prompt trail itself is frozen only at the reservation boundary.
     const frozenSessionName =
@@ -273,7 +278,7 @@ export class RegistryArchiveTaskGateway implements ArchiveTaskGateway {
         : null;
     return {
       taskId: task.id,
-      sessionId: session?.id ?? task.sessionId,
+      sessionId,
       episodeId,
       episodeStartedAt: recordedEpisode?.episodeId === episodeId ? recordedEpisode.startedAt : null,
       title:

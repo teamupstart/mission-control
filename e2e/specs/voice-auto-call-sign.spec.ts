@@ -9,6 +9,7 @@ import { AUTO_CALL_SIGN_DICTIONARY } from "../../src/shared/voice-call-signs.ts"
 import { namesSoundAlike } from "../../src/shared/voice-names.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 import type { VoiceState } from "../../src/shared/voice.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 /**
  * Automatic call signs: tasks dispatched at once without a call sign each take a different,
@@ -165,7 +166,8 @@ test("simultaneous dispatches get distinct automatic call signs, kept on the tas
 test("with Voice off a dispatched task is still given a call sign, stored but not drawn, and the same name appears once Voice listens", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1440, height: 960 });
-  // A fresh daemon starts with the `voice` preview off, and nothing here turns it on yet.
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   await expect(page.locator(".app > .vi-status-line")).toHaveCount(0);
 
   const task = await dispatch(daemon, "Check the build");

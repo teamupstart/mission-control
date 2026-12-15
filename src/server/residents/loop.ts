@@ -1,12 +1,12 @@
 import { RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
-import { reportBucket } from "@shared/session.ts";
+import { awaitsOperator } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 import { sessionMessages, type SessionMessages } from "../harness/index.ts";
 import { recordInjection, reserveInjection, releaseInjection } from "../injections.ts";
 import type { Registry } from "../registry.ts";
 import { noteKeyFor } from "../registry.ts";
 import type { SdkSupervisor } from "../sdk/supervisor.ts";
-import { residentOpeningHeld, RESIDENT_OPENING_PREFIX, adoptResidentLaunch, getResidentRun, listOpenResidentRuns, residentRunForTask } from "./store.ts";
+import { residentOpeningHeld, RESIDENT_OPENING_PREFIX, adoptResidentLaunch, getResidentRun, listOpenResidentRuns, residentRunForTask, residentRunsWithScheduleRevision, residentWakeWithCadence } from "./store.ts";
 import { CompactionError } from "../harness/compaction.ts";
 import { residentStandingRestatement } from "./launch.ts";
 import { residentAwakeAt, residentSleepingUntil } from "@shared/resident-schedule.ts";
@@ -86,6 +86,12 @@ export class ResidentLoop {
         if (run) this.enqueue(run.id);
       } else if (event.type === "resident_run_upsert") this.enqueue(event.run.id);
       else if (event.type === "resident_run_remove") this.cancelTimer(event.id);
+      else if (event.type === "resident_profile_upsert") {
+        for (const id of residentRunsWithScheduleRevision(event.profile.id, event.profile.revision)) {
+          this.publish(id);
+          this.rearm(id);
+        }
+      }
     }));
     this.subscriptions.push(this.deps.registry.onTurnDelivered(({ sessionId, turnId }) => {
       const session = this.deps.registry.getSession(sessionId);
@@ -171,7 +177,7 @@ export class ResidentLoop {
     // Run now held by the pause re-woke itself here, through microtasks, without ever yielding.
     if (session.pause) { this.cancelTimer(id); return; }
     // A request holds delivery without discarding the durable wake or pacing intent.
-    if (reportBucket(session) === "needs-you") { this.cancelTimer(id); return; }
+    if (awaitsOperator(session)) { this.cancelTimer(id); return; }
     if (residentOpeningHeld(run.taskId) || session.pendingTurns.some(turn => turn.id.startsWith(RESIDENT_OPENING_PREFIX))) { this.cancelTimer(id); return; }
     if (session.pendingTurns.length > 0) {
       if (run.nextWakeAt !== null) { humanResidentTurn(id, session.pendingTurns.every(turn => turn.id.startsWith("review-continuation:"))); this.publish(id); }
@@ -203,7 +209,7 @@ export class ResidentLoop {
     // Outside its active hours the resident sleeps: the wake stays due, and fires when the next
     // window opens. Nothing durable changes, so turning the feature off sends it on time.
     const now = this.now();
-    // A compaction retry keeps its own backoff: only an ordinary wake moves to a chosen time.
+    // A compaction retry keeps its own backoff.
     const due = (residentCompactionRetryPending(id) ? undefined : this.deps.wakeAt?.(current, current.nextWakeAt, now)) ?? current.nextWakeAt;
     const fireAt = residentSleepingUntil(current.settings.schedule, due, now) ?? due;
     const timer = setTimeout(() => {
@@ -231,7 +237,7 @@ export class ResidentLoop {
     if (block) throw new ResidentLoopRefusal(block);
     const session = this.session(run);
     if (!session) throw new ResidentLoopRefusal("The resident session is unavailable.");
-    if (reportBucket(session) === "needs-you") throw new ResidentLoopRefusal("Resolve the resident's request for you before resuming.");
+    if (awaitsOperator(session)) throw new ResidentLoopRefusal("Resolve the resident's request for you before resuming.");
     this.cancelTimer(id);
     const working = session.workCycle?.active || session.state !== "idle";
     resumeResident(id, working, session.workCycle?.generation ?? null, this.now());
@@ -245,7 +251,7 @@ export class ResidentLoop {
     const parsed = ScheduleNextIterationSchema.safeParse(request);
     if (!parsed.success) throw new ResidentLoopRefusal(parsed.error.message);
     if (run.loopState === "paused" && run.pauseReason === RESIDENT_NEEDS_YOU_PAUSE_REASON) releaseResidentReviewPause(run.id);
-    const receipt = paceResident(run.id, parsed.data, session.workCycle?.generation ?? 0, this.now(), reportBucket(session) === "needs-you");
+    const receipt = paceResident(run.id, parsed.data, session.workCycle?.generation ?? 0, this.now(), awaitsOperator(session));
     this.cancelTimer(run.id);
     this.publish(run.id);
     this.enqueue(run.id);
@@ -263,7 +269,7 @@ export class ResidentLoop {
     const session = this.session(run);
     if (!session) throw new ResidentLoopRefusal("The resident session is unavailable.");
     const busy = session.state !== "idle" || !!session.workCycle?.active || session.pendingTurns.length > 0 ||
-      reportBucket(session) === "needs-you" || this.sending.has(id) || run.loopState === "compacting";
+      awaitsOperator(session) || this.sending.has(id) || run.loopState === "compacting";
     if (run.loopState === "paused") this.resume(id);
     if (busy) {
       requestResidentRun(id, this.now());
@@ -301,7 +307,7 @@ export class ResidentLoop {
     if (!target || target.id !== session.id || target.agentSessionId !== session.agentSessionId) return "Resident conversation changed.";
     // A session the operator paused is busy in exactly this sense: the wake waits, and the
     // `session_upsert` that lifts the pause is what lets observation send it.
-    if (target.pause || target.pendingTurns.length || reportBucket(target) === "needs-you" || target.state !== "idle" || target.workCycle?.active) return BUSY_BLOCKER;
+    if (target.pause || target.pendingTurns.length || awaitsOperator(target) || target.state !== "idle" || target.workCycle?.active) return BUSY_BLOCKER;
     return null;
   }
   /**
@@ -323,6 +329,12 @@ export class ResidentLoop {
     // A scheduled wake never goes out while the resident sleeps, compaction included: the
     // observation that follows re-arms it for the next window. Run now is the operator's own.
     if (trigger === "loop" && !residentAwakeAt(run.settings.schedule, this.now())) return;
+    const originalDue = run.nextWakeAt;
+    const scheduleHolds = (current: ResidentRun) => {
+      const now = this.now();
+      return !residentAwakeAt(current.settings.schedule, now)
+        || (current.nextWakeAt !== originalDue && current.nextWakeAt !== null && current.nextWakeAt > now);
+    };
     let session = this.session(run);
     if (!session || this.held(run, session, trigger)) return;
     // A restored overdue wake or Run now can precede the next passive poll.
@@ -338,10 +350,10 @@ export class ResidentLoop {
       const capped = residentGuardrail(run, this.now());
       if (capped) { this.pause(id, capped); return; }
       const current = session;
-      if (await this.deps.returnToPrimary(run, () => this.blocker(run, current) === null)) return;
+      if (await this.deps.returnToPrimary(run, () => this.blocker(run, current) === null && !scheduleHolds(liveRun(id)))) return;
       run = liveRun(id);
       session = this.session(run);
-      if (!session || this.held(run, session, trigger)) return;
+      if (!session || scheduleHolds(run) || this.held(run, session, trigger)) return;
     }
     // This delivery is the queued Run now. Spend it before anything that awaits, so a failed
     // compaction's backoff is not overtaken by the same request on the next observation.
@@ -394,7 +406,7 @@ export class ResidentLoop {
     // The window can close while a compaction runs: recheck before the wake is claimed, so the
     // loop prompt never goes out after it. The next observation re-arms for the next opening.
     // Publish too: compaction published `compacting`, and nothing else would until the window opens.
-    if (trigger === "loop" && !residentAwakeAt(run.settings.schedule, this.now())) { restore(); this.publish(id); return; }
+    if (trigger === "loop" && scheduleHolds(run)) { restore(); this.publish(id); return; }
     // Compaction spends tokens too. Recheck the window after every awaited operation.
     const afterCompaction = residentGuardrail(liveRun(id), this.now());
     if (afterCompaction) { this.pause(id, afterCompaction); return; }
@@ -407,6 +419,15 @@ export class ResidentLoop {
     // Released below only when this call's own reservation was made: a refused one recorded
     // nothing, and releasing would give back an earlier reservation of the same text.
     let reserved = false;
+    const deferredWake = (current: ResidentRun, now: number) => {
+      if (trigger !== "loop" || current.settings.loop.delaySeconds === run.settings.loop.delaySeconds) return undefined;
+      const due = residentWakeWithCadence(run, current.settings.loop.delaySeconds);
+      return due !== null && due > now ? due : undefined;
+    };
+    const retryAt = (now: number) => {
+      const current = getResidentRun(id)?.run;
+      return current && deferredWake(current, now);
+    };
     try {
       // Inside the try: a reservation refused because its attribution could not be stored
       // (`AutomatedAttributionError`) typed nothing, so the catch releases the wake's claim.
@@ -415,17 +436,24 @@ export class ResidentLoop {
       const accepted = await this.deps.sdk.sendWhenIdle(session.id, { text }, () => {
         // The window can close while this send waits its turn on the session chain. A refusal
         // releases the claim, and the next arming holds the wake until the window opens.
-        const blocked = trigger === "loop" && !residentAwakeAt(run.settings.schedule, this.now())
-          ? "Resident is outside its active hours."
-          : this.blocker(run, session);
-        if (!blocked) crossed = true;
-        return blocked;
+        const blocked = this.blocker(run, session);
+        if (blocked) return blocked;
+        if (trigger === "loop") {
+          const current = liveRun(id);
+          const now = this.now();
+          if (deferredWake(current, now) !== undefined) return "The resident's wake was rescheduled.";
+          if (!residentAwakeAt(current.settings.schedule, now)) return "Resident is outside its active hours.";
+        }
+        crossed = true;
+        return null;
       });
-      settleResidentClaim(claim, accepted === null ? "released" : "sent", this.now());
+      const at = this.now();
+      settleResidentClaim(claim, accepted === null ? "released" : "sent", at, accepted === null ? retryAt(at) : undefined);
       if (accepted) recordInjection(session.id, text, "resident");
       else releaseInjection(session.id, text);
     } catch {
-      settleResidentClaim(claim, crossed ? "unconfirmed" : "released", this.now());
+      const at = this.now();
+      settleResidentClaim(claim, crossed ? "unconfirmed" : "released", at, crossed ? undefined : retryAt(at));
       if (reserved && !crossed) releaseInjection(session.id, text);
     }
     this.publish(id);

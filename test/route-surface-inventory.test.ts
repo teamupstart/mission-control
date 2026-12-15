@@ -54,7 +54,7 @@ function concrete(path: string): string {
 }
 
 test("every route registered in source is present in the composed surface", () => {
-  const source = ["routes.ts", "session-control.ts", "session-settings.ts", "workflows/mcp.ts", "pause/routes.ts", "home-dispatch/routes.ts", "headless-setup.ts", "hibernation/routes.ts", "shaping/routes.ts", "shaping/sign-in/routes.ts", "report-routes.ts", "voice/routes.ts", "voice/speaker-routes.ts", "voice/held-routes.ts", "voice-replies-routes.ts", "outcome-ledger/routes.ts", "copilot/routes.ts"].map((file) => readFileSync(
+  const source = ["routes.ts", "session-control.ts", "session-settings.ts", "workflows/mcp.ts", "pause/routes.ts", "home-dispatch/routes.ts", "headless-setup.ts", "hibernation/routes.ts", "shaping/routes.ts", "shaping/sign-in/routes.ts", "report-routes.ts", "voice/routes.ts", "voice/speaker-routes.ts", "voice/held-routes.ts", "voice-replies-routes.ts", "outcome-ledger/routes.ts", "copilot/routes.ts", "trust/folder-routes.ts", "background-service-routes.ts"].map((file) => readFileSync(
     fileURLToPath(new URL(`../src/server/${file}`, import.meta.url)),
     "utf8",
   )).join("\n");
@@ -70,6 +70,9 @@ test("every route registered in source is present in the composed surface", () =
 });
 
 test("every registered route answers identically however the deps are ordered", async (t) => {
+  // Pin Voice off. Live voice routes share mutable listener state and advance revisions on reads and writes.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
   // Compare dependency ordering under the same clock, including repo-index scan timestamps.
   t.mock.method(Date, "now", () => 1_700_000_000_000);
   const forward = buildApp(FORWARD);

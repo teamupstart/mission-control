@@ -104,12 +104,22 @@ function WorkspaceAnchor({
         rel={external ? "noreferrer noopener" : undefined}
         onClick={(event) => {
           if (marked) event.preventDefault();
-          let shouldOpen = claimed;
-          if (!shouldOpen && href) {
-            const result = handler.current(href, true);
-            shouldOpen = typeof result === "boolean" && result;
+          // A web link leaves in a new tab whatever the handler would say; it is never a file.
+          if (!href || external) return;
+          const probe = claimed || handler.current(href, true);
+          if (probe === true) {
+            if (handler.current(href) === true) event.preventDefault();
+            return;
           }
-          if (href && shouldOpen && handler.current(href) === true) event.preventDefault();
+          if (typeof probe === "boolean") return;
+          // The click landed before the check that claims this link finished (a relative link
+          // asks the daemon whether the file exists, and that can be slow). Letting the browser
+          // follow a relative href reloads the dashboard and closes whatever held the link, so
+          // hold the click and open the file once the check says it is one.
+          event.preventDefault();
+          void probe.then((isFile) => {
+            if (isFile) handler.current(href);
+          });
         }}
       >
         {children}
@@ -210,6 +220,8 @@ export function blockAnchorLabel(range: MarkdownBlockRange): string {
 interface MarkdownProps {
   children: string;
   breaks?: boolean;
+  /** Render instructions locally without raw HTML or image requests. */
+  textOnly?: boolean;
   /** Return true when a session-aware caller claimed the href as a workspace file. */
   onLinkClick?: WorkspaceLinkHandler;
   /** This session's checkout listing, once it is known. Null renders no path links. */
@@ -255,6 +267,7 @@ export interface MarkdownFindRequest {
 function MarkdownBody({
   children,
   breaks = false,
+  textOnly = false,
   onLinkClick,
   filePaths = null,
   diagramRenderers,
@@ -443,6 +456,8 @@ function MarkdownBody({
   });
   return (
     <ReactMarkdown
+      skipHtml={textOnly}
+      disallowedElements={textOnly ? ["img"] : undefined}
       remarkPlugins={breaks ? CHAT_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS}
       rehypePlugins={rehypePlugins}
       urlTransform={(url, key) => key === "href" ? markdownLinkUrl(url) : defaultUrlTransform(url)}
@@ -473,6 +488,7 @@ export function markdownPropsEqual(before: MarkdownProps, after: MarkdownProps):
   return (
     before.children === after.children &&
     before.breaks === after.breaks &&
+    before.textOnly === after.textOnly &&
     before.filePaths === after.filePaths &&
     before.onLinkClick === after.onLinkClick &&
     before.diagramRenderers === after.diagramRenderers &&

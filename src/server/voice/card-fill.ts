@@ -26,8 +26,7 @@ export function isBadgeList(answer: string): boolean {
 }
 
 /** "A C" or "A, B and D" on a checkbox decision. Null when it names a missing option or the decision is a radio. */
-export function badgeSelection(decision: PlanDecision, answer: string): PlanDecisionAnswer | null {
-  const letters = badgeLetters(answer) ?? [];
+export function badgeSelection(decision: PlanDecision, letters: readonly string[]): PlanDecisionAnswer | null {
   // Badges count A to Z, then AA: the same letters `optionLetter` prints.
   const index = (letter: string) => [...letter.toLowerCase()].reduce((n, c) => n * 26 + c.charCodeAt(0) - 96, 0) - 1;
   const chosen = letters.map(letter => decision.options[index(letter)]);

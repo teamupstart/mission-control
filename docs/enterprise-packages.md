@@ -5,6 +5,11 @@ Enable **Enterprise package recommendations** in **Settings > Feature flags**, t
 their source identifiers and installation guides. The operator chooses what to install.
 Recommendations do not affect agent readiness, dispatch, or the Setup banner.
 
+The flag is a preview, off until chosen, and stays one: with no deployed catalog the daemon shows
+the bundled catalog, which is Upstart's, so it is not turned on for every installation. An
+installation that never chose shows no Recommended packages section. While the flag is off the
+catalog is not read at all.
+
 ## Configure a deployment
 
 Place `enterprise-packages.json` in the daemon's `MISSION_HOME` (normally

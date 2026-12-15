@@ -43,6 +43,10 @@ test("the preview redraws as items are toggled, and never navigates", async ({
   });
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  // The event stream carries this daemon's feature-flag choices. Until it is live the page draws
+  // with the registry defaults, where Voice is on, so the preview briefly holds a second,
+  // call-sign card that the fixture's Voice-off seed takes away. Count tiles only once live.
+  await expect(page.getByRole("button", { name: /^Keep awake/ }).getByText(/^live( · |$)/)).toBeVisible();
 
   const panel = page.locator('[data-anchor="display/board-card"]');
   await expect(panel).toBeVisible();
@@ -51,11 +55,13 @@ test("the preview redraws as items are toggled, and never navigates", async ({
 
   // Every registry item has a reachable checkbox, and the LAST one is reachable too - the
   // panel is the tallest thing in Display and its final row is the one a layout mistake
-  // would push off the end of the section rather than merely below the fold. Twenty-five now:
+  // would push off the end of the section rather than merely below the fold. Twenty-seven now:
   // twenty-one card items - including both compact progress meters, the jump shortcut, the
   // workflow-details switch, the resident marker and the five blocker items - the console
-  // band's two, and the working indicator's two, which share this panel rather than a second one.
-  await expect(panel.getByRole("checkbox")).toHaveCount(25);
+  // band's two, the working indicator's two, and the two resident name styles.
+  await expect(panel.getByRole("checkbox")).toHaveCount(27);
+  await expect(panel.getByRole("group", { name: "Board card: Resident name with call sign" })
+    .getByRole("checkbox")).toHaveCount(2);
   await expect(panel.getByRole("checkbox", { name: "Git branch", exact: true }))
     .toBeVisible();
   await expect(panel.getByRole("checkbox", { name: "Reply box progress bar", exact: true }))

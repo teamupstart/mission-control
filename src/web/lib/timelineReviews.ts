@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { ReviewItem } from "@shared/types.ts";
+import { isReviewDismissed } from "@shared/inbox/index.ts";
 import { isConversationQuestionRecord, isConversationResolvedReview } from "@shared/review-item.ts";
 import { api, type JsonRead } from "./api.ts";
+import { AttentionDismissalsContext } from "./async-questions.ts";
 
 /**
  * The reviews this session's conversation replays, from both halves of where they live.
@@ -33,6 +35,7 @@ export function useTimelineReviews(
   live: ReviewItem[],
   enabled = true,
 ): TimelineReviews {
+  const dismissed = useContext(AttentionDismissalsContext);
   const [stored, setStored] = useState<ReviewItem[]>([]);
   const [lineage, setLineage] = useState<ReviewItem[]>([]);
   // The session whose durable history has come back (or failed to). Until it is this one, a
@@ -92,7 +95,7 @@ export function useTimelineReviews(
   // cache while never being one. The work it would be hiding is a Map build over a handful
   // of reviews, and the merge downstream already walks the rows once per render.
   return {
-    reviews: timelineReviewsFor(sessionId, stored, live),
+    reviews: timelineReviewsFor(sessionId, stored, live, dismissed),
     // A disabled hook reads nothing, so there is nothing to wait for: settled at once. But it read
     // nothing either, so it settles as failed: a delivered answer whose review is not in hand reads
     // "Couldn't load the question", never "no longer available", which only a read may establish.
@@ -233,6 +236,7 @@ export function timelineReviewsFor(
   sessionId: string,
   stored: ReviewItem[],
   live: ReviewItem[],
+  dismissed?: ReadonlyMap<string, string> | null,
 ): ReviewItem[] {
   // One test, applied identically to both sources. `isConversationResolvedReview` is the same
   // predicate the daemon's SQL filter mirrors, and it matters most for the LIVE list, which
@@ -241,10 +245,16 @@ export function timelineReviewsFor(
   // answered. A question the conversation records for itself (`isConversationQuestionRecord`:
   // a message-mode question, or one a merge closed) is admitted in any status; `mergeConversation`
   // draws it as an Asked or closure entry, and as an answer only when a human gave one.
+  // A live pending call-mode question that the operator dismissed from the Inbox is also admitted
+  // quietly so it stays recoverable from the session conversation even after its badge clears.
   const keep = (r: ReviewItem): boolean =>
     r.sessionId === sessionId
     && (isConversationResolvedReview(r)
       || isConversationQuestionRecord(r));
+  const isDismissedPendingHere = (r: ReviewItem): boolean =>
+    r.sessionId === sessionId
+    && r.status === "pending"
+    && isReviewDismissed(r, dismissed);
 
   const byId = new Map<string, ReviewItem>();
   // Stored first so the live copy overwrites it, not the other way round: a review in both is
@@ -254,7 +264,7 @@ export function timelineReviewsFor(
   // a filed question an older MCP child turned back into a blocking call (it loses `waitMode` and
   // its meanwhile line) must not keep the Asked entry the stale stored row would still draw.
   for (const r of live) {
-    if (keep(r) || isSnoozedHere(r, sessionId)) byId.set(r.id, r);
+    if (keep(r) || isSnoozedHere(r, sessionId) || isDismissedPendingHere(r)) byId.set(r.id, r);
     else byId.delete(r.id);
   }
   return [...byId.values()];

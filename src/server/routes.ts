@@ -1,7 +1,16 @@
+import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
+import {
+  PULL_REQUEST_WRITING_MAX_BYTES, PullRequestRepoSlotSchema,
+  PullRequestWritingReadSchema, StagePullRequestDraftSchema,
+} from "@shared/pull-request-writing.ts";
+import { PullRequestWritingUpdateSchema } from "@shared/pull-request-writing-source.ts";
+import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullRequestWriting } from "./skills/pull-request-policy.ts";
+import { voiceStateStore } from "./voice/state.ts";
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { completeAndCloseHandler } from "./complete-and-close.ts";
 import { episodeEnded, episodeForTask, episodeHistory } from "./managed-episodes.ts";
 import { recoveryViews, recoveryViewsFor, type RecoveryDiffWorker } from "./recovery/worker.ts";
 import type { ManagedReturnCoordinator } from "./recovery/return.ts";
@@ -9,12 +18,17 @@ import { resumeManagedEpisode } from "./managed-episode-resume.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
+import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
+import { HoldingRefusal } from "./worktrees/holding.ts";
+import { HELD_PAGE_SIZE, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
+import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
 import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { editIntent } from "./intent/edit.ts";
@@ -26,12 +40,16 @@ import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
 import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
-import { decideWaitMode } from "@shared/async-input.ts";
+import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
+import { registerTrustedFolderRoutes } from "./trust/folder-routes.ts";
+import { BroadAllowlistEntryError, refuseNewBroadAllowlistEntry } from "./trust/folder-validation.ts";
 import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
-import { copilotToolGate } from "./copilot/tool-gate.ts";
-import { copilotCaller } from "./copilot/caller.ts";
+import { COPILOT_TOOL_NOT_ALLOWED, copilotToolGate } from "./copilot/tool-gate.ts";
+import { COPILOT_WAKE_CANNOT_ACT } from "@shared/copilot-show.ts";
+import { MISSION_MCP_TOOL_HEADER } from "@shared/mission-mcp-calls.ts";
+import { copilotCaller, missionMcpCredential, systemResidentCredential } from "./copilot/caller.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
@@ -40,6 +58,8 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
+import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
 import { ensureResidentState, readResidentStateFile } from "./residents/state.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
@@ -64,6 +84,7 @@ import { registerResidentInstructionRoutes, registerResidentLoopRoutes } from ".
 import { createReviewResolver } from "./resolve-review.ts";
 import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
+import { residentTurnOrigin } from "./residents/loop-store.ts";
 import type { CopilotSupervisor } from "./copilot/supervisor.ts";
 import type { CopilotMemory } from "./copilot/memory.ts";
 import { copilotSettingsPatchOverrides, type ResidentProfileOverrides } from "@shared/resident-overrides.ts";
@@ -76,7 +97,7 @@ import { recheckStackParent, stackParentDiffers, stackPromptCandidate, readStack
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
 import { isStackPromptKind } from "@shared/stacking.ts";
-import { StackAwaitReplacementSchema } from "@shared/protocol.ts";
+import { StackAwaitReplacementSchema, type ForemanConfig } from "@shared/protocol.ts";
 import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
 import {
   registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
@@ -90,11 +111,13 @@ import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
+import { PullRequestDraftError } from "./workflows/pull-request-writing.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
+import { openAckPostHandler } from "./home-dispatch/open-acks.ts";
 import { changeRepositoryTrust, WorkflowTrustChangeSchema } from "./home-dispatch/trust.ts";
 import {
   localPlanAuthorityContext,
@@ -141,6 +164,7 @@ import {
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
+import { acknowledgeCard } from "./whats-new.ts";
 import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
@@ -157,6 +181,7 @@ import { settingsRefreshDomain } from "@shared/session-settings-metadata.ts";
 import { typedSettings, type SettingsOwners } from "./session-settings-owners.ts";
 import { InvalidSettingValue } from "./settings-dispatcher.ts";
 import { registerSessionSettingsRoutes } from "./session-settings.ts";
+import { residentLoopSettings } from "./residents/settings.ts";
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { TypeOf, ZodTypeAny } from "zod";
@@ -195,6 +220,7 @@ import {
   PipelineAdoptSuccessorSchema,
   PipelineRetrySchema,
   PipelineSettlementSchema,
+  RESOLVE_REPO_NOT_A_REPOSITORY,
   ResolveRepoSchema,
   TourDispatchSchema,
   EditWorkItemSchema,
@@ -217,6 +243,7 @@ import {
   HarnessModelCatalogQuerySchema,
   HarnessModelCatalogsSchema,
   TerminalsConfigPatchSchema,
+  NamePromptAnswerSchema,
   UiConfigPatchSchema,
   InspectorConfigPatchSchema,
   LlmConfigPatchSchema,
@@ -330,7 +357,6 @@ import {
   PipelineRepoRegistrationSchema,
   PipelineRuntimePatchSchema,
   PipelinesConfigPatchSchema,
-  SkillsConfigPatchSchema,
   TaskSourcesUpdateSchema,
   type TaskSourcesConfigPatch,
   TaskSourceWritebackRetrySchema,
@@ -399,6 +425,7 @@ import { advertisedDaemonCapabilities } from "@shared/daemon-protocol.ts";
 import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
+  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -485,14 +512,14 @@ import { resumeContext } from "./resume-context.ts";
 import { TerminalLaunchError } from "./terminal/launch-error.ts";
 import { resumeLeaseDiagnostic } from "./terminal/resume-lease.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { activePaneDialog, hasBlocker, isAwaiting, reportBucket, sessionWorkspaceRoot } from "@shared/session.ts";
+import { activePaneDialog, hasBlocker, isAwaiting, sessionWorkspaceRoot } from "@shared/session.ts";
 import { isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import {
   harnessOffersRuntime,
   interruptUnsupportedWhy,
   workQueueBlockedReason,
 } from "@shared/harness-capabilities.ts";
-import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "@shared/types.ts";
+import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS, type AgentType } from "@shared/types.ts";
 import {
   STANDING_INSTRUCTIONS_MAX_KEY_LENGTH,
   STANDING_INSTRUCTIONS_MAX_LENGTH,
@@ -632,7 +659,7 @@ import {
 } from "./foreman/pipeline-triage.ts";
 import { ingestConductorEvents, MAX_INGEST_BYTES } from "./pipelines/ingest.ts";
 import { shellCommand } from "./terminal/shell.ts";
-import { getUiConfig, setUiConfig, uiConfigView } from "./ui-config.ts";
+import { answerNamePrompt, getUiConfig, setUiConfig, uiConfigView } from "./ui-config.ts";
 import { environmentCheckViews } from "./environment/index.ts";
 import type { EnvironmentChecksView } from "@shared/environment-checks.ts";
 import {
@@ -643,6 +670,7 @@ import {
 } from "@shared/repo-index.ts";
 import { defaultSetupDeps, setupChecksView } from "./setup/index.ts";
 import { registerHeadlessSetupRoutes } from "./headless-setup.ts";
+import { registerBackgroundServiceRoutes } from "./background-service-routes.ts";
 import { currentOwnedRuntime } from "./owned-runtime.ts";
 import type { SetupDeps } from "./setup/types.ts";
 import {
@@ -712,7 +740,7 @@ import { publishSettingsStatus } from "./settings-status.ts";
 import { operatorPathFromCodexSessionHome } from "./harness/codex/session-home.ts";
 import { readCatalog } from "./skills/catalog.ts";
 import { skillEnabled } from "@shared/skills.ts";
-import { applySkillsConfig, getSkillsConfig, installedSkillsDirs, skillsConfigProblem } from "./skills/config.ts";
+import { applySkillsConfig, getSkillsDeliveryConfig, installedSkillsDirs, pullRequestWritingSetting, readLivePullRequestPolicy, readSkillsDeliveryConfig, skillsConfigProblem, updatePullRequestWriting } from "./skills/config.ts";
 import { skillDeliveryRows } from "./skills/delivery.ts";
 import { PlanContextInputSchema, SavePlanInputSchema, ReadPlanInputSchema, PlanCatalogCursorSchema, PLAN_CONTENT_LIMITS } from "@shared/managed-plans.ts";
 import { planAuthority, sessionPlanAuthorities } from "./plans/authority.ts";
@@ -758,7 +786,7 @@ import {
   recordEpisode as recordForemanEpisode,
 } from "./db.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
-import { FOREMAN_EPISODE_LEDGER, noteAwaitsYou } from "@shared/foreman.ts";
+import { FOREMAN_EPISODE_LEDGER } from "@shared/foreman.ts";
 import { foremanMayActLive } from "./foreman/verdict.ts";
 import {
   activeWorkflowOwnsSession,
@@ -767,6 +795,7 @@ import {
 import {
   decideImmediateHeldGapDelivery,
   decideShipShepherd,
+  shipRecoveryHumanOwnsSession,
 } from "./foreman/ship-shepherd.ts";
 import {
   cyclePermissionMode,
@@ -1111,6 +1140,7 @@ async function parseBoundedBody<S extends ZodTypeAny>(
 const FOREMAN_UNINVITED = "Foreman is not invited into this session";
 const FOREMAN_COMPOSER_BUSY = "Foreman is waiting while the user composes a reply";
 const FOREMAN_SESSION_BLOCKED = "The session is blocked on someone else; Foreman holds until the blocker is cleared";
+const FOREMAN_PLAN_SNOOZED = "The session is holding on a plan form the operator snoozed; Foreman holds until it is answered";
 
 interface ForemanWriteRefusal {
   error: string;
@@ -1175,6 +1205,12 @@ function foremanWriteRefusal(
   if (!structuredAnswer && hasBlocker(session)) {
     return { error: FOREMAN_SESSION_BLOCKED, status: 409 };
   }
+  // The same daemon half for a plan form the operator snoozed: the session is not amber, so a
+  // worker that read it as idle (or predates the hold) could otherwise type free text into an
+  // agent stopped on an unapproved plan. A structured answer still only answers what is asked.
+  if (!structuredAnswer && heldBySnoozedPlan(session)) {
+    return { error: FOREMAN_PLAN_SNOOZED, status: 409 };
+  }
   // No structured-answer exemption here: a paused session is the operator's to resume, and
   // Foreman answering its menu would start the very turn the pause is holding back.
   if (session.pause) return { error: PAUSED_SESSION_REASON, status: 409 };
@@ -1194,7 +1230,7 @@ function staleBlockerRefusal(current: SessionBlocker | null, expectedId: string 
 }
 
 /**
- * The blocker half of `foremanWriteRefusal`, asked of the LIVE session at the moment of
+ * The blocker and snoozed-plan halves of `foremanWriteRefusal`, asked of the LIVE session at the moment of
  * delivery. Every route reads its session before awaiting the request body, and delivery waits
  * on a write lock after that; a blocker reported meanwhile replaces the registry's session
  * object, so only a fresh read inside the delivery guard sees it.
@@ -1203,7 +1239,10 @@ export function foremanBlockedNow(registry: Registry, sessionId: string, origin:
   if (origin !== "foreman") return null;
   if (registry.voiceHold(sessionId)) return "voice-message-pending";
   const live = registry.getSession(sessionId);
-  return live && hasBlocker(live) ? FOREMAN_SESSION_BLOCKED : null;
+  if (live && hasBlocker(live)) return FOREMAN_SESSION_BLOCKED;
+  // A plan form snoozed after the worker's own checks and the route's: only this live read,
+  // inside the delivery, sees it.
+  return live && heldBySnoozedPlan(live) ? FOREMAN_PLAN_SNOOZED : null;
 }
 
 /**
@@ -1543,6 +1582,8 @@ export interface RouteDeps {
   worktrees?: WorktreeManager;
   /** Singleton projection/action owner for Settings > Worktrees. */
   worktreeOperations?: WorktreeOperationsService;
+  /** Automatic worktree cleanup. Its status and actions answer 503 without it. */
+  worktreeSweep?: WorktreeSweep;
   /** Daemon-owned model discovery/cache service. */
   modelCatalogs?: HarnessModelCatalogService;
   /** Daemon-owned public issue writer. */
@@ -1644,6 +1685,7 @@ export const ROUTE_DEP_NAMES = [
   "workflowCommands",
   "worktrees",
   "worktreeOperations",
+  "worktreeSweep",
   "modelCatalogs",
   "productIssues",
   "fileComments",
@@ -1942,6 +1984,12 @@ function announceRepoIndexChanged(registry: Registry): void {
   }
 }
 
+/** A config route's answer to an owner that refused a new broad allowlist entry; rethrows anything else. */
+function broadEntryAnswer(c: Context, error: unknown): Response {
+  if (error instanceof BroadAllowlistEntryError) return c.json({ error: error.message }, 400);
+  throw error;
+}
+
 function scanUnavailableAnswer(c: Context, error: unknown): Response {
   if (!isScanUnavailable(error)) throw error;
   return c.json({ error: `workspace scan unavailable: ${error.message}` }, 503);
@@ -1987,6 +2035,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     workflowCommands,
     worktrees,
     worktreeOperations,
+    worktreeSweep,
     modelCatalogs,
     productIssues,
     fileComments,
@@ -2080,9 +2129,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.use("*", copilotToolGate(registry));
 
   // Headless mode (FR-05): every `/dispatch/*` route, gated by the `headless-mode` flag.
-  registerHomeDispatchRoutes(app, deps, requireLoopback);
+  registerHomeDispatchRoutes(app, deps, requireLoopback, {
+    check: (data) => checkDispatch(data),
+    create: (data) => createTaskFromDispatch(data, undefined, undefined, true),
+  });
   // Headless setup for the desktop app: one readiness read and the setup actions, gated by the same flag.
   registerHeadlessSetupRoutes(app);
+  registerBackgroundServiceRoutes(app);
 
   app.use("/api/*", primaryActionTelemetry());
   app.use("/mcp/*", primaryActionTelemetry());
@@ -2106,6 +2159,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.use("/api/pipelines/*", conductorHidden);
   app.use("/ingest/conductor", conductorHidden);
   app.use("/mcp/pipelines/*", conductorHidden);
+
+  // The desktop app's window says it followed a link from `mctl open` (`home-dispatch/open-acks.ts`).
+  app.post("/api/open-ack", openAckPostHandler);
 
   app.get("/api/health", (c) =>
     c.json({
@@ -2306,6 +2362,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   function worktreeFailure(error: unknown) {
+    if (error instanceof InvalidSettingValue) {
+      return { status: 400 as const, body: { error: error.message, code: "invalid" } };
+    }
     if (error instanceof WorktreeOperationError) {
       return { status: error.status, body: { error: error.message, code: error.code } } as const;
     }
@@ -2320,16 +2379,59 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!worktreeOperations) return c.json({ error: "worktree operations unavailable" }, 503);
     try {
       const taskRows = registry.listTasks();
-      const [inventory, disposable, leftovers] = await Promise.all([
+      const [inventory, disposable, leftovers, automaticCleanup] = await Promise.all([
         worktreeOperations.inventory(), disposableWorktreeCensus(taskRows), worktreeOperations.leftoverInventory(),
+        worktreeSweep && featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID) ? worktreeSweep.view() : null,
       ]);
       return c.json({
         ...inventory, retention: await backgroundWorktreeRetentionStatus(taskRows, worktreeSlotPath), disposable,
         ...(leftovers && { leftovers }),
+        ...(automaticCleanup && { automaticCleanup }),
       });
     } catch (error) {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
+    }
+  });
+
+  // Automatic worktree cleanup: run a sweep now, and put a held leftover back. Both 404 while
+  // the preview is off. A sweep already running is joined, never doubled.
+  // Both are browser writes: a cross-site simple request is refused before anything else.
+  app.post("/api/worktrees/automatic-cleanup/run", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const summary = await worktreeSweep.run("manual");
+    return c.json({ summary, view: await worktreeSweep.view() });
+  });
+
+  // Every held entry, a page at a time: the view carries only the newest page, and an older
+  // entry must stay reachable for Restore until its hold runs out.
+  app.get("/api/worktrees/automatic-cleanup/held", async (c) => {
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const offset = Number(c.req.query("offset") ?? "0");
+    const limit = Number(c.req.query("limit") ?? String(HELD_PAGE_SIZE));
+    if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "offset must be a whole number from 0" }, 400);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > HELD_PAGE_SIZE * 10) {
+      return c.json({ error: `limit must be a whole number from 1 through ${HELD_PAGE_SIZE * 10}` }, 400);
+    }
+    return c.json(await worktreeSweep.heldPage(offset, limit) satisfies HeldPage);
+  });
+
+  app.post("/api/worktrees/automatic-cleanup/held/:id/restore", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    try {
+      const restored = await worktreeSweep.restore(c.req.param("id"));
+      return c.json({ restored, view: await worktreeSweep.view() });
+    } catch (error) {
+      if (error instanceof HoldingRefusal) return c.json({ error: error.message }, 409);
+      throw error;
     }
   });
 
@@ -2770,7 +2872,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
     const parsed = await parseBody(c, CreatePersonaSchema);
     if (!parsed.ok) return parsed.res;
-    if (parsed.data.repositoryAccess === "read" && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access preview is off" }, 403);
+    if (parsed.data.repositoryAccess === "read" && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access is turned off in Settings > Feature flags" }, 403);
     const result = manager.create(parsed.data);
     if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona, 201) : personaFailure(c, result);
@@ -2834,7 +2936,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
     const parsed = await parseBody(c, UpdatePersonaRepositoryAccessSchema);
     if (!parsed.ok) return parsed.res;
-    if (!featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access preview is off" }, 403);
+    if (!featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access is turned off in Settings > Feature flags" }, 403);
     const result = manager.setRepositoryAccess(c.req.param("id"), parsed.data);
     if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona) : personaFailure(c, result);
@@ -3069,6 +3171,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     patch: Parameters<SettingsOwners["workflows"]>[0],
     confirmation?: WorkflowSettingsPatch["retentionConfirmation"],
   ) => {
+    refuseNewBroadAllowlistEntry(getWorkflowPolicy().repoAllowlist, patch.repoAllowlist);
     if (retentionNeedsConfirmation(patch.retention, confirmation)) throw new InvalidSettingValue(retentionConfirmationError);
     const error = patch.kindWorkflowDefaults && workflowDefaultError(patch.kindWorkflowDefaults);
     if (error) throw new InvalidSettingValue(error);
@@ -3085,6 +3188,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     try { applyWorkflowPreferences(patch, retentionConfirmation); }
     catch (error) {
+      if (error instanceof BroadAllowlistEntryError) return broadEntryAnswer(c, error);
       if (error instanceof InvalidSettingValue) return c.json({ error: error.message }, 409);
       throw error;
     }
@@ -3128,6 +3232,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/workflows/config", async (c) => {
     const parsed = await parseBody(c, WorkflowConfigWriteSchema);
     if (!parsed.ok) return parsed.res;
+    // This legacy route replaces the policy through `setWorkflowPolicy`, not the Workflows owner.
+    try { refuseNewBroadAllowlistEntry(getWorkflowPolicy().repoAllowlist, parsed.data.repoAllowlist); }
+    catch (error) { return broadEntryAnswer(c, error); }
     let retention;
     try { retention = legacyWorkflowRetention(parsed.data.retention); }
     catch (error) {
@@ -3268,7 +3375,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, UpdateBuiltinWorkflowRoundLimitSchema);
     if (!parsed.ok) return parsed.res;
-    const result = manager.setBuiltinRoundLimit(c.req.param("id"), parsed.data.maxRepairRounds);
+    if (parsed.data.judgeRepairPolicy !== undefined) {
+      const disabled = disabledFeatureResponse(c, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID);
+      if (disabled) return disabled;
+    }
+    const result = manager.setBuiltinRoundLimit(c.req.param("id"), parsed.data.maxRepairRounds,
+      undefined, parsed.data.judgeRepairPolicy);
     return result.ok ? c.json({ workflow: result.workflow, summary: result.summary }) : workflowFailure(c, result);
   });
   app.delete("/api/workflows/:id", async (c) => {
@@ -3718,7 +3830,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "Only the operator can record a workflow decision" }, 403);
     }
     if (!featureEnabled(WORKFLOW_DECISION_RECORDING_FLAG)) {
-      return c.json({ error: "Workflow decision recording preview is off" }, 403);
+      return c.json({ error: "Workflow decision recording is turned off in Settings > Feature flags" }, 403);
     }
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -4939,7 +5051,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // already discarded. Existing callers read `repoRoot` and ignore the rest.
     const probe = await probeRepoPath(parsed.data.path);
     if (probe.kind === "unanswered") return c.json({ error: "Repository check did not finish. Try again." }, 503);
-    if (probe.kind === "not-a-repo") return c.json({ error: `not a git repository: ${parsed.data.path}` }, 400);
+    if (probe.kind === "not-a-repo") {
+      return c.json({ error: `not a git repository: ${parsed.data.path}`, reason: RESOLVE_REPO_NOT_A_REPOSITORY }, 400);
+    }
     return c.json(probe.resolved);
   });
   // Roundup report (/bearings). The registry readers supply just the data the report folds.
@@ -5515,11 +5629,32 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // work cycle for a generation that is about to be refused, which is a lie the board would
     // then have to be corrected out of.
     //
-    // 204 stays the answer for every other event and every ordinary prompt, so nothing that
-    // exists today reads a body it did not before. See `promptRefusalForHook` for how narrow
-    // the refusing case is.
+    // Ordinary events still return 204. An explicit refusal also stops a recognized PR edit
+    // before it reaches GitHub.
     const refusal = registry.promptRefusalForHook(parsed.data);
     if (refusal) return c.json({ decision: "block", reason: refusal });
+    const edit = parsed.data.pullRequestEdit;
+    if (edit && (parsed.data.event === "PreToolUse" || parsed.data.event === "BeforeTool")) {
+      const { env, sessionId, agent, cwd } = parsed.data;
+      const session = registry.findSessionByEnv(env, sessionId);
+      if (session?.agent === agent && registry.sessionControlIdentity(session.id)) {
+        const writing = workflowManager()?.pullRequestWriting;
+        const checkout = edit.checkout === undefined ? cwd : edit.checkout;
+        let handoff;
+        try {
+          handoff = checkout && edit.targetPullRequest
+            ? await writing?.currentEditPublicationHandoff(session, checkout, edit.targetPullRequest) : null;
+        } catch (error) {
+          if (!(error instanceof PullRequestDraftError)) throw error;
+          return c.json({ decision: "block", reason: error.message });
+        }
+        const problem = pullRequestRefreshProblem(session, handoff ?? null, {
+          kind: "edit", digest: edit.writingDigest, checkoutKnown: !!checkout,
+        });
+        if (problem) return c.json({ decision: "block", reason: problem });
+      }
+      if (edit.checkOnly) return c.body(null, 204);
+    }
     registry.applyHook(parsed.data);
     return c.body(null, 204);
   });
@@ -5667,6 +5802,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const { env, sessionId, cwd, kind, title, body, decisions, snoozable, revises } = parsed.data;
     const session = registry.findSessionByEnv(env, sessionId, cwd);
     if (!session) return c.json({ error: "no matching session" }, 404);
+    // A recovery question names the offer it was built from. If the run has moved on since the
+    // agent read it (the operator acted in the dashboard, or a push changed the Inspector
+    // verdict), no card opens: an obsolete decision must never reach the inbox.
+    // Only a `request_input` question can be one: a diff or plan review that quotes the marker is not.
+    const stale = featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID) && kind === "input"
+      ? staleRecoveryMarker(body, workflowManager())
+      : null;
+    if (stale) {
+      return c.json({ error: "Already handled: the workflow run no longer offers what this question asks about."
+        + " Nothing was shown to the human. Read the run again with get_workflow_run.", code: "recovery_offer_stale" }, 409);
+    }
     // How this ask waits, decided once here and said in the response. `call` is the long poll;
     // `message` returns the receipt for the MCP child to hand the agent at once.
     const wait = decideWaitMode({
@@ -6066,15 +6212,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.kind === "refused" ? c.json({ error: result.reason }, result.status) : c.json(result);
   });
 
+  function questionCaller(c: Context, { env, sessionId, cwd }: {
+    env: Parameters<Registry["findSessionByEnv"]>[0];
+    sessionId?: string | null;
+    cwd?: string | null;
+  }): { sessionId: string; copilotRunId?: string } | undefined {
+    // Restricted Copilot tools act on the session proven by their credential. Body hints
+    // still identify ordinary MCP callers, including older children with no credential.
+    if (systemResidentCredential(registry, missionMcpCredential(c))) {
+      const caller = copilotCaller(c, registry);
+      return caller ? { sessionId: caller.sessionId, copilotRunId: caller.runId } : undefined;
+    }
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    return session ? { sessionId: session.id } : undefined;
+  }
+
   app.post("/mcp/questions/list", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, ListOpenQuestionsSchema);
     if (!parsed.ok) return parsed.res;
-    const { env, sessionId, cwd } = parsed.data;
-    const session = registry.findSessionByEnv(env, sessionId, cwd);
-    if (!session) return c.json({ error: "no matching session" }, 404);
+    const caller = questionCaller(c, parsed.data);
+    if (!caller) return c.json({ error: "no matching session" }, 404);
     // Filed plan forms too (`openAsks`), each with its kind so the agent can tell the two apart.
-    return c.json({ questions: reviews.openAsks(session.id).map(({ id, kind, title, createdAt, meanwhile, status }) =>
+    return c.json({ questions: reviews.openAsks(caller.sessionId).map(({ id, kind, title, createdAt, meanwhile, status }) =>
       ({ id, kind, title, createdAt, meanwhile: meanwhile ?? null, status })) });
   });
 
@@ -6082,11 +6242,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, WithdrawQuestionSchema);
     if (!parsed.ok) return parsed.res;
-    const { env, sessionId, cwd, reason } = parsed.data;
-    const session = registry.findSessionByEnv(env, sessionId, cwd);
-    if (!session) return c.json({ error: "no matching session" }, 404);
+    const caller = questionCaller(c, parsed.data);
+    if (!caller) return c.json({ error: "no matching session" }, 404);
+    if (caller.copilotRunId) {
+      if (c.req.header(MISSION_MCP_TOOL_HEADER) !== "withdraw_question") {
+        return c.json({ code: COPILOT_TOOL_NOT_ALLOWED, error: "Copilot must use withdraw_question to withdraw a filed question." }, 403);
+      }
+      // The turn can change between the tool gate and the awaited request body.
+      if (residentTurnOrigin(caller.copilotRunId) === "wake") {
+        return c.json({ code: COPILOT_WAKE_CANNOT_ACT, error: "Copilot may not withdraw a question on a wake turn." }, 403);
+      }
+    }
     try {
-      const review = reviews.withdrawQuestion(session.id, c.req.param("id"), reason);
+      const review = reviews.withdrawQuestion(caller.sessionId, c.req.param("id"), parsed.data.reason);
       return c.json({ id: review.id, status: review.status });
     } catch (error) {
       if (error instanceof ReviewResolutionError) return c.json({ error: error.message }, 409);
@@ -6189,7 +6357,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (start === "pending") return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
       if (start) return c.json({ instruction: "work-started", receipt: null });
     }
-    const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId);
+    const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId, voiceStateStore.conversation);
+    if (proposal && "needsSummary" in proposal) return c.json({
+      error: "Supply a spoken summary once for this same request. Keep the full written reply intact. Add or correct just the standalone <spoken>One to three short sentences.</spoken> line, 25 words maximum. Call spoken_reply again with the exact corrected writtenAnswer. Do no other work and use no other tools.",
+    }, 409);
     if (proposal && "pending" in proposal) return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
     if (proposal && "needsWrittenAnswer" in proposal) return c.json({ error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write." }, 409);
     if (proposal) {
@@ -6736,11 +6907,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     const by = sessionControlActor(c.req.raw) ?? parsed.data.by;
     const id = c.req.param("id");
+    const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
+    const target = registry.getReview(id);
+    const native = voiceClaim && target && target.status === "pending" && by === "human" && isIntentOperator(c)
+      && trustedLoopbackJsonRequest(c) && parsed.data.action === "answer" && parsed.data.response?.trim()
+      && (target.kind === "input" || (target.kind === "plan-decisions" && parsed.data.voiceSubmitId))
+      ? registry.voiceRouter?.formOwner?.beginNativeSubmission("inbox", voiceClaim, (_, binding) =>
+        binding?.id === id && binding.revision === inboxPin(target).revision &&
+        binding.submissionDigest === inboxDigest(parsed.data.response, parsed.data.selections, parsed.data.approveFutureBundles === true))
+      : undefined;
+    if (voiceClaim !== undefined && !native) return c.json({ error: "This voice answer is no longer available." }, 409);
     if (parsed.data.voiceSubmitId) {
       const review = registry.getReview(id);
       if (!featureEnabled(VOICE_FLAG) || !getVoiceConfig().planFormsByVoice || by !== "human" ||
           parsed.data.action !== "answer" || review?.kind !== "plan-decisions" || review.status !== "pending" ||
-          !registry.voiceRouter?.forms.take(parsed.data.voiceSubmitId, id)) {
+          !registry.voiceRouter?.forms.take(parsed.data.voiceSubmitId, id, voiceClaim)) {
         return c.json({ error: "The voice submit request expired." }, 409);
       }
       const complete = review.decisions?.every(d => {
@@ -6780,7 +6961,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         requestId: intentClick, enabled: true, sessionId: review.sessionId, intentClick: true,
       }) ? "desktop" : "browser") as IntentSurface,
     };
-    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified, intent });
+    if (native) {
+      if (review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable) &&
+          !parsed.data.selections?.every(a => a.chat) && !workflowDecisionVerified) {
+        return c.json({ error: "Confirm this workflow decision in the desktop app." }, 403);
+      }
+      if (!native.commit()) return c.json({ error: "The voice answer changed. Review and submit it again." }, 409);
+    }
+    // Keep the desktop verification and the operator's answer in the ledger.
+    // An exact workflow retry does not change the requirements it asks to retry.
+    const retryOnly = workflowDecisionVerified && review && response && featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)
+      && isRecoveryRetryAnswer(review, parsed.data.selections, response, workflowManager());
+    const result = resolveReview(id, parsed.data, by, {
+      desktopConfirmed: confirmed, workflowDecisionVerified: retryOnly ? "recovery" : workflowDecisionVerified, intent,
+    });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
@@ -7456,6 +7650,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Lesson learned reads the proposal review of a memory retro the operator asked for, so the
     // retro is remembered where it went: the session it was typed into, or the task filed for
     // it. A resident's retro proposes instruction changes, not memories, and is not one.
+    if (result.kind !== "refused" && session.task?.kind !== "resident") {
+      // Once a retro has started for this session - typed into it, filed, or followed up after a
+      // merge - it is not offered another, on the dashboard or in the headless inbox, and the
+      // record survives a restart. Asking again is still answered (a post-merge retro reuses its
+      // task), it just is not suggested.
+      registry.markRetroStarted(session.id);
+    }
     if (result.kind !== "refused" && session.task?.kind !== "resident" && achievementOperatorRequest(c)) {
       noteAchievementSignal(result.kind === "delivered"
         ? { type: "retro-started", sessionId: result.sessionId, taskId: null }
@@ -7466,9 +7667,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // appends a second retro instruction under the first.
     if (result.kind === "refused") {
       return c.json(
-        result.pasted === undefined
-          ? { error: result.error }
-          : { error: result.error, pasted: result.pasted },
+        {
+          error: result.error,
+          ...(result.pasted === undefined ? {} : { pasted: result.pasted }),
+          ...(result.code === undefined ? {} : { code: result.code }),
+          ...(result.skillId === undefined ? {} : { skillId: result.skillId }),
+        },
         result.status,
       );
     }
@@ -7655,6 +7859,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(result, result.ok ? 200 : "missing" in result ? 404 : 409);
   });
 
+  app.post("/api/sessions/:id/complete-and-close", completeAndCloseHandler(app, (id) => registry.getSession(id)));
+
   app.post("/api/sessions/:id/kill", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
@@ -7756,28 +7962,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
             return { ok: false, error: "this build has no session supervisor", mode: null };
           }
           try {
-            await sdkSessions.setPermissionMode(session.id, parsed.data.mode);
+            const observation = await sdkSessions.setPermissionMode(session.id, parsed.data.mode);
+            if (observation !== "reported") {
+              registry.recordObservedPermissionMode(session.id, parsed.data.mode);
+            }
             return { ok: true, mode: parsed.data.mode };
           } catch (err) {
             return {
               ok: false,
               error: err instanceof Error ? err.message : String(err),
-              mode: session.permissionMode,
+              mode: registry.getSession(session.id)?.permissionMode ?? null,
             };
           }
         })()
       : await setPermissionMode(session, parsed.data.mode);
     // A cycle walk can stop early in a mode it read off the footer, so retain that
-    // observation even on failure. A successful SDK change is authoritative too: the
-    // driver accepted and persisted the posture it will put on the next turn, so leaving
-    // the card on the old rollout value makes the control look like a no-op. Codex's
-    // freshness guard keeps that accepted value from being overwritten by the current
-    // turn's older context before the next turn records the new reviewer.
-    //
-    // A menu failure observed no new mode: recording its old snapshot would incorrectly
-    // start that same freshness guard.
+    // observation even on failure. SDK changes are recorded above or through driver events.
     const liveControl = harnessFor(session.agent).permissionModes?.liveControl;
-    if (r.ok || liveControl?.kind === "cycle") {
+    if (session.runtime !== "sdk" && (r.ok || liveControl?.kind === "cycle")) {
       registry.recordObservedPermissionMode(session.id, r.mode ?? null);
     }
     return c.json(r, r.ok ? 200 : 409);
@@ -8334,7 +8536,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // The session can report a blocker while the diff runs; the decision below reads the
     // object taken before the await, so ask the live one first.
     const live = registry.getSession(session.id) ?? session;
-    if (hasBlocker(live) || isAwaiting(live)) {
+    if (hasBlocker(live) || isAwaiting(live) || heldBySnoozedPlan(live)) {
       return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
     }
     // A binding can be replaced or switched to Manual while the diff runs too. Re-read plan
@@ -8352,9 +8554,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       session,
       queue,
       episodeKey: resolvedSessionIntent(registry.getGoal(session.id))?.episodeKey ?? null,
-      humanOwnsSession:
-        reportBucket(session, registry.sessionList()) === "needs-you"
-        || Boolean(session.note && noteAwaitsYou(session.note.disposition)),
+      // The live session, read after the diff: a plan the operator snoozed while it ran holds this.
+      humanOwnsSession: shipRecoveryHumanOwnsSession(live, registry.sessionList()),
       workflowOwnsSession: activeWorkflowOwnsSession(runs),
       workflowEvidenceEligible: manager.agentEvidenceBinding(session.id) !== null,
       hasTaskOwnedOpenPr: followupPrs(session).length > 0,
@@ -8554,9 +8755,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // --- Foreman config + status (localhost only) ---
-  const applyForemanSettings: SettingsOwners["foreman"] = patch => {
-    const before = getForemanConfig();
-    const config = setForemanConfig(patch);
+  // The effects of a committed Foreman write, shared with the trusted-folder routes, which write
+  // the Foreman allowlist on their own.
+  const foremanSettingsSaved = (before: ForemanConfig, config: ForemanConfig): void => {
     // Stacked pull requests: every cached stack standing says whether Foreman will send its
     // prompt, so a change to Foreman's switches has to reach them now rather than at the next
     // Inspector sweep - or Foreman reads "pending" on a session it may no longer drive, and the
@@ -8564,13 +8765,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (before.enabled !== config.enabled || before.mode !== config.mode
       || !isDeepStrictEqual(before.repoAllowlist, config.repoAllowlist)) registry.refreshInspections();
     if (config.enabled) workflowManager()?.reconcileDispatchedTaskWorkflows();
+  };
+  const applyForemanSettings: SettingsOwners["foreman"] = patch => {
+    const before = getForemanConfig();
+    refuseNewBroadAllowlistEntry(before.repoAllowlist, patch.repoAllowlist);
+    const config = setForemanConfig(patch);
+    foremanSettingsSaved(before, config);
     return config;
   };
   app.get("/api/foreman/config", (c) => c.json(getForemanConfig()));
   app.put("/api/foreman/config", async (c) => {
     const parsed = await parseBody(c, ForemanConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    return c.json(applyForemanSettings(parsed.data));
+    try { return c.json(applyForemanSettings(parsed.data)); }
+    catch (error) { return broadEntryAnswer(c, error); }
   });
   app.get("/api/foreman/status", async (c) => {
     await modelCatalogs?.ensureCodexCatalog();
@@ -8792,14 +9000,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * only ever rendered together. A split would be two polls to draw one panel.
    */
   const skillsView = (): SkillsView => {
-    const cfg = getSkillsConfig();
+    const { config: cfg, problem } = readSkillsDeliveryConfig();
+    const policy = readLivePullRequestPolicy();
     const catalog = readCatalog();
     return {
       enabled: cfg.enabled,
       globalInstall: cfg.globalInstall,
       delivery: skillDeliveryRows(),
       commitPlanHtml: cfg.commitPlanHtml,
-      alwaysDraftPr: cfg.alwaysDraftPr,
+      alwaysDraftPr: "alwaysDraftPr" in policy ? policy.alwaysDraftPr : false,
       planStorage: cfg.planStorage,
       grillFirstKinds: cfg.grillFirstKinds,
       skills: catalog.skills.map((s) => ({ ...s, enabled: skillEnabled(cfg, s.id) })),
@@ -8808,7 +9017,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // failed STARTUP reconcile from being invisible: its problems had no PUT to answer,
       // so they went to a console nobody reads, and every toggle would render on while
       // the sessions had none of them.
-      problems: [skillsConfigProblem(), ...catalog.problems, ...skillDrift(cfg, catalog, installedSkillsDirs(cfg))].filter((p): p is string => p !== null),
+      problems: [...new Set([problem, "error" in policy ? policy.error : null, ...catalog.problems,
+        ...skillDrift(cfg, catalog, installedSkillsDirs(cfg))].filter((p): p is string => p !== null))],
     };
   };
 
@@ -8824,7 +9034,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   /** The catalog skills sessions receive right now: the master switch and each skill's own. */
   const effectivelyEnabledSkills = (): Set<string> => {
-    const cfg = getSkillsConfig();
+    const cfg = getSkillsDeliveryConfig();
     if (!cfg.enabled) return new Set();
     return new Set(readCatalog().skills.filter((skill) => skillEnabled(cfg, skill.id)).map((skill) => skill.id));
   };
@@ -8832,9 +9042,100 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Read the live preference, including for sessions launched outside Mission Control.
   // Corrupt stored settings must never be interpreted as permission to create a ready PR.
   app.get("/api/skills/pull-request-policy", (c) => {
-    const problem = skillsConfigProblem();
+    const id = authed(c) && !copilotCaller(c, registry) ? sessionControlCaller(registry, missionMcpCredential(c)) : null;
+    const session = id ? registry.getSession(id) : null;
+    const requestedSlot = c.req.query("repoSlot");
+    const slot = PullRequestRepoSlotSchema.safeParse(requestedSlot ?? "repo-01");
+    if (!slot.success) return c.json({ error: "Use an issued repository slot." }, 400);
+    if (session && requestedSlot !== undefined) {
+      try { planAuthority(registry, session, slot.data); }
+      catch (error) {
+        if (error instanceof PlanStoreError) return c.json({ error: error.message }, error.status);
+        throw error;
+      }
+    }
+    const writing = session ? workflowManager()?.pullRequestWriting : null;
+    const handoff = session && writing ? writing.currentPublicationHandoff(session, slot.data) : null;
+    const problem = (handoff && writing?.publicationBaseProblem(handoff))
+      ?? pullRequestRefreshProblem(session ?? null, handoff ?? null, { kind: "create", version: c.req.query("writingVersion") });
     if (problem) return c.json({ error: problem }, 409);
-    return c.json({ alwaysDraftPr: getSkillsConfig().alwaysDraftPr });
+    const policy = readLivePullRequestPolicy();
+    return "error" in policy ? c.json(policy, 409) : c.json(policy);
+  });
+
+  const readPullRequestWritingSettings = () => {
+    const setting = pullRequestWritingSetting();
+    if ("error" in setting) return setting;
+    try { return { ...setting, active: resolvePullRequestWriting() }; }
+    catch (error) { return { revision: setting.revision, error: String(error) }; }
+  };
+  app.get("/api/skills/pull-request-writing", (c) => {
+    if (!achievementOperatorRequest(c)) return c.json({ error: "Use the scoped pull request writing reader." }, 403);
+    if (!pullRequestWritingEnabled()) return c.json({ error: "Pull request writing preview is off." }, 404);
+    const setting = readPullRequestWritingSettings();
+    return c.json(setting, "error" in setting ? 409 : 200);
+  });
+  app.put("/api/skills/pull-request-writing", bodyLimit({
+    maxSize: PULL_REQUEST_WRITING_MAX_BYTES * 6 + 1024,
+  }), async (c) => {
+    if (!trustedLoopbackJsonRequest(c) || !achievementOperatorRequest(c)) {
+      return c.json({ error: "Only the operator can change pull request writing instructions." }, 403);
+    }
+    if (!pullRequestWritingEnabled()) return c.json({ error: "Pull request writing preview is off." }, 404);
+    const parsed = await parseBody(c, PullRequestWritingUpdateSchema, { utf8: true });
+    if (!parsed.ok) return c.json({ error: parsed.issues?.[0]?.message ?? parsed.error, issues: parsed.issues }, 400);
+    if (!updatePullRequestWriting(parsed.data)) {
+      const { revision } = pullRequestWritingSetting();
+      return c.json({ revision, error: revision === parsed.data.expectedRevision
+        ? skillsConfigProblem() ?? "Pull request writing settings could not be saved."
+        : "Pull request writing settings changed. Reload before saving." }, 409);
+    }
+    registry.emitSettingsConfigChanged("skills");
+    const setting = readPullRequestWritingSettings();
+    return c.json(setting, "error" in setting ? 409 : 200);
+  });
+
+  app.post("/mcp/pull-request-writing", bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const id = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    const session = id && registry.getSession(id);
+    if (!session) return c.json({ error: "A signed, registered Mission Control session is required." }, 403);
+    const parsed = await parseBody(c, PullRequestWritingReadSchema);
+    if (!parsed.ok) return c.json({ error: "Use the version 1 Pull Request skill with an issued repository slot and draft or publish operation." }, 400);
+    if (parsed.data.pullRequestUrl && parsed.data.operation !== "publish") {
+      return c.json({ error: "An existing pull request can only be verified during publication." }, 400);
+    }
+    try {
+      const manager = workflowManager();
+      if (manager) return c.json(await manager.pullRequestWriting.read(session, parsed.data));
+      planAuthority(registry, session, parsed.data.repoSlot);
+      if (parsed.data.operation === "publish") {
+        return c.json({ error: "No current reviewed pull request handoff was delivered for this repository." }, 409);
+      }
+      const problem = pullRequestRefreshProblem(session, null, { kind: "writing" });
+      if (problem) return c.json({ error: problem }, 409);
+      return c.json({ repoSlot: parsed.data.repoSlot, workflow: false, writing: resolvePullRequestWriting() });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : "Pull request writing is unavailable." },
+        error instanceof PlanStoreError ? error.status : 409);
+    }
+  });
+  app.post("/mcp/pull-request-draft", bodyLimit({ maxSize: 200 * 1024 }), async (c) => {
+    if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
+    const id = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
+    const session = id && registry.getSession(id);
+    if (!session) return c.json({ error: "A signed, registered Mission Control session is required." }, 403);
+    const parsed = await parseBody(c, StagePullRequestDraftSchema, { utf8: true });
+    if (!parsed.ok) return parsed.res;
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable." }, 503);
+    try {
+      await manager.pullRequestWriting.stage(session, parsed.data);
+      return c.json({ staged: true });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : "Pull request draft is unavailable." },
+        error instanceof PlanStoreError ? error.status : 409);
+    }
   });
 
   /**
@@ -8870,8 +9171,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
     // --- Inspector: automated review of the PRs Mission Control opened ---
-  const applyInspectorSettings: SettingsOwners["inspector"] = patch => {
-    const next = setInspectorConfig(patch);
+  // The effects of a committed Inspector write, shared with the trusted-folder routes.
+  const inspectorSettingsSaved = (): void => {
     // The per-session chip bakes `mode` in when the summary is resolved, and the tick
     // that would otherwise re-resolve it only runs while the feature is ENABLED. Without
     // this, flipping live -> dry-run leaves every card claiming the last review was
@@ -8881,6 +9182,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // The rail dots and gear read Inspector enabled+mode off the live channel, so a write
     // that could move either has to push the new tuple (dropped downstream if unchanged).
     publishSettingsStatus(registry);
+  };
+  const applyInspectorSettings: SettingsOwners["inspector"] = patch => {
+    refuseNewBroadAllowlistEntry(getInspectorConfig().repoAllowlist, patch.repoAllowlist);
+    const next = setInspectorConfig(patch);
+    inspectorSettingsSaved();
     return next;
   };
   app.get("/api/inspector/config", (c) => c.json(getInspectorConfig()));
@@ -8890,7 +9196,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.localReview !== undefined && !featureEnabled(LOCAL_INSPECTOR_FLAG_ID)) {
       return c.json({ error: "This feature is disabled.", feature: LOCAL_INSPECTOR_FLAG_ID }, 404);
     }
-    return c.json(applyInspectorSettings(parsed.data));
+    try { return c.json(applyInspectorSettings(parsed.data)); }
+    catch (error) { return broadEntryAnswer(c, error); }
   });
   // The ledger. This is what makes dry-run legible: without somewhere to read what it
   // WOULD have said, a preview mode is indistinguishable from a broken one.
@@ -9139,6 +9446,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Only the config is separate, and it is separate because the grant is.
   const applyShippingSettings: SettingsOwners["shipping"] = patch => {
     const before = getShippingConfig();
+    refuseNewBroadAllowlistEntry(before.repoAllowlist, patch.repoAllowlist);
     const next = setShippingConfig(patch);
     // The Stacked pull requests default decides which readiness stamps still stand, so a
     // dependent that would now wait for merge stops reading as ready at once.
@@ -9151,7 +9459,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/shipping/config", async (c) => {
     const parsed = await parseBody(c, ShippingConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
-    return c.json(applyShippingSettings(parsed.data));
+    try { return c.json(applyShippingSettings(parsed.data)); }
+    catch (error) { return broadEntryAnswer(c, error); }
   });
 
   // --- Harnesses: dispatch-time defaults for launched sessions (localhost only) ---
@@ -9782,6 +10091,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // defaults, and the dashboard's one-time adoption of pre-rename `localStorage` MUST NOT
   // fire against a config the operator already has.
   app.get("/api/ui/config", (c) => c.json(uiConfigView()));
+  app.put("/api/ui/name-prompt", async (c) => {
+    const parsed = await parseBody(c, NamePromptAnswerSchema);
+    if (!parsed.ok) return parsed.res;
+    if (answerNamePrompt(parsed.data)) registry.emitSettingsConfigChanged("ui");
+    // A late answer is already settled. Return the winning choice to the stale window.
+    return c.json(uiConfigView());
+  });
   // Skin invalidations and reconnects only need this scalar. Keep the separate voice revisions
   // and full config hydration on their existing read path.
   app.get("/api/ui/skin", (c) => c.json({ skin: getUiConfig(false).skin }));
@@ -9794,6 +10110,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
     }
     setUiConfig(parsed.data);
+    if (parsed.data.operatorName !== undefined) registry.emitSettingsConfigChanged("ui");
     return c.json(uiConfigView());
   });
 
@@ -10102,6 +10419,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const view = await agentEnvironmentPresence(saved.selection);
     return c.json(view, view.variables === null ? 409 : 200);
   });
+  app.post("/api/whats-new/:id/ack", (c) => {
+    const id = c.req.param("id");
+    const acknowledgment = acknowledgeCard(id, getFeatureFlagsConfig());
+    if (!acknowledgment) return c.json({ error: "Card unavailable" }, 404);
+    registry.emitWhatsNewSeen(id);
+    return c.json({ ok: true, ...acknowledgment });
+  });
+
   app.get("/api/feature-flags", (c) => c.json({ config: getFeatureFlagsConfig() }));
   app.put("/api/feature-flags", async (c) => {
     const parsed = await parseBody(c, FeatureFlagIntentSchema);
@@ -10231,6 +10556,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     removeCompanion: id => registry.emitQuestionEvent({ type: "voice_card_remove", id }),
     open: (windowId, review) => registry.emitQuestionEvent({ type: "voice_open_question", windowId, sessionId: review.sessionId, reviewId: review.id }),
     dictate: (windowId, target, text, capture, interim) => registry.emitQuestionEvent({ type: "voice_dictation", windowId, target, text, capture, interim }),
+    requestForm: (windowId, reference, channel) => registry.emitVoiceFormRequest(windowId, reference, channel),
     probeDictation: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_dictation_probe", windowId, sequence }),
     confirmFocus: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_confirm_focus", windowId, sequence }),
     focusSession: event => registry.emitQuestionEvent(event),
@@ -10243,6 +10569,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
     },
   }, (taskId) => isVoicePracticeTask(registry.getTask(taskId)));
+  voiceStateStore.connectConversation({
+    registry,
+    operatorName: () => getUiConfig(false).operatorName,
+    retract: () => registry.voiceRouter?.enterConversation(),
+    submit(turn, queued) {
+      const session = turn.sessionId && registry.getSession(turn.sessionId);
+      if (!session || !pendingTurns || registry.operatorReplyIdentity(session.id) !== turn.identity) return "failed";
+      const waiting = session.state !== "idle" || session.pendingTurns.length > 0;
+      const result = pendingTurns.submitSpoken(session.id, turn.utterance.text, turn.utterance.id, id => {
+        queued(id);
+        registry.voiceRouter?.trackConversation(session, turn.utterance, id);
+      }, "conversation");
+      if (!result.pendingTurn) return "failed";
+      // Leave questions and tool receipts with their owners. Conversation cannot answer them.
+      if (registry.hasPendingReviewCall(session.id)) return "blocked";
+      return waiting ? "queued" : "sent";
+    },
+  });
 
   // Settings > Storage's own limits. Saving never deletes anything: the limits warn, and the
   // idle-cache budget only chooses what a cleanup preview offers.
@@ -10318,9 +10662,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }, settingsChanged);
   const workflowDefaults = workflowDefaultSettings(workflowManager, applyWorkflowPreferences, settingsChanged);
   const pipelineRuntime = pipelineRuntimeSetting(applyPipelineLaunchRuntime);
-  registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, () => [
+  registerSessionSettingsRoutes(app, registry, authorizeSessionSettings, caller => [
     ...getTypedSettings(), ...specialized, ...workflowDefaults, pipelineRuntime,
     ...taskSourceSettings({ read: getTaskSourcesConfig, apply: applyTaskSourceSettings, changed: settingsChanged }),
+    ...(residents ? residentLoopSettings(residents, registry, caller) : []),
   ]);
 
   app.get("/api/storage/reconciles", (c) => {
@@ -10403,7 +10748,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // side. Each response still gets its own snapshot token, and a read after the round settles
   // probes again.
   app.get("/api/setup/checks", async (c) => {
-    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => { setupRound = null; });
+    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => {
+      setupRound = null;
+      // A Copilot paused because no harness could run it checks again once Setup has looked.
+      deps.copilot?.harnessesChecked();
+    });
     return c.json(setupSnapshots.issue(await setupRound));
   });
 
@@ -10515,21 +10864,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
   }
 
-  async function createTaskFromDispatch(
+  type DispatchRefusal = { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> };
+  type CheckedDispatch = {
+    ok: true;
+    repoRoot: string;
+    extraRepoRoots: string[];
+    agent: AgentType;
+    creationPolicy: ReturnType<typeof tasks.prepareCreationPolicy>;
+  };
+
+  /**
+   * Every check a dispatch meets before a task exists, in the order the dispatch form meets
+   * them. `createTaskFromDispatch` runs it and then files the task; `mctl run --dry-run` runs it
+   * alone, so a preview and a real run can never disagree about what is refused.
+   */
+  async function checkDispatch(
     data: TypeOf<typeof DispatchSchema>,
-    workUnit?: TaskWorkUnitSource,
-    /**
-     * A write that must land with the task row or not at all: run inside the transaction that
-     * creates the task, and a throw from it rolls the task back. Only for a backlog task, so
-     * nothing is launched before the transaction commits; `tasks.create` does publish the task
-     * to the registry inside it, so a rolled-back creation removes that entry again.
-     */
-    alongside?: (task: Task) => void,
-    operatorRequest = false,
-  ): Promise<{ ok: true; task: Task } | { ok: false; status: 400 | 404 | 409 | 503; body: Record<string, unknown> }> {
-    if (alongside && !data.backlog) {
-      throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
-    }
+  ): Promise<CheckedDispatch | DispatchRefusal> {
     const prepared = await prepareTaskRepositories({
       primary: data.repoRoot,
       extras: data.extraRepoRoots,
@@ -10571,6 +10922,34 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         ?? grillFirstDispatchBlock({ kind: data.kind, agent, grillFirst });
       if (planBlock) return { ok: false, status: 409, body: { error: planBlock } };
     }
+    return { ok: true, repoRoot, extraRepoRoots, agent, creationPolicy };
+  }
+
+  const inactiveVoiceSubmission = { error: "Voice submission is no longer pending. Review your draft and send again." };
+
+  async function createTaskFromDispatch(
+    data: TypeOf<typeof DispatchSchema>,
+    workUnit?: TaskWorkUnitSource,
+    /**
+     * A write that must land with the task row or not at all: run inside the transaction that
+     * creates the task, and a throw from it rolls the task back. Only for a backlog task, so
+     * nothing is launched before the transaction commits; `tasks.create` does publish the task
+     * to the registry inside it, so a rolled-back creation removes that entry again.
+     */
+    alongside?: (task: Task) => void,
+    operatorRequest = false,
+    authorizeWrite?: () => boolean,
+  ): Promise<{ ok: true; task: Task } | DispatchRefusal> {
+    if (alongside && !data.backlog) {
+      throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
+    }
+    const checked = await checkDispatch(data);
+    if (!checked.ok) return checked;
+    if (authorizeWrite && !authorizeWrite()) {
+      return { ok: false, status: 409, body: inactiveVoiceSubmission };
+    }
+    const { repoRoot, extraRepoRoots, agent, creationPolicy } = checked;
+    const { workflowId } = creationPolicy;
     try {
       const create = () => tasks.create(
         { ...data, agent, repoRoot, extraRepoRoots, workflowId },
@@ -10603,14 +10982,34 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   }
 
   app.post("/api/tasks", async (c) => {
+    const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
     const parsed = await parseBody(c, DispatchSchema);
-    if (!parsed.ok) return parsed.res;
-    const created = await createTaskFromDispatch(parsed.data, undefined, undefined, sessionControlCallerRefusal(c) === null);
+    if (!parsed.ok) return voiceClaim === undefined ? parsed.res : c.json({ error: parsed.error, confirmedRefusal: true }, 400);
+    const operatorRequest = sessionControlCallerRefusal(c) === null;
+    if (voiceClaim !== undefined && (!operatorRequest || !trustedLoopbackJsonRequest(c))) {
+      return c.json({ error: "forbidden", confirmedRefusal: true }, 403);
+    }
+    const requestedOperation = c.req.header(VOICE_FORM_OPERATION_HEADER);
+    const voiceSubmission = voiceClaim !== undefined &&
+      requestedOperation === preparedDispatchOperation(parsed.data.backlog, parsed.data.dependencies?.length ?? 0, requestedOperation)
+      ? registry.voiceRouter?.formOwner?.beginNativeSubmission(dispatchForm.id, voiceClaim,
+        (action, binding) => action.operation === requestedOperation && binding?.target === dispatchForm.id &&
+          binding.submissionDigest === dispatchSubmissionDigest(parsed.data))
+      : undefined;
+    if (voiceClaim !== undefined && !voiceSubmission) {
+      return c.json({ ...inactiveVoiceSubmission, confirmedRefusal: true }, 409);
+    }
+    const created = await createTaskFromDispatch(parsed.data, undefined, undefined, operatorRequest, voiceSubmission?.commit);
     // Call sign: one the operator chose on the form, never the one a dispatch allocates.
     if (created.ok && created.task.callSign && parsed.data.callSign && achievementOperatorRequest(c)) {
       noteAchievementSignal({ type: "achieved", key: "call-sign" });
     }
-    return created.ok ? c.json(created.task) : c.json(created.body, created.status);
+    if (created.ok) return c.json(created.task);
+    if (voiceSubmission) {
+      voiceSubmission.refuse();
+      return c.json({ ...created.body, confirmedRefusal: true }, created.status);
+    }
+    return c.json(created.body, created.status);
   });
 
   /** Why an existing task's armed Workflow refuses its dispatch, or null when nothing does. */
@@ -10668,6 +11067,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // FR-06: read-only outcome and lesson routes, behind the `outcome-ledger` preview.
   registerOutcomeLedgerRoutes(app);
+  registerTrustedFolderRoutes(app, {
+    emitSettingsConfigChanged: domain => registry.emitSettingsConfigChanged(domain),
+    foremanSaved: foremanSettingsSaved,
+    inspectorSaved: inspectorSettingsSaved,
+    repoIndexSaved: () => announceRepoIndexChanged(registry),
+  });
 
   // ---- Copilot ----
 
@@ -10735,7 +11140,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----
 
-  // Behind the `inbox-title-bar` preview. The daemon computes `until` from its own clock, and the
+  // Behind the `inbox-title-bar` flag. The daemon computes `until` from its own clock, and the
   // review snooze sweep deletes a snooze once it is due. Every write announces
   // `attention_dismissals_changed`, which every window already refetches on.
   app.get("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) =>

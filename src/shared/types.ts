@@ -1,3 +1,4 @@
+import type { WhatsNewCard } from "./whats-new.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
 import type { ManagedPlanPolicy, TaskPlanInput, PlanIdentity } from "./managed-plans.ts";
@@ -888,6 +889,8 @@ export interface Session {
    * reports a known built-in mode.
    */
   permissionMode: PermissionMode | null;
+  /** Why the driver kept a stricter mode when it opened the conversation. */
+  permissionModeNotice?: string;
   /**
    * Every terminal pane this session is reachable through, in naming-priority order and at
    * most one per backend. Empty for an unintegrated terminal or an SDK runtime.
@@ -967,6 +970,13 @@ export interface Session {
    * count. A snapshot from an older daemon may lack it; read it as zero.
    */
   openQuestions: number;
+  /**
+   * Count of filed plan forms (`isFiledGate`) the operator snoozed with Remind me later. They are
+   * in neither count above, so the session is not amber, but its agent is still stopped on an
+   * unapproved plan: everything that would hold for an amber session holds for this one too
+   * (`heldBySnoozedPlan`). Absent from an older daemon's snapshot; read it as zero.
+   */
+  snoozedPlanForms?: number;
   /**
    * The current task projected onto this session's views.
    *
@@ -1361,6 +1371,8 @@ export interface ForemanEpisode {
   /** Same key as the note: `agentSessionId` when known, else the synthetic id. */
   noteKey: string;
   sessionId: string;
+  /** Task owning the session when this episode was created, or null if taskless / pre-migration. */
+  taskId?: string | null;
   /** `Pending.marker` - the stable id of this waiting episode. */
   marker: string;
   situation: string;
@@ -3441,6 +3453,10 @@ export interface ReviewItem {
   snoozable?: boolean;
   /** Explicit workflow decision provenance. Absent on questions from before it was recorded. */
   workflowDecisionEligible?: boolean;
+  /** True when the desktop verified this review answer as an authoritative workflow decision. */
+  workflowDecisionVerified?: boolean;
+  /** Owning task id captured when this review was created, when the session had one. */
+  taskId?: string | null;
   /** The operator's "Remind me later", while snoozed and after it comes back. Absent if never. */
   snooze?: ReviewSnooze | null;
   /**
@@ -3512,7 +3528,7 @@ export interface MissionReport {
     /**
      * The Inbox's figures, computed by the daemon with the dashboard's own fold
      * (`src/server/inbox-figures.ts`). Present only on `/api/report/counts` and the counts
-     * stream, and only while the `inbox-title-bar` preview is on; a daemon that understands it
+     * stream, and only while the `inbox-title-bar` flag is on; a daemon that understands it
      * advertises `inbox-figures`. Only Electron main reads it: the dashboard folds for itself.
      */
     inbox?: {
@@ -3557,7 +3573,7 @@ export interface MissionReport {
 export type InspectorMode = "dry-run" | "live";
 
 /** How a PR came to be adopted. Older persisted provenance is normalized to `legacy`. */
-export const INSPECTOR_SOURCES = ["hook", "legacy", "pipeline"] as const;
+export const INSPECTOR_SOURCES = ["hook", "legacy", "pipeline", "workflow"] as const;
 export type InspectorSource = (typeof INSPECTOR_SOURCES)[number];
 
 /** Whether the PR is still worth polling. Merged and closed-unmerged are both "closed". */
@@ -3698,6 +3714,8 @@ export interface InspectorPr {
    * completing on a head nobody observed.
    */
   observedHeadSha: string | null;
+  /** The source repository from the same GitHub observation as the PR head. */
+  observedHeadRepository?: string | null;
   /** What that same poll saw the pull request's state to be, or null when never polled. */
   observedState: InspectorObservedState | null;
   /** When that observation was made, epoch ms, or null when never polled. */
@@ -3727,6 +3745,8 @@ export interface InspectorPr {
   title: string | null;
   /** The branch the pull request targets, as of the last poll. Null until polled. */
   baseRefName?: string | null;
+  /** The target repository's default branch from the same GitHub observation. */
+  observedDefaultBranch?: string | null;
   /**
    * The base the review recorded in `headSha` was made against. A base that changed under
    * an unchanged head is a different diff, so the review no longer counts. Null on rows
@@ -4297,6 +4317,8 @@ export type ServerEvent =
       lineSummary: LineSummary;
       /** Bounded to 512 overrides with ids of at most 64 characters. */
       featureFlags: FeatureFlagsConfig;
+      /** At most the shipped registry (64 KiB budget), filtered to eligible unseen cards. */
+      whatsNew?: WhatsNewCard[];
       /**
        * Task shaping's config view at connect time. Present only while the `task-shaping` flag
        * is on, so a window never holds the shaping config while the feature is off. Bounded by
@@ -4327,6 +4349,8 @@ export type ServerEvent =
       voiceCards?: import("./voice-routing.ts").VoiceCard[];
       /** When this SSE connection reached the daemon, paired with the browser request start. */
       voiceStreamStartedAt?: number;
+      /** Daemon monotonic time when the snapshot was sent, on the speech playback clock. */
+      daemonMonotonicTime?: number;
       /** Daemon wall time at transmission, used to translate cancel windows into local time. */
       voiceServerTime?: number;
       /**
@@ -4500,7 +4524,8 @@ export type ServerEvent =
    */
   | { type: "settings_status"; status: SettingsStatus }
   /** Content travels with the event so all windows resolve gates without a second fetch. */
-  | { type: "feature_flags"; config: FeatureFlagsConfig }
+  | { type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[] }
+  | { type: "whats_new_seen"; id: string }
   /**
    * Task shaping's config view (`shapingConfigView`), sent only while the `task-shaping` flag is
    * on: after every committed write or settings restore, and when the flag turns on. Turning the
@@ -4531,6 +4556,7 @@ export type ServerEvent =
   | { type: "voice_answer"; reviewId: string; answer: import("./voice-answers.ts").VoiceAnswer | null; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_open_question"; windowId: string; reviewId: string; sessionId: string }
   | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
+  | { type: "voice_form_request"; windowId: string; reference: string; channel?: import("./voice-form-targets.ts").FormRequestChannel }
   | { type: "voice_dictation_probe"; windowId: string; sequence: number }
   | { type: "voice_confirm_focus"; windowId: string; sequence: number }
   | { type: "voice_open_inbox"; windowId: string; dictation?: { target: string; capture: string } }
@@ -4598,9 +4624,10 @@ export type ServerEvent =
   /**
    * Native policy, bounded native inventory, or legacy drain classification changed.
    * Content-free because the inventory is an expensive bounded HTTP observation and never
-   * belongs in the reconnect snapshot.
+   * belongs in the reconnect snapshot. `source` marks automatic worktree cleanup's own sweep
+   * summary, which the retention nudger ignores so a sweep never schedules the next one.
    */
-  | { type: "worktrees_changed" }
+  | { type: "worktrees_changed"; source?: "automatic_cleanup" }
   /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing
@@ -4708,6 +4735,13 @@ export interface TranscriptMessage {
   verifiedReplyReceipt?: string;
   /** This native user record received the confirmed delivery bearing this request id. */
   verifiedRequestId?: string;
+  /**
+   * This native user record carries the request line of a delivery Mission Control made to this
+   * session, with this request id, still waiting to be confirmed against the record. The
+   * conversation hides the line from its first draw rather than once it is confirmed. Display only:
+   * nothing is attributed or verified by it.
+   */
+  pendingRequestId?: string;
   /** Receipt-shaped text on older Codex prose; its turn completion must independently confirm it. */
   writtenReplyReceiptCandidate?: string;
   /** Client-supplied user message identity when the runtime stores it separately from its native id. */

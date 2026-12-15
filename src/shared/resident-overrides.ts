@@ -167,9 +167,7 @@ export function applyProfileOverrides(
 }
 
 /**
- * The settings a system resident runs: overrides merged over defaults and validated as a revision,
- * or why they cannot be. A delay outside the shipped bounds is refused here, because the bounds
- * themselves are not overridable.
+ * Validate effective built-in settings. System residents keep their shipped cadence bounds.
  */
 export function resolveProfileOverrides(
   defaults: ResidentProfileRevision,
@@ -181,7 +179,7 @@ export function resolveProfileOverrides(
     return { ok: false, error: issue ? `${issue.path.join(".") || "settings"}: ${issue.message}` : "these overrides are not valid" };
   }
   const { delaySeconds, minDelaySeconds, maxDelaySeconds } = parsed.data.loop;
-  if (delaySeconds < minDelaySeconds || delaySeconds > maxDelaySeconds) {
+  if (parsed.data.identity.system && (delaySeconds < minDelaySeconds || delaySeconds > maxDelaySeconds)) {
     return { ok: false, error: `loop.delaySeconds: the cadence must be between ${minDelaySeconds} and ${maxDelaySeconds} seconds` };
   }
   return { ok: true, settings: parsed.data };
@@ -207,6 +205,10 @@ export function residentOverridesFromDraft(
       if (edited[field] === undefined) continue;
       (out[id] ??= {})[field] = edited[field];
     }
+  }
+  // Keep a selection or inheritance edit coupled to the mode in which it was made.
+  if (out.mcp && ("selected" in out.mcp || "inheritDefaults" in out.mcp)) {
+    out.mcp.nativeSources = draft.mcp.nativeSources;
   }
   return coupleExecutionOverride(out as ResidentProfileOverrides, draft);
 }
@@ -235,7 +237,7 @@ const SelfEditTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "a time
 export const COPILOT_SETTINGS_PATCH_FIELDS = {
   dailyWake: z.strictObject({
     enabled: z.boolean().optional().describe("Whether the daily wake runs at all"),
-    time: SelfEditTimeSchema.nullable().optional().describe("HH:MM for the wake, or null for any time in active hours"),
+    time: SelfEditTimeSchema.nullable().optional().describe("HH:MM for the wake, or null for no chosen time"),
   }).optional(),
   tips: CopilotSettingsOverrideSchema.shape.tips,
   teachingLevel: CopilotSettingsOverrideSchema.shape.teachingLevel,

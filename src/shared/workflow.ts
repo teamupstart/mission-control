@@ -1,3 +1,4 @@
+import type { PullRequestDraft, PullRequestDraftContestation, PullRequestReviewBase } from "./pull-request-writing.ts";
 import type { LlmSpendModelUsage } from "./llm-spend.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorReview } from "./inspector-review.ts";
 import type { WorkflowFindingReason } from "./workflow-reasons.ts";
@@ -845,6 +846,7 @@ export interface WorkflowSessionEvidenceList extends WorkflowStagedEvidenceList 
 export interface WorkflowAgentEvidenceLocator {
   kind: "agent";
   clientItemId: string;
+  replacesClientItemId?: string;
   path: string;
   caption: string;
   repositoryScope: WorkflowEvidenceRepositoryScope;
@@ -853,6 +855,7 @@ export interface WorkflowAgentEvidenceLocator {
 export interface WorkflowAgentTextEvidenceLocator {
   kind: "text";
   clientItemId: string;
+  replacesClientItemId?: string;
   path: string;
   caption: string;
   repositoryScope: WorkflowEvidenceRepositoryScope;
@@ -2492,10 +2495,23 @@ export function externalWorkflowModeIssue(
   return "Choose a published workflow with Preview and Manual, or Live with Manual or Foreman Complete.";
 }
 
+export const WORKFLOW_JUDGE_EXHAUSTION_ACTIONS = ["skip", "pause"] as const;
+
+export interface WorkflowJudgeRepairPolicy {
+  maxRounds: number;
+  exhaustion: (typeof WORKFLOW_JUDGE_EXHAUSTION_ACTIONS)[number];
+}
+
+export const DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY: WorkflowJudgeRepairPolicy = {
+  maxRounds: 7,
+  exhaustion: "skip",
+};
+
 export interface WorkflowBindingDefaults {
   triggerMode: WorkflowTriggerMode;
   deliveryMode: WorkflowDeliveryMode;
   maxRepairRounds: number;
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
 }
 
 /**
@@ -2506,7 +2522,8 @@ export interface WorkflowBindingDefaults {
 export const DEFAULT_WORKFLOW_BINDING_DEFAULTS: WorkflowBindingDefaults = {
   triggerMode: "foreman_complete",
   deliveryMode: "live",
-  maxRepairRounds: 5,
+  maxRepairRounds: 15,
+  judgeRepairPolicy: DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
 };
 
 export const WORKFLOW_BINDING_STATES = ["active", "paused", "orphaned", "archived"] as const;
@@ -2522,6 +2539,14 @@ export type WorkflowBindingState = (typeof WORKFLOW_BINDING_STATES)[number];
  * action's downstream route, on fresh evidence, without spending a repair round - so sharing
  * the status would hand every action turn to the resumption observer to resubmit.
  */
+export const WORKFLOW_RUN_ENDED_REASONS = ["replaced"] as const;
+/**
+ * Why a run was ended by something other than its own result. Only `replaced` exists: a rebind
+ * cancelled the run because another workflow took over the task. A run that ended before the
+ * reason was recorded has none, and none is ever inferred for it.
+ */
+export type WorkflowRunEndedReason = (typeof WORKFLOW_RUN_ENDED_REASONS)[number];
+
 export const WORKFLOW_RUN_STATUSES = [
   "capturing",
   "running",
@@ -2726,6 +2751,38 @@ export function workflowRunHasNoRepairsLeft(run: {
   return run.round > run.maxRepairRounds;
 }
 
+/**
+ * A run's repair rounds as one set of figures, counted the way the dashboard's round meter counts
+ * them (`R{round} / {maxRepairRounds}`), so a surface that draws them never does arithmetic of its own.
+ *
+ * `used` is the run's round, unclamped: round 16 of 15 is the spent run, and reading it as 15 would
+ * leave it one short. `left` is the repairs still affordable after this round, and `spent` is
+ * `workflowRunHasNoRepairsLeft`. `actionable` is the caller's fact that the operator has a fix to run.
+ */
+export interface WorkflowRoundFigures {
+  used: number;
+  allowed: number;
+  left: number;
+  spent: boolean;
+  actionable: boolean;
+}
+
+export function workflowRoundFigures(
+  run: { round: number; maxRepairRounds: number },
+  actionable: boolean,
+): WorkflowRoundFigures {
+  const used = Math.max(0, run.round);
+  const spent = workflowRunHasNoRepairsLeft(run);
+  return {
+    used,
+    allowed: run.maxRepairRounds,
+    // Round 0 is before the initial review, which is not a repair: the whole allowance is left.
+    left: spent ? 0 : used === 0 ? run.maxRepairRounds : Math.max(0, run.maxRepairRounds + 1 - used),
+    spent,
+    actionable: spent && actionable,
+  };
+}
+
 /*
  * `workflowRoundLimitParkedPhase` used to live here, reading `gate_state_json` on its own.
  * It now lives in `workflow-lifecycle.ts`, beside the decoder that tells a round-limit budget
@@ -2918,6 +2975,7 @@ export const WORKFLOW_SUBMISSION_REFINEMENT_REASONS = [
   "evidence_preflight",
   "evidence_recovery",
   "evidence_capture_repair",
+  "pull_request_draft_preflight",
 ] as const;
 export type WorkflowSubmissionRefinementReason =
   (typeof WORKFLOW_SUBMISSION_REFINEMENT_REASONS)[number];
@@ -2975,6 +3033,7 @@ export const WORKFLOW_DELIVERY_KINDS = [
   "parked_repair_reminder",
   "evidence_readiness",
   "evidence_capture_repair",
+  "pull_request_draft_preflight",
 ] as const;
 export type WorkflowDeliveryKind = (typeof WORKFLOW_DELIVERY_KINDS)[number];
 
@@ -2997,6 +3056,7 @@ export const WORKFLOW_LLM_PURPOSES = [
   "context_reconciliation",
   "criterion_fulfillment",
   "inspector_review",
+  "pull_request_draft_preflight",
 ] as const;
 export type WorkflowLlmPurpose = (typeof WORKFLOW_LLM_PURPOSES)[number];
 
@@ -4203,6 +4263,8 @@ export interface WorkflowDefinition {
    * built-in) already carries the operator's value; this is what Reset returns to.
    */
   shippedMaxRepairRounds?: number;
+  /** Shipped judge policy, present while an installation override is in effect. */
+  shippedJudgeRepairPolicy?: WorkflowJudgeRepairPolicy;
 }
 
 export interface WorkflowVersion {
@@ -4374,6 +4436,8 @@ export interface WorkflowBinding {
   deliveryMode: WorkflowDeliveryMode;
   state: WorkflowBindingState;
   maxRepairRounds: number;
+  /** Captured at binding creation. Older bindings do not have a per-judge limit. */
+  judgeRepairPolicy?: WorkflowJudgeRepairPolicy;
   createdAt: number;
   updatedAt: number;
 }
@@ -5017,6 +5081,8 @@ export interface WorkflowHumanDecision {
     kind: "transcript" | "review" | "foreman_episode";
     id: string;
   };
+  /** Explicit desktop verification status for review-sourced decisions; false excludes from rejection attribution. */
+  verified?: boolean;
 }
 
 /** Complete decisions must fit in one review prompt section. */
@@ -5072,6 +5138,8 @@ export interface WorkflowTranscriptMessage {
   timestamp?: number;
   /** Present when one oversized turn retains an explicit head and tail around an omission. */
   omittedMiddleBytes?: number;
+  /** True when a user turn carries a non-operator origin or unresolved origin and must not count as an operator answer. */
+  nonOperator?: true;
 }
 
 /** Immutable output from one completed Check attempt that is upstream of a Persona. */
@@ -5091,6 +5159,12 @@ export interface WorkflowCheckEvidence {
 }
 
 export type WorkflowContextSnapshot = WorkflowSteeringContext & {
+  /** Operator's publication destination at capture. Stacked parent state is resolved live. */
+  pullRequestBase?: PullRequestReviewBase;
+  /** Null records a positively verified no-change review. Absence is the legacy format. */
+  pullRequestDraft?: PullRequestDraft | null;
+  /** Author contestations of unsupported PR draft preflight findings, review-only. */
+  pullRequestDraftContestations?: PullRequestDraftContestation[];
   primaryGoal: {
     rawPrompt: string;
     openingAsk?: string | null;

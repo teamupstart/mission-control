@@ -633,7 +633,7 @@ export class SdkSupervisor {
     repoRoot?: string | null;
   }): Promise<Session & SdkLaunchReceipt> {
     const extraDirs = (input.extraDirs ?? []).map((path) => canonicalWorktreePath(resolve(input.cwd, path)));
-    using reservation = reserveWorktreeUse([input.cwd, ...extraDirs]);
+    using reservation = reserveWorktreeUse([input.cwd], extraDirs);
     if (!reservation) throw new Error("automatic cleanup currently owns this checkout");
     if (this.shuttingDown) throw new Error("the SDK supervisor is shutting down");
     const spec = sdkFor(input.agent);
@@ -1103,13 +1103,33 @@ export class SdkSupervisor {
     return this.serialize(id, (handle) => handle.answer(requestId, answer));
   }
 
-  setPermissionMode(id: string, mode: PermissionMode): Promise<void> {
+  setPermissionMode(id: string, mode: PermissionMode): Promise<void | "reported"> {
     return this.serialize(id, async (handle) => {
       if (!handle.setPermissionMode) {
         throw new Error("this session's embedded driver cannot change permission mode");
       }
-      await handle.setPermissionMode(mode);
+      let observation: void | "reported";
+      let effective: PermissionMode | null;
+      try {
+        observation = await handle.setPermissionMode(mode);
+      } finally {
+        // The driver observes ACP frames even when the registry event pump is behind.
+        if (handle.getEffectivePermissionMode) {
+          effective = handle.getEffectivePermissionMode();
+          this.registry.applyDriverEvent(id, { kind: "permission_mode", mode: effective });
+        } else {
+          effective = this.registry.getSession(id)?.permissionMode ?? null;
+        }
+      }
+      // The driver can publish a newer observation while the write is pending.
+      // Validate and persist in the same serialized operation.
+      if (observation === "reported") {
+        if (effective !== mode) {
+          throw new Error(`The session reports ${effective ?? "an unknown mode"} after the request for ${mode}.`);
+        }
+      }
       setSdkSessionPermissionMode(id, mode);
+      return observation;
     });
   }
 
@@ -1881,7 +1901,7 @@ export class SdkSupervisor {
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
       .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);
-    using reservation = reserveWorktreeUse([row.cwd, ...extraDirs]);
+    using reservation = reserveWorktreeUse([row.cwd], extraDirs);
     if (!reservation) throw new ResumeDeferred("automatic cleanup currently owns this checkout");
     if (!row.agent) throw new Error("its harness is not one this build knows");
     const agent = row.agent;
@@ -2346,7 +2366,10 @@ export class SdkSupervisor {
         if (evt.kind === "exited") setSdkSessionStatus(id, this.endStatus(id));
         if (evt.kind === "bound") this.noteReportedConversation(id, evt.agentSessionId);
         if (!this.shuttingDown && !heldIdle) {
-          this.registry.applyDriverEvent(id, evt, { deferIdle, retryPending, holdWorkCycle });
+          const projected = evt.kind === "permission_mode" && handle.getEffectivePermissionMode
+            ? { ...evt, mode: handle.getEffectivePermissionMode() }
+            : evt;
+          this.registry.applyDriverEvent(id, projected, { deferIdle, retryPending, holdWorkCycle });
           if (evt.kind === "bound") {
             // A clear replaces the conversation that accepted these launch-window prompts.
             // Never replay its objective under the replacement's native key.

@@ -653,6 +653,13 @@ test("an agent stopped on a filed question is not free; one working past it, or 
   assert.equal(parkedFree, agentIsFree(plain, [plain], [], CFG, NOW));
 });
 
+test("an agent stopped on a plan form the operator snoozed is not free", () => {
+  const plain = mkSession({ state: "idle" });
+  const held = mkSession({ state: "idle", snoozedPlanForms: 1 });
+  assert.equal(agentIsFree(plain, [plain], [], CFG, NOW), true, "the same session without the snooze is free");
+  assert.equal(agentIsFree(held, [held], [], CFG, NOW), false, "no backlog task is handed to an agent holding an unapproved plan");
+});
+
 test("an agent with an open work queue is already being fed", () => {
   const s = mkSession({
     queue: {

@@ -67,6 +67,9 @@ children still running after the parent finishes. See [harness behavior](docs/ha
 [Asking without stopping](docs/sessions.md#asking-without-stopping) lets agents keep
 working while questions wait in your inbox. Answers carry their original context, and consecutive
 queued answers can arrive together. Agents can list and withdraw questions within a ten-question limit.
+With [voice enabled](docs/voice.md#answer-a-question-by-voice), look below the actions on an
+Inbox question for spoken commands. Plan cards also require
+[**Plan forms by voice**](docs/voice.md#fill-a-plan-form-by-voice) to show these hints.
 
 Prefer one page? The
 [Feature Guide](https://teamupstart.github.io/mission-control/artifacts/mission-control-feature-guide.html)
@@ -100,6 +103,17 @@ again after you leave that tour midway.
 Choose **Browse tours** in Settings or the command palette to reopen the picker at any time.
 See [Guided tours](docs/ui.md#guided-tours) for where to find it in Settings.
 Spotlight tours start at their first stop. Practice voice resumes where you left off.
+
+## Your name
+
+After an upgrade, Mission Control asks once what sessions should call you. Close the prompt
+to keep **Commander**, or save a name. Change [Your name](docs/voice.md#your-name) later in
+**Settings > Setup** or **Voice > Spoken replies > Names & captions**.
+
+## Speaker overlay
+
+The [Speaker overlay](docs/voice.md#speaker-overlay-preview), on by default, shows the speaking session's
+call sign in the top right of the dashboard. Optional live captions start off.
 
 ## The board
 
@@ -254,6 +268,9 @@ Mission Control to Daylight. The same `mission_settings` tool finds and edits in
 preferences through their Settings owners. Trust grants, credentials and actions that require
 confirmation stay with the operator. Turn off access in Trust to revoke it for running sessions.
 [Skills and settings](docs/skills-and-settings.md#let-a-session-change-the-theme)
+
+With the [Resident loop settings preview](docs/residents.md#resident-loop-settings-preview), a
+resident can find profiles by name and change its own active hours and default wake cadence.
 
 ## Mission Control skills
 
@@ -500,6 +517,7 @@ repository:
   To track unreleased builds, enable **Alpha updates** at the top of **Settings → Setup**.
   This defaults off. Alpha recommends the latest `main` commit and includes stable
   release news. See [alpha updates](docs/desktop-and-packaging.md#alpha-updates).
+  [What's new cards](docs/ui.md#whats-new-cards) introduce selected features after an upgrade.
   **Later** on an update banner snoozes that version for 48 hours, including across app restarts.
   You can still check for updates manually at any time. Updating drains owned background
   work; interrupted workflow checks retain a shutdown reason, and the app reopens automatically.

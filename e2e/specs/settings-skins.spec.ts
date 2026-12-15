@@ -396,7 +396,7 @@ test("a workflow canvas minimap shows the skin chosen while it was off screen", 
   await expect(before).toHaveCSS("fill", SKINS.Default.minimap);
 
   // Settings is its own route, so the canvas is not on screen while the skin is chosen.
-  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: /^Settings(?:$| -)/ }).click();
   await page.getByRole("tab", { name: "Display" }).click();
   await page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true }).check();
   await expectPainted(page, "Daylight");

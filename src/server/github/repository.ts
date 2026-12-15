@@ -47,6 +47,13 @@ export async function checkoutGitHubRemote(repoRoot: string): Promise<CheckoutRe
   return pickCheckoutRemote(remotes.remotes, repoRoot);
 }
 
+/** The origin named by the PR publication command, within the hook's decision deadline. */
+export async function checkoutGitHubOrigin(checkout: string): Promise<string | null> {
+  const result = await run("git", ["remote", "get-url", "origin"], { cwd: checkout, timeoutMs: 400 });
+  const identity = result.code === 0 && !result.outcomeUnknown ? parseGitHubRemoteUrl(result.stdout) : null;
+  return identity ? `${identity.owner}/${identity.repo}`.toLowerCase() : null;
+}
+
 /**
  * The GitHub repositories this checkout's git config names.
  *

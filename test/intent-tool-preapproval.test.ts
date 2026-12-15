@@ -4,7 +4,7 @@ import { after, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 
 // Which launches pre-approve the intent tools (docs/plans/editable-intent, phase 2): only while the
-// preview is on, on a resume as on the first launch, and on the Agent SDK runtime as in a terminal
+// flag is on, on a resume as on the first launch, and on the Agent SDK runtime as in a terminal
 // argv. And the card's decision id is Mission Control's alone.
 
 const home = tempDir("mission-intent-tool-preapproval-");
@@ -28,17 +28,17 @@ const INTENT_TOOLS = ["get_intent", "propose_intent_change"];
 const setFlag = (enabled: boolean) =>
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled }).ok, true);
 
-test("the full Mission tools vocabulary carries the intent tools only while the preview is on", () => {
+test("the full Mission tools vocabulary carries the intent tools only while the flag is on", () => {
   assert.deepEqual([...missionMcpVocabulary(true)], [...MISSION_MCP_TOOLS]);
   const off = missionMcpVocabulary(false);
   assert.equal(off.some((tool) => INTENT_TOOLS.includes(tool)), false);
   assert.equal(off.length, MISSION_MCP_TOOLS.length - INTENT_TOOLS.length);
 });
 
-test("a judged task's resume keeps the intent tools its launch pre-approved, and only with the preview on", () => {
+test("a judged task's resume keeps the intent tools its launch pre-approved, and only with the flag on", () => {
   const task = mkTask({ id: "task-resume", kind: "ship", status: "running" });
   const source = { id: "s1", cwd: "/wt/resume", runtime: "terminal", agent: "claude", agentSessionId: "a1", meta: null } as never;
-  setFlag(true);
+  assert.equal(flags.getFeatureFlagsConfig().overrides["editable-intent"], undefined);
   const on = resumeContext(source, task, false, false);
   for (const tool of INTENT_TOOLS) assert.ok(on.requiredTools.includes(tool as never), `${tool} was dropped on resume`);
   setFlag(false);
@@ -67,7 +67,7 @@ test("no caller may file a review carrying the intent card's decision id", () =>
   assert.match(JSON.stringify(reserved.error?.issues), /reserved/);
 });
 
-test("a launch's prompt guidance follows the preview state the launch read, not a later toggle", async () => {
+test("a launch's prompt guidance follows the flag state the launch read, not a later toggle", async () => {
   const { withTaskKindContract } = await import("../src/server/task-contract.ts");
   const { INTENT_PROPOSAL_GUIDANCE } = await import("../src/shared/intent.ts");
   const task = mkTask({ id: "task-contract", kind: "ship", status: "running" });

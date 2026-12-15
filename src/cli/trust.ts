@@ -59,7 +59,7 @@ export async function readWorkflowTrust(deps: TrustDeps): Promise<WorkflowTrust>
   return answer(await daemonCall({ env: deps.env, fetch: deps.fetch, path: CONFIG_PATH, timeoutMs: CALL_TIMEOUT_MS }), WorkflowTrustSchema);
 }
 
-async function changeTrust(deps: TrustDeps, body: { op: "grant"; repo: string; enableLive: boolean } | { op: "revoke"; repo: string }) {
+async function changeTrust(deps: TrustDeps, body: { op: "grant"; repo: string; enableLive: boolean } | { op: "revoke"; repo: string } | { op: "enable-live" }) {
   const response = await daemonCall({ env: deps.env, fetch: deps.fetch, path: TRUST_PATH, method: "POST", body, timeoutMs: CALL_TIMEOUT_MS });
   return answer(response, TrustChangeAnswerSchema);
 }

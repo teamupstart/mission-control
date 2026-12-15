@@ -3,6 +3,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "../fixtures/test.ts";
+import { pinSidebarTourLinks } from "../fixtures/tours.ts";
 import { captureCard, expectCardGeometry, readTranscriptWithKeyboard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 import { say, voiceToken } from "../fixtures/voice.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -352,6 +353,8 @@ for (const exitTiming of ["before", "after"] as const) {
     await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: false } } });
     const steve = await runningAgent(page, daemon, "Steve");
     expect((await page.request.post(daemon.baseURL + "/api/tasks/" + steve.task!.id + "/complete", { data: { outcome: "Done" } })).ok()).toBe(true);
+    // From the sidebar's Help & tours links, so Guided tours in Setup (on by default) is switched off.
+    await pinSidebarTourLinks(daemon);
     await page.goto(daemon.baseURL + "/#/settings/display");
     const startTour = page.getByRole("button", { name: "Start See the work tour" });
     await expect(startTour).toBeVisible();

@@ -947,12 +947,12 @@ export async function retainedArchiveDependencies(path: string, sha: string, pre
   return retained;
 }
 
-/** Verify archive omissions against the pinned tree before checkout can overwrite them. */
-export async function verifyArchiveOmissions(path: string, sha: string, omitted: readonly string[]) {
+/** Verify kept paths against the pinned tree before checkout can overwrite them. */
+export async function verifyResetKeepsPaths(path: string, sha: string, paths: readonly string[], description: string) {
   const tree = await dependencyTree(path, sha, isolatedGit);
-  for (const entry of omitted) {
+  for (const entry of paths) {
     if (await tree.resetEntry(entry.replace(/\/$/, ""))) {
-      throw new Error(`Reset would replace a dependency omitted from the archive: ${entry}`);
+      throw new Error(`Reset would replace ${description}: ${entry}`);
     }
   }
 }

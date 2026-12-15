@@ -16,7 +16,9 @@ import {
   getResidentRun,
   liveSystemResidentRunId,
   residentMoveAttempt,
+  residentProfileTasks,
   residentRunIdentityByRequest,
+  residentRunUsesProfileSettings,
 } from "../residents/store.ts";
 import { COPILOT_DIGEST_HASH } from "./knowledge.generated.ts";
 import { SERVICE_VERSION } from "../version.ts";
@@ -37,6 +39,8 @@ export const COPILOT_MAX_FAILURES = 3;
  * end, so a resident that dies right after starting backs off instead of relaunching each minute.
  */
 export const COPILOT_SHORT_RUN_MS = 5 * 60_000;
+/** How often Copilot, paused because no harness can run it, checks again on its own. */
+export const COPILOT_UNAVAILABLE_RECHECK_MS = 15 * 60_000;
 
 /** Why a launch is attempted; the middle part of its request id. */
 export type CopilotLaunchReason = "start" | "relaunch" | "restart" | "reset";
@@ -50,8 +54,14 @@ export interface CopilotSupervisorDeps {
   loop: Pick<ResidentLoop, "pause">;
   /** Complete a task through the ordinary task-complete path. */
   completeTask(taskId: string, outcome: string): Promise<unknown>;
-  /** Whether the `copilot` preview flag is on right now. */
+  /** Whether the `copilot` flag is on right now. */
   enabled(): boolean;
+  /**
+   * Why no harness can start Copilot right now (its primary, and its fallback while that preview
+   * is on), or null when one can. Asked before every launch: while it answers a reason, nothing is
+   * launched and no failure is counted. Absent, every launch is attempted.
+   */
+  unavailable?: () => Promise<string | null>;
   onFlagsChanged(listener: () => void): () => void;
   /**
    * The launch inputs this build composes Copilot from (`copilotLaunchInputsHash`); a live run
@@ -133,6 +143,8 @@ export class CopilotSupervisor {
   /** Set while the supervisor itself ends a run, so that end does not schedule a relaunch. */
   private endingOwnRun = false;
   private stopped = true;
+  /** Why no harness can run Copilot, from the last check before a launch; null when one could. */
+  private unavailableReason: string | null = null;
   private readonly unsubscribes: (() => void)[] = [];
 
   constructor(private readonly deps: CopilotSupervisorDeps) {
@@ -171,6 +183,15 @@ export class CopilotSupervisor {
     void this.reconcile("restart");
   }
 
+  /**
+   * Setup checked the machine again (a Re-check, or Setup opening). A Copilot paused because no
+   * harness could run it checks again now rather than at its next 15-minute check.
+   */
+  harnessesChecked(): void {
+    if (this.stopped || this.unavailableReason === null) return;
+    void this.reconcile("start");
+  }
+
   status(): CopilotStatus {
     const stored = readSystemResidentSupervision(this.profileId);
     return {
@@ -182,6 +203,7 @@ export class CopilotSupervisor {
       stoppedAt: stored?.stoppedAt ?? null,
       nextAttemptAt: this.nextAttemptAt,
       waitingForIdle: this.waitingForIdle,
+      unavailableReason: this.deps.enabled() ? this.unavailableReason : null,
     };
   }
 
@@ -232,11 +254,14 @@ export class CopilotSupervisor {
       await this.endLiveRun(reason === "reset" ? "Restarted with its state reset." : "Restarted by Mission Control.");
       let resetError: string | null = null;
       if (options.resetState) {
-        if (endingSession && this.deps.stopSession) {
+        // The reset is refused while any run of the profile has a session open, and completing a
+        // task leaves its session open: so stop every ended run's session, not only the one this
+        // restart ended. An earlier run that turning the flag off completed is one.
+        for (const sessionId of this.endedRunSessions(endingSession)) {
           try {
-            await this.deps.stopSession(endingSession);
+            await this.deps.stopSession!(sessionId);
           } catch (error) {
-            console.error("[copilot] could not stop the ended run's session before the state reset:", error);
+            console.error("[copilot] could not stop an ended run's session before the state reset:", error);
           }
         }
         resetError = await this.resetState();
@@ -314,6 +339,9 @@ export class CopilotSupervisor {
       if (!getAvailableResidentProfile(this.profileId)) return;
       const stored = readSystemResidentSupervision(this.profileId);
       if (stored?.stoppedReason) return;
+      // A probe in flight when the settings changed can arm its old pause after the
+      // notification. Drop that pause inside the queue, leaving failure backoff alone.
+      if (reason !== "relaunch" && this.unavailableReason !== null) this.cancelTimer();
       if (this.timer) return; // A relaunch or retry is already due.
       await this.launchNow(reason);
     }).catch(() => {}); // `serial` logged it; callers fire and forget, so nothing may reject.
@@ -324,7 +352,7 @@ export class CopilotSupervisor {
     const run = getResidentRun(runId)?.run;
     const profile = getAvailableResidentProfile(this.profileId);
     if (!run || !profile) return false;
-    if (run.profileRevision < profile.revision) return true;
+    if (run.profileRevision < profile.revision && !residentRunUsesProfileSettings(run, profile)) return true;
     const stored = readSystemResidentSupervision(this.profileId);
     // A run a model-fallback move launched to replace the supervisor's own is adopted with the
     // launch inputs of the run it replaced: the move keeps the revision and composes the same
@@ -406,6 +434,21 @@ export class CopilotSupervisor {
     }
   }
 
+  /**
+   * The sessions of the profile's ended runs, `ending`'s first; none without a way to stop them.
+   * `stopSession` skips one whose runtime is already gone.
+   */
+  private endedRunSessions(ending: string | null): string[] {
+    if (!this.deps.stopSession) return [];
+    const sessions = new Set<string>(ending ? [ending] : []);
+    for (const run of residentProfileTasks(this.profileId)) {
+      if (run.open) continue;
+      const sessionId = this.deps.registry.getTask(run.taskId)?.sessionId;
+      if (sessionId) sessions.add(sessionId);
+    }
+    return [...sessions];
+  }
+
   /** Reset the resident's state once the ended run's runtime has stopped; the refusal, or null. */
   private async resetState(): Promise<string | null> {
     const { attempts, intervalMs } = this.deps.resetWait ?? { attempts: 20, intervalMs: 500 };
@@ -431,6 +474,18 @@ export class CopilotSupervisor {
     if (this.stopped) return "Mission Control is shutting down.";
     if (!this.deps.enabled()) return "Copilot is turned off";
     this.cancelTimer();
+    const unavailable = await this.harnessProblem();
+    // The check can take seconds: shutdown or a flag change may have landed while it ran.
+    if (this.stopped) return "Mission Control is shutting down.";
+    if (!this.deps.enabled()) return "Copilot is turned off";
+    if (unavailable) {
+      if (unavailable !== this.unavailableReason) console.info(`[copilot] paused, not launched: ${unavailable}`);
+      this.unavailableReason = unavailable;
+      this.schedule(COPILOT_UNAVAILABLE_RECHECK_MS);
+      return `Copilot cannot start: ${unavailable}.`;
+    }
+    if (this.unavailableReason !== null) console.info("[copilot] a harness can run Copilot again; launching");
+    this.unavailableReason = null;
     const stored = readSystemResidentSupervision(this.profileId);
     let requestId = stored?.requestId ?? null;
     if (requestId) {
@@ -473,6 +528,16 @@ export class CopilotSupervisor {
     if ("result" in outcome) this.recordFailure(why, outcome.result.run.id);
     else this.recordFailure(why);
     return why;
+  }
+
+  /** Why no harness can run Copilot now; a check that throws is not a reason to skip the launch. */
+  private async harnessProblem(): Promise<string | null> {
+    if (!this.deps.unavailable) return null;
+    try {
+      return await this.deps.unavailable();
+    } catch {
+      return null;
+    }
   }
 
   /** Runs whose failure is already counted: a failed launch is reported by its outcome and its run event. */

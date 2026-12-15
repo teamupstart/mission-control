@@ -25,6 +25,8 @@ import type {
 import { visibleSetupFamilyIds } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
 import { formatBytes } from "@shared/format-bytes.ts";
+import { OPERATOR_NAME_ANCHOR } from "@shared/settings-controls.ts";
+import { OperatorName } from "./OperatorName.tsx";
 import { VoiceModelProgress } from "./VoiceModelProgress.tsx";
 import type { VoiceState } from "@shared/voice.ts";
 import { formatChord } from "@shared/keyboard-chords.ts";
@@ -59,6 +61,7 @@ import {
   TerminalPreferencePicker,
 } from "./TerminalPreferencePicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { TrustedFoldersOfferCard } from "./TrustedFoldersOfferCard.tsx";
 import { CopyCommand, RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
 
 function OwnedIntegrationRepair(): React.JSX.Element | null {
@@ -1040,6 +1043,7 @@ export function familyForAnchor(
   if ((Object.values(SETUP_REPOSITORY_ANCHORS) as string[]).includes(anchor)) return "repositories";
   // Likewise the Terminals family's outside-sessions switch, which is not a row either.
   if (anchor === SETUP_EXTERNAL_SESSIONS_ANCHOR) return "terminals";
+  if (anchor === OPERATOR_NAME_ANCHOR && setupFamilyFlagOn("voice", flagOn)) return "voice";
   const listed = rows.find((row) => setupRowAnchor(row.rowId) === anchor)?.family;
   if (listed) return listed;
   // An environment-check row exists only while its check warns, and the snapshot on screen
@@ -1312,6 +1316,7 @@ export function SetupPanel({
         recheckRef={recheckTourRef}
       />
       {state.error && <p className="settings-error">{state.error}</p>}
+      {!families.includes("voice") && <OperatorName anchor={OPERATOR_NAME_ANCHOR} />}
       <div className="setup-split" ref={dependenciesTourRef}>
         <nav className="setup-rail" aria-label="Setup families">
           {/* A family emptied by a hidden integration (Pipelines, while ai-conductor is
@@ -1365,6 +1370,7 @@ export function SetupPanel({
           {active === "agents" && flagOn(ENTERPRISE_PACKAGES_FLAG) && state.view?.packageCatalogError && (
             <p className="settings-error" role="alert">{state.view.packageCatalogError}</p>
           )}
+          {active === "voice" && <OperatorName anchor={OPERATOR_NAME_ANCHOR} />}
           {active === "runtime" && (
             <div className="setup-row" aria-label="Serving runtime">
               <div className="setup-row-main">
@@ -1389,6 +1395,8 @@ export function SetupPanel({
               onInstalled={onRepaired}
             /></>
           )}
+          {/* The one-time Trusted folders offer an upgraded install gets, before the rows. */}
+          {active === "repositories" && <TrustedFoldersOfferCard />}
           {/* One sentence for the whole family: the choosers share one hook, so a refusal
               printed per row would repeat itself on every multiplexer. */}
           {active === "terminals" && terminals.error && (

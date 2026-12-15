@@ -74,3 +74,24 @@ for (const skillsEnabled of [true, false]) {
     }
   });
 }
+
+test("the writing preview is opt-in and its dashboard toggle gates the settings contract", async ({ dashboard, daemon }) => {
+  const path = `${daemon.baseURL}/api/skills/pull-request-writing`;
+  await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  const toggle = dashboard.getByRole("button", { name: /^Pull request writing instructions:/ });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect((await dashboard.request.get(path)).status()).toBe(404);
+  await toggle.click();
+  await expect.poll(async () => (await dashboard.request.get(path)).status()).toBe(200);
+  expect(await (await dashboard.request.get(path)).json()).toMatchObject({ active: { source: "shipped" }, override: null });
+  await dashboard.reload();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    const dir = artifactsDir("draft-pr-policy");
+    mkdirSync(dir, { recursive: true });
+    await toggle.scrollIntoViewIfNeeded();
+    await dashboard.screenshot({ path: `${dir}pull-request-writing-preview.png` });
+  }
+  await toggle.click();
+  await expect.poll(async () => (await dashboard.request.get(path)).status()).toBe(404);
+});

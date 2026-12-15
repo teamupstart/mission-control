@@ -1071,6 +1071,7 @@ export class WorkflowManager {
    */
   private resumptionUnpublished = new Set<string>();
   private sessionActionSweepRunning = false;
+  private readonly sessionActionObservations = new Map<string, { pendingRecheckAt: number | null }>();
   private readonly pendingActionContinuations = new Map<string, Promise<void>>();
   /** Immutable trees are reusable; unknown objects retry after a short cooldown. */
   private readonly publicationTrees = new Map<string, string>();
@@ -3561,7 +3562,7 @@ export class WorkflowManager {
       this.store.appendEvent(run.id, "pull_request_recheck_requested", {
         requestId: input.requestId, attemptId: pullRequest.attemptId,
       }, now);
-      this.scheduleSessionActionObservation(pullRequest.attemptId, now, true);
+      void this.scheduleSessionActionObservation(pullRequest.attemptId, now, true);
       return { ok: true, value: { run, submission } };
     }
     // A session action blocked only because its session was away is re-checked in place, not
@@ -8406,17 +8407,8 @@ export class WorkflowManager {
     if (this.sessionActionSweepRunning) return;
     this.sessionActionSweepRunning = true;
     try {
-      const sessions = this.registry.sessionList();
       for (const attempt of this.store.listWaitingActionAttempts()) {
-        try {
-          await this.observeSessionAction(attempt.id, sessions, now);
-        } catch (error) {
-          workflowLog("error", {
-            event: "session_action_observe_failed",
-            call: attempt.id,
-            error: error instanceof Error ? error.name : "unknown",
-          });
-        }
+        await this.scheduleSessionActionObservation(attempt.id, now);
       }
     } finally {
       this.sessionActionSweepRunning = false;
@@ -8721,20 +8713,45 @@ export class WorkflowManager {
     for (const attempt of this.store.listWaitingActionAttempts()) {
       if (!attempt.sessionAction) continue;
       if (!completionWatchesPullRequests(attempt.sessionAction.completion.kind)) continue;
-      this.scheduleSessionActionObservation(attempt.id, now);
+      void this.scheduleSessionActionObservation(attempt.id, now);
     }
   }
 
-  private scheduleSessionActionObservation(attemptId: string, now: number, recheckPullRequest = false): void {
-    this.trackBackgroundTask(
-      this.observeSessionAction(attemptId, this.registry.sessionList(), now, recheckPullRequest).catch((error) => {
-        workflowLog("error", {
-          event: "session_action_observe_failed",
-          call: attemptId,
-          error: error instanceof Error ? error.name : "unknown",
-        });
-      }),
-    );
+  private scheduleSessionActionObservation(attemptId: string, now: number, recheckPullRequest = false): Promise<void> {
+    const active = this.sessionActionObservations.get(attemptId);
+    if (active) {
+      // A sweep can skip work already in progress. An explicit recheck still owes a branch
+      // lookup if the attempt is waiting when the active observation finishes.
+      if (recheckPullRequest) active.pendingRecheckAt = now;
+      return Promise.resolve();
+    }
+
+    const observation: { pendingRecheckAt: number | null } = { pendingRecheckAt: null };
+    this.sessionActionObservations.set(attemptId, observation);
+    const task = (async () => {
+      try {
+        let observedAt: number | null = now;
+        let recheck = recheckPullRequest;
+        while (observedAt !== null && !this.stopping) {
+          try {
+            await this.observeSessionAction(attemptId, this.registry.sessionList(), observedAt, recheck);
+          } catch (error) {
+            workflowLog("error", {
+              event: "session_action_observe_failed",
+              call: attemptId,
+              error: error instanceof Error ? error.name : "unknown",
+            });
+          }
+          observedAt = observation.pendingRecheckAt;
+          observation.pendingRecheckAt = null;
+          recheck = true;
+        }
+      } finally {
+        this.sessionActionObservations.delete(attemptId);
+      }
+    })();
+    this.trackBackgroundTask(task);
+    return task;
   }
 
   /**

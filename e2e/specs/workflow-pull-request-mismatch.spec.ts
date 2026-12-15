@@ -184,15 +184,11 @@ async function queueSiblingFeedback(daemon: DaemonHandle, runId: string): Promis
   return peer.id;
 }
 
-// Use the shipped sweep interval for the manual case. The fixture's one-second sweep can
-// update the waiting attempt while the click's own observation is in flight.
-const manualRecheckTest = test.extend({ daemonEnv: { MISSION_WORKFLOW_SWEEP_MS: "15000" } });
-
 for (const scenario of [
   "unobserved", "merged", "operator", "no_change", "missing_base", "missing_tree", "retry_adoption",
   "detached_ahead", "tree_retry_adoption", "returned_to_base", "changed_missing_tree", "no_change_inspector",
   "existing_pr_inspector", "external_pr", "external_pr_other_checkout", "external_pr_manual",
-]) (scenario === "external_pr_manual" ? manualRecheckTest : test)(
+]) test(
   scenario === "external_pr_manual" ? "Recheck pull request in Runs completes the original attempt in round 1 without a poller candidate"
   : scenario === "external_pr_other_checkout" ? "binds a PR when GitHub reports a head created in another checkout with the reviewed tree"
   : scenario === "external_pr" ? "rechecks and binds an externally opened pull request on its reviewed tree"

@@ -847,6 +847,8 @@ for (const [index, [scenario, name]] of ([
   ["remote-head-reviewed", "branch recheck adopts a remote-only head with the reviewed tree"],
   ["remote-head-unreviewed", "branch recheck rejects a remote-only head with a different tree"],
   ["remote-head-unconfirmed", "branch recheck rejects a remote-only head when GitHub's tree names another commit"],
+  ["sweep-during-recheck", "one manual branch recheck completes when a sweep runs during GitHub verification"],
+  ["recheck-during-sweep", "a manual branch recheck queued during a sweep still completes the original attempt"],
 ] as const).entries()) {
   test(name, async t => {
     const remoteHead = scenario.startsWith("remote-head-");
@@ -857,8 +859,12 @@ for (const [index, [scenario, name]] of ([
     const closesInFlight = scenario === "closed-during-verification" || scenario === "reclosed-during-verification";
     const oldHeadHint = scenario === "old-head-hint";
     const cachedClosure = scenario === "reopened" || scenario === "reclosed-during-verification";
+    const sweepDuringRecheck = scenario === "sweep-during-recheck";
+    const heldSweep = scenario === "recheck-during-sweep"
+      ? { started: false, release: deferred(), armed: false }
+      : null;
     const completes = scenario === "matching" || lookupFailures || pollerWrongBase || oldHeadHint
-      || scenario === "reopened" || scenario === "remote-head-reviewed";
+      || scenario === "reopened" || scenario === "remote-head-reviewed" || sweepDuringRecheck || heldSweep !== null;
     const checkout = tempDir("manual-pr-recheck-");
     const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
     const git = (...args: string[]) => gitIn(checkout, ...args);
@@ -873,8 +879,18 @@ for (const [index, [scenario, name]] of ([
     const reviewedTree = git("rev-parse", "HEAD^{tree}");
     allowFixtureCheckout(t, checkout);
     const github = fakeGithubReadback(t);
+    let checkoutReads = 0;
     const h = await harness(`manual-pr-recheck-${scenario}`, {
       checkout, pullRequest: true, realLedger: true, repositoryHeadOid: reviewedHead,
+      onReadRepositoryHead: () => { checkoutReads += 1; },
+      readUnchangedRepository: heldSweep ? async () => {
+        if (heldSweep.armed) {
+          heldSweep.armed = false;
+          heldSweep.started = true;
+          await heldSweep.release.promise;
+        }
+        return null;
+      } : undefined,
     });
     t.after(() => h.stop());
     h.contentTree.oid = reviewedTree;
@@ -1023,16 +1039,30 @@ for (const [index, [scenario, name]] of ([
 
       github.writeBranchMatches([firstCandidate]);
     }
-    const release = completes || unreviewed || remoteHead || rejectedLookup ? null : github.holdResponse();
+    const release = sweepDuringRecheck || (!completes && !unreviewed && !remoteHead && !rejectedLookup)
+      ? github.holdResponse() : null;
+    let sweep: Promise<void> | undefined;
     try {
+      if (heldSweep) {
+        heldSweep.armed = true;
+        sweep = h.manager.sweepSessionActions(SETTLED());
+        await waitFor(() => heldSweep.started, "the sweep did not start reading publication proof");
+      }
+      const readsBeforeRecheck = checkoutReads;
       recheck("manual-pr-recheck");
+      if (heldSweep) {
+        assert.equal(checkoutReads, readsBeforeRecheck, "the recheck should wait for the active sweep");
+      }
       if (release) {
         // The lookup returned A and verification is waiting on its GitHub response.
         await waitFor(() => github.calls().some(call => call.endsWith(` number=${number}`)),
           "the action never started verifying the manual lookup's PR");
         assert.equal(getInspectorPr(key), null);
         assert.equal(h.registry.getSession(h.sessionId)?.prUrl, knownCandidate ? url : null);
-        if (scenario === "new-turn") {
+        if (sweepDuringRecheck) {
+          await h.manager.sweepSessionActions(SETTLED() + 1_000);
+          assertStillWaiting();
+        } else if (scenario === "new-turn") {
           h.reportWorking();
         } else if (scenario === "conflicting-pr") {
           const otherNumber = 3130;
@@ -1060,6 +1090,8 @@ for (const [index, [scenario, name]] of ([
       }
     } finally {
       release?.();
+      heldSweep?.release.resolve();
+      await sweep;
     }
     await h.settle();
     const lookups = github.calls().filter(call => call.startsWith("pr list"));

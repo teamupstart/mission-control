@@ -913,9 +913,10 @@ publication handoff, the daemon verifies the repository, source branch, intended
 reviewed content. If the published commit differs from the bound checkout's HEAD, GitHub's tree
 for the exact PR head must match the reviewed tree.
 Transient GitHub failures leave the action waiting for another observation. In **Runs**, choose
-**Recheck pull request** to check immediately without resending the instruction or starting another
-review. Recheck can discover a new or reopened pull request before the poller sees it. The same
-recheck is available through `trigger_workflow_action` with `action: "retry"`.
+**Recheck pull request** to look for a new or reopened pull request without resending the
+instruction or starting another review. If a check is already in progress, the requested lookup
+follows it while the action is still waiting. The same recheck is available through
+`trigger_workflow_action` with `action: "retry"`.
 
 A pull request URL on the session card is a lookup hint. The adoption ledger can establish
 publication before the poller fills in the session's PR details. For an already-adopted PR,

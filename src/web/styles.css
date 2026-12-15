@@ -24176,7 +24176,31 @@ button.wf-carried.is-link:focus-visible {
   font-size: 11px;
 }
 /* Settings > Voice > Names & routing > Custom words (`voice-custom-words`): the list reuses the
-   roster table, with an inline editor, the import and export text and the Try a word box below. */
+   roster table, with a top toolbar, inline editor, import/export box and Try a word card below. */
+.voice-custom-words-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+.voice-custom-words-heading-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.voice-custom-words-heading-row .settings-group-label {
+  margin: 0;
+}
+.voice-custom-words-count {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+.voice-custom-words-toolbar-actions {
+  margin-top: 0;
+}
 .voice-custom-words-table td:nth-child(2) {
   overflow-wrap: anywhere;
 }
@@ -24222,8 +24246,20 @@ button.wf-carried.is-link:focus-visible {
   gap: 6px;
   margin-top: 8px;
 }
+.voice-custom-words-try-box {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel);
+  display: grid;
+  gap: 8px;
+}
 .voice-custom-words-try {
-  margin-top: 12px;
+  margin-top: 0;
+}
+.voice-custom-words-result {
+  margin: 0;
 }
 .voice-custom-words-result output {
   font-weight: 600;
@@ -46594,20 +46630,26 @@ button.vi { cursor: pointer; }
 .voice-settings .kb-capture { min-width: 66px; }
 .voice-settings .kb-row-desc:empty { display: none; }
 
-.voice-spoken-replies .kb-row, .voice-spoken-replies .kb-row-controls { flex-wrap: wrap; }
-.voice-spoken-replies .kb-row-controls { min-width: 0; max-width: 100%; }
+.voice-spoken-replies .kb-row, .voice-spoken-replies .kb-row-controls,
+.voice-names-routing .kb-row, .voice-names-routing .kb-row-controls { flex-wrap: wrap; }
+.voice-spoken-replies .kb-row-controls,
+.voice-names-routing .kb-row-controls { min-width: 0; max-width: 100%; }
 .voice-speech-speed input { width: 140px; accent-color: var(--select); }
 .voice-speech-speed span { min-width: 11ch; font-size: 12px; font-variant-numeric: tabular-nums; }
 /* The picker's status line takes its own line under the label and the menu. */
 .voice-picker-row { row-gap: 4px; }
 .voice-picker-row [role="status"] { flex-basis: 100%; margin: 0; }
-.voice-spoken-replies .kb-row-text { flex: 1 1 220px; }
-.voice-spoken-replies .settings-select { max-width: 100%; min-width: 0; }
+.voice-spoken-replies .kb-row-text,
+.voice-names-routing .kb-row-text { flex: 1 1 220px; }
+.voice-spoken-replies .settings-select,
+.voice-names-routing .settings-select { max-width: 100%; min-width: 0; }
 .voice-spoken-replies .voice-model-progress { flex: 1 1 180px; }
 .voice-spoken-replies .settings-hint { margin: 4px 10px 8px; }
-.voice-spoken-replies .settings-group-label { margin: 0 10px 4px; }
-/* Spoken replies shows one section at a time. Its section tabs are pills, so they read as a
-   second level under the Voice tab strip rather than as a second strip of the same kind. */
+.voice-spoken-replies .settings-group-label,
+.voice-names-routing .settings-group-label { margin: 0 10px 4px; }
+.voice-names-routing .voice-custom-words-heading-row .settings-group-label { margin: 0; }
+/* Spoken replies and Names & routing each show one section at a time. Their section tabs are pills,
+   so they read as a second level under the Voice tab strip rather than as a second strip of the same kind. */
 .spoken-replies-sections {
   display: flex;
   flex-wrap: wrap;
@@ -46616,6 +46658,9 @@ button.vi { cursor: pointer; }
   margin: 0 10px;
 }
 .spoken-replies-section {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 5px 11px;
   font: inherit;
   font-size: 12px;
@@ -46634,6 +46679,22 @@ button.vi { cursor: pointer; }
   border-color: color-mix(in oklab, var(--working) 55%, var(--border));
   background: color-mix(in oklab, var(--working) 16%, var(--panel-2));
 }
+.voice-section-badge {
+  font: 600 10.5px var(--mono);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.voice-section-badge.is-ok {
+  background: color-mix(in oklab, var(--idle) 16%, var(--panel));
+  color: var(--idle);
+}
+.voice-section-badge.is-warn {
+  background: color-mix(in oklab, var(--attention) 18%, var(--panel));
+  color: var(--attention);
+}
 .spoken-replies-lede {
   margin: 8px 10px 10px;
   font-size: 11.5px;
@@ -46644,6 +46705,92 @@ button.vi { cursor: pointer; }
    instead of sitting tight under the row before it. */
 .spoken-replies-subgroup { margin-top: 14px; }
 .spoken-replies-panel > .spoken-replies-subgroup:nth-child(2) { margin-top: 0; }
+
+/* Names & routing: compact cross-link to Decision model, roster summary bar, and inset panels. */
+.voice-names-routing .voice-routing-line {
+  margin: 0 10px 8px;
+}
+.voice-routing-opt-in {
+  margin: 0 10px 8px;
+}
+.voice-routing-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 6px 10px 0;
+  padding: 8px 11px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--muted);
+}
+.voice-routing-callout.is-warn {
+  border-color: color-mix(in oklab, var(--attention) 42%, var(--border-soft));
+  color: var(--fg);
+}
+.voice-routing-callout-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.voice-routing-callout-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dim);
+}
+.voice-routing-callout-dot.is-ok {
+  background: var(--idle);
+}
+.voice-routing-callout-dot.is-warn {
+  background: var(--attention);
+}
+.voice-names-routing .voice-roster,
+.voice-names-routing .voice-custom-words {
+  margin: 0 10px;
+}
+.voice-names-routing .voice-roster .settings-group-label {
+  margin: 0 0 6px;
+}
+.voice-roster-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0 0 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.voice-roster-summary-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.voice-roster-summary-chips strong {
+  color: var(--fg);
+  font-weight: 620;
+}
+.voice-roster-summary-note {
+  color: var(--dim);
+}
+@container (max-width: 560px) {
+  .voice-names-routing .voice-key-input {
+    width: 100%;
+    flex: 1 1 160px;
+  }
+}
 
 .voice-settings { container-type: inline-size; }
 

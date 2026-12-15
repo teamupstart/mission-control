@@ -44,12 +44,13 @@ function renderRouting(roster: readonly SpokenName[]): string {
   }));
 }
 
-test("Names & routing puts the unclear-sentence settings above the roster, which leaves out stopped sessions", () => {
+test("jumping to the roster opens Addressable names and lists residents and running sessions only", () => {
   const html = renderRouting(ROSTER);
-  const unclear = html.indexOf("When a sentence is unclear");
-  const keys = html.indexOf("Jev key");
-  const roster = html.indexOf("Who you can address");
-  assert.ok(unclear >= 0 && keys > unclear && roster > keys, "every other setting renders above the roster");
+  assert.match(html, /id="names-routing-tab-roster"[^>]*aria-selected="true"/);
+  assert.ok(html.includes("Who you can address"), "renders the roster heading");
+  assert.ok(html.includes("<strong>2</strong> residents"), "summary strip counts residents");
+  assert.ok(html.includes("<strong>1</strong> running session"), "summary strip counts running sessions");
+  assert.ok(!html.includes("Jev key"), "Decision model keys live in their own section");
   const table = html.slice(html.indexOf('aria-label="Agents that answer to a spoken name"'));
   for (const name of ["Atlas", "Birch", "Cedar"]) assert.ok(table.includes(`>${name}<`), `${name} is listed`);
   for (const name of ["Dune", "Ember"]) assert.ok(!table.includes(name), `${name} is not running, so it is left out`);

@@ -67,12 +67,14 @@ function Warnings({ warnings }: { warnings: readonly string[] }) {
  * form with its word, whole words only, in dictation, routed messages and the live preview. The
  * list is saved as one replacement, like every other voice setting, and stays on this machine.
  */
-export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
+export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded = false }: {
   state: VoiceConfigState;
   roster: readonly SpokenName[];
   draft?: CustomWordDraft | null;
   /** Called once a draft has opened the editor, so its owner can drop it. */
   onDraftOpened?: (request: number) => void;
+  /** True when rendered inside its own Names & routing section panel. */
+  embedded?: boolean;
 }): React.JSX.Element {
   const list = state.config?.customWords ?? [];
   const separator = state.config?.separatorWord ?? null;
@@ -172,13 +174,35 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
   const full = list.length >= VOICE_CUSTOM_WORDS_MAX;
 
   return (
-    <div ref={groupRef} className="settings-group voice-custom-words" role="group" aria-labelledby="voice-custom-words-heading"
+    <div ref={groupRef} className={`${embedded ? "" : "settings-group "}voice-custom-words`} role="group" aria-labelledby="voice-custom-words-heading"
       data-anchor="voice/custom-words">
-      <p className="settings-group-label" id="voice-custom-words-heading">Custom words</p>
-      <p className="settings-hint">
-        Words voice mishears, and what it writes instead. Voice writes the word wherever it hears one of its forms, whole
-        words only, in dictation, routed messages and the live preview. The list stays on this Mac.
-      </p>
+      <div className="voice-custom-words-header">
+        <div className="voice-custom-words-heading-row">
+          <h4 className="settings-group-label" id="voice-custom-words-heading">Custom words</h4>
+          <span className="voice-custom-words-count">{list.length} of {VOICE_CUSTOM_WORDS_MAX} words · stays on this Mac</span>
+        </div>
+        {!editor && (
+          <div className="voice-custom-words-buttons voice-custom-words-toolbar-actions">
+            <Tooltip label={full ? `The list holds at most ${VOICE_CUSTOM_WORDS_MAX} words` : "Add a word voice mishears"}>
+              <button type="button" className="btn btn-primary rh-btn-sm" disabled={!state.config || full}
+                onClick={() => open({ editing: null, word: "", heardAs: "", boost: "normal" })}>Add word</button>
+            </Tooltip>
+            <Tooltip label="Copy the list as text, or paste words to add them">
+              <button type="button" className="btn rh-btn-sm" aria-expanded={transfer !== null} disabled={!state.config}
+                onClick={() => {
+                  setTransferResult(null);
+                  setTransfer(transfer === null ? formatCustomWords(list) : null);
+                }}>Import or export</button>
+            </Tooltip>
+          </div>
+        )}
+      </div>
+      {!embedded && (
+        <p className="settings-hint">
+          Words voice mishears, and what it writes instead. Voice writes the word wherever it hears one of its forms, whole
+          words only, in dictation, routed messages and the live preview. The list stays on this Mac.
+        </p>
+      )}
       {list.length === 0 ? (
         <p className="settings-hint">No custom words yet.</p>
       ) : (
@@ -220,7 +244,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
       )}
       {saveError && <p role="alert" className="settings-error">{saveError}</p>}
 
-      {editor ? (
+      {editor && (
         <form className="voice-custom-words-editor" aria-label={editor.editing === null ? "New custom word" : `Edit ${list[editedIndex(editor, list)]?.word ?? editor.word}`}
           onSubmit={event => { event.preventDefault(); void commitEditor(); }}>
           <label className="voice-custom-words-field">
@@ -259,20 +283,6 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
             </Tooltip>
           </div>
         </form>
-      ) : (
-        <div className="voice-custom-words-buttons">
-          <Tooltip label={full ? `The list holds at most ${VOICE_CUSTOM_WORDS_MAX} words` : "Add a word voice mishears"}>
-            <button type="button" className="btn rh-btn-sm" disabled={!state.config || full}
-              onClick={() => open({ editing: null, word: "", heardAs: "", boost: "normal" })}>Add word</button>
-          </Tooltip>
-          <Tooltip label="Copy the list as text, or paste words to add them">
-            <button type="button" className="btn rh-btn-sm" aria-expanded={transfer !== null} disabled={!state.config}
-              onClick={() => {
-                setTransferResult(null);
-                setTransfer(transfer === null ? formatCustomWords(list) : null);
-              }}>Import or export</button>
-          </Tooltip>
-        </div>
       )}
 
       {transfer !== null && (
@@ -297,14 +307,16 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
         </div>
       )}
 
-      <label className="voice-custom-words-field voice-custom-words-try">
-        <span>Try a word</span>
-        <input className="field-input" type="text" autoComplete="off" spellCheck={false} maxLength={512} value={trial}
-          placeholder="Type what voice heard" onChange={event => setTrial(event.target.value)} />
-      </label>
-      {trial.trim() && <p className="settings-hint voice-custom-words-result">
-        Voice writes: <output aria-label="Voice writes">{applyCustomWords(trial, list)}</output>
-      </p>}
+      <div className="voice-custom-words-try-box">
+        <label className="voice-custom-words-field voice-custom-words-try">
+          <span>Try a word</span>
+          <input className="field-input" type="text" autoComplete="off" spellCheck={false} maxLength={512} value={trial}
+            placeholder="Type what voice heard" onChange={event => setTrial(event.target.value)} />
+        </label>
+        {trial.trim() && <p className="settings-hint voice-custom-words-result">
+          Voice writes: <output aria-label="Voice writes">{applyCustomWords(trial, list)}</output>
+        </p>}
+      </div>
     </div>
   );
 }

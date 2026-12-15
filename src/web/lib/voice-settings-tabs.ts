@@ -62,7 +62,7 @@ export const SPOKEN_REPLIES_SECTIONS = [
     id: "playback",
     label: "Playback",
     description: "Whether replies are spoken, in which voice and how fast.",
-    anchors: ["voice/speech-speed", "voice/hold-during-calls"],
+    anchors: ["voice/speech-playback", "voice/speech-speed", "voice/hold-during-calls"],
     flags: [],
   },
   {

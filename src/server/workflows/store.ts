@@ -7,6 +7,7 @@ import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./reposito
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
+import { assertInspectorDispatch } from "./local-inspector-ledger.ts";
 import type { EvidenceRef, PersonaVerdict, WorkflowJudgeRepairPolicy, WorkflowRetentionMode, WorkflowRunEndedReason } from "@shared/workflow.ts";
 import { WORKFLOW_RUN_ENDED_REASONS } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
@@ -674,6 +675,8 @@ export const WORKFLOW_TABLES = [
   "workflow_submission_evidence_coverage",
   "workflow_submission_text_artifacts",
   "workflow_image_cleanup",
+  "workflow_inspector_operations",
+  "workflow_inspector_units",
 ] as const;
 
 export class WorkflowRowError extends Error {
@@ -3445,6 +3448,12 @@ const StoredPullRequestDraftSchema = z.union([
 ]);
 type StoredPullRequestDraft = z.infer<typeof StoredPullRequestDraftSchema>;
 export type PullRequestCandidateCheckout = z.infer<typeof PullRequestCandidateCheckoutSchema>;
+
+function inspectorAudit(row: Record<string, unknown>) {
+  const audit = RepositoryQueryAuditMetadataSchema.parse(JSON.parse(String(row.audit_json)));
+  if (audit.handles.length !== row.handles) throw new Error("Missing Inspector evidence handle");
+  return audit;
+}
 
 export class WorkflowStore {
   private compactionCursor?: FinishedRunCursor;
@@ -6351,6 +6360,10 @@ export class WorkflowStore {
         latestAttempts.set(attempt.nodeId, attempt);
       }
       const attempts = [...latestAttempts.values()];
+      const recoveryBinding = {
+        state: z.enum(WORKFLOW_BINDING_STATES).parse(row.binding_state),
+        sessionId: typeof row.session_id === "string" ? row.session_id : null,
+      };
       const activePersonaAttempts = attempts.filter((attempt) =>
         attempt.persona && ["queued", "running", "retry_wait"].includes(attempt.state));
       const activeSessionActionAttempts = attempts.filter((attempt) =>
@@ -6416,8 +6429,8 @@ export class WorkflowStore {
           status: run.status,
           phase: run.currentPhase,
           bindingId: run.bindingId,
-          bindingState: z.enum(WORKFLOW_BINDING_STATES).parse(row.binding_state),
-          sessionId: typeof row.session_id === "string" ? row.session_id : null,
+          bindingState: recoveryBinding.state,
+          sessionId: recoveryBinding.sessionId,
           external: (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(run.triggerSource)
             && externalOwnsReview(readDeliveryMode(row.binding_delivery_mode), run.currentPhase, row.latest_trigger_source === run.triggerSource),
           externalDecisionRefresh,
@@ -6439,6 +6452,10 @@ export class WorkflowStore {
           recoverableInspectorFeedback: this.recoverableInspectorFeedback(run) !== null,
           recoverableSessionAction: this.recoverableLostSessionAction(run) !== null,
           redeliverableSessionAction: this.recoverableRefusedSessionAction(run) !== null,
+          recheckablePullRequest: this.sessionActionPullRequestRecheck(run, {
+            submissionId: typeof row.latest_submission_id === "string" ? row.latest_submission_id : null,
+            attempts, binding: recoveryBinding,
+          })?.kind === "available",
         }),
         // `MAX(s.round)` and never a count of submissions: a repair round may now hold
         // several evidence segments, so counting rows would inflate the number the repair
@@ -9947,6 +9964,7 @@ export class WorkflowStore {
 
   startRepositoryWorkload(request: PersonaWorkloadRequest, local: boolean) {
     this.transact(db => {
+      assertInspectorDispatch(db, request);
       db.prepare(`INSERT INTO workflow_repository_workloads (id,attempt_id,digest,state,deadline)
         VALUES(?,?,?,'running',?)`).run(request.workloadId, request.attemptId, request.artifact.digest, request.deadline);
       if (local) db.prepare("INSERT INTO workflow_repository_local_owners(workload_id) VALUES(?)").run(request.workloadId);
@@ -9973,11 +9991,8 @@ export class WorkflowStore {
       if (prior !== undefined) throw new Error("Conflicting repository event");
       db.prepare(`INSERT INTO workflow_repository_events(workload_id,sequence,event_id,hash,kind,received_at)
         VALUES(?,?,?,?,?,?)`).run(id, event.sequence, event.eventId, hash, event.type, Date.now());
-      if (event.type === "terminal" && event.result.usage) {
-        db.prepare("UPDATE workflow_repository_workloads SET usage_json=? WHERE id=?").run(JSON.stringify(event.result.usage), id);
-        const cost = event.result.usage.total_cost_usd;
-        if (cost !== undefined && cost >= 0) db.prepare("UPDATE workflow_llm_calls SET cost_usd=? WHERE id=?").run(cost, id);
-      }
+      if (event.type === "terminal" && event.result.usage) this.recordRepositoryUsage(id, event.result.usage);
+      if (event.type === "persona_returned" && event.usage) this.recordRepositoryUsage(id, event.usage);
       if (event.type === "repository_query") {
         const audit = event.audit;
         if (audit.workloadId !== id || audit.attemptId !== request.attemptId || audit.snapshotDigest !== request.artifact.digest)
@@ -10006,11 +10021,43 @@ export class WorkflowStore {
     if (event.type !== "persona_returned" || event.workloadId !== request.workloadId || event.attemptId !== request.attemptId)
       throw new Error("Repository return identity mismatch");
     this.transact(db => {
-      db.prepare(`INSERT OR IGNORE INTO workflow_repository_events(workload_id,sequence,event_id,hash,kind,received_at)
+      const inserted = db.prepare(`INSERT OR IGNORE INTO workflow_repository_events(workload_id,sequence,event_id,hash,kind,received_at)
         SELECT ?,?,?,?,'persona_returned',? WHERE EXISTS (
           SELECT 1 FROM workflow_repository_workloads WHERE id=? AND attempt_id=?
         )`).run(request.workloadId, event.sequence, event.eventId, hash, Date.now(), request.workloadId, request.attemptId);
+      if (inserted.changes && event.usage) this.recordRepositoryUsage(request.workloadId, event.usage);
     });
+  }
+
+  private recordRepositoryUsage(id: string, usage: Record<string, number>) {
+    this.db.prepare("UPDATE workflow_repository_workloads SET usage_json=? WHERE id=?").run(JSON.stringify(usage), id);
+    const cost = usage.total_cost_usd;
+    if (cost !== undefined && cost >= 0) this.db.prepare("UPDATE workflow_llm_calls SET cost_usd=? WHERE id=?").run(cost, id);
+  }
+
+  inspectorAudits(id: string) {
+    const rows = this.db.prepare(`SELECT q.audit_json, (SELECT count(*) FROM workflow_repository_handles h
+      WHERE h.operation_id=q.operation_id) AS handles FROM workflow_repository_queries q WHERE workload_id=? ORDER BY id`).all(id);
+    return rows.map(inspectorAudit);
+  }
+
+  /** Recheck the journal in receipt order, holding only one bounded unit at a time. */
+  *inspectorAuditsByUnit(attempt: string) {
+    const rows = this.db.prepare(`SELECT u.ordinal, q.audit_json,
+        (SELECT count(*) FROM workflow_repository_handles h WHERE h.operation_id=q.operation_id) AS handles
+      FROM workflow_inspector_units u JOIN workflow_repository_queries q ON q.workload_id=u.call_id
+      WHERE u.attempt_id=? ORDER BY u.ordinal, q.id`).iterate(attempt);
+    let ordinal = 0;
+    let audits: ReturnType<typeof inspectorAudit>[] = [];
+    for (const row of rows) {
+      if (row.ordinal !== ordinal) {
+        if (audits.length) yield { ordinal, audits };
+        ordinal = Number(row.ordinal);
+        audits = [];
+      }
+      audits.push(inspectorAudit(row));
+    }
+    if (audits.length) yield { ordinal, audits };
   }
 
   verifyRepositoryCitations(id: string, refs: EvidenceRef[]) {
@@ -10870,6 +10917,24 @@ export class WorkflowStore {
             ORDER BY a.created_at ASC, a.id ASC`,
         ).all();
     return (rows as unknown[]).map(parseWorkflowNodeAttemptRow);
+  }
+
+  sessionActionPullRequestRecheck(
+    run: WorkflowRunMetadata,
+    options: { submissionId: string | null; attempts?: readonly WorkflowNodeAttempt[]; attemptId?: string;
+      binding?: Pick<WorkflowBinding, "state" | "sessionId"> },
+  ): { kind: "available"; attemptId: string } | { kind: "session_unavailable" } | null {
+    if (run.status !== "waiting_for_action" || run.currentPhase !== "session_action" || !options.submissionId) return null;
+    const attempt = (options.attempts ?? this.listAttempts(options.submissionId)).find(attempt =>
+      attempt.submissionId === options.submissionId
+      && (!options.attemptId || attempt.id === options.attemptId) && attempt.state === "waiting"
+      && attempt.sessionAction?.completion.kind === "pull_request"
+      && this.sessionActionState(attempt)?.wait === "awaiting_pull_request");
+    if (!attempt) return null;
+    const binding = options.binding ?? this.getBinding(run.bindingId);
+    return binding?.sessionId && binding.state === "active"
+      ? { kind: "available", attemptId: attempt.id }
+      : { kind: "session_unavailable" };
   }
 
   /**

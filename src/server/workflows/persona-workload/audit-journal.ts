@@ -3,6 +3,7 @@ import { open, readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import {
   RepositoryQueryAuditMetadataSchema,
+  repositoryAuditPolicy,
   type PersonaWorkloadRequest,
   type RepositoryQueryAuditMetadata,
 } from "@shared/repository-access.ts";
@@ -16,6 +17,7 @@ export async function openRepositoryAuditJournal(
   const file = await open(path, "r");
   const hash = createHash("sha256");
   const decoder = new StringDecoder("utf8");
+  const policy = repositoryAuditPolicy(request.budgets.attemptCalls, Boolean(request.inspectorUnit));
   const ids = new Set<string>();
   const handles: RepositoryQueryAuditMetadata["handles"] = [];
   let offset = 0,
@@ -51,7 +53,7 @@ export async function openRepositoryAuditJournal(
             record.attemptId !== request.attemptId ||
             record.snapshotDigest !== request.artifact.digest ||
             ids.has(record.operationId) ||
-            ids.size >= request.budgets.attemptCalls
+            !policy.accepts(ids.size, record)
           )
             throw Error("Audit identity or budget mismatch");
           ids.add(record.operationId);

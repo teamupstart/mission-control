@@ -46593,6 +46593,13 @@ button.vi { cursor: pointer; }
 .vp-heard .rh-scroll { max-height: 260px; overflow: auto; }
 .vp-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
 /* Recently heard needs the room: its words-heard column must not be squeezed. */
+.vp-setup { align-self: flex-start; overflow-wrap: anywhere; }
+.vp-setup h2 { margin: 0; font-size: 15px; color: var(--fg-strong); }
+.vp-setup .vp-coach, .vp-preferences { display: grid; justify-items: start; gap: 6px; padding: 16px; }
+.vp-setup .vp-coach p, .vp-preferences p { margin: 0; line-height: 1.5; }
+.vp-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.vp-requirement { font: 600 11px var(--mono); color: var(--working); }
+.vp-preferences { border-block: 1px solid var(--border-soft); color: var(--muted); }
 .vp-stage.is-heard-step { width: min(940px, 100%); }
 /* A note the operator must not miss: bold, in the skin's attention colour (each skin tunes it for text contrast). */
 .vp-loud { margin: 0; padding: 10px 14px; border-radius: 10px; border: 2px solid var(--attention); background: color-mix(in oklab, var(--attention) 8%, var(--panel)); color: var(--fg); font-size: 14px; line-height: 1.45; }

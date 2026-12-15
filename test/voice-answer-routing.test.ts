@@ -1408,7 +1408,10 @@ test("pick, choose and select answer like option, and fall back to a message whe
     assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["postgres"], text);
     await say("cancel");
   }
-  // Only a letter, number or ordinal makes a choice. Anything else is a message even beside an open question.
+  await say("Steve, select A B");
+  assert.deepEqual(answers(), [], "a radio question refuses a badge list");
+  assert.equal(cards.at(-1)?.detail, "No matching option.");
+  // Ordinary phrases stay messages even beside an open question.
   for (const [i, text] of ["pick a name for the branch", "select it", "pick up", "choose me", "pick us"].entries()) {
     await say("Steve, " + text, "pick-message-" + i);
     assert.deepEqual(answers(), [], text);
@@ -1471,6 +1474,32 @@ test("a checkbox question takes several badges, or several options from the mode
   await say("the server and the command line");
   assert.equal(decide.mock.calls[0]?.arguments[0]?.length, 3);
   assert.deepEqual(answers()[0]?.selections?.[0]?.selected, ["server", "cli"]);
+});
+
+test("spoken select commands match every subset of checkbox badges without the model", async t => {
+  mockCaptureClock(t);
+  applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: VOICE_CARD_FILL_FLAG, enabled: false }); });
+  const labels = ["Build", "Lint", "Typecheck", "Smoke"];
+  const q = reviews.create("sdk:Steve", "input", "Which checks?", "Which checks?", [{ id: "checks", question: "Which checks?",
+    multiSelect: true, allowOther: true, options: labels.map(label => ({ id: label, label })) }]);
+  await show([q.id]);
+  const decide = t.mock.method(model, "decide");
+  for (let mask = 1; mask < 2 ** labels.length; mask++) {
+    const badges = [..."ABCD"].filter((_, i) => (mask & (1 << i)) !== 0);
+    const selected = labels.filter((_, i) => (mask & (1 << i)) !== 0);
+    const phrase = "select " + badges.join(" ");
+    await say(phrase);
+    assert.deepEqual(answers()[0]?.selections, [{ decisionId: "checks", selected, other: null }], phrase);
+    await say("cancel");
+  }
+  await say("reply, choose D, B and D.");
+  assert.deepEqual(answers()[0]?.selections, [{ decisionId: "checks", selected: ["Smoke", "Lint"], other: null }]);
+  await say("cancel");
+  await say("select A E");
+  assert.equal(cards.at(-1)?.detail, "No matching option.");
+  assert.deepEqual(answers(), []);
+  assert.equal(decide.mock.callCount(), 0);
 });
 
 test("a checkbox question refuses letters past its options and keeps pending when the model fails", async t => {

@@ -238,8 +238,9 @@ form by mouse, keyboard or a separate “Choose form two”. Your words stay loc
 choose. Automatic highlighting never chooses between forms. Inside an editor, “Inbox”
 on its own still opens Inbox and surrounding dictation stays text.
 
-The selected questions, options and draft fields can go to the provider. Try “option B”
-or “first one A and C, second one B” for local shortcuts. You can dictate Other and plan
+The selected questions, options and draft fields can go to the provider. Try “option B”,
+“select A and C” on a checkbox question, or “first one A and C, second one B” on a plan for
+local shortcuts. You can dictate Other and plan
 notes, edit by hand and review highlighted choices. **Plan forms by voice** must be on
 for plans. Switching rows, snoozing, closing or losing focus ends the voice session.
 The next question needs a new “Inbox”. A desktop confirmation still requires the desktop.
@@ -3839,9 +3840,12 @@ With a question card open in the focused dashboard, say “Steve, option B” or
 agent without a spoken name. If several cards from one agent are open, focus the one you mean.
 Choice-only cards show an option example in the footer. Cards that accept text also show how to dictate it.
 A bare answer matches a unique option label first. “Option two” always selects the second option.
-“Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. They count
-only before a letter, number or ordinal, so “Steve, pick a name for the branch” stays a message. With no
+“Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. These
+verbs count before option letters, a number or an ordinal, so “Steve, pick a name for the branch” stays a message. With no
 open question, “Steve, pick B” goes to Steve as a message instead of showing a notice. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
+For checkbox questions, “select A B C D” or “choose B and D” checks exactly the named options
+without dictating into Other. Use “reply, select B and D” on the focused card, or omit “reply”
+when filling the card without a name is enabled.
 Other wording uses the option matcher. If the lookup fails, the card asks you to try again and the question stays pending.
 Asking for an unavailable option or a recommendation without a single recommended choice
 shows “No matching option.” The Other field stays as you left it and no countdown starts.

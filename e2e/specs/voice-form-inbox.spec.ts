@@ -135,6 +135,65 @@ test("keyboard selection, local multi-select correction, Other and typed notes s
   expect(posts).toHaveLength(1);
 });
 
+test("spoken select commands apply locally to the Inbox checkbox draft", async ({ dashboard: page, daemon }) => {
+  const session = await runningAgent(page, daemon, "Luna");
+  const title = "Which checks should run?";
+  const options = ["Build", "Lint", "Typecheck", "Smoke"];
+  const id = await ask(daemon, session, title, { decisions: [{ id: "checks", question: title, multiSelect: true,
+    allowOther: true, options: options.map(label => ({ id: label, label })) }] });
+  const { dialog, say, status } = await start(page, daemon);
+
+  await say("Inbox select A B C D");
+  await expectContentClearsBorder(dialog);
+  await expect(status).toContainText("Local shortcut");
+  for (const label of options) await expect(dialog.getByRole("checkbox", { name: new RegExp(label) })).toBeChecked();
+
+  await say("select D and B");
+  for (const label of options) {
+    await expect(dialog.getByRole("checkbox", { name: new RegExp(label) })).toBeChecked({ checked: label === "Lint" || label === "Smoke" });
+  }
+  await expect(dialog.getByRole("textbox", { name: /Other answer or context/ })).toHaveValue("");
+  expect(formTurns(daemon)).toHaveLength(0);
+  expect((await review(daemon, id)).status).toBe("pending");
+  await capture(dialog, "checkbox-question-shortcut");
+
+  const sent = resolved(page, id);
+  await say("submit");
+  const response = await sent;
+  expect(response.ok(), await response.text()).toBe(true);
+  expect((await review(daemon, id)).selections).toEqual([{ decisionId: "checks", selected: ["Lint", "Smoke"], other: null }]);
+});
+
+test("an unavailable badge in a spoken Inbox checkbox command leaves the draft unchanged", async ({ dashboard: page, daemon }) => {
+  const session = await runningAgent(page, daemon, "Luna");
+  const title = "Which checks should run?";
+  const options = ["Build", "Lint", "Typecheck", "Smoke"];
+  const id = await ask(daemon, session, title, { decisions: [{ id: "checks", question: title, multiSelect: true,
+    allowOther: true, options: options.map(label => ({ id: label, label })) }] });
+  const { dialog, say, status } = await start(page, daemon);
+  await say("Inbox select B D");
+  await expectContentClearsBorder(dialog);
+  const group = dialog.getByRole("group", { name: title });
+  const lint = group.getByRole("checkbox", { name: /Lint/ });
+  await expect(lint).toBeChecked();
+  await expect(group.getByRole("checkbox", { name: /Smoke/ })).toBeChecked();
+  const other = group.getByRole("textbox", { name: /Other answer or context/ });
+  await other.fill("Run on the release branch");
+  await lint.focus();
+
+  await say("select A E");
+  await expect(status).toContainText("Local shortcut");
+  await expect(status).toContainText("Check the highlighted answer before sending.");
+  await expect(group).toHaveAttribute("data-voice-unsure", "true");
+  for (const label of options) {
+    await expect(group.getByRole("checkbox", { name: new RegExp(label) })).toBeChecked({ checked: label === "Lint" || label === "Smoke" });
+  }
+  await expect(other).toHaveValue("Run on the release branch");
+  expect(formTurns(daemon)).toHaveLength(0);
+  expect((await review(daemon, id)).status).toBe("pending");
+  await capture(dialog, "checkbox-question-unavailable-badge");
+});
+
 test("a local badge correction keeps the withdrawn preview out of the next provider turn", async ({ dashboard: page, daemon }) => {
   const session = await runningAgent(page, daemon, "Luna");
   const id = await ask(daemon, session, "Storage plan", { kind: "plan-decisions", decisions: [

@@ -203,6 +203,10 @@ test("launch context: read under the transcript's rule, standing instructions fr
 
   // The task-id route follows the global inbox too; the worker-id route below keeps its narrow rule.
   assert.equal((await get("/dispatch/tasks/lc-theirs/launch-context?session=" + h.sessionId)).status, 200);
+  // The paired assertion: the same cross-repository task is 200 by task id and 403 by worker id (the narrow rule).
+  const narrow = await get("/dispatch/workers/w-lc-theirs/launch-context?session=" + h.sessionId);
+  assert.equal(narrow.status, 403);
+  assert.equal(((await narrow.json()) as { code: string }).code, "not_dispatched_by_caller");
   assert.equal((await get("/dispatch/tasks/lc-nope/launch-context?session=" + h.sessionId)).status, 404);
   assert.equal((await get("/dispatch/tasks/lc-gone/launch-context?session=" + h.sessionId)).status, 409);
   assert.equal((await get("/dispatch/tasks/lc-mine/launch-context")).status, 400);
@@ -389,6 +393,52 @@ test("send: a home session messages a dashboard task and another repository's mc
   }
   // A worker is still refused as a home session.
   assert.equal((await sdkPost("/dispatch/tasks/sa-theirs/send", { sessionId: "sdk:sa-theirs", text: "x" })).status, 403);
+});
+
+test("canMessage is false in the transcript and the inbox when the session cannot take a message, and send answers 409", async () => {
+  const h = await homeIn("mute");
+  const other = await homeIn("mute-other");
+  addTask({ id: "mu-theirs", status: "running", kind: "ship", repoRoot: other.repo, sessionId: liveSession("w-mu-theirs") }, { surface: "home-session", repo: other.repo });
+  const inboxItem = async () => HomeDispatchInboxSchema.parse(await (await get("/dispatch/inbox?session=" + h.sessionId)).json()).items.find((i) => i.taskId === "mu-theirs");
+  const transcript = async () => HomeDispatchTranscriptSchema.parse(await (await get("/dispatch/tasks/mu-theirs/transcript?session=" + h.sessionId)).json());
+  assert.equal((await inboxItem())?.canMessage, true);
+  assert.equal((await transcript()).canMessage, true);
+  // Its terminal goes away: the session still exists and is followable, but cannot take a message.
+  discovered.find((d) => d.syntheticId === "w-mu-theirs")!.terminals = [];
+  registry.applyDiscovery(discovered);
+  const read = await get("/dispatch/tasks/mu-theirs/transcript?session=" + h.sessionId);
+  assert.equal(read.status, 200, "still followable");
+  assert.equal(HomeDispatchTranscriptSchema.parse(await read.json()).canMessage, false);
+  assert.equal((await inboxItem())?.canMessage, false, "the inbox agrees");
+  assert.equal((await post("/dispatch/tasks/mu-theirs/send", { sessionId: h.sessionId, text: "hi" })).status, 409);
+});
+
+test("the pane's visibility window decides what a home session may follow, on every task-id route", async () => {
+  const h = await homeIn("window");
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const task = (id: string, status: "done" | "failed", ageMs: number) =>
+    addTask({ id, status, kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-" + id), completedAt: now - ageMs, updatedAt: now - ageMs }, null);
+  task("win-done-in", "done", 7 * day - 60 * 60 * 1000);
+  task("win-done-out", "done", 7 * day + 60 * 60 * 1000);
+  task("win-failed-in", "failed", day - 60 * 60 * 1000);
+  task("win-failed-out", "failed", day + 60 * 60 * 1000);
+  const route = (id: string, tail: string) => get("/dispatch/tasks/" + id + "/" + tail + "?session=" + h.sessionId);
+  for (const id of ["win-done-in", "win-failed-in"]) {
+    assert.equal((await route(id, "transcript")).status, 200, id + " transcript");
+    assert.equal((await route(id, "launch-context")).status, 200, id + " launch-context");
+    const stream = await route(id, "transcript/stream");
+    assert.equal(stream.status, 200, id + " stream");
+    await stream.body?.cancel();
+  }
+  for (const id of ["win-done-out", "win-failed-out"]) {
+    for (const tail of ["transcript", "transcript/stream", "launch-context"]) {
+      const res = await route(id, tail);
+      assert.equal(res.status, 403, id + " " + tail);
+      assert.equal(await errorOf(res), "this task is not listed in the inbox pane");
+    }
+    assert.equal((await post("/dispatch/tasks/" + id + "/send", { sessionId: h.sessionId, text: "hi" })).status, 403, id + " send");
+  }
 });
 
 test("send: a driver that refuses is a 409 with its words, and nothing is claimed delivered", async () => {

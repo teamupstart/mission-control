@@ -3,7 +3,7 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import { STATE_GLYPH, span, spansText, type PaneRole, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain } from "../../mod/pane/text.ts";
-import { PENDING_LABEL, autopilotOn, dotted, durationLabel } from "./inbox-model.ts";
+import { PENDING_LABEL, autopilotOn, dotted, durationLabel, hasRunnableFix } from "./inbox-model.ts";
 
 /**
  * One inbox row as a bordered card: a heading the person presses to follow it, then a few lines of
@@ -113,18 +113,32 @@ export function stageBar(stages: readonly HomeDispatchStage[], index: number | n
  * The repair rounds a run has used against the most it may: one dot a round, filled as each is
  * spent, as the dashboard's round meter counts them. Null when the run allows none.
  */
-export function roundsLine(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "step" | "of">): PaneSpan[] | null {
+export function roundsLine(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "step" | "of"> & Partial<Pick<NonNullable<HomeDispatchInboxItem["run"]>, "fixes" | "status">>, fixAware = false): PaneSpan[] | null {
   if (!run.of || run.of <= 0) return null;
   const used = Math.min(run.of, Math.max(0, run.step ?? 0));
   const spent = used >= run.of;
+  // A spent budget asks for attention only when the card offers a fix to run. A run that has ended
+  // says how it ended instead, and a run with nothing to run here has nothing to warn about.
+  // Without the headless-mode flag's fixes (`fixAware` false) the line is what it always was: a spent
+  // budget is always the warning, and no result is named.
+  const warn = spent && (fixAware ? hasRunnableFix(run) : true);
+  const ended = fixAware && spent && run.status !== undefined ? ENDED_RUN[run.status] : undefined;
   return [
     span("rounds ", "meta"),
-    span("●".repeat(used), spent ? "waiting" : "running"),
+    span("●".repeat(used), warn ? "waiting" : spent ? "meta" : "running"),
     span("○".repeat(run.of - used), "meta"),
-    span(` R${used}/${run.of}`, spent ? "waiting" : "meta"),
-    ...(spent ? [span(" · no repairs left", "waiting")] : []),
+    span(` R${used}/${run.of}`, warn ? "waiting" : "meta"),
+    ...(warn ? [span(" · no repairs left", "waiting")] : []),
+    ...(ended ? [span(` · ${ended.word}`, ended.role)] : []),
   ];
 }
+
+/** The result an ended run shows in place of a repairs warning. */
+const ENDED_RUN: Readonly<Partial<Record<NonNullable<HomeDispatchInboxItem["run"]>["status"], { word: string; role: PaneRole }>>> = {
+  completed: { word: "completed", role: "ready" },
+  failed: { word: "failed", role: "blocked" },
+  cancelled: { word: "cancelled", role: "meta" },
+};
 
 /**
  * The workflow line when there is no stage list to draw (an older daemon, an Inspector-only round, a
@@ -238,7 +252,7 @@ const elsewhere = (row: { inThisRepo?: boolean; repoName?: string | null }): str
  * An active session: task type, model and time running, then its workflow's stages and rounds, then
  * its pull request and what failed.
  */
-export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number): InboxCard {
+export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number, fixAware = false): InboxCard {
   const columns = cardColumns(paneColumns);
   const facts = dotted([
     TASK_KIND_INFO[item.kind].label,
@@ -247,7 +261,7 @@ export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number): I
     elsewhere(item),
   ]);
   const workflow = workflowLine(item, columns);
-  const rounds = item.run ? roundsLine(item.run) : null;
+  const rounds = item.run ? roundsLine(item.run, fixAware) : null;
   const prFailures = prFailuresLine(item, columns);
   return {
     key: `session:${item.taskId}`,
@@ -294,16 +308,18 @@ export function waitingOn(item: HomeDispatchInboxItem): PaneSpan {
 export const QUESTION_LINES = 2;
 
 /** Something that waits on the person: how long it has waited, on what, and the question itself. */
-export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, now: number): InboxCard {
+export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, now: number, fixAware = false): InboxCard {
   const columns = cardColumns(paneColumns);
   const waited = now > item.changedAt ? `waited ${durationLabel(now - item.changedAt)}` : null;
   const question = item.pending?.question ?? item.pending?.summary ?? null;
   const facts = [span(dotted([waited, elsewhere(item)]), "meta"), ...(waited || elsewhere(item) ? [span(" · ", "meta")] : []), waitingOn(item)];
+  // A run blocked on its budget shows its rounds, so the fixes under the card read against them.
+  const rounds = fixAware && item.run ? roundsLine(item.run, true) : null;
   return {
     key: `needs:${item.taskId}`,
     label: `${plain(item.title)}, needs you`,
     heading: heading(glyphFor("waiting"), item.title, columns),
-    lines: [facts, ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
+    lines: [facts, ...(rounds ? [rounds] : []), ...(question ? [[span(clip(plain(question), columns * QUESTION_LINES), "plain")]] : [])],
     attention: true,
     follow: { taskId: item.taskId, title: item.title },
   };

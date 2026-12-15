@@ -10,12 +10,13 @@ import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
-import { VoiceFormExchange } from "@shared/voice-form-targets.ts";
+import { settingsLookup } from "@shared/voice-form-navigation.ts";
+import { settingsForm, VoiceFormExchange } from "@shared/voice-form-targets.ts";
 import { VoiceFormOwner } from "./form-owner.ts";
 import { voiceFormConversations } from "./form-conversation.ts";
 import { VoiceHeardLog } from "./heard-log.ts";
 import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
-import { defaultVoiceDecider, type VoiceDecider } from "./decide.ts";
+import { defaultVoiceDecider, voiceModelRoutingAllowed, type VoiceDecider } from "./decide.ts";
 import { decisionKeyAvailability, decisionKeyRevisions, removeDecisionKey, saveDecisionKey, savedDecisionKeys } from "./decision-key.ts";
 import {
   VoiceDecisionKeyProviderSchema,
@@ -67,7 +68,8 @@ import {
 } from "@shared/voice.ts";
 import { getTask } from "../db.ts";
 import { checkToken } from "../auth.ts";
-import { disabledFeatureResponse, featureEnabled, requireFeature } from "../feature-flags/index.ts";
+import { disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "../feature-flags/index.ts";
+import { settingsControls } from "@shared/settings-controls.ts";
 import { parseBody } from "../http-body.ts";
 import { VoicePracticeUtteranceSchema } from "@shared/voice-practice.ts";
 import { randomUUID } from "node:crypto";
@@ -374,12 +376,13 @@ export function registerVoiceRoutes(
   app.post("/api/voice/speech/model/download", gate, download(speechModels));
   app.delete("/api/voice/speech/model/download", gate, async c => c.json({ model: await speechModels.cancel() }));
 
-  const keyReport = (availability: VoiceKeyAvailability) => voiceDecisionKeyReport(getVoiceConfig(), availability);
+  const keyReport = (availability: VoiceKeyAvailability, config = getVoiceConfig()) =>
+    voiceDecisionKeyReport(config, availability, voiceModelRoutingAllowed());
   app.get("/api/voice/decision-key", gate, (c) => {
     c.header("Cache-Control", "no-store");
     const saved = savedDecisionKeys();
     const config = getVoiceConfig();
-    const report = voiceDecisionKeyReport(config, decisionKeyAvailability(saved ?? {}, process.env));
+    const report = keyReport(decisionKeyAvailability(saved ?? {}, process.env), config);
     return c.json({
       ...report,
       ...(saved === null && { savedKeysUnavailable: true }),
@@ -733,6 +736,7 @@ export function registerVoiceUtteranceRoutes(
     const owner = router.formOwner = new VoiceFormOwner({
       enabled: () => enabled() && !["off", "unavailable", "muted"].includes(voiceStateStore.state().mode),
       current: () => router.openCards.current,
+      lookups: new Map([[settingsForm.id, settingsLookup(() => settingsControls(getFeatureFlagsConfig()))]]),
       review: id => router.inboxReview(id),
       reserveReview: id => router.reserveReview(id),
       protected: (text, openingForm) => router.formSpeechProtected(text, openingForm),

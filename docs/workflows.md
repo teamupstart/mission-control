@@ -19,7 +19,7 @@ submissions, deliveries, and current recovery options. Inspect that state before
 If the serialized result would fill the MCP stdio buffer, the tool returns
 `workflow_run_detail_too_large` and the connection stays open. Open the run in the Mission Control
 dashboard for its full detail and recovery actions. With the
-[recovery preview](#recovery-from-a-session-preview) on, a stopped run's detail also carries
+[recovery flag](#recovery-from-a-session) on, a stopped run's detail also carries
 `recoveryChoices`, and the fallback keeps them.
 Command attempts in that detail carry bounded artifact descriptors, never full output bodies.
 Read one stream with
@@ -72,7 +72,7 @@ and `parameters` using the dashboard's existing request body schema:
 
 | Actions | Target | Additional parameters |
 | --- | --- | --- |
-| `grant-rounds` | `runId` | `rounds` |
+| `grant-rounds` | `runId` | `rounds`; with `headless-mode` on only the operator's pick runs it, see [Recovery from a session](#recovery-from-a-session) |
 | `cancel`, `prepare-pr` | `runId` | None |
 | `recheck-inspector` | `runId` | Optional `recoverStaleGrant` for [legacy grant recovery](#legacy-inspector-grant-recovery) |
 | `retry` | `runId` | Optional `nodeAttemptId` |
@@ -640,6 +640,14 @@ no drag handle, no member list, no graph edge and no delete, it is marked `Fixed
 switches are the ones in the settings rail. End is still where the graph succeeds; GitHub Inspector
 claims that success afterwards. A workflow whose final gate is None shows no footer at all.
 
+### Evidence preflight
+
+In **Workflow settings**, choose **Evidence preflight** for a custom draft. **Off** keeps
+evidence gaps advisory. **Criterion mapped** pauses review for missing required evidence
+before a Persona or Check runs. The choice autosaves in both Pipeline and Graph. Publish
+to apply it to a new version. Earlier versions and their bindings keep their original policy.
+To change this setting on a built-in, duplicate it first. Restore an archived workflow to edit it.
+
 ### Per-node provider and model
 
 A Persona carries a *recommended* provider and model. A workflow can override that pair for
@@ -849,9 +857,18 @@ checkout's Git HEAD and content tree. If either
 changes before a fresh review, stage a corrected candidate or reaffirm the same candidate under
 its original writing pin. The candidate and its checkout proof are saved together. Preflight
 validates the writing pin and assesses the exact title,
-body, and planned comment against the pinned instructions and task and repository requirements
-before Persona review. This content check runs even when all evidence claims map directly.
-Preflight reports draft changes needed for another review. If assessment is unavailable, an
+body, and planned comment against the pinned instructions, task-scoped operator decisions,
+session transcript, and repository requirements before Persona review. This content check runs
+even when all evidence claims map directly. When Preflight returns `needs_changes`, the run
+parks in `waiting_for_session` (`pull_request_draft_preflight`) rather than `capture_error`,
+delivers the actionable findings directly to the owning session, preserves and reuses eligible
+registered screenshots and evidence across same-round segments without spending a Persona repair
+round, and automatically recaptures and reruns Preflight once the session revises the staged
+draft, registers supporting evidence, or submits structured `contestations` for unsupported
+findings. Automatic Preflight repairs are bounded to 3 attempts; if unresolved after the retry
+limit, the run escalates to `blocked` (`pull_request_draft_preflight_exhausted`) with the latest
+findings and any author contestations. Genuine capture failures such as missing staged drafts,
+pin mismatches, or an unavailable assessment model remain distinct in `capture_error`, and an
 unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
 checkout needs no publication even if the author staged a candidate. An action with Pull Request
 completion asks the session to acknowledge the no-change result. Custom actions with a different
@@ -1462,8 +1479,9 @@ When the same run moves between sessions, both reviewers receive eligible answer
 after the original freeze while the answering session was attached. Returning to a session
 keeps its earlier attached answers and excludes answers from the gap.
 
-If a conflict surfaces without a pending question, enable the **Workflow decision recording**
-preview and open the affected active run in the Mission Control desktop app. In **Intent**,
+If a conflict surfaces without a pending question, open the affected active run in the Mission
+Control desktop app. **Workflow decision recording** (`workflow-decision-recording`) is on by
+default; an operator who switched it off turns it on again under **Settings > Feature flags > Advanced**. In **Intent**,
 enter the decision and click **Record decision**. The app's
 own daemon verifies the click for the exact decision and run before writing it to the run history.
 A fresh resubmission applies the decision even when the checkout has stayed the same. Recording
@@ -2007,14 +2025,15 @@ refusal. The daemon retries the same frozen input after progressive delays of 1,
 then at most 60 seconds, without consuming the correction budget. A restart preserves the window
 and pending retry. When the window ends, the run pauses in `infrastructure_error`; an explicit
 infrastructure retry starts a new bounded operation. Provider token or quota exhaustion instead
-pauses immediately in `provider_token_exhausted` and shows the error to the operator. With **Workflow Persona model fallback** enabled in
-**Settings > Feature flags**, a Claude account usage limit starts a fresh Codex Persona review
+pauses immediately in `provider_token_exhausted` and shows the error to the operator. With **Workflow Persona model fallback**
+(`workflow-persona-model-fallback`, on by default; switch it off under **Settings > Feature flags > Advanced**),
+a Claude account usage limit starts a fresh Codex Persona review
 with the same submission evidence. Codex uses its configured Persona model resolution and
 provider-default effort. Each attempt records its actual provider and model. A context limit
-still pauses the review, as does a usage limit on Codex. Enabling the preview or starting
-the daemon with it enabled also resumes submissions blocked by a confirmed Claude quota
-failure, including older runs whose provider retry window expired. **Enable all feature flags**
-includes this preview. An explicit off choice for Workflow Persona model fallback takes precedence. Local CLI
+still pauses the review, as does a usage limit on Codex. Switching the flag on or starting
+the daemon with it on also resumes submissions blocked by a confirmed Claude quota
+failure, including older runs whose provider retry window expired. An explicit off choice for
+Workflow Persona model fallback takes precedence over the default and over **Enable all feature flags**. Local CLI
 timeouts, process failures, parse errors, and contract violations keep their existing bounded
 policy. Rejected responses remain inspectable on the attempt. When the 64,000-byte
 retention limit clips a first rejected reply, the engine saves its fitted correction with
@@ -3063,12 +3082,14 @@ its Shipping veto and CodeRabbit follow-up keeps waiting for it. The list is
 `WORKFLOW_FOLLOWUP_RELEASE_PHASES` in `src/shared/workflow.ts`, and it is an allowlist: every
 other blocked phase, including one added later, keeps holding the follow-through.
 
-### Recovery from a session (preview)
+### Recovery from a session
 
 With **Workflow recovery from sessions** (`workflow-session-recovery`) on, a run that stops and
 offers at least one recovery move is handled where its session is, not only in the dashboard. The
-flag is a preview and off by default. With it off no note is sent and `get_workflow_run` adds no
-field.
+flag is on by default; switch it off under **Settings > Feature flags > Advanced**. With it off no
+note is sent and `get_workflow_run` adds no field. A run that is published again after its stop
+was announced, or while no session outbox exists, is not read again for the note, so a sweep over
+a blocked run never opens its submission payloads for nothing.
 
 1. **The note.** When a run owned by a live session becomes blocked, including a spent repair
    budget, the daemon queues one hidden note to that session. It names the run and says where the
@@ -3107,7 +3128,44 @@ session with **Control other sessions**) is given `recoveryChoices`; a read-only
 without them.
 
 The session never invents a move: it can only run the request a choice carries. What each move
-does server-side, permissions and the set of moves are unchanged.
+does server-side and the set of moves are unchanged.
+
+**Repair round grants are the operator's (`headless-mode`).** With `headless-mode` on, the daemon
+refuses `grant-rounds` from `trigger_workflow_action` unless the operator chose that grant, whether
+the session owns the run or controls it through **Control other sessions**. The refusal (403,
+`grant_operator_only`) changes no budget and tells the agent to ask with `recoveryChoices.ask` or
+leave the run blocked for the operator's inbox. The grant runs only when an answered recovery
+question, answered by the operator and not by another session, picked the grant's label, the
+card is the daemon's own wording of the offer the run makes now (`recoveryChoices.ask` as
+`request_input` builds it, word for word, so an agent cannot word a card that shows the operator
+a different run or count), and the request is exactly the one the choice carries, count included. An
+answer to an earlier stop, or a different `rounds`, is refused; a retry of a grant the run already
+recorded still replays. This needs the recovery preview above, since without it no question names
+an offer. The dashboard, the inbox pane and confirmed chat grant as before, and every other action
+a session may run is unchanged. With `headless-mode` off, a session's grant behaves as it always
+did.
+
+### Recovery from a headless client
+
+With `headless-mode` on, a run that is **blocked** also lists its fixes in the headless inbox, and
+a registered home session can run one through the daemon's `POST /dispatch/workflow-fixes`, so a
+run can be unblocked without the desktop app. The pane control for it ships separately. This needs no
+preview of its own and does not depend on the session recovery preview above. The offer is the
+same one: `recoveryChoicesFor` (`src/shared/workflow-recovery-moves.ts`) builds it for the
+dashboard's Runs page, for `get_workflow_run` and for the inbox, so the labels, explanations,
+order, main fix and confirmation text are identical on every surface. Running, completed,
+cancelled, failed and replaced runs list no fixes, and the daemon does not read their detail to
+find out.
+
+A fix a headless client can run is a typed recovery move, run through the dashboard's own route in
+process, so it has exactly the dashboard's effect and the dashboard's idempotency. A move that
+needs the dashboard (a fresh capture with an image evidence packet, or skipping a judge) is listed
+with the plain reason and cannot be run here. See
+[the headless inbox](headless-mode.md#running-a-workflow-fix) for the request and its refusals.
+
+A fix run from a headless client leaves a `headless_fix_run` event in the run's history with the
+fix, the calling session, the surface (`headless`) and, for a grant, the rounds it added, beside
+the dashboard's own event for the move (`repair_rounds_granted` for a grant).
 
 ### One run, one lifecycle state
 
@@ -3162,7 +3220,7 @@ those runs to `inspector_disabled`, where both routes find them again.
 
 ### Live repair delivery and Foreman completion
 
-With the [ensemble Live review preview](ensembles.md#the-workflow-handoff), confirming a winner
+With [Live review for ensemble winners](ensembles.md#the-workflow-handoff) (on by default), confirming a winner
 starts the pinned workflow on that session. Ensemble supplies the first clean commit. Subsequent
 Live repair submissions use the current checkout and the workflow's normal trigger. Foreman
 Complete advances the existing run after repairs. The original commit stays in round one's history.
@@ -4020,7 +4078,9 @@ Runs whose bound session is no longer available stay on the Runs page.
 
 ## Give a Persona read access to the submitted checkout
 
-Enable **Persona repository access** in Settings under Feature Flags. In Library, open the
+**Persona repository access** (`persona-repository-access`) is on by default; it is listed under
+**Settings > Feature flags > Advanced**. It grants nothing by itself: every Persona starts at **No
+repository access** until you choose otherwise. In Library, open the
 Persona, choose **Read-only repository access**, and save the setting. Publish your workflow
 and bind the new version to use it. New and duplicated Personas default to **No repository
 access**, including copies saved during an edit conflict. Grant read access to the copy if

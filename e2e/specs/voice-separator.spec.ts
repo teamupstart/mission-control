@@ -7,6 +7,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 import { beListener, enableVoice, say } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 
 const EXAMPLE = "Steve, check the build, bagel, Carol, give me a report on the status of some project";
 
@@ -133,10 +134,14 @@ test("a refusal that arrives while a newer separator draft is being typed leaves
   const field = page.getByRole("textbox", { name: "Separator word" });
   await expect(field).toHaveValue("bagel");
   const held = Promise.withResolvers<Route>();
+  // Hold the first PUT only. A `times: 1` route would also be spent by a config GET the dashboard
+  // issues after this point (a slow first read, or the refetch after a settings revision), and the
+  // PUT would then reach the daemon unheld, so the wait below would never end.
+  let puts = 0;
   await page.route("**/api/voice/config", async route => {
-    if (route.request().method() !== "PUT") return route.continue();
+    if (route.request().method() !== "PUT" || ++puts > 1) return route.continue();
     return held.resolve(route);
-  }, { times: 1 });
+  });
   await field.fill("waffle");
   await field.press("Enter");
   const first = await held.promise;
@@ -195,7 +200,7 @@ test("turning Voice off ends a separated capture whose later message was waiting
     await expect(pending(page, "Carol")).toHaveCount(0);
 
     // The operator turns Voice off, which clears every pending action, and back on.
-    await page.goto(daemon.baseURL + "/#/settings/feature-flags");
+    await openFeatureFlagsAdvanced(page, daemon.baseURL);
     const toggle = page.getByRole("button", { name: /^Voice addressing:/ });
     await toggle.click();
     await expect(toggle).toHaveAccessibleName("Voice addressing: off");

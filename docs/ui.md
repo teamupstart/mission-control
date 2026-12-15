@@ -395,10 +395,10 @@ exactly as it found it. The chord is rebindable like every other shortcut
 (**Settings → Keyboard**); the search box at the top of the Settings rail opens the same
 palette, and shows the current chord as its hint.
 
-With the `inbox-title-bar` preview on, **Settings → Inbox** lists one checkbox per kind of inbox
+With the `inbox-title-bar` flag on (the default), **Settings → Inbox** lists one checkbox per kind of inbox
 row, each findable here by name and flippable from its row. See
 [Settings: Inbox](skills-and-settings.md#settings) and
-[Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview).
+[Inbox categories](attention-and-alerts.md#inbox-categories).
 
 Results are grouped by what pressing <kbd>Enter</kbd> will *do*, and every row wears a **kind
 chip** and a second line saying what the thing is, or what it is doing right now:
@@ -546,12 +546,11 @@ may have announced the tour meanwhile.
 It can only make a tour owed again, never mark one as seen, and a different browser does not
 see it.
 
-A tour whose entry needs a preview is offered only while that preview is on: **Practice voice**
-needs voice (`availableTourEntries` in `src/web/tour/entries.ts`), and the picker, the palette and
-Settings all list it from that one rule. Its announcement stays owed while voice is off, so the
-first picker opening with voice on makes it. The automatic opening also waits for the event
-stream's first snapshot, which carries the flags: deciding before it would read such a tour as
-unavailable and settle without announcing it.
+**Practice voice** appears in the picker, palette and Settings only when Voice is on
+(`availableTourEntries` in `src/web/tour/entries.ts`). While Voice is off, the announcement
+stays due until the first picker opening with Voice on. When a pending announcement depends on
+a feature flag, the startup picker waits for the first event stream snapshot. This lets it
+honor saved choices before it features a tour or records any announcements as seen.
 
 **Dismiss**, the close button, Escape, or the backdrop closes the picker for the current
 document. Refocusing, navigating, or reconnecting does not reopen it. **Browse tours** in
@@ -1534,7 +1533,7 @@ in Board and Console.
 **Settings → Display → Board card → Call sign** chooses how a session card shows the name voice
 answers to while Always-on is listening or the Push-to-talk shortcut is held: **Subtitle line** (the default), **Trailing badge**,
 **Leading chip**, **Edge tab** or **Off**. The card keeps the session's title in every style. It is
-offered while the Voice addressing preview is on, and a second preview card redraws as you pick.
+offered while the Voice addressing flag is on, and a second preview card redraws as you pick.
 See [Call signs on cards](voice.md#call-signs-on-cards). The attention inbox does not follow this
 choice: its rows and headers name the session and draw the call sign beside it in one fixed
 layout, described in [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
@@ -2212,7 +2211,7 @@ names the layouts where a shortcut's target exists:
 | <kbd>⌘</kbd><kbd>K</kbd> | Open [the palette](#the-palette-k) over workflows, runs, ensembles, Personas, actions, missions, live residents and settings - it opens where you are and never navigates to open; press again to close | Anywhere |
 | <kbd>⇧</kbd><kbd>F10</kbd> or the Menu key | Open the [context menu](#context-menus) for the focused item or text field | Anywhere |
 | <kbd>e</kbd> | Open the [attention inbox](attention-and-alerts.md) from the Board when **to answer** is shown. From an open conversation, start at its first pending question in the inbox, or open the inbox at the top if that conversation has no question there. When the inbox shortcut is unavailable, the key still reaches the session review queue or a resident in the drawer that needs you. | Board with items to answer, a conversation with inbox items available, or a session or resident waiting for input |
-| <kbd>i</kbd> | Open or close the [Inbox](attention-and-alerts.md#inbox-in-the-title-bar-preview). From a conversation it opens on that session's first pending item, or at the top row if it has none. Does nothing while you type or while another dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, with the `inbox-title-bar` preview on |
+| <kbd>i</kbd> | Open or close the [Inbox](attention-and-alerts.md#inbox-in-the-title-bar). From a conversation it opens on that session's first pending item, or at the top row if it has none. Does nothing while you type or while another dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, while the `inbox-title-bar` flag is on (the default) |
 | <kbd>Shift+C</kbd> | Open or close the [Copilot console](copilot.md#the-console), with the caret in its message box; <kbd>Esc</kbd> inside it closes it and puts focus back. Does nothing while you type, while renaming or while a dialog is open. Rebind it in **Settings → Keyboard** | Anywhere, with the `copilot` preview on |
 | <kbd>J</kbd> / <kbd>↓</kbd>, <kbd>K</kbd> / <kbd>↑</kbd> | Open the next or previous row of the [attention inbox](attention-and-alerts.md). Works from the tabs, the list, the pane and the Close button, and focus follows to the selected row; not while you type, with a modifier held, or in a control that uses the arrows itself | The open attention inbox |
 | <kbd>v</kbd> | On the **Board** overview, show the selected card's full workflow or collapse it back to the active-rung preview. This is the keyboard equivalent of **Show full workflow** / **Collapse workflow** and never opens Conversation or another session-detail tab. Unclaimed while **Workflow details** is unchecked, which is how it ships - there is no disclosure to drive | Selected Board card with a workflow, with **Workflow details** on |
@@ -2369,6 +2368,12 @@ instead.
 ## Voice in the dashboard
 
 With Voice addressing enabled, the bottom status line shows the live mode. Settings > Voice lets you record a system-wide mute hotkey and enable Auto-mute on calls. If macOS refuses a shortcut, the warning names the previous shortcut that still works. If no shortcut was registered, the warning reads “No hotkey is in force.” Hold the shortcut during call auto-mute to talk. Under **Spoken replies**, the Voice picker names the voice that will speak or explains how to enable playback. Play sample auditions that voice. Selecting a Mission Control voice or pressing Download fetches the shared voice model. The panel also offers four additional indicator styles, previews of all four active modes, and the Recently heard diagnostics. Each indicator controls the same daemon mute state across windows. See [Voice](voice.md).
+
+### Inbox voice hint placement
+
+On Inbox question and plan cards, voice hints appear below the action buttons. The Voice guide covers
+[answering questions](voice.md#answer-a-question-by-voice) and
+[filling out plans](voice.md#fill-a-plan-form-by-voice).
 
 ### Voice confirmation cards
 

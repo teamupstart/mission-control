@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
-import { ENV_FILE_LIMIT_BYTES, isEnvFileName, provisionEnvFiles, removeEnvCopies } from "../src/server/worktrees/lease-env.ts";
+import { cleanupEnvCopies, ENV_FILE_LIMIT_BYTES, hasUnrecordedEnvFiles, isEnvFileName, provisionEnvFiles } from "../src/server/worktrees/lease-env.ts";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -40,6 +42,19 @@ test("matches .env and .env.* by basename only", () => {
   assert.equal(isEnvFileName(".envrc"), false);
   assert.equal(isEnvFileName("app.env"), false);
   assert.equal(isEnvFileName("env"), false);
+});
+
+test("the legacy env scan skips examples only inside ignored directories", async () => {
+  const { main, slot } = fixture("lease-env-legacy-example-", { ".gitignore": IGNORES.replace("!.env.example\n", "") });
+  write(slot, "node_modules/pkg/.env.example", "PLACEHOLDER=example\n");
+  assert.equal(await hasUnrecordedEnvFiles(slot, main), false);
+
+  // Git may collapse a directory with only ignored files without ignoring that directory.
+  const example = write(slot, "config/.env.example", "FROM=config\n");
+  assert.equal(await hasUnrecordedEnvFiles(slot, main), true);
+  rmSync(example);
+  write(slot, "node_modules/pkg/.env.local", "FROM=lease\n");
+  assert.equal(await hasUnrecordedEnvFiles(slot, main), true);
 });
 
 test("copies .env, .env.local and a nested .env.test.local with their modes", async () => {
@@ -145,12 +160,66 @@ test("inside a layer path, the main checkout's file replaces the one the slot ho
   assert.equal(readFileSync(join(slot, ".layer/bin"), "utf8"), "built", "nothing else in the layer is touched");
 });
 
+test("an env copy journal failure leaves the previous layer file intact", async () => {
+  const { main, slot } = fixture("lease-env-journal-");
+  write(main, ".env.local", "FROM=main\n");
+  const original = write(slot, ".env.local", "FROM=setup\n");
+  const result = await provisionEnvFiles(main, slot, {
+    layer: [".env.local"],
+    beforeCopy: () => { throw new Error("journal unavailable"); },
+  });
+  assert.deepEqual(result, { copied: [], failed: [{ path: ".env.local", reason: "journal unavailable" }] });
+  assert.equal(readFileSync(original, "utf8"), "FROM=setup\n");
+  assert.equal(readdirSync(slot).some(name => name.startsWith(".mission-env-copy-")), false);
+});
+
+test("a partial env copy never reaches its destination or the copy journal", async (t) => {
+  const { main, slot } = fixture("lease-env-partial-");
+  const source = write(main, ".env.local", "FROM=main\n");
+  const copyFile = fsPromises.copyFile;
+  t.mock.method(fsPromises, "copyFile", async (...args: Parameters<typeof copyFile>) => {
+    if (args[0] !== source) return copyFile(...args);
+    writeFileSync(args[1], "partial");
+    throw new Error("copy interrupted");
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const beforeCopy = t.mock.fn();
+
+  const result = await provisionEnvFiles(main, slot, { beforeCopy });
+  assert.deepEqual(result, { copied: [], failed: [{ path: ".env.local", reason: "copy interrupted" }] });
+  assert.equal(beforeCopy.mock.callCount(), 0);
+  assert.equal(existsSync(join(slot, ".env.local")), false);
+  assert.equal(readdirSync(slot).some(name => name.startsWith(".mission-env-copy-")), false);
+});
+
+test("provisioning skips an env destination on another volume", async (t) => {
+  const { main, slot } = fixture("lease-env-volume-");
+  write(main, "apps/web/.env", "FROM=main\n");
+  const original = write(slot, "apps/web/.env", "FROM=setup\n");
+  const lstat = fsPromises.lstat;
+  t.mock.method(fsPromises, "lstat", async (...args: Parameters<typeof lstat>) => {
+    const info = await lstat(...args);
+    if (args[0] === join(slot, "apps/web")) return Object.assign(info, { dev: Number(info.dev) + 1 });
+    return info;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const beforeCopy = t.mock.fn();
+
+  const result = await provisionEnvFiles(main, slot, { layer: ["apps/web"], beforeCopy });
+  assert.deepEqual(result.copied, []);
+  assert.match(result.failed[0]?.reason ?? "", /another volume is mounted/);
+  assert.equal(beforeCopy.mock.callCount(), 0);
+  assert.equal(readFileSync(original, "utf8"), "FROM=setup\n");
+});
+
 test("a main checkout with no env files provides none", async () => {
   const { main, slot } = fixture("lease-env-none-");
   assert.deepEqual(await provisionEnvFiles(main, slot), { copied: [], failed: [] });
 });
 
-test("removeEnvCopies removes copies inside layer paths only, and never through a symbolic link", async () => {
+test("env cleanup removes only the named copies and never follows a symbolic link", async () => {
   const root = tempDir("lease-env-remove-");
   const slot = join(root, "slot");
   mkdirSync(slot);
@@ -158,24 +227,24 @@ test("removeEnvCopies removes copies inside layer paths only, and never through 
   write(slot, ".tools/.env", "copy");
   write(slot, ".tools/bin", "built");
   write(slot, "deps/pkg/.env.example", "shipped");
-  write(slot, ".env.local", "outside the layer");
+  write(slot, ".env.local", "copied at the root");
   write(slot, ".venv/.env/bin/python", "a directory named like an env file");
   const outside = join(root, "outside");
   write(outside, ".env", "not the slot's");
   symlinkSync(outside, join(slot, "linked"));
-  const result = await removeEnvCopies(slot, [".tools", "deps", ".venv", "linked"],
-    [".tools/.env", ".env.local", ".venv/.env", "linked/.env", "deps/missing/.env"]);
-  assert.deepEqual(result.removed, [".tools/.env"]);
+  const result = await cleanupEnvCopies(slot,
+    [".tools/.env", ".env.local", ".venv/.env", "linked/.env", "deps/missing/.env"], "delete");
+  assert.deepEqual(result.copies, [".env.local", ".tools/.env"]);
   assert.deepEqual(result.failed.map((failure) => failure.path), ["linked/.env"]);
   assert.equal(existsSync(join(slot, ".tools/.env")), false);
   assert.equal(readFileSync(join(slot, ".tools/bin"), "utf8"), "built");
   assert.equal(readFileSync(join(slot, "deps/pkg/.env.example"), "utf8"), "shipped", "only the paths named are removed");
-  assert.equal(readFileSync(join(slot, ".env.local"), "utf8"), "outside the layer", "lease output deletion owns the rest");
+  assert.equal(existsSync(join(slot, ".env.local")), false);
   assert.equal(existsSync(join(slot, ".venv/.env/bin/python")), true);
   assert.equal(readFileSync(join(outside, ".env"), "utf8"), "not the slot's");
 });
 
-test("removeEnvCopies never removes a file the slot's commit tracks", async () => {
+test("env cleanup never removes a file the slot's commit tracks", async () => {
   // The return's reset can install a commit that tracks a path a lease's copy once wrote.
   const { main, slot } = fixture("lease-env-remove-tracked-");
   write(main, "tools/.env", "TRACKED=1\n");
@@ -183,8 +252,8 @@ test("removeEnvCopies never removes a file the slot's commit tracks", async () =
   gitIn(main, "commit", "-qm", "track tools/.env");
   gitIn(slot, "checkout", "-q", "--detach", gitIn(main, "rev-parse", "HEAD"));
   write(slot, "tools/.env.local", "copy");
-  const result = await removeEnvCopies(slot, ["tools"], ["tools/.env", "tools/.env.local"]);
-  assert.deepEqual(result, { removed: ["tools/.env.local"], failed: [] });
+  const result = await cleanupEnvCopies(slot, ["tools/.env", "tools/.env.local"], "delete");
+  assert.deepEqual(result, { copies: ["tools/.env.local"], failed: [] });
   assert.equal(readFileSync(join(slot, "tools/.env"), "utf8"), "TRACKED=1\n");
   assert.equal(gitIn(slot, "status", "--porcelain"), "");
 });

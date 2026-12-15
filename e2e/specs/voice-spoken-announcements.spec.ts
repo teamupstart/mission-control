@@ -18,6 +18,7 @@ import { expect, test as base } from "../fixtures/test.ts";
 import { pausePlaybackClock, runningAgent } from "../fixtures/voice-cards.ts";
 import { beSpeaker, beVoiceShortcut, enableVoice, startModelServer, voiceToken, type ModelServer } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openFeatureFlagsAdvanced, setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // Spoken inbox announcements (`voice-spoken-replies`): the switches in Settings > Voice >
 // Spoken replies, the session's speaker menu, the resident editor's voice picker, and a question
@@ -36,6 +37,11 @@ const test = base.extend<{ models: ModelServer }>({
       NODE_OPTIONS: "--import=" + new URL("../fixtures/spoken-replies-synth.mjs", import.meta.url).href });
   },
 });
+
+// These tests cover announcements and direct answers on their own. Voice replies in the inbox is on
+// by default and adds "More is in your inbox." to a line that does not carry the whole reply, so
+// every test here switches it off; `voice-inbox-replies*.spec.ts` cover Replies.
+test.beforeEach(async ({ daemon }) => { await setFeatureFlag(daemon.baseURL, "voice-inbox-replies", false); });
 
 const SYNTH_TAG = "\nMC-SYNTH:";
 
@@ -280,16 +286,22 @@ test("a bound resident answers in its launch voice and verifies a second final s
   } finally { await speaker.exit(); }
 });
 
-test("the transcript retries a typed request marker with Voice addressing off and preserves its literal copy", async ({ dashboard: page, daemon }) => {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: false }, "PUT");
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
-  const agent = await runningAgent(page, daemon, "Finch");
-  await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat" }, "PUT");
-  await page.goto(daemon.baseURL + "/#/fleet");
-  await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Finch/ }).first().click();
-  const box = page.getByPlaceholder(/^Reply to this session/);
-  const words = "Show the fixture receipt example";
+test("a typed request marker is hidden while its record awaits verification and after it, and a literal copy stays visible", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(150_000);
+  await enableVoice(daemon);
+  // The line rides only while a session voice could speak: a playing listener and downloaded voices.
+  const speaker = await beSpeaker(daemon);
   try {
+    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    const replies = page.getByRole("region", { name: "Spoken replies" });
+    await replies.getByRole("button", { name: /^Download/ }).click();
+    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    const agent = await runningAgent(page, daemon, "Finch");
+    await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat" }, "PUT");
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Finch/ }).first().click();
+    const box = page.getByPlaceholder(/^Reply to this session/);
+    const words = "Show the fixture receipt example";
     // Hold both the native binding and its scan cursor in this disposable daemon. Releasing
     // them lets the real scanner verify the existing bytes without another transcript append.
     withDaemonDb(daemon, db => db.exec(`CREATE TRIGGER hold_request_scan BEFORE UPDATE OF request_record_id, scan_offset
@@ -301,11 +313,12 @@ test("the transcript retries a typed request marker with Voice addressing off an
     await box.press("Enter");
     const id = (await (await accepted).json()).pendingTurn.id;
     const marker = requestLine(id, null);
-    const delivered = page.getByRole("article").filter({ hasText: words });
+    const delivered = page.locator(`article[data-turn-id="${id}"]`);
     const copied = page.getByRole("article").filter({ hasText: "I copied this request line from the terminal." });
-    await expect(delivered).toContainText(marker);
+    // Unverified, the record is still Mission Control's own delivery: its line is hidden already.
     await expect(copied).toContainText(marker);
-    await expect(page.getByText("An exported receipt looks like this.", { exact: true })).toBeVisible();
+    await expect(delivered).toContainText(words);
+    await expect(delivered).not.toContainText("[mission-control:");
     await before;
     withDaemonDb(daemon, db => db.exec("DROP TRIGGER hold_request_scan"));
     const readBinding = () => withDaemonDb(daemon, db => db.prepare("SELECT request_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id))?.request_record_id;
@@ -313,11 +326,30 @@ test("the transcript retries a typed request marker with Voice addressing off an
     await expect(delivered).toContainText(words);
     await expect(delivered).not.toContainText(marker);
     await expect(copied).toContainText(marker);
-    await capture(delivered, "voice-off-verified-request");
-    await capture(copied, "voice-off-literal-request");
+    await capture(delivered, "verified-request");
+    await capture(copied, "literal-request");
   } finally {
     withDaemonDb(daemon, db => db.exec("DROP TRIGGER IF EXISTS hold_request_scan"));
+    await speaker.exit();
   }
+});
+
+test("with Voice addressing off a typed message carries no request line", async ({ dashboard: page, daemon }) => {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: false }, "PUT");
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true }, "PUT");
+  await runningAgent(page, daemon, "Finch");
+  await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat" }, "PUT");
+  await page.goto(daemon.baseURL + "/#/fleet");
+  await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Finch/ }).first().click();
+  const box = page.getByPlaceholder(/^Reply to this session/);
+  await box.fill("Show the fixture receipt example");
+  await box.press("Enter");
+  // The fixture echoes the prompt's last line as a "copied" turn: with no request line, that is the words.
+  const copied = page.getByRole("article").filter({ hasText: "I copied this request line from the terminal." });
+  await expect(copied).toContainText("Show the fixture receipt example");
+  // The fixture's literal receipt example is not a request line; no turn carries one.
+  await expect(page.getByText("An exported receipt looks like this.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("article").filter({ hasText: /\[mission-control:(request|spoken-reply) / })).toHaveCount(0);
 });
 
 test("conversation names reach spoken replies at the listener and change on reactivation", async ({ dashboard: page, daemon }) => {
@@ -376,9 +408,9 @@ test("conversation names reach spoken replies at the listener and change on reac
 test("the conversation composer uses typed spoken requests and direct answers follow scope and addressed intent", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   await enableVoice(daemon);
-  await page.goto(daemon.baseURL + "/#/settings/feature-flags");
+  // Spoken inbox announcements is on by default: an untouched install lists it on under Advanced.
+  await openFeatureFlagsAdvanced(page, daemon.baseURL);
   await expect(page.getByText(/Hear direct answers and inbox announcements/)).toBeVisible();
-  await page.getByRole("button", { name: "Spoken inbox announcements: off", exact: true }).click();
   await expect(page.getByRole("button", { name: "Spoken inbox announcements: on", exact: true })).toBeVisible();
   const speaker = await beSpeaker(daemon);
   try {
@@ -412,10 +444,27 @@ test("the conversation composer uses typed spoken requests and direct answers fo
     await expect(composer.getByRole("checkbox", { name: /^Answer aloud/ })).toHaveCount(0);
     await box.fill("Answer aloud: what is the fixture build status?");
     await capture(composer, "conversation-composer");
+    // The request line Mission Control appends to this turn is never drawn, not even for the frame
+    // before its native record is confirmed: every DOM change from here on is checked for it.
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      (window as unknown as { requestLinesDrawn: string[] }).requestLinesDrawn = seen;
+      const check = (node: Node) => {
+        const text = node.textContent ?? "";
+        if (/\[mission-control:(request|spoken-reply) /u.test(text)) seen.push(text.slice(0, 200));
+      };
+      new MutationObserver(records => records.forEach(record => {
+        if (record.type === "characterData") check(record.target);
+        record.addedNodes.forEach(check);
+      })).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
     await box.press("Enter");
     const writtenAnswer = page.getByRole("article").filter({ has: page.getByText("The build passed.", { exact: true }) });
     await expect(writtenAnswer).toBeVisible();
     await expect(writtenAnswer).not.toContainText("[mission-control:final receipt=");
+    await expect(page.getByRole("article").filter({ hasText: "Answer aloud: what is the fixture build status?" }).first()).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { requestLinesDrawn: string[] }).requestLinesDrawn),
+      "the operator turn never showed its request line").toEqual([]);
     await capture(writtenAnswer, "signed-final-without-receipt");
     await expect.poll(() => heard(speaker.lastAudio)).toEqual({ voice: identity.voiceId, text: "The build passed." });
     await expect.poll(() => speaker.capturing).toBe(true);
@@ -1539,7 +1588,8 @@ test("speaker overlay does not poll after a playback wait timeout with newer set
     await expect.poll(() => waits).toBe(1);
     await api(daemon, "/api/voice/config", { spokenReplies: { liveCaptions: true } }, "PUT");
     const progress = await readInitialProgress(page);
-    await expect(overlay.locator("p")).toHaveText("I");
+    // Only the browser clock is paused. The daemon may already have reached the second word.
+    await expect(overlay.locator("p")).toHaveText(/^I\b/);
     const response = page.waitForResponse(playbackWait);
     timeout.resolve(progress);
     await (await response).finished();
@@ -2212,6 +2262,8 @@ test("speaker overlay shows the current call sign, captions only spoken words an
   await enableVoice(daemon);
   const flag = (id: string, enabled: boolean) => api(daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
   await flag("voice-spoken-replies", true);
+  // The overlay is on by default. This test starts from an operator who switched it off.
+  await flag("voice-speaker-overlay", false);
   const speaker = await beSpeaker(daemon, { holdPlayback: true });
   const state = async () => (await api<{ state: VoiceState }>(daemon, "/api/voice/mute")).state;
   const overlay = page.getByRole("complementary", { name: "Current speaker" });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, test, type TestContext } from "node:test";
+import { afterEach, before, test, type TestContext } from "node:test";
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
 import type {
   PersonaExecutionView,
@@ -17,6 +17,7 @@ import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/sha
 import { openDb } from "../src/server/db.ts";
 import { CHECK_WORKTREES_DIR } from "../src/server/config.ts";
 import { verifyPinnedBase } from "../src/server/dispatcher.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { Registry } from "../src/server/registry.ts";
 import {
   CheckDependencyClaimError,
@@ -66,6 +67,11 @@ import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 
 const db = openDb();
 const leaseRows = new CheckLeaseStore(db);
+
+// Keep the pre-promotion claim, sweep and legacy Go scan fixtures on their original path.
+before(() => {
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
+});
 
 afterEach(() => {
   db.exec(
@@ -1680,7 +1686,6 @@ const REINSTALLING_CHECK = [process.execPath, "-e", `
 `];
 
 function reinstallingCheck(t: TestContext, leaseOwned: boolean) {
-  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, true);
   overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, leaseOwned);
   const { origin, clone } = repository(`mission-check-reinstall-${leaseOwned ? "on" : "off"}-`);
   writeFileSync(join(origin, ".gitignore"), "deps/\nnode_modules/\n.yarn/\n");

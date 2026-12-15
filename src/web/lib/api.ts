@@ -453,6 +453,20 @@ export const executeWorktreeAction = (token: string, acknowledgements: WorktreeR
     acknowledgements,
   });
 
+/** Automatic worktree cleanup: run one sweep now (joining one already running). */
+export const runAutomaticCleanup = () =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>("/api/worktrees/automatic-cleanup/run", "POST", {});
+
+/** Held entries from `offset`, newest first; null when the request failed. */
+export const fetchHeldCheckouts = (offset: number, limit: number) =>
+  fetchJsonWithSignal<import("@shared/worktree-automatic-cleanup.ts").HeldPage>(
+    `/api/worktrees/automatic-cleanup/held?offset=${offset}&limit=${limit}`);
+
+/** Put one leftover the sweep holds back where it was taken from. */
+export const restoreHeldCheckout = (id: string) =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
+    "/api/worktrees/automatic-cleanup/held/" + encodeURIComponent(id) + "/restore", "POST", {});
+
 export const dismissWorktreeOperation = (id: string) =>
   worktreeRequest<Record<string, never>>(`/api/worktrees/operations/${encodeURIComponent(id)}/dismiss`, "POST", {});
 
@@ -1291,6 +1305,13 @@ export const fetchTrustedFolders = () => trustedFoldersRequest<TrustedFoldersVie
  * covers it. A folder that cannot be indexed is refused, with nothing written.
  */
 export const trustFolder = (path: string) => trustedFoldersRequest<TrustedFolderWriteResult>("POST", { path });
+
+/**
+ * Mark the arrivals the pane showed tagged **new** as seen, each with the `firstSeenAt` it was
+ * drawn with. Answers the folder view after the write; arrivals the pane did not show stay new.
+ */
+export const markTrustedFolderArrivalsSeen = (arrivals: readonly { path: string; firstSeenAt: number }[]) =>
+  trustedFoldersRequest<TrustedFolderWriteResult>("POST", { arrivals }, "/api/trust/folders/arrivals/seen");
 
 /** Stop trusting a folder; `keepRepositories` first gives each covered repository its own grants. */
 export const untrustFolder = (path: string, options: { keepRepositories?: boolean } = {}) =>
@@ -2924,7 +2945,7 @@ export const api = {
       superseded?: string[];
     }>(`/api/attention/dismissals`, { items }),
   // Stuck rows set aside with Remind me later (`src/server/attention-snoozes.ts`), under the
-  // `inbox-title-bar` preview. Null from the read means "not known", never "nothing snoozed".
+  // `inbox-title-bar` flag. Null from the read means "not known", never "nothing snoozed".
   listAttentionSnoozes: () =>
     fetchJsonWithSignal<{ snoozes: AttentionSnooze[] }>("/api/attention/snoozes"),
   // The daemon sets the return time from its own clock and the chosen preset.

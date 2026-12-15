@@ -847,6 +847,39 @@ function headlessAnswer(prompt) {
       })),
     });
   }
+  if (prompt.includes("Preflight the frozen pull request draft.")) {
+    if (prompt.includes("E2E_PREFLIGHT_NEEDS_CHANGES") && !prompt.includes("E2E_PREFLIGHT_FIXED")) {
+      return JSON.stringify({
+        verdict: "needs_changes",
+        summary: "Add the required Migration Note section to the staged PR description.",
+        findings: [{
+          title: "Missing Migration Note",
+          detail: "The staged pull request body omits the required Migration Note section.",
+          requiredAction: "Add a Migration Note section and restage the pull request draft.",
+          claimsOperatorRejection: false,
+        }],
+      });
+    }
+    return JSON.stringify({
+      verdict: "pass",
+      summary: "Staged pull request draft meets the pinned writing instructions.",
+    });
+  }
+  if (prompt.includes("Audit every finding and the summary of a pull request draft preflight")) {
+    const packet = untrustedJsonInput(prompt, "pull-request-attribution-audit");
+    const findings = Array.isArray(packet?.findings) ? packet.findings : [];
+    return JSON.stringify({
+      summaryClaimsOperatorRejection: false,
+      summarySupportedByDecisionIndex: null,
+      summaryIndependentRequirements: [],
+      findings: findings.map((finding, index) => ({
+        findingIndex: typeof finding?.findingIndex === "number" ? finding.findingIndex : index,
+        claimsOperatorRejection: false,
+        supportedByDecisionIndex: null,
+        rationale: "Deterministic e2e finding does not assert an operator rejection.",
+      })),
+    });
+  }
   // This marker proves a run-scoped directive reached the Persona prompt in the promised
   // position. The published Persona still carries E2E_FAIL_VERDICT, so only checking this
   // higher-priority prefix first can turn that same reviewer into a pass in a later round.
@@ -1039,17 +1072,17 @@ function runHeadlessSdk() {
     answered = true;
     // A private form subscription inherits only the fixture HOME. Record the
     // exact projection there and let a spec hold a turn across an edit or opt-out.
-    if (prompt.startsWith('{"form":{"formId":"dispatch"') || prompt.startsWith('{"form":{"formId":"inbox"')) {
+    if (/^\{"form":\{"formId":"(?:dispatch|inbox|settings)"/.test(prompt)) {
       const { form, speech } = JSON.parse(prompt);
       appendFileSync(join(homedir(), "form-turns.jsonl"), prompt + "\n");
       const last = speech.at(-1).text;
-      if (last === "provider unavailable") process.exit(1);
+      if (last === "provider unavailable" || last.startsWith("fallback fixture")) process.exit(1);
       if (last.includes("slow")) {
         while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
       }
       const repo = form.fields.find(field => field.id === "repository");
       const inbox = form.formId === "inbox";
-      const crew = inbox ? undefined : {
+      const crew = form.formId !== "dispatch" ? undefined : {
         "fix login using GPT Sol 6.2 at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.2", effort: "high" },
         "fix login using GPT Sol 6.10 at medium effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.10", effort: "medium" },
         "fix login using GPT 5.6 Sol at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT 5.6 Sol", effort: "high" },
@@ -1062,7 +1095,9 @@ function runHeadlessSdk() {
         "clear the effort override": { effort: null },
         "use GPT 5.4 at high effort to scout the slow login": { model: "GPT 5.4", effort: "high", kind: "scout", intent: "Scout the slow login" },
       }[last];
-      const set = inbox ? last.includes("approve this bundle") ? { "choice.approve-final-bundle": "approve" }
+      const settings = form.formId === "settings";
+      const set = settings ? last.includes("uncertain") ? {} : { destination: "format-messages" }
+        : inbox ? last.includes("approve this bundle") ? { "choice.approve-final-bundle": "approve" }
         : last.includes("other answer") ? { "other.db": "Local disk", "note.db": "Keep the index" }
         : last.includes("uncertain") ? {} : { answer: last.replace(/ and send it$/, "") }
         : crew ?? (last.startsWith("submission fixture ")
@@ -1072,8 +1107,8 @@ function runHeadlessSdk() {
         : last.includes("kind chat") ? { kind: "chat", intent: "Review the login flow" }
         : last.includes("label") ? { labels: "auth", intent: "Model description", repository: repo.options[0]?.id }
         : last.includes("scout") ? { kind: "scout" } : { intent: last });
-      const patch = { set, unsure: inbox ? (last.includes("uncertain") ? ["choice.db"] : []) : last.includes("label") ? ["kind"] : [],
-        submitIntent: { wants: last.endsWith(" and send it"), confidence: 1 } };
+      const patch = { set, unsure: settings ? last.includes("uncertain") ? ["destination"] : [] : inbox ? (last.includes("uncertain") ? ["choice.db"] : []) : last.includes("label") ? ["kind"] : [],
+        submitIntent: { wants: settings || last.endsWith(" and send it"), confidence: 1 } };
       emit({ type: "result", subtype: "success", is_error: false, session_id: SESSION_ID,
         result: JSON.stringify(patch), structured_output: patch, modelUsage: { "fixture-haiku": {} } });
       process.exit(0);
@@ -2760,6 +2795,34 @@ rl.on("line", (line) => {
     // daemon's packet. Held open while the real tool waits on the operator's card.
     if (prompt.includes(CONFIGURE_COMMAND_MARKER)) {
       beginHeldTurn(runConfigureCommand(prompt));
+      return;
+    }
+
+    const stagePrDraftMatch = /E2E_STAGE_PR_DRAFT:([^\s]+)/.exec(prompt);
+    if (stagePrDraftMatch) {
+      const tag = stagePrDraftMatch[1];
+      beginHeldTurn(withMissionMcp(async (request) => {
+        const read = await request("tools/call", {
+          name: "get_pull_request_writing",
+          arguments: { version: 1, operation: "draft", repoSlot: "repo-01" },
+        });
+        const readText = read.result?.content?.map((part) => part.text).join("\n") ?? "";
+        const parsed = JSON.parse(readText);
+        const staged = await request("tools/call", {
+          name: "stage_pull_request_draft",
+          arguments: {
+            version: 1,
+            repoSlot: "repo-01",
+            digest: parsed.writing.digest,
+            candidate: {
+              title: `fix(e2e): PR draft (${tag})`,
+              body: `## Summary\n\nDraft marker: ${tag}\n`,
+            },
+          },
+        });
+        const stagedText = staged.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(staged.error ?? staged);
+        return `Staged PR draft (${tag}): ${stagedText}`;
+      }));
       return;
     }
 

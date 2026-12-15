@@ -1,4 +1,4 @@
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEASE_OWNED_SLOT_STATE_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "@shared/protocol.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { RECOVERY_DIFF_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
@@ -18,7 +18,7 @@ import type {
   WorktreeRiskKey,
 } from "@shared/worktrees.ts";
 import { leftoverRootsComplete, worktreeRetryRequest } from "@shared/worktrees.ts";
-import type { WorktreesState } from "../useWorktrees.ts";
+import { useSavedDaysDraft, type WorktreesState } from "../useWorktrees.ts";
 import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import { relativeTime } from "../lib/format.ts";
 import { openWorktreeTerminal } from "../lib/api.ts";
@@ -27,6 +27,7 @@ import { capacityGeometry, type CapacityGeometry } from "../lib/worktree-capacit
 import { BULK_SELECTION_LIMIT, changeSelection } from "../lib/worktree-selection.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { AutomaticCleanupPending, AutomaticCleanupSettings } from "./AutomaticCleanupSettings.tsx";
 
 export function bytes(value: number | null): string {
   if (value === null) return "size unknown";
@@ -410,7 +411,7 @@ function SlotCard({
           </Tooltip>
         )}
         {!pending && leaseOwned && slot.actions.includes("rebuildLayer") && (
-          <Tooltip label="Preview removing this slot's prepared layer so its next lease runs setup and the dependency claim again">
+          <Tooltip label="Preview clearing this slot's prepared layer while keeping saved preservation paths">
             <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "rebuildLayer", slotId: slot.id }, event.currentTarget)}>
               Rebuild layer
             </button>
@@ -451,13 +452,14 @@ function PoolRow({
   /** Empty `<pool>/<n>/` folders no slot row names; null while Leftover checkouts is off. */
   emptyOrdinals: readonly EmptyPoolOrdinalView[] | null;
   overridden: boolean;
-  updateConfig: (patch: WorktreesConfigPatch) => Promise<void>;
+  updateConfig: WorktreesState["updateConfig"];
   pendingBySlot: ReadonlyMap<string, WorktreeOperationView>;
   selected: ReadonlySet<string>;
   onSelect: (slotIds: string[], selected: boolean) => void;
   onAction: (request: WorktreeActionRequest, trigger: HTMLButtonElement) => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState(repo.status !== "ready");
+  const leaseOwned = useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID);
   const sweepEnabled = useFeatureFlag(POOLED_SWEEP_FLAG_ID);
   const returnCleanupPending = repo.slots.some(slot => slot.returnCleanupPending);
   const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
@@ -542,10 +544,12 @@ function PoolRow({
           <Tooltip label="Remove this repository's overrides, including its preserved paths and setup argv">
             <button className="btn btn-ghost" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use global defaults</button>
           </Tooltip>
-          {(sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
-            <legend>Ignored file sweep</legend>
+          {(leaseOwned || sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
+            <legend>{leaseOwned ? "Prepared layer" : "Ignored file sweep"}</legend>
             <p className="settings-hint">
-              When a slot is not leased, other ignored output moves to the pool&rsquo;s evidence folder and the setup argv runs again at the slot&rsquo;s next lease. List paths here only to keep tools warm across resets.
+              {leaseOwned
+                ? "Save paths to keep in the prepared layer. Env files copied from the main checkout leave with the lease, even when a rule matches. Other ignored files outside the layer are deleted when a lease returns."
+                : "When a slot is not leased, other ignored output moves to the pool’s evidence folder and the setup argv runs again at the slot’s next lease. List paths here only to keep tools warm across resets."}
             </p>
             <label>Preserved dependency paths (one glob per line)
               <textarea className="field-input" value={paths} onChange={(event) => setPaths(event.target.value)} />
@@ -557,7 +561,7 @@ function PoolRow({
             </Tooltip>
           </fieldset>}
           <fieldset className="wt-argv">
-            <legend>Setup argv for new and swept slots</legend>
+            <legend>{leaseOwned ? "Setup argv for new slots and layer rebuilds" : "Setup argv for new and swept slots"}</legend>
             {setup.map((arg, index) => (
               <div className="wt-argv-row" key={index}>
                 <label htmlFor={`wt-setup-${repo.id}-${index}`}>Argument {index + 1}</label>
@@ -576,7 +580,7 @@ function PoolRow({
               <Tooltip label="Add one setup command argument">
                 <button type="button" className="btn btn-ghost" disabled={setup.length >= 32} onClick={() => setSetup((current) => [...current, ""])}>Add argument</button>
               </Tooltip>
-              <Tooltip label="Save this exact setup argument vector for new slots and slots whose setup output was swept">
+              <Tooltip label={leaseOwned ? "Save this exact setup argument vector for the prepared layer" : "Save this exact setup argument vector for new slots and slots whose setup output was swept"}>
                 <button type="button" className="btn btn-secondary" disabled={setup.some((arg) => !arg)} onClick={() => void updateConfig(repoPatch({ setupArgv: setup.length ? setup : null }))}>Save argv</button>
               </Tooltip>
             </div>
@@ -801,7 +805,7 @@ export function LeftoverCheckouts({
       <div className="settings-section-head wt-group-head">
         <div>
           <h4>Leftover checkouts</h4>
-          <p className="wt-group-note">Folders, checkouts and Git registrations that no task, check or slot owns, so nothing else removes them.</p>
+          <p className="wt-group-note">Folders, checkouts and Git registrations that no task, check or slot owns. Remove them here; while its preview is on, automatic cleanup also removes those that pass every proof.</p>
         </div>
         {removable.length > 1 && (
           <Tooltip label={removable.length > batch.length
@@ -902,7 +906,7 @@ export function LeftoverCheckouts({
 }
 
 function RetentionSettings({ days, save }: { days: number; save: WorktreesState["updateConfig"] }): React.JSX.Element {
-  const [draft, setDraft] = useState(String(days));
+  const [draft, setDraft] = useSavedDaysDraft(days);
   const [saving, setSaving] = useState(false);
   const value = Number(draft);
   const valid = Number.isInteger(value) && value >= TASK_RETENTION_MIN_DAYS && value <= TASK_RETENTION_MAX_DAYS;
@@ -932,7 +936,7 @@ function RetentionSettings({ days, save }: { days: number; save: WorktreesState[
 
 /** How long a managed session's recovery diff stays restorable. Edits apply to future diffs. */
 function RecoveryDiffRetentionSettings({ days, save }: { days: number; save: WorktreesState["updateConfig"] }): React.JSX.Element {
-  const [draft, setDraft] = useState(String(days));
+  const [draft, setDraft] = useSavedDaysDraft(days);
   const [saving, setSaving] = useState(false);
   const value = Number(draft);
   const valid = Number.isInteger(value) && value >= RECOVERY_DIFF_RETENTION_MIN_DAYS && value <= RECOVERY_DIFF_RETENTION_MAX_DAYS;
@@ -997,6 +1001,8 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
     setRefused(change.refused);
   }
   const leftoversEnabled = useFeatureFlag(LEFTOVER_CHECKOUTS_FLAG_ID);
+  const automaticCleanupEnabled = useFeatureFlag(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+  const automaticCleanup = automaticCleanupEnabled ? inventory?.automaticCleanup ?? null : null;
   const leftovers = leftoversEnabled ? inventory?.leftovers ?? null : null;
   const pendingPaths = useMemo(() => new Set(operations
     .filter((operation) => operation.state !== "failed")
@@ -1089,8 +1095,14 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
         <p className="settings-hint">A repository with its own override ignores both of these. Open its pool below to see or clear that override.</p>
       </section>
 
-      {config && <RetentionSettings key={config.taskRetentionDays} days={config.taskRetentionDays} save={state.updateConfig} />}
-      {config && managedCompletion && <RecoveryDiffRetentionSettings key={config.recoveryDiffRetentionDays} days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
+      {/* Each section syncs its own draft when its saved day count changes instead of remounting
+          via a numeric key; matching day counts across sibling sections would collide React keys
+          and leak duplicate DOM sections on every re-render. */}
+      {config && <RetentionSettings days={config.taskRetentionDays} save={state.updateConfig} />}
+      {config && managedCompletion && <RecoveryDiffRetentionSettings days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
+      {automaticCleanup
+        ? <AutomaticCleanupSettings view={automaticCleanup} save={state.updateConfig} refresh={state.refresh} />
+        : automaticCleanupEnabled && <AutomaticCleanupPending loading={!inventory} />}
 
       <section className="wt-group" data-anchor="worktrees/native-pools">
         <div className="settings-section-head wt-group-head">

@@ -53,6 +53,24 @@ test("review identity pins the revision, options, session and payload including 
   assert.match(decisionField(odd), /^choice\.id\.[a-f0-9]+$/);
 });
 
+test("the Inbox footer examples resolve as fixed commands without the decision model", () => {
+  const db = plan.decisions![0]!;
+  const tools = plan.decisions![1]!;
+  const fixed = (review: ReviewItem, words: string) => {
+    const { snapshot } = new FormVersions().read("inbox", inboxFields(review, "", {}), []);
+    return fixedInboxPatch(review, snapshot, words);
+  };
+  for (const words of ["pick A", "select A"]) {
+    assert.deepEqual(fixed({ ...plan, kind: "input", decisions: [db] }, words), { set: { "choice.db": "a" }, unsure: [] });
+  }
+  assert.deepEqual(fixed({ ...plan, kind: "input", decisions: [tools] }, "A C"),
+    { set: { "choice.tools": ["test", "docs"] }, unsure: [] });
+  const three = { ...plan, decisions: [db, tools, { ...db, id: "third" }] };
+  assert.deepEqual(fixed(three, "first A, second C, third B"),
+    { set: { "choice.db": "a", "choice.tools": ["docs"], "choice.third": "b" }, unsure: [] });
+  assert.deepEqual(fixed(three, "second A C"), { set: { "choice.tools": ["test", "docs"] }, unsure: [] });
+});
+
 test("incomplete, ambiguous and forged choices stay unsubmitted and fixed shortcuts follow displayed order", () => {
   const state = form();
   assert.equal(formReady(state), false);
@@ -68,6 +86,14 @@ test("incomplete, ambiguous and forged choices stay unsubmitted and fixed shortc
   }
 });
 
+test("a positioned Inbox checkbox command updates only its decision", () => {
+  const state = form(new FormVersions(), { ...draft, decisions: { db: { selected: ["b"], other: "", note: "" } } });
+  assert.deepEqual(fixedInboxPatch(plan, state.snapshot, "second one select A C"), {
+    set: { "choice.tools": ["test", "docs"] },
+    unsure: [],
+  });
+});
+
 test("single badges take precedence over conflicting labels and ordinary words still match labels", () => {
   const options = [{ id: "first", label: "B" }, { id: "second", label: "A" }, { id: "third", label: "No" }];
   const review = { ...plan, decisions: [{ ...plan.decisions![0]!, options }] };
@@ -77,6 +103,15 @@ test("single badges take precedence over conflicting labels and ordinary words s
   assert.deepEqual(fixed("b")?.set, { "choice.db": "second" });
   assert.deepEqual(fixed("first one no")?.set, { "choice.db": "third" });
   assert.deepEqual(fixed("first one D")?.unsure, ["choice.db"]);
+});
+
+test("an exact Inbox radio label can look like a checkbox command", () => {
+  const options = [{ id: "first", label: "Select A B" }, { id: "second", label: "Yeah. Select A B" }];
+  const review: ReviewItem = { ...plan, kind: "input", decisions: [{ ...plan.decisions![0]!, options }] };
+  const { snapshot } = new FormVersions().read("inbox", inboxFields(review, "", {}), []);
+  assert.deepEqual(fixedInboxPatch(review, snapshot, "select A B"), { set: { "choice.db": "first" }, unsure: [] });
+  assert.deepEqual(fixedInboxPatch(review, snapshot, "Yeah. Select A B"), { set: { "choice.db": "second" }, unsure: [] });
+  assert.equal(fixedInboxPatch(review, snapshot, "select B A"), undefined);
 });
 
 test("a manual correction wins over a delayed patch, independent notes apply and chat and other context survive", () => {

@@ -42,7 +42,14 @@ const { ShipRecoveryReviewWireSchema } = await import(
   "../src/server/foreman/ship-recovery-review.ts"
 );
 const { TriageReportSchema } = await import("../src/server/foreman/triage.ts");
-const { CompactionSchema, CriterionReconciliationSchema, CriterionFulfillmentSchema, PullRequestDraftAssessmentSchema } = await import(
+const {
+  CompactionSchema,
+  CriterionReconciliationSchema,
+  CriterionFulfillmentSchema,
+  PullRequestDraftAssessmentSchema,
+  PullRequestDraftModelAssessmentSchema,
+  PullRequestDraftAttributionAuditSchema,
+} = await import(
   "../src/server/workflows/context.ts"
 );
 const { ConsensusResultSchema } = await import("../src/shared/ensemble-strategies/consensus.ts");
@@ -79,6 +86,8 @@ const SCHEMAS = [
   { identifier: "CriterionFulfillmentSchema", schema: CriterionFulfillmentSchema },
   { identifier: "CriterionReconciliationSchema", schema: CriterionReconciliationSchema },
   { identifier: "PullRequestDraftAssessmentSchema", schema: PullRequestDraftAssessmentSchema },
+  { identifier: "PullRequestDraftModelAssessmentSchema", schema: PullRequestDraftModelAssessmentSchema },
+  { identifier: "PullRequestDraftAttributionAuditSchema", schema: PullRequestDraftAttributionAuditSchema },
   { identifier: "ConsensusResultSchema", schema: ConsensusResultSchema },
   { identifier: "BestOfNComparisonResultSchema", schema: BestOfNComparisonResultSchema },
   { identifier: "PanelBallotSchema", schema: PanelBallotSchema },

@@ -679,9 +679,9 @@ export function ReviewCard({
           </Tooltip>
         </div>
       )}
-      {/* A practice agent's question takes the option alone even without the preview, as the router does. */}
+      {/* Practice always teaches its own phrase, even when unnamed card fill is enabled. */}
       {voiceQuestion && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={decisions?.[0]}
-        unnamed={cardFill || !!speaker?.practice} />}
+        mode={speaker?.practice ? "practice" : cardFill ? "unnamed" : "named"} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
       {err && (!sessionOnlyConfirmation || sendSessionOnly) && <p className="review-err" role="alert">{err}</p>}
       {sendSessionOnly && <Tooltip label="Send this answer to the session without recording a workflow decision">

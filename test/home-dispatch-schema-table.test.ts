@@ -100,6 +100,15 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchIntentAdoptResultSchema",
     { adoptions: [{ runId: "run-1", adoption: { sequence: 1, objectiveVersion: 2, afterRound: 1 } }] },
     { adoptions: [{ runId: "run-1", adoption: { sequence: 0, objectiveVersion: 2, afterRound: 1 } }] }],
+  ["HomeDispatchFixSchema",
+    { id: "grant-rounds", role: "primary", label: "Grant 2 more rounds", explanation: "x", confirmation: null, runnable: true, requestId: "r1" },
+    { id: "grant-rounds", role: "boss", label: "x", explanation: "x", confirmation: null, runnable: true }],
+  ["HomeDispatchFixRequestSchema",
+    { sessionId: "s1", taskId: "t1", runId: "run-1", fixId: "grant-rounds", requestId: "r1" },
+    { sessionId: "s1", taskId: "t1", runId: "run-1", fixId: "grant-rounds" }],
+  ["HomeDispatchFixResultSchema",
+    { ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, status: "blocked", phase: null },
+    { ok: false, fixId: "grant-rounds", runId: "run-1", idempotent: false, status: "blocked", phase: null }],
 ];
 
 type Parser = { safeParse: (value: unknown) => { success: boolean } };

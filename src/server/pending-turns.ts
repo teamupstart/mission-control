@@ -14,7 +14,7 @@ import {
 } from "./delivery-ledgers.ts";
 import { getUiConfig } from "./ui-config.ts";
 import { ConversationMode, type ConversationTransition } from "./voice/conversation-guidance.ts";
-import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy, operatorRequestsMarked } from "./voice/direct-answer-policy.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_TURN_PREFIX, openQuestionsNote, spokenMessageText } from "@shared/voice-delivery.ts";
 import { isAgentAsk } from "@shared/async-input.ts";
@@ -1313,7 +1313,8 @@ export class PendingTurnManager {
       }));
       if (!turn) return;
       const operatorRequest = turn.operatorSessionId === session.id && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG);
-      if (operatorRequest) {
+      // The request line asks the agent for a spoken version, so it rides only while one could be heard.
+      if (operatorRequest && operatorRequestsMarked()) {
         turn = { ...turn, operatorWords: turn.spokenWords ?? turn.text, text: markOperatorRequest(turn.text, turn.id, turn.answerPolicy, turn.answerLevel) };
       }
       // A daemon turn or a review answer is never prefaced: a review envelope must stay the turn's

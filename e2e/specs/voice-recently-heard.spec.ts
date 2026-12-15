@@ -5,7 +5,7 @@ import { test, expect } from "../fixtures/test.ts";
 import { enableVoice, say, sayAccepted } from "../fixtures/voice.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 test("Recently heard explains routed, unaddressed and cancelled speech and clears the history", async ({ dashboard: page, daemon }) => {
   let capture: string | undefined;
@@ -25,7 +25,7 @@ test("Recently heard explains routed, unaddressed and cancelled speech and clear
   await expect(page.getByRole("table", { name: "Agents that answer to a spoken name" }).getByRole("row").filter({ hasText: "Will" })).toContainText("Running");
   await openVoiceTab(page, "Recently heard");
   const table = page.getByRole("region", { name: "Recently heard" });
-  const row = (text: string) => table.getByRole("row").filter({ has: page.getByRole("cell", { name: text, exact: true }) });
+  const row = (text: string) => table.getByRole("row").filter({ has: page.getByRole("cell", { name: heardCellName(text) }) });
   const config = (enabled: boolean) => page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled, seconds: 30 } } });
   expect((await config(false)).ok()).toBe(true);
   for (const phrase of ["Will, check the build", "Will check the tests"]) {
@@ -88,7 +88,7 @@ test("a spoken split selection shows each recipient without highlighting the ope
   await sayAccepted(daemon, phrase);
   await sayAccepted(daemon, "Will");
   const history = page.getByRole("region", { name: "Recently heard" });
-  const original = history.getByRole("row").filter({ has: page.getByRole("cell", { name: phrase, exact: true }) });
+  const original = history.getByRole("row").filter({ has: page.getByRole("cell", { name: heardCellName(phrase) }) });
   await expect(original.getByRole("cell", { name: "Steve", exact: true })).toBeVisible();
   await expect(original).toContainText("Part 1 (Steve) sent. Part 2 (Will) sent.");
   await expect(original).toContainText("second name");
@@ -106,7 +106,7 @@ test("a failed history read shows an alert and retains entries until a successfu
   await sayAccepted(daemon, "Before the read failure");
   await openVoiceTab(page, "Recently heard", daemon.baseURL);
   const history = page.getByRole("region", { name: "Recently heard" });
-  const original = history.getByRole("cell", { name: "Before the read failure", exact: true });
+  const original = history.getByRole("cell", { name: heardCellName("Before the read failure") });
   await expect(original).toBeVisible();
 
   await page.route("**/api/voice/heard", route => route.request().method() === "GET"
@@ -119,7 +119,7 @@ test("a failed history read shows an alert and retains entries until a successfu
 
   await sayAccepted(daemon, "During the read failure");
   await page.unroute("**/api/voice/heard");
-  await expect(history.getByRole("cell", { name: "During the read failure", exact: true })).toBeVisible();
+  await expect(history.getByRole("cell", { name: heardCellName("During the read failure") })).toBeVisible();
   await expect(original).toBeVisible();
   await expect(error).toHaveCount(0);
 });

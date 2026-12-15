@@ -1184,7 +1184,7 @@ function composeGoal(
 
 /**
  * Whether an event changes what `reportCountsNow` returns. The session, task and pipeline events
- * move the fleet counts. Under the `inbox-title-bar` preview, every other input of the Inbox fold
+ * move the fleet counts. Under the `inbox-title-bar` flag, every other input of the Inbox fold
  * does too: reviews (a snoozed question the sweep wakes comes back as `review_upsert`), ensemble
  * decisions and stuck finalizations, resident runs, workflow runs (which hold sessions in Idle),
  * reports, dismissals and Stuck snoozes (an expired snooze the sweep clears comes back as
@@ -2372,8 +2372,8 @@ export class Registry extends EventEmitter {
   }
 
   /** Announce that the bounded Worktrees route should be re-observed. */
-  emitWorktreesChanged(): void {
-    this.emitEvent({ type: "worktrees_changed" });
+  emitWorktreesChanged(source?: "automatic_cleanup"): void {
+    this.emitEvent(source ? { type: "worktrees_changed", source } : { type: "worktrees_changed" });
   }
 
   /** Announce saved indexed directories, so every open window drops a list that no longer applies. */
@@ -9057,7 +9057,19 @@ export class Registry extends EventEmitter {
   }
 
   private publishReview(review: ReviewItem): void {
-    if (review.status !== "pending") this.voiceRouter?.reviewSettled(review.id);
+    // Keep the question visible until its session stops counting it. Otherwise a window
+    // rendering between events substitutes a "Waiting on you" row for the last answer
+    // and the inbox moves to that row instead of closing. Filing uses the reverse order.
+    if (review.status !== "pending") {
+      this.voiceRouter?.reviewSettled(review.id);
+      try {
+        this.refreshPendingCount(review.sessionId);
+      } finally {
+        // A synchronous session subscriber may already have published a newer revision.
+        if (this.reviews.get(review.id) === review) this.emitEvent({ type: "review_upsert", review });
+      }
+      return;
+    }
     try {
       this.emitEvent({ type: "review_upsert", review });
     } finally {
@@ -9067,7 +9079,7 @@ export class Registry extends EventEmitter {
     // is asking now, so the wait ends and the question reads as what it is.
     // Never able to stop the question being published: a failed clear is logged, and the wait is
     // left to its own deadline.
-    if (review.kind === "input" && review.status === "pending" && review.sessionId) {
+    if (review.kind === "input" && review.sessionId) {
       try {
         this.clearAwaiting(review.sessionId, "input");
       } catch (err) {
@@ -10677,9 +10689,11 @@ export class Registry extends EventEmitter {
   recordEpisode(id: string, e: RecordEpisode, now = Date.now()): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
+    const owningTaskId = this.taskForSession(s.id, s.cwd)?.id ?? null;
     dbRecordEpisode({
       noteKey: noteKeyFor(s),
       sessionId: s.id,
+      taskId: owningTaskId,
       marker: e.marker,
       situation: e.situation,
       surface: e.surface,

@@ -12,6 +12,11 @@ const home = tempDir("mission-copilot-tool-gate-");
 process.env.HARNESS_HOME = home;
 
 const { Registry } = await import("../src/server/registry.ts");
+const { ReviewManager } = await import("../src/server/reviews.ts");
+const { QueueManager } = await import("../src/server/queue.ts");
+const { TaskManager } = await import("../src/server/tasks.ts");
+const { buildApp } = await import("../src/server/routes.ts");
+const { ensureToken } = await import("../src/server/auth.ts");
 const db = await import("../src/server/db.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
@@ -21,6 +26,7 @@ const { sessionScoutCredentialPath } = await import("../src/shared/harness-runti
 const { copilotToolGate, COPILOT_TOOL_NOT_ALLOWED } = await import("../src/server/copilot/tool-gate.ts");
 const { COPILOT_WAKE_CANNOT_ACT } = await import("../src/shared/copilot-show.ts");
 const { claimResidentWake, humanResidentTurn } = await import("../src/server/residents/loop-store.ts");
+const { endResidentRun } = await import("../src/server/residents/store.ts");
 const {
   COPILOT_ACT_TOOLS,
   COPILOT_MISSION_MCP_TOOLS,
@@ -58,7 +64,7 @@ const NEVER = [
 const ACT = [
   "create_task", "update_task", "dispatch_task", "cancel_task", "delete_task", "create_schedule",
   "mission_settings:set", "request_input", "post_report", "report_product_issue",
-  "update_schedule", "set_schedule_enabled", "archive_schedule",
+  "update_schedule", "set_schedule_enabled", "archive_schedule", "withdraw_question",
 ];
 
 test("every listed tool is a real Mission MCP tool, and none is on the Never list", () => {
@@ -173,6 +179,97 @@ test("every Act tool and update_copilot_settings pass on a human turn and are re
     const res = await call(copilot, tool);
     assert.equal(((await res.json()) as { code: string }).code, COPILOT_TOOL_NOT_ALLOWED, tool);
   }
+});
+
+test("Copilot's signed caller can withdraw its own filed question only", async (t) => {
+  const credential = credentialFor("copilot-questions", COPILOT_PROFILE_ID);
+  credentialFor("other-questions");
+  humanResidentTurn(copilotRunId);
+  const reviews = new ReviewManager(registry);
+  const daemon = buildApp({ registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry) });
+  const filed = { snoozable: true, waitMode: "message" } as const;
+  const own = reviews.create("sdk:copilot-questions", "input", "Own ask?", "Own ask?", null, filed);
+  const other = reviews.create("sdk:other-questions", "input", "Other ask?", "Other ask?", null, filed);
+  const blocking = reviews.create(own.sessionId, "input", "Blocking ask?", "Blocking ask?", null, { snoozable: true });
+  const questionRequest = (path: string, tag: string, sessionId: string) => new Request(`http://127.0.0.1:7317${path}`, {
+    method: "POST",
+    headers: {
+      host: "127.0.0.1:7317",
+      "content-type": "application/json",
+      "x-harness-token": ensureToken(),
+      [MISSION_MCP_CALLER_HEADER]: credential,
+      [MISSION_MCP_TOOL_HEADER]: tag,
+    },
+    body: JSON.stringify({ env: {}, sessionId, reason: "The operator requested a replacement." }),
+  });
+  const request = (path: string, tag: string, sessionId: string) => daemon.request(questionRequest(path, tag, sessionId));
+  const listed = await request("/mcp/questions/list", "list_open_questions", other.sessionId);
+  assert.equal(listed.status, 200);
+  const { questions } = await listed.json() as { questions: Array<{ id: string }> };
+  assert.deepEqual(new Set(questions.map((question) => question.id)), new Set([own.id, blocking.id]));
+
+  const withdraw = (id: string, sessionId: string) => request(
+    `/mcp/questions/${id}/withdraw`, "withdraw_question", sessionId,
+  );
+  assert.equal((await withdraw(other.id, other.sessionId)).status, 409, "body hints cannot impersonate another session");
+  assert.equal((await withdraw(blocking.id, own.sessionId)).status, 409, "a blocking question cannot be withdrawn");
+
+  const ownWithdrawalPath = `/mcp/questions/${own.id}/withdraw`;
+  await t.test("a human-turn Copilot withdrawal requires the withdrawal tool tag", async () => {
+    const response = await request(ownWithdrawalPath, "list_open_questions", own.sessionId);
+    assert.equal(response.status, 403);
+    assert.equal(((await response.json()) as { code: string }).code, COPILOT_TOOL_NOT_ALLOWED);
+    assert.equal(registry.getReview(own.id)?.status, "pending");
+  });
+
+  await t.test("a live Copilot wake cannot withdraw its own question through either tool tag", async (t) => {
+    const duringBody = questionRequest(ownWithdrawalPath, "withdraw_question", own.sessionId);
+    const readBody = duringBody.text.bind(duringBody);
+    const bodyRead = t.mock.method(duringBody, "text", () => {
+      assert.ok(claimResidentWake(copilotRunId, "loop", null, Date.now()));
+      return readBody();
+    });
+    const refusedAfterReading = await daemon.request(duringBody);
+    assert.equal(bodyRead.mock.callCount(), 1);
+    assert.equal(refusedAfterReading.status, 403, "check the current turn again after reading the request");
+    assert.equal(((await refusedAfterReading.json()) as { code: string }).code, COPILOT_WAKE_CANNOT_ACT);
+
+    const readable = await request("/mcp/questions/list", "list_open_questions", own.sessionId);
+    assert.equal(readable.status, 200, "the signed Copilot session can still read its questions on a wake");
+    const response = await request(ownWithdrawalPath, "list_open_questions", own.sessionId);
+    assert.equal(response.status, 403);
+    assert.equal(((await response.json()) as { code: string }).code, COPILOT_TOOL_NOT_ALLOWED);
+    const gated = await withdraw(own.id, own.sessionId);
+    assert.equal(gated.status, 403);
+    assert.equal(((await gated.json()) as { code: string }).code, COPILOT_WAKE_CANNOT_ACT);
+    assert.equal(registry.getReview(own.id)?.status, "pending");
+    assert.deepEqual(db.loadReviewContinuationCandidates(own.id), []);
+  });
+
+  humanResidentTurn(copilotRunId);
+  assert.equal((await withdraw(own.id, own.sessionId)).status, 200);
+  assert.equal(registry.getReview(other.id)?.status, "pending");
+  assert.equal(registry.getReview(blocking.id)?.status, "pending");
+  assert.equal(registry.getReview(own.id)?.status, "withdrawn");
+  assert.deepEqual(db.loadReviewContinuationCandidates(own.id), []);
+
+  await t.test("question routes refuse body hints when the signed Copilot run ended", async () => {
+    assert.equal(registry.findSessionByEnv({}, other.sessionId)?.id, other.sessionId);
+    assert.equal(endResidentRun(copilotRunId, Date.now()), true);
+    const withdrawnPath = `/mcp/questions/${other.id}/withdraw`;
+    for (const path of ["/mcp/questions/list", withdrawnPath]) {
+      // The read tag passes the tool gate so both routes exercise their own caller lookup.
+      const response = await request(path, "list_open_questions", other.sessionId);
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { error: "no matching session" });
+    }
+    // The real withdrawal tool is refused by the gate before it can reach the route.
+    const gated = await withdraw(other.id, other.sessionId);
+    assert.equal(gated.status, 403);
+    assert.equal(((await gated.json()) as { code: string }).code, COPILOT_WAKE_CANNOT_ACT);
+    assert.equal(registry.getReview(other.id)?.status, "pending");
+    assert.deepEqual(db.loadReviewContinuationCandidates(other.id), []);
+  });
 });
 
 test("Copilot's standing instructions are its Persona, then its knowledge, then the operator's", () => {

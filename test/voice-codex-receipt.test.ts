@@ -58,6 +58,9 @@ test("native Codex writes the spoken delivery receipt and restores the exact dis
   const received = spokenMessageText(words, { openQuestions: null, unseenReports: null });
   const registry = new Registry();
   applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+  // The spoken payload is compared exactly. Spoken inbox announcements is on by default and would
+  // add its spoken-reply request line, so this test runs with it switched off.
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
   registry.registerSdkSession({ id, agent: "codex", name: "Codex", cwd });
   try {
     const handle = await sdk.launch({ cwd, stateHome: root, prompt: "", model: "gpt-5.4", effort: null,

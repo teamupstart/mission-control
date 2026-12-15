@@ -32,9 +32,10 @@ import type { TaskManager } from "../src/server/tasks.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import { episodeHistory, ownedCheckoutCurrent, RECENT_CLOSED_EPISODE_LIMIT } from "../src/server/managed-episodes.ts";
 import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
-import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { ignoredSweepMode } from "../src/server/worktrees/native-lease-return.ts";
 import { dirtyEverything, endedEpisode, git, isolatedReader, recoveryRepo, snapshot } from "./helpers/recovery-fixture.ts";
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 
 /**
  * Phase 3 guarded return. The coordinator logic is exercised with a test exclusion adapter that
@@ -2386,8 +2387,10 @@ test("a receipt that cannot be written rolls back the slot's availability with i
   assert.equal(obligation(n.episode.episodeId).return_state, "returned");
 });
 
-test("a native return interrupted mid-reset is held at replay: no cleanup after exclusion lapsed, the original item restores while valid, and expiry keeps the hold", async () => {
+test("a native return interrupted mid-reset is held at replay: no cleanup after exclusion lapsed, the original item restores while valid, and expiry keeps the hold", async (t) => {
   isolate();
+  // The selective reset records a sweep inventory before cleaning.
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const n = await nativeEpisode("native-partial", { dirty: true });
   const tracked = join(n.lease.path, "tracked.txt");
   const original = snapshot(n.lease.path);

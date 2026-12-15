@@ -151,8 +151,7 @@ test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes 
   await shoot(page, "question-in-inbox");
   await choice.check();
   await inbox.getByRole("button", { name: "Submit" }).click();
-  await expect(inbox.getByRole("radio", { name: /v2/ })).toHaveCount(0);
-  await page.keyboard.press("Escape");
+  await expect(inbox).toBeHidden();
 
   await expect
     .poll(() => acp<{ prompt: Array<{ text: string }> }>(daemon, "session/prompt").map((p) => p.prompt.map((b) => b.text).join("\n")), { timeout: 30_000 })

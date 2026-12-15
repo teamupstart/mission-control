@@ -261,8 +261,7 @@ test("Remind me later parks a filed plan unapproved, tells its agent it is not a
   // The answer reaches the agent as the filed form's message.
   await again.getByRole("radio", { name: /Warn first/ }).check();
   await again.getByRole("button", { name: /^Submit/ }).click();
-  await expect(again.getByText("Nothing to answer")).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(again).toBeHidden();
   const reply = detail.locator(".turn-assistant", { hasText: `answer to your filed plan ${filed.id}` });
   await expect(reply).toHaveCount(1, { timeout: 30_000 });
   const delivered = await reply.innerText();

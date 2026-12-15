@@ -459,6 +459,7 @@ export class ReviewManager {
     // Validated after the re-attach, so a retried revision is handed the revision it already filed
     // rather than refused because its target is now revised.
     const revision = options.revises === undefined ? null : this.revisionFor(sessionId, kind, options.revises);
+    const owningTaskId = this.registry.taskForSession(sessionId, this.registry.getSession(sessionId)?.cwd ?? null)?.id ?? null;
     const review: ReviewItem = {
       id: randomUUID(),
       sessionId,
@@ -472,6 +473,7 @@ export class ReviewManager {
       resolvedBy: null,
       ...(options.snoozable === true && kind === "input" ? { snoozable: true } : {}),
       ...(kind === "input" ? { workflowDecisionEligible } : {}),
+      ...(owningTaskId ? { taskId: owningTaskId } : {}),
       ...(options.waitMode === "message" && ((options.snoozable === true && kind === "input") || kind === "plan-decisions")
         ? { waitMode: "message" as const } : {}),
       // Only a filed question keeps it: a question its agent waits on inside the call must not
@@ -905,6 +907,7 @@ export class ReviewManager {
     }
     const now = o.at;
     const revision = o.revises === undefined ? null : this.revisionFor(o.sessionId, o.kind, o.revises);
+    const owningTaskId = this.registry.taskForSession(o.sessionId, this.registry.getSession(o.sessionId)?.cwd ?? null)?.id ?? null;
     const review: ReviewItem = {
       id: o.id ?? randomUUID(),
       sessionId: o.sessionId,
@@ -916,6 +919,7 @@ export class ReviewManager {
       decisions: o.decisions,
       selections: o.selections,
       resolvedBy: o.resolvedBy,
+      ...(owningTaskId ? { taskId: owningTaskId } : {}),
       ...(revision ? { revision: revision.link } : {}),
       createdAt: now,
       resolvedAt: now,

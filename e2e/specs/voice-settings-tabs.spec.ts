@@ -133,11 +133,15 @@ test("Speech speed defaults to 25% faster and saves both keyboard endpoints", as
     const response = await page.request.get(daemon.baseURL + "/api/voice/config");
     return (await response.json()).config.speech.speedIncrease;
   };
+  // The slider stays disabled until the daemon's voice config has loaded, and a key pressed on a
+  // disabled range is dropped, which a loaded machine exposed. Press it only once it takes input.
+  await expect(slider).toBeEnabled();
   await slider.press("End");
   await expect(slider).toHaveValue("100");
   await expect(slider).toHaveAttribute("aria-valuetext", "100% faster");
   await expect.poll(savedSpeed).toBe(100);
 
+  await expect(slider).toBeEnabled();
   await slider.press("Home");
   await expect(slider).toHaveValue("0");
   await expect(replies.getByText("0% (Normal)")).toBeVisible();

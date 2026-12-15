@@ -603,10 +603,21 @@ test("released push-to-talk fills once and keeps follow-up speech through autofo
   } finally { listener.stop(); }
 });
 
+/**
+ * The next applied form patch. Bounded, and on failure it says what each take answered: once,
+ * under heavy load, no patch arrived and the test only hit its overall timeout, which left no
+ * way to tell a provider that fell back to manual from a take that never came.
+ */
 async function nextFormPatch(page: Page) {
-  const response = await page.waitForResponse(async response =>
-    response.url().endsWith("/api/voice/forms") && response.request().postDataJSON().kind === "take" &&
-    (await response.json()).kind === "apply");
+  const takes: string[] = [];
+  const response = await page.waitForResponse(async response => {
+    if (!response.url().endsWith("/api/voice/forms") || response.request().postDataJSON().kind !== "take") return false;
+    const kind = (await response.json()).kind as string;
+    takes.push(kind);
+    return kind === "apply";
+  }, { timeout: 45_000 }).catch((error: unknown) => {
+    throw new Error(`No form patch was applied. Takes answered: ${JSON.stringify(takes)}`, { cause: error });
+  });
   return (await response.json()).patch;
 }
 
@@ -917,6 +928,16 @@ for (const stop of ["mute", "close", "disable Voice", "disable Voice form fill",
     let peer: Page | undefined;
     try {
       await ready;
+      if (stop === "switching windows") {
+        // Load the other dashboard before holding the patch. Booting the app under
+        // load can outlast the form request and exercise a timeout instead of blur.
+        peer = await page.context().newPage();
+        await peer.addInitScript(() => { document.hasFocus = () => false; });
+        const background = offered(peer);
+        await peer.goto(daemon.baseURL + "/#/fleet");
+        await background;
+        await page.bringToFront();
+      }
       await sayAccepted(daemon, "Dispatch slow kind scout");
       const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
       await expectContentClearsBorder(dialog);
@@ -985,13 +1006,15 @@ for (const stop of ["mute", "close", "disable Voice", "disable Voice form fill",
         await expectContentClearsBorder(dialog);
       } else if (stop === "mute") {
         expect((await page.request.post(daemon.baseURL + "/api/voice/mute", { data: { muted: true } })).ok()).toBe(true);
-      } else if (stop === "switching windows") {
+      } else if (peer) {
         const closed = page.waitForRequest(r => r.url().endsWith("/api/voice/forms") && r.postDataJSON().kind === "close");
-        peer = await page.context().newPage();
         const focused = peer.waitForResponse(r => r.ok() && r.url().endsWith("/api/voice/open-cards") &&
           r.request().postDataJSON().focused);
-        await peer.goto(daemon.baseURL + "/#/fleet");
         await peer.bringToFront();
+        await peer.evaluate(() => {
+          Reflect.deleteProperty(document, "hasFocus");
+          window.dispatchEvent(new Event("focus"));
+        });
         await focused;
         // Headless Chromium keeps both pages focused. Mirror the window blur on the original.
         await page.evaluate(() => {

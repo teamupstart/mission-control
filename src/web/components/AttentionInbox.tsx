@@ -145,7 +145,7 @@ export type PinnedReport =
   | { status: "failed" };
 
 /**
- * The `inbox-title-bar` preview's controls. Present only while the flag is on: with it, a Stuck
+ * The `inbox-title-bar` flag's controls. Present only while the flag is on: with it, a Stuck
  * row's Dismiss is scoped to its rule, a Stuck row offers Remind me later, a report offers Dismiss
  * by its root, and a mute no longer hides reports.
  */
@@ -195,7 +195,7 @@ export function AttentionInbox({
   /** A session-targeted open (`InboxOpen.sessionTargeted`), which selects by that order. */
   sessionTargeted?: boolean;
   /**
-   * The `inbox-title-bar` preview: no question heading takes focus on open, and the split view
+   * The `inbox-title-bar` flag: no question heading takes focus on open, and the split view
    * focuses the one selection instead, the row at full width or the pane when it fills the Inbox.
    */
   titleBar?: boolean;
@@ -213,7 +213,7 @@ export function AttentionInbox({
   onDismiss: (keys: readonly AttentionDismissalKey[]) => Promise<string | null>;
   /** Open a run's detail (the dossier, when it is parked on a decision). */
   onOpenEnsemble: (runId: string) => void;
-  /** Focus a session on the fleet. */
+  /** Open the session in its usual dashboard surface. */
   onOpenSession: (sessionId: string) => void;
   onOpenPipelineCommission?: (commissionId: string) => void;
   /** Show a Did not start row's failure where the fleet draws it. The inbox closes first. */
@@ -249,7 +249,7 @@ export function AttentionInbox({
   files?: SessionFilesController;
   /** Open one checkout file in the session's Files tab. Used when inbox previews are off. */
   onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
-  /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
+  /** The `inbox-title-bar` flag's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
 }): React.JSX.Element {
   const [initialQuestionId] = useState(() => initialQuestionFocusId(fold, focusSessionId ?? null, titleBar));
@@ -794,7 +794,7 @@ function InboxItem({
   onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** Close the inbox, for the one row whose deep link is an `href` rather than a handler. */
   onLeave: () => void;
-  /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
+  /** The `inbox-title-bar` flag's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
   /** A report's Dismiss under the preview; absent while the flag is off. */
   onDismissReport?: (report: ReportItem) => () => void;
@@ -882,7 +882,7 @@ function InboxItem({
             facts={[relativeTime(item.reviews[0]?.createdAt ?? null), kind]}
             actions={
               <>
-                <Tooltip label="Focus this session on the fleet">
+                <Tooltip label="Open this session's conversation">
                   <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
                     Open session
                   </button>

@@ -33,6 +33,8 @@ import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSc
 import {
   HOME_DISPATCH_ROUTES,
   HomeDispatchAnswerRequestSchema,
+  HomeDispatchFixRequestSchema,
+  HomeDispatchFixResultSchema,
   HomeDispatchConfigSchema,
   HomeDispatchConfirmResultSchema,
   HomeDispatchDraftConfirmSchema,
@@ -352,6 +354,9 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/tasks/:taskId/adopt-intent": json({
     adoptions: [{ runId: "run-1", adoption: { sequence: 1, objectiveVersion: 2, afterRound: 1 } }],
   }),
+  "POST /dispatch/workflow-fixes": json({
+    ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: 2, status: "waiting_for_session", phase: "pr_handoff",
+  }),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */
@@ -392,6 +397,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/tasks/:taskId/intent": HomeDispatchIntentEditResultSchema,
   "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": HomeDispatchIntentAdoptResultSchema,
+  "POST /dispatch/workflow-fixes": HomeDispatchFixResultSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */
@@ -408,6 +414,7 @@ export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/tasks/:taskId/intent": IntentEditSchema,
   "POST /dispatch/tasks/:taskId/intent-stop-asking": DispatchIntentStopAskingSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": DispatchIntentAdoptSchema,
+  "POST /dispatch/workflow-fixes": HomeDispatchFixRequestSchema,
 };
 
 /**
@@ -425,6 +432,12 @@ export interface FakeDaemonOptions {
   token?: string | null;
   /** Replies for this test only; they win over the area fixtures and the canned replies. */
   routes?: FakeRouteOverrides;
+  /**
+   * The skills the fake catalog holds and whether the master switch is on, as `GET /api/skills` reports them and
+   * `PUT /api/skills/config` merges a patch into them. Default: Skills on, with `retro` on, so a test that is not
+   * about skills sees the retro-skill check pass.
+   */
+  skills?: { enabled: boolean; rows: Record<string, boolean>; defaultOn?: boolean };
 }
 
 export interface FakeDaemonResponse {
@@ -484,6 +497,16 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
 
   const table = new Map<string, FakeRoute>(Object.entries(CANNED_ROUTES));
   table.set("GET /api/health", HEALTH);
+  // The skills panel's read and write, stateful like the flag: the write merges `enabled` and `skills` as the daemon does.
+  const skillsState = { enabled: options.skills?.enabled ?? true, rows: { ...(options.skills?.rows ?? { retro: true }) } };
+  const skillsView = () => ({ enabled: skillsState.enabled, skills: Object.entries(skillsState.rows).map(([id, enabled]) => ({ id, enabled })) });
+  table.set("GET /api/skills", () => ({ body: skillsView() }));
+  table.set("PUT /api/skills/config", (request) => {
+    const patch = (request.body ?? {}) as { enabled?: boolean; skills?: Record<string, boolean> };
+    if (typeof patch.enabled === "boolean") skillsState.enabled = patch.enabled;
+    Object.assign(skillsState.rows, patch.skills ?? {});
+    return { body: skillsView() };
+  });
   // The flag read, as a default entry: a fixture can override it, and it is recorded like any other route.
   table.set("GET /api/feature-flags", () => ({ body: { config: flagConfig() } }));
   for (const fixture of [...AREA_FIXTURES, options.routes ?? {}]) {

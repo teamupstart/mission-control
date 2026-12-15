@@ -31,6 +31,8 @@ const del = async (path: string) => app.request(path, { method: "DELETE", header
 const listed = async () => ((await (await get("/api/voice/replies")).json()) as { replies: VoiceReplyItem[] }).replies.map(reply => reply.id);
 
 test("every Replies route answers 404 while the feature is off, and reads, mutes and marks read while it is on", async t => {
+  // Replies are on by default: the off half is an operator who switched them off.
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-inbox-replies", enabled: false });
   seed("off-request");
   for (const [method, path] of [["GET", "/api/voice/replies"], ["POST", "/api/voice/replies/off-request/read"],
     ["POST", "/api/voice/replies/off-request/play"], ["GET", "/api/voice/replies/mutes"],

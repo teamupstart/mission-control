@@ -619,6 +619,8 @@ live from the moment it boots.
 
 ## Settings
 
+With **Voice form fill** enabled, you can [jump to a setting by voice](voice.md#navigating-by-voice).
+
 Settings is a **page**, not a modal: `#/settings/<category>` in the URL, reached from the ⚙
 gear in the top bar, from **Mission Control → Settings…** / <kbd>⌘</kbd><kbd>,</kbd> in the
 desktop app, or by opening the link directly. <kbd>Esc</kbd> returns you to the fleet, the
@@ -708,11 +710,11 @@ snapshot restored onto another installation would name agents that never ran the
 [When reports get chatty](attention-and-alerts.md#when-reports-get-chatty).
 
 **Inbox** (`#/settings/inbox`) sits after Reports and exists only while the `inbox-title-bar`
-preview is on. Under **Inbox categories** it has one checkbox per kind of inbox row, every one on
+flag is on, which it is by default. Under **Inbox categories** it has one checkbox per kind of inbox row, every one on
 by default, and each is searchable from the palette. A category that is off leaves the inbox list,
 its tabs and its counts without resolving anything. Its Reports checkbox starts from the alert
 popover's old **Agent reports are listed in the inbox** switch. The categories are part of the
-`ui` backup domain. See [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview).
+`ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
 (today's dark look), the light **Daylight** and **Paper** skins, and the dark **Blueprint**
@@ -1044,7 +1046,9 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   as one collapsible row, collapsed by default, with the repositories it covers nested under it
   and a remove button that names the repositories that lose trust before anything changes. That
   list comes from the pane's last view, so it says when it is unknown or may be incomplete.
-  See [Trusted folders](configuration.md#trusted-folders-preview).
+  A repository that arrives in a trusted folder later is tagged **new** until you press **Mark
+  seen**. See [Trusted folders](configuration.md#trusted-folders-preview) and
+  [New arrivals](configuration.md#new-arrivals).
 - **Worktrees count too.** A grant names the **repo**, so a session in any worktree of a
   granted repo is covered, wherever that worktree lives on disk.
 - **Bare clones count too.** Add the bare repository or one of its linked worktrees. Trust

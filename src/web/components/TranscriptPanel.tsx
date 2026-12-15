@@ -672,8 +672,11 @@ export function TranscriptPanel({
       const final = parseWrittenReply(message.text);
       if (final?.receipt === message.verifiedReplyReceipt) return { ...message, text: final.answer };
     }
-    if (message.verifiedRequestId && !message.presentation) {
-      return { ...message, text: withoutRequestLine(message.text, message.verifiedRequestId) };
+    // A confirmed delivery, or one still awaiting its record: either way the line is Mission
+    // Control's own, so the operator never sees it, not even for the first draw.
+    const requestId = message.verifiedRequestId ?? message.pendingRequestId;
+    if (requestId && !message.presentation) {
+      return { ...message, text: withoutRequestLine(message.text, requestId) };
     }
     return message;
   }), [messages, voiceEnabled]);

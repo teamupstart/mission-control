@@ -185,6 +185,9 @@ test("confirm and send results need every field", () => {
   assert.ok(!ok(HomeDispatchConfirmResultSchema, { choice: "start", started: true }), "taskId is required, null or a string");
   assert.ok(!ok(HomeDispatchConfirmResultSchema, { choice: "start", taskId: "t1" }));
   assert.ok(!ok(HomeDispatchConfirmResultSchema, { ...confirmed, choice: "maybe" }));
+  assert.ok(ok(HomeDispatchConfirmResultSchema, { ...confirmed, workerSessionId: "w1" }), "the worker session id is optional");
+  assert.ok(!ok(HomeDispatchConfirmResultSchema, { ...confirmed, workerSessionId: "" }), "but never empty");
+  assert.ok(!ok(HomeDispatchConfirmResultSchema, { ...confirmed, workerSessionId: 5 }));
   assert.ok(ok(HomeDispatchSendResultSchema, { ok: true, at: 5 }));
   assert.ok(!ok(HomeDispatchSendResultSchema, { ok: true }));
   assert.ok(!ok(HomeDispatchSendResultSchema, { ok: false, at: 5 }));

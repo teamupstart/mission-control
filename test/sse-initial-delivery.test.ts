@@ -9,6 +9,9 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-sse-initial-");
 process.env.HARNESS_HOME = join(home, "state");
 
+// Keep the snapshot race isolated from the extra voice_state frame.
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
 const { Registry } = await import("../src/server/registry.ts");
 const { streamRegistryEvents } = await import("../src/server/sse.ts");
 const { repoIndexIdentity } = await import("../src/server/repos.ts");

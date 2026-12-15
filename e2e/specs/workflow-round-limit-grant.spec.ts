@@ -384,6 +384,7 @@ test("a session recovery question appears in the inbox and is withdrawn when the
   await dashboard.goto(daemon.baseURL + "/#/runs/" + runId);
   const inbox = await openInbox(dashboard);
   await expect(inbox.getByText(choices.ask.question).first()).toBeVisible({ timeout: 20_000 });
+  await shoot(dashboard, "08-session-recovery-question-in-inbox");
   await dashboard.keyboard.press("Escape");
 
   // The dashboard answers first: the same move the session was offered, taken from the run page.

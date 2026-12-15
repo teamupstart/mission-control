@@ -87,10 +87,15 @@ export function discovered(id: string): DiscoveredSession {
   } as DiscoveredSession;
 }
 
-export async function waitFor(check: () => boolean, message: string): Promise<void> {
+/**
+ * Poll `check` until it holds. The 5 s default fits a single daemon step; a caller waiting on a
+ * longer real pipeline (a git capture plus retried calls) passes a budget that fits it, because a
+ * cap tighter than the work fails whenever the machine is busy.
+ */
+export async function waitFor(check: () => boolean, message: string, timeoutMs = 5_000): Promise<void> {
   const started = Date.now();
   while (!check()) {
-    if (Date.now() - started > 5_000) assert.fail(message);
+    if (Date.now() - started > timeoutMs) assert.fail(message);
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }

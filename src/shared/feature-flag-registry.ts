@@ -55,19 +55,19 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
- * The one owner of the workflow session recovery preview's id: the daemon's hidden note, the
- * `recoveryChoices` on `get_workflow_run` and the withdrawal of a stale question all gate on it.
- * See `docs/workflows.md#recovery-from-a-session-preview`.
+ * The one owner of the workflow session recovery flag's id (default-on): the daemon's hidden note,
+ * the `recoveryChoices` on `get_workflow_run` and the withdrawal of a stale question all gate on it.
+ * See `docs/workflows.md#recovery-from-a-session`.
  */
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
- * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
+ * Lease-owned slot state is on by default. While it is on, a native pool slot
  * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
  * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
  * and it takes precedence over `pooled-ignored-sweep` for native slots.
- * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
+ * See `docs/worktrees-and-checks.md#lease-owned-slot-state`.
  */
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 
@@ -79,6 +79,15 @@ export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
 /**
+ * The one owner of the Automatic worktree cleanup preview's id: the background sweep over
+ * finished task checkouts, idle pool leases, check residue and leftovers, its holding area, its
+ * Settings > Worktrees status and its settings. Off, task worktree retention behaves as it always
+ * has and nothing else is swept. See
+ * `docs/worktrees-and-checks.md#automatic-worktree-cleanup-preview`.
+ */
+export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+
+/**
  * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
  * as login-started LaunchAgents. Opt-in. It gates only new installs from Settings; status, restart and
  * removal never depend on it. See `docs/background-service.md`.
@@ -86,16 +95,16 @@ export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
 
 /**
- * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
- * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
- * stays off until switched on. See `docs/attention-and-alerts.md#inbox-categories-preview`.
+ * The one owner of the title-bar Inbox flag's id. Default-on: an install that never chose gets
+ * the Inbox mark and Settings > Inbox, and only a stored off turns it off. See
+ * `docs/attention-and-alerts.md#inbox-categories`.
  */
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 
 /**
- * The one owner of the inbox's Did not start preview: one inbox row per open launch failure,
- * saying why it did not start and what Mission Control will do next. See
- * `docs/attention-and-alerts.md#did-not-start-preview`.
+ * The one owner of the inbox's Did not start flag (default-on): one inbox row per open launch
+ * failure, saying why it did not start and what Mission Control will do next. See
+ * `docs/attention-and-alerts.md#did-not-start`.
  */
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
@@ -171,7 +180,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_TITLE_BAR_FLAG_ID,
     label: "Inbox in the title bar",
     description: "Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "badge", "title bar", "questions"],
   },
@@ -179,7 +188,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_FILE_PREVIEWS_FLAG_ID,
     label: "Inbox file previews",
     description: "Open linked checkout files over the inbox so you can return to your unfinished answer.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["mockups", "plans", "questions", "links"],
   },
@@ -187,7 +196,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_LAUNCH_FAILURES_FLAG_ID,
     label: "Did not start in the inbox",
     description: "List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
   },
@@ -195,7 +204,7 @@ export const FEATURE_FLAGS = [
     id: ENSEMBLE_LIVE_REVIEW_FLAG_ID,
     label: "Live review for ensemble winners",
     description: "Start a Live workflow on the winning session after you confirm the winner in Ensemble.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can enable Live workflow handoffs to winning sessions.",
     keywords: ["dispatch", "ensemble", "workflow", "winner", "foreman"],
   },
@@ -203,7 +212,7 @@ export const FEATURE_FLAGS = [
     id: WORKFLOW_DECISION_RECORDING_FLAG,
     label: "Workflow decision recording",
     description: "Record a decision directly on a live workflow run from the desktop app.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
     keywords: ["workflow", "intent", "decision", "review"],
   },
@@ -211,7 +220,7 @@ export const FEATURE_FLAGS = [
     id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,
     label: "Workflow recovery from sessions",
     description: "When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "The session may only run a move you chose, on its own runs unless Control other sessions is enabled for it.",
     keywords: ["workflow", "recovery", "blocked", "grant rounds", "adopt clean head", "session", "request input"],
   },
@@ -286,7 +295,7 @@ export const FEATURE_FLAGS = [
     id: LEASE_OWNED_SLOT_STATE_FLAG_ID,
     label: "Lease-owned slot state",
     description: "Pool slots keep only their prepared dependency layer between leases; other ignored files are deleted when a lease returns.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
     keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
   },
@@ -308,11 +317,18 @@ export const FEATURE_FLAGS = [
     keywords: ["worktrees", "leftover", "orphaned", "cleanup", "prune", "storage"],
   },
   {
+    id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+    label: "Automatic worktree cleanup",
+    description: "Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.",
+    stage: "preview",
+    sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
+    keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
+  },
+  {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
     label: "Inspector review recovery",
     description: "Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.",
-    stage: "preview",
-    optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can enable recovery of an exhausted GitHub Inspector allowance.",
     keywords: ["github", "inspector", "review", "allowance", "recovery"],
   },
@@ -346,7 +362,7 @@ export const FEATURE_FLAGS = [
     id: PERSONA_REPOSITORY_ACCESS_FLAG_ID,
     label: "Persona repository access",
     description: "Give selected workflow reviewers read-only access to the submitted checkout.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Grants workflow reviewers access to a repository.",
     keywords: ["workflows", "review", "repository", "persona"],
   },
@@ -362,7 +378,7 @@ export const FEATURE_FLAGS = [
     id: "workflow-persona-model-fallback",
     label: "Workflow Persona model fallback",
     description: "Continue a Persona review on Codex when Claude reaches its account usage limit.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["workflows", "persona", "quota", "codex"],
   },
@@ -419,11 +435,10 @@ export const FEATURE_FLAGS = [
     id: VOICE_FLAG,
     label: "Voice addressing",
     description:
-      "Talk to agents by name, with speech recognized on this machine. Settings > Voice shows whether " +
-      "voice is listening and why not, and who can be addressed: residents by name or reference name, " +
-      "and sessions given a call sign under Dispatch > Advanced.",
-    stage: "preview",
-    sessionSetting: "Controls availability of workstation microphone capture.",
+      "Talk to agents by name, with speech recognized on this machine. Explicitly switching Voice on also " +
+      "allows a decision provider or signed-in Codex to receive unclear sentences as text with candidate names or card choices.",
+    stage: "default-on",
+    sessionSetting: "Controls workstation microphone capture and consent to send ambiguous speech to routing models.",
     keywords: ["voice", "speech", "microphone", "listen", "hands-free", "dictation", "call sign", "reference name", "mute"],
   },
   {
@@ -441,7 +456,7 @@ export const FEATURE_FLAGS = [
       "In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, " +
       "so room noise and typing stop flashing words like \"Okay\" or \"Mm-hmm\". What is sent, and to whom, is unchanged. " +
       "Applies to the macOS listener.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "transcript", "preview", "live words", "phantom", "filler", "noise", "always-on"],
   },
@@ -453,7 +468,7 @@ export const FEATURE_FLAGS = [
       "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
       "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
       "five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
       "first five words", "phantom", "push-to-talk", "who is this for"],
@@ -462,15 +477,16 @@ export const FEATURE_FLAGS = [
     id: VOICE_FORM_FILL_FLAG,
     label: "Voice form fill",
     description:
-      "Requires Voice addressing. Say “Dispatch” or “Inbox” outside an editor. On pauses, model providers can receive " +
+      "Requires Voice addressing. Say “Dispatch”, “Inbox” or “Settings” outside an editor. You can also open visible pages by voice. On pauses, model providers can receive " +
       "your speech, task description, labels, kind, repository choices, selected model and effort, selected questions, " +
-      "options and draft answers. Voice recognizes the opening keyword and complete " +
+      "options, draft answers and visible setting names. " +
+      "Navigation never sends setting values or submits a form. Voice recognizes the opening keyword and complete " +
       "standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. " +
       "Inferred sends show a two-second countdown you can stop.",
     stage: "preview",
     optIn: true,
     sessionSetting: "Only the operator can consent to sharing draft fields and speech with model providers.",
-    keywords: ["voice", "dispatch", "inbox", "form", "fill", "dictation", "draft"],
+    keywords: ["voice", "dispatch", "inbox", "form", "fill", "dictation", "draft", "settings"],
   },
   {
     id: VOICE_CARD_FILL_FLAG,
@@ -479,7 +495,7 @@ export const FEATURE_FLAGS = [
       "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
       "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
       "Starting with a call sign still sends a message to that agent.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "card", "question", "plan", "form", "answer", "fill", "call sign", "without a name", "reply", "inbox"],
   },
@@ -490,7 +506,7 @@ export const FEATURE_FLAGS = [
       "Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, " +
       "such as \"MySQL: my sequel\", and voice writes the word in dictation, routed messages and the live preview. " +
       "Only whole words you list are replaced, never sound-alikes. The list stays on this machine.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
   },
@@ -499,7 +515,7 @@ export const FEATURE_FLAGS = [
     label: "Spoken inbox announcements",
     description:
       "Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
   },
@@ -511,7 +527,7 @@ export const FEATURE_FLAGS = [
       "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
       "answered with a reply or followed up with a new task as a report is, " +
       "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
     keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play", "follow-up"],
   },
@@ -519,7 +535,7 @@ export const FEATURE_FLAGS = [
     id: VOICE_SPEAKER_OVERLAY_FLAG,
     label: "Speaker overlay",
     description: "Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Enabling the overlay can display spoken replies on screen when captions are selected.",
     keywords: ["voice", "spoken replies", "call sign", "live captions"],
   },
@@ -530,7 +546,7 @@ export const FEATURE_FLAGS = [
       "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
       "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
       "and pressing the talk key stops it. Requires Spoken inbox announcements.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
   },

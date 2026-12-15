@@ -1,8 +1,12 @@
 # Voice addressing
 
-Voice addressing is being built in phases behind the **Voice addressing** preview flag (`voice`).
-When it is finished, the operator will talk to an agent by name, with speech recognized on this
-machine; the plan is in [`docs/plans/voice-addressing-for-agents/`](plans/voice-addressing-for-agents/plan.md).
+Voice addressing lets the operator talk to an agent by name, with speech recognized on this
+machine. Its **Voice addressing** flag (`voice`) is on by default, with its switch under
+**Settings > Feature flags > Advanced**. Listening on Mac requires a downloaded speech model
+and microphone access. If you set both up previously, listening may resume after upgrade in
+your saved mode. Mute the microphone or switch Voice addressing off to stop listening.
+[Model routing](#the-model-step) requires explicit opt-in.
+See [Voice is on by default](feature-flags.md#voice-is-on-by-default). The plan is in [`docs/plans/voice-addressing-for-agents/`](plans/voice-addressing-for-agents/plan.md).
 
 While listening, Voice types into the focused text field in the active dashboard. This works in
 Dispatch, session messages, comments, search and other editable fields. The live microphone
@@ -238,8 +242,9 @@ form by mouse, keyboard or a separate “Choose form two”. Your words stay loc
 choose. Automatic highlighting never chooses between forms. Inside an editor, “Inbox”
 on its own still opens Inbox and surrounding dictation stays text.
 
-The selected questions, options and draft fields can go to the provider. Try “option B”
-or “first one A and C, second one B” for local shortcuts. You can dictate Other and plan
+The selected questions, options and draft fields can go to the provider. Try “option B”,
+“select A and C” on a checkbox question, or “first one A and C, second one B” on a plan for
+local shortcuts. You can dictate Other and plan
 notes, edit by hand and review highlighted choices. **Plan forms by voice** must be on
 for plans. Switching rows, snoozing, closing or losing focus ends the voice session.
 The next question needs a new “Inbox”. A desktop confirmation still requires the desktop.
@@ -247,6 +252,31 @@ The next question needs a new “Inbox”. A desktop confirmation still requires
 Say “send it” or “submit” separately. Confident inferred sends use the same two-second
 countdown for questions, permissions and final approvals. See the managed plans guide for
 [standing approval of future bundles](managed-plans.md#exact-handoff-and-local-publication).
+
+### Navigating by voice
+
+With **Voice form fill** enabled, say “Settings format messages” outside an editor.
+Settings opens immediately. After the phrase finishes, the control scrolls into view
+and flashes. Say it again to repeat the jump. You can also say “Settings” alone and
+give the name, category and name, or search keywords in the next phrase.
+
+Voice searches the same index of visible settings as the command palette.
+A unique match stays local. If several controls match, use the numbered category and
+control buttons with the pointer or keyboard, or say “Choose setting two”. Moving
+focus alone leaves the choice open. A broad search asks for more detail. If nothing
+matches, try another name or use the sidebar or search. Say “stop” or use **Stop lookup**
+to end the lookup. Say “cancel” to return to the fleet.
+Changing pages or focusing an editor also ends the lookup.
+
+For a description that needs interpretation, the provider can receive the spoken
+lookup and up to twelve matching visible control IDs and names with their categories.
+It gets no setting values, credentials or switch bindings. The model tag identifies
+the response. An uncertain answer leaves the choice to you. Navigation cannot toggle
+a switch, edit a setting or submit a form.
+
+When [your track is available](achievements.md#page-and-settings), say “Achievements”
+on its own outside an editor to open it. Both bare commands run locally and leave
+achievement tracking unchanged.
 
 ### Stopping or correcting a submission
 
@@ -288,6 +318,15 @@ target, action and live draft revision. A confirmed refusal releases the matchin
 so the operator can retry. The daemon acknowledges the
 visible Stop control with the deadline used to display the countdown. Any additional
 authorizations belong to the target's existing submission path.
+For read-only navigation, register a target with empty fields and actions, no default
+action and a navigation kind. Offer it with `offerNavigation` only while its existing
+route is available. A `page` handles the bare command locally. For a `lookup`, register
+a `VoiceLookup` under the target ID in the daemon. It owns choice and close commands,
+the bounded enum of visible metadata and the provider result. Have the dashboard
+require explicit selection for ambiguous or uncertain matches and recheck visibility
+before using the existing jump handler. Give a new destination its own tests and
+visibility checks before registering it.
+
 The daemon uses one capture subscriber and one foreground owner. A window receives
 a single-use reference over SSE and exchanges its projection and acknowledged edits via
 `POST /api/voice/forms`. Keep data out of snapshots, the Line and event payloads.
@@ -295,7 +334,7 @@ Teardown releases the binding without clearing the draft.
 
 ## Listening from the desktop app
 
-Enable Voice addressing and its required previews in Settings. In Setup, download the speech
+Voice addressing and its spoken-reply flags are on by default. In Setup, download the speech
 model and choose **Ask macOS** to grant the microphone. The app also asks automatically when
 the verified model and listener are available. If the request fails while permission is still
 undetermined, the app retries with backoff. After a denial, **Open System Settings** opens
@@ -777,8 +816,8 @@ with its own recall control when the daemon restores its session.
 
 A cough, a knock or background noise the recognizer writes as a word (“Mm.”, “Yeah.”, “So”) leaves
 “Yeah. Sidekick, check the build.” without an opening name, so the rule above drops it. The
-**Voice prefix recovery** preview flag (`voice-prefix-recovery`, in Settings > Feature flags, off by
-default) looks for the call sign in the **address window**: the first five words of the capture,
+**Voice prefix recovery** flag (`voice-prefix-recovery`, on by default, under Settings > Feature
+flags > Advanced) looks for the call sign in the **address window**: the first five words of the capture,
 `VOICE_ADDRESS_WINDOW_WORDS` in `src/shared/voice-routing.ts`. The rule is the same in Always-on
 and Push-to-talk.
 
@@ -853,7 +892,14 @@ Both still show their dropped words.
 
 ## The model step
 
-A sentence the names alone could not settle goes to one model step, with a five-second budget
+By default, Voice offers choices for an unclear sentence. To let a model help, choose
+**Settings > Voice > Names & routing > Allow model routing**. This saves the same explicit
+`voice: true` choice as switching **Voice addressing** on in **Feature flags > Advanced**.
+An existing explicit on still counts. The shipped default, **Enable all**, a saved or
+environment key and a signed-in Codex session do not grant consent. Switching Voice addressing
+off stops both Voice and model routing. Voice form fill keeps its separate opt-in.
+
+After opt-in, a sentence the names alone could not settle goes to one model step, with a five-second budget
 for the whole of it, process start included. It asks only what is left in doubt:
 
 - **Split or mention.** “Steve, check the build, and Alice, review the PR” is one card with two
@@ -1306,9 +1352,9 @@ tasks the notice lists and its markup.
 
 ## Turning voice on
 
-Switch **Voice addressing** on in **Settings > Feature flags**. The Setup panel re-reads the
-machine when the flag changes in any window, so the **Settings > Setup > Voice** family appears as
-soon as the flag is switched.
+**Voice addressing** is on by default. An explicit off under **Settings > Feature flags >
+Advanced** stays off. The Setup panel re-reads the machine when the flag changes in any window,
+so the **Settings > Setup > Voice** family appears or leaves as soon as the flag is switched.
 
 The family has two rows, both optional, so neither raises the Setup banner:
 
@@ -1491,7 +1537,7 @@ search result opens the tab that holds its control before highlighting it.
 | Tab | Groups and rows |
 | --- | --- |
 | **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
-| **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed) |
+| **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed). **Custom words**, while [its flag](#custom-words-preview) is on |
 | **Spoken replies** | **Spoken replies**: [Your name](#your-name), Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
@@ -1542,8 +1588,8 @@ the utterance and the word is ordinary speech.
 
 ### Custom words (preview)
 
-Turn on **Voice custom words** (`voice-custom-words`) in Settings > Feature flags. A **Custom
-words** group then appears on the **Names & routing** tab, below **Who you can address**. It
+**Voice custom words** (`voice-custom-words`) is on by default, under Settings > Feature flags >
+Advanced. While it is on, a **Custom words** group appears on the **Names & routing** tab, below **Who you can address**. It
 lists words voice mishears and what speech-to-text writes instead, such as **MySQL** heard as
 “my sequel”. Voice writes the word wherever it hears one of its forms: in dictation into a focused
 field, in routed messages, and in the live preview.
@@ -1681,26 +1727,26 @@ Bilder) at Strong and requires the transcript to stay unchanged
 On the **Names & routing** tab, the **When a sentence is unclear** group chooses the decision model (`decisionProvider`) and holds a key for
 each provider, since a key belongs to a provider.
 
-- The line at the top names the provider in use. When no provider is in use, it reads
-  “Not set: routing uses Luna for Codex sessions, and shows the candidates for others”.
+- The status reads **Model routing is off** until [explicit opt-in](#the-model-step).
+  After opt-in, it names the active key provider or describes which rosters can use the routing job.
 - **Decision model**: **Automatic** (null, the default), **Off** (`off`), **OpenAI Decisions**
   (`openai`) or **Jev** (`jev`). Automatic takes the first of four keys that exists, in a fixed
   order: a saved OpenAI Decisions key, a saved Jev key, `OPENAI_API_KEY` in the daemon's
-  environment, `TYPESAFE_API_KEY` in it. So a key in the environment alone switches the decision
-  model on, a saved key beats any environment key, and within each OpenAI Decisions comes first.
+  environment, `TYPESAFE_API_KEY` in it. Key selection only applies after opt-in.
   A provider chosen by name is used only with its own key; another provider's key is never sent
-  to it. Off sends nothing to either, whatever keys exist.
+  to it. Off skips both key providers. After opt-in, the signed-in Codex job can still run.
 - The **OpenAI Decisions key** and **Jev key** rows show **From the environment**, **Saved on
   this Mac** or **Not set**. Enter a key and choose **Save** to add or replace that provider's
   key. Choose **Remove** to delete its saved key. If that provider also has an environment key,
   its row then shows **From the environment**. Each action affects only the selected provider.
   If the daemon cannot read the key store, the rows flag the saved key status as unavailable.
-  The banner still names the provider receiving speech through an environment key, or
+  After opt-in the banner still names the provider receiving speech through an environment key, or
   describes the job and roster fallback when neither provider is in use.
   For storage and disclosure details, see [Saved voice decision keys](security.md#saved-voice-decision-keys).
 
 `GET /api/voice/decision-key` returns `{ provider, keys: { openai: { source }, jev: { source } } }`
-with `source` one of `settings`, `environment` or null. An unreadable store adds
+with `source` one of `settings`, `environment` or null. Before opt-in, the report includes
+`routingOptInRequired: true` and `provider: null` even when a key is present. An unreadable store adds
 `savedKeysUnavailable: true` and the report identifies the usable environment keys.
 Dashboard reads of both config and key status carry the provider selection revision and the
 order in which the daemon read the snapshot. A delayed poll can still show a new cancel-window
@@ -1920,11 +1966,20 @@ example when several steers already share a Codex turn, the daemon asks
 the responder to append a daemon-issued receipt. That line is visible in native
 terminals and exported transcripts. The dashboard shows the full written
 answer with the verified receipt hidden. It also hides the request line on the
-operator turn that received it. A line copied from a terminal into another
+operator turn that received it, from the turn's first draw: a delivery whose native record is
+still being confirmed is hidden as well (`pendingRequestId`), so the line never flashes in the
+conversation and then disappears. A line copied from a terminal into another
 message stays visible and searchable. Each recipient of a split address has its own
-request. An operator dispatch reserves its request ID before launch. The agent's first
-prompt includes the request line only when the **Spoken inbox announcements** preview is
-enabled. If Pi's terminal environment has too little room for the extra task context,
+request.
+
+An operator turn carries the request line only while a session voice could speak the answer:
+Voice addressing and **Spoken inbox announcements** on, **Speak replies aloud** on, a listener
+that can play audio, and the Mission Control voices downloaded
+(`VoiceStateStore.spokenAnswersUnavailable`). Mute, a call and a held talk key do not count, since a
+held reply still plays after a call. Otherwise the agent receives your words alone and makes no
+`spoken_reply` call, so an installation that has not set up spoken replies pays nothing for them.
+An operator dispatch reserves its request ID before launch, and the agent's first prompt follows
+the same rule. If Pi's terminal environment has too little room for the extra task context,
 Pi falls back to the original prompt and keeps the preview's request line.
 A queued request follows its conversation through **Continue in terminal**. A session
 restored on the same SDK conversation and work episode can verify a staged receipt.
@@ -1998,8 +2053,8 @@ request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
 
 ### Speaker overlay (preview)
 
-Enable **Speaker overlay** (`voice-speaker-overlay`) in Settings > Feature flags alongside **Voice
-addressing** and **Spoken inbox announcements**. In **Settings > Voice > Spoken replies**,
+**Speaker overlay** (`voice-speaker-overlay`) is on by default, and needs **Voice addressing** and
+**Spoken inbox announcements**. All three switches are under Settings > Feature flags > Advanced. In **Settings > Voice > Spoken replies**,
 **Speaker overlay** shows the current session or resident in a small pill below the top right
 of the title bar. On Fleet, the pill sits below the Line so its counts stay visible.
 After a disconnect, the pill stays hidden until the dashboard receives a fresh snapshot.
@@ -2064,7 +2119,7 @@ preference for next time.
 
 ### Spoken inbox announcements (preview)
 
-With the **Spoken inbox announcements** preview (`voice-spoken-replies`, off by default), Voice
+With the **Spoken inbox announcements** flag (`voice-spoken-replies`, on by default), Voice
 addressing and **Speak replies aloud** all on, a session or resident says one short line when it
 files something new for you:
 
@@ -2171,7 +2226,7 @@ their announcer when they are constructed.
 
 ### Replies in the inbox (preview)
 
-With the **Voice replies in the inbox** preview (`voice-inbox-replies`, off by default) on, along
+With the **Voice replies in the inbox** flag (`voice-inbox-replies`, on by default) on, along
 with Voice addressing and **Spoken inbox announcements**, the written reply to a voice request is
 filed under **Replies** in the inbox whenever it was not fully spoken. "Finch, fix CI." Finch
 works and writes its final. If the line Mission Control speaks is the generic cue, it says "My
@@ -2339,7 +2394,7 @@ next line and never stops a line that is already prepared or playing.
 
 ### Spoken answer length (preview)
 
-With the **Spoken answer length** preview (`voice-answer-length`, off by default), Voice
+With the **Spoken answer length** flag (`voice-answer-length`, on by default), Voice
 addressing and **Spoken inbox announcements** on, **Settings > Voice > Spoken replies** shows
 **Spoken answer length** under **Direct answers**:
 
@@ -2856,6 +2911,8 @@ Dashboard routes live under `/api/voice/` behind the loopback gate:
 - The dashboard reserves a provider selection with `POST /api/voice/config/provider-intent`
   and sends the returned ticket in the config write's `x-voice-provider-ticket` header. A newer
   selection can commit immediately. An older write arriving afterwards receives 409.
+  When a key report confirms a newer selection, the provider menu follows it even if
+  the older write is still waiting for a response.
   A window with a stale view can retry Off when the daemon's last provider intent
   predates the click. An intervening reservation also invalidates that retry.
   An uncommitted reservation also counts when ordering clicks from different windows.
@@ -3083,7 +3140,7 @@ empty, keeps its words through a pause and clears at key-up.
 ### First-preview hold measurements
 
 [`e2e/specs/voice-first-preview-hold.spec.ts`](../e2e/specs/voice-first-preview-hold.spec.ts) checks
-that the flag starts off, that its toggle changes the Always-on directive live without a new capture
+that a switched-off flag leaves the hold out of the directive, that its toggle changes the Always-on directive live without a new capture
 grant, and then measures the hold through the real overlay. Each native test drives the release Swift
 listener loop with a 16 kHz playlist at microphone callback pace, into an isolated daemon with three
 call-signed sessions. It plays the playlist once with the flag off and once with it on, and records
@@ -3286,7 +3343,8 @@ What these runs did not establish:
   offers the listener's devices. `startModelServer()` in `e2e/fixtures/voice.ts` stands in for
   Hugging Face with three small files and a manifest pinning them, so no spec downloads the real
   model.
-- `e2e/specs/voice-decision-key.spec.ts`: a saved OpenAI Decisions key reads **Saved on this Mac**
+- `e2e/specs/voice-decision-key.spec.ts` verifies manual choices before opt-in with both an environment
+  key and a signed-in Codex job. After opt-in a saved OpenAI Decisions key reads **Saved on this Mac**
   and the group names OpenAI Decisions, the page never holds the key, and Remove clears it; with
   keys on both rows Automatic names OpenAI Decisions and choosing Jev names Jev, and a split
   sentence reaches Jev with its own key; with `OPENAI_API_KEY` in the daemon's environment the
@@ -3298,8 +3356,8 @@ What these runs did not establish:
 ### Prefix recovery measurements
 
 [`e2e/specs/voice-prefix-recovery.spec.ts`](../e2e/specs/voice-prefix-recovery.spec.ts) has two tests.
-The first drives the dashboard with posted transcripts. The flag starts off and leaves “Um, Steve,
-check the build.” unrouted. Switched on in Settings > Feature flags, the flag routes that capture
+The first drives the dashboard with posted transcripts. Switched off, the flag leaves “Um, Steve,
+check the build.” unrouted. Switched back on under Settings > Feature flags > Advanced, it routes that capture
 and each message the operator reported dropped as an ordinary card. It opens an unsure card for
 “Fish. Steven, …” that sends only after a pick, and cancels with “Uh, cancel.”. With Will and Willow
 running, “Well, Luna, try the other branch.” and “Steven, check the build, Luna run the tests.”
@@ -3435,7 +3493,7 @@ The development set's silent guess is “Steve and Luna, check the build.”, wi
 opening-name rule sends it to Steve with the flag off as well, and recovery leaves it alone. The
 holdout's opener that offered other names, with the flag off as well as on, is “Well, Luna, try the
 other branch.”: the opening-name rule hears “Well” as close to both Will and Willow and asks which.
-That is the existing rule, not recovery. With a decision key saved, the model step would choose
+That is the existing rule, not recovery. After opt-in with a decision key saved, the model step would choose
 between Will and Willow for it.
 
 What the recognizer wrote explains most of the rest. It usually put a comma after a spoken name,
@@ -3837,11 +3895,30 @@ a separate hold remains until all possible launches can be accounted for.
 With a question card open in the focused dashboard, say “Steve, option B” or “Steve, my answer is Postgres”.
 “Reply, neither yet” fills the text field of the focused question, including a question from an
 agent without a spoken name. If several cards from one agent are open, focus the one you mean.
-Choice-only cards show an option example in the footer. Cards that accept text also show how to dictate it.
+
+With voice on, the footer below the actions shows fixed commands for the choices on the card.
+On an ordinary single-choice question, the footer shows “Steve, pick A” or “Steve, select A”
+when a call sign is required. A checkbox question can take
+“Steve, my answer is A C” to choose the first and third options together. With two options,
+the example uses A and B. A question without a spoken name uses “reply” instead of the name.
+When the question allows **Other**, the footer also explains how to dictate a custom answer.
+Focus the Other field before speaking to enter text directly, without matching an option.
+
+On Echo’s [voice practice](#voice-practice) card, follow the footer and say “option B” without
+a call sign. The command stays the same whether
+[Voice card fill without a name](#card-fill-without-a-name-preview) is on or off.
+
 A bare answer matches a unique option label first. “Option two” always selects the second option.
-“Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. They count
-only before a letter, number or ordinal, so “Steve, pick a name for the branch” stays a message. With no
+“Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. These
+verbs count before option letters, a number or an ordinal, so “Steve, pick a name for the branch” stays a message. With no
 open question, “Steve, pick B” goes to Steve as a message instead of showing a notice. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
+For checkbox questions, “select A B C D” or “choose B and D” checks exactly the named options
+without dictating into Other. Use “reply, select B and D” on the focused card, or omit “reply”
+when filling the card without a name is enabled. With a call sign, a letter list stays a message
+unless the agent's possible answer targets were all checkbox questions when speech began. If
+the only question closes during transcription, the dashboard reports that there are no open
+questions. Use “reply” to select on the focused checkbox card if that agent also has a pending
+radio question.
 Other wording uses the option matcher. If the lookup fails, the card asks you to try again and the question stays pending.
 Asking for an unavailable option or a recommendation without a single recommended choice
 shows “No matching option.” The Other field stays as you left it and no countdown starts.
@@ -3909,9 +3986,9 @@ A window that cannot confirm its state during a companion submit must answer a f
 
 ### Card fill without a name (preview)
 
-Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Feature flags, off by
-default) to answer the focused card without a call sign. A [voice practice](#voice-practice)
-agent's question takes an answer without a name with the preview off as well, and its card's hint
+**Voice card fill without a name** (`voice-card-fill`, on by default, under Settings > Feature
+flags > Advanced) lets you answer the focused card without a call sign. A [voice practice](#voice-practice)
+agent's question takes an answer without a name with the flag off as well, and its card's hint
 says so: the practice teaches “option B” as the answer to its own question. With a question or plan card focused in
 the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
 “first one A, second one B”, “option two”, “pick B”, “Postgres” or “my answer is Postgres”, which
@@ -3937,12 +4014,22 @@ settles nothing, the card shows “No matching decision” and the draft stays. 
 a plan still sends only on a plain “submit” or a click.
 
 With the preview on, a call sign always starts a message: “Steve, option B”, “Steve, first one A”
-and “Steve, submit” go to Steve as messages and answer nothing. The footer hints drop the name and
-say so. `cardFill` in `src/server/voice/router.ts` makes the choice, `cardFillText` in
+and “Steve, submit” go to Steve as messages and answer nothing. The footer hints drop the name.
+Say “pick A” or “select A” for one choice, or “A C” for two checkboxes.
+On a plan, say “first A, second C, third B” to fill three decisions in order. If the second
+allows several choices, “second A C” selects A and C together. The footer uses only letters
+available on each decision. These commands match locally without a model.
+`cardFill` in `src/server/voice/router.ts` makes the choice, `cardFillText` in
 `src/server/voice/plan-forms.ts` strips the leading words, and `modelCardFill` in
 `src/server/voice/card-fill.ts` asks the model.
 
 ### Fill a plan form by voice
+
+To see plan hints and answer by voice, enable Voice and check **Plan forms by voice**
+under **Settings > Voice > Spoken replies**. This setting is on by default.
+Turning it off hides the plan’s voice hints, ordinal badges and option letters. You keep your
+manual selections and can still answer plans by hand, send addressed messages and use
+other [spoken Inbox actions](#act-on-an-inbox-card-by-voice).
 
 Open the plan form in the foreground dashboard. Say “Steve, first one B, second one A”.
 The badges count decisions in display order, including a final approval question when present.
@@ -3965,8 +4052,6 @@ draft. With the plan still pending, a named choice or submit while the form is c
 you to reopen it. The draft stays as it was, even if a Report reply box has focus.
 The daemon must receive the dashboard’s submission before the five-second submit ID expires.
 If it arrives too late, the plan stays pending.
-Turn off **Plan forms by voice** in Settings > Voice to
-use addressed speech for messages while filling plans by hand. It starts on.
 
 ### Act on an inbox card by voice
 
@@ -4143,8 +4228,8 @@ every open phrase every 800 ms for the live transcript, and the speech model ten
 near-silent snapshot with a filler such as “Okay.”, “Yeah.” or “Mm-hmm.”. The final decode of the
 same phrase is usually empty, so nothing is routed, but the filler flashes on screen.
 
-The **Voice first-preview hold** preview flag (`voice-first-preview-hold`, in Settings > Feature
-flags, off by default) holds back a phrase's first live words until that phrase holds 300 ms of
+The **Voice first-preview hold** flag (`voice-first-preview-hold`, on by default, under Settings >
+Feature flags > Advanced) holds back a phrase's first live words until that phrase holds 300 ms of
 audio the voice activity detector marked voiced. From then on its words update on every pass as
 before. The count belongs to one phrase: a new phrase, after an end-of-speech pause, an input
 interruption or a live delay edit that closes the open one, starts again from zero.

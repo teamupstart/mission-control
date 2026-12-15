@@ -676,8 +676,8 @@ shows the pinned version, delivery mode and trigger. Later edits do not change t
 Choose **Continue normally** to send the winner the usual continuation instead.
 
 **Preview with Manual** works without a feature flag and keeps repair packets in Workflows.
-To use **Live** with Manual or Foreman Complete, enable **Live review for ensemble winners**
-(`ensemble-live-review`) in **Settings → Feature flags**, enable Live delivery in
+To use **Live** with Manual or Foreman Complete, keep **Live review for ensemble winners**
+(`ensemble-live-review`) on (it is on by default, under **Settings → Feature flags → Advanced**), enable Live delivery in
 **Settings → Workflows** and grant **Workflows act** for this repository in **Settings → Trust**.
 For **Foreman Complete**, enable Foreman and choose candidate agents with hooks and a work queue.
 Preview with Foreman Complete is unavailable.

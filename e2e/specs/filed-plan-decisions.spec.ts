@@ -152,8 +152,6 @@ test("a filed plan form is a gate: amber and counted while its agent still works
   await inbox.getByRole("radio", { name: /Warn first/ }).check();
   await expect(submit).toBeEnabled();
   await submit.click();
-  await expect(inbox.getByText("Nothing to answer")).toBeVisible();
-  await page.keyboard.press("Escape");
   await expect(inbox).toBeHidden();
 
   // The agent finishes its turn; the answer then reaches it as a message, which starts its next turn.

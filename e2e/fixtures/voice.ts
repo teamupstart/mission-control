@@ -504,13 +504,20 @@ export async function startDecisionServer(): Promise<DecisionServer> {
   };
 }
 
-/** Turn the voice preview on, as Settings > Feature flags would. */
+/**
+ * Voice addressing on, with routing by the opening name: the voice specs are written for that rule.
+ * Prefix recovery and card fill are on by default, so this switches both off, as an operator can;
+ * a spec that covers one switches it on after this (`holdToTalk`, `voice-card-fill.spec.ts`,
+ * `voice-prefix-recovery.spec.ts`). `voice-default-on.spec.ts` covers the untouched defaults.
+ */
 export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
-  const response = await fetch(daemon.baseURL + "/api/feature-flags", {
-    method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "voice", enabled: true }),
-  });
-  if (!response.ok) throw new Error(`Could not enable voice: ${response.status}`);
+  for (const [id, enabled] of [["voice", true], ["voice-prefix-recovery", false], ["voice-card-fill", false]] as const) {
+    const response = await fetch(daemon.baseURL + "/api/feature-flags", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "flag", id, enabled }),
+    });
+    if (!response.ok) throw new Error(`Could not set ${id}: ${response.status}`);
+  }
 }
 
 /** A supervised player that follows the same long poll as a real listener. */

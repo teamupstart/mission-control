@@ -73,6 +73,25 @@ test("the upgrade to schema 124 adds prepared_layer, and an existing slot's laye
   assert.equal(slot.depsFingerprint, "fp-old");
 });
 
+test("an upgraded slot has no env copy record, and only its current reservation can write one", () => {
+  seed("env-copy-record", null);
+  assert.equal(store.slot("env-copy-record")?.leaseEnvCopies, null);
+  const reserved = store.reserveAvailable({
+    slotId: "env-copy-record", version: 3, leaseId: "lease-env", ownerKind: "manual", ownerKey: "operator",
+    requestedHeadSha: "head", now: 2,
+  });
+  assert.ok(reserved);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, reserved.version - 1, "lease-env", [".env.local"]), false);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, reserved.version, "old-lease", [".env.local"]), false);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, reserved.version, "lease-env", []), true);
+  assert.deepEqual(store.slot(reserved.id)?.leaseEnvCopies, []);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, reserved.version, "lease-env", ["deps/.env.local"]), true);
+  const leased = store.finalizeLease(reserved.id, reserved.version, "head", 3);
+  assert.ok(leased);
+  assert.deepEqual(leased.leaseEnvCopies, ["deps/.env.local"]);
+  assert.equal(store.recordLeaseEnvCopies(reserved.id, leased.version, "lease-env", []), false);
+});
+
 test("a malformed record reads as unknown, and an empty layer stays distinct from unknown", () => {
   const records: Array<[string, string | null, string[] | null]> = [
     ["layer-null", null, null],
@@ -87,6 +106,17 @@ test("a malformed record reads as unknown, and an empty layer stays distinct fro
   ];
   for (const [id, value] of records) seed(id, value);
   for (const [id, , expected] of records) assert.deepEqual(store.slot(id)?.preparedLayer, expected, id);
+});
+
+test("raising an env ownership hold keeps the original quarantine time", () => {
+  seed("quarantine-time", null);
+  const quarantined = store.quarantine("quarantine-time", "observation", "Git did not answer", null, 10, 3);
+  assert.ok(quarantined);
+  const held = store.quarantine(quarantined.id, "env-ownership", "env ownership is unknown", null, 20, quarantined.version);
+  assert.ok(held);
+  assert.equal(held.quarantineCategory, "env-ownership");
+  assert.equal(held.quarantinedAt, 10);
+  assert.equal(held.updatedAt, 20);
 });
 
 test("a layer write at a stale version changes no column; a current one records or clears", () => {

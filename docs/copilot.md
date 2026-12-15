@@ -61,7 +61,7 @@ steps, and a last line citing the docs it rests on:
 ```markdown
 # How do I turn on voice?
 
-1. Open **Settings > Feature flags** and switch **Voice addressing** on.
+1. Voice addressing is on by default. If it was switched off, open **Settings > Feature flags > Advanced** and switch **Voice addressing** on.
 2. Open **Settings > Setup > Voice** for microphone access and the speech model.
 
 Source: docs/voice.md#turning-voice-on
@@ -308,8 +308,9 @@ act, and when no tip is waiting it ends at once.
 
 When you ask, Copilot does it, with no confirmation step: it can create, update, dispatch, cancel
 and delete tasks, create, edit, pause, resume and archive recurring missions, change settings with
-`mission_settings` set, file questions to your inbox with `request_input`, post reports and report
-a product issue. It edits a mission with `update_schedule`, the Missions page's own edit, and
+`mission_settings` set, file questions to your inbox with `request_input`, withdraw its own filed
+questions with `withdraw_question`, post reports and report a product issue. It edits a mission
+with `update_schedule`, the Missions page's own edit, and
 cancels one by archiving it, so its history is kept and you can unarchive it; only you can delete
 one, on the Missions page. If you say "delete the
 old scout task", it deletes it. Every call it makes is in its conversation, and what it creates is

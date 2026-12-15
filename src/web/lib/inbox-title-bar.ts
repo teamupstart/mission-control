@@ -13,7 +13,7 @@ import {
 } from "@shared/inbox/index.ts";
 
 /**
- * The `inbox-title-bar` preview's title bar, as pure functions: what the Inbox mark draws and
+ * The `inbox-title-bar` flag's title bar, as pure functions: what the Inbox mark draws and
  * says, what the `need you` and `working` bubbles count, and the Needs you header's ask dots.
  * The components draw these; this module decides every number and word, so a test can pin them
  * without a DOM.

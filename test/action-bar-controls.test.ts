@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ActionBar } from "../src/web/components/ActionBar.tsx";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import type { Session, TaskSummary } from "../src/shared/types.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { hasTooltip } from "./helpers/markup.ts";
@@ -32,8 +33,13 @@ function mkSession(over: Partial<Session> = {}): Session {
   } as Session;
 }
 
+// `managed-session-completion` is on by default, and it offers a session that is not bound to its
+// task Kill alone until it enrolls. These renders draw the end actions with it switched off;
+// its own end actions are covered by complete-kill-modal-render.test.ts.
+const MANAGED_COMPLETION_OFF = { enableAll: false, overrides: { "managed-session-completion": false } };
+
 function render(props: Record<string, unknown>): string {
-  return renderToStaticMarkup(
+  return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: MANAGED_COMPLETION_OFF },
     createElement(ActionBar, {
       session: mkSession(),
       onReset: () => {},
@@ -45,7 +51,7 @@ function render(props: Record<string, unknown>): string {
       onKill: () => {},
       onRequeue: () => {},
       ...props,
-    }),
+    })),
   );
 }
 

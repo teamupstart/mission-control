@@ -1518,7 +1518,7 @@ transcript goes; it stops early only if loading older messages fails or stops mo
 
 ## Resident name with call sign
 
-With the **Resident names on cards** preview (`resident-card-names`) on, **Settings → Display →
+With **Resident names on cards** (`resident-card-names`) on, as it is by default, **Settings → Display →
 Board card** offers the **Resident name with call sign** checkboxes. What they do to a resident's
 card is described under [Finding a resident](residents.md#finding-a-resident). The section's
 preview card follows the same voice rule as the Board: while voice can hear you it answers to the

@@ -14,7 +14,7 @@ export function residentFallbackChipText(fallback: ResidentRunFallback): string 
 /**
  * The chip a resident run on its fallback wears on its board card, the Console band, the drawer
  * and the dock. A blocked primary shows the reason in the Console.
- * See `docs/residents.md#model-fallback-preview`.
+ * See `docs/residents.md#model-fallback`.
  */
 export function ResidentFallbackChip({ fallback, problem }: {
   fallback: ResidentRunSummary["fallback"] | undefined;

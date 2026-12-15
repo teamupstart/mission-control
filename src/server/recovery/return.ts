@@ -331,6 +331,9 @@ export class ManagedReturnCoordinator {
     const released = await worktrees.release(lookup.lease, {
       ownerAuthorized: true,
       beforeReset: guard,
+      // Exclusion, ownership, evidence and supersession hold for the reset tree too, so the guard
+      // also stands between the reset and Lease-owned slot state's deletion of the lease output.
+      beforeLeaseCleanup: guard,
       beforePublish: async () => { await this.crashPoint("native:verified", intentId); return guard(); },
       releaseReceipt: (slot, db) => this.writeReceipt(db, slot, row, intentId),
       accountingOnly: resuming,

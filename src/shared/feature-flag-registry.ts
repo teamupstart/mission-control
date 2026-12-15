@@ -37,11 +37,11 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 
 /**
- * The one owner of the resident model fallback preview's id. While it is on, a resident profile
+ * The one owner of the resident model fallback flag's id, on by default. While it is on, a resident profile
  * may name a second harness, model and effort that a run moves to when its primary is unavailable
  * at launch or out of usage mid-run, and returns from at a later wake. Off, a stored fallback is
  * ignored at launch and at turn end, and the editor hides it. See
- * `docs/residents.md#model-fallback-preview`.
+ * `docs/residents.md#model-fallback`.
  */
 export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as const;
 
@@ -72,9 +72,9 @@ export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 
 /**
- * The one owner of the Leftover checkouts preview's id: Settings > Worktrees lists, and
+ * The one owner of the Leftover checkouts flag's id, on by default: Settings > Worktrees lists, and
  * previews removing, worktree directories, registrations and pool folders no owner holds.
- * See `docs/worktrees-and-checks.md#leftover-checkouts-preview`.
+ * See `docs/worktrees-and-checks.md#leftover-checkouts`.
  */
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
@@ -260,7 +260,7 @@ export const FEATURE_FLAGS = [
     id: "managed-session-completion",
     label: "Managed session completion",
     description: "Keep managed conversations recoverable until you explicitly complete them.",
-    stage: "preview", optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can change the lifecycle of new sessions.",
     keywords: ["session", "complete", "resume", "checkout"],
   },
@@ -312,7 +312,7 @@ export const FEATURE_FLAGS = [
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
     label: "Leftover checkouts",
     description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Lets the operator remove ownerless worktree leftovers after a preview.",
     keywords: ["worktrees", "leftover", "orphaned", "cleanup", "prune", "storage"],
   },
@@ -370,7 +370,7 @@ export const FEATURE_FLAGS = [
     id: RESIDENT_CARD_NAMES_FLAG_ID,
     label: "Resident names on cards",
     description: "Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["residents", "reference name", "call sign", "board card", "display"],
   },
@@ -386,7 +386,7 @@ export const FEATURE_FLAGS = [
     id: RESIDENT_MODEL_FALLBACK_FLAG_ID,
     label: "Resident model fallback",
     description: "Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["residents", "fallback", "usage limit", "harness", "model", "codex", "exhausted"],
   },

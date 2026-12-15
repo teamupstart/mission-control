@@ -1,10 +1,10 @@
 // A resident's model fallback: the second harness, model and effort a run moves to when its
 // primary is unavailable at launch or out of usage mid-run, and the return to the primary.
 //
-// Behind the `resident-model-fallback` preview. A move never changes a run: it ends the run and
+// Behind the `resident-model-fallback` flag, on by default. A move never changes a run: it ends the run and
 // launches another through `ResidentManager.launch`, the one launch path, pinned to the same
 // profile revision. A conversation cannot move between harnesses, so the new run always starts
-// a new conversation. See `docs/residents.md#model-fallback-preview`.
+// a new conversation. See `docs/residents.md#model-fallback`.
 
 import { setTimeout as delay } from "node:timers/promises";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -172,7 +172,7 @@ export async function residentHarnessesUnavailable(
 }
 
 /**
- * Which execution a launch of these settings takes. The primary, unless the preview is on, the
+ * Which execution a launch of these settings takes. The primary, unless the flag is on, the
  * profile's fallback answers `harness-unavailable`, and the primary harness is missing or
  * signed out.
  */

@@ -1150,7 +1150,7 @@ to edit the guidance given to future sessions.
 Contributors can follow the [setting onboarding guide](../CONTRIBUTING.md#onboard-a-setting).
 
 Specialized preferences use the same operations. Ask a session to find “Resident names on cards”
-and set `featureFlags.resident-card-names` to `true`. Open dashboards receive the
+and set `featureFlags.resident-card-names` to `false`. Open dashboards receive the
 same live update as a click in Feature flags. Use `repoIndex.directories` with a version from
 `get` to edit indexed roots, or find a task source by name to edit one of its supported fields.
 

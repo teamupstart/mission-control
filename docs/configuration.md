@@ -901,7 +901,7 @@ restorable. It defaults to **14 days** and accepts whole days from **1 to 365**.
 `mission_settings` share its validation, persistence and access policy, the same as task worktree
 retention. Invalid writes are rejected without a change. A damaged stored value reads as 14. A
 change applies to recovery diffs saved afterwards: each saved diff keeps the expiry it was given.
-The panel shows the setting while the `managed-session-completion` preview is on.
+The panel shows the setting while `managed-session-completion` is on, as it is by default.
 
 ## Agent environment
 

@@ -397,8 +397,9 @@ itself.
 ## Model fallback
 
 Copilot uses the [built-in resident fallback default](residents.md#built-in-residents).
-With the preview on, Copilot can also start on Codex when Claude Code is unavailable at launch,
-including when it is missing or signed out.
+With **Resident model fallback** on, as it is by default, Copilot can also start on Codex when
+Claude Code is unavailable at launch, including when it is missing or signed out. Switch the flag
+off under **Settings > Feature flags > Advanced** to keep Copilot on Claude Code only.
 
 During a handoff, the replacement starts on the same profile revision. Copilot retains its
 live slot until the replacement succeeds. A failed move leaves the original available with
@@ -410,9 +411,10 @@ tooltip names the reason, and the collapsed tab carries the same words. When Cop
 all, its tab reads **Paused** and the console names the reason with a link to **Settings > Setup**:
 
 - **No harness can run it.** Before every launch the supervisor checks Claude Code, and Codex too
-  while the fallback preview is on, with the same checks a launch makes (installed, then signed
-  in). If neither can run it, nothing is launched, no task is created and no failure is counted.
-  The console reads **Copilot is paused** with the reason, such as "Claude Code not installed".
+  while Resident model fallback is on, as it is by default, with the same checks a launch makes
+  (installed, then signed in). If neither can run it, nothing is launched, no task is created and
+  no failure is counted. The console reads **Copilot is paused** with the reason, such as "Claude
+  Code not installed, and its fallback Codex not installed".
   It checks again every 15 minutes, whenever Setup checks the machine, on **Try again**, and when
   a flag changes, and launches as soon as one can. Codex counts as signed out only when
   `codex login status` says "Not logged in"; a timeout or any other answer lets the launch go
@@ -479,8 +481,9 @@ What an untouched installation sees and spends:
   waiting. The spend cap is $10 per rolling 24 hours. **Daily wake** in the console menu turns the
   wake off; the flag turns everything off.
 - **No Claude Code.** When Claude Code is missing or signed out, Copilot pauses with the reason
-  and launches nothing, unless the model fallback preview is on and Codex is installed and not
-  reported signed out, in which case it tries Codex (see [Model fallback](#model-fallback)). A
+  and launches nothing, unless Codex is installed and not reported signed out. Then it tries
+  Codex, with no setting change, because Resident model fallback is on by default; that launch
+  runs on your Codex account (see [Model fallback](#model-fallback)). A
   Codex launch can still be refused after that check, for example by a managed configuration that
   keeps web search on; it then counts as a failed launch, and Copilot pauses with the reason after
   three. It never retries in a loop.
@@ -540,7 +543,7 @@ them from the model rather than denying them when called. Only a harness that ca
 runs Copilot's primary, so its harness picker offers Claude Code alone and the daemon refuses an
 override naming another. Its fallback runs on Codex inside a read-only sandbox instead (see
 [Model fallback](#model-fallback)). For
-the same reason you cannot set its [model fallback](residents.md#model-fallback-preview): its editor
+the same reason you cannot set its [model fallback](residents.md#model-fallback): its editor
 draws no fallback row and the daemon refuses an override naming one. The fallback it ships with is
 described in [Model fallback](#model-fallback).
 Its conversation never continues in a terminal, where those tools would come back.

@@ -567,16 +567,15 @@ in this order:
   The group states loading, empty, and unavailable separately, and never renders a heading over
   nothing. An inventory that could not be observed says so and offers Refresh; it is never drawn as
   zero pools.
-- **Leftover checkouts** follows Pools while its preview is on. It lists what no task, check or
-  slot owns. Folders, dead registrations and empty pool folders can be previewed and removed
-  there by hand. A checkout Git still registers is only listed, because removing it needs Git;
-  see [Leftover checkouts](#leftover-checkouts-preview). While its own preview is on,
-  [automatic worktree cleanup](#automatic-worktree-cleanup-preview) removes those same folders,
-  registrations and empty pool folders once every proof passes, and also moves a registered
-  checkout nothing owns into the holding area with `git worktree move`.
-- **Automatic cleanup** follows the retention settings while its preview is on: the sweep's mode
-  and holding period, what the last sweep reclaimed and skipped, and the holding area; see
-  [Automatic worktree cleanup](#automatic-worktree-cleanup-preview).
+- **Leftover checkouts** follows Pools while its flag is on, as it is by default. It lists what
+  no task, check or slot owns. You can preview and remove folders, dead registrations and empty
+  pool folders here. The list shows checkouts Git still registers, but only Git can remove them.
+  See [Leftover checkouts](#leftover-checkouts).
+- **Automatic cleanup** follows the retention settings while its separate preview is on. It shows
+  the sweep's mode and holding period, what the last sweep reclaimed and skipped, and the holding
+  area. Once its checks pass, [automatic worktree cleanup](#automatic-worktree-cleanup-preview)
+  handles the same folders, registrations and empty pool folders. It can also move an unowned
+  registered checkout into the holding area with `git worktree move`.
 
 All mutations begin with a server preview. The dialog lists the fixed paths, owners, disk estimate,
 risks, blockers, and consequences. The disk estimate has a short budget: a warm slot with its
@@ -681,12 +680,13 @@ Inventory is an observation, not a second owner database. Open dashboards receiv
 content-free change signal and fetch the bounded view again. They do not receive raw process
 commands, Git diffs, environment values, or unbounded errors.
 
-### Leftover checkouts (preview)
+### Leftover checkouts
 
-Every other removal is driven by a task, slot or check row. When the row is gone - a task deleted,
-a main checkout re-cloned, a check attempt that stopped before its lease was written - what it left
-on disk has no owner to remove it. Turn on **Leftover checkouts** (`leftover-checkouts`) in
-**Settings > Feature flags** to review and remove that residue from **Settings > Worktrees**.
+Deleting a task, re-cloning a main checkout or stopping a check before it records its lease can
+leave files on disk without an owner. **Leftover checkouts** (`leftover-checkouts`) is on by
+default. In **Settings > Worktrees**, listing these files removes nothing. Manual removal requires
+Preview followed by Execute. Turn the list off under **Settings > Feature flags > Advanced**.
+[Automatic worktree cleanup](#automatic-worktree-cleanup-preview) has its own switch.
 `GET /api/worktrees` then carries a bounded `leftovers` view, also served alone at
 `GET /api/worktrees/leftovers`. While the flag is off the field is omitted and that route answers
 404.
@@ -696,7 +696,10 @@ What is listed, all of it read without Git:
 - **Folders** directly under `worktrees/` and `check-worktrees/` (the first 512 of each) that no
   task checkout, slot, check lease, managed session checkout or open managed return names. A
   check lease names its path in every state but `returned`, whose tree was confirmed back. Owned
-  folders are only counted: their owner removes them. Each folder is one of:
+  folders are only counted: their owner removes them. A folder a process is in, such as a shell
+  left open there, is not listed at all until the process exits, and while the process table
+  cannot be read every folder is listed as not removable, so the list never offers a folder in
+  use. Each folder is one of:
   - **empty folder**: nothing in it but empty folders, such as an empty `observability/`.
   - **not a Git checkout**: no `.git` at all, but files. A check residue is usually this.
   - **orphaned checkout**: its `.git` file names an administrative directory that no longer
@@ -796,7 +799,7 @@ owns it. The sweep is never a second remover.
 | --- | --- | --- |
 | Finished task checkouts | A done, failed or cancelled task's checkout past its [retention window](#task-worktree-retention) | Task worktree retention, through the task's provider. A disposable checkout is moved into the holding area (below) with `git worktree move` instead of `git worktree remove`; its branch is kept. A pool slot is reset to the remote default and stays in its pool, but only once it is clean and published: one with local work or a local-only commit is held at its deadline and reported (see [after the window](#pool-slots-of-finished-tasks)) |
 | Pool slot leases | A pool slot whose task ended, or whose running task's session is provably gone | Task worktree retention's [early return](#pool-slots-of-finished-tasks), which needs no window once the slot is proved clean and published. A running task whose session is provably gone is first settled through the same departure path session removal uses. A slot whose task was deleted is reported |
-| Check worktrees | Folders under `check-worktrees/`, checkouts there that Git still registers, and dead registrations of checkouts there that a finished check left behind | [Leftover checkouts](#leftover-checkouts-preview), automatically; a registered checkout through its own proofs (below) |
+| Check worktrees | Folders under `check-worktrees/`, checkouts there that Git still registers, and dead registrations of checkouts there that a finished check left behind | [Leftover checkouts](#leftover-checkouts), automatically; a registered checkout through its own proofs (below) |
 | Leftover folders and registrations | Folders under `worktrees/`, registered checkouts there, dead registrations elsewhere, and empty `<pool>/<n>/` folders nothing references | Leftover checkouts, automatically; a registered checkout through its own proofs |
 
 **When it runs.** The sweep has no timer of its own. It runs after every
@@ -1011,7 +1014,7 @@ with its counts, and no paths.
 
 **How it relates to the rest.** [Lease-owned slot state](#lease-owned-slot-state) decides
 what a returned slot keeps between leases. The sweep decides when a finished task's slot goes
-back, and never changes what a return does. [Leftover checkouts](#leftover-checkouts-preview)
+back, and never changes what a return does. [Leftover checkouts](#leftover-checkouts)
 stays the manual surface for the same residue, with the same previews. An operator's removal
 there archives local files and deletes. The sweep's removal holds instead. Both run on one
 ordered cleanup queue, so they never race through one folder. The retention window, the
@@ -2065,15 +2068,15 @@ With the flag on, no native slot waits for a person. A slot that holds no active
 state cannot be proved is **rebuilt**: removed with its Git registration and its files, then
 replaced in the background. Every quarantine category is rebuilt, `state`, `transition` and a
 legacy uncategorized one included, and so is a slot that `.ignored-evidence` batches were kept
-for. The first maintenance pass after the flag is turned on takes every quarantine already in the
-pool. Evidence batches older than seven days are pruned while the flag is on, as they are while
-the sweep enforces.
+for. The first maintenance pass after the flag is turned on applies the same rules to existing
+quarantines as to new ones. Maintenance prunes evidence batches older than seven days while
+the flag is on, just as the sweep does.
 
 - **When.** Maintenance runs the rebuild right after its reconciliation pass, every
   `MISSION_WORKTREE_SWEEP_MS` (five minutes by default), one slot at a time per pool. Reconcile
   no longer reports such a slot as needing operator action. An `observation` quarantine keeps its
   own automatic recovery first and is rebuilt only if it is still quarantined 30 minutes after it
-  entered quarantine.
+  entered quarantine. If the record has no start time, the delay does not apply.
 - **What it proves first.** The removal runs every check **Destroy** runs, under the slot lock:
   the pool marker, the exact slot path, the Git registration or a proved orphan, and no domain
   owner still referencing a lease on the slot. A check lease whose row has settled is stale and

@@ -47,7 +47,7 @@ export interface SessionRowInputs {
   residentName: (taskId: string) => string | null;
   /** Ids of sessions holding an open attention-inbox item. */
   needsYou: ReadonlySet<string>;
-  /** Whether the `managed-session-completion` preview is on, which the end commands' eligibility reads. */
+  /** Whether the `managed-session-completion` flag is on, which the end commands' eligibility reads. */
   managedCompletion?: boolean;
 }
 

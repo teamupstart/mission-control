@@ -4,7 +4,7 @@ import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { delimiter, join } from "node:path";
 import { afterEach, test, type TestContext } from "node:test";
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
 import { openDb } from "../src/server/db.ts";
 import { reloadFeatureFlags } from "../src/server/feature-flags/index.ts";
@@ -182,6 +182,52 @@ test("with untouched flags, the same check and budget return the slot available 
     assert.equal(existsSync(join(lease.path, "node_modules")), false);
     assert.equal(existsSync(join(lease.path, ".yarn")), false);
   }
+});
+
+for (const sweep of [true, false]) test(`opting out during reset keeps lease output with the sweep ${sweep ? "on" : "off"}`, async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, sweep);
+  const setLeaseOwned = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const fixture = repository("lease-owned-opt-out-");
+  const git = new NativeWorktreeGit();
+  const m = manager({}, { git });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  mkdirSync(join(lease.path, "dist"));
+  const output = join(lease.path, "dist/out.js");
+  writeFileSync(output, "built");
+  const reset = git.reset.bind(git);
+  t.mock.method(git, "reset", async (...args: Parameters<typeof reset>) => {
+    const result = await reset(...args);
+    setLeaseOwned(false);
+    return result;
+  });
+  const released = await m.release(lease);
+  assert.equal(released.outcome, "refused", JSON.stringify(released));
+  assert.equal(readFileSync(output, "utf8"), "built");
+  assert.equal(onlySlot(m).state, "returning");
+});
+
+test("a task policy guard is rechecked before the reset, never against the reset checkout", async () => {
+  // Automatic retention passes a guard that compares the checkout's Git activity with what it
+  // archived. The reset moves HEAD by design, so asking it again afterwards refused every
+  // reclaim of a slot whose task had committed: "Git activity changed during cleanup".
+  const fixture = repository("lease-owned-guard-");
+  const m = manager({ claim: claimOf({ steps: [{ argv: INSTALL }], fingerprintPaths: ["lock.txt"] }) });
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "task", "task-1")).lease;
+  writeFileSync(join(lease.path, "work.txt"), "committed by the task\n");
+  gitIn(lease.path, "add", "work.txt");
+  gitIn(lease.path, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "task work");
+  const archived = gitIn(lease.path, "rev-parse", "HEAD");
+  const heads: string[] = [];
+  const guard = async () => {
+    const head = gitIn(lease.path, "rev-parse", "HEAD");
+    heads.push(head);
+    return head === archived ? null : "Git activity changed during cleanup";
+  };
+  const released = await m.release(lease, { ownerAuthorized: true, beforeReset: guard });
+  assert.equal(released.outcome, "released", JSON.stringify(released));
+  assert.ok(heads.length > 0, "the guard ran");
+  assert.ok(heads.every((head) => head === archived), "every check saw the tree the guard archived");
+  assert.equal(gitIn(lease.path, "rev-parse", "HEAD"), fixture.sha, "the slot was reset to its target");
 });
 
 test("by default a matching fingerprint skips the claim, keeps the layer and deletes the rest at return", async () => {
@@ -726,6 +772,39 @@ test("a resume whose exclusive access lapsed only observes: lease output that ap
   assert.equal((await m.release({ ...lease, slotVersion: onlySlot(m).version })).outcome, "released");
   assert.equal(existsSync(join(lease.path, "dist")), false);
   assert.equal(onlySlot(m).state, "available");
+});
+
+/** A return that reset and deleted its output but stopped before publishing, with fresh output since. */
+async function heldReturn(t: TestContext, prefix: string) {
+  const set = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  const fixture = repository(prefix);
+  const m = manager();
+  const lease = leased(await acquire(m, fixture.clone, fixture.sha, "manual", "manual-1")).lease;
+  const held = await m.release(lease, { beforePublish: async () => "publication held" });
+  assert.notEqual(held.outcome, "released", JSON.stringify(held));
+  assert.equal(onlySlot(m).state, "returning");
+  mkdirSync(join(lease.path, "dist"), { recursive: true });
+  writeFileSync(join(lease.path, "dist/late.js"), "written after the reset");
+  return { m, lease, set, resumed: { ...lease, slotVersion: onlySlot(m).version } };
+}
+
+test("a resumed return asks the caller's after-reset guard before deleting lease output", async (t) => {
+  const { m, lease, resumed } = await heldReturn(t, "lease-owned-resume-after-reset-");
+  const refused = await m.release(resumed, { beforeLeaseCleanup: async () => "write exclusion lapsed" });
+  assert.equal(refused.outcome, "refused", JSON.stringify(refused));
+  if (refused.outcome === "refused") assert.match(refused.reason, /write exclusion lapsed/);
+  assert.equal(readFileSync(join(lease.path, "dist/late.js"), "utf8"), "written after the reset", "nothing is deleted");
+  assert.equal(onlySlot(m).state, "returning", "the slot stays unavailable");
+});
+
+test("a resumed return keeps lease output when Lease-owned slot state is turned off before the deletion", async (t) => {
+  const { m, lease, set, resumed } = await heldReturn(t, "lease-owned-resume-flag-off-");
+  // The flag goes off after the resume began under lease-owned state, just before the deletion.
+  const refused = await m.release(resumed, { beforeLeaseCleanup: async () => { set(false); return null; } });
+  assert.equal(refused.outcome, "refused", JSON.stringify(refused));
+  if (refused.outcome === "refused") assert.match(refused.reason, /Lease-owned slot state was turned off/);
+  assert.equal(readFileSync(join(lease.path, "dist/late.js"), "utf8"), "written after the reset", "nothing is deleted");
+  assert.equal(onlySlot(m).state, "returning", "the slot stays unavailable");
 });
 
 test("Rebuild layer refuses a slot path replaced by a link to another directory, and removes nothing there", async (t) => {

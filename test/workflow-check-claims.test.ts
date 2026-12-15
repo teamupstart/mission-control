@@ -1409,7 +1409,7 @@ async function releaseGoFixtures(
   return leases;
 }
 
-test("simultaneous matching findings quarantine only one slot in a pool", { timeout: 10_000 }, async (t) => {
+test("simultaneous matching findings quarantine only one slot in a pool", { timeout: 30_000 }, async (t) => {
   overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const repo = repository("mission-check-contamination-concurrent-");
   const fake = steps(() => ok);

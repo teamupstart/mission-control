@@ -22,6 +22,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-stacking-stray-poller-");
 process.env.HARNESS_HOME = home;
 const db = await import("../src/server/db.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { pollAndReconcilePrs } = await import("../src/server/pr.ts");
@@ -202,7 +203,9 @@ test("a stacked merge GitHub cannot place is held until it can, then settles", a
   assert.equal(f.registry.getTask(f.taskId)!.status, "done");
 });
 
-test("by URL, a departed agent's stacked pull request merged into its parent's branch does not upgrade the task", async () => {
+test("by URL, a departed agent's stacked pull request merged into its parent's branch does not upgrade the task", async (t) => {
+  // A departed unmanaged agent fails its task. Managed departures stay recoverable.
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const f = fleet("stray-departed", STACKED);
   const child = "https://github.com/example/repo/pull/1421";
   const gh = github({ [child]: { baseRefName: "feat/phase-1" } });

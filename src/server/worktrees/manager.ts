@@ -2363,7 +2363,8 @@ export class WorktreeManager {
       retainedUnder?: NativeReturnRetention;
       /** Task policy rechecked under the slot lock, after all provider awaits. */
       beforeReset?: () => Promise<string | null>;
-      /** Fresh lease-owned return only. Recheck task policy against the manager-verified reset. */
+      /** Recheck ownership and write exclusion on the reset tree before a fresh or resumed
+       * lease-owned return deletes output. Only beforeReset may compare pre-reset activity. */
       beforeLeaseCleanup?: () => Promise<string | null>;
       /**
        * Rechecked after the final Git verification and immediately before the slot is published
@@ -2561,7 +2562,8 @@ export class WorktreeManager {
       return { outcome: "outcomeUnknown", reason: reset.reason };
     }
     const beforeLeaseCleanup = options.beforeLeaseCleanup;
-    const recheckCleanup = leaseOwned && beforeLeaseCleanup ? async () => {
+    const recheckCleanup = leaseOwned ? async () => {
+      if (!beforeLeaseCleanup) return checkAccess();
       // The pre-reset fingerprint can no longer match. Prove the checkout is at the exact
       // reset target before invoking the caller's current-ownership guard in its place.
       const inspected = await this.deps.git.inspect(slot.path, this.leasePreservation(pool.gitCommonDirectory));
@@ -2662,7 +2664,9 @@ export class WorktreeManager {
       // Recheck occupancy before committing the return, and require the full
       // guard again if the final sweep still needs to move files.
       const beforeRelease = resumeCleanup ? () => this.occupancyBlocker(slot.path) : occupancy;
-      return await this.finishReturning(slot, pool, target, policy, reference, beforeSweep, beforeRelease, offPreservePaths, options,
+      const beforeDelete = async () => await beforeSweep() ?? await options.beforeLeaseCleanup?.() ?? null;
+      return await this.finishReturning(slot, pool, target, policy, reference, leaseOwned ? beforeDelete : beforeSweep,
+        beforeRelease, offPreservePaths, options,
         // A resume whose exclusive access lapsed may only observe: what appeared since is kept.
         leaseOwned ? accountingOnly ? "observe" : "delete" : undefined);
     } catch (error) {
@@ -2679,7 +2683,11 @@ export class WorktreeManager {
     if (leaseOutput) {
       // Lease-owned slot state: everything ignored outside the prepared layer leaves with the
       // lease, while the returning row still holds it and before the slot is made available.
-      const refusal = await this.returnLeaseOutput(returning, pool, reference, leaseOutput, recheck);
+      // Both policies can be off, so an unchanged sweep policy alone cannot authorize deletion.
+      // Check the flag after the caller's last await, for env copies and other output alike.
+      const beforeDelete = async () => await recheck() ??
+        (leaseOwnedSlotState() ? null : "Lease-owned slot state was turned off during reset. The slot's files are kept.");
+      const refusal = await this.returnLeaseOutput(returning, pool, reference, leaseOutput, beforeDelete);
       if (refusal) return refusal;
     }
     if (sweepPolicy) {

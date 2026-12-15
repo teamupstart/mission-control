@@ -117,8 +117,10 @@ test("shipped preview, live master and individual changes, reload, search, and a
   // `task-shaping-flag.spec.ts`, drives its row and the API gate itself.
   const shapingOff = { name: "Task shaping: off" };
   await expect(page.getByRole("button", shapingOff)).toHaveAttribute("aria-pressed", "false");
-  const cardNames = page.getByRole("button", { name: /^Resident names on cards:/ });
-  await expect(cardNames).toHaveAttribute("aria-pressed", "false");
+  // Shaper sign-in is a shipped preview that no graduation group covers; Resident names on cards,
+  // the example here before, is default-on and listed under Advanced.
+  const signIn = page.getByRole("button", { name: /^Shaper sign-in:/ });
+  await expect(signIn).toHaveAttribute("aria-pressed", "false");
   // A retired preview is no longer a row: its feature is simply on.
   for (const retired of [/^Automatic PR branch updates:/, /^Resident active hours:/, /^Session control requests:/, /^Awaiting background work:/]) {
     await expect(page.getByRole("button", { name: retired })).toHaveCount(0);
@@ -128,7 +130,7 @@ test("shipped preview, live master and individual changes, reload, search, and a
   await peer.goto(page.url());
   let peerNavigations = 0;
   peer.on("framenavigated", frame => { if (frame === peer.mainFrame()) peerNavigations++; });
-  const peerCardNames = peer.getByRole("button", { name: /^Resident names on cards:/ });
+  const peerSignIn = peer.getByRole("button", { name: /^Shaper sign-in:/ });
   const master = page.getByRole("checkbox", { name: /Enable all feature flags/ });
   const peerMaster = peer.getByRole("checkbox", { name: /Enable all feature flags/ });
   await expect(peerMaster).toBeEnabled();
@@ -136,19 +138,19 @@ test("shipped preview, live master and individual changes, reload, search, and a
   await master.check();
   await expect(peerMaster).toBeChecked();
   await expect(peer.getByRole("button", { name: "Task shaping: on" })).toBeVisible();
-  await expect(peerCardNames).toHaveAttribute("aria-pressed", "true");
+  await expect(peerSignIn).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.reload();
   await expect(master).toBeChecked();
   await master.uncheck();
   await expect(peerMaster).not.toBeChecked();
   await expect(peer.getByRole("button", shapingOff)).toHaveAttribute("aria-pressed", "false");
-  // Toggling Resident names on cards in one window changes the other without a reload.
-  await expect(peerCardNames).toHaveAttribute("aria-pressed", "false");
-  await cardNames.click();
-  await expect(peerCardNames).toHaveAttribute("aria-pressed", "true");
-  await cardNames.click();
-  await expect(peerCardNames).toHaveAttribute("aria-pressed", "false");
+  // Toggling Shaper sign-in in one window changes the other without a reload.
+  await expect(peerSignIn).toHaveAttribute("aria-pressed", "false");
+  await signIn.click();
+  await expect(peerSignIn).toHaveAttribute("aria-pressed", "true");
+  await signIn.click();
+  await expect(peerSignIn).toHaveAttribute("aria-pressed", "false");
   expect(peerNavigations, "the peer window never reloaded").toBe(0);
   await page.getByRole("button", { name: "Search everything" }).click();
   await page.getByRole("combobox", { name: "Search everything" }).fill("Enable all feature flags");
@@ -159,7 +161,7 @@ test("shipped preview, live master and individual changes, reload, search, and a
     await page.screenshot({ path: `${artifactsDir("feature-flags")}preview.png` });
   }
   // The alpha control belongs to the desktop bridge, not to the daemon. Opting in to alpha
-  // switches on Enable all and keeps the explicit off left on Resident names on cards above.
+  // switches on Enable all and keeps the explicit off left on Shaper sign-in above.
   await page.addInitScript(fakeAlphaBridge);
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   await page.reload();
@@ -172,7 +174,7 @@ test("shipped preview, live master and individual changes, reload, search, and a
   await expect(alpha).toBeChecked();
   await expect(peerMaster).toBeChecked();
   await expect(peer.getByRole("button", { name: "Task shaping: on" })).toBeVisible();
-  await expect(peerCardNames).toHaveAttribute("aria-pressed", "false");
+  await expect(peerSignIn).toHaveAttribute("aria-pressed", "false");
   // Leaving alpha changes no flag.
   await alpha.uncheck();
   await expect(alpha).not.toBeChecked();
@@ -186,7 +188,7 @@ test("shipped preview, live master and individual changes, reload, search, and a
 test("Feature flags omits the retired Codex resident native MCP preview", async ({ dashboard: page, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flags = page.getByRole("region", { name: "Feature flags", exact: true });
-  await expect(flags.getByRole("button", { name: /^Resident names on cards:/ })).toBeVisible();
+  await expect(flags.getByRole("button", { name: /^Shaper sign-in:/ })).toBeVisible();
   await expect(flags.getByText("Codex resident native MCP", { exact: true })).toHaveCount(0);
 
   await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("Codex resident native MCP");

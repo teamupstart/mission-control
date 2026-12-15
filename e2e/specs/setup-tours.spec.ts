@@ -3,11 +3,21 @@ import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { openSetupFamily } from "../fixtures/setup-panel.ts";
+import { openFeatureFlagsAdvanced, setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectSpotlight } from "../fixtures/tour-spotlight.ts";
 import { tourCatalog } from "../../src/web/tour/catalog.ts";
 import { availableTourEntries } from "../../src/web/tour/entries.ts";
 
-test("a live tours preview change preserves the selected family and an in-flight repair", async ({
+/** The Guided tours in Setup switch, which is on by default and so listed under Advanced. */
+async function toursSwitch(flags: import("@playwright/test").Page) {
+  const advanced = flags.getByRole("button", { name: /Advanced/ });
+  if (await advanced.getAttribute("aria-expanded") !== "true") await advanced.click();
+  const toggle = flags.getByRole("button", { name: /^Guided tours in Setup:/ });
+  await expect(toggle).toBeVisible();
+  return toggle;
+}
+
+test("a live Guided tours change preserves the selected family and an in-flight repair", async ({
   page, daemon, context,
 }) => {
   await page.addInitScript(() => {
@@ -22,8 +32,10 @@ test("a live tours preview change preserves the selected family and an in-flight
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   const flags = await context.newPage();
   await flags.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const toggle = flags.getByRole("button", { name: /^Guided tours in Setup:/ });
+  const toggle = await toursSwitch(flags);
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
   const tours = page.getByRole("tab", { name: "Guided tours" });
+  await expect(tours).toBeVisible();
   await openSetupFamily(page, "extensions");
   const panel = page.getByLabel("Mission-owned integrations");
   const repair = panel.getByRole("button");
@@ -31,9 +43,11 @@ test("a live tours preview change preserves the selected family and an in-flight
   await repair.click();
   await expect(repair).toHaveText("Repairing...");
   await toggle.click();
-  await expect(tours).toBeVisible();
+  await expect(tours).toHaveCount(0);
   await expect(repair).toHaveText("Repairing...");
   await expect(repair).toBeDisabled();
+  await toggle.click();
+  await expect(tours).toBeVisible();
   await tours.click();
   await toggle.click();
   await expect(tours).toHaveCount(0);
@@ -45,22 +59,23 @@ test("a live tours preview change preserves the selected family and an in-flight
   await flags.close();
 });
 
-test("Setup moves the footer to a live, keyboard-accessible tour gallery and launches tours", async ({
+test("an untouched install has a live, keyboard-accessible tour gallery in Setup that launches tours", async ({
   dashboard: page, daemon, context,
 }) => {
+  // Guided tours in Setup is on by default, so the sidebar footer is gone. Voice is on by default
+  // too; the gallery first shows the tours of an install with voice switched off, then turns it on.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   const footer = page.getByRole("group", { name: "Help & tours" });
   const checks = page.getByRole("tab", { name: "Machine checks" });
   const tours = page.getByRole("tab", { name: "Guided tours" });
   const gallery = page.getByRole("tabpanel", { name: "Guided tours" });
-  await expect(footer.getByRole("button", { name: "Browse tours" })).toBeVisible();
-  await expect(tours).toHaveCount(0);
+  await expect(tours).toBeVisible();
+  await expect(footer).toHaveCount(0);
 
   const flags = await context.newPage();
   await flags.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const toggle = flags.getByRole("button", { name: /^Guided tours in Setup:/ });
-  await toggle.click();
-  await expect(footer).toHaveCount(0);
+  const toggle = await toursSwitch(flags);
   await expect(checks).toHaveAttribute("aria-selected", "true");
   await expect(checks).toHaveAccessibleDescription("Check installed tools and resolve setup issues");
   await expect(tours).toHaveAccessibleDescription("Browse and start guided tours");
@@ -89,7 +104,9 @@ test("Setup moves the footer to a live, keyboard-accessible tour gallery and lau
   await picker.getByRole("button", { name: "Dismiss" }).click();
   await expect(browse).toBeFocused();
 
+  await openFeatureFlagsAdvanced(flags);
   const voice = flags.getByRole("button", { name: /^Voice addressing:/ });
+  await expect(voice).toHaveAccessibleName("Voice addressing: off");
   await voice.click();
   const practice = gallery.getByRole("article", { name: "Practice voice" });
   const startPractice = practice.getByRole("button", { name: "Start Practice voice" });

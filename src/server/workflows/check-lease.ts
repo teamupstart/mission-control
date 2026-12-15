@@ -1891,17 +1891,16 @@ export class MissionCheckTreeProvider implements CheckTreeProvider {
       this.manager.settleDomainLease(ref.leaseId);
       return stubRun({ stdout: "", stderr: "", code: 0 });
     }
-    // Lease-owned slot state: a hand-back that ended in quarantine is the pool's to rebuild.
-    // The check lets the lease go, so the slot holds no lease anyone references and the next
-    // maintenance pass removes and replaces it. Retrying the hand-back could only hold the slot,
-    // and its disk, until the same failure stopped repeating.
-    if (this.manager.quarantinedLease(found.lease)) {
+    // When the pool can rebuild a quarantined slot, settling the check lease frees it for
+    // maintenance. An operator hold keeps the lease live so reclamation can retry after recovery.
+    const outlook = this.manager.quarantinedLeaseOutlook(found.lease);
+    if (outlook === "rebuild") {
       this.manager.settleDomainLease(ref.leaseId);
       return stubRun({ stdout: "", stderr: `${CHECK_TREE_REBUILDING}${released.outcome}: ${released.reason}`, code: 0 });
     }
     return stubRun({
       stdout: "",
-      stderr: `${released.outcome}: ${released.reason}`,
+      stderr: outlook === "operator" ? `${CHECK_TREE_NEEDS_OPERATOR}${released.reason}` : `${released.outcome}: ${released.reason}`,
       code: 1,
     });
   }

@@ -1,6 +1,6 @@
 /**
  * What is at stake: a session that owns a stopped run is told once per stop, never twice, and
- * only while the preview flag is on; and the question it raised is taken back when the run moves
+ * only while the flag is on; and the question it raised is taken back when the run moves
  * on, so the dashboard and the session never both hold a live prompt for a decision already made.
  */
 import { after, test } from "node:test";
@@ -38,8 +38,9 @@ function detail(phase: string, round: number, status: "blocked" | "running" = "b
   } as never);
 }
 
-function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>; sendOk?: boolean } = {}) {
+function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>; sendOk?: boolean; outbox?: false } = {}) {
   const store = new WorkflowStore(db);
+  const reads = { count: 0 };
   const world = { current: options.state ?? detail("round_limit", 6) };
   const sent: Array<{ sessionId: string; text: string }> = [];
   const questions: Array<{ id: string; body: string; waitMode: "message" | "call"; sessionId?: string }> = [];
@@ -48,13 +49,14 @@ function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>
   const notifier = new WorkflowRecoveryNotifier({
     registry: { getSession: (id: string) => (id === "session-1" ? { id, state: "idle", agentSessionId: "note-1" } : undefined) } as never,
     store: {
-      getRun: () => world.current.run,
+      getRunMetadata: () => world.current.run,
       getBinding: () => world.current.binding,
       claimRecoveryNote: (runId: string, phase: string, round: number) => store.claimRecoveryNote(runId, phase, round),
       recoveryNoteRecorded: (runId: string, phase: string, round: number) => store.recoveryNoteRecorded(runId, phase, round),
+      currentRound: () => world.current.summary.round,
     } as never,
-    run: () => ({ kind: "found", detail: world.current }),
-    outbox: () => ({
+    run: () => { reads.count += 1; return { kind: "found", detail: world.current }; },
+    outbox: () => options.outbox === false ? null : ({
       submitWorkflowRecoveryNote: (sessionId, text) => {
         if (options.sendOk === false) return { ok: false, error: "busy" };
         sent.push({ sessionId, text });
@@ -67,7 +69,7 @@ function harness(options: { enabled?: boolean; state?: ReturnType<typeof detail>
     }),
     enabled: () => options.enabled !== false,
   });
-  return { notifier, world, sent, questions, withdrawn, withdrawnBy, store };
+  return { notifier, world, sent, questions, withdrawn, withdrawnBy, store, reads };
 }
 
 test("a blocked run's owning session gets one note naming the run, however often it is re-evaluated", () => {
@@ -94,7 +96,23 @@ test("a daemon restart does not repeat the note, but a new phase or round does",
   assert.equal(restarted.sent.length, 1, "a new stop is announced");
 });
 
-test("with the preview flag off nothing is sent", () => {
+test("a stop whose note is queued, or with no outbox, is not read again while no question is open", () => {
+  // A blocked run is published on every sweep and state change, and its detail reads every
+  // submission's payload, which can be megabytes. Only an evaluation that can act may read it.
+  const { notifier, sent, reads } = harness({ state: detail("round_limit", 14) });
+  notifier.consider("run-1");
+  assert.equal(sent.length, 1);
+  assert.equal(reads.count, 1, "the first evaluation reads the detail to build the note");
+  notifier.consider("run-1");
+  notifier.consider("run-1");
+  assert.equal(reads.count, 1, "the queued stop is not read again");
+  const offline = harness({ state: detail("round_limit", 15), outbox: false });
+  offline.notifier.consider("run-1");
+  assert.equal(offline.reads.count, 0, "with no outbox there is nothing to send, so nothing is read");
+  assert.equal(offline.sent.length, 0);
+});
+
+test("with the flag off nothing is sent", () => {
   const { notifier, sent } = harness({ enabled: false, state: detail("round_limit", 10) });
   notifier.consider("run-1");
   assert.equal(sent.length, 0);
@@ -207,3 +225,24 @@ test("the note is queued before the stop is recorded, so a crash in between repe
   assert.equal(recordedAtSend, false, "nothing is recorded until the outbox has the note");
   assert.equal(h.store.recoveryNoteRecorded("run-1", "round_limit", 17), true);
 });
+
+for (const kind of ["capture", "mapping"] as const) {
+  test(`pending ${kind} repair owns the session until it stalls or exhausts its budget`, () => {
+    const pending = detail(kind === "capture" ? "image_evidence_capture" : "evidence_reconciliation_error", 3);
+    const preparationRecovery = { kind, submissionId: "s1", attempts: 0, limit: 2, state: "pending",
+      retryAt: kind === "capture" ? null : Date.now() + 30_000 };
+    pending.run.gateState = { preparationRecovery };
+    const h = harness({ state: pending });
+    h.notifier.consider("run-1");
+    assert.deepEqual(h.sent, []);
+    assert.equal(recoveryChoicesFor(pending), null);
+    assert.equal(h.reads.count, 0);
+    h.questions.push({ id: "old", waitMode: "message", body: recoveryQuestionMarker("run-1:old:3:resubmit") });
+    h.notifier.consider("run-1");
+    assert.deepEqual(h.withdrawn, ["old"]);
+    assert.deepEqual(h.sent, []);
+    preparationRecovery.state = kind === "capture" ? "stalled" : "exhausted";
+    h.notifier.consider("run-1");
+    assert.equal(h.sent.length, 1);
+  });
+}

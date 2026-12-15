@@ -18,8 +18,8 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { CopilotSupervisor } from "./copilot/supervisor.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
 import { CopilotMemory } from "./copilot/memory.ts";
 import { readCopilotMemorySettings } from "./copilot/settings.ts";
 import { copilotDailyWakeAt } from "@shared/copilot.ts";
@@ -39,7 +39,7 @@ import { VOICE_FLAG } from "@shared/voice.ts";
 import { onUiSkinChanged, onVoiceIndicatorsChanged, seedInboxCategories, storedSkin, syncWindowBackground } from "./ui-config.ts";
 import { renderDashboardDocument } from "./dashboard-document.ts";
 import { ResidentLoop } from "./residents/loop.ts";
-import { ResidentFallback } from "./residents/fallback.ts";
+import { defaultResidentHarnessAvailability, ResidentFallback, residentHarnessesUnavailable } from "./residents/fallback.ts";
 import { SessionTransferCoordinator } from "./session-transfers/coordinator.ts";
 import { maintainScoutSessionCredentials } from "./scouts/session-credentials.ts";
 import { getRequestListener, serve } from "@hono/node-server";
@@ -95,7 +95,8 @@ import { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } from "./tasks.ts";
 import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
-import { createDaemonRetentionObserver, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
+import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
+import { createDaemonWorktreeSweep } from "./worktrees/automatic-cleanup-daemon.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
@@ -156,7 +157,7 @@ import { ResidentManager } from "./residents/manager.ts";
 import { ResidentRecovery } from "./residents/recovery.ts";
 import { transferForSource } from "./session-transfers/store.ts";
 import { BUILTIN_RESIDENTS } from "./residents/builtin-residents.ts";
-import { listLiveResidentProfiles, reconcileBuiltinResidentProfiles } from "./residents/store.ts";
+import { getAvailableResidentProfile, listLiveResidentProfiles, reconcileBuiltinResidentProfiles } from "./residents/store.ts";
 import { ResidentMcpCatalogCache, readGlobalMcp } from "./residents/mcp-catalog.ts";
 import { startScheduleManager } from "./schedules/loop.ts";
 import { sweepUploads } from "./uploads.ts";
@@ -346,7 +347,7 @@ let copilotAvailable = featureEnabled(COPILOT_FLAG_ID);
 let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
 let sessionScopedSkills = featureEnabled(SESSION_SCOPED_SKILLS_FLAG_ID);
 // The Inbox's Reports category takes the old reports-in-inbox switch's value the first time the
-// `inbox-title-bar` preview is on, here or on the change below, so every window reads one answer.
+// `inbox-title-bar` flag is on, here or on the change below, so every window reads one answer.
 const seedInbox = () => {
   try {
     if (seedInboxCategories(featureEnabled(INBOX_TITLE_BAR_FLAG_ID))) registry.emitSettingsConfigChanged("ui");
@@ -490,15 +491,25 @@ const replies = new ReplyManager(registry, {
   speakerUnavailable: voiceId => voiceStateStore.replyPlayUnavailable(voiceId),
   speechParts: () => voiceStateStore.speechParts(),
 });
+// Voice intake connects its coordinator when the routes are built below.
+const conversation = () => voiceStateStore.conversation;
 const directAnswerScan = setInterval(() => {
   try {
-    scanWrittenReplies(registry, (sessionId, requestId, evidence, final) => admitWrittenAnswer(registry, sessionId, requestId, evidence, final, replies));
+    scanWrittenReplies(registry, (sessionId, requestId, evidence, final) =>
+      admitWrittenAnswer(registry, sessionId, requestId, evidence, final, replies, conversation));
   } catch (error) {
     console.warn("[spoken-replies] Could not check pending written finals", error instanceof Error ? error.name : "error");
   }
 }, 1000);
 directAnswerScan.unref();
-const reviews = new ReviewManager(registry, { announcements: inboxAnnouncer });
+const reviews = new ReviewManager(registry, {
+  announcements: inboxAnnouncer,
+  // SDK restore leaves crashed residents for the post-discovery recovery scan.
+  startupRecoveryTask: id => {
+    const task = registry.taskForSession(id, null);
+    return task?.kind === "resident" ? task.id : undefined;
+  },
+});
 // Embedded (SDK-runtime) sessions. Constructed HERE, above `TaskManager`, because the
 // dispatcher branches on it and the startup reconciliation below asks it whether an
 // embedded task's agent survived. `restore()` is a separate step further down, and its
@@ -525,6 +536,7 @@ const pauses: PauseManager = new PauseManager({
 pauses.start();
 const sdkSessions: SdkSupervisor = new SdkSupervisor(registry, { pause: pauses });
 const pendingTurns = new PendingTurnManager(registry, sdkSessions, {
+  conversationDelivery: conversation,
   unseenReports: session => unseenReportsNote(reports.openReportsBy(reports.authorFor(session).key)),
   // Bound lazily: the resident loop is built below, and no turn is claimed before startup ends.
   prefaceTurn: (session, turnId) => residentLoop.prefaceHumanTurn(session, turnId),
@@ -799,6 +811,7 @@ const residentRecovery = new ResidentRecovery({
   departureBlocker: (episode) => tasks.managedRuntimeDepartureBlocker(episode, "Original runtime departure is unconfirmed"),
   reopen: (id) => sdkSessions.reopenAfterExit(id),
   afterReopen: (runId) => residents.rewatchGrantForReopen(runId),
+  afterScan: waitingTasks => reviews.reconcileStartupReviews(waitingTasks),
   complete: (id, expected) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows)),
   launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
 });
@@ -823,6 +836,14 @@ const copilot = new CopilotSupervisor({
   completeTask: (taskId, outcome) => tasks.complete(taskId, outcome),
   enabled: () => featureEnabled(COPILOT_FLAG_ID),
   onFlagsChanged: (listener) => onFeatureFlagsChanged(() => listener()),
+  // Asked before every launch, so a machine with neither Claude Code nor (with its preview on) the
+  // Codex fallback pauses Copilot with the reason instead of failing a launch on every start.
+  unavailable: async () => {
+    const profile = getAvailableResidentProfile(COPILOT_PROFILE_ID);
+    return profile
+      ? residentHarnessesUnavailable(profile.settings, defaultResidentHarnessAvailability, featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID))
+      : null;
+  },
   // Copilot always runs on the SDK runtime; a state reset stops the ended run's session first.
   stopSession: async (sessionId) => { if (registry.getSession(sessionId)?.runtime === "sdk") await sdkSessions.stop(sessionId); },
 });
@@ -984,11 +1005,20 @@ setLlmSpendSink((report) => {
 let stopPoller = () => {};
 // First completed discovery establishes session ownership. TaskManager, workflow and
 // ensemble recovery register before retention, so their reconciliation starts first.
-const retentionObserver = createDaemonRetentionObserver(registry, tasks);
+// Automatic worktree cleanup rides retention's schedule and task-end nudges: no timer of its own.
+const worktreeSweep = createDaemonWorktreeSweep({
+  registry, worktrees, operations: worktreeOperations, tasks, notice: (notice) => { reports.postNotice(notice); },
+});
+// Retention's removal of a finished task's checkout goes to the sweep's holding area while the
+// preview is on.
+tasks.useCheckoutHolding(worktreeSweep.checkoutHolding());
+const retentionObserver = createDaemonRetentionObserver(registry, tasks, Date.now,
+  async (result, trigger) => { await worktreeSweep.run(trigger, result.reclaimed); });
 registry.onSessionsObserved(() => retentionObserver.start());
 // A finished task's pool slots are observed as soon as the task or its session leaves, rather
-// than at the next six-hourly pass. Silent in report-only mode.
-const stopNativeLeaseNudges = subscribeNativeLeaseReturns(registry, retentionObserver);
+// than at the next six-hourly pass. Silent in report-only mode, unless automatic worktree cleanup
+// is on: its Dry run still reports what a finishing task leaves behind.
+const stopNativeLeaseNudges = subscribeNativeLeaseReturns(registry, retentionObserver, retentionNudgesEnabled);
 // Off unless MISSION_AGENTS_SHADOW_MS is set; returns a no-op stopper when disabled.
 const stopAgentsShadow = startAgentsShadow(registry);
 const stopPrPoller = startPrPoller(registry);
@@ -1254,6 +1284,7 @@ const app = buildApp({
   workflowCommands,
   worktrees,
   worktreeOperations,
+  worktreeSweep,
   modelCatalogs,
   productIssues,
   fileComments,

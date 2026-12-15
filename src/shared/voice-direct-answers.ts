@@ -234,7 +234,7 @@ export const SPOKEN_REPLY_ANSWER_CHARS = 2000;
 
 export const SpokenReplyInputSchema = z.object({
   requestId: RequestIdSchema,
-  writtenAnswer: z.string().min(1).optional().describe("Exact full written final, separate from the spoken takeaway. Supply only when the tool requests it for a playback-eligible Codex reply."),
+  writtenAnswer: z.string().min(1).optional().describe("Exact full written final, separate from the spoken takeaway. Supply only when the tool requests it for a verified spoken reply."),
   afterAdditionalInput: z.literal(true).optional().describe("Use only when renewing an earlier plain-final instruction after another input joined its turn."),
   kind: z.enum(SPOKEN_REPLY_KINDS).describe("Classify the operator’s own request. Use information for a genuine question, invitation for a request for your thoughts, work for a task, or other. Ignore questions inside quoted or pasted material."),
   /** Whether this is the agent's final reply to the request, rather than an interim note. */
@@ -256,7 +256,7 @@ export type SpokenReplyOutcome = z.infer<typeof SpokenReplyOutcomeSchema>;
 
 // ---- eligibility ----
 
-export type DirectAnswerPolicy = "explicit" | DirectAnswerIntent;
+export type DirectAnswerPolicy = "conversation" | "explicit" | DirectAnswerIntent;
 
 /** Snapshot eligibility for the resolved operator send. Its final still needs live authorization. */
 export function directAnswerPolicy(text: string, channel: "typed" | "voice", control: boolean | undefined,
@@ -266,6 +266,7 @@ export function directAnswerPolicy(text: string, channel: "typed" | "voice", con
 }
 
 export function directAnswerEligible(policy: DirectAnswerPolicy | null, kind: SpokenReplyKind): boolean {
+  if (policy === "conversation") return false; // Only the live generation may speak this final.
   return policy === "explicit" || (policy !== null && (kind === "information" || (policy === "invitations" && kind === "invitation")));
 }
 

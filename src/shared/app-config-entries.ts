@@ -1,6 +1,7 @@
 import { SkillsConfigSchema, type SkillsConfig } from "./skills-config.ts";
 import { SESSION_SETTINGS_ACCESS } from "./session-settings-metadata.ts";
 import { FeatureFlagsConfigSchema } from "./feature-flags.ts";
+import { SweepStateSchema } from "./worktree-automatic-cleanup.ts";
 import { ShapingConfigSchema, ShapingSignInConfigSchema } from "./shaping.ts";
 import { VoiceConfigSchema, type VoiceConfig } from "./voice.ts";
 import { z } from "zod";
@@ -168,6 +169,7 @@ const terminalsFields = {
 
 const worktreesFields = {
   taskRetentionDays: "setting",
+  automaticCleanup: "setting",
   recoveryDiffRetentionDays: "setting",
   enabled: "setting",
   maxSlots: "setting",
@@ -499,10 +501,21 @@ export const APP_CONFIG_ENTRIES = {
   predatesNamePrompt: wholeEntry("installation.predatesNamePrompt", z.boolean(), "operational", null),
   // Installation consent stays outside settings snapshots, so a restore cannot undo revocation.
   sessionSettingsAccess: wholeEntry(SESSION_SETTINGS_ACCESS.key, z.boolean(), "operational", null),
+  /** Automatic worktree cleanup's bounded run history. Operational, never in a settings backup. */
+  worktreeSweep: wholeEntry("worktrees.sweep", SweepStateSchema, "operational", null),
   foremanLease: wholeEntry("foreman.lease", ForemanLeaseSchema, "operational", null),
   // This records what one operator has already seen about this machine. Restoring it from
   // another installation could suppress a new break or resurrect a reminder already handled.
   setupBanner: wholeEntry("setup.banner", SetupBannerDismissalSchema, "operational", null),
+  /**
+   * The one-time Trusted folders offer in Settings > Setup > Repositories has been answered, or
+   * never applies: a fresh install writes it when its database is created (`createAppConfig`),
+   * beside the folders it trusts silently, and an existing install writes it when its operator
+   * answers the card (`POST /api/trust/folders/offer`). Absent means an upgraded install that has
+   * not answered yet. `operational` with no backup domain: it records what happened on this
+   * machine, and restoring it from another installation could hide the offer or bring it back.
+   */
+  trustedFoldersOffer: wholeEntry("trustedFolders.offer", z.literal("done"), "operational", null),
   /**
    * Whether the one-time "global skill links removed" notice was raised (`skills/cleanup-notice.ts`).
    * `operational` with no backup domain: it records what happened to this machine's home folders,

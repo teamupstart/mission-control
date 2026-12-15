@@ -294,6 +294,7 @@ test("Pi dispatches both worktrees without directory grant flags", async () => {
     resolveRuntime: () => "terminal",
     resolveBases: localBases,
     missionMcpDescriptor: async () => null,
+    verifyMissionMcpTools: async () => ({ ok: true }),
     spawn: async (_label, _short, cwd, _bin, args) => {
       argv = [...(args ?? [])];
       registry.applyDiscovery([{
@@ -336,6 +337,7 @@ test("a single-repo task on a harness with no capability still dispatches normal
     const launched: string[] = [];
     const dispatcher = new Dispatcher(registry, undefined, {
       piExtensionInstalled: () => true,
+      verifyMissionMcpTools: async () => ({ ok: true }),
       spawn: async (baseName) => {
         launched.push(baseName);
         return { homeName: baseName, homeBackend: "tmux", terminalResourceId: null };

@@ -1,3 +1,4 @@
+import { recoveryChoicesFor, recoveryQuestionMarker } from "../../src/shared/workflow-recovery-moves.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, unlinkSync, realpathSync, writeFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -148,7 +149,7 @@ async function registerEvidence(
   daemon: DaemonHandle,
   sessionId: string,
   cwd: string,
-  images: ReadonlyArray<{ clientItemId: string; path: string; caption: string }>,
+  images: ReadonlyArray<{ clientItemId: string; replacesClientItemId?: string; path: string; caption: string }>,
 ): Promise<void> {
   const response = await fetch(`${daemon.baseURL}/mcp/workflow-evidence`, {
     method: "POST", headers: { "content-type": "application/json",
@@ -165,9 +166,11 @@ function seedEvidence(daemon: DaemonHandle, noteKey: string, cwd: string, regist
   writeFileSync(join(cwd, "intact-evidence.png"), INTACT_PNG);
   writeFileSync(join(cwd, "steering-context.png"), PNG);
   withDaemonDb(daemon, (db) => {
+    // Both registrations below apply to "all". Match the generation recorded
+    // by stageWorkflowEvidence so the parent can attest to both original ids.
     db.prepare(
       `INSERT OR IGNORE INTO workflow_evidence_owners (note_key, generation, all_generation, updated_at)
-       VALUES (?, 1, 0, ?)`,
+       VALUES (?, 1, 1, ?)`,
     ).run(noteKey, now);
     const insert = db.prepare(
       `INSERT INTO workflow_evidence_staging (
@@ -221,6 +224,7 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
     repoAllowlist: [daemon.repo],
   }, "PUT");
   const sessionId = await dispatch(dashboard, daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-session-recovery", enabled: true }, "PUT");
   const versionId = await publishWorkflow(daemon, automatic);
   const session = (await api<Array<{ id: string; cwd: string; agentSessionId?: string | null }>>(
     daemon,
@@ -269,7 +273,9 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
   await expect(why).toContainText(`${ITEM_NAME} (registered as ${ITEM_CLIENT_ID})`);
   await expect(why).not.toContainText("intact-evidence.png");
   await expect(why).toContainText("nothing was reviewed and no repair round was spent");
+  const offer = recoveryChoicesFor(await api<WorkflowRunDetail>(daemon, `/api/workflow-runs/${runId}`));
   if (automatic) {
+    expect(offer).toBeNull();
     await expect(why).toContainText("Automatic evidence repair");
     await expect(why).toContainText("same round");
     await expect.poll(async () => {
@@ -302,10 +308,10 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
     writeFileSync(join(cwd, ".evidence", "replacement.png"), PNG);
     writeFileSync(join(cwd, ".gitignore"), "\n.evidence/\nintact-evidence.png\n", { flag: "a" });
     await registerEvidence(daemon, sessionId, cwd, [{
-      clientItemId: "corrected-capture", path: ".evidence/replacement.png", caption: "The final stable capture",
+      clientItemId: "corrected-capture", replacesClientItemId: ITEM_CLIENT_ID,
+      path: ".evidence/replacement.png", caption: "The final stable capture",
     }, {
-      // A new path alone cannot identify which failed proof it replaces. Restaging valid
-      // parent proof is the explicit repair signal described in the delivered packet.
+      // The intact sibling still needs its own registration.
       clientItemId: "phase1-intact-capture", path: "intact-evidence.png",
       caption: "The screenshot that is still exactly what was registered",
     }]);
@@ -320,6 +326,19 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
     await shoot(header, "02-corrected-evidence-completes-same-round");
     return;
   }
+  expect(offer?.ask).toBeNull();
+  expect(offer?.instructions).toContain(`#/runs/${runId}`);
+  expect(offer?.instructions).toContain("Start repair round 2");
+  // An old client with the former one-option offer cannot leave a question in the Inbox.
+  const filed = await dashboard.request.post(daemon.baseURL + "/mcp/reviews", {
+    headers: { "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
+    data: { env: {}, cwd: session!.cwd, sessionId, asyncCapable: true, snoozable: true, kind: "input",
+      title: "How should it continue?", body: recoveryQuestionMarker(offer!.key),
+      decisions: [{ id: "q", question: "How should it continue?", allowOther: true,
+        options: [{ id: "o0", label: "Leave blocked" }] }] },
+  });
+  expect(filed.status()).toBe(409);
+  expect(await filed.json()).toMatchObject({ code: "recovery_offer_stale" });
   await expect(why).toContainText("picked up by the next round and not by a resume");
   await expect(why).toContainText("resuming replays the same frozen reservation");
 
@@ -346,7 +365,7 @@ test.describe("repository capture capacity", () => {
   const preload = fileURLToPath(new URL("../fixtures/repository-capture-space.cjs", import.meta.url));
   test.use({ daemonEnv: { NODE_OPTIONS: `--require "${preload}"`, ANTHROPIC_API_KEY: "fixture" } });
 
-  async function submitWithFault(dashboard: Page, daemon: DaemonHandle, initialFault: "io" | "changed-image") {
+  async function submitWithFault(dashboard: Page, daemon: DaemonHandle, initialFault: "io" | "promote-io" | "changed-image" | "churn" | "write-and-churn" | "io-and-churn") {
     await api(daemon, "/api/feature-flags", { kind: "flag", id: "persona-repository-access", enabled: true }, "PUT");
     const sessionId = await dispatch(dashboard, daemon);
     const session = (await api<Array<{ id: string; cwd: string; agentSessionId?: string }>>(daemon, "/api/sessions"))
@@ -361,7 +380,8 @@ test.describe("repository capture capacity", () => {
       workflowVersionId: version, sessionId, deliveryMode: "preview",
     });
     const fault = join(daemon.home, "capture-space-fault");
-    if (initialFault === "io") writeFileSync(fault, initialFault);
+    if (initialFault.endsWith("churn")) writeFileSync(fault, initialFault + ":" + checkout);
+    if (initialFault === "io" || initialFault === "promote-io") writeFileSync(fault, initialFault);
     const requestId = "capture-with-registered-evidence";
     const { run, submission } = await api<Pick<WorkflowRunDetail, "run"> & { submission: { id: string } }>(
       daemon, `/api/workflow-bindings/${binding.id}/submit`, { requestId });
@@ -373,13 +393,67 @@ test.describe("repository capture capacity", () => {
     return { header, detail, path, pending, submission, checkout, fault, requestId };
   }
 
-  test("other snapshot write failures retain the generic capture reason and reject explicit retry", async ({ dashboard, daemon }) => {
-    const { header, detail, path, submission } = await submitWithFault(dashboard, daemon, "io");
-    await expect(header).toContainText("Repository artifact unavailable");
+  test("repository change retry keeps both images and completes the original round", async ({ dashboard, daemon }) => {
+    const { header, detail, submission, fault } = await submitWithFault(dashboard, daemon, "churn");
+    await expect(header).toContainText("Attempt 2 changed input: worktree directory change time");
+    const retry = header.getByRole("button", { name: "Retry repository capture" });
+    await expect(retry).toBeEnabled();
+    const before = await detail();
+    expect(before.run.gateState).toMatchObject({ code: "repository_capture_changed" });
+    expect(before.attempts).toHaveLength(0);
+    await shoot(header, "repository-change-retry");
+    unlinkSync(fault);
+    writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+    await retry.click();
+    await expect.poll(async () => (await detail()).run.status, { timeout: 40_000 }).toBe("completed");
+    const after = await detail();
+    expect(after.submissions).toHaveLength(1);
+    expect(after.submissions[0]).toMatchObject({ id: submission.id, round: 1, evidence: {
+      images: expect.arrayContaining([PNG, INTACT_PNG].map(bytes =>
+        expect.objectContaining({ sha256: createHash("sha256").update(bytes).digest("hex") }))),
+    } });
+    expect(after.events.filter(e => e.kind === "capture_resumed")).toHaveLength(1);
+    await expectSnapshotCleanup(daemon);
+  });
+
+  test("a concurrent checkout change keeps the disk-space remedy and retry on the original submission", async ({ dashboard, daemon }) => {
+    const { header, detail, submission, fault } = await submitWithFault(dashboard, daemon, "write-and-churn");
+    await expect(header).toContainText("Free space on the Mission Control data volume");
+    await expect(header).toContainText("worktree directory change time");
+    await expect(header).not.toContainText("private write details");
+    const retry = header.getByRole("button", { name: "Retry repository capture" });
+    await expect(retry).toBeEnabled();
+    const blocked = await detail();
+    expect(blocked.run.gateState).toMatchObject({ code: "ENOSPC" });
+    expect(blocked.attempts).toHaveLength(0);
+    expect(recoveryChoicesFor(blocked)?.ask?.context).toContain("Free space on the Mission Control data volume");
+    await shoot(header, "concurrent-space-and-checkout");
+    unlinkSync(fault);
+    writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+    await retry.click();
+    await expect.poll(async () => (await detail()).run.status, { timeout: 40_000 }).toBe("completed");
+    const after = await detail();
+    expect(after.submissions).toHaveLength(1);
+    expect(after.submissions[0]).toMatchObject({ id: submission.id, round: 1 });
+    expect(after.events.filter(e => e.kind === "capture_resumed")).toHaveLength(1);
+    await expectSnapshotCleanup(daemon);
+  });
+
+  for (const [mode, title, image] of [
+    ["io", "EIO on a stable checkout identifies the snapshot write failure and refuses reserved retry", "stable-snapshot-write"],
+    ["io-and-churn", "EIO with concurrent checkout churn shows both causes and refuses reserved retry", "concurrent-snapshot-write"],
+    ["promote-io", "EIO during promotion identifies the snapshot write failure and refuses reserved retry", "promotion-snapshot-write"],
+  ] as const) test(title, async ({ dashboard, daemon }) => {
+    const { header, detail, path, submission } = await submitWithFault(dashboard, daemon, mode);
+    const message = "Repository snapshot write failed. Check that Mission Control can write to its data volume before capturing again."
+      + (mode === "io-and-churn" ? " Concurrent checkout change detected (worktree directory change time)." : "");
+    await expect(header).toContainText(message);
+    if (mode === "promote-io") await expect.poll(() => daemon.readLog()).toContain("event=repository_promote error=EIO");
+    await expect(header).not.toContainText(/private I\/O details|private promotion details|promotion\.tmp/);
     await expect(header.getByRole("button", { name: "Retry repository capture" })).toHaveCount(0);
     const before = await detail();
     expect(before.run).toMatchObject({ status: "blocked", currentPhase: "capture_error" });
-    expect(before.run.gateState).toEqual({ code: "repository_capture_unavailable", error: "Repository artifact unavailable" });
+    expect(before.run.gateState).toEqual({ code: "repository_capture_unavailable", error: message });
     expect(before.binding.state).toBe("active");
     expect(before.submissions.at(-1)).toMatchObject({ id: submission.id, status: "failed", triggerSource: "manual", mode: "full_workflow" });
 
@@ -392,6 +466,7 @@ test.describe("repository capture capacity", () => {
     expect(after.run).toEqual(before.run);
     expect(after.submissions).toEqual(before.submissions);
     expect(after.events.filter(event => event.kind === "capture_resumed")).toHaveLength(0);
+    await shoot(header, image);
   });
 
   for (const legacy of [false, true]) {

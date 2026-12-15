@@ -4,10 +4,11 @@ import { HARNESS_CAPABILITIES, skillLoadingAgents } from "@shared/harness-capabi
 import { MEMORY_DIR } from "@shared/memory.ts";
 import { PULL_REQUEST_SKILL } from "@shared/skills.ts";
 import type { RetroResponse } from "@shared/protocol.ts";
+import type { RetroRefusalCode } from "@shared/home-dispatch-retro.ts";
 import type { AgentType, Session, Task } from "@shared/types.ts";
 import { BUILTIN_SESSION_ACTIONS, RETRO_SESSION_ACTION_ID } from "./workflows/builtin-session-actions.ts";
 import { renderSessionAction } from "./workflows/feedback.ts";
-import { requiredSkillCommand, skillInvocationForAgent } from "./skills/invoke.ts";
+import { requiredSkillCommand, skillInvocationForAgent, type SkillRefusalReason } from "./skills/invoke.ts";
 import {
   confirmReservedInjection,
   recordInjection,
@@ -84,7 +85,22 @@ export type RetroResult =
      * so a route that can know this has to say it rather than let a caller assume.
      */
     pasted?: boolean;
+    /** The cause, when a caller words it differently from the message. See `RetroRefusalCode`. */
+    code?: RetroRefusalCode;
+    /** For `skill-off`: which skill is off, since a post-merge retro needs two. */
+    skillId?: string;
   };
+
+/** The skill problems a headless caller is told how to fix; any other problem has no code. */
+function refusalCode(
+  reason: SkillRefusalReason | undefined,
+  skillId: string | null | undefined,
+): { code?: RetroRefusalCode; skillId?: string } {
+  const named = skillId ? { skillId } : {};
+  if (reason === "skills-off") return { code: "skill-off", ...named };
+  if (reason === "worker-predates") return { code: "worker-predates-skill" };
+  return {};
+}
 
 export interface RetroDeps {
   tasks: TaskManager;
@@ -165,7 +181,7 @@ export async function runRetro(session: Session, deps: RetroDeps): Promise<Retro
   // Fails CLOSED, and 409 rather than 400: the request is well-formed and the machine is not
   // ready for it. The message is the skills panel's own sentence, so an operator is told which
   // toggle to flip rather than that something went wrong.
-  if (!skill.ok) return { kind: "refused", status: 409, error: skill.message };
+  if (!skill.ok) return { kind: "refused", status: 409, error: skill.message, ...refusalCode(skill.reason, action.requiredSkillId) };
 
   const rendered = renderSessionAction({
     origin: { kind: "session", sessionId: session.id },
@@ -390,6 +406,7 @@ async function startPostMergeRetro(
       kind: "refused",
       status: 409,
       error: `${runner.problem} A post-merge retro needs both its approval procedure and its own pull-request shipping procedure.`,
+      ...refusalCode(runner.reason, runner.skillId),
     };
   }
 
@@ -507,6 +524,7 @@ async function dispatchRetroTask(
       status: 409,
       error: `${runner.problem} A retro task filed now would reach an agent that cannot load `
         + "the procedure its intent names.",
+      ...refusalCode(runner.reason, runner.skillId),
     };
   }
 
@@ -564,7 +582,7 @@ function retroRunner(
   requiredSkillIds: readonly string[],
   deps: RetroDeps,
   requiredAgent?: AgentType,
-): { agent: AgentType } | { problem: string } {
+): { agent: AgentType } | { problem: string; reason?: SkillRefusalReason; skillId?: string } {
   // No required skill means nothing to prove, and the session's own harness is the honest
   // default. Unreachable for the shipped action, which always requires one.
   if (requiredSkillIds.length === 0) return { agent: requiredAgent ?? session.agent };
@@ -584,11 +602,17 @@ function retroRunner(
 
   const resolve = deps.skillForAgent ?? skillInvocationForAgent;
   let problem: string | null = null;
+  let reason: SkillRefusalReason | undefined;
+  let failedSkill: string | undefined;
   for (const agent of candidates) {
     let ready = true;
     for (const skillId of requiredSkillIds) {
       const resolved = resolve(agent, skillId);
       if (!resolved.ok) {
+        if (problem === null) {
+          reason = resolved.reason;
+          failedSkill = skillId;
+        }
         problem ??= resolved.message;
         ready = false;
         break;
@@ -596,7 +620,7 @@ function retroRunner(
     }
     if (ready) return { agent };
   }
-  return { problem: problem ?? `The ${requiredSkillIds.join(" and ")} skills are unavailable.` };
+  return { problem: problem ?? `The ${requiredSkillIds.join(" and ")} skills are unavailable.`, ...(reason ? { reason } : {}), ...(failedSkill ? { skillId: failedSkill } : {}) };
 }
 
 /**

@@ -322,7 +322,7 @@ const READINESS_ACTIONS: Record<WorkflowEvidenceReadinessGapCode, string> = {
 
 /** Render deterministic structural gaps without exposing internal evidence ids or local paths. */
 export function renderEvidenceCaptureRepairPacket(input: {
-  runId: string; round: number; attempt: number; limit: number; error: string;
+  runId: string; round: number; attempt: number; limit: number; error: string; failedItem: string;
   sources: Array<{ clientItemId: string; displayName: string; sourceLocator: string }>;
 }): RenderedWorkflowFeedback {
   let truncated = false;
@@ -334,14 +334,14 @@ export function renderEvidenceCaptureRepairPacket(input: {
   const lines = [
     "# Workflow evidence capture needs repair",
     `Run: ${input.runId}; round ${input.round}; automatic capture repair ${input.attempt} of ${input.limit}.`,
-    `Capture refused: ${bounded(input.error)}`,
+    `Capture refused for ${bounded(input.failedItem)}: ${bounded(input.error)}`,
     "No reviewer has evaluated this submission. Repair evidence preparation, then stop; Mission Control owns resubmission in this same round.",
     "",
     "The registered bytes are an integrity promise. Do not change a hash, delete a reservation, or edit Mission Control state to bypass the check.",
     "Inspect the sources below. Regenerate missing or invalid proof from the actual work and verify the final files before registering them.",
     "Reserved registrations are immutable. Register changed content with a NEW item id. Do not restage an old stale id; two ids can point at one path, and both registrations must be consistent.",
-    "Automatic repair recognizes a new registration at the failed source path, or explicit restaging of a parent item under its unchanged id. If your replacement uses a new path, also restage one valid parent item unchanged. If none remains valid, regenerate the failed source at its original path and register it with a new item id. Unrelated registrations do not start a repair.",
-    "Re-register every needed item that was not frozen, including otherwise-valid text and command output in this failed batch. Already frozen proof can carry forward. The registration response and workflow evidence manifest identify the captured items.",
+    "Account for each unfrozen item id separately, even when several ids share a path. Restage each valid item unchanged under its original id, including command output. For each changed file registration, use a separate new item id at the original path with the same proof kind and repository scope. Already frozen proof can carry forward. The registration response and workflow evidence manifest identify the captured items.",
+    "Only the failed item may move to a new path. On the new image or text artifact set replacesClientItemId to the failed item's original clientItemId. Keep the same proof kind and repository scope. If the tool lacks that field, regenerate the failed proof at its original path and register it under a new id. Restaging another item cannot identify a replacement.",
     "Update coverage links to the replacement ids. Use a new criterion claim id when an existing reserved claim changes, retaining the same criterion text. Register a complete, consistent proof and coverage set through submit_workflow_evidence using the issued repository scope.",
     "Do not modify a registered file afterwards. Prefer a distinct file path for each new capture. Confirm every registration succeeded and finish the turn; no commit, pull request or manual workflow submission is needed for this evidence repair.",
     "",
@@ -351,6 +351,80 @@ export function renderEvidenceCaptureRepairPacket(input: {
   return {
     ...finalizePacket(lines.join("\n"), truncated,
       "Repair and register the evidence and coverage, verify registration succeeded, then stop. Mission Control will capture a fresh immutable segment in the same round.", true),
+    failedPersonaCount: 0,
+  };
+}
+
+import type { PullRequestDraftFinding } from "./context.ts";
+
+export interface PullRequestDraftPreflightPacketInput {
+  workflowName: string;
+  workflowVersion: number;
+  runId: string;
+  repository: string;
+  repoSlot: string;
+  writingDigest: string;
+  round: number;
+  segment: number;
+  attempt: number;
+  limit: number;
+  summary: string;
+  findings: readonly PullRequestDraftFinding[];
+  workflowEvidence: boolean;
+}
+
+/** Render a repairable pull request draft preflight packet for the owning session. */
+export function renderPullRequestDraftPreflightPacket(
+  input: PullRequestDraftPreflightPacketInput,
+): RenderedWorkflowFeedback {
+  let truncated = false;
+  const bounded = (value: string): string => {
+    const result = clipPacketField(value);
+    truncated ||= result.truncated;
+    return result.value;
+  };
+  const lines = [
+    "# Pull request draft preflight needs changes",
+    "",
+    `Workflow: ${bounded(input.workflowName)} v${input.workflowVersion}`,
+    `Run: ${input.runId}`,
+    `Repository: ${bounded(input.repository)} (${bounded(input.repoSlot)})`,
+    `Round: ${input.round}, segment: ${input.segment} (automatic preflight repair ${input.attempt} of ${input.limit})`,
+    "",
+    "No reviewer Personas have run on this submission yet, and no Persona repair round was spent.",
+    "",
+    "## Summary",
+    bounded(input.summary),
+  ];
+  if (input.findings.length > 0) {
+    lines.push("", "## Actionable findings");
+    input.findings.forEach((finding, index) => {
+      lines.push(`${index + 1}. ${bounded(finding.title)}`);
+      lines.push(`   Detail: ${bounded(finding.detail)}`);
+      lines.push(`   Required action: ${bounded(finding.requiredAction)}`);
+      if (finding.evidenceRef) {
+        lines.push(`   Reference: ${bounded(finding.evidenceRef)}`);
+      }
+      if (finding.operatorDecisionId) {
+        lines.push(`   Cited operator decision: ${bounded(finding.operatorDecisionId)}`);
+      }
+    });
+  }
+  lines.push(
+    "",
+    "## How to repair",
+    `- Revise the staged pull request text using \`stage_pull_request_draft\` with version 1, repoSlot \`${bounded(input.repoSlot)}\`, and the pinned writing digest \`${bounded(input.writingDigest)}\` (re-read via \`get_pull_request_writing\` if needed).`,
+    "- Register any missing supporting proof or updated coverage via `submit_workflow_evidence` using the issued repository scope. Eligible screenshots, command outputs, and coverage already registered for this round carry forward automatically.",
+    "- If any finding is unsupported by this task's actual operator decisions, transcript, or evidence, contest it by passing `contestations: [{ finding, rationale, evidenceRefs }]` to `stage_pull_request_draft` (keeping or revising the candidate).",
+    "- Do not publish the pull request yet. Once you finish and stop, Mission Control will automatically recapture a fresh immutable segment in this same round and rerun preflight without operator intervention.",
+  );
+  return {
+    ...finalizePacket(
+      lines.join("\n"),
+      truncated,
+      "Revise the staged PR draft, register any supporting evidence, or contest unsupported findings via stage_pull_request_draft, then stop. Mission Control owns automatic recapture and preflight rerun.",
+      input.workflowEvidence,
+    ),
     failedPersonaCount: 0,
   };
 }

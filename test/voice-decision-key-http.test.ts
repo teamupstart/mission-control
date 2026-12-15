@@ -54,6 +54,26 @@ afterEach(() => {
 });
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
+test("Enable all can restore local Voice but only explicit Voice opt-in activates available keys", async () => {
+  flags.applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
+  flags.applyFeatureFlagIntent({ kind: "master", enabled: true, enableDisabled: true });
+  try {
+    process.env.OPENAI_API_KEY = OPENAI_KEY;
+    const { body } = await report();
+    assert.equal(body.provider, null);
+    assert.equal(body.routingOptInRequired, true);
+    assert.equal(body.keys.openai.source, "environment");
+    const saved = await report("/api/voice/decision-key", "PUT", { provider: "openai", key: OPENAI_KEY });
+    assert.equal(saved.body.provider, null);
+    assert.equal(saved.body.routingOptInRequired, true);
+    assert.equal(saved.body.keys.openai.source, "settings");
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+    assert.equal((await report()).body.provider, "openai");
+  } finally {
+    flags.applyFeatureFlagIntent({ kind: "master", enabled: false });
+  }
+});
+
 test("with no key anywhere the report names no provider and each source as not set", async () => {
   const { status, body } = await report();
   assert.equal(status, 200);

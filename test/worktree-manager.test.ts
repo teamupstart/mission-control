@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import type { WorktreeProvider } from "../src/shared/types.ts";
 import {
   WorktreesConfigPatchSchema,
@@ -43,6 +44,7 @@ import {
   CheckLeaseManager,
   CheckLeaseStore,
 } from "../src/server/workflows/check-lease.ts";
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 
@@ -108,7 +110,10 @@ test("maintenance reclaims domain leases even when no native pool exists", async
 });
 
 test("worktree config defaults on, is bounded, and merges repository patches", () => {
-  assert.deepEqual(getWorktreesConfig(), { enabled: true, maxSlots: 16, repositories: {}, taskRetentionDays: 7, recoveryDiffRetentionDays: 14 });
+  assert.deepEqual(getWorktreesConfig(), {
+    enabled: true, maxSlots: 16, repositories: {}, taskRetentionDays: 7, recoveryDiffRetentionDays: 14,
+    automaticCleanup: { mode: "on", holdDays: 3, pauseRetention: null },
+  });
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 0 }));
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 129 }));
   assert.throws(() =>
@@ -863,7 +868,8 @@ test("an exact active lease can be released after a transient observation quaran
   assert.equal(m.store.slot(held.slotId)?.state, "available");
 });
 
-test("reset removes nonignored work while preserving ignored warm caches", async () => {
+test("the sweep removes nonignored work while preserving ignored warm caches", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const { origin, clone } = mkOriginAndClone("mission-native-reset-");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
   writeFileSync(join(origin, "package.json"), "{}\n");
@@ -1240,7 +1246,8 @@ test("a reused slot attached to the previous occupant's branch is leased detache
   assert.equal(gitIn(clone, "rev-parse", "codex/settings-status-hermetic-path"), branchSha);
 });
 
-test("a warm slot left attached by an older build is repaired on its next acquisition", async () => {
+test("a warm slot left attached by an older build is repaired on its next acquisition", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const { origin, clone } = mkOriginAndClone("mission-native-legacy-attached-");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
   writeFileSync(join(origin, "package.json"), "{}\n");

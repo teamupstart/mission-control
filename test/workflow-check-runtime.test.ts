@@ -1200,7 +1200,8 @@ test("engine shutdown refuses a check released after lease acquisition", { skip:
   }
 });
 
-test("a second CodeRabbit hand-back probe timeout keeps the lease pinned and the run blocked", async () => {
+test("with lease-owned state off, a second CodeRabbit hand-back probe timeout keeps the lease pinned and the run blocked", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const { clone: repoRoot } = originAndCloneAt(mkdtempSync(join(home, "hand-back-probe-")));
   writeFileSync(join(repoRoot, "keep.txt"), "reviewed change\n");
   gitIn(repoRoot, "-c", "commit.gpgsign=false", "commit", "-qam", "Change under review");
@@ -1534,7 +1535,8 @@ test("an unresolved lease blocks the retry instead of taking a second tree", asy
  * Every hand-back after the first is the real `GitCheckTreeProvider`, so the repair under test
  * is the shipped one. Only the first is replaced, by what a removal killed by its timeout leaves.
  */
-test("a half-removed check worktree is reclaimed and the blocked run completes on the check's result", async () => {
+test("a half-removed check worktree is reclaimed and the blocked run completes on the check's result", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const { repoRoot, headSha } = gitRepo();
   const git = new GitCheckTreeProvider();
   let killedPath: string | null = null;
@@ -1625,7 +1627,8 @@ test("a half-removed check worktree is reclaimed and the blocked run completes o
  * as self-clearing: it stays blocked, and its block says what a person has to do. Once they
  * have, the next reclamation pass and the next sweep carry the run on to its result.
  */
-test("a pre-upgrade lease that cannot be proven keeps the run blocked and tells a person what to do", async () => {
+test("a pre-upgrade lease that cannot be proven keeps the run blocked and tells a person what to do", async (t) => {
+  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const { repoRoot, headSha } = gitRepo();
   const git = new GitCheckTreeProvider();
   let killedPath: string | null = null;
@@ -1899,8 +1902,7 @@ function provedRunRequest(h: { repoRoot: string; headSha: string }) {
   return { slot: "test" as const, command: PASSES, repoRoot: h.repoRoot, workingSubpath: "", headSha: h.headSha };
 }
 
-test("lease-owned slot state: a proved run whose hand-back fails reports exited 0 with handBack", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+test("by default a proved run whose hand-back fails reports exited 0 with handBack", async () => {
   const h = provedRunHarness("proved-run-");
   const ref = attemptRef();
   try {
@@ -1915,6 +1917,40 @@ test("lease-owned slot state: a proved run whose hand-back fails reports exited 
     await h.settle();
   }
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+});
+
+test("a proved older check keeps its lease for operator recovery of unverified env files", async () => {
+  let envPath: string | undefined;
+  const h = provedRunHarness("env-ownership-hand-back-", (path) => {
+    db.prepare("UPDATE worktree_slots SET lease_env_copies = NULL WHERE path = ?").run(path);
+    envPath = join(path, ".env.local");
+    writeFileSync(envPath, "FROM=fixture\n");
+  });
+  h.failProbe.value = false;
+  const ref = attemptRef();
+  try {
+    const outcome = await h.runtime.executorFor(ref)(provedRunRequest(h));
+    assert.equal(outcome.kind, "exited", JSON.stringify(outcome));
+    assert.equal(outcome.kind === "exited" && outcome.exitCode, 0);
+    const handBack = outcome.kind === "exited" ? outcome.handBack : undefined;
+    assert.equal(handBack?.ok, false);
+    assert.doesNotMatch(handBack?.reason ?? "", /being rebuilt/);
+    const recovery = /untracked env files with unknown ownership.*before retrying return/;
+    assert.match(handBack?.reason ?? "", recovery);
+    const row = leaseRows.get(ref.attemptId);
+    assert.equal(row?.cleanupState, "returning");
+    assert.match(row?.attention ?? "", recovery);
+    assert.equal(h.leases.unresolvedLeaseForNode(ref.submissionId, ref.nodeId), true);
+    const [slot] = h.pool.store.slots().filter(row => row.activeOwnerKey === ref.attemptId);
+    assert.equal(slot?.state, "quarantined");
+    assert.equal(slot.quarantineCategory, "env-ownership");
+    assert.equal(readFileSync(envPath!, "utf8"), "FROM=fixture\n");
+  } finally {
+    if (envPath) rmSync(envPath, { force: true });
+    await h.settle();
+  }
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+  assert.equal(leaseRows.get(ref.attemptId)?.attention, null);
 });
 
 test("lease-owned slot state: a proved run that failed keeps its failing exit when the hand-back fails", async (t) => {

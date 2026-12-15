@@ -31,6 +31,9 @@ const BODIES: Partial<Record<FakeRouteKey, unknown>> = {
   "POST /dispatch/sessions/:id/end": { action: "kill" },
   "POST /dispatch/answers": { action: "answer", taskId: "mc-91c2", reviewId: "review-1", sessionId: FAKE_SESSION_ID, option: "Keep" },
   "POST /dispatch/dispatch-options": { sessionId: FAKE_SESSION_ID, cwd: "/fake/repo", entry: "command" },
+  "POST /dispatch/launcher/repos": { sessionId: FAKE_SESSION_ID, cwd: "/fake/repo" },
+  "POST /dispatch/launcher/choices": { sessionId: FAKE_SESSION_ID, kind: "ship" },
+  "POST /dispatch/launcher/trust": { sessionId: FAKE_SESSION_ID, op: "enable-live" },
   "POST /dispatch/drafts": { sessionId: FAKE_SESSION_ID, kind: "ship" },
   "POST /dispatch/drafts/:id": { sessionId: FAKE_SESSION_ID, words: "clean up logging" },
   "POST /dispatch/drafts/:id/confirm": { sessionId: FAKE_SESSION_ID, choice: "start" },
@@ -39,6 +42,7 @@ const BODIES: Partial<Record<FakeRouteKey, unknown>> = {
   "POST /dispatch/tasks/:taskId/intent": { objective: "Fix logging", expectedObjectiveVersion: 1 },
   "POST /dispatch/tasks/:taskId/intent-stop-asking": { enabled: true },
   "POST /dispatch/tasks/:taskId/adopt-intent": { expectedObjectiveVersion: 2 },
+  "POST /dispatch/workflow-fixes": { sessionId: FAKE_SESSION_ID, taskId: "task-1", runId: "run-1", fixId: "grant-rounds", requestId: "recovery-run-1:round_limit:2-grant-rounds" },
 };
 
 test("the fake daemon has a canned reply and a response schema for every /dispatch route", () => {

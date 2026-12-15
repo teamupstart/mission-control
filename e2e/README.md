@@ -162,6 +162,20 @@ memory mount or a runner short of disk would otherwise put a "Disk space is runn
 banner over the layout geometry specs measure. Specs about that warning set their own floor.
 See [Test temp directories](../docs/test-temp-dirs.md#the-e2e-root-lives-in-memory-on-linux).
 
+Copilot and Achievements are on by default, and each runs background work every spec would
+otherwise share: Copilot a fake model session whose task and session every `/api/tasks` and
+`/api/sessions` read would see, Achievements a tracker whose ribbons and level-up dialog can land
+over what a spec clicks. Voice adds call signs, changes inbox labels and adds controls even
+without a listener. Each fixture daemon starts with all three switched off,
+through `MISSION_FEATURE_FLAGS_SEED` (`FIXTURE_FEATURE_FLAGS_SEED` in `fixtures/daemon.ts`,
+[configuration](../docs/configuration.md#configuration)). They are stored as an operator's off
+is, so the Feature flags panel lists them as switched off and Enable all asks before turning them
+on. A spec about one of these features switches it on. A spec about what an untouched install gets, or about the
+Feature flags panel itself, sets `test.use({ shippedFlagDefaults: true })`, which seeds nothing.
+A spec about the first enable's backfill seeds its history through `startOnHistory` in
+`fixtures/achievements.ts`. Guided tours in Setup is not seeded: a spec that starts a tour from
+the sidebar's Help & tours links calls `pinSidebarTourLinks` in `fixtures/tours.ts`.
+
 The native-probe fixture test asserts the production one-second probe request separately from
 its bounded child execution budget. It verifies JavaScript refusal and status classification,
 including a stalled test worker, without making host scheduling part of that contract.
@@ -588,6 +602,34 @@ env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
   e2e/specs/native-worktree-dispatch.spec.ts \
   --workers=1 --reporter=list \
   | tee e2e/.artifacts/native-worktree-dispatch/focused-playwright-transcript.txt
+```
+
+### Automatic worktree cleanup
+
+`e2e/.artifacts/automatic-worktree-cleanup/` carries four frames of Settings > Worktrees >
+Automatic cleanup against the isolated daemon:
+
+- `00-retention-question.png`: choosing Dry run while it is unanswered asks whether Dry run and
+  Off also pause task worktree retention, and saves nothing until it is answered;
+- `01-dry-run.png`: a Dry run that would reclaim a clean orphaned checkout, a check residue, a
+  finished check's worktree Git still registers, a dead registration and an empty pool folder. It skips an orphan holding a file no commit has,
+  marked **needs you**, and a folder changed in the last ten minutes;
+- `02-on.png`: the same sweep in On, with four items in the holding area, the registered check
+  worktree moved there with Git, and the orphan with uncommitted work untouched;
+- `03-restored.png`: after **Restore** put the orphaned checkout back whole.
+
+The spec builds real leftovers in real Git repositories and needs no agent. Each automatic
+removal re-reads process occupancy before, during and after its move, so a sweep takes tens of
+seconds. Regenerate with:
+
+```sh
+mkdir -p e2e/.artifacts/automatic-worktree-cleanup
+set -o pipefail
+env -u NO_COLOR FORCE_COLOR=0 MC_E2E_EVIDENCE=1 npx playwright test \
+  --config e2e/playwright.config.ts \
+  e2e/specs/automatic-worktree-cleanup.spec.ts \
+  --workers=1 --reporter=list \
+  | tee e2e/.artifacts/automatic-worktree-cleanup/focused-playwright-transcript.txt
 ```
 
 ### Task worktree retention
@@ -2174,6 +2216,7 @@ on the fake so that regression is caught rather than invoiced.
 | `HOME` | Claude transcripts derive from `homedir()`; without this the fake writes into the operator's real `~/.claude` |
 | `MISSION_WORKSPACE_DIRS` | repo discovery sees only the seeded fixture repo |
 | `MC_E2E_USE_REPO_INDEX_DEFAULTS=1` | opt-in fixture flag that removes every supported workspace override, so Settings repository-index specs exercise the config-backed shipped defaults |
+| `MC_E2E_HOME_OUTSIDE_STATE=1` | opt-in fixture flag that gives the daemon an OS `HOME` of its own, beside `MISSION_HOME` rather than equal to it, with the seeded workspace at `~/workspace` inside it. Without it the workspace sits inside the state directory, which Trusted folders refuses, so a fresh install trusts no default folder. With `MC_E2E_USE_REPO_INDEX_DEFAULTS=1` it reproduces a real fresh install, whose existing default folders are trusted silently (`trusted-folders-defaults.spec.ts`) |
 | `MISSION_CLAUDE_BIN` / `CODEX` / `PI` | every agent launch hits a fake |
 | `MISSION_GH_BIN` | every `gh` call hits a fake. Not about cost: `gh issue create` **publishes** to a repository other people watch, and on a machine where `gh` is signed in an unfaked binary would file a real issue on every run of the push spec. The same override covers the two write-back verbs, and it has to: `gh issue comment` posts on a thread somebody is watching and `gh issue close` moves their work, and neither is undone by deleting a row in the daemon's ledger |
 | `MC_E2E_GH_WRITEBACK` | where that fake reads its scripted write-back answers from (see `writeGhWritebackScript`). Set for every daemon, so a spec only has to write the file; absent content means both verbs succeed, which is what every spec that never turns a source's write-back switches on already expects |
@@ -2217,6 +2260,25 @@ pipeline worker and an ordinary agent in the repository root beside it. Its pipe
 then visible either way, so the default-off admission of pipeline workers is covered by
 `test/discovery-admission.test.ts` rather than by that spec. `external-sessions-setting.spec.ts`
 covers the setting itself.
+
+**The `daemon` fixture also seeds an off for the three inbox flags** (`inbox-title-bar`,
+`inbox-file-previews` and `inbox-launch-failures`, listed as `LEGACY_INBOX_FLAGS` in
+`fixtures/test.ts`), through the same `MISSION_FEATURE_FLAGS_SEED` as Copilot and Achievements
+above. They ship on by default, but the suite was written while they were previews: about sixty
+specs open the inbox through the `to answer` and `to read` title-bar segments the Inbox mark
+replaces, or expect a checkout link in a question to open Files. Each test therefore starts as an
+operator who switched them off, and a spec that turns one on says so with its own write. A spec
+that owns the new inbox sets `test.use({ legacyInbox: false })`, or `shippedFlagDefaults: true`
+when it also asserts that no choice is stored at all. `inbox-default-on.spec.ts` covers that
+shipped default: the Inbox mark, <kbd>i</kbd>, Settings > Inbox, the three rows under Advanced, a
+live off, and an upgraded install keeping reports out of the inbox. The seed is stored before the
+first page loads, so it holds for the `dashboard` fixture, a raw `page` and a desktop window
+alike; it applies only to a fresh database, so a spec that rewrites the stored flags replaces it.
+Until the stream's first message arrives the dashboard resolves each flag from its registry stage,
+so it first draws the default-on Inbox mark and then the title bar without it. The `dashboard`
+fixture waits for the mark to go (`waitForSeededFlags`) before a spec runs, and a spec that
+reloads the page and clicks at once calls it too: on a slow runner a click in that redraw is lost.
+When the flags are retired, the pin goes and those specs move to the Inbox mark.
 
 `startDaemon()` then verifies two things before any test runs, because the whole isolation
 story is worthless if the daemon under test is not the one it thinks it is:
@@ -2309,6 +2371,14 @@ swift test --package-path native/voice-listener --filter ListenerTests.testPlayb
 npm run test:e2e -- voice-answer-length.spec.ts -g 'unspaced Japanese'
 unset MC_E2E_JAPANESE_WAV
 ```
+
+## Packaged desktop probes
+
+Use [`launchTestElectron`](../test/helpers/electron-playwright.ts) when passing an explicit
+`executablePath` to Playwright for a packaged desktop spec or local probe. On macOS, Playwright
+skips its usual mock Keychain setup for a supplied executable. The helper passes the mock
+switch at launch so tests can exercise Electron's `safeStorage` without opening the login
+Keychain. Use a disposable app profile and state home for each launch.
 
 ## What this layer still cannot see
 

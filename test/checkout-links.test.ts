@@ -217,9 +217,28 @@ test("the link handler opens the listed file at its line and declines everything
   assert.deepEqual(opened, [[MOCKUP, null], ["docs/plan.md", 12]]);
 });
 
-test("without a listing or an opener the Markdown stays unlinked", () => {
-  assert.deepEqual(linksFor(null, () => undefined), { onLinkClick: undefined, filePaths: null });
+test("without an opener the Markdown stays unlinked", () => {
   assert.deepEqual(linksFor(PATHS, undefined), { onLinkClick: undefined, filePaths: null });
+  assert.deepEqual(linksFor(null, undefined), { onLinkClick: undefined, filePaths: null });
+});
+
+test("with an opener but no listing yet, a link is a pending check and no bare path is linked", () => {
+  const opened: string[] = [];
+  const { onLinkClick, filePaths } = linksFor(null, (path) => opened.push(path));
+  assert.equal(filePaths, null, "bare paths wait for the listing");
+  assert.ok(onLinkClick, "a link has a handler, so its click is never left to the browser");
+  const probe = onLinkClick(`./${MOCKUP}`, true);
+  assert.ok(probe instanceof Promise, "the claim waits for the listing");
+  assert.ok(onLinkClick(`./${MOCKUP}`) instanceof Promise, "so does an open");
+  assert.ok(onLinkClick(`#checkout:${MOCKUP}`, true) instanceof Promise, "a #checkout: link waits too");
+  // A root source location reads like a scheme, but checkoutLinkTarget resolves it, so it waits.
+  for (const location of ["README.md:12", "README.md:12:3"]) {
+    assert.ok(onLinkClick(location, true) instanceof Promise, `${location} waits for the listing`);
+  }
+  for (const never of ["https://example.com/notes", "mailto:a@example.com", "#the-mock-ups", "?q=1", "//cdn.example.com/x.js", ""]) {
+    assert.equal(onLinkClick(never, true), false, `${never || "an empty href"} is declined without waiting`);
+  }
+  assert.deepEqual(opened, [], "nothing opens before the listing says it is a file");
 });
 
 const PLAN = `## The mock-ups\n\n- [Intent view](${MOCKUP})\n- [Design notes](https://example.com/notes)\n- [Client notes](http-client.md)\n- [Shouted](HTTPS://example.com/loud)\n\nSee \`docs/plan.md\` for the rest.`;

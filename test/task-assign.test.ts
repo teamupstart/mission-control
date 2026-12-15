@@ -16,6 +16,7 @@ const home = tempDir("mission-assign-");
 process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
+const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
 const { closeDb, openDb, getTask: getStoredTask } = await import("../src/server/db.ts");
@@ -920,6 +921,69 @@ test("a clean, queue-less agent takes the drop with no confirmation at all", asy
   assert.equal(res.ok, true, res.error);
   assert.equal(res.resetConfirm, undefined);
   assert.equal(r.getTask("t1")?.status, "running");
+});
+
+const PLAN_DECISIONS = [{ id: "q", question: "Which linter?", options: [{ id: "a", label: "biome" }, { id: "b", label: "eslint" }] }];
+
+/**
+ * File a plan form the way `request_plan_decisions` does and have the operator snooze it. Reviews
+ * live in the shared test database by session id, so each case below names its own session.
+ */
+function snoozePlan(r: InstanceType<typeof Registry>, sessionId: string): void {
+  const reviews = new ReviewManager(r);
+  const plan = reviews.create(sessionId, "plan-decisions", "Linter rollout plan", "# Linter rollout", PLAN_DECISIONS, { waitMode: "message" });
+  reviews.snooze(plan.id, 60 * 60_000, { mode: "hold" });
+}
+
+test("an agent holding on a plan form the operator snoozed is not handed a task; the same agent without one is", async () => {
+  // Snoozed: in neither count, so the agent reads idle and not amber, but its plan is unapproved.
+  const held = setupInRepo("mission-assign-snoozed-plan-", { syntheticId: "sid-snoozed-plan" });
+  gitIn(held.clone, "checkout", "-q", "--detach");
+  held.r.upsertTask(mkTask({ repoRoot: held.clone }));
+  snoozePlan(held.r, held.sessionId);
+  assert.equal(held.r.getSession(held.sessionId)?.pendingReviews, 0);
+  assert.equal(held.r.getSession(held.sessionId)?.snoozedPlanForms, 1);
+  const refused = await held.tasks.assign("t1", held.sessionId, {
+    paneReady,
+    reset: cleanReset,
+    inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
+  });
+  assert.equal(refused.ok, false);
+  assert.match(refused.error!, /review waiting on you/);
+  assert.equal(held.r.getTask("t1")?.status, "backlog");
+
+  // Control: the identical drop onto an agent with nothing snoozed goes through.
+  const free = setupInRepo("mission-assign-unsnoozed-plan-", { syntheticId: "sid-unsnoozed-plan" });
+  gitIn(free.clone, "checkout", "-q", "--detach");
+  free.r.upsertTask(mkTask({ repoRoot: free.clone }));
+  const taken = await free.tasks.assign("t1", free.sessionId, {
+    paneReady,
+    reset: cleanReset,
+    inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
+  });
+  assert.equal(taken.ok, true, taken.error);
+});
+
+test("a plan form snoozed between the first check and the reset stops the assign at the fresh check", async () => {
+  // The first check passes on an agent with nothing outstanding; while the handover probes the
+  // pane, its agent files a plan and the operator snoozes it. The fresh re-read must refuse.
+  const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-snoozed-midway-", { syntheticId: "sid-snoozed-midway" });
+  gitIn(clone, "checkout", "-q", "--detach");
+  r.upsertTask(mkTask({ repoRoot: clone }));
+  let probed = false;
+  const res = await tasks.assign("t1", sessionId, {
+    reset: cleanReset,
+    inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
+    paneReady: async () => {
+      probed = true;
+      snoozePlan(r, sessionId);
+      return { ok: true };
+    },
+  });
+  assert.equal(probed, true, "the first check passed and the handover reached the pane probe");
+  assert.equal(res.ok, false);
+  assert.match(res.error!, /stopped being idle/);
+  assert.equal(r.getTask("t1")?.status, "backlog");
 });
 
 /**

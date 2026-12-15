@@ -11,6 +11,7 @@ import {
 import type { TerminalAttach } from "../src/web/components/ConversationTerminal.tsx";
 import type { Session } from "../src/shared/types.ts";
 import { promptPath } from "../src/web/lib/format.ts";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { meta, mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
 
 /**
@@ -33,8 +34,14 @@ function titlebar(over: Partial<Session> = {}, attach: TerminalAttach = "live"):
   );
 }
 
+// `managed-session-completion` is on by default, and it offers a session that is not bound to its
+// task Kill alone until it enrolls. These renders draw the end actions with it switched off;
+// its own end actions are covered by complete-kill-modal-render.test.ts.
+const MANAGED_COMPLETION_OFF = { enableAll: false, overrides: { "managed-session-completion": false } };
+
 function status(over: Partial<Session> = {}): string {
-  return renderToStaticMarkup(createElement(TerminalStatusLine, { session: mkSession(over) }));
+  return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: MANAGED_COMPLETION_OFF },
+    createElement(TerminalStatusLine, { session: mkSession(over) })));
 }
 
 test("the titlebar names the window, the agent, and the shell it is really on", () => {

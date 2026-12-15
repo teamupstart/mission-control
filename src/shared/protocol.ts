@@ -1,4 +1,8 @@
-import { PullRequestDraftSchema, PullRequestReviewBaseSchema } from "./pull-request-writing.ts";
+import {
+  PullRequestDraftContestationSchema,
+  PullRequestDraftSchema,
+  PullRequestReviewBaseSchema,
+} from "./pull-request-writing.ts";
 import { LocalInspectorReviewSchema } from "./inspector-review.ts";
 export { FeatureFlagIntentSchema } from "./feature-flags.ts";
 export { shapingConfigView, ShapingIntentSchema, ShapingTestRequestSchema } from "./shaping.ts";
@@ -6,11 +10,13 @@ export type { ShapingConfigView, UnsupportedShaperView } from "./shaping.ts";
 import type { TaskSkillPrompt } from "./shaping.ts";
 import { INBOX_MESSAGE_KINDS, type InboxMessageKind } from "./inbox.ts";
 import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_DEFAULT_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, RECOVERY_DIFF_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
+import { AutomaticCleanupConfigSchema, AutomaticCleanupPatchSchema, CLEANUP_HOLD_DEFAULT_DAYS } from "./worktree-automatic-cleanup.ts";
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
 import { INTENT_PROPOSAL_DECISION } from "./intent.ts";
 import { z } from "zod";
+import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
 import { ModelIdSchema } from "./model-id.ts";
 import { boundedRecord, partialPatch } from "./zod-shapes.ts";
 import { SESSION_PAUSE_MODES, SESSION_PAUSE_REASONS } from "./pause.ts";
@@ -651,16 +657,7 @@ export const RenameSchema = z.object({
 export type Rename = z.infer<typeof RenameSchema>;
 
 /** One selectable choice within a `PlanDecision`. */
-/**
- * How many questions one `plan-decisions` review carries, and how many options one question
- * offers. Shared with the MCP tool that asks them, so an agent and the daemon refuse the same
- * request. Each is far above anything a person could work through on one card; the bound is
- * what lets Zod refuse an oversized list before it parses a single element.
- */
-export const PLAN_DECISION_LIMITS = {
-  decisions: 100,
-  options: 50,
-} as const;
+export { PLAN_DECISION_LIMITS };
 // A managed form may append one final-bundle approval to the agent's questions.
 export const MAX_PLAN_DECISIONS_WITH_APPROVAL = PLAN_DECISION_LIMITS.decisions + 1;
 
@@ -3944,6 +3941,8 @@ const RecoveryDiffRetentionDaysSchema = z.number().int().min(RECOVERY_DIFF_RETEN
 export const WorktreesConfigSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.default(TASK_RETENTION_DEFAULT_DAYS),
+    /** Automatic worktree cleanup's mode and holding period. Read only while its preview is on. */
+    automaticCleanup: AutomaticCleanupConfigSchema.default({ mode: "on", holdDays: CLEANUP_HOLD_DEFAULT_DAYS, pauseRetention: null }),
     recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.default(RECOVERY_DIFF_RETENTION_DEFAULT_DAYS),
     enabled: z.boolean().default(true),
     maxSlots: z
@@ -3988,6 +3987,8 @@ const WorktreeRepositoryConfigPatchSchema = z
 export const WorktreesConfigPatchSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.optional(),
+    /** Merged field by field into the stored automatic cleanup settings. */
+    automaticCleanup: AutomaticCleanupPatchSchema.optional(),
     recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.optional(),
     enabled: z.boolean().optional(),
     maxSlots: z
@@ -4836,7 +4837,7 @@ export const UI_CONFIG_DEFAULTS = {
   },
   /**
    * Which kinds of row the Inbox lists and counts (Settings > Inbox, behind the
-   * `inbox-title-bar` preview). Every category defaults on: turning one off is the operator's
+   * `inbox-title-bar` flag). Every category defaults on: turning one off is the operator's
    * choice, never the shipped state.
    */
   inbox: {
@@ -7541,12 +7542,14 @@ const WorkflowEvidenceLocatorFields = {
 export const WorkflowAgentEvidenceLocatorSchema = z.object({
   kind: z.literal("agent"),
   ...WorkflowEvidenceLocatorFields,
+  replacesClientItemId: WorkflowEvidenceLocatorFields.clientItemId.optional(),
   path: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.relativePathChars),
 });
 
 export const WorkflowAgentTextEvidenceLocatorSchema = z.object({
   kind: z.literal("text"),
   clientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars),
+  replacesClientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars).optional(),
   caption: z.string().trim().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.captionChars),
   repositoryScope: WorkflowEvidenceRepositoryScopeSchema,
   path: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.relativePathChars),
@@ -7782,6 +7785,7 @@ export const WorkflowHumanDecisionSchema = z.object({
     kind: z.enum(["transcript", "review", "foreman_episode"]),
     id: z.string().min(1).max(500),
   }),
+  verified: z.boolean().optional(),
 });
 
 const WorkflowOperatorAnswerFields = z.object({
@@ -7867,6 +7871,7 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
 });
 const WorkflowContextSnapshotFields = z.object({
   pullRequestDraft: PullRequestDraftSchema.nullable().optional(),
+  pullRequestDraftContestations: z.array(PullRequestDraftContestationSchema).max(10).optional(),
   pullRequestBase: PullRequestReviewBaseSchema.optional(),
   primaryGoal: z.object({
     rawPrompt: z.string().max(16_000),
@@ -7948,6 +7953,7 @@ const WorkflowContextSnapshotFields = z.object({
       content: z.string().max(48_000),
       timestamp: z.number().int().nonnegative().optional(),
       omittedMiddleBytes: z.number().int().positive().optional(),
+      nonOperator: z.literal(true).optional(),
     })).max(100),
     transcriptAnchor: z.number().int().nonnegative().nullable(),
     transcriptSeal: z.object({ file: z.hash("sha256"), prefix: z.hash("sha256") }).nullable().optional(),

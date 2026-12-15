@@ -12,6 +12,7 @@ import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 import { AUTO_CALL_SIGN_DICTIONARY } from "../../src/shared/voice-call-signs.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // The suite dispatches fixture agents and files their questions through the MCP review route.
 
@@ -82,6 +83,8 @@ const meterOf = (scope: Locator) => scope.getByRole("meter", { name: "Distinctiv
 test("a call sign is chosen with a heard-as preview that warns without blocking, and is named beside the session's title only while voice is on", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1280, height: 1200 });
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
 
   let dialog = await openDispatch(page, daemon, "Check the build");
   await advancedOf(dialog).click();

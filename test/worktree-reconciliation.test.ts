@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { afterEach, test } from "node:test";
-import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import {
   WorktreeManager,
   type NativeWorktreeLease,
@@ -146,6 +147,7 @@ test("startup quarantines stale leases and interrupted provisioning but defers u
 
 test("with the sweep off, startup completes a proven return despite a stale domain reference", async (t) => {
   overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
   const repository = repo("mission-reconcile-returning-");
   const referenced = new Set<string>();
   const manager = harness({

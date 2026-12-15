@@ -58,6 +58,8 @@ function gate() {
 type Gate = ReturnType<typeof gate>;
 /** When set, the daemon answers every session registration with this refusal (Headless mode off answers 404). */
 const registrationRefusal: { current: { status: number; body: unknown } | null } = { current: null };
+/** What the daemon answers to `GET /dispatch/workers/{id}/launch-context`, and the paths it was asked for. */
+const workerRead: { current: { status: number; body: unknown } | null; paths: string[] } = { current: null, paths: [] };
 /** When set, the daemon answers every options request with this instead of `OPTIONS`. */
 const optionsOverride: { current: unknown } = { current: null };
 /** The person's keybindings file, as the mod reads it for the chip's chord hint. */
@@ -115,6 +117,11 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
     if (confirm === "busy" && path === "/dispatch/drafts/d1/confirm") return { value: { status: 409, ok: false, headers: {}, text: JSON.stringify({ error: "Mission Control is busy" }) } };
     if (registrationRefusal.current && path.startsWith("/dispatch/sessions")) {
       return { value: { status: registrationRefusal.current.status, ok: false, headers: {}, text: JSON.stringify(registrationRefusal.current.body) } };
+    }
+    if (path.startsWith("/dispatch/workers/")) {
+      workerRead.paths.push(path);
+      const answer = workerRead.current ?? { status: 404, body: { error: "no worker", code: "unknown_session" } };
+      return { value: { status: answer.status, ok: answer.status === 200, headers: {}, text: JSON.stringify(answer.body) } };
     }
     const body = path.startsWith("/dispatch/sessions") ? registration
       : path.startsWith("/dispatch/inbox") ? INBOX
@@ -281,7 +288,7 @@ test("Claude's first start_dispatch call answers at once with a summary and file
   const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false });
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(seen.tools).toEqual(["start_dispatch"]);
+  expect(seen.tools).toEqual(["start_dispatch", "workflow_fix"]);
 
   // The kit's host has no permission stage after tool.call, so the run is raised as the engine would.
   // The first call answers at once with the summary Claude tells the person: it never waits on
@@ -583,7 +590,7 @@ test("turning the preview off refuses a pending confirm, and turning it back on 
   promptEnters(on);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(seen.tools).toEqual(["start_dispatch"]);
+  expect(seen.tools).toEqual(["start_dispatch", "workflow_fix"]);
   await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix" });
   await $.prompt.submit({ text: "yes, go ahead", origin: { kind: "composer" } });
   await clock.settle();
@@ -931,4 +938,310 @@ test("with the preview off the ToolUse hook leaves a start_dispatch row to the d
   const { proposed } = await runFlow($, clock);
   expect(await drawn($, row("toolu_1", { ...FIRST }, { output: proposed }), /Proposed a bugfix task|Preparing a/)).toBe(false);
   expect(await drawn($, row("toolu_1", { ...FIRST }, { isRunning: true }), /Preparing a/)).toBe(false);
+});
+
+
+// The "Added by Mission Control" band under a started task's row. The worker session id comes from the
+// confirm result, the sections from `GET /dispatch/workers/{id}/launch-context`. Drawing and wording are
+// covered by `test/modv2-launch-band.test.ts`; these drive the tool, the daemon read and the hook.
+const STARTED = { choice: "start", taskId: "t1", started: true, workerSessionId: "worker-1" };
+const SECTION = (over: Record<string, unknown>) => ({ id: "x", label: "Section", token: "section", state: "sent", detail: "", bytes: 10, text: "body", format: "text", note: null, ...over });
+const LAUNCH = {
+  sessionId: "worker-1",
+  bytes: 30,
+  sections: [
+    SECTION({ id: "standing", label: "Standing instructions", token: "standing instructions", text: "Always run the tests." }),
+    SECTION({ id: "skill", label: "Task skill", token: "bugfix skill", state: "skipped", text: null, note: "too large to send" }),
+  ],
+};
+const BAND_LINE = /Added by Mission Control/;
+/** Draws the row, waits for the read it starts, and draws it again: the band lands on the second draw. */
+async function drawnTwice($, clock, props, pattern) {
+  const first = await drawn($, props, pattern);
+  await clock.settle();
+  const second = await drawn($, props, pattern);
+  return { first, second };
+}
+
+test("a started task's row gets the band from the worker route, with the problem section first and in amber", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  const result = await drawnTwice($, clock, props, BAND_LINE);
+  expect(result.second).toBe(true);
+  expect(workerRead.paths).toEqual(["/dispatch/workers/worker-1/launch-context?session=s1"]);
+  // The collapsed line names the skipped section first.
+  const ui = await $.ui.mount(props);
+  const tokens = await ui.findAll({ type: "Text", text: /^ · / });
+  expect(tokens.map((t) => t.text)).toEqual([" · bugfix skill", " · standing instructions"]);
+  expect(await ui.find({ type: "Text", text: /Always run the tests\./ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("the band is read once per worker, and not for ctrl+o, a running call or a call that was not recorded", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  await drawnTwice($, clock, props, BAND_LINE);
+  await drawn($, props, BAND_LINE);
+  expect(workerRead.paths.length).toBe(1);
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed, isExpanded: true }), BAND_LINE)).toBe(false);
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { isRunning: true }), BAND_LINE)).toBe(false);
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed, isInterrupted: true }), BAND_LINE)).toBe(false);
+  // Another call id was never recorded: no source for a worker id, so the row is left alone.
+  expect((await drawnTwice($, clock, row("toolu_77", { confirm: "mc-1" }, { output: confirmed }), BAND_LINE)).second).toBe(false);
+  expect(workerRead.paths.length).toBe(1);
+});
+
+async function rowStaysAsItWas($, on, reply, confirm) {
+  workerRead.paths = [];
+  workerRead.current = reply;
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, confirm);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  const result = await drawnTwice($, clock, row("toolu_2", { confirm: "mc-1" }, { output: confirmed }), BAND_LINE);
+  expect(result).toEqual({ first: false, second: false });
+}
+
+test("a refused read leaves the row as Claude Code draws it", async ($, on) => {
+  await rowStaysAsItWas($, on, { status: 409, body: { error: "gone", code: "session_not_live" } }, STARTED);
+});
+
+test("an answer this build cannot read leaves the row as it was", async ($, on) => {
+  await rowStaysAsItWas($, on, { status: 200, body: { nonsense: true } }, STARTED);
+});
+
+test("a confirm that names no worker session reads nothing and leaves the row as it was", async ($, on) => {
+  await rowStaysAsItWas($, on, { status: 200, body: LAUNCH }, { choice: "start", taskId: "t1", started: true });
+  expect(workerRead.paths).toEqual([]);
+});
+
+test("a task saved to the backlog has no worker, so its row gets no band", async ($, on) => {
+  await rowStaysAsItWas($, on, { status: 200, body: LAUNCH }, { choice: "backlog", taskId: "t1", started: false });
+  expect(workerRead.paths).toEqual([]);
+});
+
+test("a band opens to each section's text, problems first, and closes again", async ($, on) => {
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  await drawnTwice($, clock, props, BAND_LINE);
+  const ui = await $.ui.mount(props);
+  const toggle = await ui.find({ type: "Button", label: "Show what was added" });
+  expect(toggle).toBeDefined();
+  await ui.press(toggle);
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: "! Task skill (skipped): too large to send" })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeDefined();
+  expect(await ui.find({ type: "Button", label: "Hide what was added" })).toBeDefined();
+  await ui.unmount();
+});
+
+test("the read is done while the tool runs, so the row's first draw has the band; a slow daemon is not waited for", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const path = "/dispatch/workers/worker-1/launch-context?session=s1";
+  const holds = { [path]: gate() };
+  const registration = { ...REGISTRATION };
+  const { clock } = world(on, registration, undefined, 0, holds, STARTED);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.tool.run({ tool: TOOL, tool_use_id: "toolu_1", ...FIRST });
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  // The confirm holds on the daemon's read; the call answers after the wait, not when the daemon does.
+  const confirming = $.tool.run({ tool: TOOL, tool_use_id: "toolu_2", confirm: "mc-1" });
+  await holds[path].reached;
+  await clock.advance(2_500);
+  const confirmed = resultText(await confirming);
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  const ui = await $.ui.mount(props);
+  // The first completed draw has no band yet: the daemon had not answered.
+  expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeUndefined();
+  holds[path].release();
+  await clock.settle();
+  // The same mounted row gains it when the read lands (a fullscreen, which can redraw).
+  expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeDefined();
+  await ui.unmount();
+
+  // Headless mode turned off: the cached sections are no longer drawn.
+  registration.launcherMenu = false;
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed }), BAND_LINE)).toBe(false);
+});
+
+test("a task whose daemon answers in time has its band on the row's very first draw", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  // The read happened inside the tool call, before any row was drawn.
+  expect(workerRead.paths.length).toBe(1);
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed }), BAND_LINE)).toBe(true);
+  expect(workerRead.paths.length).toBe(1);
+});
+
+test("an opened band shows a section longer than the inbox card's display budget in full", async ($, on) => {
+  const long = Array.from({ length: 6000 }, (_, i) => "line " + i).join("\n") + "\nTHE-LAST-LINE";
+  workerRead.current = { status: 200, body: { ...LAUNCH, sections: [SECTION({ id: "si", label: "Standing instructions", token: "standing instructions", text: long })] } };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  await drawnTwice($, clock, props, BAND_LINE);
+  const ui = await $.ui.mount(props);
+  await ui.press(await ui.find({ type: "Button", label: "Show what was added" }));
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /THE-LAST-LINE$/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /cut here/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("/mission-control-added prints the details from the keyboard, with no click, and leaves the row alone", async ($, on) => {
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock, seen } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  expect(seen.commands).toContain("mission-control-added");
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  await drawnTwice($, clock, props, BAND_LINE);
+  const ui = await $.ui.mount(props);
+  // The line names the command, so a person on the classic renderer knows how to read it.
+  expect(await ui.find({ type: "Text", text: /\/mission-control-added 1 to read/ })).toBeDefined();
+  const printed = JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
+  expect(printed).toMatch(/! Task skill \(skipped\): too large to send/);
+  expect(printed).toMatch(/Always run the tests\./);
+  // Problems come before the sent section's text.
+  expect(printed.indexOf("! Task skill")).toBeLessThan(printed.indexOf("Always run the tests."));
+  await clock.settle();
+  // Printing is not opening: the row's band is as it was.
+  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("/mission-control-added prints a task whose row was only ever drawn expanded, with no second read", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  // Ctrl+O draws the raw row, with no band.
+  expect(await drawn($, row("toolu_2", { confirm: "mc-1" }, { output: confirmed, isExpanded: true }), BAND_LINE)).toBe(false);
+  const printed = JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
+  expect(printed).toMatch(/Always run the tests\./);
+  expect(printed).not.toMatch(/still reading/);
+  // The details are for the person alone: the home model's later turns never carry them.
+  expect(printed).toContain("isTextDisplayOnly");
+  expect(workerRead.paths.length).toBe(1);
+});
+
+test("/mission-control-added says a task number that has been dropped is no longer kept, and names the oldest kept", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  for (let i = 1; i <= 41; i += 1) {
+    await $.tool.run({ tool: TOOL, tool_use_id: "p" + i, ...FIRST });
+    await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+    await $.tool.run({ tool: TOOL, tool_use_id: "c" + i, confirm: "mc-" + i });
+  }
+  await clock.settle();
+  const run = async (args: string) => JSON.stringify(await $.command.run({ command: "mission-control-added", args }));
+  const dropped = await run("1");
+  expect(dropped).toMatch(/Task 1 is no longer kept/);
+  expect(dropped).toMatch(/oldest now is task 2\./);
+  expect(dropped).not.toMatch(/Always run the tests/);
+  // Task 2 is still task 2, and a number beyond the newest is a usage error, not an expiry.
+  expect(await run("2")).toMatch(/Always run the tests/);
+  expect(await run("99")).toMatch(/Usage/);
+});
+
+test("/mission-control-added answers that Headless mode is off, and reads nothing, once the mode is off", async ($, on) => {
+  workerRead.paths = [];
+  workerRead.current = { status: 200, body: LAUNCH };
+  const registration = { ...REGISTRATION };
+  const { clock } = world(on, registration, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  await runFlow($, clock);
+  workerRead.paths = [];
+  registration.launcherMenu = false;
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const printed = JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
+  expect(printed).toMatch(/Headless mode is off/);
+  expect(printed).not.toMatch(/Always run the tests/);
+  expect(workerRead.paths.length).toBe(0);
+});
+
+test("/mission-control-added with nothing read says so and changes nothing", async ($, on) => {
+  workerRead.current = { status: 409, body: { error: "gone", code: "session_not_live" } };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  await runFlow($, clock);
+  const command = async () => JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }));
+  // Nothing has drawn the row yet, so the command reads it itself, and a refused read is said so.
+  expect(await command()).toMatch(/could not be read/);
+});
+
+test("a mounted row loses its band when Headless mode is turned off, without a fresh mount", async ($, on) => {
+  workerRead.current = { status: 200, body: LAUNCH };
+  const registration = { ...REGISTRATION };
+  const { clock } = world(on, registration, undefined, 0, {}, STARTED);
+  promptEnters(on);
+  const { confirmed } = await runFlow($, clock);
+  const props = row("toolu_2", { confirm: "mc-1" }, { output: confirmed });
+  await drawnTwice($, clock, props, BAND_LINE);
+  const ui = await $.ui.mount(props);
+  expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeDefined();
+  registration.launcherMenu = false;
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: BAND_LINE })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("/mission-control-added leaves an older task's band alone when the newest task has none to show", async ($, on) => {
+  workerRead.current = { status: 200, body: LAUNCH };
+  const started = { ...STARTED };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, started);
+  promptEnters(on);
+  const first = await runFlow($, clock);
+  await drawnTwice($, clock, row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }), BAND_LINE);
+  // The next task starts on another worker whose read is refused.
+  started.workerSessionId = "worker-2";
+  workerRead.current = { status: 409, body: { error: "gone", code: "session_not_live" } };
+  const second = await runFlow($, clock, ["toolu_3", "toolu_4"], "mc-2");
+  await drawnTwice($, clock, row("toolu_4", { confirm: "mc-2" }, { output: second.confirmed }), BAND_LINE);
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }))).toMatch(/could not be read/);
+  // A number names a task: the first task's own command prints its own details.
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "1" }))).toMatch(/Always run the tests\./);
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "9" }))).toMatch(/Usage/);
+});
+
+test("a task that started without a named worker is still the newest, and the bare command changes no older band", async ($, on) => {
+  workerRead.current = { status: 200, body: LAUNCH };
+  const started = { ...STARTED };
+  const { clock } = world(on, REGISTRATION, undefined, 0, {}, started);
+  promptEnters(on);
+  const first = await runFlow($, clock);
+  await drawnTwice($, clock, row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }), BAND_LINE);
+  delete started.workerSessionId;
+  const second = await runFlow($, clock, ["toolu_3", "toolu_4"], "mc-2");
+  expect(await drawn($, row("toolu_4", { confirm: "mc-2" }, { output: second.confirmed }), BAND_LINE)).toBe(false);
+  expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }))).toMatch(/could not be read/);
+  const ui = await $.ui.mount(row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }));
+  expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();
+  await ui.unmount();
 });

@@ -11,6 +11,7 @@ import {
 } from "@shared/home-dispatch.ts";
 import { inboxStateFor, needsYouOrder, runBlockedReason, workflowSlug } from "@shared/home-dispatch-inbox.ts";
 import { sessionCallSign } from "@shared/display-name.ts";
+import { retroOfferReasons, retroReasonWords } from "@shared/retro-offer-rule.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
 import { canMessage } from "@shared/pane.ts";
 import { sessionModelLabel } from "@shared/model.ts";
@@ -19,14 +20,15 @@ import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
-import { workflowRunIsOpen, workflowRunWaitsOnOperator, type WorkflowRunSummary } from "@shared/workflow.ts";
+import { workflowRoundFigures, workflowRunIsOpen, workflowRunWaitsOnOperator, type WorkflowBindingSummary, type WorkflowRunSummary } from "@shared/workflow.ts";
 import { workflowStageProgress } from "@shared/workflow-stage-status.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { foremanPresence, getForemanConfig } from "../foreman/config.ts";
 import { getUiConfig } from "../ui-config.ts";
 import { activeAgentCount } from "../foreman/backlog-machine.ts";
-import { pendingFor, reviewBelongsTo, taskOwningSession } from "./approval.ts";
+import { pendingFor, reviewBelongsTo, taskOwningSession, type InboxPending } from "./approval.ts";
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
+import { fixesFor } from "./fix-offer.ts";
 import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
 import { canMessageTask, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
@@ -98,7 +100,7 @@ export function repoIdentityFor(
 }
 
 /** The repositories a task belongs to: its own, when it has one, then its attached ones. */
-function taskRepoRoots(task: Task): string[] {
+export function taskRepoRoots(task: Task): string[] {
   return [...(taskHasRepository(task) ? [task.repoRoot] : []), ...task.extraRepos.map((r) => r.repoRoot)]
     .filter((r): r is string => Boolean(r));
 }
@@ -168,7 +170,7 @@ function runPriority(run: WorkflowRunSummary): number {
 }
 
 /** Every workflow run of each session, for a task to pick its own from. */
-function runsBySession(deps: Pick<HomeDispatchDeps, "workflows">): Map<string, WorkflowRunSummary[]> {
+export function runsBySession(deps: Pick<HomeDispatchDeps, "workflows">): Map<string, WorkflowRunSummary[]> {
   const out = new Map<string, WorkflowRunSummary[]>();
   for (const summary of deps.workflows?.runs() ?? []) {
     if (!summary.sessionId) continue;
@@ -184,12 +186,18 @@ function runsBySession(deps: Pick<HomeDispatchDeps, "workflows">): Map<string, W
  * the most recently updated wins, so a completed run in one repository never hides a blocked run in
  * another.
  */
-function runForTask(task: Task, summaries: readonly WorkflowRunSummary[] | undefined): WorkflowRunSummary | undefined {
+export function runForTask(
+  task: Task,
+  summaries: readonly WorkflowRunSummary[] | undefined,
+  /** When given, only runs of these bindings count: the workflows bound to the task now. */
+  boundBindingIds?: ReadonlySet<string>,
+): WorkflowRunSummary | undefined {
   const taskStart = task.dispatchedAt ?? task.createdAt;
   let best: WorkflowRunSummary | undefined;
   for (const summary of summaries ?? []) {
     // A summary without a start (an older daemon's) cannot be placed, so it is kept, as before.
     if (summary.startedAt !== undefined && summary.startedAt < taskStart) continue;
+    if (boundBindingIds && !boundBindingIds.has(summary.bindingId)) continue;
     const better = !best
       || runPriority(summary) > runPriority(best)
       || (runPriority(summary) === runPriority(best) && summary.updatedAt > best.updatedAt);
@@ -210,7 +218,91 @@ function stagesOf(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSum
   return progress ? { stages: progress.stages, stageIndex: progress.current } : {};
 }
 
+/** The run's id and fixes, only while it is blocked on the operator with a fix on offer. */
+function fixesOf(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): Pick<NonNullable<HomeDispatchInboxItem["run"]>, "runId" | "fixes"> {
+  return fixesFor(deps, run) ?? {};
+}
+
+type BoundWorkflow = Pick<WorkflowBindingSummary, "id" | "workflowId" | "workflowName" | "workflowVersion">;
+
+/**
+ * The workflows bound to each session now (active bindings only), read once per inbox build. Empty
+ * with `headless-mode` off, so the card is then drawn from every run as it always was.
+ */
+function boundWorkflowsBySession(deps: Pick<HomeDispatchDeps, "workflows">): Map<string, BoundWorkflow[]> {
+  const out = new Map<string, BoundWorkflow[]>();
+  if (!featureEnabled(HEADLESS_MODE_FLAG_ID)) return out;
+  for (const binding of deps.workflows?.bindingSummaries() ?? []) {
+    if (binding.state !== "active" || !binding.sessionId) continue;
+    out.set(binding.sessionId, [...(out.get(binding.sessionId) ?? []), binding]);
+  }
+  return out;
+}
+
+/** What the card describes for a task: the run of a bound workflow, or the workflow still waiting to start. */
+interface TaskWorkflow {
+  run?: WorkflowRunSummary;
+  waiting?: BoundWorkflow;
+  /** The newest run of a workflow that is no longer bound, for the one history line. */
+  previous?: WorkflowRunSummary;
+}
+
+function workflowOfTask(
+  deps: Pick<HomeDispatchDeps, "workflows">,
+  task: Task,
+  summaries: readonly WorkflowRunSummary[] | undefined,
+  bound: readonly BoundWorkflow[] | undefined,
+): TaskWorkflow {
+  // With the flag off the card is drawn from the runs there are, as it always was.
+  if (!featureEnabled(HEADLESS_MODE_FLAG_ID)) return { run: runForTask(task, summaries) };
+  const taskStart = task.dispatchedAt ?? task.createdAt;
+  const newest = (runs: Iterable<WorkflowRunSummary>): WorkflowRunSummary | undefined => {
+    let best: WorkflowRunSummary | undefined;
+    for (const summary of runs) {
+      if (summary.startedAt !== undefined && summary.startedAt < taskStart) continue;
+      if (!best || summary.updatedAt > best.updatedAt) best = summary;
+    }
+    return best;
+  };
+  if (!bound || bound.length === 0) {
+    // Nothing is bound (the binding was archived, for example by unbinding a replacement that never
+    // started). A run a rebind replaced is over for good and never comes back as the main card.
+    const replaced = (summaries ?? []).filter((s) => s.status === "cancelled" && deps.workflows?.runEndedReason(s.id) === "replaced");
+    const kept = (summaries ?? []).filter((s) => !replaced.includes(s));
+    const run = runForTask(task, kept);
+    const previous = newest(replaced);
+    return { ...(run ? { run } : {}), ...(previous ? { previous } : {}) };
+  }
+  const ids = new Set(bound.map((b) => b.id));
+  const run = runForTask(task, summaries, ids);
+  const previous = newest((summaries ?? []).filter((s) => !ids.has(s.bindingId)));
+  return { ...(run ? { run } : { waiting: bound[0] }), ...(previous ? { previous } : {}) };
+}
+
+const HISTORY_OUTCOMES = new Set<string>(["completed", "failed", "cancelled"]);
+
+/**
+ * The one history line about the workflow a task had before: how its run ended, the round it ended
+ * in and its final checks. Read only for the one run of a task that is rebound and unfinished, so an
+ * inbox read of a busy fleet loads no more than it did.
+ */
+function historyOf(
+  deps: Pick<HomeDispatchDeps, "workflows">,
+  run: WorkflowRunSummary,
+): NonNullable<HomeDispatchInboxItem["history"]> | null {
+  const replaced = run.status === "cancelled" && deps.workflows?.runEndedReason(run.id) === "replaced";
+  if (!replaced && !HISTORY_OUTCOMES.has(run.status)) return null;
+  return {
+    slug: workflowSlug(run.workflowName),
+    version: run.workflowVersion,
+    outcome: replaced ? "replaced" : run.status as "completed" | "failed" | "cancelled",
+    round: run.round > 0 ? run.round : null,
+    checks: runChecksFor(run.id),
+  };
+}
+
 function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
+  const fixes = fixesOf(deps, run);
   return {
     workflowId: run.workflowId,
     slug: workflowSlug(run.workflowName),
@@ -221,9 +313,24 @@ function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSum
     of: run.maxRepairRounds,
     checks: runChecksFor(run.id),
     blockedReason: runBlockedReason(run),
+    // Daemon-counted, as the dashboard counts them, so the pane does no round arithmetic.
+    ...(featureEnabled(HEADLESS_MODE_FLAG_ID)
+      ? { rounds: workflowRoundFigures(run, fixes.fixes?.some((fix) => fix.runnable) ?? false) }
+      : {}),
     reviewers: reviewerRowsFor(run.id),
     ...stagesOf(deps, run),
+    ...fixes,
   };
+}
+
+/**
+ * The retro offer, from the one rule the dashboard's Run retro button reads. Nothing for a task
+ * with no live session row, for a rule that says no, and (through the session's own `retro`) once a
+ * retro has started. A reason this build cannot word is kept by name and left out of `because`.
+ */
+function retroBlock(session: Session | undefined, run: WorkflowRunSummary | undefined): Pick<HomeDispatchInboxItem, "retro"> {
+  const reasons = session ? retroOfferReasons(session, run ?? null) : null;
+  return reasons ? { retro: { reasons, because: retroReasonWords(reasons) } } : {};
 }
 
 function prBlock(task: Task, session: Session | undefined): HomeDispatchInboxItem["pr"] {
@@ -297,8 +404,14 @@ function unattributedItem(
     canMessage: false,
     agent: (session?.agent ?? holder?.agent)!,
     runtime: session?.runtime ?? null,
-    pending: { ...pendingFor(review, false), dashboardOnly: true, allowsText: false },
+    pending: { ...withoutForm(pendingFor(review, false)), dashboardOnly: true, allowsText: false },
   };
+}
+
+/** A request no task owns cannot be answered from the pane, so it carries no form to walk. */
+function withoutForm(pending: InboxPending): InboxPending {
+  const { form: _form, ...rest } = pending;
+  return rest;
 }
 
 /**
@@ -337,9 +450,10 @@ function slotsOf(deps: Pick<HomeDispatchDeps, "registry">): HomeDispatchInbox["s
  * the counts and the `global` block cannot disagree about what state a task is in.
  */
 function taskFacts(
-  deps: Pick<HomeDispatchDeps, "registry">,
+  deps: Pick<HomeDispatchDeps, "registry" | "workflows">,
   task: Task,
   runs: Map<string, WorkflowRunSummary[]>,
+  bound: Map<string, BoundWorkflow[]>,
   now: number,
 ) {
   const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
@@ -348,7 +462,9 @@ function taskFacts(
   const owner = task.sessionId ? taskOwningSession(deps, task.sessionId) : undefined;
   const owned = owner && "task" in owner && owner.task.id === task.id ? pendingOf(deps, task.sessionId, task) : [];
   const [pending, ...furtherPending] = owned;
-  const run = task.sessionId ? runForTask(task, runs.get(task.sessionId)) : undefined;
+  const { run, waiting, previous } = task.sessionId
+    ? workflowOfTask(deps, task, runs.get(task.sessionId), bound.get(task.sessionId))
+    : ({} as TaskWorkflow);
   const state = inboxStateFor({
     taskStatus: task.status,
     enabled: task.enabled,
@@ -357,7 +473,10 @@ function taskFacts(
     settledAt: task.completedAt ?? task.updatedAt,
     now,
   });
-  return { session, pending, furtherPending, run, state };
+  // The history line leaves with the task: it shows only while the replacement waits or runs.
+  const live = (state === "running" || state === "waiting" || state === "blocked") && (task.status === "running" || task.status === "dispatching");
+  const history = previous && live && (!run || workflowRunIsOpen(run.status)) ? historyOf(deps, previous) : null;
+  return { session, pending, furtherPending, run, waiting, history, state };
 }
 
 /**
@@ -379,6 +498,7 @@ export function buildInbox(
   const origins = taskOrigins();
   const residents = visibleResidents(deps, caller);
   const runs = runsBySession(deps);
+  const bound = boundWorkflowsBySession(deps);
   const positions = queuePositions(tasks);
   const items: HomeDispatchInboxItem[] = [];
   const noStates = () => Object.fromEntries(INBOX_STATES.map((st) => [st, 0])) as Record<InboxState, number>;
@@ -392,7 +512,7 @@ export function buildInbox(
   for (const task of tasks) {
     const origin = origins.get(task.id) ?? NO_ORIGIN;
     const resident = residents.get(task.id);
-    const { session, pending, furtherPending, run, state } = taskFacts(deps, task, runs, now);
+    const { session, pending, furtherPending, run, waiting, history, state } = taskFacts(deps, task, runs, bound, now);
     // One count per task, whatever the task is shown as: a task with several pending requests is one
     // waiting task, and a resident without a request is still a running task. The `global` block
     // reads these same counts.
@@ -439,9 +559,12 @@ export function buildInbox(
       ...(model ? { model } : {}),
       ...(pr ? { pr } : {}),
       ...(run ? { run: runBlock(deps, run) } : {}),
+      ...(waiting ? { workflow: { workflowId: waiting.workflowId, slug: workflowSlug(waiting.workflowName), version: waiting.workflowVersion, state: "waiting" as const } } : {}),
+      ...(history ? { history } : {}),
       ...(pending ? { pending: pendingFor(pending, resident !== undefined) } : {}),
       ...(resident ? { resident: { runId: resident.run.id, name: resident.name } } : {}),
       ...(shaping ? { shaping } : {}),
+      ...retroBlock(session, run),
     };
     items.push(item);
     for (const review of furtherPending) items.push(furtherPendingItem(review, item, resident !== undefined));

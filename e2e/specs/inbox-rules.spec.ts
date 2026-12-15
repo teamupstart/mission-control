@@ -14,7 +14,7 @@ import type { Stall, StallFacts } from "../../src/shared/stall.ts";
 import type { ServerEvent, Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with the `inbox-title-bar` preview on, the operator decides what reaches the
+ * What is at stake: with the `inbox-title-bar` flag on, the operator decides what reaches the
  * inbox and can set a row aside without resolving it, and every figure follows.
  *
  * - **Settings > Inbox** turns a category off: its rows leave the list, the To answer tab and the
@@ -102,9 +102,14 @@ async function parkOnPermissionPrompt(daemon: DaemonHandle): Promise<void> {
   expect(res.status, "the daemon accepted the hook").toBe(204);
 }
 
-/** Turn the preview on the way an operator does, from Settings > Feature flags. */
+/**
+ * Turn the flag on the way an operator does, from Settings > Feature flags > Advanced. The suite's
+ * dashboard stores an off for it (`legacyInbox`), as an operator who had switched it off.
+ */
 async function enablePreview(page: Page, daemon: DaemonHandle): Promise<void> {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  // Default-on, so its row is under Advanced, which starts collapsed.
+  await page.getByRole("button", { name: /Advanced/, expanded: false }).click();
   await page.getByRole("button", { name: "Inbox in the title bar: off" }).click();
   await expect(page.getByRole("button", { name: "Inbox in the title bar: on" })).toBeVisible();
   await expect.poll(async () => (await api<{ config: { overrides: Record<string, boolean> } }>(daemon, "/api/feature-flags"))
@@ -130,13 +135,14 @@ const MARK_FIGURES = {
  * hidden at zero.
  */
 async function markFigure(page: Page, figure: keyof typeof MARK_FIGURES): Promise<number> {
-  if ((await inboxMark(page).count()) > 0) {
-    const name = await inboxMark(page).getAttribute("aria-label");
-    return Number(MARK_FIGURES[figure].exec(name ?? "")?.[1] ?? 0);
-  }
-  const seg = page.locator(".pulse-seg", { hasText: figure });
-  if ((await seg.count()) === 0) return 0;
-  return Number(await seg.locator(".pulse-n").innerText());
+  // The snapshot can replace the default Inbox mark with the saved legacy segments
+  // during reload. Read whichever is present without waiting for a vanished button.
+  const segment = page.locator(".pulse-seg", { hasText: figure }).locator(".pulse-n");
+  const { label, count } = await inboxMark(page).or(segment).evaluateAll(([node]) => ({
+    label: node?.getAttribute("aria-label"),
+    count: node?.textContent,
+  }));
+  return label == null ? Number(count ?? 0) : Number(MARK_FIGURES[figure].exec(label)?.[1] ?? 0);
 }
 
 /** What opens the Inbox: the mark under the preview, an inbox segment with the flag off. */

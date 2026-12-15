@@ -99,9 +99,13 @@ test("a built-in workflow's repair rounds can be changed and saved, and nothing 
   // Every other workflow setting stays read-only beside the one live field.
   await expect(rail.getByRole("textbox", { name: "Name", exact: true })).toBeDisabled();
   await expect(rail.getByRole("textbox", { name: "Description" })).toBeDisabled();
-  for (const label of ["Default trigger", "Default delivery", "Evidence preflight", "Final gate"]) {
+  for (const label of ["Default trigger", "Default delivery", "Final gate"]) {
     await expect(rail.getByRole("combobox", { name: label })).toBeDisabled();
   }
+  const preflight = rail.getByRole("group", { name: "Evidence preflight" });
+  await expect(preflight.getByRole("radio", { name: "Off" })).toBeDisabled();
+  await expect(preflight.getByRole("radio", { name: "Criterion mapped" })).toBeDisabled();
+  await expect(preflight.getByRole("radio", { name: "Criterion mapped" })).toBeChecked();
   await expect(rounds).toBeEnabled();
   await expect(rounds).toHaveValue(String(shipped));
   await expect(rail).toContainText("The value this build ships.");

@@ -374,7 +374,7 @@ test("an infrastructure-failed command keeps its retained output accessible", as
 });
 
 /**
- * Lease-owned slot state (preview): a proved check run's result stands when handing its pooled
+ * Lease-owned slot state: a proved check run's result stands when handing its pooled
  * worktree back fails. The Command itself breaks the hand-back, for real: it points the
  * repository's shared `origin` somewhere that does not exist, so the return cannot ask the remote
  * for its default branch. The run was proved before that, so the check is recorded `passed`, the
@@ -382,14 +382,10 @@ test("an infrastructure-failed command keeps its retained output accessible", as
  * the check finished and points to Settings > Worktrees, never that nothing needs doing: a return
  * against an `origin` that does not resolve keeps failing.
  */
-test("a proved check run whose worktree hand-back fails keeps its verdict and says so", async ({
+test("by default a proved check run whose worktree hand-back fails keeps its verdict and says so", async ({
   dashboard,
   daemon,
 }) => {
-  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "lease-owned-slot-state", enabled: true },
-  });
-  expect(flag.ok()).toBe(true);
   const runId = await seedFailingCheckRun(dashboard, daemon, {
     command: ["sh", "-c", "git remote set-url origin /nonexistent/e2e-unreachable-origin && echo 'E2E PROVED RUN'"],
     workflowName: "E2E proved check run",

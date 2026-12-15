@@ -19,7 +19,7 @@ Open **Residents** from the ⌘K palette, with **Shift+A**, from **Manage reside
 
 | Section | What it decides | Default |
 |---|---|---|
-| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** preview on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
+| Identity | The name (unique among live profiles), an optional description, and, with the **Voice addressing** flag on, an optional [reference name](voice.md#reference-names) and, with **Spoken inbox announcements** also on, the speaker voice | required |
 | Mode | **Keeps working on a loop** or **Wakes only when I talk to it**; see [On-call residents](#on-call-residents) | wakes only when you talk to it, for a new profile |
 | Persona | The Library Persona whose guidance becomes the resident's standing role | none |
 | Board presence | The marker color, its label, and **Pin to top of column** | first color, label from the name, pinned |
@@ -64,8 +64,8 @@ preview off, a saved reference name is kept but names nothing. Its field
 checks the name as you type, with the same warnings and meter as a session's call sign, and never
 blocks a save. Cleared, it is saved blank, which means none.
 
-The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** previews
-on) is the voice the resident uses for direct answers, work acknowledgments and inbox announcements. Choose from the
+The **speaker voice** (with the **Voice addressing** and **Spoken inbox announcements** flags
+on, as they are by default) is the voice the resident uses for direct answers, work acknowledgments and inbox announcements. Choose from the
 ten built-in Mission Control voices F1 to F5 and M1 to M5. A change applies at the next launch.
 A running resident keeps the voice it launched with. A profile with no choice shows **Assigned**
 and uses a voice drawn once at random for that profile. The **Mute** box beside the voice picker
@@ -111,21 +111,23 @@ unsaved profile named `<name> copy` with the same settings. Your copy is an ordi
 editable, archivable, and never touched by an upgrade. Every saved profile also offers
 **Duplicate**.
 
-With **Settings → Feature flags → Resident model fallback** enabled, Sidekick, Agent Shepherd,
-Bug Fix Inspector, and [Copilot](copilot.md#model-fallback) switch to **GPT-6.1 Terra on Codex at
-extra-high effort** when Claude reports an account usage or spend limit during a turn. The
-fallback requires Codex. Sidekick, Agent Shepherd, and Bug Fix Inspector require Claude Code
+With **Resident model fallback** on, as it is by default, Sidekick, Agent Shepherd,
+Bug Fix Inspector, and [Copilot](copilot.md#model-fallback) can switch to **GPT-6.1 Terra on Codex
+at extra-high effort** when Claude reports an account usage or spend limit during a turn. The move
+happens only when Codex is installed and signed in and stays within the loop's caps; otherwise the
+run stays on Claude and shows "Fallback blocked", as [Model fallback](#model-fallback) describes.
+Sidekick, Agent Shepherd, and Bug Fix Inspector require Claude Code
 for their initial launch.
 
 Sidekick, Agent Shepherd and Copilot default to [all native sources](#all-native-sources)
-whether the fallback preview is on or off. Sidekick and Agent Shepherd load each harness's
+whether the fallback flag is on or off. Sidekick and Agent Shepherd load each harness's
 own sources and logins. [Copilot's fallback](copilot.md#connectors) is Mission Control only.
 Bug Fix Inspector keeps its pinned set. Upgrades leave existing runs on their launch revision
 and leave duplicates untouched. Use **Restart on new profile** to adopt updated defaults.
 Copilot keeps explicit overrides. If an older server selection or inheritance change omitted
 the source mode, Mission Control preserves the mode from the saved profile revision.
 Resetting its overrides restores the shipped defaults.
-See [Model fallback](#model-fallback-preview) for the sandbox and MCP requirements and how the
+See [Model fallback](#model-fallback) for the sandbox and MCP requirements and how the
 resident returns to Claude.
 
 Fresh installs include these defaults. On upgrade, Mission Control adds a new revision to each
@@ -188,10 +190,11 @@ See [guided tours](ui.md#meet-your-residents).
 
 ### Copilot, the system resident
 
-Copilot, Mission Control's built-in guide, is the one **system resident**. With **Settings →
-Feature flags → Copilot** on, Mission Control starts it, relaunches it when its run ends and
-restarts it on new settings. You never launch it: it is not in the Residents drawer, the dock,
-Dispatch, the palette or the Board. Its lifecycle and cost are in
+Copilot, Mission Control's built-in guide, is the one **system resident**. It is on by default:
+unless **Settings → Feature flags → Advanced → Copilot** is switched off, Mission Control starts
+it, relaunches it when its run ends and restarts it on new settings. You never launch it: it is
+not in the Residents drawer, the dock, Dispatch, the palette, the Board or the headless pane's
+Residents tab. Its lifecycle and cost are in
 [Copilot](copilot.md#lifecycle-and-cost).
 
 It has a section of its own, **Copilot**, at the top of the Residents rail. Opening it shows its
@@ -336,10 +339,10 @@ is already running.
 - **Hiding the marker.** **Settings → Display → Session display → Resident marker** takes the
   glow and chip off cards and rail rows. The pin still applies, and the Console band and the
   dock still name the resident.
-- **Resident name beside the call sign (preview).** While voice can hear you (Always-on listening,
+- **Resident name beside the call sign.** While voice can hear you (Always-on listening,
   or Push-to-talk waiting for the shortcut or held), a resident with a
   [reference name](voice.md#reference-names) is titled on its Board card by that call sign in
-  double quotes. With the **Resident names on cards** preview (`resident-card-names`) on,
+  double quotes. With **Resident names on cards** (`resident-card-names`) on, as it is by default,
   **Settings → Display → Board card → Resident name with call sign** offers two checkboxes
   that also show the profile name on that card. Turn on either, or both. **Subtitle** puts it on a
   muted line under the call sign and makes the card one short line taller. **Expanding chip**
@@ -348,7 +351,7 @@ is already running.
   marker** on to have a chip to expand. Both start unchecked, which shows the call sign alone. A
   card titled by its session name, and one whose call sign is the profile name, show one name
   whatever is checked, so while voice is not listening neither style adds anything; the setting
-  says so and its preview card keeps its own title too. Turning the preview off hides the checkboxes and the extra name; what was
+  says so and its preview card keeps its own title too. Turning the flag off under **Settings → Feature flags → Advanced** hides the checkboxes and the extra name; what was
   checked is kept for when it comes back.
 
 In **Drawer** placement there is no card or rail row for the marker or the pin to act on, so
@@ -610,7 +613,7 @@ with its reason and is never relaunched; launch the profile again.
 
 ### After an unexpected exit
 
-With the **Managed session completion** preview on, an unexpected exit would normally leave a
+With **Managed session completion** on, as it is by default, an unexpected exit would normally leave a
 session in **Session history** for you to resume or complete. Unexpected exits include a Mission
 Control crash, a reboot, or macOS ending the resident's agent process while Mission Control keeps
 running. A resident ships nothing, so Mission Control handles its exit itself:
@@ -965,14 +968,21 @@ Sent and released delivery rows are retained for seven days. Unresolved claims a
 before pruning, and uncertain deliveries stay until the run ends. Pruning never decreases the
 cumulative iteration or reuses a sequence. Pacing receipts remain for the run's lifetime.
 
-## Model fallback (preview)
+## Model fallback
 
-Behind the **Resident model fallback** preview flag (`resident-model-fallback`), a profile can
+Behind the **Resident model fallback** flag (`resident-model-fallback`), on by default, a profile can
 name a second harness, model and effort for its resident to run on when its primary cannot. The
 profile editor offers it with the profile's harness, model and effort. The fallback must use a
 different harness from the primary. If you switch the primary to the fallback's harness, saving
-clears that fallback. A profile saved before the preview starts without a fallback, and a saved
-fallback stays configured while the flag is off.
+clears that fallback. A profile saved before fallbacks existed starts without one, and a saved
+fallback stays configured while the flag is off. Because the flag is on by default, every saved
+fallback applies without a further choice, including the GPT-6.1 Terra on Codex fallback that the
+[built-in residents](#built-in-residents) ship with, so a built-in whose Claude account runs out of
+usage can continue on your Codex account, when Codex is installed and signed in and the move stays
+within the loop's caps. Which residents move, when, and how a move is announced are described in
+the [upgrade note](feature-flags.md#five-previews-on-by-default). Turn the flag off
+under **Settings → Feature flags → Advanced**; what that does to a run already on its fallback is
+described below, after **Returning**.
 
 Two things move a resident to its fallback, and the profile can turn off either:
 
@@ -1338,6 +1348,16 @@ Mission Control's server and any custom server the profile selects.
   configuration, and enabled plugins. Codex presents its saved OAuth login to servers such as
   Vercel. For a previously pinned profile, select **All native sources (not pinned)** under
   **MCP servers**, confirm, save and launch. If a login has expired, sign in again through Codex.
+
+Native sources can bring thousands of tools. By default both harnesses send their definitions on
+demand rather than on every request: Claude Code lists connector tools by name and loads one
+through tool search (`ToolSearch`) when the resident needs it, and Codex sends no connector
+definitions up front, only each server's name.
+A system resident whose other built-in tools are removed keeps tool search for this reason
+([Copilot](copilot.md#connectors)). Two kinds of tool are sent whole on every request instead, and
+Mission Control honors both: every tool of a server whose configuration explicitly sets
+`alwaysLoad: true`, and any tool a server marks always-load itself, as some claude.ai connectors do
+for their search tool.
 
 Switching a pinned profile to native sources asks for confirmation. Native configuration is read again at each start or
 resume, and the resident can use the permissions of the harness's saved logins. Mission Control

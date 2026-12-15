@@ -1,10 +1,10 @@
 // A resident's model fallback: the second harness, model and effort a run moves to when its
 // primary is unavailable at launch or out of usage mid-run, and the return to the primary.
 //
-// Behind the `resident-model-fallback` preview. A move never changes a run: it ends the run and
+// Behind the `resident-model-fallback` flag, on by default. A move never changes a run: it ends the run and
 // launches another through `ResidentManager.launch`, the one launch path, pinned to the same
 // profile revision. A conversation cannot move between harnesses, so the new run always starts
-// a new conversation. See `docs/residents.md#model-fallback-preview`.
+// a new conversation. See `docs/residents.md#model-fallback`.
 
 import { setTimeout as delay } from "node:timers/promises";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -27,7 +27,7 @@ import { daemonAuthorOf } from "../pending-turns.ts";
 import { listPendingTurns, loadPendingReviews } from "../db.ts";
 import { dispatchPermissionMode } from "../dispatcher.ts";
 import type { PermissionMode, ServerEvent, Session, Task } from "@shared/types.ts";
-import { reportBucket } from "@shared/session.ts";
+import { awaitsOperator } from "@shared/session.ts";
 import { locateExecutable } from "../executables/locator.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import type { SdkSpec } from "../harness/types.ts";
@@ -148,18 +148,57 @@ export async function residentHarnessUnavailable(
 }
 
 /**
- * Which execution a launch of these settings takes. The primary, unless the preview is on, the
+ * Why no harness can start a run of these settings right now, or null when one can. It reads the
+ * launch's own choice (`launchChoice`, behind `residentLaunchExecution`) and checks the harness of
+ * the execution a launch would take, so the answer never drifts from what a launch would do: the
+ * primary, or while `fallbackEnabled` its `harness-unavailable` fallback when the primary cannot
+ * start. Asked before anything is reserved, so a resident that cannot run is not launched only to
+ * fail. Never throws.
+ */
+export async function residentHarnessesUnavailable(
+  settings: Pick<ResidentProfileRevision, "execution">,
+  availability: ResidentHarnessAvailability,
+  fallbackEnabled: boolean,
+): Promise<string | null> {
+  const { execution, primaryProblem } = await launchChoice(settings, availability, fallbackEnabled);
+  const fallback = execution.slot === "fallback" ? settings.execution.fallback : undefined;
+  if (fallback) {
+    const problem = await residentHarnessUnavailable(fallback.agent, availability);
+    return problem ? `${execution.reason}, and its fallback ${problem}` : null;
+  }
+  // The choice already found the primary ready when it weighed the fallback.
+  if (primaryProblem !== undefined) return null;
+  return residentHarnessUnavailable(settings.execution.agent, availability);
+}
+
+/**
+ * Which execution a launch of these settings takes. The primary, unless the flag is on, the
  * profile's fallback answers `harness-unavailable`, and the primary harness is missing or
  * signed out.
  */
 export async function residentLaunchExecution(
-  settings: ResidentProfileRevision,
+  settings: Pick<ResidentProfileRevision, "execution">,
   availability: ResidentHarnessAvailability,
   enabled: boolean = featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID),
 ): Promise<ResidentLaunchExecution> {
-  if (!enabled || !residentFallbackFor(settings.execution, "harness-unavailable")) return PRIMARY;
+  return (await launchChoice(settings, availability, enabled)).execution;
+}
+
+/**
+ * The one rule for which execution a launch takes, with the primary's check when the rule had to
+ * ask it (`undefined` when it did not), so a caller that also needs the primary's state does not
+ * ask twice.
+ */
+async function launchChoice(
+  settings: Pick<ResidentProfileRevision, "execution">,
+  availability: ResidentHarnessAvailability,
+  enabled: boolean,
+): Promise<{ execution: ResidentLaunchExecution; primaryProblem: string | null | undefined }> {
+  if (!enabled || !residentFallbackFor(settings.execution, "harness-unavailable")) {
+    return { execution: PRIMARY, primaryProblem: undefined };
+  }
   const reason = await residentHarnessUnavailable(settings.execution.agent, availability);
-  return reason ? { slot: "fallback", reason } : PRIMARY;
+  return { execution: reason ? { slot: "fallback", reason } : PRIMARY, primaryProblem: reason };
 }
 
 /** The launch-path surface this module drives. */
@@ -1102,5 +1141,5 @@ export class ResidentFallback {
 /** No turn in progress, no queued human message and nothing waiting on the operator. */
 function idle(session: Session): boolean {
   return session.state === "idle" && !session.workCycle?.active && session.pendingTurns.length === 0
-    && !session.pause && reportBucket(session) !== "needs-you";
+    && !session.pause && !awaitsOperator(session);
 }

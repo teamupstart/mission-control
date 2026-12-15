@@ -6,7 +6,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
-// Carry-over (docs/plans/editable-intent, phase 5), behind the `editable-intent` preview flag. The
+// Carry-over (docs/plans/editable-intent, phase 5), behind the `editable-intent` flag. The
 // operator edits a session's intent; the task's next conversation starts from that edited text
 // rather than from the task's saved prompt, its History opens on a "Carried over" row that nobody
 // clicked, and the session is told in an Intent notice. With the flag off, the next conversation
@@ -95,7 +95,6 @@ async function secondConversation(page: Page, daemon: DaemonHandle, taskId: stri
 }
 
 test("a task's next conversation starts from the edited intent, says so in History, and gets an Intent notice", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, true);
   // Each launch mints its own conversation id, as the real CLI does.
   writeFileSync(join(daemon.recordDir, "fresh-session-ids"), "");
   const { sessionId: first, taskId } = await dispatch(dashboard, daemon);
@@ -159,7 +158,6 @@ test("a task's next conversation starts from the edited intent, says so in Histo
 });
 
 test("with the flag off the task's next conversation starts from its saved prompt", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, true);
   writeFileSync(join(daemon.recordDir, "fresh-session-ids"), "");
   const { sessionId: first, taskId } = await dispatch(dashboard, daemon);
   const edited = await dashboard.request.put(`${daemon.baseURL}/api/sessions/${first}/intent`, {

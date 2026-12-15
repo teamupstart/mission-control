@@ -1773,6 +1773,9 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
   return {
     clientMessageIds: true,
     answersRequests: CODEX_ANSWERS_REQUESTS,
+    async accountProblem(): Promise<string | null> {
+      return deps.authProblem ? deps.authProblem().catch(() => null) : null;
+    },
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // Launch-scoped `-c` config, in the SAME grammar a dispatched terminal Codex takes,
       // from the same descriptor: all three MCP keys or none is `mission-mcp.ts`'s rule and

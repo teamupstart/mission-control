@@ -576,7 +576,9 @@ test.describe("guarded history resume", () => {
   });
 
   test("Retry shutdown ends a board-resumed session whose terminal closed before its guard completed the lease", async ({ dashboard: page, daemon }) => {
-    test.setTimeout(120000);
+    // Two daemon restarts, a terminal resume and five waits of up to 30 s each: about 35 s on an
+    // idle machine, and more than 120 s on a loaded one, so the budget covers its own waits.
+    test.setTimeout(240_000);
     const nativeId = randomUUID();
     const id = "sdk:" + nativeId;
     const name = "Resident resumed in a closed terminal";
@@ -664,7 +666,9 @@ test.describe("guarded history resume", () => {
       expect(resumeLeaseStatus(lease).state).toBe("claimed");
       if (process.env.MC_E2E_EVIDENCE) await page.screenshot({ path: join(evidenceDir, "closed.png") });
     } finally {
-      writeFileSync(join(daemon.recordDir, "resume-stop"), "stop");
+      // After a timeout Playwright tears the daemon fixture down, state home included, while this
+      // block is still unwinding. Writing the stop file then threw ENOENT and hid the timeout.
+      if (existsSync(daemon.recordDir)) writeFileSync(join(daemon.recordDir, "resume-stop"), "stop");
       if (guardPid && !processGone(guardPid)) process.kill(guardPid, "SIGKILL");
     }
   });

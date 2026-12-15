@@ -672,7 +672,7 @@ The GitHub Inspector owns recurring PR observation. Its tick writes `observed_he
 the last completed review. The `pull_request` session action uses the observed columns to check
 whether the branch reached the PR before downstream stages read fresh evidence.
 
-The review allowance recovery preview does a narrow, read-only GitHub ref check when an
+The review allowance recovery flag (`inspector-review-recovery`, on by default) does a narrow, read-only GitHub ref check when an
 operator requests a grant. The transaction records the receipt and releases any backoff
 earned by the cap. The regular sweep still owns PR observations and completed reviews. Before
 applying a recovered review, it confirms GitHub still reports the head and base it reviewed.

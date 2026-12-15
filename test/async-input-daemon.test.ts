@@ -162,6 +162,32 @@ function pick(s: { pendingReviews: number; openQuestions: number }) {
   return { pendingReviews: s.pendingReviews, openQuestions: s.openQuestions };
 }
 
+test("the inbox never receives an answered review while its session still counts the question", () => {
+  for (const waitMode of ["message", undefined] as const) {
+    const registry = new Registry();
+    const d = mkDiscovered();
+    registry.applyDiscovery([d]);
+    const question: ReviewItem = {
+      id: "linter", sessionId: d.syntheticId, kind: "input", title: "Linter?", body: "Linter?",
+      status: "pending", response: null, createdAt: 1, resolvedAt: null, snoozable: true, waitMode,
+    };
+    registry.upsertReview(question);
+    // Model a window that renders each event separately, even within one daemon tick.
+    let counts = pick(registry.getSession(d.syntheticId)!);
+    assert.equal(counts.pendingReviews + counts.openQuestions, 1);
+    const atAnswer: typeof counts[] = [];
+    const unsubscribe = registry.subscribe(event => {
+      if (event.type === "session_upsert" && event.session.id === d.syntheticId) counts = pick(event.session);
+      if (event.type === "review_upsert" && event.review.id === question.id && event.review.status === "answered") {
+        atAnswer.push(counts);
+      }
+    });
+    registry.upsertReview({ ...question, status: "answered", response: "eslint", resolvedAt: 2 });
+    unsubscribe();
+    assert.deepEqual(atAnswer, [{ pendingReviews: 0, openQuestions: 0 }]);
+  }
+});
+
 test("a later, similar question never withdraws a message-mode one, while a message-mode retry still withdraws a timed-out call", () => {
   const { registry, reviews } = fleet();
   const d = mkDiscovered();
@@ -645,7 +671,7 @@ test("a plan form is filed only for a capable child and a messageable session, o
     assert.equal(filed.wait, "message");
     assert.equal(filed.receipt, filedPlanReceipt({ id: filed.id }));
     assert.equal(registry.getReview(filed.id)?.waitMode, "message");
-    assert.equal(registry.getReview(filed.id)?.snoozable, undefined, "no Remind me later on a plan form");
+    assert.equal(registry.getReview(filed.id)?.snoozable, undefined, "a plan form is never marked snoozable; its Remind me later reads the wait mode");
     // Born detached, like a filed question, so its answer leaves through the outbox.
     const row = openDb().prepare("SELECT mcp_wait_detached_at, created_at FROM reviews WHERE id = ?").get(filed.id) as { mcp_wait_detached_at: number; created_at: number };
     assert.equal(row.mcp_wait_detached_at, row.created_at);

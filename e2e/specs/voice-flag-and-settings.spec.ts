@@ -9,7 +9,8 @@ import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 import { beListener, enableVoice, say, sendHello, voiceToken, type Listener } from "../fixtures/voice.ts";
 import { formTurns, offered, releaseTurn } from "../fixtures/voice-form.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openFeatureFlagsAdvanced, setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // Voice addressing's first phase, end to end against the shipped registry: the flag row toggles,
 // the Voice category appears with it in every open window, a cancel window change persists across
@@ -56,7 +57,7 @@ test("Listening mode is searchable and Push-to-talk preserves settings across re
   await expect(calls).not.toBeChecked();
   await mode.selectOption("push-to-talk");
   await expect(delay).toBeDisabled();
-  await expect(calls).toBeDisabled();
+  await expect(calls).toBeEnabled();
   await openVoiceTab(page, "Names & routing");
   await expect(page.getByRole("radio", { name: "Ask aloud" })).toBeDisabled();
   await openVoiceTab(page, "Listening");
@@ -261,8 +262,17 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
   test.setTimeout(120_000);
   let listener: Listener | null = null;
   try {
-    await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+    // Start with Voice enabled. voice-default-on.spec.ts covers an untouched installation.
+    await setFeatureFlag(daemon.baseURL, "voice", true);
+    await openFeatureFlagsAdvanced(page, daemon.baseURL);
     await expect(page.locator('[data-anchor="feature-flags/voice"]')).toContainText("Voice addressing");
+    await expect(flagToggle(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(voiceTab(page)).toBeVisible();
+    expect((await fetch(`${daemon.baseURL}/api/voice/config`)).status, "the voice API is open while the flag is on").toBe(200);
+
+    // The operator switches it off, an explicit choice that hides voice everywhere.
+    await flagToggle(page).click();
+    await expect(flagToggle(page)).toHaveAccessibleName("Voice addressing: off");
     await expect(flagToggle(page)).toHaveAttribute("aria-pressed", "false");
     await expect(rail(page).getByRole("tab", { name: "Feature flags" })).toBeVisible();
     await expect(voiceTab(page)).toHaveCount(0);
@@ -292,8 +302,9 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await expect(panel.getByRole("combobox", { name: "Cancel window" })).toHaveValue("4");
     await openVoiceTab(peer, "Names & routing");
     await expect(panel.getByRole("radio", { name: "Show" })).toBeChecked();
-    await openVoiceTab(peer, "Spoken replies");
+    await openSpokenRepliesSection(peer, "Answers");
     await expect(panel.getByRole("checkbox", { name: "Plan forms by voice" })).toBeChecked();
+    await openSpokenRepliesSection(peer, "Playback");
     await expect(panel.getByRole("slider", { name: "Speech speed" })).toHaveValue("25");
 
     await openVoiceTab(peer, "Listening");
@@ -353,7 +364,7 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await expect(setupRow(peer, "dependency-voice-model")).toBeVisible();
     await peer.route("**/api/setup/checks*", () => { /* held: never answered */ });
     peerNavigations = 0;
-    await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+    await openFeatureFlagsAdvanced(page, daemon.baseURL);
     await flagToggle(page).click();
     await expect(flagToggle(page)).toHaveAccessibleName("Voice addressing: off");
     await expect(peer.locator("#setup-family-voice")).toHaveCount(0);
@@ -393,7 +404,7 @@ test("a refused Voice settings write rolls the control back and says why", async
   await length.selectOption("8");
   await expect(panel.getByText("That change didn't stick: save_failed")).toBeVisible();
   await expect(length, "the length returns to the value the daemon holds").toHaveValue("4");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   // A click, not `uncheck()`: the switch is meant to spring back, which `uncheck()` reports as an error.
   await planForms.click();
   await expect(planForms, "the switch returns to the value the daemon holds").toBeChecked();
@@ -424,7 +435,7 @@ test("Voice settings edits are saved in order, and a refused first edit leaves a
   const length = panel.getByRole("combobox", { name: "Cancel window" });
   const planForms = panel.getByRole("checkbox", { name: "Plan forms by voice" });
   await expect(length).toHaveValue("4");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await expect(planForms).toBeChecked();
   await openVoiceTab(page, "Listening");
 
@@ -449,7 +460,7 @@ test("Voice settings edits are saved in order, and a refused first edit leaves a
   await length.selectOption("8");
   await expect.poll(() => writes.length).toBe(1);
   await expect(length, "the first edit shows while it is being saved").toHaveValue("8");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await planForms.click();
   await expect(planForms, "the second edit shows at once too").not.toBeChecked();
   await openVoiceTab(page, "Listening");
@@ -458,7 +469,7 @@ test("Voice settings edits are saved in order, and a refused first edit leaves a
   release();
   await expect(panel.getByText("That change didn't stick: save_failed")).toBeVisible();
   await expect(length, "the refused first edit leaves the panel").toHaveValue("4");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await expect(planForms, "the kept second edit stays on screen").not.toBeChecked();
   await openVoiceTab(page, "Listening");
   await expect.poll(async () => (await voiceConfig(daemon)).planFormsByVoice).toBe(false);
@@ -482,7 +493,7 @@ test("Voice settings edits are saved in order, and a refused first edit leaves a
     { cancelWindow: { enabled: true, seconds: 6 } },
   ]);
   await expect(panel.getByText(/That change didn't stick/)).toHaveCount(0);
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await expect(planForms).not.toBeChecked();
 });
 
@@ -491,7 +502,10 @@ test("Voice form fill needs explicit opt-in and stops an in-flight turn on a liv
   expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { muted: false } })).ok()).toBe(true);
   await page.goto(daemon.baseURL + "/#/settings/feature-flags");
   const master = page.getByRole("checkbox", { name: /Enable all feature flags/ });
-  await master.check();
+  await master.click();
+  // Fixture daemons start with Copilot and Achievements switched off, and `enableVoice` switched
+  // prefix recovery and card fill off, so Enable all asks first.
+  await page.getByRole("dialog", { name: "Enable all feature flags" }).getByRole("button", { name: "Keep them off" }).click();
   await expect(master).toBeEnabled();
   await expect(master).toBeChecked();
   const filter = page.getByRole("textbox", { name: "Filter feature flags" });

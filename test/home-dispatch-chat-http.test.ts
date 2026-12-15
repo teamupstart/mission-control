@@ -30,7 +30,7 @@ const registry = new Registry();
 const reviews = new ReviewManager(registry);
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
 });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
@@ -73,12 +73,12 @@ function addTask(over: Parameters<typeof mkTask>[0] & { id: string }, origin: { 
 
 const QUESTION = { id: "q", question: "Rotate keys?", options: [{ id: "y", label: "Yes" }] };
 
-function resident(id: string, repoRoot: string, over: object = {}, ask = false): void {
+function resident(id: string, repoRoot: string, over: object = {}, ask = false, run: { profileId?: string; settings?: object } = {}): void {
   addTask({ id, status: "running", kind: "resident", repoRoot, sessionId: liveSession("w-" + id), ...over }, null);
   registry.upsertResidentRun({
-    id: "run-" + id, profileId: "p", profileRevision: 1, taskId: id, launchState: "launched", personaName: "Res " + id,
+    id: "run-" + id, profileId: run.profileId ?? "p", profileRevision: 1, taskId: id, launchState: "launched", personaName: "Res " + id,
     loopState: "waiting", iteration: 2, lastSeq: 0, nextWakeAt: null, consumedGeneration: 0, pauseReason: null, wakeReason: null,
-    runRequestedAt: null, createdAt: 1, compaction: { betweenIterations: true, nativeBackstop: false }, settings: {} as never,
+    runRequestedAt: null, createdAt: 1, compaction: { betweenIterations: true, nativeBackstop: false }, settings: (run.settings ?? {}) as never,
   } as never);
   if (ask) reviews.create("w-" + id, "input", "Res " + id, "Rotate keys?", [QUESTION]);
 }
@@ -93,6 +93,9 @@ test("residents: the list is every resident, flagged inThisRepo for the caller, 
   resident("rl-mine", h.repo, {}, true);
   resident("rl-none", join(home, "workspaces", "rl-none"), { workspaceKind: "resident-workspace", extraRepos: [] });
   resident("rl-other", other.repo);
+  // Copilot, the system resident, is never listed: the dashboard keeps it out of sight too.
+  resident("rl-copilot", join(home, "workspaces", "rl-copilot"), { workspaceKind: "resident-workspace", extraRepos: [] }, false,
+    { profileId: "builtin:copilot", settings: { identity: { system: true } } });
   const res = await get("/dispatch/residents?session=" + h.sessionId + "&repo=" + encodeURIComponent(h.repo));
   assert.equal(res.status, 200, await res.clone().text());
   const list = HomeDispatchResidentsSchema.parse(await res.json()).residents;
@@ -307,7 +310,7 @@ const supervisor = {
 } as unknown as SdkSupervisor;
 const sdkApp = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
   sdkSessions: supervisor,
 });
 const sdkPost = (path: string, body: unknown, h: Record<string, string> = headers) => sdkApp.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
@@ -340,7 +343,7 @@ test("send: a driver that refuses is a 409 with its words, and nothing is claime
   sdkWorker("sr-mine", h.repo, "sdk:sr-mine");
   const refusing = buildApp({
     registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
-    workflows: { runs: () => [], localPlanPublication: () => null } as never,
+    workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
     sdkSessions: { async send() { throw new Error("no live driver for session sdk:sr-mine"); } } as unknown as SdkSupervisor,
   });
   const res = await refusing.request("/dispatch/tasks/sr-mine/send", { method: "POST", headers, body: JSON.stringify({ sessionId: h.sessionId, text: "hello" }) });

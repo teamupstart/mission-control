@@ -1,6 +1,6 @@
 import { liveRun as instanceRun, LiveRunDraining } from "../live-run.ts";
 import { RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
-import { reportBucket } from "@shared/session.ts";
+import { awaitsOperator } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 import { sessionMessages, type SessionMessages } from "../harness/index.ts";
 import { recordInjection, reserveInjection, releaseInjection } from "../injections.ts";
@@ -178,7 +178,7 @@ export class ResidentLoop {
     // Run now held by the pause re-woke itself here, through microtasks, without ever yielding.
     if (session.pause) { this.cancelTimer(id); return; }
     // A request holds delivery without discarding the durable wake or pacing intent.
-    if (reportBucket(session) === "needs-you") { this.cancelTimer(id); return; }
+    if (awaitsOperator(session)) { this.cancelTimer(id); return; }
     if (residentOpeningHeld(run.taskId) || session.pendingTurns.some(turn => turn.id.startsWith(RESIDENT_OPENING_PREFIX))) { this.cancelTimer(id); return; }
     if (session.pendingTurns.length > 0) {
       if (run.nextWakeAt !== null) { humanResidentTurn(id, session.pendingTurns.every(turn => turn.id.startsWith("review-continuation:"))); this.publish(id); }
@@ -239,7 +239,7 @@ export class ResidentLoop {
     if (block) throw new ResidentLoopRefusal(block);
     const session = this.session(run);
     if (!session) throw new ResidentLoopRefusal("The resident session is unavailable.");
-    if (reportBucket(session) === "needs-you") throw new ResidentLoopRefusal("Resolve the resident's request for you before resuming.");
+    if (awaitsOperator(session)) throw new ResidentLoopRefusal("Resolve the resident's request for you before resuming.");
     this.cancelTimer(id);
     const working = session.workCycle?.active || session.state !== "idle";
     resumeResident(id, working, session.workCycle?.generation ?? null, this.now());
@@ -253,7 +253,7 @@ export class ResidentLoop {
     const parsed = ScheduleNextIterationSchema.safeParse(request);
     if (!parsed.success) throw new ResidentLoopRefusal(parsed.error.message);
     if (run.loopState === "paused" && run.pauseReason === RESIDENT_NEEDS_YOU_PAUSE_REASON) releaseResidentReviewPause(run.id);
-    const receipt = paceResident(run.id, parsed.data, session.workCycle?.generation ?? 0, this.now(), reportBucket(session) === "needs-you");
+    const receipt = paceResident(run.id, parsed.data, session.workCycle?.generation ?? 0, this.now(), awaitsOperator(session));
     this.cancelTimer(run.id);
     this.publish(run.id);
     this.enqueue(run.id);
@@ -272,7 +272,7 @@ export class ResidentLoop {
     const session = this.session(run);
     if (!session) throw new ResidentLoopRefusal("The resident session is unavailable.");
     const busy = session.state !== "idle" || !!session.workCycle?.active || session.pendingTurns.length > 0 ||
-      reportBucket(session) === "needs-you" || this.sending.has(id) || run.loopState === "compacting";
+      awaitsOperator(session) || this.sending.has(id) || run.loopState === "compacting";
     if (run.loopState === "paused") this.resume(id);
     if (busy) {
       requestResidentRun(id, this.now());
@@ -310,7 +310,7 @@ export class ResidentLoop {
     if (!target || target.id !== session.id || target.agentSessionId !== session.agentSessionId) return "Resident conversation changed.";
     // A session the operator paused is busy in exactly this sense: the wake waits, and the
     // `session_upsert` that lifts the pause is what lets observation send it.
-    if (target.pause || target.pendingTurns.length || reportBucket(target) === "needs-you" || target.state !== "idle" || target.workCycle?.active) return BUSY_BLOCKER;
+    if (target.pause || target.pendingTurns.length || awaitsOperator(target) || target.state !== "idle" || target.workCycle?.active) return BUSY_BLOCKER;
     return null;
   }
   /**

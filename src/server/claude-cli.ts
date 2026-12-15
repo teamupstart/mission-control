@@ -101,6 +101,47 @@ export function namesClaudeAiConnectorTool(tools: string | undefined): boolean {
   return (tools ?? "").split(",").some((tool) => tool.trim().startsWith(CLAUDE_AI_CONNECTOR_TOOL_PREFIX));
 }
 
+/**
+ * Whether a headless run's tool list names any MCP tool. One that names none gets
+ * `--strict-mcp-config` with no config, so it loads no MCP server at all. `--tools ""` also
+ * removes ToolSearch, so whatever server did load would send every definition eagerly: the
+ * operator's user and plugin servers measured 466K tokens on one run that asked for no tool.
+ */
+export function namesMcpTool(tools: string | undefined): boolean {
+  return (tools ?? "").split(",").some((tool) => tool.trim().startsWith("mcp__"));
+}
+
+/** Whether a comma-separated tool list names Claude Code's tool-search built-in. */
+function namesToolSearch(tools: string | undefined): boolean {
+  const toolSearch = capabilitiesFor("claude").builtinToolAllowlist?.toolSearch;
+  return !!toolSearch && (tools ?? "").split(",").some((tool) => tool.trim() === toolSearch);
+}
+
+/**
+ * Whether a headless run selects MCP tools, so their native servers must load. `--tools` limits
+ * only Claude Code's built-in tools, so a caller may name an MCP tool in its tool list, in its
+ * pre-approvals, or in both. A caller that names tool search alone is asking to discover MCP
+ * tools, which needs the servers too.
+ */
+export function selectsMcpTool(opts: { tools?: string; allowedTools?: string }): boolean {
+  return namesMcpTool(opts.tools) || namesMcpTool(opts.allowedTools)
+    || namesToolSearch(opts.tools) || namesToolSearch(opts.allowedTools);
+}
+
+/**
+ * The `--tools` value a headless run sends. A run that selects an MCP tool keeps the native
+ * servers, so it always keeps Claude Code's tool search too, whether or not the caller listed it:
+ * without it every one of those servers' definitions is sent on every request. Tool search only
+ * loads definitions, so adding it grants no ability to act.
+ */
+export function headlessToolList(opts: { tools?: string; allowedTools?: string }): string {
+  const list = opts.tools ?? "";
+  if (!selectsMcpTool(opts)) return list;
+  const toolSearch = capabilitiesFor("claude").builtinToolAllowlist?.toolSearch;
+  const names = list.split(",").map((tool) => tool.trim()).filter(Boolean);
+  return toolSearch && !names.includes(toolSearch) ? [...names, toolSearch].join(",") : list;
+}
+
 /** Children we spawned, so a process exit doesn't leave them burning tokens. */
 const live = new Set<ChildProcess>();
 
@@ -264,7 +305,9 @@ async function runClaudeRaw(
     // historical JSON envelope byte for byte.
     if (outputFormat === "stream-json") args.push("--verbose");
     if (images.length > 0) args.push("--input-format", "stream-json");
-    args.push("--tools", opts.tools ?? "");
+    args.push("--tools", headlessToolList(opts));
+    // The form transport above is already strict.
+    if (!form && !selectsMcpTool(opts)) args.push("--strict-mcp-config");
     if (opts.allowedTools) args.push("--allowed-tools", opts.allowedTools);
     if (opts.settingSources?.length) {
       args.push("--setting-sources", opts.settingSources.join(","));
@@ -275,7 +318,7 @@ async function runClaudeRaw(
     if (opts.settings) args.push("--settings", opts.settings);
     if (opts.systemPrompt !== undefined) args.push("--system-prompt", opts.systemPrompt);
     const env = form ? { ...form.env } : headlessEnv();
-    if (!namesClaudeAiConnectorTool(opts.tools)) env[CLAUDE_AI_CONNECTORS_ENV] = "false";
+    if (!namesClaudeAiConnectorTool(opts.tools) && !namesClaudeAiConnectorTool(opts.allowedTools)) env[CLAUDE_AI_CONNECTORS_ENV] = "false";
     // The CLI reads this before any settings layer, and zero turns extended thinking off.
     if (opts.thinking === "off") env.MAX_THINKING_TOKENS = "0";
     const child = (() => {

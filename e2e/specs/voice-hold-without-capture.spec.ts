@@ -29,7 +29,7 @@ async function dedicatedPushToTalk(page: Page, daemon: DaemonHandle) {
   } })).ok()).toBe(true);
   const config = await page.request.put(daemon.baseURL + "/api/voice/config", { data: { listeningMode: "push-to-talk" } });
   expect(config.ok()).toBe(true);
-  // The default the operator never sees in Push-to-talk: the setting is disabled there.
+  // Enter Push-to-talk with call auto-mute still saved on by default.
   expect((await config.json()).config.autoMuteDuringCalls).toBe(true);
   const listener = await beListener(daemon, { backend: "fluidaudio", version: "4.3" });
   const { state } = await (await page.request.get(daemon.baseURL + "/api/voice/mute")).json();

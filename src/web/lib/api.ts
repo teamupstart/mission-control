@@ -13,6 +13,7 @@ import type {
   TrustGrantChanges,
   TrustGrantChangesResult,
   TrustedFolderWriteResult,
+  TrustedFoldersOfferView,
   TrustedFoldersView,
   TrustedRepositoryOffer,
   TrustedRepositoryWriteResult,
@@ -452,6 +453,20 @@ export const executeWorktreeAction = (token: string, acknowledgements: WorktreeR
     token,
     acknowledgements,
   });
+
+/** Automatic worktree cleanup: run one sweep now (joining one already running). */
+export const runAutomaticCleanup = () =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>("/api/worktrees/automatic-cleanup/run", "POST", {});
+
+/** Held entries from `offset`, newest first; null when the request failed. */
+export const fetchHeldCheckouts = (offset: number, limit: number) =>
+  fetchJsonWithSignal<import("@shared/worktree-automatic-cleanup.ts").HeldPage>(
+    `/api/worktrees/automatic-cleanup/held?offset=${offset}&limit=${limit}`);
+
+/** Put one leftover the sweep holds back where it was taken from. */
+export const restoreHeldCheckout = (id: string) =>
+  worktreeRequest<{ view: import("@shared/worktree-automatic-cleanup.ts").AutomaticCleanupView }>(
+    "/api/worktrees/automatic-cleanup/held/" + encodeURIComponent(id) + "/restore", "POST", {});
 
 export const dismissWorktreeOperation = (id: string) =>
   worktreeRequest<Record<string, never>>(`/api/worktrees/operations/${encodeURIComponent(id)}/dismiss`, "POST", {});
@@ -1292,6 +1307,13 @@ export const fetchTrustedFolders = () => trustedFoldersRequest<TrustedFoldersVie
  */
 export const trustFolder = (path: string) => trustedFoldersRequest<TrustedFolderWriteResult>("POST", { path });
 
+/**
+ * Mark the arrivals the pane showed tagged **new** as seen, each with the `firstSeenAt` it was
+ * drawn with. Answers the folder view after the write; arrivals the pane did not show stay new.
+ */
+export const markTrustedFolderArrivalsSeen = (arrivals: readonly { path: string; firstSeenAt: number }[]) =>
+  trustedFoldersRequest<TrustedFolderWriteResult>("POST", { arrivals }, "/api/trust/folders/arrivals/seen");
+
 /** Stop trusting a folder; `keepRepositories` first gives each covered repository its own grants. */
 export const untrustFolder = (path: string, options: { keepRepositories?: boolean } = {}) =>
   trustedFoldersRequest<TrustedFolderWriteResult>("DELETE", { path, ...options });
@@ -1306,6 +1328,17 @@ export const fetchRepositoryTrustOffer = (path: string, options: { fresh?: boole
     undefined,
     `/api/trust/repositories?path=${encodeURIComponent(path)}${options.fresh ? "&fresh=1" : ""}`,
   );
+
+/** The one-time Trusted folders offer Settings > Setup > Repositories shows an upgraded install. */
+export const fetchTrustedFoldersOffer = () =>
+  trustedFoldersRequest<TrustedFoldersOfferView>("GET", undefined, "/api/trust/folders/offer");
+
+/**
+ * Answer the Setup offer: trust the folders named (each a `path` the offer listed), or none for
+ * **Not now**. All or nothing; a refusal leaves the offer pending.
+ */
+export const answerTrustedFoldersOffer = (trust: readonly string[]) =>
+  trustedFoldersRequest<TrustedFoldersOfferView>("POST", { trust }, "/api/trust/folders/offer");
 
 /** Trust one repository for Foreman, Workflows and GitHub Inspector, the Add repositories set. */
 export const trustRepository = (path: string) =>
@@ -2745,12 +2778,13 @@ export const api = {
     goalAmendmentClick?: string,
     /** An intent card's answer: the box's text, the stop-asking checkbox and a desktop click id. */
     intent?: { intentText?: string; stopAskingIntent?: boolean; intentClick?: string },
+    voiceClaim?: string,
   ) =>
-    post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
+    request<ActionResult & { code?: string }>("POST", `/api/reviews/${encodeURIComponent(id)}/resolve`,
       { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick, ...intent },
       // An intent card's answer is bounded like the Intent tab's writes, so a stalled request
       // gives its buttons back instead of leaving them disabled.
-      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : undefined),
+      intent ? { signal: AbortSignal.timeout(INTENT_REQUEST_TIMEOUT_MS) } : voiceClaim ? { headers: { [VOICE_FORM_CLAIM_HEADER]: voiceClaim } } : undefined),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.
@@ -2923,7 +2957,7 @@ export const api = {
       superseded?: string[];
     }>(`/api/attention/dismissals`, { items }),
   // Stuck rows set aside with Remind me later (`src/server/attention-snoozes.ts`), under the
-  // `inbox-title-bar` preview. Null from the read means "not known", never "nothing snoozed".
+  // `inbox-title-bar` flag. Null from the read means "not known", never "nothing snoozed".
   listAttentionSnoozes: () =>
     fetchJsonWithSignal<{ snoozes: AttentionSnooze[] }>("/api/attention/snoozes"),
   // The daemon sets the return time from its own clock and the chosen preset.
@@ -3100,6 +3134,13 @@ export const api = {
     post<ActionResult & Partial<CallHoldList>>("/api/voice/held/read", ids ? { ids } : {}, voiceSpeechRequestOptions()),
   clearHeldReplies: () => request<ActionResult & Partial<CallHoldList>>("DELETE", "/api/voice/held", undefined, voiceSpeechRequestOptions()),
   /** Spoken replies (`voice-spoken-replies`): a session's or resident's voice and mute. */
+  changeConversation: async (change: import("@shared/voice.ts").ConversationMutation) => {
+    const options = voiceSpeechRequestOptions();
+    const result = await put<ActionResult>("/api/voice/conversation", change, options);
+    return options.signal.aborted
+      ? { ok: false, error: "Conversation change timed out. Check the status before retrying." }
+      : result;
+  },
   getVoiceSpeaker: (of: { session: string } | { resident: string }) =>
     request<ActionResult & Partial<SpeakerSummary>>("GET", "session" in of
       ? `/api/voice/speakers?session=${encodeURIComponent(of.session)}`

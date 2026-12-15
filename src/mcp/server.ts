@@ -417,7 +417,7 @@ server.registerTool("list_workflow_runs", {
 const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: each move's label, explanation, confirmation and the exact trigger_workflow_action request, plus an `ask` to pass to request_input; run only a move the operator chose. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. A null ask means give dashboard directions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -614,7 +614,11 @@ server.registerTool(
       "gate either way: on a receipt, do only read-only preparation, make no edits, commits, " +
       "pushes or other outward action, do not file it again or poll, then say what is waiting " +
       "and end your turn. The answer arrives later as a message in this conversation, restating " +
-      "the plan and each decision. A dismissal is not approval. The human " +
+      "the plan and each decision. A dismissal is not approval. The human may also choose " +
+      "Remind me later on a filed plan: it stays NOT approved, and a message (marked " +
+      "[mission-control:remind-later]) says so, when they will be asked again, and to keep " +
+      "holding. The answer still arrives later as a message; do not file it again or poll. " +
+      "The human " +
       "may move any decision to chat instead of choosing; the result then names it and says " +
       "how to discuss it, and you must not decide or re-ask it. When scope changes after you " +
       "filed a plan, file the revised plan with revises set to the earlier form's review id: " +
@@ -2374,7 +2378,7 @@ server.registerTool("get_pull_request_writing", {
   }
 });
 server.registerTool("stage_pull_request_draft", {
-  description: "Stage the exact title, body and optional planned comment for your workflow's repository review. Use the digest from get_pull_request_writing. This does not publish the pull request.",
+  description: "Stage the exact title, body and optional planned comment for your workflow's repository review. Use the digest from get_pull_request_writing. Pass optional contestations to dispute unsupported PR draft preflight findings with specific rationale and evidence references. This does not publish the pull request.",
   inputSchema: StagePullRequestDraftSchema.shape,
 }, async (input) => {
   try {
@@ -2489,6 +2493,8 @@ server.registerTool(
       images: z.array(z.object({
         clientItemId: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars)
           .describe("Stable caller id used to make an identical registration idempotent."),
+        replacesClientItemId: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars).optional()
+          .describe("For capture repair at a new path, the failed screenshot's original clientItemId."),
         path: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.relativePathChars)
           .describe("Path relative to the issued repository checkout."),
         caption: z.string().trim().min(1).max(WORKFLOW_IMAGE_LIMITS.captionChars)
@@ -2512,6 +2518,8 @@ server.registerTool(
       artifacts: z.array(z.object({
         clientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars)
           .describe("Stable caller id used to make an identical registration idempotent."),
+        replacesClientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars).optional()
+          .describe("For capture repair at a new path, the failed text artifact's original clientItemId."),
         path: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.relativePathChars)
           .describe("Path to a UTF-8 text or log file, relative to the issued repository checkout."),
         caption: z.string().trim().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.captionChars)

@@ -303,12 +303,55 @@ links it. The contract lives in
 
 The **Setup** row sets up or refines a repository for coding agents when someone asks for it.
 The session reads the repository first, without installing, building or running anything. It
-then asks only what the files cannot answer, in at most three short rounds. After that it
-creates or refines a short root `AGENTS.md` with commands, constraints and links. In a
-monorepo it does the same for the one package the person chooses, and never walks every
-package. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
+then asks only what the files cannot answer, one decision at a time, each with options and a
+recommended answer. After that it creates or refines a short root `AGENTS.md` with commands,
+constraints and links. An existing `AGENTS.md`, `CLAUDE.md` or other agent's rule file is refined, never
 overwritten. When only `CLAUDE.md` exists, the person chooses between moving its content
 into `AGENTS.md` and keeping it with a short `AGENTS.md` that points at it.
+
+Setup covers every code package in the repository. From the tracked files and the
+manifests alone, it lists the directories that are declared workspace or build members or
+carry their own manifest, and that hold tracked source. It leaves out imported, vendored and
+generated code by evidence: submodules, directories marked vendored or generated in
+`.gitattributes`, tracked dependency directories such as `node_modules`, generated-only
+packages and fixtures. Directories whose evidence can mislead, such as a `third_party/` or
+`examples/` directory, a local copy of a published library, or a manifest with no source,
+are borderline. Before any discovery starts, one question shows the packages it found, what
+it leaves out and why, and how many sets of packages there are. The person ticks the
+borderline directories to cover, or narrows the run. Borderline directories left out that
+carry vendoring evidence are named as imported code in one line of the root `AGENTS.md`, so
+a later run does not ask again.
+
+Setup cuts the confirmed packages into sets of at most eight, grouped by ecosystem and
+parent directory. Where the session can start subagents, one run covers every set: setup
+starts read-only subagents, at most four at once, one per set, and the inventory question
+says how many it will start. Each subagent gets a fixed brief and nothing from the
+conversation, and returns one bounded report for its set, with the rules its packages agree
+on. The session keeps only the reports. It checks each one and opens one example of every
+conflict before asking about it. A set whose subagent fails or whose report does not check
+out gets one retry, and a package still not discovered after that is named in the summary,
+never guessed. Similar sets merge into groups only when their patterns match. The person
+answers one group at a time: one question with the group's shared rules, and one question
+for each conflict or for each package that differs from its group. Subagents never write:
+the session writes every file itself, and its final check undoes any change the run did not
+intend. A session that cannot start subagents discovers the packages itself and covers one
+set a run. Its summary lists the sets left, and the next run takes the next one. A package whose `AGENTS.md` holds a `## Patterns` section counts as
+covered, and setup keeps no other record and no state file. A run in a repository where a
+package is already covered is a re-run. It first asks whether to cover the new and uncovered packages
+only, to recheck every package, or to stop. When nothing is new, the default answer reads no
+package source, asks nothing more and writes nothing. A recheck counts the patterns again,
+and asks about a recorded rule that now holds in under half of the places it covers.
+
+For each package it covers, setup also finds the patterns the code already follows: how
+tests, errors, logging, data access and six other topics are written. It counts each from the tracked files, never from git history. The
+person ticks the consistent patterns they want agents to follow, and for each topic where
+the code disagrees with itself chooses one pattern, a rule by area, "match the file being
+edited", or to decide later. The chosen rules go word for word into a `## Patterns` section
+of that package's `AGENTS.md`, under a fixed line that tells agents to follow them in new
+and changed code and to leave existing code as it is. Nothing is written for a topic the
+person did not decide, and a topic already decided is not asked again. A package file stays
+within 100 lines and 6 KiB, and setup asks before passing that rather than trimming the
+file.
 
 Once the person confirms the facts, it writes `.agents/repo-facts.json`: one flat JSON object
 whose keys are `archetype`, `api_style`, `language`, `framework`, `domain` and `sub_domain`,
@@ -319,8 +362,11 @@ header-only index and the pointer line in the root doc. Setup never writes a les
 edits `CODEOWNERS`, and never commits, pushes or opens a pull request. It leaves its changes
 in the working tree and ends with a summary of what changed and what is still open.
 
-The skill text names no Mission Control tool, so the same text runs in any harness that
-loads skills. Mission Control does not start it by itself: noticing a repository that has
+One section of the skill text, on asking the user, names `request_input`: in Mission Control
+every question is a `request_input` card with options, never a question in prose. The rest
+of the text names no Mission Control tool, and another harness that loads skills uses the
+section's fallback: its own question tool with options, or numbered questions with lettered
+options in the conversation. Mission Control does not start it by itself: noticing a repository that has
 not been set up, and offering a setup task, is not part of this row. Its routing metadata
 (`metadata.routing` in the frontmatter) gives a lifecycle point of `on-request`. The route
 stage of [task shaping](task-shaping.md) records a skill routed with that point as
@@ -573,6 +619,8 @@ live from the moment it boots.
 
 ## Settings
 
+With **Voice form fill** enabled, you can [jump to a setting by voice](voice.md#navigating-by-voice).
+
 Settings is a **page**, not a modal: `#/settings/<category>` in the URL, reached from the ⚙
 gear in the top bar, from **Mission Control → Settings…** / <kbd>⌘</kbd><kbd>,</kbd> in the
 desktop app, or by opening the link directly. <kbd>Esc</kbd> returns you to the fleet, the
@@ -662,11 +710,11 @@ snapshot restored onto another installation would name agents that never ran the
 [When reports get chatty](attention-and-alerts.md#when-reports-get-chatty).
 
 **Inbox** (`#/settings/inbox`) sits after Reports and exists only while the `inbox-title-bar`
-preview is on. Under **Inbox categories** it has one checkbox per kind of inbox row, every one on
+flag is on, which it is by default. Under **Inbox categories** it has one checkbox per kind of inbox row, every one on
 by default, and each is searchable from the palette. A category that is off leaves the inbox list,
 its tabs and its counts without resolving anything. Its Reports checkbox starts from the alert
 popover's old **Agent reports are listed in the inbox** switch. The categories are part of the
-`ui` backup domain. See [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview).
+`ui` backup domain. See [Inbox categories](attention-and-alerts.md#inbox-categories).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
 (today's dark look), the light **Daylight** and **Paper** skins, and the dark **Blueprint**
@@ -992,13 +1040,15 @@ radius first (Foreman, Workflows), then GitHub (GitHub Inspector, YOLO).
   two repositories with the same directory name, it shows their full paths in the warning so
   the entries remain distinguishable. Repository inputs keep the full path because that is the
   value being edited.
-- **Trust a whole folder (preview).** With the **Trusted folders** flag on, the add pane groups
+- **Trust a whole folder.** With the **Trusted folders** flag on (the default), the add pane groups
   repositories under each indexed directory with a switch that trusts every repository in it,
   and a typed folder path trusts and indexes that folder. The matrix draws each trusted folder
   as one collapsible row, collapsed by default, with the repositories it covers nested under it
   and a remove button that names the repositories that lose trust before anything changes. That
   list comes from the pane's last view, so it says when it is unknown or may be incomplete.
-  See [Trusted folders](configuration.md#trusted-folders-preview).
+  A repository that arrives in a trusted folder later is tagged **new** until you press **Mark
+  seen**. See [Trusted folders](configuration.md#trusted-folders) and
+  [New arrivals](configuration.md#new-arrivals).
 - **Worktrees count too.** A grant names the **repo**, so a session in any worktree of a
   granted repo is covered, wherever that worktree lives on disk.
 - **Bare clones count too.** Add the bare repository or one of its linked worktrees. Trust
@@ -1111,7 +1161,7 @@ to edit the guidance given to future sessions.
 Contributors can follow the [setting onboarding guide](../CONTRIBUTING.md#onboard-a-setting).
 
 Specialized preferences use the same operations. Ask a session to find “Resident names on cards”
-and set `featureFlags.resident-card-names` to `true`. Open dashboards receive the
+and set `featureFlags.resident-card-names` to `false`. Open dashboards receive the
 same live update as a click in Feature flags. Use `repoIndex.directories` with a version from
 `get` to edit indexed roots, or find a task source by name to edit one of its supported fields.
 

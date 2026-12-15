@@ -954,8 +954,8 @@ export interface SdkLaunchOptions {
   residentStateDir?: string;
   /**
    * The only built-in tools this launch keeps; absent keeps the harness's own set. A system
-   * resident launches with Copilot's list (`COPILOT_BUILTIN_TOOLS`, none today), on launch and on
-   * every resume. Set only for a harness that declares `builtinToolAllowlist`: the supervisor
+   * resident launches with Copilot's list (`COPILOT_BUILTIN_TOOLS`, none today) plus the harness's
+   * tool search (`builtinToolAllowlist.toolSearch`), on launch and on every resume. Set only for a harness that declares `builtinToolAllowlist`: the supervisor
    * refuses the launch on any other (`residentSystemBoundaryForTask`).
    */
   builtinTools?: readonly string[];

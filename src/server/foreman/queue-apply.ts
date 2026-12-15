@@ -1,7 +1,7 @@
 import type { ForemanConfig } from "@shared/protocol.ts";
 import { LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import type { Session, SessionQueue, WorkItem } from "@shared/types.ts";
-import { reportBucket } from "@shared/session.ts";
+import { awaitsOperator } from "@shared/session.ts";
 import { isInFlightState } from "@shared/queue.ts";
 import { paneToken } from "@shared/pane.ts";
 import { SEND_ATTEMPT_CAP, hasPane, inFlightItem } from "./queue-machine.ts";
@@ -214,8 +214,8 @@ export async function queueSendStillValid(
       return { ok: false, why: "the session is not authorized for Foreman automation" };
     }
 
-    // 2. An unanswered question outranks the queue.
-    if (reportBucket(fresh, sessions) === "needs-you") {
+    // 2. An unanswered question outranks the queue, and so does a plan form the operator snoozed.
+    if (awaitsOperator(fresh, sessions)) {
       return { ok: false, why: "the session needs you" };
     }
 

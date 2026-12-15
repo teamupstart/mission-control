@@ -27,11 +27,14 @@ import {
   SessionEndResultSchema,
 } from "../../src/shared/home-dispatch-end.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
+import { HomeDispatchRetroResultSchema } from "../../src/shared/home-dispatch-retro.ts";
 import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
   HOME_DISPATCH_ROUTES,
   HomeDispatchAnswerRequestSchema,
+  HomeDispatchFixRequestSchema,
+  HomeDispatchFixResultSchema,
   HomeDispatchConfigSchema,
   HomeDispatchConfirmResultSchema,
   HomeDispatchDraftConfirmSchema,
@@ -44,6 +47,12 @@ import {
   HomeDispatchIntentReadSchema,
   HomeDispatchIntentStopAskingResultSchema,
   HomeDispatchLaunchContextSchema,
+  HomeDispatchLauncherChoicesRequestSchema,
+  HomeDispatchLauncherChoicesResponseSchema,
+  HomeDispatchLauncherReposRequestSchema,
+  HomeDispatchLauncherReposResponseSchema,
+  HomeDispatchLauncherTrustRequestSchema,
+  HomeDispatchLauncherTrustResponseSchema,
   HomeDispatchOptionsRequestSchema,
   HomeDispatchOptionsResponseSchema,
   HomeDispatchReceiptSchema,
@@ -315,6 +324,9 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/answers": json(CANNED_RECEIPT),
   "GET /dispatch/config": json(CANNED_CONFIG),
   "POST /dispatch/dispatch-options": json(CANNED_OPTIONS),
+  "POST /dispatch/launcher/repos": json({ current: null, nearby: [], truncated: false }),
+  "POST /dispatch/launcher/choices": json({ kind: "ship", kindLabel: "ship", afterWorkApplies: true, afterWork: [], agents: [], liveEnabled: true }),
+  "POST /dispatch/launcher/trust": json({ liveEnabled: true, repoTrusted: null, repoChanged: false, liveChanged: false }),
   "POST /dispatch/drafts": json(CANNED_DRAFT),
   "POST /dispatch/drafts/:id": json(CANNED_DRAFT),
   "POST /dispatch/drafts/:id/confirm": json(CANNED_CONFIRM),
@@ -335,6 +347,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/tasks/:taskId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "GET /dispatch/workers/:workerSessionId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "POST /dispatch/tasks/:taskId/send": json({ ok: true, at: 1_700_000_003_000 }),
+  "POST /dispatch/tasks/:taskId/retro": json({ ok: true, taskId: "t1", outcome: "sent", message: "Retro sent - the session will propose memories for you to approve.", submitVerified: true }),
   "GET /dispatch/tasks/:taskId/intent": json({
     goal: CANNED_INTENT_GOAL, history: [CANNED_INTENT_CHANGE], opening: "Fix logging", steering: [],
     runs: [{
@@ -349,6 +362,9 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   }),
   "POST /dispatch/tasks/:taskId/adopt-intent": json({
     adoptions: [{ runId: "run-1", adoption: { sequence: 1, objectiveVersion: 2, afterRound: 1 } }],
+  }),
+  "POST /dispatch/workflow-fixes": json({
+    ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: 2, status: "waiting_for_session", phase: "pr_handoff",
   }),
 };
 
@@ -370,6 +386,9 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/answers": HomeDispatchReceiptSchema,
   "GET /dispatch/config": HomeDispatchConfigSchema,
   "POST /dispatch/dispatch-options": HomeDispatchOptionsResponseSchema,
+  "POST /dispatch/launcher/repos": HomeDispatchLauncherReposResponseSchema,
+  "POST /dispatch/launcher/choices": HomeDispatchLauncherChoicesResponseSchema,
+  "POST /dispatch/launcher/trust": HomeDispatchLauncherTrustResponseSchema,
   "POST /dispatch/drafts": HomeDispatchDraftSummarySchema,
   "POST /dispatch/drafts/:id": HomeDispatchDraftSummarySchema,
   "POST /dispatch/drafts/:id/confirm": HomeDispatchConfirmResultSchema,
@@ -385,10 +404,12 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/tasks/:taskId/launch-context": HomeDispatchLaunchContextSchema,
   "GET /dispatch/workers/:workerSessionId/launch-context": HomeDispatchLaunchContextSchema,
   "POST /dispatch/tasks/:taskId/send": HomeDispatchSendResultSchema,
+  "POST /dispatch/tasks/:taskId/retro": HomeDispatchRetroResultSchema,
   "GET /dispatch/tasks/:taskId/intent": HomeDispatchIntentReadSchema,
   "POST /dispatch/tasks/:taskId/intent": HomeDispatchIntentEditResultSchema,
   "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": HomeDispatchIntentAdoptResultSchema,
+  "POST /dispatch/workflow-fixes": HomeDispatchFixResultSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */
@@ -397,6 +418,9 @@ export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/sessions/:id/end": SessionEndRequestSchema,
   "POST /dispatch/answers": HomeDispatchAnswerRequestSchema,
   "POST /dispatch/dispatch-options": HomeDispatchOptionsRequestSchema,
+  "POST /dispatch/launcher/repos": HomeDispatchLauncherReposRequestSchema,
+  "POST /dispatch/launcher/choices": HomeDispatchLauncherChoicesRequestSchema,
+  "POST /dispatch/launcher/trust": HomeDispatchLauncherTrustRequestSchema,
   "POST /dispatch/drafts": HomeDispatchDraftCreateSchema,
   "POST /dispatch/drafts/:id": HomeDispatchDraftUpdateSchema,
   "POST /dispatch/drafts/:id/confirm": HomeDispatchDraftConfirmSchema,
@@ -405,6 +429,7 @@ export const ROUTE_REQUEST_SCHEMAS: Partial<Record<FakeRouteKey, ZodType>> = {
   "POST /dispatch/tasks/:taskId/intent": IntentEditSchema,
   "POST /dispatch/tasks/:taskId/intent-stop-asking": DispatchIntentStopAskingSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": DispatchIntentAdoptSchema,
+  "POST /dispatch/workflow-fixes": HomeDispatchFixRequestSchema,
 };
 
 /**
@@ -422,6 +447,12 @@ export interface FakeDaemonOptions {
   token?: string | null;
   /** Replies for this test only; they win over the area fixtures and the canned replies. */
   routes?: FakeRouteOverrides;
+  /**
+   * The skills the fake catalog holds and whether the master switch is on, as `GET /api/skills` reports them and
+   * `PUT /api/skills/config` merges a patch into them. Default: Skills on, with `retro` on, so a test that is not
+   * about skills sees the retro-skill check pass.
+   */
+  skills?: { enabled: boolean; rows: Record<string, boolean>; defaultOn?: boolean };
 }
 
 export interface FakeDaemonResponse {
@@ -481,6 +512,16 @@ export function createFakeDaemon(options: FakeDaemonOptions = {}): FakeDaemon {
 
   const table = new Map<string, FakeRoute>(Object.entries(CANNED_ROUTES));
   table.set("GET /api/health", HEALTH);
+  // The skills panel's read and write, stateful like the flag: the write merges `enabled` and `skills` as the daemon does.
+  const skillsState = { enabled: options.skills?.enabled ?? true, rows: { ...(options.skills?.rows ?? { retro: true }) } };
+  const skillsView = () => ({ enabled: skillsState.enabled, skills: Object.entries(skillsState.rows).map(([id, enabled]) => ({ id, enabled })) });
+  table.set("GET /api/skills", () => ({ body: skillsView() }));
+  table.set("PUT /api/skills/config", (request) => {
+    const patch = (request.body ?? {}) as { enabled?: boolean; skills?: Record<string, boolean> };
+    if (typeof patch.enabled === "boolean") skillsState.enabled = patch.enabled;
+    Object.assign(skillsState.rows, patch.skills ?? {});
+    return { body: skillsView() };
+  });
   // The flag read, as a default entry: a fixture can override it, and it is recorded like any other route.
   table.set("GET /api/feature-flags", () => ({ body: { config: flagConfig() } }));
   for (const fixture of [...AREA_FIXTURES, options.routes ?? {}]) {

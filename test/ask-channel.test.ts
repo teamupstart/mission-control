@@ -227,7 +227,8 @@ test("the redirect prompt closes the escape hatch the agent actually took", asyn
   // replacement is arm C; this sentence is the one that made the difference.
   assert.match(text, /Never ask as ordinary prose/);
   assert.match(text, /For selectable decisions on a plan or approval of a plan, use `mcp__mission-control__request_plan_decisions`/);
-  assert.match(text, /A receipt or dismissal grants no approval/);
+  assert.match(text, /A receipt, a Remind me later or a dismissal grants no approval/);
+  assert.match(text, /Remind me later on a plan: it stays unapproved/);
 });
 
 test("the mcp config is rewritten when stale and left alone when current", async () => {

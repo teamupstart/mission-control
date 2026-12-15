@@ -89,8 +89,15 @@ test("typed and addressed requests respect both scopes, both intents and the one
   }
 });
 
-test("operator request markers distinguish absent, addressed and explicit answer policies", async () => {
+test("operator request markers distinguish absent, addressed and explicit answer policies", async t => {
   const { markOperatorRequest } = await import("../src/server/voice/direct-answer-policy.ts");
+  // The base marker. Replies in the inbox and Spoken answer length are on by default and each add
+  // to it (covered below), so this test switches both off.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  for (const id of ["voice-inbox-replies", "voice-answer-length"]) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: true }));
+  }
   const { withRequestLine } = await import("../src/shared/voice-direct-answers.ts");
   const words = "Did CI pass?";
   const id = "request-1";
@@ -172,15 +179,14 @@ test("a verified final rechecks the recipient, live opt-outs and freshness at ha
     assert.equal(job.valid(), false);
   }
   blocked = null;
-  for (const [off, on] of [
-    [{ muted: true }, { muted: false }],
-    [{ speech: { playback: false } }, { speech: { playback: true } }],
-  ] as const) {
-    setVoiceConfig(off);
-    assert.equal(job.valid(), false);
-    setVoiceConfig(on);
-    assert.equal(job.valid(), true);
-  }
+  setVoiceConfig({ muted: true });
+  assert.equal(job.valid(), true, "microphone mute does not suppress direct answers");
+  setVoiceConfig({ muted: false });
+  assert.equal(job.valid(), true);
+  setVoiceConfig({ speech: { playback: false } });
+  assert.equal(job.valid(), false, "turning Speak replies aloud off suppresses direct answers");
+  setVoiceConfig({ speech: { playback: true } });
+  assert.equal(job.valid(), true);
   setVoiceConfig({ spokenReplies: { scope: "explicit" } });
   assert.equal(job.valid(), true, "changing the scope affects future sends");
   setVoiceConfig({ spokenReplies: { scope: "addressed" } });
@@ -278,6 +284,82 @@ async function nativeReplyFixture(agent: "claude" | "pi" | "codex") {
   };
   const stage = (requestId: string, afterAdditionalInput?: true, writtenAnswer?: string, kind: SpokenReplyKind = "information") => stageWrittenReply(session.id, identity, { requestId, afterAdditionalInput, writtenAnswer, final: true, kind }, transcript, session.agentSessionId);
   return { append, observed, finals, scan, deliver, stage, transcript, session, identity, registry };
+}
+
+for (const [proof, title] of [
+  ["receipt", "a conversation receipt final requires exact native prose even with a valid spoken block"],
+  ["parent-linked", "a conversation parent-linked final requires exact native prose even with a valid spoken block"],
+  ["intervening-input", "a new operator input after a mismatched parent-linked final prevents exact prose from settling the original request"],
+  ["wrong-parent", "exact prose under an unrelated parent cannot settle a mismatched parent-linked final while its ancestry is live"],
+] as const) {
+  test(title, async t => {
+    const { conversationRequest } = await import("./helpers/conversation-request.ts");
+    const { verifiedAnswerDelivery } = await import("../src/server/voice/direct-answer-records.ts");
+    const { conversationBlock } = await import("../src/server/voice/conversation-answer.ts");
+    const { session, identity, registry, deliver, append, transcript, scan, finals } = await nativeReplyFixture("claude");
+    const requestId = "conversation-" + proof;
+    const call = conversationRequest(t, {
+      ...registry, getTask: () => undefined, listResidentRuns: () => [], subscribe: () => () => {},
+    }, session.id, requestId, "Did the build pass?", (_, queued) => { queued(requestId); return "sent"; });
+    const prompt = deliver(requestId, "conversation");
+    const writtenAnswer = "All four checks passed.\n\n<spoken>The build passed.</spoken>";
+    // Visibility of the delivered user record at staging determines the proof required.
+    const userId = requestId + "-user";
+    const writeRequest = () => append({ type: "user", uuid: userId, parentUuid: null, message: { role: "user", content: prompt } });
+    if (proof !== "receipt") writeRequest();
+    const proposal = stageWrittenReply(session.id, identity, {
+      requestId, writtenAnswer, final: true, kind: "information",
+    }, transcript, session.agentSessionId, call);
+    let suffix = "";
+    if (proof === "receipt") {
+      assert.ok(proposal?.receipt);
+      suffix = "\n\n[mission-control:final receipt=" + proposal.receipt + "]";
+      writeRequest();
+    } else {
+      assert.deepEqual(proposal, { instruction: "exact-prose", receipt: null });
+    }
+    const writeFinal = (uuid: string, text: string, parentUuid = userId) => {
+      append({ type: "assistant", uuid, parentUuid, message: {
+        role: "assistant", stop_reason: "end_turn", content: text + suffix,
+      } });
+      scan();
+    };
+    const changed = writtenAnswer.replace("four", "five");
+    assert.equal(conversationBlock(changed), "The build passed.");
+    writeFinal(requestId + "-altered", changed);
+    const mismatch = await deliveryRow(requestId);
+    assert.equal(mismatch.settle_blocker, "prose-mismatch");
+    assert.equal(verifiedAnswerDelivery(session.id, requestId), undefined);
+    assert.equal(finals.length, 0);
+    if (proof === "wrong-parent") {
+      assert.match(mismatch.native_reply_cursor!, /^entry:/);
+      writeFinal(requestId + "-exact", writtenAnswer, "unrelated-parent");
+      const rejected = await deliveryRow(requestId);
+      assert.equal(rejected.native_reply_cursor, null);
+      assert.equal(rejected.final_record_id, null);
+      assert.equal(rejected.final_evidence, null);
+      assert.equal(verifiedAnswerDelivery(session.id, requestId), undefined);
+      assert.deepEqual(finals, []);
+      return;
+    }
+    if (proof === "intervening-input") {
+      assert.match(mismatch.native_reply_cursor!, /^entry:/);
+      const nextUserId = requestId + "-next-user";
+      append({ type: "user", uuid: nextUserId, parentUuid: requestId + "-altered",
+        message: { role: "user", content: "Check the next build." } });
+      scan();
+      assert.equal((await deliveryRow(requestId)).native_reply_cursor, null);
+      writeFinal(requestId + "-other-answer", writtenAnswer, nextUserId);
+      assert.equal(verifiedAnswerDelivery(session.id, requestId), undefined);
+      assert.deepEqual(finals, []);
+      return;
+    }
+    const recordId = requestId + "-original";
+    writeFinal(recordId, writtenAnswer);
+    scan();
+    const evidence = proof === "receipt" ? "receipt" : "exact-prose";
+    assert.deepEqual(finals, [{ requestId, evidence, final: { recordId, text: writtenAnswer } }]);
+  });
 }
 
 test("a native parent chain survives tool results and restart, while an unrelated final cannot consume the proposal", async () => {
@@ -545,6 +627,41 @@ async function nativeWorkPlayback(t: import("node:test").TestContext, agent: "co
   const before = getVoiceConfig().spokenReplies;
   t.after(() => setVoiceConfig({ spokenReplies: before }));
   return { ...native, registry, jobs, setVoiceConfig };
+}
+
+for (const [age, expected] of [
+  [ANNOUNCEMENT_FRESH_MS - 1, "The build passed."],
+  [ANNOUNCEMENT_FRESH_MS, "I couldn’t get a spoken answer."],
+] as const) {
+  test(`a verified conversation final aged ${age} ms offers only “${expected}”`, async t => {
+    const { conversationRequest } = await import("./helpers/conversation-request.ts");
+    const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { voiceStateStore } = await import("../src/server/voice/state.ts");
+    const { registry, jobs, session, identity, deliver, append, transcript, scan, finals } = await nativeWorkPlayback(t, "claude");
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const requestId = "conversation-age-" + age;
+    const call = conversationRequest(t, registry, session.id, requestId, "Did the build pass?",
+      (_, queued) => { queued(requestId); return "sent"; }, () => voiceStateStore.speech);
+    const prompt = deliver(requestId, "conversation");
+    const userId = requestId + "-user";
+    append({ type: "user", uuid: userId, parentUuid: null, message: { role: "user", content: prompt } });
+    const writtenAnswer = "All four checks passed.\n\n<spoken>The build passed.</spoken>";
+    assert.deepEqual(stageWrittenReply(session.id, identity, {
+      requestId, writtenAnswer, final: true, kind: "information",
+    }, transcript, session.agentSessionId, call), { instruction: "exact-prose", receipt: null });
+
+    const before = jobs.length;
+    now += age;
+    const recordId = requestId + "-final";
+    append({ type: "assistant", uuid: recordId, parentUuid: userId, message: {
+      role: "assistant", stop_reason: "end_turn", content: writtenAnswer,
+    } });
+    scan((owner, id, evidence, final) => admitWrittenAnswer(registry, owner, id, evidence, final, undefined, () => call));
+    assert.deepEqual(finals, [{ requestId, evidence: "exact-prose", final: { recordId, text: writtenAnswer } }]);
+    assert.deepEqual(jobs.slice(before).map(job => job.render()), [expected]);
+    assert.ok(jobs.at(-1)!.valid());
+  });
 }
 
 test("an ordinary Codex work reply keeps its start queued until the owning turn's final", async t => {

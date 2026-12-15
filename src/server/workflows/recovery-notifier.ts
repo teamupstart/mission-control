@@ -1,3 +1,4 @@
+import { workflowPreparationRecovery } from "@shared/workflow-lifecycle.ts";
 import type { ReviewItem } from "@shared/types.ts";
 import type { WorkflowBinding, WorkflowRunDetail } from "@shared/workflow.ts";
 import { WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -56,7 +57,10 @@ export class WorkflowRecoveryNotifier {
       if (!this.enabled()) return;
       // Cheap reads first: publication runs on every state change of every run, and the full
       // detail is only worth building for a stopped run or one with a question still open.
-      const run = this.deps.store.getRun(runId);
+      // Metadata only: `getRun` also parses the run's frozen intent, which can be megabytes, and
+      // this runs on every publication of every run. The full detail is read below only when this
+      // evaluation can act on it.
+      const run = this.deps.store.getRunMetadata(runId);
       const binding = run ? this.deps.store.getBinding(run.bindingId) : null;
       if (!run) return;
       const sessionId = binding ? this.owningSession(binding) : null;
@@ -64,10 +68,16 @@ export class WorkflowRecoveryNotifier {
       // sessions files its question in its own inbox, and it must go when the dashboard answers.
       const questions = this.openQuestionsFor(run.id);
       if (!(run.status === "blocked" && sessionId) && questions.length === 0) return;
+      // Nothing to withdraw, and no note this evaluation could send: there is no outbox, or this
+      // stop's note is already queued. Return before building the run detail, which reads every
+      // submission's payload, because a blocked run is published on every sweep and state change.
+      if (questions.length === 0 && (!this.deps.outbox()
+        || workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState ?? null })?.state === "pending"
+        || this.deps.store.recoveryNoteRecorded(run.id, run.currentPhase, this.deps.store.currentRound(run.id)))) return;
       const result = this.deps.run(runId);
       if (result.kind !== "found") return;
       const choices = recoveryChoicesFor(result.detail);
-      this.withdrawStale(run.id, questions, choices?.key ?? null);
+      this.withdrawStale(run.id, questions, choices?.ask ? choices.key : null);
       if (choices && sessionId) this.noteOnce(sessionId, result.detail, choices);
     } catch (error) {
       workflowLog("warn", {

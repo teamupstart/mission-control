@@ -6,6 +6,7 @@ import {
 } from "@shared/pull-request-writing.ts";
 import { PullRequestWritingUpdateSchema } from "@shared/pull-request-writing-source.ts";
 import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullRequestWriting } from "./skills/pull-request-policy.ts";
+import { voiceStateStore } from "./voice/state.ts";
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
@@ -18,12 +19,16 @@ import { resumeManagedEpisode } from "./managed-episode-resume.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
+import type { WorktreeSweep } from "./worktrees/automatic-cleanup.ts";
+import { HoldingRefusal } from "./worktrees/holding.ts";
+import { HELD_PAGE_SIZE, type HeldPage } from "@shared/worktree-automatic-cleanup.ts";
 import { backgroundWorktreeRetentionStatus } from "./task-worktree-retention.ts";
 import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } from "./session-settings-specialized.ts";
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
 import { applyFeatureFlagIntent, disabledFeatureResponse, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
@@ -36,14 +41,16 @@ import { isIntentProposalReview, type IntentSurface } from "@shared/intent.ts";
 import { readIntentChangesLedger } from "./intent/ledger.ts";
 import { isForemanCaller, isIntentOperator, reviewOperatorActor } from "./operator-caller.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
-import { decideWaitMode } from "@shared/async-input.ts";
+import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
 import { registerTrustedFolderRoutes } from "./trust/folder-routes.ts";
 import { BroadAllowlistEntryError, refuseNewBroadAllowlistEntry } from "./trust/folder-validation.ts";
 import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
-import { copilotToolGate } from "./copilot/tool-gate.ts";
-import { copilotCaller, missionMcpCredential } from "./copilot/caller.ts";
+import { COPILOT_TOOL_NOT_ALLOWED, copilotToolGate } from "./copilot/tool-gate.ts";
+import { COPILOT_WAKE_CANNOT_ACT } from "@shared/copilot-show.ts";
+import { MISSION_MCP_TOOL_HEADER } from "@shared/mission-mcp-calls.ts";
+import { copilotCaller, missionMcpCredential, systemResidentCredential } from "./copilot/caller.ts";
 import { reportRetroOutcome } from "./outcome-ledger/report.ts";
 import { OUTCOME_LEDGER_FLAG_ID, ReportRetroOutcomeSchema } from "@shared/outcome-ledger.ts";
 import { registerShapingRoutes } from "./shaping/routes.ts";
@@ -52,6 +59,7 @@ import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
 import { ensureResidentState, readResidentStateFile } from "./residents/state.ts";
@@ -76,6 +84,7 @@ import { registerResidentInstructionRoutes, registerResidentLoopRoutes } from ".
 import { createReviewResolver } from "./resolve-review.ts";
 import { ResidentInstructionChanges } from "./residents/instruction-changes.ts";
 import type { ResidentLoop } from "./residents/loop.ts";
+import { residentTurnOrigin } from "./residents/loop-store.ts";
 import type { CopilotSupervisor } from "./copilot/supervisor.ts";
 import type { CopilotMemory } from "./copilot/memory.ts";
 import { copilotSettingsPatchOverrides, type ResidentProfileOverrides } from "@shared/resident-overrides.ts";
@@ -416,6 +425,7 @@ import { advertisedDaemonCapabilities, LIVE_RUN_DRAINING_CODE } from "@shared/da
 import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
+  AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { orderInspectorFindings } from "@shared/inspector-findings.ts";
 import type {
@@ -502,7 +512,7 @@ import { resumeContext } from "./resume-context.ts";
 import { TerminalLaunchError } from "./terminal/launch-error.ts";
 import { resumeLeaseDiagnostic } from "./terminal/resume-lease.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { activePaneDialog, hasBlocker, isAwaiting, reportBucket, sessionWorkspaceRoot } from "@shared/session.ts";
+import { activePaneDialog, hasBlocker, isAwaiting, sessionWorkspaceRoot } from "@shared/session.ts";
 import { isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import {
   harnessOffersRuntime,
@@ -778,7 +788,7 @@ import {
   recordEpisode as recordForemanEpisode,
 } from "./db.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
-import { FOREMAN_EPISODE_LEDGER, noteAwaitsYou } from "@shared/foreman.ts";
+import { FOREMAN_EPISODE_LEDGER } from "@shared/foreman.ts";
 import { foremanMayActLive } from "./foreman/verdict.ts";
 import {
   activeWorkflowOwnsSession,
@@ -787,6 +797,7 @@ import {
 import {
   decideImmediateHeldGapDelivery,
   decideShipShepherd,
+  shipRecoveryHumanOwnsSession,
 } from "./foreman/ship-shepherd.ts";
 import {
   cyclePermissionMode,
@@ -1131,6 +1142,7 @@ async function parseBoundedBody<S extends ZodTypeAny>(
 const FOREMAN_UNINVITED = "Foreman is not invited into this session";
 const FOREMAN_COMPOSER_BUSY = "Foreman is waiting while the user composes a reply";
 const FOREMAN_SESSION_BLOCKED = "The session is blocked on someone else; Foreman holds until the blocker is cleared";
+const FOREMAN_PLAN_SNOOZED = "The session is holding on a plan form the operator snoozed; Foreman holds until it is answered";
 
 interface ForemanWriteRefusal {
   error: string;
@@ -1195,6 +1207,12 @@ function foremanWriteRefusal(
   if (!structuredAnswer && hasBlocker(session)) {
     return { error: FOREMAN_SESSION_BLOCKED, status: 409 };
   }
+  // The same daemon half for a plan form the operator snoozed: the session is not amber, so a
+  // worker that read it as idle (or predates the hold) could otherwise type free text into an
+  // agent stopped on an unapproved plan. A structured answer still only answers what is asked.
+  if (!structuredAnswer && heldBySnoozedPlan(session)) {
+    return { error: FOREMAN_PLAN_SNOOZED, status: 409 };
+  }
   // No structured-answer exemption here: a paused session is the operator's to resume, and
   // Foreman answering its menu would start the very turn the pause is holding back.
   if (session.pause) return { error: PAUSED_SESSION_REASON, status: 409 };
@@ -1214,7 +1232,7 @@ function staleBlockerRefusal(current: SessionBlocker | null, expectedId: string 
 }
 
 /**
- * The blocker half of `foremanWriteRefusal`, asked of the LIVE session at the moment of
+ * The blocker and snoozed-plan halves of `foremanWriteRefusal`, asked of the LIVE session at the moment of
  * delivery. Every route reads its session before awaiting the request body, and delivery waits
  * on a write lock after that; a blocker reported meanwhile replaces the registry's session
  * object, so only a fresh read inside the delivery guard sees it.
@@ -1223,7 +1241,10 @@ export function foremanBlockedNow(registry: Registry, sessionId: string, origin:
   if (origin !== "foreman") return null;
   if (registry.voiceHold(sessionId)) return "voice-message-pending";
   const live = registry.getSession(sessionId);
-  return live && hasBlocker(live) ? FOREMAN_SESSION_BLOCKED : null;
+  if (live && hasBlocker(live)) return FOREMAN_SESSION_BLOCKED;
+  // A plan form snoozed after the worker's own checks and the route's: only this live read,
+  // inside the delivery, sees it.
+  return live && heldBySnoozedPlan(live) ? FOREMAN_PLAN_SNOOZED : null;
 }
 
 /**
@@ -1563,6 +1584,8 @@ export interface RouteDeps {
   worktrees?: WorktreeManager;
   /** Singleton projection/action owner for Settings > Worktrees. */
   worktreeOperations?: WorktreeOperationsService;
+  /** Automatic worktree cleanup. Its status and actions answer 503 without it. */
+  worktreeSweep?: WorktreeSweep;
   /** Daemon-owned model discovery/cache service. */
   modelCatalogs?: HarnessModelCatalogService;
   /** Daemon-owned public issue writer. */
@@ -1664,6 +1687,7 @@ export const ROUTE_DEP_NAMES = [
   "workflowCommands",
   "worktrees",
   "worktreeOperations",
+  "worktreeSweep",
   "modelCatalogs",
   "productIssues",
   "fileComments",
@@ -2013,6 +2037,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     workflowCommands,
     worktrees,
     worktreeOperations,
+    worktreeSweep,
     modelCatalogs,
     productIssues,
     fileComments,
@@ -2340,6 +2365,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   function worktreeFailure(error: unknown) {
+    if (error instanceof InvalidSettingValue) {
+      return { status: 400 as const, body: { error: error.message, code: "invalid" } };
+    }
     if (error instanceof WorktreeOperationError) {
       return { status: error.status, body: { error: error.message, code: error.code } } as const;
     }
@@ -2354,16 +2382,59 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!worktreeOperations) return c.json({ error: "worktree operations unavailable" }, 503);
     try {
       const taskRows = registry.listTasks();
-      const [inventory, disposable, leftovers] = await Promise.all([
+      const [inventory, disposable, leftovers, automaticCleanup] = await Promise.all([
         worktreeOperations.inventory(), disposableWorktreeCensus(taskRows), worktreeOperations.leftoverInventory(),
+        worktreeSweep && featureEnabled(AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID) ? worktreeSweep.view() : null,
       ]);
       return c.json({
         ...inventory, retention: await backgroundWorktreeRetentionStatus(taskRows, worktreeSlotPath), disposable,
         ...(leftovers && { leftovers }),
+        ...(automaticCleanup && { automaticCleanup }),
       });
     } catch (error) {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
+    }
+  });
+
+  // Automatic worktree cleanup: run a sweep now, and put a held leftover back. Both 404 while
+  // the preview is off. A sweep already running is joined, never doubled.
+  // Both are browser writes: a cross-site simple request is refused before anything else.
+  app.post("/api/worktrees/automatic-cleanup/run", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const summary = await worktreeSweep.run("manual");
+    return c.json({ summary, view: await worktreeSweep.view() });
+  });
+
+  // Every held entry, a page at a time: the view carries only the newest page, and an older
+  // entry must stay reachable for Restore until its hold runs out.
+  app.get("/api/worktrees/automatic-cleanup/held", async (c) => {
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    const offset = Number(c.req.query("offset") ?? "0");
+    const limit = Number(c.req.query("limit") ?? String(HELD_PAGE_SIZE));
+    if (!Number.isSafeInteger(offset) || offset < 0) return c.json({ error: "offset must be a whole number from 0" }, 400);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > HELD_PAGE_SIZE * 10) {
+      return c.json({ error: `limit must be a whole number from 1 through ${HELD_PAGE_SIZE * 10}` }, 400);
+    }
+    return c.json(await worktreeSweep.heldPage(offset, limit) satisfies HeldPage);
+  });
+
+  app.post("/api/worktrees/automatic-cleanup/held/:id/restore", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    const disabled = disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID);
+    if (disabled) return disabled;
+    if (!worktreeSweep) return c.json({ error: "automatic worktree cleanup is unavailable" }, 503);
+    try {
+      const restored = await worktreeSweep.restore(c.req.param("id"));
+      return c.json({ restored, view: await worktreeSweep.view() });
+    } catch (error) {
+      if (error instanceof HoldingRefusal) return c.json({ error: error.message }, 409);
+      throw error;
     }
   });
 
@@ -2804,7 +2875,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
     const parsed = await parseBody(c, CreatePersonaSchema);
     if (!parsed.ok) return parsed.res;
-    if (parsed.data.repositoryAccess === "read" && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access preview is off" }, 403);
+    if (parsed.data.repositoryAccess === "read" && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access is turned off in Settings > Feature flags" }, 403);
     const result = manager.create(parsed.data);
     if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona, 201) : personaFailure(c, result);
@@ -2868,7 +2939,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
     const parsed = await parseBody(c, UpdatePersonaRepositoryAccessSchema);
     if (!parsed.ok) return parsed.res;
-    if (!featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access preview is off" }, 403);
+    if (!featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access is turned off in Settings > Feature flags" }, 403);
     const result = manager.setRepositoryAccess(c.req.param("id"), parsed.data);
     if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona) : personaFailure(c, result);
@@ -3762,7 +3833,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "Only the operator can record a workflow decision" }, 403);
     }
     if (!featureEnabled(WORKFLOW_DECISION_RECORDING_FLAG)) {
-      return c.json({ error: "Workflow decision recording preview is off" }, 403);
+      return c.json({ error: "Workflow decision recording is turned off in Settings > Feature flags" }, 403);
     }
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -6137,15 +6208,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return result.kind === "refused" ? c.json({ error: result.reason }, result.status) : c.json(result);
   });
 
+  function questionCaller(c: Context, { env, sessionId, cwd }: {
+    env: Parameters<Registry["findSessionByEnv"]>[0];
+    sessionId?: string | null;
+    cwd?: string | null;
+  }): { sessionId: string; copilotRunId?: string } | undefined {
+    // Restricted Copilot tools act on the session proven by their credential. Body hints
+    // still identify ordinary MCP callers, including older children with no credential.
+    if (systemResidentCredential(registry, missionMcpCredential(c))) {
+      const caller = copilotCaller(c, registry);
+      return caller ? { sessionId: caller.sessionId, copilotRunId: caller.runId } : undefined;
+    }
+    const session = registry.findSessionByEnv(env, sessionId, cwd);
+    return session ? { sessionId: session.id } : undefined;
+  }
+
   app.post("/mcp/questions/list", async (c) => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, ListOpenQuestionsSchema);
     if (!parsed.ok) return parsed.res;
-    const { env, sessionId, cwd } = parsed.data;
-    const session = registry.findSessionByEnv(env, sessionId, cwd);
-    if (!session) return c.json({ error: "no matching session" }, 404);
+    const caller = questionCaller(c, parsed.data);
+    if (!caller) return c.json({ error: "no matching session" }, 404);
     // Filed plan forms too (`openAsks`), each with its kind so the agent can tell the two apart.
-    return c.json({ questions: reviews.openAsks(session.id).map(({ id, kind, title, createdAt, meanwhile, status }) =>
+    return c.json({ questions: reviews.openAsks(caller.sessionId).map(({ id, kind, title, createdAt, meanwhile, status }) =>
       ({ id, kind, title, createdAt, meanwhile: meanwhile ?? null, status })) });
   });
 
@@ -6153,11 +6238,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, WithdrawQuestionSchema);
     if (!parsed.ok) return parsed.res;
-    const { env, sessionId, cwd, reason } = parsed.data;
-    const session = registry.findSessionByEnv(env, sessionId, cwd);
-    if (!session) return c.json({ error: "no matching session" }, 404);
+    const caller = questionCaller(c, parsed.data);
+    if (!caller) return c.json({ error: "no matching session" }, 404);
+    if (caller.copilotRunId) {
+      if (c.req.header(MISSION_MCP_TOOL_HEADER) !== "withdraw_question") {
+        return c.json({ code: COPILOT_TOOL_NOT_ALLOWED, error: "Copilot must use withdraw_question to withdraw a filed question." }, 403);
+      }
+      // The turn can change between the tool gate and the awaited request body.
+      if (residentTurnOrigin(caller.copilotRunId) === "wake") {
+        return c.json({ code: COPILOT_WAKE_CANNOT_ACT, error: "Copilot may not withdraw a question on a wake turn." }, 403);
+      }
+    }
     try {
-      const review = reviews.withdrawQuestion(session.id, c.req.param("id"), reason);
+      const review = reviews.withdrawQuestion(caller.sessionId, c.req.param("id"), parsed.data.reason);
       return c.json({ id: review.id, status: review.status });
     } catch (error) {
       if (error instanceof ReviewResolutionError) return c.json({ error: error.message }, 409);
@@ -6260,7 +6353,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (start === "pending") return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
       if (start) return c.json({ instruction: "work-started", receipt: null });
     }
-    const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId);
+    const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId, voiceStateStore.conversation);
+    if (proposal && "needsSummary" in proposal) return c.json({
+      error: "Supply a spoken summary once for this same request. Keep the full written reply intact. Add or correct just the standalone <spoken>One to three short sentences.</spoken> line, 25 words maximum. Call spoken_reply again with the exact corrected writtenAnswer. Do no other work and use no other tools.",
+    }, 409);
     if (proposal && "pending" in proposal) return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
     if (proposal && "needsWrittenAnswer" in proposal) return c.json({ error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write." }, 409);
     if (proposal) {
@@ -6807,11 +6903,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return parsed.res;
     const by = sessionControlActor(c.req.raw) ?? parsed.data.by;
     const id = c.req.param("id");
+    const voiceClaim = c.req.header(VOICE_FORM_CLAIM_HEADER);
+    const target = registry.getReview(id);
+    const native = voiceClaim && target && target.status === "pending" && by === "human" && isIntentOperator(c)
+      && trustedLoopbackJsonRequest(c) && parsed.data.action === "answer" && parsed.data.response?.trim()
+      && (target.kind === "input" || (target.kind === "plan-decisions" && parsed.data.voiceSubmitId))
+      ? registry.voiceRouter?.formOwner?.beginNativeSubmission("inbox", voiceClaim, (_, binding) =>
+        binding?.id === id && binding.revision === inboxPin(target).revision &&
+        binding.submissionDigest === inboxDigest(parsed.data.response, parsed.data.selections, parsed.data.approveFutureBundles === true))
+      : undefined;
+    if (voiceClaim !== undefined && !native) return c.json({ error: "This voice answer is no longer available." }, 409);
     if (parsed.data.voiceSubmitId) {
       const review = registry.getReview(id);
       if (!featureEnabled(VOICE_FLAG) || !getVoiceConfig().planFormsByVoice || by !== "human" ||
           parsed.data.action !== "answer" || review?.kind !== "plan-decisions" || review.status !== "pending" ||
-          !registry.voiceRouter?.forms.take(parsed.data.voiceSubmitId, id)) {
+          !registry.voiceRouter?.forms.take(parsed.data.voiceSubmitId, id, voiceClaim)) {
         return c.json({ error: "The voice submit request expired." }, 409);
       }
       const complete = review.decisions?.every(d => {
@@ -6851,7 +6957,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         requestId: intentClick, enabled: true, sessionId: review.sessionId, intentClick: true,
       }) ? "desktop" : "browser") as IntentSurface,
     };
-    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified, intent });
+    if (native) {
+      if (review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable) &&
+          !parsed.data.selections?.every(a => a.chat) && !workflowDecisionVerified) {
+        return c.json({ error: "Confirm this workflow decision in the desktop app." }, 403);
+      }
+      if (!native.commit()) return c.json({ error: "The voice answer changed. Review and submit it again." }, 409);
+    }
+    // Keep the desktop verification and the operator's answer in the ledger.
+    // An exact workflow retry does not change the requirements it asks to retry.
+    const retryOnly = workflowDecisionVerified && review && response && featureEnabled(WORKFLOW_SESSION_RECOVERY_FLAG_ID)
+      && isRecoveryRetryAnswer(review, parsed.data.selections, response, workflowManager());
+    const result = resolveReview(id, parsed.data, by, {
+      desktopConfirmed: confirmed, workflowDecisionVerified: retryOnly ? "recovery" : workflowDecisionVerified, intent,
+    });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
@@ -7553,6 +7672,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // Lesson learned reads the proposal review of a memory retro the operator asked for, so the
     // retro is remembered where it went: the session it was typed into, or the task filed for
     // it. A resident's retro proposes instruction changes, not memories, and is not one.
+    if (result.kind !== "refused" && session.task?.kind !== "resident") {
+      // Once a retro has started for this session - typed into it, filed, or followed up after a
+      // merge - it is not offered another, on the dashboard or in the headless inbox, and the
+      // record survives a restart. Asking again is still answered (a post-merge retro reuses its
+      // task), it just is not suggested.
+      registry.markRetroStarted(session.id);
+    }
     if (result.kind !== "refused" && session.task?.kind !== "resident" && achievementOperatorRequest(c)) {
       noteAchievementSignal(result.kind === "delivered"
         ? { type: "retro-started", sessionId: result.sessionId, taskId: null }
@@ -7563,9 +7689,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // appends a second retro instruction under the first.
     if (result.kind === "refused") {
       return c.json(
-        result.pasted === undefined
-          ? { error: result.error }
-          : { error: result.error, pasted: result.pasted },
+        {
+          error: result.error,
+          ...(result.pasted === undefined ? {} : { pasted: result.pasted }),
+          ...(result.code === undefined ? {} : { code: result.code }),
+          ...(result.skillId === undefined ? {} : { skillId: result.skillId }),
+        },
         result.status,
       );
     }
@@ -8429,7 +8558,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // The session can report a blocker while the diff runs; the decision below reads the
     // object taken before the await, so ask the live one first.
     const live = registry.getSession(session.id) ?? session;
-    if (hasBlocker(live) || isAwaiting(live)) {
+    if (hasBlocker(live) || isAwaiting(live) || heldBySnoozedPlan(live)) {
       return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
     }
     // A binding can be replaced or switched to Manual while the diff runs too. Re-read plan
@@ -8447,9 +8576,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       session,
       queue,
       episodeKey: resolvedSessionIntent(registry.getGoal(session.id))?.episodeKey ?? null,
-      humanOwnsSession:
-        reportBucket(session, registry.sessionList()) === "needs-you"
-        || Boolean(session.note && noteAwaitsYou(session.note.disposition)),
+      // The live session, read after the diff: a plan the operator snoozed while it ran holds this.
+      humanOwnsSession: shipRecoveryHumanOwnsSession(live, registry.sessionList()),
       workflowOwnsSession: activeWorkflowOwnsSession(runs),
       workflowEvidenceEligible: manager.agentEvidenceBinding(session.id) !== null,
       hasTaskOwnedOpenPr: followupPrs(session).length > 0,
@@ -10480,6 +10608,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return resolution.success && resolveReview(review.id, resolution.data, "human").kind === "committed";
     },
   }, (taskId) => isVoicePracticeTask(registry.getTask(taskId)));
+  voiceStateStore.connectConversation({
+    registry,
+    operatorName: () => getUiConfig(false).operatorName,
+    retract: () => registry.voiceRouter?.enterConversation(),
+    submit(turn, queued) {
+      const session = turn.sessionId && registry.getSession(turn.sessionId);
+      if (!session || !pendingTurns || registry.operatorReplyIdentity(session.id) !== turn.identity) return "failed";
+      const waiting = session.state !== "idle" || session.pendingTurns.length > 0;
+      const result = pendingTurns.submitSpoken(session.id, turn.utterance.text, turn.utterance.id, id => {
+        queued(id);
+        registry.voiceRouter?.trackConversation(session, turn.utterance, id);
+      }, "conversation");
+      if (!result.pendingTurn) return "failed";
+      // Leave questions and tool receipts with their owners. Conversation cannot answer them.
+      if (registry.hasPendingReviewCall(session.id)) return "blocked";
+      return waiting ? "queued" : "sent";
+    },
+  });
 
   // Settings > Storage's own limits. Saving never deletes anything: the limits warn, and the
   // idle-cache budget only chooses what a cleanup preview offers.
@@ -10641,7 +10787,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // side. Each response still gets its own snapshot token, and a read after the round settles
   // probes again.
   app.get("/api/setup/checks", async (c) => {
-    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => { setupRound = null; });
+    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => {
+      setupRound = null;
+      // A Copilot paused because no harness could run it checks again once Setup has looked.
+      deps.copilot?.harnessesChecked();
+    });
     return c.json(setupSnapshots.issue(await setupRound));
   });
 
@@ -11032,7 +11182,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----
 
-  // Behind the `inbox-title-bar` preview. The daemon computes `until` from its own clock, and the
+  // Behind the `inbox-title-bar` flag. The daemon computes `until` from its own clock, and the
   // review snooze sweep deletes a snooze once it is due. Every write announces
   // `attention_dismissals_changed`, which every window already refetches on.
   app.get("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) =>

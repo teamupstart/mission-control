@@ -11,13 +11,16 @@ import { boundedRecord } from "@shared/zod-shapes.ts";
 import type { SetupServicePrerequisite, SetupStatus } from "@shared/setup-catalog.ts";
 import { claudeSettingsPath } from "@shared/claude-settings.ts";
 import { publishIntegrationText } from "../../main/migration-integration-file.ts";
+import { agyGeminiDir } from "../harness/gemini/transcript.ts";
 import type { TerminalResult } from "../terminal/types.ts";
 
-type TrustAgent = "claude" | "codex";
+type TrustAgent = "claude" | "codex" | "gemini";
 export const CLAUDE_MCP_ALLOW = "mcp__mission-control__*";
+/** Scoped Antigravity CLI rule allowing Mission Control's per-session MCP server alone. */
+export const GEMINI_MCP_ALLOW = "mcp(mission-control/*)";
 const APPROVAL_KEY = "default_tools_approval_mode";
 export const MCP_TRUST_COLLECTION_MAX = 10_000;
-const ClaudeSettings = z.object({
+const PermissionsSettings = z.object({
   permissions: z.object({
     allow: z.array(z.string()).max(MCP_TRUST_COLLECTION_MAX).optional(),
     ask: z.array(z.string()).max(MCP_TRUST_COLLECTION_MAX).optional(),
@@ -34,18 +37,58 @@ const CodexSettings = z.object({
 
 export function mcpTrustPath(agent: TrustAgent): string {
   // oxlint-disable-next-line repository/agent-comparison -- The trust adapter selects the native settings path.
-  return agent === "claude"
-    ? process.env.CLAUDE_SETTINGS_PATH ?? (process.env.CLAUDE_CONFIG_DIR
-      ? join(process.env.CLAUDE_CONFIG_DIR, "settings.json") : claudeSettingsPath())
-    : join(process.env.CODEX_HOME || join(homedir(), ".codex"), "config.toml");
+  if (agent === "claude") {
+    return process.env.CLAUDE_SETTINGS_PATH ?? (process.env.CLAUDE_CONFIG_DIR
+      ? join(process.env.CLAUDE_CONFIG_DIR, "settings.json") : claudeSettingsPath());
+  }
+  // oxlint-disable-next-line repository/agent-comparison -- The trust adapter selects the native settings path.
+  if (agent === "gemini") {
+    return join(agyGeminiDir(), "antigravity-cli", "settings.json");
+  }
+  return join(process.env.CODEX_HOME || join(homedir(), ".codex"), "config.toml");
 }
 
 function claudeConfig(text: string) {
   const errors: unknown[] = [];
   const parsed: unknown = parseJson(text.trim() ? text : "{}", errors as never[], { allowTrailingComma: true });
-  const result = ClaudeSettings.safeParse(parsed);
+  const result = PermissionsSettings.safeParse(parsed);
   if (errors.length || !result.success) throw new Error("Invalid Claude settings JSON/JSONC or permissions shape. Fix the file and retry.");
   return result.data;
+}
+
+/**
+ * Antigravity CLI parses `~/.gemini/antigravity-cli/settings.json` as strict JSON (measured on
+ * agy 1.5.30: JSONC comments or trailing commas make agy reject the file on startup).
+ */
+function geminiConfig(text: string) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.trim() ? text : "{}");
+  } catch {
+    throw new Error("Invalid Gemini (Antigravity) settings JSON or permissions shape. Fix the file and retry.");
+  }
+  const result = PermissionsSettings.safeParse(parsed);
+  if (!result.success) throw new Error("Invalid Gemini (Antigravity) settings JSON or permissions shape. Fix the file and retry.");
+  return result.data;
+}
+
+function appendJsonAllowRule(
+  original: string,
+  allowRule: string,
+  parse: (text: string) => z.infer<typeof PermissionsSettings>,
+): string {
+  const settings = parse(original);
+  const source = original.trim() ? original : "{}";
+  const formattingOptions = {
+    insertSpaces: !/^\t/m.test(source),
+    tabSize: /\n( +)\S/.exec(source)?.[1]?.length ?? 2,
+    eol: original.includes("\r\n") ? "\r\n" : "\n",
+  };
+  const result = applyEdits(source, settings.permissions?.allow
+    ? modify(source, ["permissions", "allow", -1], allowRule, { isArrayInsertion: true, formattingOptions })
+    : modify(source, ["permissions", "allow"], [allowRule], { formattingOptions }));
+  parse(result);
+  return result;
 }
 
 export const CODEX_MCP_NOT_REGISTERED = "Mission Control MCP is not registered in Codex yet. Choose Install Claude integrations, which registers it with Codex too, then trust it.";
@@ -84,6 +127,10 @@ export function hasMcpTrust(agent: TrustAgent, text: string): boolean {
   if (agent === "claude") {
     return claudeConfig(text).permissions?.allow?.includes(CLAUDE_MCP_ALLOW) ?? false;
   }
+  // oxlint-disable-next-line repository/agent-comparison -- The trust adapter reads the native Antigravity allowlist.
+  if (agent === "gemini") {
+    return geminiConfig(text).permissions?.allow?.includes(GEMINI_MCP_ALLOW) ?? false;
+  }
   return registeredCodexServer(codexConfig(text))?.default_tools_approval_mode === "approve";
 }
 
@@ -92,18 +139,11 @@ export function withMcpTrust(agent: TrustAgent, original: string): string {
   if (hasMcpTrust(agent, original)) return original;
   // oxlint-disable-next-line repository/agent-comparison -- The trust adapter writes native Claude settings.
   if (agent === "claude") {
-    const settings = claudeConfig(original);
-    const source = original.trim() ? original : "{}";
-    const formattingOptions = {
-      insertSpaces: !/^\t/m.test(source),
-      tabSize: /\n( +)\S/.exec(source)?.[1]?.length ?? 2,
-      eol: original.includes("\r\n") ? "\r\n" : "\n",
-    };
-    const result = applyEdits(source, settings.permissions?.allow
-      ? modify(source, ["permissions", "allow", -1], CLAUDE_MCP_ALLOW, { isArrayInsertion: true, formattingOptions })
-      : modify(source, ["permissions", "allow"], [CLAUDE_MCP_ALLOW], { formattingOptions }));
-    claudeConfig(result);
-    return result;
+    return appendJsonAllowRule(original, CLAUDE_MCP_ALLOW, claudeConfig);
+  }
+  // oxlint-disable-next-line repository/agent-comparison -- The trust adapter writes native Antigravity settings.
+  if (agent === "gemini") {
+    return appendJsonAllowRule(original, GEMINI_MCP_ALLOW, geminiConfig);
   }
   const desired = codexConfig(original);
   const server = registeredCodexServer(desired);

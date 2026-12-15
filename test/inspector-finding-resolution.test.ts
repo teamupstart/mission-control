@@ -470,7 +470,7 @@ function seedExhausted(key: string): void {
   updateInspectorPr(key, { round: 100, headSha: "prior-head", reviewPosture: "live", reviewComplete: true }, Date.now());
 }
 
-test("the real worker stops at 100, spends only the granted reviews on fresh heads, then stops at 102", async () => {
+test("the real worker stops at 100, spends only the granted reviews on fresh heads, then stops at 102", async (t) => {
   writeGithubState({ headSha: headA });
   armConsent();
   enableRecovery();
@@ -497,8 +497,10 @@ test("the real worker stops at 100, spends only the granted reviews on fresh hea
   assert.equal(readFileSync(reviewCountPath, "utf8"), "1");
   assert.equal(readGithubState().posts.length, 1);
   assert.equal((await allowance(key)).exhausted, true);
+  t.diagnostic(`exhausted before the grant: ${JSON.stringify(await allowance(key))}`);
 
   const input = requestFor(key, headB);
+  t.diagnostic(`operator request: POST ${recoveryPath} ${JSON.stringify(input)}`);
   // Lose the first response and retry concurrently. The only winner owns the same durable receipt.
   const before = getInspectorPr(key);
   const [first, second] = await Promise.all([grantReviews(input), grantReviews(input)]);
@@ -508,10 +510,12 @@ test("the real worker stops at 100, spends only the granted reviews on fresh hea
   assert.deepEqual(receipts.map(r => r.idempotent).sort(), [false, true]);
   assert.deepEqual(receipts[0].grant, receipts[1].grant);
   assert.equal(receipts[0].grant.grantedBy, "operator");
+  t.diagnostic(`operator response: ${first.status} ${JSON.stringify(receipts[0])}`);
   assert.equal(getInspectorPr(key)?.headSha, before?.headSha);
   assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, before?.cleanReviewHeadSha);
   assert.equal(getInspectorPr(key)?.mergeBlock, before?.mergeBlock);
   assert.equal((await allowance(key)).remainingReviews, 2);
+  t.diagnostic(`allowance after the grant: ${JSON.stringify(await allowance(key))}`);
   assert.equal((await allowance(other)).limit, 100);
   assert.equal(readFileSync(reviewCountPath, "utf8"), "1", "a grant never runs the worker");
   assert.equal((await grantReviews({ ...input, additionalReviews: 1 })).status, 409);
@@ -529,6 +533,7 @@ test("the real worker stops at 100, spends only the granted reviews on fresh hea
   assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, headC);
   assert.equal(getInspectorPr(key)?.round, 101);
   assert.equal((await allowance(key)).remainingReviews, 1);
+  t.diagnostic(`the real worker spent one granted review on a fresh head: round ${getInspectorPr(key)?.round}, remaining ${(await allowance(key)).remainingReviews}`);
   assert.equal((await grantReviews(requestFor(key, headC))).status, 409);
 
   await runOneSweep(options);
@@ -539,6 +544,7 @@ test("the real worker stops at 100, spends only the granted reviews on fresh hea
   await runOneSweep(options);
   assert.equal(getInspectorPr(key)?.round, 102);
   assert.equal((await allowance(key)).remainingReviews, 0);
+  t.diagnostic(`the real worker spent the second granted review: round ${getInspectorPr(key)?.round}, remaining ${(await allowance(key)).remainingReviews}`);
   assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null, "GitHub's lost response is still unconfirmed");
   assert.ok(getInspectorPr(key)?.nextAttemptAt);
   // Make the pending retry due in the fixture. The real worker must reconcile the marker.
@@ -562,14 +568,18 @@ test("the real worker stops at 100, spends only the granted reviews on fresh hea
   assert.equal((await grantReviews(requestFor(key, nextHead))).status, 409);
 });
 
-test("the operator route refuses invalid, unauthorized, unconsented and stale grants without mutation", async () => {
+test("the operator route refuses invalid, unauthorized, unconsented and stale grants without mutation", async (t) => {
   writeGithubState({ headSha: headA });
   armConsent();
   const key = adopt(612);
   seedExhausted(key);
   const input = requestFor(key);
   const before = getInspectorPr(key);
-  assert.equal((await grantReviews(input)).status, 404, "the opt-in preview is off by default");
+  // Default-on: only an operator's explicit off refuses the route.
+  enableRecovery(false);
+  const refused = await grantReviews(input);
+  assert.equal(refused.status, 404, "an explicit off refuses the grant");
+  t.diagnostic(`explicit off: POST ${recoveryPath} answered ${refused.status} ${await refused.text()}`);
   enableRecovery();
   for (const additionalReviews of [-1, 0, 1.5, 11]) {
     assert.equal((await grantReviews({ ...input, additionalReviews })).status, 400);

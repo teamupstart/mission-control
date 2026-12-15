@@ -504,13 +504,20 @@ export async function startDecisionServer(): Promise<DecisionServer> {
   };
 }
 
-/** Turn the voice preview on, as Settings > Feature flags would. */
+/**
+ * Voice addressing on, with routing by the opening name: the voice specs are written for that rule.
+ * Prefix recovery and card fill are on by default, so this switches both off, as an operator can;
+ * a spec that covers one switches it on after this (`holdToTalk`, `voice-card-fill.spec.ts`,
+ * `voice-prefix-recovery.spec.ts`). `voice-default-on.spec.ts` covers the untouched defaults.
+ */
 export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
-  const response = await fetch(daemon.baseURL + "/api/feature-flags", {
-    method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "voice", enabled: true }),
-  });
-  if (!response.ok) throw new Error(`Could not enable voice: ${response.status}`);
+  for (const [id, enabled] of [["voice", true], ["voice-prefix-recovery", false], ["voice-card-fill", false]] as const) {
+    const response = await fetch(daemon.baseURL + "/api/feature-flags", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "flag", id, enabled }),
+    });
+    if (!response.ok) throw new Error(`Could not set ${id}: ${response.status}`);
+  }
 }
 
 /** A supervised player that follows the same long poll as a real listener. */
@@ -708,6 +715,25 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
     },
     get lastAudio() { return lastAudio; }, get audioCount() { return audioCount; }, get acceptedStarts() { return acceptedStarts; },
     get parts() { return parts; },
+    async beginHold() {
+      const { revision, capture } = await poll();
+      if (!capture) throw new Error("Listener was not granted capture");
+      const query = "?revision=" + encodeURIComponent(revision);
+      const speechStartUs = voiceHostTimeUs();
+      const capturedAt = Date.now();
+      const speech = (phase: string, text?: string) => post("/voice/listener/speech" + query, { phase, speechStartUs, text });
+      if (!(await (await speech("start")).json()).accepted) throw new Error("Listener onset refused");
+      return {
+        preview: (text: string) => speech("preview", text),
+        finish: async (text: string, release: number) => {
+          const response = await fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
+            headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
+              "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
+            body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend: LISTENER_HELLO.backend }) });
+          return (await response.json()).accepted;
+        },
+      };
+    },
     async say(text: string) {
       const { revision } = await poll();
       return post("/voice/utterances?revision=" + encodeURIComponent(revision), {

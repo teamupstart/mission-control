@@ -720,7 +720,8 @@ export class WorkflowEngine {
     const seedSession = submission.segment === 0
       || submission.refinementReason === "evidence_preflight"
       || submission.refinementReason === "evidence_recovery"
-      || submission.refinementReason === "evidence_capture_repair";
+      || submission.refinementReason === "evidence_capture_repair"
+      || submission.refinementReason === "pull_request_draft_preflight";
     let changed = true;
     let checkedPersonaDecisions = false;
     while (changed) {
@@ -1592,7 +1593,7 @@ export class WorkflowEngine {
     }
     for (let index = consumed; index < (claimed.reviewInput ? 2 : 1); index++) {
       if (readRepository && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) {
-        this.handleInfrastructureFailure(claimed, run.id, "Persona repository access preview is off", true);
+        this.handleInfrastructureFailure(claimed, run.id, "Persona repository access is turned off in Settings > Feature flags", true);
         return;
       }
       const providerState = claimed.reviewInput

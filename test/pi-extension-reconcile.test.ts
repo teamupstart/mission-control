@@ -14,6 +14,10 @@ import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { mockSymlinkPublication } from "./helpers/symlink-publication.ts";
 import { tempDir } from "./temp-root.mjs";
 
+// Copilot is on by default and would start on this machine's real Claude Code; its fresh state
+// dir starts with it switched off (`MISSION_FEATURE_FLAGS_SEED`, docs/configuration.md).
+const NO_COPILOT = JSON.stringify({ overrides: { copilot: false } });
+
 const home = tempDir("mission-extension-reconcile-");
 process.env.MISSION_HOME = home;
 delete process.env.PI_EXTENSIONS_DIR;
@@ -788,7 +792,7 @@ test("an actual isolated daemon leaves the operator's real extension directory u
   await new Promise<void>((done) => server.close(() => done()));
   const isolated = join(home, "second-daemon");
   const child = spawn(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
-    env: { ...process.env, MISSION_HOME: isolated, MISSION_PORT: String(address.port), MISSION_POLL_MS: "0", MISSION_SCOUT_RECONCILE_MS: "0" }, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, MISSION_HOME: isolated, MISSION_PORT: String(address.port), MISSION_POLL_MS: "0", MISSION_SCOUT_RECONCILE_MS: "0", MISSION_FEATURE_FLAGS_SEED: NO_COPILOT }, stdio: ["ignore", "pipe", "pipe"],
   });
   let output = ""; child.stdout.on("data", (c) => output += c); child.stderr.on("data", (c) => output += c);
   try {
@@ -819,7 +823,7 @@ for (const clockAdvanceMs of [0, 17 * 60_000]) {
     const address = server.address(); assert.ok(address && typeof address !== "string");
     await new Promise<void>((done) => server.close(() => done()));
     const child = spawn(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
-      env: { ...process.env, MISSION_HOME: isolated, MISSION_PORT: String(address.port), MISSION_POLL_MS: "0", MISSION_SCOUT_RECONCILE_MS: "0" },
+      env: { ...process.env, MISSION_HOME: isolated, MISSION_PORT: String(address.port), MISSION_POLL_MS: "0", MISSION_SCOUT_RECONCILE_MS: "0", MISSION_FEATURE_FLAGS_SEED: NO_COPILOT },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = ""; child.stdout.on("data", (c) => output += c); child.stderr.on("data", (c) => output += c);
@@ -863,7 +867,7 @@ test("daemon startup upgrades an enabled legacy link to its bundled generation a
   const address = server.address(); assert.ok(address && typeof address !== "string");
   await new Promise<void>(done => server.close(() => done()));
   const child = spawn(process.execPath, ["--import", "tsx", "src/server/index.ts"], {
-    env: { ...process.env, MISSION_HOME: isolated, MISSION_PORT: String(address.port), MISSION_POLL_MS: "0", MISSION_SCOUT_RECONCILE_MS: "0" },
+    env: { ...process.env, MISSION_HOME: isolated, MISSION_PORT: String(address.port), MISSION_POLL_MS: "0", MISSION_SCOUT_RECONCILE_MS: "0", MISSION_FEATURE_FLAGS_SEED: NO_COPILOT },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = ""; child.stdout.on("data", c => output += c); child.stderr.on("data", c => output += c);

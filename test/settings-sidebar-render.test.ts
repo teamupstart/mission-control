@@ -775,17 +775,22 @@ test("Foreman's dot follows its App-owned enabled state, not the status payload"
   assert.ok(!railDot(off, "Foreman", "foreman"), "Foreman off (or unknown) lights no dot");
 });
 
-test("the Setup tours preview replaces the footer and opens on machine checks", () => {
-  const html = render("setup");
-  assert.doesNotMatch(html, /settings-rail-footer/);
-  assert.match(html, /aria-selected="true"[^>]*>Machine checks/);
-  assert.match(html, /data-anchor="setup\/tours"/);
-  assert.doesNotMatch(render("display"), /settings-rail-footer/);
-  assert.doesNotMatch(render("setup", { flags: FLAGS_OFF }), /data-anchor="setup\/tours"/);
+const TOURS_OFF: FeatureFlagsConfig = { enableAll: false, overrides: { "setup-tours": false } };
+
+test("Guided tours in Setup replace the footer by default and open on machine checks", () => {
+  // An untouched install: no stored choice, so the default-on flag applies.
+  for (const flags of [FLAGS_ON, FLAGS_OFF]) {
+    const html = render("setup", { flags });
+    assert.doesNotMatch(html, /settings-rail-footer/);
+    assert.match(html, /aria-selected="true"[^>]*>Machine checks/);
+    assert.match(html, /data-anchor="setup\/tours"/);
+    assert.doesNotMatch(render("display", { flags }), /settings-rail-footer/);
+  }
+  assert.doesNotMatch(render("setup", { flags: TOURS_OFF }), /data-anchor="setup\/tours"/);
 });
 
-test("without the preview the Help & tours footer draws one row per registered tour", () => {
-  const html = render("display", { flags: { enableAll: false, overrides: { voice: true } } });
+test("with Guided tours in Setup switched off the Help & tours footer draws one row per registered tour", () => {
+  const html = render("display", { flags: { enableAll: false, overrides: { voice: true, "setup-tours": false } } });
   for (const tour of TOUR_ENTRIES) {
     assert.ok(
       html.includes(`aria-label="${tour.settings.ariaLabel}"`),

@@ -847,6 +847,39 @@ function headlessAnswer(prompt) {
       })),
     });
   }
+  if (prompt.includes("Preflight the frozen pull request draft.")) {
+    if (prompt.includes("E2E_PREFLIGHT_NEEDS_CHANGES") && !prompt.includes("E2E_PREFLIGHT_FIXED")) {
+      return JSON.stringify({
+        verdict: "needs_changes",
+        summary: "Add the required Migration Note section to the staged PR description.",
+        findings: [{
+          title: "Missing Migration Note",
+          detail: "The staged pull request body omits the required Migration Note section.",
+          requiredAction: "Add a Migration Note section and restage the pull request draft.",
+          claimsOperatorRejection: false,
+        }],
+      });
+    }
+    return JSON.stringify({
+      verdict: "pass",
+      summary: "Staged pull request draft meets the pinned writing instructions.",
+    });
+  }
+  if (prompt.includes("Audit every finding and the summary of a pull request draft preflight")) {
+    const packet = untrustedJsonInput(prompt, "pull-request-attribution-audit");
+    const findings = Array.isArray(packet?.findings) ? packet.findings : [];
+    return JSON.stringify({
+      summaryClaimsOperatorRejection: false,
+      summarySupportedByDecisionIndex: null,
+      summaryIndependentRequirements: [],
+      findings: findings.map((finding, index) => ({
+        findingIndex: typeof finding?.findingIndex === "number" ? finding.findingIndex : index,
+        claimsOperatorRejection: false,
+        supportedByDecisionIndex: null,
+        rationale: "Deterministic e2e finding does not assert an operator rejection.",
+      })),
+    });
+  }
   // This marker proves a run-scoped directive reached the Persona prompt in the promised
   // position. The published Persona still carries E2E_FAIL_VERDICT, so only checking this
   // higher-priority prefix first can turn that same reviewer into a pass in a later round.
@@ -1039,24 +1072,43 @@ function runHeadlessSdk() {
     answered = true;
     // A private form subscription inherits only the fixture HOME. Record the
     // exact projection there and let a spec hold a turn across an edit or opt-out.
-    if (prompt.startsWith('{"form":{"formId":"dispatch"')) {
+    if (/^\{"form":\{"formId":"(?:dispatch|inbox|settings)"/.test(prompt)) {
       const { form, speech } = JSON.parse(prompt);
       appendFileSync(join(homedir(), "form-turns.jsonl"), prompt + "\n");
       const last = speech.at(-1).text;
-      if (last === "provider unavailable") process.exit(1);
+      if (last === "provider unavailable" || last.startsWith("fallback fixture")) process.exit(1);
       if (last.includes("slow")) {
         while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
       }
       const repo = form.fields.find(field => field.id === "repository");
-      const set = last.startsWith("submission fixture ")
+      const inbox = form.formId === "inbox";
+      const crew = form.formId !== "dispatch" ? undefined : {
+        "fix login using GPT Sol 6.2 at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.2", effort: "high" },
+        "fix login using GPT Sol 6.10 at medium effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.10", effort: "medium" },
+        "fix login using GPT 5.6 Sol at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT 5.6 Sol", effort: "high" },
+        "fix login using GPT 7 Sol": { intent: "Fix login", model: "GPT 7 Sol" },
+        "use GPT 5.4 with max effort": { model: "GPT 5.4", effort: "max" },
+        "use GPT 5.6 Sol on Codex at high effort": { model: "GPT 5.6 Sol on Codex", effort: "high" },
+        "actually use GPT 5.4": { model: "GPT 5.4" },
+        "actually use medium effort": { effort: "medium" },
+        "clear the model override": { model: null },
+        "clear the effort override": { effort: null },
+        "use GPT 5.4 at high effort to scout the slow login": { model: "GPT 5.4", effort: "high", kind: "scout", intent: "Scout the slow login" },
+      }[last];
+      const settings = form.formId === "settings";
+      const set = settings ? last.includes("uncertain") ? {} : { destination: "format-messages" }
+        : inbox ? last.includes("approve this bundle") ? { "choice.approve-final-bundle": "approve" }
+        : last.includes("other answer") ? { "other.db": "Local disk", "note.db": "Keep the index" }
+        : last.includes("uncertain") ? {} : { answer: last.replace(/ and send it$/, "") }
+        : crew ?? (last.startsWith("submission fixture ")
         ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }
         : last.includes("switch repository")
         ? { repository: repo.options.find(option => option.id !== repo.value)?.id, intent: "Fix login" }
         : last.includes("kind chat") ? { kind: "chat", intent: "Review the login flow" }
         : last.includes("label") ? { labels: "auth", intent: "Model description", repository: repo.options[0]?.id }
-        : last.includes("scout") ? { kind: "scout" } : { intent: last };
-      const patch = { set, unsure: last.includes("label") ? ["kind"] : [],
-        submitIntent: { wants: last.endsWith(" and send it"), confidence: 1 } };
+        : last.includes("scout") ? { kind: "scout" } : { intent: last });
+      const patch = { set, unsure: settings ? last.includes("uncertain") ? ["destination"] : [] : inbox ? (last.includes("uncertain") ? ["choice.db"] : []) : last.includes("label") ? ["kind"] : [],
+        submitIntent: { wants: settings || last.endsWith(" and send it"), confidence: 1 } };
       emit({ type: "result", subtype: "success", is_error: false, session_id: SESSION_ID,
         result: JSON.stringify(patch), structured_output: patch, modelUsage: { "fixture-haiku": {} } });
       process.exit(0);
@@ -1784,12 +1836,52 @@ function turnUsage() {
 }
 
 /**
+ * Whether the account's claude.ai connectors load, as the real CLI decides: not under
+ * `--strict-mcp-config`, and not when the inline `--settings` turn them off. `--settings` may also
+ * name a file; only inline JSON can carry the switch here.
+ */
+function claudeAiConnectorsLoad() {
+  const settings = argvValue("--settings") ?? "{}";
+  const flags = settings.trimStart().startsWith("{") ? JSON.parse(settings) : {};
+  return !process.argv.includes("--strict-mcp-config") && flags.disableClaudeAiConnectors !== true
+    && flags.env?.ENABLE_CLAUDEAI_MCP_SERVERS !== "false";
+}
+
+/** The context limit the real CLI reports for the models the fixtures name. */
+const CONTEXT_LIMIT_TOKENS = 1_000_000;
+
+/**
+ * The request the real CLI would send, in estimated tokens, when the account has a large set of
+ * claude.ai connector tools (`MC_E2E_NATIVE_CONNECTOR_TOOLS`, unset for every other spec).
+ * Measured on Claude Code 2.1.346 (docs/copilot.md#connectors): with tool search on, connector
+ * tools travel as names; a `--tools` list without ToolSearch turns tool search off, and then every
+ * definition, about 900 tokens each, is sent on every request.
+ */
+function connectorRequestTokens() {
+  const count = Number(process.env.MC_E2E_NATIVE_CONNECTOR_TOOLS ?? 0);
+  if (!count || !claudeAiConnectorsLoad()) return 0;
+  const tools = argvValue("--tools");
+  const toolSearch = tools === undefined || tools.split(",").map((tool) => tool.trim()).includes("ToolSearch");
+  return 7_000 + count * (toolSearch ? 12 : 900);
+}
+
+/**
  * Answer a turn and close it.
  *
  * One `result` however many prompts the turn took in, because that is the vendor's shape:
  * `result` means the CLI stopped, not that one message was retired.
  */
 function answer(prompts, record = {}) {
+  // Over the context limit the real CLI sends nothing to the model: it ends the turn with a
+  // synthetic assistant message naming the request's size, as Copilot's console showed.
+  const tokens = connectorRequestTokens();
+  if (tokens > CONTEXT_LIMIT_TOKENS) {
+    const text = `Prompt is too long \u00b7 the request is ~${tokens} tokens (limit ${CONTEXT_LIMIT_TOKENS}) but this conversation is only ~7000 tokens \u2014 the rest is system prompt, tool definitions, and attachment content.`;
+    appendTurn("assistant", [{ type: "text", text }], record);
+    emit({ type: "assistant", session_id: SESSION_ID, message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text }] } });
+    emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", result: text, session_id: SESSION_ID, ...turnUsage() });
+    return;
+  }
   for (const prompt of prompts) {
     const text = replyTo(prompt);
     appendTurn("assistant", [{ type: "text", text }], record);
@@ -2491,13 +2583,9 @@ rl.on("line", (line) => {
         if (!URL.canParse(server.url)) return { status: "failed", error: "the MCP server URL is not a valid URL" };
         return { status: new URL(server.url).hostname.startsWith("needs-login.") ? "needs-auth" : "connected" };
       };
-      // `--settings` may also name a file; only inline JSON can carry the switch here.
-      const settings = argvValue("--settings") ?? "{}";
-      const flags = settings.trimStart().startsWith("{") ? JSON.parse(settings) : {};
-      const connectors = process.argv.includes("--strict-mcp-config") || flags.disableClaudeAiConnectors === true
-        || flags.env?.ENABLE_CLAUDEAI_MCP_SERVERS === "false"
-        ? []
-        : [{ name: "claude.ai Slack", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" }];
+      const connectors = claudeAiConnectorsLoad()
+        ? [{ name: "claude.ai Slack", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" }]
+        : [];
       const nativeFixture = duplicatePluginState();
       ok(frame.request_id, {
         mcpServers: [...Object.entries(configured).map(([name, server]) => ({ name, ...status(server) })),
@@ -2580,6 +2668,25 @@ rl.on("line", (line) => {
       return;
     }
     const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
+    if (spokenRequest && prompt.includes("Push-to-talk conversation.") && prompt.includes("fixture build status")) {
+      beginHeldTurn(withMissionMcp(async request => {
+        const line = prompt.includes("second fixture") ? "The second build passed." : "The build passed.";
+        const written = "The fixture finished all four checks. The deployment log remains in the written report.";
+        const propose = async writtenAnswer => (await request("tools/call", { name: "spoken_reply", arguments: {
+          requestId: spokenRequest[1], kind: "information", final: true, takeaway: line, writtenAnswer,
+        } })).result;
+        if (prompt.includes("retry fixture")) {
+          const first = await propose(written);
+          if (!first?.isError || !first.content[0].text.includes("Supply a spoken summary once")) throw new Error("Missing recovery request");
+        }
+        const final = written + "\n\n<spoken>" + line + "</spoken>";
+        const result = await propose(final);
+        if (result?.isError) throw new Error("Conversation proposal failed");
+        const marker = result.content[0].text.match(/\[mission-control:final receipt=[^\]]+\]$/u)?.[0];
+        return marker ? final + "\n\n" + marker : final;
+      }), { stop_reason: "end_turn" });
+      return;
+    }
     if (spokenRequest && prompt.includes("fixture build status")) {
       const invitation = prompt.toLowerCase().includes("share your thoughts on the fixture build status");
       let line = "The build passed.";
@@ -2743,6 +2850,34 @@ rl.on("line", (line) => {
     // daemon's packet. Held open while the real tool waits on the operator's card.
     if (prompt.includes(CONFIGURE_COMMAND_MARKER)) {
       beginHeldTurn(runConfigureCommand(prompt));
+      return;
+    }
+
+    const stagePrDraftMatch = /E2E_STAGE_PR_DRAFT:([^\s]+)/.exec(prompt);
+    if (stagePrDraftMatch) {
+      const tag = stagePrDraftMatch[1];
+      beginHeldTurn(withMissionMcp(async (request) => {
+        const read = await request("tools/call", {
+          name: "get_pull_request_writing",
+          arguments: { version: 1, operation: "draft", repoSlot: "repo-01" },
+        });
+        const readText = read.result?.content?.map((part) => part.text).join("\n") ?? "";
+        const parsed = JSON.parse(readText);
+        const staged = await request("tools/call", {
+          name: "stage_pull_request_draft",
+          arguments: {
+            version: 1,
+            repoSlot: "repo-01",
+            digest: parsed.writing.digest,
+            candidate: {
+              title: `fix(e2e): PR draft (${tag})`,
+              body: `## Summary\n\nDraft marker: ${tag}\n`,
+            },
+          },
+        });
+        const stagedText = staged.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(staged.error ?? staged);
+        return `Staged PR draft (${tag}): ${stagedText}`;
+      }));
       return;
     }
 

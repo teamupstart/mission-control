@@ -13,7 +13,7 @@ import type { AgentType } from "./types.ts";
 import { LLM_RUNNER_IDS } from "./llm.ts";
 import type { LlmRunnerId } from "./llm.ts";
 
-/** The context-window budget for a model with no size hint (standard Claude). */
+/** Conservative context budget for an unknown model with no size hint. */
 export const DEFAULT_CONTEXT_WINDOW = 200_000;
 /** At or above this, a model is a "long context" (1M) variant. */
 export const LONG_CONTEXT_THRESHOLD = 1_000_000;
@@ -402,34 +402,30 @@ export function parseContextWindowSize(id: string | null | undefined): {
   size: number;
   longContext: boolean;
 } {
-  const size = windowFromId(id) ?? defaultWindowForModel(id);
-  return { size, longContext: size >= LONG_CONTEXT_THRESHOLD };
+  const size = defaultWindowForModel(id);
+  return { size, longContext: isLongContext(size) };
 }
 
 /**
- * The context window a model runs at when its id carries no explicit size marker.
- * Claude Code enables 1M by default for Fable 5+, Opus 4.6+, and Sonnet 4.6+,
- * but the transcript records the bare id with any context marker stripped. Those
- * models would otherwise read as the 200k default and their context% would be
- * ~5x too high. Keep the version boundary explicit: Opus/Sonnet 4.5 and Haiku
- * 4.5 are 200k models, while a delimited `[1m]` marker above still wins for any
- * model that was launched on an explicit long-context variant.
+ * Fallback when only a model id is available, as in Inspector. A family default
+ * estimates context capacity. A provider's actual runtime window takes precedence,
+ * even when smaller (for example, a Codex rollout for Terra).
  */
 export function defaultWindowForModel(id: string | null | undefined): number {
   if (!id) return DEFAULT_CONTEXT_WINDOW;
-  const lower = coreModelId(id).toLowerCase();
-  if (/^gemini-(?:2\.5|3(?:\.\d+)?|4(?:\.\d+)?)\b/.test(lower)) {
-    return 1_048_576;
-  }
-  const m = /^claude-(fable|opus|sonnet)-(\d+)(?:-(\d+))?/i.exec(lower);
-  if (!m) return DEFAULT_CONTEXT_WINDOW;
-  const family = m[1]!.toLowerCase();
-  const major = Number(m[2]);
-  const minor = Number(m[3] ?? 0);
-  if (family === "fable" && major >= 5) return LONG_CONTEXT_THRESHOLD;
-  if ((family === "opus" || family === "sonnet") && (major > 4 || (major === 4 && minor >= 6))) {
+  const explicit = windowFromId(id);
+  if (explicit !== null) return explicit;
+
+  const core = coreModelId(id.trim()).toLowerCase();
+  // Match the family immediately after the version, never a substring like "solar".
+  if (/^gpt-(?:\d+(?:\.\d+)*-)?(?:terra|sol|astra)(?:-|$)/.test(core)) return LONG_CONTEXT_THRESHOLD;
+  if (/^(?:anthropic\.)?claude(?:-|$)/.test(core) || /^(?:opus|sonnet|haiku|fable)$/.test(core)) {
     return LONG_CONTEXT_THRESHOLD;
   }
+
+  // The boundary after 2.5 admits patch versions such as 2.5.1 but excludes 2.50.
+  const geminiMajor = /^gemini-(\d+)\b/.exec(core)?.[1];
+  if (/^gemini-2\.5\b/.test(core) || Number(geminiMajor) >= 3) return 1_048_576;
   return DEFAULT_CONTEXT_WINDOW;
 }
 
@@ -449,15 +445,9 @@ export function isLongContext(size: number | null | undefined): boolean {
 }
 
 /**
- * The real context window for a session, reconciling an id-inferred size with the
- * tokens actually observed in context. Claude's transcript records the bare model
- * id (`claude-opus-4-8`) with the `[1m]` long-context marker stripped, so a 1M
- * session would otherwise read as the 200k default and its context% would be
- * ~5x too high (and clamped to 100% once usage passes 200k). But you can't fit
- * more tokens than the window holds: an observed count above a tier is proof the
- * real window is at least the next tier up. Returns the smallest standard tier
- * that both covers `observedTokens` and is at least `idSize` - never an
- * underestimate. Falls back to the raw count if usage somehow exceeds every tier.
+ * Raise an inferred window when observed usage proves it too small. For example,
+ * an unknown model starts at 200k, but a transcript with 490k tokens in context
+ * puts it in the 1M tier. Use the raw count if usage exceeds every tier.
  */
 export function effectiveContextWindow(
   idSize: number,

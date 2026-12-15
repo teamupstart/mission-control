@@ -18,11 +18,11 @@ Mission Control's product reference is organized by feature below.
 - [Recurring missions](recurring-missions.md)
 - [Multi-agent ensembles](ensembles.md)
 - [Residents](residents.md): long-running agents launched from resident profiles.
-- [Copilot](copilot.md): Mission Control's built-in guide, its generated knowledge digest, its docs lookup tools and the always-on system resident that runs it, behind the `copilot` preview.
+- [Copilot](copilot.md): Mission Control's built-in guide, its generated knowledge digest, its docs lookup tools and the always-on system resident that runs it, on by default behind the `copilot` flag.
 - [Pipelines (external SDLC engines)](pipelines.md)
 - [Archives](archives.md)
 - [Attention, alerts, and away mode](attention-and-alerts.md)
-- [Achievements](achievements.md): the built-in catalogue, levels, tracking and backfill, behind the `achievements` preview.
+- [Achievements](achievements.md): the built-in catalogue, levels, tracking and backfill, on by default behind the `achievements` flag.
 - [Outcome ledger](outcome-ledger.md): one recorded learning outcome per finished task, its read-only routes and the contract headless mode reads, behind the `outcome-ledger` preview.
 - [The Library and the Line](library-and-line.md)
 - [Workflows, Personas, and session actions](workflows.md)

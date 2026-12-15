@@ -1628,7 +1628,13 @@ function claudeMcpOptions(opts: SdkLaunchOptions): Pick<ClaudeSdkQueryOptions, "
   // No prototype, so every server name - whatever a configuration used - is an own entry.
   const servers: Record<string, unknown> = Object.create(null);
   if (opts.mcp) {
-    servers[opts.mcp.serverName] = { type: "stdio", command: opts.mcp.command, args: opts.mcp.args, env: opts.mcp.env };
+    servers[opts.mcp.serverName] = {
+      type: "stdio", command: opts.mcp.command, args: opts.mcp.args, env: opts.mcp.env,
+      // A system resident keeps tool search so its connectors load on demand, which would defer
+      // its own Mission tools too. They stay in the prompt instead: a wake turn refuses every
+      // tool but Mission Control's own, ToolSearch included, and still has to reach them.
+      ...(opts.builtinTools ? { alwaysLoad: true } : {}),
+    };
   }
   if (opts.residentMcp) for (const entry of opts.residentMcp.forStart()) servers[entry.name] = claudeResidentServer(entry);
   const listed = Object.keys(servers).length > 0 ? { mcpServers: servers } : {};
@@ -2086,7 +2092,9 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         allowedTools: askChannel.allowedTools,
         disallowedTools: askChannel.disallowedTools,
         // A system resident keeps only the built-ins it was launched with (`builtinTools`), so
-        // Bash, file edits, web fetches, subagents and skills are not offered to it at all.
+        // Bash, file edits, web fetches, subagents and skills are not offered to it at all. The
+        // list carries ToolSearch: without it Claude Code turns tool search off and sends every
+        // connector's full definition on every request.
         // Spread conditionally so every other session's options object is what it always was.
         ...(opts.builtinTools ? { tools: [...opts.builtinTools] } : {}),
         // The secondary worktrees of a multi-repo task. Spread conditionally so an

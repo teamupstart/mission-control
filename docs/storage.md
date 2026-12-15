@@ -41,7 +41,7 @@ when that plan deletes nothing. The categories are `STORAGE_CATEGORIES` in
 | Archives | `archives/`, `scouts/` | Not cleaned here |
 | Everything else | whatever no category names | Not cleaned here |
 
-While the [Leftover checkouts preview](worktrees-and-checks.md#leftover-checkouts-preview) is on,
+While [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) is on, as it is by default,
 the **Disposable and check worktrees** row's Reclaimable column reads what the leftover folders
 nothing owns take up, such as `1.2 GiB in 14 leftovers`, "at least" while some are still being
 measured, "No removable leftovers" when every listed one is held back, such as one in an unknown

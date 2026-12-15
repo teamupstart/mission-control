@@ -40,6 +40,11 @@ async function captureState(page: Page, state: string, target = page.getByRole("
 
 test("repository access is opt-in and survives reload for custom and built-in reviewers", async ({ dashboard, daemon }) => {
   const api = dashboard.request;
+  // The flag is on by default. Start from an operator's explicit off, to show the control and the
+  // grant route follow it, then switch it on as that operator would.
+  expect((await api.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "persona-repository-access", enabled: false },
+  })).ok()).toBe(true);
   const created = await api.post(`${daemon.baseURL}/api/personas`, {
     data: { name: "Checkout reviewer", guidanceMarkdown: "Read the submitted change." },
   });
@@ -146,6 +151,7 @@ const scenarios = [
   { title: "a read-enabled persona blocks after Claude rejects its login", provider: "claude", marker: "E2E_INSPECTOR_REJECT_LOGIN" },
   { title: "a read-enabled persona blocks after Codex rejects its login", provider: "codex", marker: "E2E_INSPECTOR_REJECT_LOGIN" },
   { title: "provider token exhaustion blocks the read-enabled review immediately", provider: "claude", marker: "E2E_REPOSITORY_QUOTA" },
+  { title: "with Workflow Persona model fallback on by default, a Claude usage limit continues the read-enabled review on Codex", provider: "claude", marker: "E2E_REPOSITORY_QUOTA_FALLBACK" },
   { title: "a historical omitted grant uses ordinary prompt review without a capture or query", provider: "claude", marker: "E2E_PASS_VERDICT" },
 ] as const;
 
@@ -190,6 +196,13 @@ for (const { title, provider, marker } of scenarios) {
     expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
       data: { kind: "flag", id: "persona-repository-access", enabled: true },
     })).ok()).toBe(true);
+    if (marker === "E2E_REPOSITORY_QUOTA") {
+      // Workflow Persona model fallback is on by default and would continue this review on Codex.
+      // The scenario is the block an operator who switched it off gets.
+      expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+        data: { kind: "flag", id: "workflow-persona-model-fallback", enabled: false },
+      })).ok()).toBe(true);
+    }
     const persona = await post("/api/personas", {
       name: "Repository reviewer", guidanceMarkdown: guidance, ...(marker === "E2E_PASS_VERDICT" ? {} : { repositoryAccess: "read" }), runner: "claude",
     });
@@ -336,6 +349,17 @@ for (const { title, provider, marker } of scenarios) {
         "SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_started'",
       ).get(calls[0].id));
       expect(started).toBeTruthy();
+      return;
+    }
+    if (marker === "E2E_REPOSITORY_QUOTA_FALLBACK") {
+      // No choice stored for the fallback: the default-on flag moves the refused Claude review to Codex.
+      const flags = await (await dashboard.request.get(daemon.baseURL + "/api/feature-flags")).json() as { config: { overrides: Record<string, boolean> } };
+      expect(Object.hasOwn(flags.config.overrides, "workflow-persona-model-fallback")).toBe(false);
+      await expect.poll(async () => (await detail()).run.currentPhase, { timeout: 60_000 }).toBe("complete");
+      const result = await detail();
+      const reviews = result.llmCalls.filter((call: { purpose: string }) => call.purpose === "persona_review");
+      expect(reviews.map((call: { runner: string }) => call.runner)).toEqual(["claude", "codex"]);
+      expect(reviews[0]).toMatchObject({ runner: "claude", state: "failed" });
       return;
     }
     if (marker === "E2E_REPOSITORY_QUOTA") {
@@ -563,3 +587,30 @@ for (const { title, provider, marker } of scenarios) {
     }
   });
 }
+
+test("an untouched install offers the repository access control, and every Persona still starts with no access", async ({ dashboard, daemon }) => {
+  const api = dashboard.request;
+  // Default-on, with no flag choice stored for it: the control shows, and the flag grants nothing by itself.
+  const flags = await (await api.get(daemon.baseURL + "/api/feature-flags")).json() as { config: { overrides: Record<string, boolean> } };
+  expect(Object.hasOwn(flags.config.overrides, "persona-repository-access")).toBe(false);
+  const created = await api.post(daemon.baseURL + "/api/personas", {
+    data: { name: "Default reviewer", guidanceMarkdown: "Read the submitted change." },
+  });
+  expect(created.ok()).toBe(true);
+  expect((await created.json()).repositoryAccess).toBe("none");
+  await dashboard.goto(daemon.baseURL + "/#/library/personas");
+  const rail = dashboard.getByRole("complementary", { name: "Persona library" });
+  const personas = await (await api.get(daemon.baseURL + "/api/personas")).json() as { name: string; builtin: boolean; repositoryAccess: string }[];
+  expect(personas.filter(row => row.builtin && row.repositoryAccess !== "none")).toEqual([]);
+  for (const name of ["Default reviewer", personas.find(row => row.builtin)!.name]) {
+    await rail.getByRole("button", { name: new RegExp(name) }).first().click();
+    await expect(dashboard.getByRole("combobox", { name: "Repository access" })).toHaveValue("none");
+  }
+  if (process.env.MC_E2E_EVIDENCE) {
+    const directory = artifactsDir("persona-repository-access");
+    mkdirSync(directory, { recursive: true });
+    await rail.getByRole("button", { name: /Default reviewer/ }).first().click();
+    await dashboard.mouse.move(0, 0);
+    await dashboard.screenshot({ path: join(directory, "untouched-install-access-control.png") });
+  }
+});

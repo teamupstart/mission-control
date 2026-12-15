@@ -442,11 +442,15 @@ test("secondary worktrees reach the driver as additionalDirectories, and only wh
 });
 
 test("a launch's built-in tool list reaches the driver as tools, and an ordinary launch keeps the default set", async () => {
-  // A system resident (Copilot) launches with no built-ins: `tools: []` compiles to `--tools ""`,
-  // which removes Bash, file edits, web fetches, subagents and skills from the model.
+  // A system resident (Copilot) launches with tool search alone: `--tools ToolSearch` removes Bash,
+  // file edits, web fetches, subagents and skills from the model, and keeps its connectors deferred.
   const system = fakeDeps();
-  await claudeSdkSpec(system.deps).launch(launchOpts({ builtinTools: [] }));
-  assert.deepEqual((await system.started).options.tools, []);
+  await claudeSdkSpec(system.deps).launch(launchOpts({ builtinTools: ["ToolSearch"] }));
+  const systemOptions = (await system.started).options;
+  assert.deepEqual(systemOptions.tools, ["ToolSearch"]);
+  // Its own Mission tools stay in the prompt rather than behind tool search, which a wake refuses.
+  const systemMission = systemOptions.mcpServers?.["mission-control"] as { alwaysLoad?: boolean } | undefined;
+  assert.equal(systemMission?.alwaysLoad, true);
 
   const named = fakeDeps();
   await claudeSdkSpec(named.deps).launch(launchOpts({ builtinTools: ["Read"] }));
@@ -455,7 +459,11 @@ test("a launch's built-in tool list reaches the driver as tools, and an ordinary
   // Absent, not empty, on every other launch: an empty list would strip every session's tools.
   const plain = fakeDeps();
   await claudeSdkSpec(plain.deps).launch(launchOpts());
-  assert.equal("tools" in (await plain.started).options, false);
+  const plainOptions = (await plain.started).options;
+  assert.equal("tools" in plainOptions, false);
+  const plainMission = plainOptions.mcpServers?.["mission-control"] as Record<string, unknown> | undefined;
+  assert.ok(plainMission);
+  assert.equal("alwaysLoad" in plainMission, false);
 });
 
 test("a session skill folder rides additionalDirectories after the worktrees, and nothing changes without one", async () => {

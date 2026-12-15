@@ -10,6 +10,7 @@ import {
 } from "../src/server/foreman/queue-apply.ts";
 import type { QueueActions } from "../src/server/foreman/queue-apply.ts";
 import { SEND_ATTEMPT_CAP } from "../src/server/foreman/queue-machine.ts";
+import { reportBucket } from "../src/shared/session.ts";
 import type { QueueConfig } from "../src/server/foreman/queue-machine.ts";
 import type { ForemanConfig } from "../src/shared/protocol.ts";
 import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
@@ -522,6 +523,25 @@ test("the guard refuses when the session left for needs-you", async () => {
   const r = await queueSendStillValid(mkFake({ session: blocked, items: [item] }), obs, CFG, NOW);
   assert.equal(r.ok, false);
   assert.match(r.ok === false ? r.why : "", /needs you/);
+});
+
+test("the guard refuses a send chosen before the operator snoozed the session's plan form", async () => {
+  // The send was chosen on a session with nothing outstanding. While it was being verified the
+  // operator chose Remind me later on its filed plan form: the session is idle and not
+  // needs-you (a snoozed form is in neither count), but its plan is unapproved, so nothing may be
+  // typed into it.
+  const session = mkSession();
+  const item = mkItem();
+  const obs = observe(session, item);
+  const snoozed = mkSession({ lastActivity: session.lastActivity, pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 1 });
+  assert.equal(reportBucket(snoozed, [snoozed]), "idle", "the bucket alone would let the send through");
+  const held = await queueSendStillValid(mkFake({ session: snoozed, items: [item] }), obs, CFG, NOW);
+  assert.equal(held.ok, false);
+  assert.match(held.ok === false ? held.why : "", /needs you/);
+
+  // Control: the same fresh session without the snooze passes, so the refusal is the snooze's.
+  const unheld = mkSession({ lastActivity: session.lastActivity, pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 0 });
+  assert.equal((await queueSendStillValid(mkFake({ session: unheld, items: [item] }), obs, CFG, NOW)).ok, true);
 });
 
 test("the guard refuses when the pane was recreated under the same session", async () => {

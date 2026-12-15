@@ -648,7 +648,7 @@ export class SdkSupervisor {
     using _operation = liveRun.track();
     liveRun.assertCanStart();
     const extraDirs = (input.extraDirs ?? []).map((path) => canonicalWorktreePath(resolve(input.cwd, path)));
-    using reservation = reserveWorktreeUse([input.cwd, ...extraDirs]);
+    using reservation = reserveWorktreeUse([input.cwd], extraDirs);
     if (!reservation) throw new Error("automatic cleanup currently owns this checkout");
     if (this.shuttingDown) throw new Error("the SDK supervisor is shutting down");
     const spec = sdkFor(input.agent);
@@ -1941,7 +1941,7 @@ export class SdkSupervisor {
     // Older task-backed rows reconstruct the launch grants once and record them on adoption.
     const extraDirs = row.extraDirs ?? (task?.extraRepos ?? [])
       .flatMap((entry) => entry.worktreePath ? [entry.worktreePath] : []);
-    using reservation = reserveWorktreeUse([row.cwd, ...extraDirs]);
+    using reservation = reserveWorktreeUse([row.cwd], extraDirs);
     if (!reservation) throw new ResumeDeferred("automatic cleanup currently owns this checkout");
     if (!row.agent) throw new Error("its harness is not one this build knows");
     const agent = row.agent;

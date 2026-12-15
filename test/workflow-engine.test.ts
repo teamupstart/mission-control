@@ -1207,7 +1207,11 @@ test("enabling workflow fallback resumes both quota-stopped judges at their exis
   t.after(() => engine.stop());
   engine.activateSubmission(submissionId);
   engine.start();
-  await waitFor(() => store.latestAttemptForNode(submissionId, "p2")?.state === "cancelled");
+  // Either judge can exhaust its quota first. The other is cancelled once the run is blocked.
+  await waitFor(() => {
+    const states = ["p1", "p2"].map(id => store.latestAttemptForNode(submissionId, id)?.state);
+    return states.includes("error") && states.includes("cancelled");
+  });
   assert.equal(store.getRun(runId)?.status, "blocked");
   preview(true);
   await waitFor(() => store.getRun(runId)?.status === "completed");
@@ -6282,7 +6286,7 @@ for (const timing of ["before initial dispatch", "before provider retry", "durin
       assert.equal(openDb().prepare("SELECT id FROM workflow_repository_workloads WHERE attempt_id=?").get(attempt.id), undefined);
       assert.equal(attempt.state, "error");
       assert.equal(attempt.attempt, timing === "before provider retry" ? 2 : 1);
-      assert.match(attempt.error ?? "", /Persona repository access preview is off/);
+      assert.match(attempt.error ?? "", /Persona repository access is turned off in Settings > Feature flags/);
       assert.deepEqual(store.listReceipts(submissionId).map(receipt => receipt.edgeId), ["s-p"]);
     } finally {
       await engine.stop();

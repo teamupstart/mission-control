@@ -101,12 +101,12 @@ export function ReportCard({
   /** Injectable so a render test can own the clock. */
   now?: number;
   /**
-   * Dismiss, under the `inbox-title-bar` preview: remove this report, and every later version that
+   * Dismiss, under the `inbox-title-bar` flag: remove this report, and every later version that
    * replaces it, from the inbox without marking it read. Absent draws no Dismiss.
    */
   onDismiss?: () => void;
   /**
-   * Under the `inbox-title-bar` preview a mute silences notifications only, and a muted author's
+   * Under the `inbox-title-bar` flag a mute silences notifications only, and a muted author's
    * reports stay listed, so the Mute copy says that instead.
    */
   mutesNotifyOnly?: boolean;

@@ -37,6 +37,7 @@ export const DAEMON_PROTOCOL_CAPABILITIES = {
    * the capability tells a daemon that omits it on purpose from one too old to send it.
    */
   inboxFigures: "inbox-figures",
+  workflowEvidenceReplacements: "workflow-evidence-replacements-v1",
 } as const;
 
 export type DaemonProtocolCapability =

@@ -1,5 +1,7 @@
 import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { retainedArchiveDependencies } from "./ignored-sweep.ts";
+import { retainedArchiveDependencies, verifyResetKeepsPaths } from "./ignored-sweep.ts";
+import { leaseResetPreservation, pathsCoveredByPreservation } from "./lease-output.ts";
+import { cleanupEnvCopies, isLeaseEnvPath } from "./lease-env.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,7 +22,7 @@ export function ignoredSweepMode(): "off" | "report-only" | "enforce" {
 }
 
 /**
- * Whether native pool slots keep only their prepared layer between leases. Read once at the
+ * Whether native pool slots keep their prepared layer and saved paths between leases. Read at the
  * start of each acquire, return and reconcile operation, never cached across operations. While
  * it is on it takes precedence over `ignoredSweepMode()` for native slots only: the sweep, its
  * evidence batches, its report-only mode and the Go scan do not run on them. Disposable Git
@@ -51,9 +53,20 @@ export function holdsOnlyNativeLeases(task: Task): boolean {
   return held.length > 0 && held.every((ref) => ref.provider === "mission");
 }
 
-export interface NativeReturnTarget { sha: string; preservePaths: readonly string[] }
+export interface NativeReturnTarget {
+  sha: string;
+  preservePaths?: readonly string[];
+  leaseOwned?: true;
+  /** Paths from the exact active lease. Null means an older lease lacks an ownership record. */
+  envCopies?: readonly string[] | null;
+}
 
-export interface NativeReturnRetention extends NativeReturnTarget { omittedPaths: readonly string[] }
+export interface NativeReturnRetention extends NativeReturnTarget {
+  /** Saved dependencies that must survive checkout and cleanup. */
+  omittedPaths: readonly string[];
+  /** Only the verified untracked copies skipped by this archive. envCopies retains the full ownership record. */
+  omittedEnvCopies: readonly string[];
+}
 
 export type NativeLocalWork =
   /** Something about the slot's content cannot be archived faithfully, so it is held. */
@@ -61,9 +74,19 @@ export type NativeLocalWork =
   /** Local files requiring an archive, with their digests, sorted by path. */
   | { kind: "files"; files: LocalOnlyFile[]; retainedUnder?: NativeReturnRetention };
 
+async function retainedDependencies(path: string, target: NativeReturnTarget, ordinary: string[]) {
+  if (!ordinary.length || !target.preservePaths) return new Set<string>();
+  if (!target.leaseOwned) return retainedArchiveDependencies(path, target.sha, target.preservePaths, ordinary);
+
+  const { protectedPaths } = await leaseResetPreservation(path, target.preservePaths, target.envCopies ?? []);
+  const retained = pathsCoveredByPreservation(ordinary, protectedPaths);
+  if (retained.size) await verifyResetKeepsPaths(path, target.sha, protectedPaths, "a saved preservation path");
+  return retained;
+}
+
 /**
- * Hash local work for archive. The preview exempts only untracked install paths verified
- * to survive the specified return target. Tracked edits still belong to the archive.
+ * Hash local work for archive. Skip verified lease env copies and untracked dependencies
+ * verified to survive the specified return target.
  *
  * Ignored files are not read: the pool manager owns their preservation at reset. A file Git reports as deleted needs no
  * entry, because the commit still holds its content. Everything that cannot be copied as an
@@ -78,20 +101,35 @@ export async function collectNativeLocalWork(path: string, returnTarget?: () => 
   if (!answered(status) || status.stderr || (status.stdout && !status.stdout.endsWith("\0"))) return held("the slot's working tree could not be read");
   const files: LocalOnlyFile[] = [];
   const records = status.stdout.split("\0").filter(Boolean);
+  const ordinary = records.filter(record => record.startsWith("?? ")).map(record => record.slice(3));
   let retained = new Set<string>();
+  let recordedCopies = new Set<string>();
   let retainedUnder: NativeReturnRetention | undefined;
-  if (returnTarget) {
-    const ordinary = records.filter(record => record.startsWith("?? ")).map(record => record.slice(3));
-    if (ordinary.length) {
-      try {
-        const target = await returnTarget();
-        if (target) {
-          retained = await retainedArchiveDependencies(path, target.sha, target.preservePaths, ordinary);
-          if (retained.size) retainedUnder = { ...target, omittedPaths: [...retained] };
+  if (returnTarget && (ordinary.length || records.some(record => isLeaseEnvPath(record.slice(3))))) {
+    try {
+      const target = await returnTarget();
+      if (target) {
+        if (target.envCopies === null && ordinary.some(isLeaseEnvPath)) {
+          return held("the older lease holds untracked env files with unknown ownership");
         }
-      } catch {
-        return held("the pool could not verify which untracked dependencies survive return");
+        recordedCopies = new Set(target.envCopies ?? []);
+        const candidates = ordinary.filter(relative => recordedCopies.has(relative));
+        let omittedEnvCopies: string[] = [];
+        if (candidates.length) {
+          const verified = await cleanupEnvCopies(path, candidates, "observe");
+          if (verified.failed.length || verified.copies.length !== candidates.length) {
+            return held("the pool could not verify the lease's untracked env copies");
+          }
+          // Ownership authorizes guarded removal, never replacement by forced checkout.
+          await verifyResetKeepsPaths(path, target.sha, verified.copies, "a recorded env copy omitted from the archive");
+          omittedEnvCopies = verified.copies;
+        }
+        // Only saved dependencies must also survive the subsequent lease cleanup.
+        retained = await retainedDependencies(path, target, ordinary.filter(relative => !recordedCopies.has(relative)));
+        if (retained.size || omittedEnvCopies.length) retainedUnder = { ...target, omittedPaths: [...retained], omittedEnvCopies };
       }
+    } catch {
+      return held("the pool could not verify the slot's retention plan");
     }
   }
   for (const record of records) {
@@ -101,11 +139,12 @@ export async function collectNativeLocalWork(path: string, returnTarget?: () => 
     // `run` decodes stdout as UTF-8. A name that did not survive carries U+FFFD, and a lossy name
     // could name a different file, so it is refused rather than approximated.
     if (relative.includes("�")) return held("the slot holds a path that is not representable as text");
-    if (code === "??" && retained.has(relative)) continue;
+    if (code === "??" && (retained.has(relative) || recordedCopies.has(relative))) continue;
     if (code.includes("U") || code === "AA" || code === "DD") return held("the slot has unresolved merge conflicts");
     const [index, tree] = [code[0], code[1]];
     // Staged for removal, or deleted on disk only: the commit still holds the content.
     if ((index === "D" && tree === " ") || (index === " " && tree === "D")) continue;
+    if (recordedCopies.has(relative)) return held("a recorded env copy has tracked or staged changes that need review");
     // The archive reads the working-tree file, and the reset discards the index. Staged content
     // that is not also what is on disk (staged and then edited, or staged and then deleted) is in
     // neither the commit nor the archive, so it would be lost.

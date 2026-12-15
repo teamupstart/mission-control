@@ -393,7 +393,7 @@ test("on Claude through the Agent SDK: thinking disabled, the system prompt repl
   assert.ok(seen.outputFormat, "the schema is enforced by the provider");
 });
 
-test("cancelling a voice job waiting for a slot prevents it from starting a provider", async (t) => {
+test("cancellation or withdrawing consent while queued prevents a voice job from starting a provider", async (t) => {
   let calls = 0;
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -415,9 +415,12 @@ test("cancelling a voice job waiting for a slot prevents it from starting a prov
   const inFlight = Promise.all([run(), run()]);
   const card = new AbortController();
   const queued = run(card.signal);
+  let allowed = true;
+  const revoked = runVoiceRoutingJob([QUESTION], { runner: "claude", timeoutMs: 10_000, routingAllowed: () => allowed });
   card.abort();
+  allowed = false;
   release();
-  await Promise.all([inFlight, assert.rejects(queued, { name: "AbortError" })]);
+  await Promise.all([inFlight, assert.rejects(queued, { name: "AbortError" }), assert.rejects(revoked, /model routing is off/)]);
   assert.equal(calls, 2);
 });
 

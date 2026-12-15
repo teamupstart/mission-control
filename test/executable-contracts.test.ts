@@ -194,6 +194,7 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "the same Git reads literal object ids through a private batch wrapper" },
   ],
   "src/server/workflows/persona-workload/git.ts": [
+    { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "bounded streaming inventory in the same isolated Git view" },
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "injected locator-resolved Git reads closed argv against a verified sparse view through a private bare wrapper" },
   ],
   "src/server/workflows/persona-workload/node-runtime.ts": [

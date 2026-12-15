@@ -6,6 +6,7 @@ import { after, beforeEach, test } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { ReviewItem, Session } from "../src/shared/types.ts";
 import type { SessionIntentRead } from "../src/shared/intent.ts";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { INTENT_PROPOSAL_DECISION } from "../src/shared/intent.ts";
 import { INTENT_MAX } from "../src/shared/protocol.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -57,8 +58,9 @@ bindIntentNoticeOutbox({ submitIntentNotice: (_id, text) => (sent.push(text), { 
 const setFlag = (id: string, enabled: boolean) =>
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
 beforeEach(() => {
-  setFlag("editable-intent", true);
-  setFlag("headless-mode", true);
+  // Return to the shipped default after any test that disabled the flag.
+  db.setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: false, overrides: { "headless-mode": true } });
+  flags.reloadFeatureFlags();
   sent.length = 0;
 });
 

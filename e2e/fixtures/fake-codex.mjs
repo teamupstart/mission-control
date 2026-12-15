@@ -340,6 +340,30 @@ function codexWorkflowAnswer(prompt) {
   return "E2E Codex Mock";
 }
 
+/**
+ * `codex login status`, which the daemon runs before a resident launch on Codex. With the spec's
+ * `codex-logged-out` marker in the record dir it answers as the real CLI does when signed out.
+ * Without it the fake keeps its old answer (an unexpected-arguments failure below), which the
+ * daemon reads as "cannot tell" and never as signed out, so no other spec changes.
+ */
+if (process.argv[2] === "login" && process.argv[3] === "status"
+    && recordDir !== undefined && existsSync(join(recordDir, "codex-logged-out"))) {
+  process.stderr.write("Not logged in\n");
+  process.exit(1);
+}
+
+// One opt-in private form fallback. All other specs keep the usual failed probe.
+if (existsSync(join(homedir(), "form-fallback"))) {
+  if (process.argv[2] === "login" && process.argv[3] === "status") {
+    process.stdout.write("Logged in using ChatGPT\n");
+    process.exit(0);
+  }
+  if (process.argv.slice(2).join(" ") === "debug models --bundled") {
+    process.stdout.write(JSON.stringify({ models: [{ slug: "gpt-6-luna" }] }));
+    process.exit(0);
+  }
+}
+
 /** The workflow provider path is `codex exec --image ... -`, not the live app-server wire. */
 if (process.argv[2] === "exec") {
   await new Promise((done) => {
@@ -351,8 +375,21 @@ if (process.argv[2] === "exec") {
     }
     const chunks = [];
     process.stdin.on("data", (chunk) => chunks.push(chunk));
-    process.stdin.on("end", () => {
+    process.stdin.on("end", async () => {
       const prompt = Buffer.concat(chunks).toString("utf8");
+      if (prompt.includes("fallback fixture") && existsSync(join(homedir(), "form-fallback"))) {
+        writeFileSync(join(homedir(), "form-codex-turn"), prompt);
+        while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
+        const text = JSON.stringify({ set: { intent: "Old draft", labels: "auth" }, unsure: [],
+          submitIntent: { wants: false, confidence: 0 } });
+        for (const frame of [{ type: "thread.started", thread_id: THREAD_ID },
+          { type: "item.completed", item: { type: "agent_message", text } },
+          { type: "turn.completed", usage: { input_tokens: 12, output_tokens: 7 } }]) {
+          process.stdout.write(JSON.stringify(frame) + "\n");
+        }
+        done();
+        return;
+      }
       const manifest = workflowImageManifest(prompt);
       const observed = imagePaths.map((path) => {
         const bytes = readFileSync(path);

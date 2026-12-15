@@ -242,6 +242,7 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   // restricted-only spread above), pause or resume it, or archive it.
   "set_schedule_enabled",
   "archive_schedule",
+  "withdraw_question",
 ] as const satisfies readonly (MissionMcpTool | `${MissionMcpTool}:${string}`)[];
 
 /**
@@ -262,6 +263,7 @@ export const COPILOT_ACT_TOOLS = [
   "update_schedule",
   "set_schedule_enabled",
   "archive_schedule",
+  "withdraw_question",
 ] as const satisfies readonly (typeof COPILOT_MISSION_MCP_TOOLS)[number][];
 
 /**

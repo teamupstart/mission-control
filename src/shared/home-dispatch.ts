@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
+import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
 import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
@@ -260,6 +261,91 @@ export const HomeDispatchStageSchema = z.object({
 });
 export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;
 
+/**
+ * A `request_plan_decisions` review whose decisions are all single-choice, as the pane walks it:
+ * the review's whole body (its proposed text and evidence, never a summary), and each decision with
+ * the options' own ids and labels. `revisionHash` names exactly this version of it, and an answer
+ * for any other version is refused.
+ */
+const HomeDispatchDecisionFormSchema = z.object({
+  revisionHash: z.string(),
+  body: z.string(),
+  decisions: z.array(z.object({
+    id: Text,
+    question: z.string(),
+    options: z.array(z.object({ id: Text, label: z.string(), detail: z.string().optional() })),
+    /** The decision takes the person's own words, alone or beside an option. */
+    allowsText: z.boolean(),
+  })),
+});
+export type HomeDispatchDecisionForm = z.infer<typeof HomeDispatchDecisionFormSchema>;
+
+/**
+ * One recovery fix a blocked workflow run offers, as the dashboard words it (the label,
+ * explanation and confirmation come from `recoveryChoicesFor`, never from a copy). `requestId` is
+ * the identity the daemon offered: a client runs a fix by sending back its `id` and `requestId`,
+ * and nothing else names it. `runnable` is false for a move only the dashboard can perform, with
+ * the plain-English `reason`.
+ */
+export const HomeDispatchFixSchema = z.object({
+  id: Text,
+  /** Absent for a fix only the dashboard can run, which has nothing to send. */
+  requestId: Text.optional(),
+  role: z.enum(["primary", "alternative"]),
+  label: Text,
+  explanation: z.string(),
+  confirmation: z.object({
+    title: z.string(),
+    body: z.string(),
+    confirmLabel: z.string(),
+    confirmHint: z.string(),
+    danger: z.boolean().optional(),
+    /** The exact phrase the person must type before the fix runs. */
+    requirePhrase: z.string().optional(),
+  }).nullable(),
+  runnable: z.boolean(),
+  reason: z.string().optional(),
+  /** A grant fix only: the rounds it adds by default, and the range a client may ask for. */
+  grant: z.object({ suggested: Count, min: Count, max: Count }).optional(),
+});
+export type HomeDispatchFix = z.infer<typeof HomeDispatchFixSchema>;
+
+/**
+ * Why a fix request was refused. `stale` is its own code on purpose: the run moved on since the
+ * offer was read (another stop, or it was fixed elsewhere), so a client re-reads the inbox
+ * instead of reporting a failure.
+ */
+export const HOME_DISPATCH_FIX_REFUSALS = [
+  "stale", "not_offered", "dashboard_only", "outside_repository", "bad_count", "phrase_required", "refused",
+] as const;
+export type HomeDispatchFixRefusal = (typeof HOME_DISPATCH_FIX_REFUSALS)[number];
+
+/** `POST /dispatch/workflow-fixes`: run one fix the inbox offered. The count is a grant's only option. */
+export const HomeDispatchFixRequestSchema = z.object({
+  ...HomeDispatchCallerSchema.shape,
+  taskId: Text,
+  runId: Text,
+  fixId: Text,
+  requestId: Text,
+  /** Read as a count only for a grant. Validated by the route so a bad one gets a plain reason. */
+  rounds: z.unknown().optional(),
+  confirmPhrase: z.string().optional(),
+});
+export type HomeDispatchFixRequest = z.infer<typeof HomeDispatchFixRequestSchema>;
+
+export const HomeDispatchFixResultSchema = z.object({
+  ok: z.literal(true),
+  fixId: Text,
+  runId: Text,
+  /** True when this request had already run: nothing was applied a second time. */
+  idempotent: z.boolean(),
+  /** The rounds a grant added, as recorded by the first request. */
+  rounds: Count.optional(),
+  status: z.enum(WORKFLOW_RUN_STATUSES),
+  phase: z.string().nullable(),
+});
+export type HomeDispatchFixResult = z.infer<typeof HomeDispatchFixResultSchema>;
+
 export const HomeDispatchInboxItemSchema = z.object({
   taskId: Text,
   title: z.string(),
@@ -330,7 +416,51 @@ export const HomeDispatchInboxItemSchema = z.object({
       state: z.enum(["passed", "running", "failed", "pending"]),
     })),
     blockedReason: z.string().nullable(),
+    /**
+     * The run's repair rounds, counted as the dashboard counts them. Present only while headless mode
+     * is on. The pane draws these and does no round arithmetic of its own. `actionable` is true when
+     * the budget is spent and the card has a fix the operator can run.
+     */
+    rounds: z.object({
+      used: Count,
+      allowed: Count,
+      left: Count,
+      spent: z.boolean(),
+      actionable: z.boolean(),
+    }).optional(),
     reviewers: z.array(HomeDispatchReviewerSchema),
+    /**
+     * The run's id and the fixes it offers, present only while headless mode is on and the run is
+     * blocked on the operator with something to run or to read. Optional and additive.
+     */
+    runId: Text.optional(),
+    fixes: z.array(HomeDispatchFixSchema).optional(),
+  }).optional(),
+  /**
+   * The workflow bound to the task now, while it has no run of its own yet (headless mode only). It
+   * is what the card describes in place of `run`, and it is not something the operator owes.
+   */
+  workflow: z.object({
+    workflowId: Text,
+    slug: z.string(),
+    version: Count,
+    state: z.literal("waiting"),
+  }).optional(),
+  /**
+   * What became of the workflow this task had before its current one: one level, only while the
+   * current workflow waits or runs and the task is unfinished (headless mode only). `outcome` is
+   * `replaced` only for a run a rebind cancelled; a run that ended before that was recorded keeps its
+   * plain status. `checks` are the run's final check results.
+   */
+  history: z.object({
+    slug: z.string(),
+    version: Count,
+    outcome: z.enum(["completed", "failed", "cancelled", "replaced"]),
+    round: Count.nullable(),
+    checks: z.array(z.object({
+      name: z.string(),
+      state: z.enum(["passed", "running", "failed", "pending"]),
+    })),
   }).optional(),
   pending: z.object({
     reviewId: Text,
@@ -343,6 +473,12 @@ export const HomeDispatchInboxItemSchema = z.object({
     link: z.string().optional(),
     dashboardOnly: z.boolean(),
     decisions: Count.optional(),
+    /**
+     * A multi-decision form the pane can answer in place, one decision at a time (`answer_decisions`).
+     * `dashboardOnly` stays true beside it, so a mod that predates this field keeps showing the link
+     * to the dashboard; a mod that reads it answers here instead. Absent for every other request.
+     */
+    form: HomeDispatchDecisionFormSchema.optional(),
   }).optional(),
   resident: z.object({ runId: Text, name: z.string() }).optional(),
   /**
@@ -351,6 +487,14 @@ export const HomeDispatchInboxItemSchema = z.object({
    * carries no field. Built from `currentShaping(task)` in `src/shared/shaping.ts`.
    */
   shaping: z.object({ state: z.string(), summary: z.string() }).optional(),
+  /**
+   * A retro worth running for this task, present only when the daemon's offer rule says so
+   * (`retroOfferReasons`, the rule behind the dashboard's Run retro button): the pull request is
+   * clean and the work was steered or resolved Inspector findings. `reasons` are the daemon's
+   * names; `because` the same reasons in plain words ("you steered it"). Absent otherwise, and
+   * once a retro has started. Optional and additive, so an older mod's parse ignores it.
+   */
+  retro: z.object({ reasons: z.array(z.string()), because: z.array(z.string()) }).optional(),
 });
 export type HomeDispatchInboxItem = z.infer<typeof HomeDispatchInboxItemSchema>;
 
@@ -400,7 +544,16 @@ export const HomeDispatchInboxQuerySchema = z.object({
 
 export const HOME_DISPATCH_ANSWER_ACTIONS = [
   "answer", "approve_plan", "request_changes", "approve_review", "reject_review", "chat_first",
+  "answer_decisions", "dismiss_decisions",
 ] as const;
+
+/** One decision's answer inside `answer_decisions`: an option's id, the person's own words, or both. */
+const HomeDispatchDecisionAnswerSchema = z.object({
+  decisionId: Text,
+  option: z.string().optional(),
+  text: z.string().optional(),
+});
+export type HomeDispatchDecisionAnswer = z.infer<typeof HomeDispatchDecisionAnswerSchema>;
 
 const AnswerTarget = { taskId: Text, reviewId: Text } as const;
 const AnswerCaller = { ...HomeDispatchCallerSchema.shape, fromForm: z.boolean().optional() } as const;
@@ -419,6 +572,10 @@ export const HomeDispatchAnswerRequestSchema = z.discriminatedUnion("action", [
     revisionHash: Text, text: z.string().optional() }),
   z.object({ action: z.literal("reject_review"), ...AnswerTarget, ...AnswerCaller, text: z.string().optional() }),
   z.object({ action: z.literal("chat_first"), ...AnswerTarget, ...AnswerCaller }),
+  // Every decision of a form at once, for the version the person read (`pending.form.revisionHash`).
+  z.object({ action: z.literal("answer_decisions"), ...AnswerTarget, ...AnswerCaller,
+    revisionHash: Text, answers: z.array(HomeDispatchDecisionAnswerSchema).min(1).max(PLAN_DECISION_LIMITS.decisions) }),
+  z.object({ action: z.literal("dismiss_decisions"), ...AnswerTarget, ...AnswerCaller, revisionHash: Text }),
 ]);
 export type HomeDispatchAnswerRequest = z.infer<typeof HomeDispatchAnswerRequestSchema>;
 
@@ -525,6 +682,12 @@ export const HomeDispatchConfirmResultSchema = z.object({
   choice: z.enum(HOME_DISPATCH_CONFIRM_CHOICES),
   taskId: z.string().nullable(),
   started: z.boolean(),
+  /**
+   * The worker's session id, set only when the task started and its launch has bound a session (the confirm waits briefly for it). It is what
+   * `GET /dispatch/workers/{workerSessionId}/launch-context` is read by, and the one place a home
+   * session learns it. Absent for a backlog or refused start, and from an older daemon.
+   */
+  workerSessionId: z.string().min(1).optional(),
 });
 export type HomeDispatchConfirmResult = z.infer<typeof HomeDispatchConfirmResultSchema>;
 
@@ -845,6 +1008,9 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/answers", owner: "P4" },
   { method: "GET", path: "/dispatch/config", owner: "P4" },
   { method: "POST", path: "/dispatch/dispatch-options", owner: "P5" },
+  { method: "POST", path: "/dispatch/launcher/repos", owner: "P5" },
+  { method: "POST", path: "/dispatch/launcher/choices", owner: "P5" },
+  { method: "POST", path: "/dispatch/launcher/trust", owner: "P5" },
   { method: "POST", path: "/dispatch/drafts", owner: "P5" },
   { method: "POST", path: "/dispatch/drafts/:id", owner: "P5" },
   { method: "POST", path: "/dispatch/drafts/:id/confirm", owner: "P5" },
@@ -864,6 +1030,8 @@ export const HOME_DISPATCH_ROUTES = [
   // The same sections, for a worker named by its session id (what a headless dispatcher holds).
   { method: "GET", path: "/dispatch/workers/:workerSessionId/launch-context", owner: "P9" },
   { method: "POST", path: "/dispatch/tasks/:taskId/send", owner: "P9" },
+  // Start the task's retro: finds its worker and does what the dashboard's retro route does.
+  { method: "POST", path: "/dispatch/tasks/:taskId/retro", owner: "retro-in-headless" },
   // The editable intent's `mctl` door (docs/plans/editable-intent, phase 1).
   { method: "GET", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },
   { method: "POST", path: "/dispatch/tasks/:taskId/intent", owner: "editable-intent" },
@@ -871,4 +1039,104 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/intent-stop-asking", owner: "editable-intent" },
   // Phase 3: Apply to this run, for every run in progress of the task's conversation that is behind.
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
+  // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
+  { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
 ] as const;
+
+/* ---------------------------------------------------------------- step launcher facts */
+
+/**
+ * What the step launcher draws from, and checks trust with. The Repo step lists nearby
+ * repositories, the After work and Model/Effort steps list the kind's choices, and the trust
+ * route grants a repository or Live delivery. All three are read against the policy as it
+ * stands and never create a task: `POST /dispatch/run` still decides what a run accepts.
+ */
+
+export const HomeDispatchLauncherReposRequestSchema = z.object({ sessionId: Text, cwd: Text });
+export type HomeDispatchLauncherReposRequest = z.infer<typeof HomeDispatchLauncherReposRequestSchema>;
+
+/** One checkout the Repo step may offer. `refusal` is why the trusted-folders guard would never trust it. */
+export const HomeDispatchLauncherRepoSchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  /** Covered by the Workflows allowlist now. */
+  trusted: z.boolean(),
+  /** The guard's sentence when the folder can never be trusted, else null. A refused folder is never trusted. */
+  refusal: z.string().nullable(),
+});
+export type HomeDispatchLauncherRepo = z.infer<typeof HomeDispatchLauncherRepoSchema>;
+
+export const HomeDispatchLauncherReposResponseSchema = z.object({
+  /** The repository holding the working directory, listed first and preselected; null outside one. */
+  current: HomeDispatchLauncherRepoSchema.nullable(),
+  /** Sibling checkouts of the current repository's parent folder, or the repositories directly inside the folder. */
+  nearby: z.array(HomeDispatchLauncherRepoSchema),
+  /** True when more checkouts exist than the cap lists. */
+  truncated: z.boolean(),
+});
+export type HomeDispatchLauncherReposResponse = z.infer<typeof HomeDispatchLauncherReposResponseSchema>;
+
+export const HomeDispatchLauncherChoicesRequestSchema = z.object({ sessionId: Text, kind: z.enum(TASK_KINDS) });
+export type HomeDispatchLauncherChoicesRequest = z.infer<typeof HomeDispatchLauncherChoicesRequestSchema>;
+
+export const HomeDispatchLauncherModelSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  /** The Effort levels `POST /dispatch/run` accepts with this model, in picker order. Empty: none. */
+  efforts: z.array(z.string()),
+  /** The level a run uses when none is named, or null when the harness decides. */
+  defaultEffort: z.string().nullable(),
+});
+
+export const HomeDispatchLauncherAgentSchema = z.object({
+  value: z.enum(AGENT_TYPES),
+  label: z.string(),
+  /** The catalog id this agent launches on when no model is named, or null when the harness decides. */
+  defaultModel: z.string().nullable(),
+  /** Levels for the harness's own default model, when `defaultModel` is not one of `models`. */
+  defaultEfforts: z.array(z.string()),
+  defaultEffort: z.string().nullable(),
+  models: z.array(HomeDispatchLauncherModelSchema),
+});
+
+export const HomeDispatchLauncherAfterWorkSchema = z.object({
+  /** The workflow id to send as `workflowId`; null is None. */
+  value: z.string().nullable(),
+  label: z.string(),
+  default: z.boolean(),
+  /** The workflow delivers Live, so the run needs Live delivery on and the repository trusted. */
+  needsLive: z.boolean(),
+});
+
+export const HomeDispatchLauncherChoicesResponseSchema = z.object({
+  kind: z.enum(TASK_KINDS),
+  kindLabel: z.string(),
+  /** False for a kind with no diff: it takes no After work and a run naming one is refused. */
+  afterWorkApplies: z.boolean(),
+  /** The choices with the default first. Empty when After work does not apply. */
+  afterWork: z.array(HomeDispatchLauncherAfterWorkSchema),
+  /** Agents that can run now, the kind's own first. */
+  agents: z.array(HomeDispatchLauncherAgentSchema),
+  /** Live delivery is on for the machine now. */
+  liveEnabled: z.boolean(),
+});
+export type HomeDispatchLauncherChoicesResponse = z.infer<typeof HomeDispatchLauncherChoicesResponseSchema>;
+
+/**
+ * One trust change. `grant-repo` adds the repository to the allowlist and never touches Live
+ * delivery; `enable-live` turns Live delivery on and changes nothing else. They are separate
+ * requests so a repository grant can never switch on a machine-wide setting.
+ */
+export const HomeDispatchLauncherTrustRequestSchema = z.discriminatedUnion("op", [
+  z.object({ ...HomeDispatchCallerSchema.shape, op: z.literal("grant-repo"), repo: Text }),
+  z.object({ ...HomeDispatchCallerSchema.shape, op: z.literal("enable-live") }),
+]);
+export type HomeDispatchLauncherTrustRequest = z.infer<typeof HomeDispatchLauncherTrustRequestSchema>;
+
+export const HomeDispatchLauncherTrustResponseSchema = z.object({
+  liveEnabled: z.boolean(),
+  repoTrusted: z.boolean().nullable(),
+  repoChanged: z.boolean(),
+  liveChanged: z.boolean(),
+});
+export type HomeDispatchLauncherTrustResponse = z.infer<typeof HomeDispatchLauncherTrustResponseSchema>;

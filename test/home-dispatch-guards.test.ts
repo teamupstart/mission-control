@@ -13,6 +13,7 @@ const {
   "POST /voice/listener/form-activity": formActivity,
   "POST /voice/listener/form-coverage": formCoverage,
   "POST /api/voice/forms": formExchange,
+  "PUT /api/voice/conversation": conversation,
   ...oracle
 } = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
@@ -45,13 +46,15 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/sessions/:id/end`).
   // `GET /dispatch/residents/profiles` and `POST /dispatch/residents/profiles/:id/launch` for `mctl resident ls` and `start`.
   // `GET /dispatch/workers/:workerSessionId/launch-context` for a headless dispatcher reading a worker's launch context.
-  assert.equal(dispatch.length, 34);
+  // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
+  assert.equal(dispatch.length, 39);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
-  // Pin the private capture and form routes so the historical digest still checks all other routes.
+  // Pin the capture, form and conversation routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
   assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
   assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
   assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
+  assert.equal(conversation, voiceDisabled, "PUT /api/voice/conversation");
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
   // `GET /api/tasks/:id/shaping`), the three flag-gated session control request routes
@@ -175,6 +178,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
   // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
   // schema error (no new route).
+  // Gemini Antigravity MCP trust appends `agy-mcp-trust` to POST /api/setup/install's and
+  // POST /api/setup/service's schema errors (no new route; gated by `gemini-integration`).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
   // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
@@ -223,18 +228,35 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `trusted-folders` off.
   // The Dispatch trust card adds GET and POST /api/trust/repositories, which answer 404 with
   // `trusted-folders` off.
+  // The Trust pane's grant changes add POST /api/trust/grants, which answers 404 with
+  // `trusted-folders` off.
+  // Trust's Mark seen adds POST /api/trust/folders/arrivals/seen, which answers 404 with
+  // `trusted-folders` off.
+  // The Trusted folders Setup offer adds GET and POST /api/trust/folders/offer, which answer 404
+  // with `trusted-folders` off.
   // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
   // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
+  // Automatic worktree cleanup adds GET /api/worktrees/automatic-cleanup/held, which answers 404
+  // with `automatic-worktree-cleanup` off, and POST /api/worktrees/automatic-cleanup/{run,held/:id/restore},
+  // which refuse a request that is not a trusted loopback JSON request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 609);
+  assert.equal(others.length, 615);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
   // dialog's confirm button, which answers 404 for an unknown session.
   // The automation spend validator now lists voice:form-fill among its accepted roles.
   // GET /api/health reports the daemon's live-run state (unbounded by default).
+  // `copilot` and `achievements` are on by default, so their routes answer in the default build
+  // instead of 404 (no route added or removed).
+  // The oracle pins Voice off for stable listener state. GET /api/feature-flags reflects that
+  // override. The default-on spoken replies flag exposes the two speaker routes and /mcp/spoken-reply.
+  // `trusted-folders` is on by default too, so the trust routes answer in the default build
+  // instead of 404, beside the two offer routes it adds.
+  // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
+  // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "2e79883b054c0f533e6aee9b5a79dd084ba5aba9a7c92bda87f92d36e987638e");
+    "29ad26e770893b3d57d439290730ae35d5a261508c1f98dc1dbe8c996e86c1d5");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -22,9 +22,12 @@ interface WorkflowPublishResponse extends WorkflowWriteResponse {
 
 type WorkflowEditableSnapshot = Pick<
   WorkflowDefinition,
-  "name" | "description" | "draft" | "completionPolicy" | "bindingDefaults"
+  "name" | "description" | "draft" | "completionPolicy" | "bindingDefaults" | "evidenceReadinessPolicy"
 >;
 
+export type WorkflowPatch = Partial<WorkflowEditableSnapshot>;
+
+// Use the same fields for change detection, undo/redo and the PATCH payload.
 export function workflowEditableSnapshot(
   workflow: WorkflowDefinition,
 ): WorkflowEditableSnapshot {
@@ -34,6 +37,7 @@ export function workflowEditableSnapshot(
     draft: workflow.draft,
     completionPolicy: workflow.completionPolicy,
     bindingDefaults: workflow.bindingDefaults,
+    evidenceReadinessPolicy: workflow.evidenceReadinessPolicy,
   };
 }
 
@@ -150,7 +154,7 @@ export interface WorkflowDraftState {
   conflict: WorkflowSummary | null;
   error: string | null;
   current: () => WorkflowDefinition | null;
-  update: (patch: Partial<Pick<WorkflowDefinition, "name" | "description" | "draft" | "completionPolicy" | "bindingDefaults">>) => void;
+  update: (patch: WorkflowPatch) => void;
   saveNow: () => Promise<boolean>;
   reload: () => Promise<void>;
   publish: () => Promise<WorkflowVersion | null>;
@@ -292,7 +296,7 @@ export function useWorkflowDraft(
     if (action === "reload") void reload();
   }, [dirty, reload, saving, savingRoundLimit, streamedSummary]);
 
-  const update = useCallback((patch: Partial<Pick<WorkflowDefinition, "name" | "description" | "draft" | "completionPolicy" | "bindingDefaults">>): void => {
+  const update = useCallback((patch: WorkflowPatch): void => {
     const current = workflowRef.current;
     if (!current) return;
     const next = { ...current, ...patch };
@@ -354,11 +358,7 @@ export function useWorkflowDraft(
             method: "PATCH",
             body: JSON.stringify({
               expectedDraftRevision: submitted.draftRevision,
-              name: submitted.name,
-              description: submitted.description,
-              draft: submitted.draft,
-              completionPolicy: submitted.completionPolicy,
-              bindingDefaults: submitted.bindingDefaults,
+              ...workflowEditableSnapshot(submitted),
             }),
           });
           const refreshHistory = workflowPublishMetadataChanged(submitted, response.workflow);
@@ -449,7 +449,7 @@ export function useWorkflowDraft(
           // `manual` workflow - every shipped built-in before version 7 - into one that
           // resubmits its own repair rounds.
           resumptionPolicy: current.resumptionPolicy,
-          // Phase 1 duplicates always remain advisory and cannot publish enforcement.
+          // Copies start advisory. Their owners can opt in on the new draft.
           evidenceReadinessPolicy: "off",
           bindingDefaults: current.bindingDefaults,
         }),

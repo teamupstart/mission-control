@@ -380,17 +380,12 @@ test("the login picker announces voice practice, and keeps it owed while voice i
   assert.equal(pendingTourAnnouncement(recordTourAnnouncements(recorded, on), on), null);
 });
 
-test("the startup picker waits for the flags only when the one tour owed needs a preview", () => {
+test("the startup picker waits for saved flags while a gated announcement is owed", () => {
   assert.deepEqual(PREVIEW_TOURS, ["voice-practice"]);
-  const offered = availableTourEntries({ voice: false }).map((entry) => entry.id);
-  // Residents is owed and offered whatever the flags say: decide at once, as before.
-  assert.equal(announcementAwaitsFlags([], offered, PREVIEW_TOURS), false);
-  // Only voice practice is owed, and voice may yet turn out to be on: wait for the snapshot.
-  assert.equal(announcementAwaitsFlags(["residents"], offered, PREVIEW_TOURS), true);
-  // Once the catalog offers it, it is simply owed.
-  assert.equal(announcementAwaitsFlags(["residents"], [...offered, "voice-practice"], PREVIEW_TOURS), false);
-  // A fresh profile owes nothing, so nothing waits.
-  assert.equal(announcementAwaitsFlags([...ANNOUNCED_TOURS], offered, PREVIEW_TOURS), false);
+  assert.equal(announcementAwaitsFlags([], PREVIEW_TOURS), true, "Voice can change which of two tours is featured");
+  assert.equal(announcementAwaitsFlags(["residents"], PREVIEW_TOURS), true, "Voice can change whether the picker opens");
+  assert.equal(announcementAwaitsFlags(["voice-practice"], PREVIEW_TOURS), false, "only residents is owed");
+  assert.equal(announcementAwaitsFlags([...ANNOUNCED_TOURS], PREVIEW_TOURS), false, "a fresh profile owes nothing");
 });
 
 test("every practice line says what it is, and a mode names a listening mode, so the page never reads the wording", () => {

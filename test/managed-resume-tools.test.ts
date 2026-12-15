@@ -21,9 +21,7 @@ const { prepareTerminalResume, managedResumeRoot, RESUME_GUARD_CHECK_TIMEOUT_MS 
 const { resumeContext } = await import("../src/server/resume-context.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { closeDb, openDb } = await import("../src/server/db.ts");
-const { MISSION_MCP_TOOLS, missionMcpVocabulary, verifyMissionMcpTools } = await import("../src/server/mission-mcp.ts");
-// With editable-intent off, as here, a resume pre-approves the vocabulary without the intent tools.
-const PREVIEW_OFF_TOOLS = missionMcpVocabulary(false);
+const { MISSION_MCP_TOOLS, verifyMissionMcpTools } = await import("../src/server/mission-mcp.ts");
 const { HARNESSES } = await import("../src/server/harness/index.ts");
 const { claimResumeLease, completeResumeLease, createResumeLease, beginResumeLaunch, readResumeLease,
   resumeLeaseRoot, resumeLeaseStatus, revokeResumeLease, reconcileResumeLeases, RESUME_START_MS } = await import("../src/server/terminal/resume-lease.ts");
@@ -92,7 +90,7 @@ test("Claude config is private, isolated and actually serves the required MCP pr
   ]);
   try {
     assert.notEqual(a.stateHome, b.stateHome);
-    assert.deepEqual(a.requiredTools, [...PREVIEW_OFF_TOOLS]);
+    assert.deepEqual(a.requiredTools, [...MISSION_MCP_TOOLS]);
     const config = a.argv[a.argv.indexOf("--mcp-config") + 1]!;
     assert.ok(config.startsWith(a.stateHome + "/"));
     assert.equal(lstatSync(config).mode & 0o077, 0);
@@ -101,7 +99,7 @@ test("Claude config is private, isolated and actually serves the required MCP pr
     assert.equal(parsed.env.MISSION_SESSION_ID, undefined);
     assert.equal(parsed.env.TMUX_PANE, undefined);
     assert.deepEqual(a.argv.flatMap((arg, index) => arg === "--allowed-tools" ? [a.argv[index + 1]] : []),
-      [PREVIEW_OFF_TOOLS.map((tool) => `mcp__mission-control__${tool}`).join(",")]);
+      [MISSION_MCP_TOOLS.map((tool) => `mcp__mission-control__${tool}`).join(",")]);
     assert.deepEqual(a.argv.flatMap((arg, index) => arg === "--add-dir" ? [a.argv[index + 1]] : []),
       [attachedCheckout]);
     assert.ok(!a.argv.includes("--append-system-prompt"));
@@ -269,7 +267,7 @@ test("Pi prepares a native resume through a verified installed extension", async
       assert.deepEqual(prepared.argv, [process.execPath, "--session", nativeId]);
       assert.equal(prepared.descriptor, null, "Pi uses its installed extension instead of MCP-client registration");
       assert.equal(prepared.instrumented, true);
-      assert.deepEqual(prepared.requiredTools, [...PREVIEW_OFF_TOOLS]);
+      assert.deepEqual(prepared.requiredTools, [...MISSION_MCP_TOOLS]);
       const launch = JSON.parse(readFileSync(join(prepared.stateHome, "launch.json"), "utf8"));
       assert.deepEqual(launch.argv, prepared.argv);
       assert.equal(launch.env.MISSION_HOME, prepared.stateHome);

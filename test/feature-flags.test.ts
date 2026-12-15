@@ -8,7 +8,13 @@ import {
   FeatureFlagIntentSchema, FeatureFlagsConfigSchema, resolveFeatureFlag, resolveFeatureFlags,
   type FeatureFlagDefinition, type FeatureFlagIntent, type FeatureFlagsConfig,
 } from "../src/shared/feature-flags.ts";
-import { VOICE_FLAG } from "../src/shared/voice.ts";
+import { ENTERPRISE_PACKAGES_FLAG } from "../src/shared/enterprise-packages.ts";
+import {
+  VOICE_CARD_FILL_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_FORM_FILL_FLAG, VOICE_PREFIX_RECOVERY_FLAG,
+} from "../src/shared/voice.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "../src/shared/voice-replies.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "../src/shared/voice-custom-words.ts";
 
 // The previews made permanent by deleting their gates. Each id is a tombstone: a stored choice
 // under it enables nothing, a write under it is refused, and the next write drops it.
@@ -31,11 +37,13 @@ function apply(config: FeatureFlagsConfig, intent: FeatureFlagIntent) {
   return result.config;
 }
 
-test("Enable all includes workflow Persona fallback and respects an explicit off choice", () => {
+test("workflow Persona fallback is on by default and respects an explicit off choice, with or without Enable all", () => {
   const flag = "workflow-persona-model-fallback";
-  assert.equal(resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS), false);
+  assert.equal(resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS), true);
   assert.equal(resolveFeatureFlag(flag, { enableAll: true, overrides: {} }), true);
-  assert.equal(resolveFeatureFlag(flag, { enableAll: true, overrides: { [flag]: false } }), false);
+  for (const enableAll of [false, true]) {
+    assert.equal(resolveFeatureFlag(flag, { enableAll, overrides: { [flag]: false } }), false);
+  }
 });
 
 test("session-scoped skills default on and preserve an explicit opt-out", () => {
@@ -46,6 +54,74 @@ test("session-scoped skills default on and preserve an explicit opt-out", () => 
     assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false);
   }
 });
+
+/** An untouched install gets a default-on flag, and an explicit off stays off with or without Enable all. */
+function assertDefaultOn(id: string): void {
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === id)?.stage, "default-on");
+  assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), true, "an install that never chose gets it");
+  for (const enableAll of [false, true]) {
+    assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false, "an explicit off stays off");
+    assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: true } }), true);
+  }
+}
+
+test("Achievements default on and keep an explicit off", () => {
+  assertDefaultOn(registry.ACHIEVEMENTS_FLAG_ID);
+});
+
+test("Copilot defaults on and keeps an explicit off", () => {
+  assertDefaultOn(registry.COPILOT_FLAG_ID);
+});
+
+test("Guided tours in Setup default on and keep an explicit off", () => {
+  assertDefaultOn(registry.SETUP_TOURS_FLAG_ID);
+});
+
+test("Lease-owned slot state defaults on and keeps an explicit off", () => {
+  assertDefaultOn(registry.LEASE_OWNED_SLOT_STATE_FLAG_ID);
+});
+
+test("Editable intent defaults on independently of the Relayed Goal amendments preview", () => {
+  assertDefaultOn(registry.EDITABLE_INTENT_FLAG_ID);
+  const relay = registry.RELAYED_GOAL_FLAG;
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === relay)?.stage, "preview");
+  assert.equal(resolveFeatureFlag(relay, FEATURE_FLAGS_DEFAULTS), false);
+  const config = { enableAll: true, overrides: { [registry.EDITABLE_INTENT_FLAG_ID]: false } };
+  assert.equal(resolveFeatureFlag(relay, config), true);
+  assert.equal(resolveFeatureFlag(registry.EDITABLE_INTENT_FLAG_ID, config), false);
+});
+
+test("Enterprise package recommendations stay a preview: off on an untouched install, on only when chosen", () => {
+  // The operator kept it a preview: its bundled catalog is Upstart's, and the repository is public.
+  const id = ENTERPRISE_PACKAGES_FLAG;
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === id)?.stage, "preview");
+  assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), false, "an install that never chose does not get it");
+  assert.equal(resolveFeatureFlag(id, { enableAll: false, overrides: { [id]: true } }), true);
+  assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: { [id]: false } }), false);
+});
+
+// Graduated together in December 2026: an untouched install gets each, an explicit off keeps it
+// off, and none of them is opt-in any more. See docs/feature-flags.md#five-previews-on-by-default.
+for (const id of [
+  "managed-session-completion", registry.LEASE_OWNED_SLOT_STATE_FLAG_ID, registry.LEFTOVER_CHECKOUTS_FLAG_ID,
+  registry.RESIDENT_CARD_NAMES_FLAG_ID, registry.RESIDENT_MODEL_FALLBACK_FLAG_ID,
+] as const) {
+  test(`${id} defaults on for an untouched install and an explicit off stays off`, () => {
+    const flag = (registry.FEATURE_FLAGS as readonly FeatureFlagDefinition[]).find((entry) => entry.id === id);
+    assert.equal(flag?.stage, "default-on");
+    assert.equal(flag?.optIn, undefined, "a default-on flag carries no opt-in marker");
+    assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), true, "no stored choice resolves on");
+    for (const enableAll of [false, true]) {
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false, "an explicit off wins");
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: {} }), true, "Enable all does not decide it");
+    }
+    assert.deepEqual(explicitlyDisabledFeatureFlags({ enableAll: false, overrides: { [id]: false } }).map((entry) => entry.id), [id]);
+    // Enable all with "Turn them on too" clears the stored off, as for every flag under Advanced.
+    const cleared = applyFeatureFlagIntent({ enableAll: false, overrides: { [id]: false } }, { kind: "master", enabled: true, enableDisabled: true });
+    assert.ok(cleared.ok);
+    assert.equal(resolveFeatureFlag(id, cleared.config), true);
+  });
+}
 
 test("resolution: explicit choice, stage, then master; unknown ids stay off", () => {
   for (const flag of definitions) for (const enableAll of [false, true]) {
@@ -95,15 +171,15 @@ test("the shipped Factory Droid preview requires explicit opt-in even under Enab
   assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: {} }), false);
   assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: { [id]: true } }), true);
 });
-test("the title-bar Inbox is an ordinary preview: Enable all, and so Alpha updates, turns it on", () => {
+test("the title-bar Inbox is default-on: an untouched install has it, and only a stored off turns it off", () => {
   const id = registry.INBOX_TITLE_BAR_FLAG_ID;
   const flag = registry.FEATURE_FLAGS.find((entry) => entry.id === id) as FeatureFlagDefinition | undefined;
-  assert.equal(flag?.stage, "preview", "not default-on: an install that is not on alpha starts with it off");
-  assert.equal(flag?.optIn, undefined, "no opt-in: Enable all reaches it like any other preview");
+  assert.equal(flag?.stage, "default-on", "an install that never chose starts with it on, on alpha or not");
+  assert.equal(flag?.optIn, undefined, "no opt-in");
   const resolve = (enableAll: boolean, stored?: boolean) =>
     resolveFeatureFlag(id, { enableAll, overrides: stored === undefined ? {} : { [id]: stored } });
   // Master off, master on, stored off, stored on.
-  assert.equal(resolve(false), false);
+  assert.equal(resolve(false), true, "no choice stored and Enable all off");
   assert.equal(resolve(true), true, "the alpha path: Enable all on and no choice stored");
   assert.equal(resolve(true, false), false, "an explicit off wins over Enable all");
   assert.equal(resolve(false, false), false);
@@ -194,7 +270,7 @@ test("schemas bound keys and entries while accepting future ids", () => {
 });
 test("shipped registry is data-only, well formed, and disjoint from append-only tombstones", () => {
   assert.deepEqual(Object.keys(registry).sort(), [
-    "ACHIEVEMENTS_FLAG_ID", "BACKGROUND_SERVICE_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "COPILOT_FLAG_ID", "EDITABLE_INTENT_FLAG_ID", "ENSEMBLE_LIVE_REVIEW_FLAG_ID", "FACTORY_DROID_PREVIEW_FLAG_ID", "FEATURE_FLAGS", "GEMINI_INTEGRATION_FLAG_ID", "HEADLESS_MODE_FLAG_ID", "INBOX_FILE_PREVIEWS_FLAG_ID", "INBOX_LAUNCH_FAILURES_FLAG_ID", "INBOX_TITLE_BAR_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LEASE_OWNED_SLOT_STATE_FLAG_ID", "LEFTOVER_CHECKOUTS_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "OUTCOME_LEDGER_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "POOLED_SWEEP_FLAG_ID", "PULL_REQUEST_WRITING_FLAG_ID", "RELAYED_GOAL_FLAG", "RESIDENT_CARD_NAMES_FLAG_ID", "RESIDENT_LOOP_SETTINGS_FLAG_ID", "RESIDENT_MODEL_FALLBACK_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSION_SCOPED_SKILLS_FLAG_ID", "SETUP_TOURS_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "TRUSTED_FOLDERS_FLAG_ID", "WORKFLOW_DECISION_RECORDING_FLAG", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID", "WORKFLOW_SESSION_RECOVERY_FLAG_ID",
+    "ACHIEVEMENTS_FLAG_ID", "AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID", "BACKGROUND_SERVICE_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "COPILOT_FLAG_ID", "EDITABLE_INTENT_FLAG_ID", "ENSEMBLE_LIVE_REVIEW_FLAG_ID", "FACTORY_DROID_PREVIEW_FLAG_ID", "FEATURE_FLAGS", "GEMINI_INTEGRATION_FLAG_ID", "HEADLESS_MODE_FLAG_ID", "INBOX_FILE_PREVIEWS_FLAG_ID", "INBOX_LAUNCH_FAILURES_FLAG_ID", "INBOX_TITLE_BAR_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LEASE_OWNED_SLOT_STATE_FLAG_ID", "LEFTOVER_CHECKOUTS_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "OUTCOME_LEDGER_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "POOLED_SWEEP_FLAG_ID", "PULL_REQUEST_WRITING_FLAG_ID", "RELAYED_GOAL_FLAG", "RESIDENT_CARD_NAMES_FLAG_ID", "RESIDENT_LOOP_SETTINGS_FLAG_ID", "RESIDENT_MODEL_FALLBACK_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSION_SCOPED_SKILLS_FLAG_ID", "SETUP_TOURS_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "TRUSTED_FOLDERS_FLAG_ID", "WORKFLOW_DECISION_RECORDING_FLAG", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID", "WORKFLOW_SESSION_RECOVERY_FLAG_ID",
   ]);
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.BUG_FIX_INSPECTOR_FLAG_ID)?.stage, "preview");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.LOCAL_INSPECTOR_FLAG_ID)?.stage, "preview");
@@ -226,11 +302,11 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
   });
   assert.equal(registry.SHAPER_SIGN_IN_FLAG_ID, "shaper-sign-in");
   assert.ok(ids.indexOf("shaper-sign-in") === ids.indexOf("task-shaping") + 1, "shaper sign-in sits beside task shaping");
-  // Voice addressing ships as a preview, off until the operator opts in.
+  // Voice addressing is default-on: on for an installation that never chose, off once switched off.
   const voice = flags.find((flag) => flag.id === VOICE_FLAG);
-  assert.equal(voice?.stage, "preview", "voice addressing ships as a preview");
+  assert.equal(voice?.stage, "default-on", "voice addressing is on by default");
   assert.equal(voice?.label, "Voice addressing");
-  assert.equal(resolveFeatureFlag(VOICE_FLAG, FEATURE_FLAGS_DEFAULTS, flags), false, "off by default");
+  assert.equal(resolveFeatureFlag(VOICE_FLAG, FEATURE_FLAGS_DEFAULTS, flags), true, "on by default");
   assert.equal(new Set(ids).size, ids.length);
   for (const flag of flags) {
     assert.match(flag.id, /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
@@ -282,4 +358,52 @@ test("Voice form fill requires its own on choice even with Enable all or cleared
     { kind: "master", enabled: true, enableDisabled: true });
   assert.ok(cleared.ok);
   assert.equal(resolveFeatureFlag(id, cleared.config), false);
+});
+
+// The nine voice flags the operator moved to default-on, each with the flags it needs. Voice form
+// fill is not among them: it stays an opt-in preview, the operator's consent to model providers.
+const VOICE_DEFAULT_ON: Record<string, readonly string[]> = {
+  [VOICE_FLAG]: [],
+  [VOICE_FIRST_PREVIEW_HOLD_FLAG]: [VOICE_FLAG],
+  [VOICE_PREFIX_RECOVERY_FLAG]: [VOICE_FLAG],
+  [VOICE_CARD_FILL_FLAG]: [VOICE_FLAG],
+  [VOICE_CUSTOM_WORDS_FLAG]: [VOICE_FLAG],
+  [VOICE_SPOKEN_REPLIES_FLAG]: [VOICE_FLAG],
+  [VOICE_INBOX_REPLIES_FLAG]: [VOICE_FLAG, VOICE_SPOKEN_REPLIES_FLAG],
+  [VOICE_SPEAKER_OVERLAY_FLAG]: [VOICE_FLAG, VOICE_SPOKEN_REPLIES_FLAG],
+  [VOICE_ANSWER_LENGTH_FLAG]: [VOICE_FLAG, VOICE_SPOKEN_REPLIES_FLAG],
+};
+
+test("an untouched install gets every graduated voice flag, and an explicit off stays off", () => {
+  for (const [id, needs] of Object.entries(VOICE_DEFAULT_ON)) {
+    const flag: FeatureFlagDefinition | undefined = registry.FEATURE_FLAGS.find((entry) => entry.id === id);
+    assert.equal(flag?.stage, "default-on", `${id} is default-on`);
+    assert.equal(flag?.optIn, undefined, `${id} is not opt-in`);
+    for (const need of needs) {
+      assert.equal(registry.FEATURE_FLAGS.find((entry) => entry.id === need)?.stage, "default-on",
+        `${id} needs ${need}, which must be on by default too`);
+    }
+    for (const enableAll of [false, true]) {
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: {} }), true, `${id} with no stored choice`);
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false, `${id} explicitly off`);
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: true } }), true, `${id} explicitly on`);
+    }
+    // Alpha updates is the master write without "Turn them on too": an explicit off survives it.
+    const alpha = applyFeatureFlagIntent({ enableAll: false, overrides: { [id]: false } }, { kind: "master", enabled: true });
+    assert.ok(alpha.ok);
+    assert.equal(resolveFeatureFlag(id, alpha.config), false, `${id} stays off through Alpha updates`);
+    // Turning Enable all off never turns a default-on flag off.
+    const masterOff = applyFeatureFlagIntent({ enableAll: true, overrides: {} }, { kind: "master", enabled: false });
+    assert.ok(masterOff.ok);
+    assert.equal(resolveFeatureFlag(id, masterOff.config), true, `${id} survives Enable all off`);
+  }
+  assert.deepEqual(explicitlyDisabledFeatureFlags({ enableAll: false, overrides: { [VOICE_FLAG]: false } }).map((flag) => flag.id),
+    [VOICE_FLAG], "an explicit voice off is listed for Enable all's Turn them on too");
+  assert.equal(resolveFeatureFlag(VOICE_FORM_FILL_FLAG, FEATURE_FLAGS_DEFAULTS), false, "voice form fill still needs its own choice");
+});
+
+test("a default-on flag is never opt-in: opt-in only says what Enable all does to a preview", () => {
+  const optInDefaults = registry.FEATURE_FLAGS.filter((flag) =>
+    flag.stage === "default-on" && (flag as FeatureFlagDefinition).optIn === true).map((flag) => flag.id);
+  assert.deepEqual(optInDefaults, [], "Settings would tell the operator Enable all leaves a flag off that is already on");
 });

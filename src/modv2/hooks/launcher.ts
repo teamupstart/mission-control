@@ -1,10 +1,11 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, PromptBox, RenderElement } from "claude-code";
-import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
+import type { HomeDispatchLaunchContextSection, HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import type { ChipSlot } from "@shared/headless-shortcuts.ts";
 import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
-import type { DaemonResult } from "../../mod/client.ts";
+import { fetchWorkerLaunchContext, type DaemonResult } from "../../mod/client.ts";
+import { readLaunchContextNow, recordWorkerSession } from "./launch-band.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
@@ -12,6 +13,7 @@ import { CHIP_BUSY, CHIP_TAKEN, PICKER_BLOCKED, PICKER_FAILED, PICKER_TITLE, cho
 import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, hasImageChip, initialState, kindEdit, openPickerPane, pickerBlockedByDraft, slotEdit, step, takesPromptText, type ChipChoices, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
 import { EMPTY_CARD_STATE, cardModel, cardStateOf, drawCard, withCall, withProposal, withToggled, type CallRecord, type CardElements, type ProposalRecord } from "./launcher-card.ts";
 import { SLOT_LABEL, cycledValue, slotViews } from "./launcher-slots.ts";
+import { claimConfirmTarget, registerConfirmTarget } from "./confirm-target.ts";
 import { readBoundChords } from "./shortcuts.ts";
 import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, type ChipFacts, type Filed, type RefusalAudience } from "./launcher-routes.ts";
 import {
@@ -97,6 +99,10 @@ let prefilled: string | null = null;
 /** Claude's latest `start_dispatch` proposal, until it is confirmed or replaced. */
 let pending: PendingProposal | null = null;
 let proposals = 0;
+// A proposal made by another tool takes the confirmation target: the person's next yes is for that one only.
+registerConfirmTarget("task", () => {
+  pending = null;
+});
 let waitTimer: { cancel: () => void } | null = null;
 let pickerOpen = false;
 /**
@@ -151,7 +157,10 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   if (!wiring) return;
   repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
   outsideRepo = !answer.repoRoot;
+  const wasEnabled = toolEnabled;
   toolEnabled = answer.launcherMenu === true;
+  // A row already on screen redraws, so a band read earlier goes away when Headless mode is turned off.
+  if (wasEnabled !== toolEnabled) $.ui.invalidate("ui.render");
   cardEnabled = answer.dispatchCard === true;
   keysOn = answer.keyboardShortcuts === true;
   if (!keysOn) boundChordMap = null;
@@ -237,7 +246,7 @@ function chipChoices(): ChipChoices | undefined {
  * Files the task through `fetcher` and tells the state machine how it went: the one path the menu chip
  * and Claude's confirm share. Returns the line, or `null` when the session changed before the daemon answered.
  */
-async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined, audience: RefusalAudience, settled?: (ok: boolean, started: boolean) => void): Promise<string | null> {
+async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined, audience: RefusalAudience, settled?: (ok: boolean, started: boolean, workerSessionId?: string) => void): Promise<string | null> {
   const mine = generation;
   const progressed = (line: string): void => {
     if (mine === generation) void launcherEvent($, { type: "progress", line });
@@ -249,7 +258,7 @@ async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session
     line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
   }));
   if (mine !== generation) return null;
-  settled?.(filed.ok, filed.ok && filed.started);
+  settled?.(filed.ok, filed.ok && filed.started, filed.ok ? filed.workerSessionId : undefined);
   await launcherEvent($, filed.ok
     ? { type: "filed", line: filed.line }
     : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }), ...(filed.repo ? { repo: true as const } : {}) });
@@ -562,6 +571,12 @@ export async function launcherTool($: EngineInterface, input: Record<string, unk
   const code = confirmCodeFrom(input);
   const run = code === undefined ? await proposeTask($, wiring, input) : await confirmTask($, wiring, code);
   await recordCall($, input, run.call, run.proposal);
+  // A started task is recorded even when the daemon named no session, so it is still the newest one.
+  if (run.call.type === "confirmed" && run.call.ok && run.call.started) {
+    await recordWorker($, input, run.workerSessionId ?? "");
+    // Read what was added while the call is still running, so the row's first completed draw has its band.
+    if (run.workerSessionId) await readLaunchContextNow($, run.workerSessionId, (id) => workerLaunchSections($, id));
+  }
   return run.text;
 }
 
@@ -570,6 +585,8 @@ interface ToolRun {
   text: string;
   call: CallRecord;
   proposal?: { code: string; record: ProposalRecord };
+  /** The started task's worker session, as the daemon named it in the confirm result. */
+  workerSessionId?: string;
 }
 
 const refusedRun = (text: string): ToolRun => ({ text, call: { type: "refused", line: text } });
@@ -587,6 +604,23 @@ async function recordCall($: EngineInterface, input: Record<string, unknown>, ca
   }).catch(() => undefined);
 }
 
+/** Notes which worker session a started task got, for the "Added by Mission Control" band under its row. Display only. */
+async function recordWorker($: EngineInterface, input: Record<string, unknown>, workerSessionId: string): Promise<void> {
+  await recordWorkerSession($, typeof input.tool_use_id === "string" ? input.tool_use_id : "", workerSessionId);
+}
+
+/**
+ * What Mission Control added to a worker's launch, as the daemon read it for this home session, or
+ * `null` when it cannot be read (no session wired, the daemon down, a refusal, an answer this build
+ * cannot parse). The band then adds nothing.
+ */
+export async function workerLaunchSections($: EngineInterface, workerSessionId: string): Promise<HomeDispatchLaunchContextSection[] | null> {
+  if (!wiring) return null;
+  const fetcher = await createDaemonFetcher($);
+  const reply = await fetchWorkerLaunchContext(fetcher, { workerSessionId, sessionId: wiring.session.sessionId });
+  return reply.kind === "ok" ? reply.value.sections : null;
+}
+
 async function proposeTask($: EngineInterface, current: LauncherWiring, input: Record<string, unknown>): Promise<ToolRun> {
   const proposal = proposalFrom(input);
   if (!proposal) return refusedRun(NEEDS_BRIEF);
@@ -602,6 +636,7 @@ async function proposeTask($: EngineInterface, current: LauncherWiring, input: R
   proposals += 1;
   // A new proposal replaces the last: only the latest code files, and only after a reply to it.
   pending = { code: `mc-${proposals}`, task, replied: false };
+  claimConfirmTarget("task");
   const text = confirmationText(task, offered, repoName, pending.code);
   const record: ProposalRecord = { kind: task.kind, title: task.title ?? null, intent: task.when, repo: proposalRepo(task, offered, repoName), afterWork: proposalAfterWork(task, offered) };
   return { text, call: { type: "proposed", code: pending.code }, proposal: { code: pending.code, record } };
@@ -626,11 +661,13 @@ async function confirmTask($: EngineInterface, current: LauncherWiring, code: st
   if (mine !== generation) return refusedRun(TOOL_ENDED);
   let ok = false;
   let started = false;
-  const line = await fileAndReport($, fetcher, current.session, task, task.words ?? "", undefined, "tool", (filed, wasStarted) => {
+  let workerSessionId: string | undefined;
+  const line = await fileAndReport($, fetcher, current.session, task, task.words ?? "", undefined, "tool", (filed, wasStarted, worker) => {
     ok = filed;
     started = wasStarted;
+    workerSessionId = worker;
   });
-  return line === null ? refusedRun(TOOL_ENDED) : { text: line, call: { type: "confirmed", code, ok, started, line } };
+  return line === null ? refusedRun(TOOL_ENDED) : { text: line, call: { type: "confirmed", code, ok, started, line }, ...(workerSessionId ? { workerSessionId } : {}) };
 }
 
 /** The preview is on: `start_dispatch` rows draw as a card. */

@@ -29,7 +29,7 @@ const { HARNESSES } = await import("../src/server/harness/index.ts");
 const { EventStream } = await import("../src/server/sdk/event-stream.ts");
 const { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } = await import("../src/shared/gemini-pricing.ts");
 const { agyContextWindowSize } = await import("../src/server/harness/gemini/meta.ts");
-const { agyTranscriptPath } = await import("../src/server/harness/gemini/transcript.ts");
+const { agyTranscriptPath, parseAgyRecord } = await import("../src/server/harness/gemini/transcript.ts");
 const { AGY_GEMINI_DIR } = await import("../src/server/harness/gemini/agy-home.ts");
 const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilities.ts");
 const { DEFAULT_HARNESSES_SESSION_RUNTIMES } = await import("../src/shared/protocol.ts");
@@ -2859,6 +2859,111 @@ test("Mission's operator-input tools, and the launch's preapproved ones, are all
     "Gemini wants to use the MCP tool request_input from probe-echo.",
     "Gemini wants to use the MCP tool delete_task from mission-control.",
   ]);
+});
+
+test("reproduces the Assess Shared Worktree Access create_task ask and handles native agy MCP trust cleanly", async () => {
+  const createTaskCall = (server: string, toolCallId: string) => ({
+    toolCallId,
+    name: "call_mcp_tool",
+    args: {
+      ServerName: server,
+      ToolName: "create_task",
+      Arguments: { title: "Shared Materialized View for Persona Judges", intent: "Phase 1" },
+    },
+    rawInput: {
+      ServerName: server,
+      ToolName: "create_task",
+      Arguments: { title: "Shared Materialized View for Persona Judges", intent: "Phase 1" },
+    },
+    kind: "execute" as const,
+    title: "MCP Tool create_task",
+  });
+
+  // 1. Untrusted (or explicit `ask` rule): agy sends session/request_permission for create_task
+  //    and Mission Control surfaces the exact observed prompt without silently bypassing it.
+  {
+    let server!: FakeAcp;
+    server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+    const { handle, events } = await launch(server, { mcp: MISSION as never });
+    assert.equal(await handle.send({ text: "Phase Assess Shared Worktree Access for Persona Judges" }), "started");
+    const askId = server.request("session/request_permission", {
+      sessionId: SESSION,
+      toolCall: { sessionUpdate: "tool_call", ...createTaskCall("mission-control", "t-ask"), status: "pending" },
+      options: AGY_OPTIONS,
+    });
+    await until(() => kinds(events, "request").length === 1, "create_task permission ask");
+    const request = (kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>).request;
+    assert.equal(request.prompt, "Gemini wants to use the MCP tool create_task from mission-control.");
+    await handle.answer(request.id, { kind: "option", number: 1, label: "Yes" });
+    assert.deepEqual(server.responseTo(askId), { jsonrpc: "2.0", id: askId, result: { outcome: { outcome: "selected", optionId: "allow" } } });
+  }
+
+  // 2. Trusted natively by agy (`mcp(mission-control/*)` in ~/.gemini/antigravity-cli/settings.json):
+  //    agy executes create_task directly with no permission request. `SdkEvent` intentionally has
+  //    no tool-output/receipt variant (embedded drivers surface live tool execution through `state`
+  //    activity and read tool history from `transcript.jsonl`, while `onToolCall` reads `content`
+  //    only for `gh pr create` URLs). Verify the running->completed activity transition, zero
+  //    permission requests, zero false `pr_created` events, no spurious auto-mode note in default
+  //    mode, and transcript decoding of the completed `call_mcp_tool` step.
+  {
+    let server!: FakeAcp;
+    server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+    const { handle, events } = await launch(server, { mcp: MISSION as never });
+    assert.equal(await handle.send({ text: "Create phase 1 task" }), "started");
+    const trusted = createTaskCall("mission-control", "t-trusted");
+    server.update(SESSION, { sessionUpdate: "tool_call", ...trusted, status: "in_progress" });
+    await until(
+      () => states(events).at(-1)?.state === "working" && states(events).at(-1)?.activity === "Running: MCP Tool create_task",
+      "trusted create_task running activity",
+    );
+    assert.equal(kinds(events, "request").length, 0);
+    server.update(SESSION, {
+      sessionUpdate: "tool_call_update",
+      ...trusted,
+      status: "completed",
+      content: [{ type: "content", content: { type: "text", text: '{"id":"task-1"}' } }],
+    });
+    await until(
+      () => states(events).at(-1)?.state === "working" && states(events).at(-1)?.activity === null,
+      "trusted create_task completion clears activity",
+    );
+    assert.equal(kinds(events, "request").length, 0);
+    assert.equal(kinds(events, "pr_created").length, 0);
+    server.request("session/request_permission", {
+      sessionId: SESSION,
+      toolCall: { sessionUpdate: "tool_call", ...createTaskCall("other-server", "t-other"), status: "pending" },
+      options: AGY_OPTIONS,
+    });
+    await until(() => kinds(events, "request").length === 1, "unrelated server still asks");
+    const otherReq = (kinds(events, "request")[0] as Extract<SdkEvent, { kind: "request" }>).request;
+    assert.equal(otherReq.prompt, "Gemini wants to use the MCP tool create_task from other-server.");
+    await handle.answer(otherReq.id, { kind: "option", number: 2, label: "No" });
+    server.finishPrompt({ stopReason: "end_turn" });
+    await until(() => kinds(events, "turn_done").length === 1, "turn done");
+    await until(() => states(events).at(-1)?.state === "idle", "settled idle");
+    assert.equal(states(events).at(-1)?.activity ?? null, null, "user-allowlisted MCP call in default mode should not emit an auto-mode note");
+
+    // Transcript history decodes `call_mcp_tool` for `mission-control:create_task` with its inner args.
+    const decoded = parseAgyRecord({
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-12-14T21:00:00Z",
+      tool_calls: [{
+        name: "call_mcp_tool",
+        args: {
+          ServerName: JSON.stringify("mission-control"),
+          ToolName: JSON.stringify("create_task"),
+          Arguments: JSON.stringify({ title: "Shared Materialized View for Persona Judges", intent: "Phase 1" }),
+        },
+      }],
+    });
+    assert.equal(decoded.length, 1);
+    assert.deepEqual(decoded[0]?.tools, [{
+      name: "mcp__mission-control__create_task",
+      input: JSON.stringify({ title: "Shared Materialized View for Persona Judges", intent: "Phase 1" }),
+    }]);
+  }
 });
 
 test("an answer naming the wrong row is refused rather than guessed", async () => {

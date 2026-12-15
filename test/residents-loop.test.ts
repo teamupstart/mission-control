@@ -1038,6 +1038,24 @@ for (const hold of [{ pendingReviews: 1 }, { state: "awaiting_input" as const },
   await t.waitFor(() => assert.equal(f.calls.length, 1));
 });
 
+test("a plan form the operator snoozed holds a resident's due wake, Resume and Run now, and releases them once it is answered", async t => {
+  const f = fixture(); const loop = f.loop(); await flush();
+  const due = f.run().nextWakeAt;
+  // Snoozed: in neither count, so the session is idle and not needs-you, but its plan is unapproved.
+  f.patch({ pendingReviews: 0, openQuestions: 0, snoozedPlanForms: 1, state: "idle" }); await flush();
+  assert.equal(f.run().loopState, "waiting", "held, not paused");
+  assert.equal(f.run().nextWakeAt, due, "the wake is kept for after the plan");
+  await loop.stop(); f.advance(400_000); const held = f.loop(); await flush();
+  assert.equal(f.calls.length, 0, "the overdue wake is not delivered while the plan is snoozed");
+  assert.throws(() => held.resume("run"), /request for you/, "Resume is refused");
+  assert.equal(await held.runNow("run"), "queued", "Run now waits behind the plan");
+  assert.equal(f.calls.length, 0);
+
+  // Answered (or back and answered): the count drops and the held wake goes out.
+  f.patch({ snoozedPlanForms: 0 });
+  await t.waitFor(() => assert.equal(f.calls.length, 1));
+});
+
 test("open message-mode questions never hold a resident's wakes, while a call-mode review still does (async-input)", async t => {
   const f = fixture(); const loop = f.loop(); await flush();
   assert.equal(f.session.task?.kind, "resident");

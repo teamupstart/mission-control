@@ -26,6 +26,8 @@ import type { ReportEntryControls } from "./lib/sessionReports.ts";
 import { clearReportDraft } from "./lib/reportDrafts.ts";
 import { ResidentNamesContext } from "./lib/agent-names.ts";
 import { LiveSessionsContext } from "./lib/inbox-subject.ts";
+import { voiceReviewEligible } from "@shared/voice-form-inbox.ts";
+import { useVoiceNavigation } from "./components/VoiceNavigation.tsx";
 import { useVoiceForms } from "./lib/voice-forms.ts";
 import { useVoiceOpenCards, VoiceAnswersContext } from "./lib/voice-open-cards.ts";
 import { VoiceHintsContext } from "./lib/agent-names.ts";
@@ -244,7 +246,7 @@ import { ResidentsDrawer, ResidentsEdgeTab, defaultResidentSelection, matchesRes
 import type { ResidentLoopFeedback } from "./residents/ResidentLoopControls.tsx";
 import { RESIDENT_LOOP_CONTROLS_LABEL, residentLoopActions, residentLoopSearchFields, residentMarkOnCall } from "./residents/loop-presentation.ts";
 import { RESIDENT_VISITOR_NOTE } from "./residents/ResidentVisitorCard.tsx";
-import { PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds } from "./lib/async-questions.ts";
+import { AttentionDismissalsContext, PausedResidentsContext, asQuestionAgent, pausedResidentSessionIds, selectSessionModalReviews } from "./lib/async-questions.ts";
 import { useResidentLaunches } from "./residents/useResidentLaunches.ts";
 import { detailSessionLookup, residentPlacement as placeResidents, unnumberedResidents } from "./lib/resident-placement.ts";
 import { WorkflowConfirmModal } from "./workflows/WorkflowConfirmModal.tsx";
@@ -486,8 +488,8 @@ export function App(): React.JSX.Element {
     latestSessionTransfer,
   } = useEventStream();
   // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
-  // left out of every fleet surface - the Board, the counts, the inbox and its Did not start rows,
-  // the palette - and only the Residents page, which is handed `streamSessions`, draws its run.
+  // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox uses `streamSessions`
+  // to join questions and find live reply targets, including Copilot.
   // The mark is the task's own (`Task.systemResident`), so it outlives the run.
   const systemResidentTaskIds = useMemo(
     () => new Set(streamTasks.filter((task) => task.systemResident).map((task) => task.id)),
@@ -657,15 +659,17 @@ export function App(): React.JSX.Element {
   // The entry point can ask for initial focus on a conversation's question. The inbox still
   // renders the live attention fold.
   const [inbox, setInbox] = useState<InboxOpen | null>(null);
-  // The `inbox-title-bar` preview: the title-bar Inbox mark, the `i` key, and the per-session
+  // The `inbox-title-bar` flag: the title-bar Inbox mark, the `i` key, and the per-session
   // entry points (the conversation's question badge and Answer, the Residents drawer's ask row)
   // opening Inbox on their item instead of the review modal. This is the one switch the modal's
   // retirement removes.
   const inboxTitleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
   const editableIntent = resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, featureFlags);
   // Copilot's console: its live run is the system resident's, and its session is found through
-  // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface.
-  const copilotOn = resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
+  // the unfiltered stream, since `sessions` leaves Copilot out of every fleet surface. Copilot is on
+  // by default, so before the first snapshot the flag would resolve on even where it was switched
+  // off; nothing of Copilot's mounts or reads its routes until the daemon's choice is known.
+  const copilotOn = hasSnapshot && resolveFeatureFlag(COPILOT_FLAG_ID, featureFlags);
   // The palette, shortcuts and the inbox key count toward Copilot's learner record (counts only).
   useCopilotFeatureReports(copilotOn, bindings);
   const copilotRun = useMemo(
@@ -798,7 +802,7 @@ export function App(): React.JSX.Element {
       return refused;
     };
     return {
-      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, sessions, residentRuns),
+      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, streamSessions, residentRuns),
       onReply: async (reply: VoiceReplyItem, text: string) =>
         sent(reply, text, result(await api.replyToVoiceReply(reply.id, text), "Could not send the reply")),
       onFollowUp: async (reply: VoiceReplyItem, text: string) =>
@@ -815,7 +819,7 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
     };
-  }, [playingReplyJob, voice, sessions, residentRuns]);
+  }, [playingReplyJob, voice, streamSessions, residentRuns]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
@@ -823,7 +827,7 @@ export function App(): React.JSX.Element {
     ...reportEntryControls,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
     // its agent exits or a resident is relaunched.
-    targetFor: (report) => replyTarget(report, sessions, residentRuns),
+    targetFor: (report) => replyTarget(report, streamSessions, residentRuns),
     onReply: async (report, text) => {
       const result = await api.replyToReport(report.id, text);
       if (!result.ok) return result.error ?? "Could not send the reply";
@@ -878,7 +882,7 @@ export function App(): React.JSX.Element {
       setInbox(null);
       navigate({ page: "scouts", archiveKey: report.publishedArchiveKey });
     },
-  }), [reportEntryControls, sessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
+  }), [reportEntryControls, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Which half of the Console holds the keyboard: the rail selector, or the open
   // conversation reader. Tab hands it right, Shift+Tab (and Escape) hands it back. It
@@ -1561,7 +1565,7 @@ export function App(): React.JSX.Element {
   const { showToursOnStartup, announcedTours, namePromptSeen } = useUiConfig();
   const tourPreferenceHydrated = useUiConfigHydrated();
   const namePromptPending = tourPreferenceHydrated && !namePromptSeen && !standalone;
-  // A tour that needs a preview (voice practice needs voice) is listed only while it is on.
+  // List a tour only while its required feature is on.
   const catalog = useMemo(
     () => tourCatalog(availableTourEntries({ voice: spokenNames })),
     [spokenNames],
@@ -2000,11 +2004,9 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     const decision = startupTourDecision({
       handled: startupTourHandled.current,
-      // The flags arrive with the first snapshot. When the only tour owed sits behind a preview
-      // (voice practice), deciding before them would settle without announcing it.
+      // Wait for stored choices before recording any announcement that depends on a flag.
       hydrated: tourPreferenceHydrated && (hasSnapshot || !announcementAwaitsFlags(
         withOwedAnnouncements(announcedToursRef.current, readOwedAnnouncements()),
-        catalog.map((entry) => entry.id),
         PREVIEW_TOURS,
       )),
       enabled: showToursOnStartup,
@@ -3412,11 +3414,11 @@ export function App(): React.JSX.Element {
   // rows and their counts. Idle shows stalled cards so a delayed or failed read still leaves
   // their fixes reachable. A previously dismissed card can appear briefly after a reload.
   const attentionDismissals = useAttentionDismissals(attentionDismissalsRevision, stalls);
-  // The `inbox-title-bar` preview: Settings → Inbox categories, Stuck Remind me later and
+  // The `inbox-title-bar` flag: Settings → Inbox categories, Stuck Remind me later and
   // rule-scoped Dismiss, report Dismiss, and mutes that silence notifications only. With the flag
   // off none of these reach the fold, so it is exactly the fold it was.
   const inboxRules = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
-  // The `inbox-launch-failures` preview: a Did not start row per open launch failure, and the
+  // The `inbox-launch-failures` flag: a Did not start row per open launch failure, and the
   // `did not start` figure opening the inbox on the newest one instead of the board.
   const inboxLaunchFailures = resolveFeatureFlag(INBOX_LAUNCH_FAILURES_FLAG_ID, featureFlags);
   const inboxCategories = useUiConfig().inbox.categories;
@@ -3542,7 +3544,7 @@ export function App(): React.JSX.Element {
    * questions read as stopped on every surface (`questionAgentStatus`). Components read it from
    * `PausedResidentsContext`; the review chord is handed it through `residentKeysRef`.
    */
-  const pausedResidents = useMemo(() => pausedResidentSessionIds(residentRuns, sessions), [residentRuns, sessions]);
+  const pausedResidents = useMemo(() => pausedResidentSessionIds(residentRuns, streamSessions), [residentRuns, streamSessions]);
   /**
    * What the global key handler needs about residents, read through a ref so the listener does
    * not re-subscribe on every resident or drawer change.
@@ -3645,24 +3647,9 @@ export function App(): React.JSX.Element {
   // Every pause control reads this one fold (`lib/fleet-pause.ts`), so the title bar, the
   // cards and the console cannot count paused sessions differently.
   const fleetPause = useMemo(() => fleetPauseView(sessions, pauseState), [sessions, pauseState]);
-  // What the attention fold answers from, deliberately NARROWER than `pendingReviews`.
-  //
-  // An inbox row is a thing to act on, and a review whose session is gone has nothing left to
-  // answer: it used to leave the topbar counting a question whose only entry point set
-  // `reviewSessionId` to an id `sessions.find` never matched, so the click silently did
-  // nothing. The daemon settles those now (`ReviewManager`'s two eviction halves), which is the
-  // real fix; this is what keeps the count and what opens under it answering the same question
-  // by construction, including in the seconds after a restart before the first discovery sweep
-  // has said which agents are still out there. `pendingReviews` itself stays whole: Foreman's
-  // draft-staleness check asks whether a review was RESOLVED, which is a different question
-  // from whether its agent is still around to hear the answer.
-  const answerableReviews = useMemo(() => {
-    const live = new Set(sessions.map((s) => s.id));
-    return pendingReviews.filter((r) => live.has(r.sessionId));
-  }, [pendingReviews, sessions]);
   // Questions parked with "Remind me later", for the inbox's Snoozed section and the topbar's
   // `snoozed` segment - one list, so the figure and what opens under it cannot disagree.
-  const snoozed = useMemo(() => snoozedQuestions(reviews, sessions), [reviews, sessions]);
+  const snoozed = useMemo(() => snoozedQuestions(reviews, streamSessions), [reviews, streamSessions]);
 
   // Live schedule names by id, so a generated task's provenance mark reads "Scheduled by
   // <name>" without every renderer re-deriving it. Archived schedules leave the live
@@ -3714,7 +3701,8 @@ export function App(): React.JSX.Element {
         ? null
         : {
             sessions,
-            reviews: answerableReviews,
+            reviewSessions: streamSessions,
+            reviews: pendingReviews,
             residentRuns,
             ensembles: ensembleSummaries,
             pipelineRuns,
@@ -3742,7 +3730,8 @@ export function App(): React.JSX.Element {
           },
     [
       sessions,
-      answerableReviews,
+      streamSessions,
+      pendingReviews,
       stalls,
       stalledDrawn,
       ensembleSummaries,
@@ -3784,6 +3773,25 @@ export function App(): React.JSX.Element {
     [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
       inboxLaunchFailures, tasks, inboxReplies],
   );
+  const voiceNavigation = useVoiceNavigation(!activeTour && !overlays.anyOpen && !workflowDirty ? formClient : undefined,
+    confirmedFlags, achievementsOn && tourPreferenceHydrated, navigate, openSettingsAnchor);
+  const [voiceInbox, setVoiceInbox] = useState<string>();
+  // If a review leaves while focus confirmation is in flight, its replacement
+  // must not become the sole destination of speech captured before it arrived.
+  const inboxCandidates = formClient && !activeTour && overlays.onlyOpen(OVERLAY_IDS.attention)
+    ? attention.items.flatMap(item => item.kind === "session_reviews"
+      ? item.reviews.filter(r => voiceReviewEligible(r, voice?.planFormsByVoice !== false)).map(r => r.id) : []) : [];
+  const inboxClient = inboxCandidates.length ? formClient : undefined;
+  const inboxScope = JSON.stringify(inboxCandidates);
+  useLayoutEffect(() => {
+    inboxClient?.setInboxGeneration(crypto.randomUUID());
+    return () => inboxClient?.setInboxGeneration(undefined);
+  }, [inboxClient, inboxScope]);
+  useLayoutEffect(() => inboxClient?.offer("inbox", instance => {
+    setVoiceInbox(instance);
+    openConversationInbox();
+  }, () => setVoiceInbox(undefined)), [inboxClient, openConversationInbox]);
+
   // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
   // snooze is holding back while the Stuck category is on (`inboxFigures`).
   const inboxRulesControls = useMemo(
@@ -4100,7 +4108,7 @@ export function App(): React.JSX.Element {
 
   const modalSession = reviewSessionId ? sessions.find((s) => s.id === reviewSessionId) : null;
   const modalReviews = modalSession
-    ? pendingReviews.filter((r) => r.sessionId === modalSession.id && (!reviewRequest?.questionId || r.id === reviewRequest.questionId))
+    ? selectSessionModalReviews(pendingReviews, modalSession.id, attentionDismissals.dismissed, reviewRequest?.questionId)
     : [];
   // A menu the session is parked on is answered in the same modal as its reviews: a resident
   // card's menu row opens it, as its review rows do.
@@ -4842,7 +4850,7 @@ export function App(): React.JSX.Element {
         residentActionsRef.current.toggleSurface();
         return;
       }
-      // `i` toggles the Inbox (the `inbox-title-bar` preview), from every page, as the title-bar
+      // `i` toggles the Inbox (the `inbox-title-bar` flag), from every page, as the title-bar
       // mark it stands for does. It stands down while typing, while renaming, and under any other
       // overlay; `onlyOpen` is the Sitrep chord's pattern, which lets it close its own. In a
       // conversation it opens on that session's first pending item (a session-targeted open);
@@ -5747,6 +5755,7 @@ export function App(): React.JSX.Element {
       <FleetPauseContext.Provider value={fleetPause}>
       <HeldSessionsContext.Provider value={heldIds}>
       <PausedResidentsContext.Provider value={pausedResidents}>
+      <AttentionDismissalsContext.Provider value={attentionDismissals.dismissed}>
       <ResidentNamesContext.Provider value={residentNames}>
       <LiveSessionsContext.Provider value={sessions}>
       <VoiceWindowProvider enabled={spokenNames && !standalone} state={voice} acknowledgeVoiceMode={acknowledgeVoiceMode} openSetup={openVoiceSetup}>
@@ -6155,6 +6164,7 @@ export function App(): React.JSX.Element {
                 shelf: "personas",
                 assetId: "foreman",
               })}
+              voiceNavigation={voiceNavigation}
               jump={settingsJump}
             />
           )}
@@ -6500,6 +6510,7 @@ export function App(): React.JSX.Element {
 
               {inbox && (
                 <AttentionInbox
+                  voiceFill={inboxClient && voiceInbox ? { client: inboxClient, instance: voiceInbox } : undefined}
                   fold={attention}
                   focusSessionId={inbox.focusSessionId}
                   {...(inbox.focusItemId ? { focusItemId: inbox.focusItemId } : {})}
@@ -6510,7 +6521,10 @@ export function App(): React.JSX.Element {
                   onDismiss={attentionDismissals.dismiss}
                   onClose={() => setInbox(null)}
                   onOpenEnsemble={openEnsembleRun}
-                  onOpenSession={focusSession}
+                  onOpenSession={(sessionId) => {
+                    if (sessionId === copilotSession?.id) openCopilotConsole();
+                    else focusSession(sessionId);
+                  }}
                   onOpenPipelineCommission={openPipelineCommission}
                   onShowLaunchFailure={showLaunchFailure}
                   onComplete={setCompleteSessionId}
@@ -6782,6 +6796,7 @@ export function App(): React.JSX.Element {
       </VoiceWindowProvider>
       </LiveSessionsContext.Provider>
       </ResidentNamesContext.Provider>
+      </AttentionDismissalsContext.Provider>
       </PausedResidentsContext.Provider>
       </HeldSessionsContext.Provider>
       </FleetPauseContext.Provider>

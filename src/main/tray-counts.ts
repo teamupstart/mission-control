@@ -12,7 +12,7 @@ const FALLBACK_MS = 30_000;
 const count = z.number().int().nonnegative();
 /**
  * The Inbox figures (`MissionReport.counts.inbox`). Only a daemon advertising `inbox-figures`
- * sends them, and only while the `inbox-title-bar` preview is on, so their absence is the
+ * sends them, and only while the `inbox-title-bar` flag is on, so their absence is the
  * fallback to `needsYou`. A malformed object is dropped the same way rather than failing the frame.
  */
 const InboxFigures = z.object({

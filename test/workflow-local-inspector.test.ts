@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import childProcess, { execFileSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InspectorVerdictSchema, type LocalInspectorFinding } from "../src/shared/inspector-review.ts";
 import { emptyWorkflowCommandView, type WorkflowCommandArtifactDescriptor } from "../src/shared/workflow.ts";
 import { planLocalReview } from "../src/server/inspector/verdict.ts";
 import { runCheck, type RunCheckInput } from "../src/server/workflows/checks.ts";
+import { seedGitHistory } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const major = { path: "./app.ts", line: 42, severity: "major", title: "Handle the empty result", body: "The next call receives undefined." } as const;
@@ -261,7 +263,7 @@ test("Local Inspector uses the pinned diff and carries findings, while an oversi
   assert.equal(releases, 4);
 });
 
-test("Local Inspector sizes its diff cap from the review model's context window, inclusive at 1,000,000 bytes", async t => {
+test("Local Inspector on gpt-6.1-terra reviews 519,847, 597,452, 999,999 and 1,000,000 bytes and blocks 1,000,001", async t => {
   const root = tempDir("mission-local-inspector-cap-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const keys = ["INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MAX_DIFF_BYTES", "FLEET_INSPECTOR_MAX_DIFF_BYTES", "HARNESS_INSPECTOR_MAX_DIFF_BYTES"];
@@ -276,7 +278,7 @@ test("Local Inspector sizes its diff cap from the review model's context window,
   commit("-m", "base");
   const base = git("rev-parse", "HEAD");
   // `pad` bytes of padding on the module's last line move the patch by exactly `pad` bytes.
-  const body = "export const line = \"x\";\n".repeat(20_000);
+  const body = "export const line = \"x\";\n".repeat(19_000);
   let head = "";
   const submit = (pad: number, amend: boolean) => {
     writeFileSync(join(root, "large.ts"), `${body}// ${"p".repeat(pad)}\n`);
@@ -307,26 +309,25 @@ test("Local Inspector sizes its diff cap from the review model's context window,
   const blocked = (result: Awaited<ReturnType<typeof run>>) =>
     assert.match(result.kind === "action_required" ? result.reason : "", /diff exceeds the Inspector byte cap/);
 
-  // About 500 KB: over the 200k-window default and under the 1M-window default.
+  // Calibrate against Git's actual headers, then reproduce both captured patch sizes.
   submit(0, false);
-  assert.ok(patchBytes() > 400_000 && patchBytes() < 1_000_000);
-  blocked(await run("claude-sonnet-4-5"));
-  assert.equal(reviewed, 0, "a 200k-window model blocks before any review");
-  const wide = await run("claude-sonnet-5");
-  assert.equal(wide.kind === "outcome" && wide.outcome.status, "passed");
-  assert.equal(reviewed, 1, "a 1M-window model reviews the same diff");
-
-  // Exactly at the 1M-window cap the diff is reviewed; one byte over, it blocks.
-  submit(1_000_000 - patchBytes(), true);
-  assert.equal(patchBytes(), 1_000_000, "the fixture patch sits exactly on the cap");
-  const atCap = await run("claude-sonnet-5");
-  assert.equal(atCap.kind === "outcome" && atCap.outcome.status, "passed");
-  assert.equal(reviewed, 2, "a 1,000,000-byte patch is reviewed");
-  const pad = readFileSync(join(root, "large.ts"), "utf8").length - body.length - 4;
-  submit(pad + 1, true);
-  assert.equal(patchBytes(), 1_000_001, "the fixture patch is one byte over the cap");
-  blocked(await run("claude-sonnet-5"));
-  assert.equal(reviewed, 2, "a 1,000,001-byte patch blocks before any review");
+  const unpaddedBytes = patchBytes();
+  const model = "gpt-6.1-terra";
+  const acceptedSizes = [519_847, 597_452, 999_999, 1_000_000];
+  for (const bytes of acceptedSizes) {
+    submit(bytes - unpaddedBytes, true);
+    assert.equal(patchBytes(), bytes);
+    blocked(await run("gpt-6-luna"));
+    blocked(await run(model + "[200k]"));
+    const result = await run(model);
+    assert.equal(result.kind === "outcome" && result.outcome.status, "passed",
+      result.kind === "action_required" ? result.reason : String(bytes));
+  }
+  assert.equal(reviewed, acceptedSizes.length, "only bare Terra reaches review");
+  submit(1_000_001 - unpaddedBytes, true);
+  assert.equal(patchBytes(), 1_000_001);
+  blocked(await run(model));
+  assert.equal(reviewed, acceptedSizes.length, "a 1,000,001-byte patch blocks before any review");
 });
 
 function preflight(): RunCheckInput {
@@ -343,3 +344,145 @@ function preflight(): RunCheckInput {
     },
   };
 }
+
+test("Local Inspector surfaces a Git patch read failure without trying a viable compact diff or prompting the provider", async t => {
+  const root = tempDir("mission-inspector-read-failure-");
+  const [base, head] = seedGitHistory(root, {
+    files: { "app.ts": "before\n" },
+    later: [{ message: "change app", files: { "app.ts": "after\n" } }],
+  });
+  assert.ok(base && head);
+  const patches: string[][] = [];
+  const exec = childProcess.execFile;
+  const intercept = t.mock.method(childProcess, "execFile", (...args: Parameters<typeof exec>) => {
+    const argv = args[1];
+    if (argv?.includes(root) && argv.includes("--patch")) {
+      patches.push([...argv]);
+      // Only the ordinary patch loses its base. Listing paths and a compact
+      // retry would both succeed against the real fixture repository.
+      if (!argv.includes("--unified=0")) args[1] = argv.map(arg => arg === base ? "missing-base" : arg);
+    }
+    return exec(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { intercept.mock.restore(); syncBuiltinESMExports(); });
+  const input = preflight();
+  const prompts: string[] = [];
+  let released = 0;
+  const result = await runCheck({
+    ...input, cwd: root, repoRoot: root, headSha: head, policy: { checksEnabled: true, repoAllowlist: [root] },
+    reserveRun: () => ({ granted: true, spent: 0, release: () => { released++; } }),
+    localInspector: { ...input.localInspector!, hasArtifact: () => true,
+      compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+      review: async prompt => { prompts.push(prompt); return JSON.stringify({ summary: "", findings: [] }); },
+    },
+  });
+  assert.equal(result.kind, "action_required");
+  assert.match(result.reason, /The submitted diff could not be read\. Verify local Git refs and resubmit/);
+  assert.equal(patches.length, 1);
+  assert.ok(!patches[0]!.includes("--unified=0"));
+  assert.deepEqual(prompts, []);
+  assert.equal(released, 1);
+  const control = [...patches[0]!];
+  control.splice(control.indexOf(base), 0, "--unified=0", "--inter-hunk-context=0");
+  assert.match(execFileSync("git", control, { encoding: "utf8" }), /-before\n\+after/);
+});
+
+test("Local Inspector checks the compact aggregate one byte below, at and one byte above the cap across batches", async t => {
+  const root = tempDir("mission-inspector-compact-cap-");
+  // One excluded path forces literal pathspecs. The 33 allowed files require
+  // two batches, and non-ASCII additions distinguish UTF-8 bytes from characters.
+  const paths = Array.from({ length: 33 }, (_, i) => `file-${String(i).padStart(2, "0")}.ts`);
+  const files = (value: string) => Object.fromEntries(paths.map(path =>
+    [path, `unchanged start\n${value} ${path}\nunchanged end\n`]));
+  const [base, head] = seedGitHistory(root, {
+    config: { "core.excludesFile": "/dev/null", "diff.context": "3" },
+    files: files("before"),
+    later: [{ message: "change all files", files: { ...files("après"), ".env": "EXCLUDED_CONTENT\n" } }],
+  });
+  assert.ok(base && head);
+  const patch = (batch: string[], compact: boolean) => execFileSync("git", [
+    "-C", root, "diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+    ...(compact ? ["--unified=0", "--inter-hunk-context=0"] : []), base, head, "--", ...batch,
+  ], { encoding: "utf8" });
+  const batches = [paths.slice(0, 32), paths.slice(32)];
+  const parts = batches.map(batch => patch(batch, true));
+  const compact = parts.join("");
+  const bytes = Buffer.byteLength(compact);
+  assert.equal(compact.match(/^diff --git /gm)?.length, paths.length);
+  assert.ok(parts.every(part => Buffer.byteLength(part) < bytes - 1));
+  assert.ok(Buffer.byteLength(patch(paths, false)) > bytes + 1);
+
+  const prior = process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES;
+  t.after(() => {
+    if (prior === undefined) delete process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES;
+    else process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = prior;
+  });
+  const input = preflight();
+  const prompts: string[] = [];
+  for (const excess of [-1, 0, 1]) {
+    process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = String(bytes - excess);
+    const result = await runCheck({
+      ...input, cwd: root, repoRoot: root, headSha: head, policy: { checksEnabled: true, repoAllowlist: [root] },
+      reserveRun: () => ({ granted: true, spent: 0 }),
+      localInspector: { ...input.localInspector!, hasArtifact: () => true,
+        compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+        review: async prompt => { prompts.push(prompt); return JSON.stringify({ summary: "", findings: [] }); },
+      },
+    });
+    if (excess <= 0) {
+      assert.equal(result.kind === "outcome" ? result.outcome.status : result.reason, "passed");
+      assert.equal(prompts.length, excess + 2);
+      assert.ok(prompts.at(-1)!.includes(compact), "the provider receives both complete compact batches");
+      assert.doesNotMatch(prompts.at(-1)!, /EXCLUDED_CONTENT/);
+    } else {
+      assert.match(result.kind === "action_required" ? result.reason : "", /exceeds the Inspector byte cap/);
+      assert.equal(prompts.length, 2, "the over-cap submission must not call the provider");
+    }
+  }
+});
+
+test("Local Inspector fits a deletion-heavy diff by removing only unchanged context, or blocks before review", async () => {
+  const root = tempDir("mission-local-inspector-deletions-");
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], {
+    encoding: "utf8", maxBuffer: 2_000_000, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" },
+  });
+  const commit = () => {
+    git("add", "-A");
+    git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture");
+    return git("rev-parse", "HEAD").trim();
+  };
+  git("init", "-q");
+  const context = Array.from({ length: 1200 }, (_, i) => `unchanged ${i} ${"c".repeat(90)}\n`);
+  const removed = Array.from({ length: 10_900 }, (_, i) => `retired ${i} ${"x".repeat(70)}\n`);
+  writeFileSync(join(root, "large.ts"), context.map((line, i) =>
+    line + (i % 6 ? "" : removed.slice(i / 6 * 55, i / 6 * 55 + 55).join(""))).join(""));
+  writeFileSync(join(root, ".env"), "NEVER_IN_REVIEW_PROMPT\n");
+  const base = commit();
+  writeFileSync(join(root, "large.ts"), context.join("") + "added line\n");
+  git("rm", "-q", ".env");
+  const head = commit();
+  assert.ok(Buffer.byteLength(git("diff", base, head, "--", "large.ts")) > 1_000_000);
+  const input = preflight();
+  let reviews = 0;
+  const check = (model: string) => runCheck({
+    ...input, cwd: root, repoRoot: root, headSha: head, policy: { checksEnabled: true, repoAllowlist: [root] },
+    reserveRun: () => ({ granted: true, spent: 0 }),
+    localInspector: { ...input.localInspector!, hasArtifact: () => true, resolveModel: async () => model,
+      compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+      previous: () => ({ findings: [] }),
+      review: async prompt => {
+        reviews++;
+        assert.doesNotMatch(prompt, /NEVER_IN_REVIEW_PROMPT/);
+        assert.deepEqual(prompt.match(/^-retired .*$/gm), removed.map(line => "-" + line.trimEnd()));
+        assert.match(prompt, /^\+added line$/m);
+        return JSON.stringify({ summary: "", findings: [] });
+      },
+    },
+  });
+  const result = await check("gpt-6.1-terra");
+  assert.equal(result.kind === "outcome" ? result.outcome.status : result.reason, "passed");
+  const blocked = await check("gpt-6-luna");
+  assert.match(blocked.kind === "action_required" ? blocked.reason : "", /400000.*bytes/);
+  assert.equal(reviews, 1);
+});

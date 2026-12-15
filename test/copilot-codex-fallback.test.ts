@@ -10,10 +10,15 @@ import type { QueueManager } from "../src/server/queue.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { managedCodexKeepsWebSearch } from "./helpers/managed-agent-policy.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
 
-test("Copilot on real Codex fallback creates a backlog task on request and refuses the same tool on a daily wake", { timeout: 60_000 }, async t => {
+test("Copilot on real Codex fallback creates a backlog task on request and refuses the same tool on a daily wake", {
+  timeout: 60_000,
+  // Machine policy, not product behaviour: CI runs this on Linux, where no managed policy applies.
+  skip: managedCodexKeepsWebSearch() ?? false,
+}, async t => {
   ensureNativeStateLockAddon();
   const root = realpathSync(tempDir("copilot-codex-"));
   const cwd = join(root, "resident");

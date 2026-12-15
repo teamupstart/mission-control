@@ -17,6 +17,26 @@ test.beforeAll(() => bundleRegistryDaemon(bundle, "whats-new-registry"));
 test.afterAll(() => rmSync(bundle, { force: true }));
 test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle } });
 
+// The fixture registry's two flagged cards follow Achievements and Guided tours in Setup. Both are
+// on by default, so every test starts from both switched off, and their switches are listed under
+// Advanced in Settings > Feature flags.
+test.beforeEach(async ({ daemon }) => {
+  for (const id of ["achievements", "setup-tours"]) {
+    const response = await fetch(daemon.baseURL + "/api/feature-flags", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "flag", id, enabled: false }),
+    });
+    expect(response.ok).toBe(true);
+  }
+});
+
+/** Settings > Feature flags lists flags that are on by default under Advanced, collapsed until opened. */
+async function expandAdvanced(page: Page): Promise<void> {
+  const advanced = page.getByRole("button", { name: /Advanced/ });
+  if (await advanced.getAttribute("aria-expanded") !== "true") await advanced.click();
+}
+
 async function capture(page: Page, name: string) {
   if (!process.env.MC_E2E_EVIDENCE) return;
   mkdirSync(artifactsDir("whats-new"), { recursive: true });
@@ -66,6 +86,9 @@ test("fresh installs skip the backlog, including flags enabled later, but leave 
     data: { kind: "master", enabled: true },
   });
   expect(response.ok()).toBeTruthy();
+  for (const id of ["achievements", "setup-tours"]) {
+    expect((await page.request.put(daemon.baseURL + "/api/feature-flags", { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
+  }
   await page.goto(daemon.baseURL);
   await expect(page.getByText("No agent sessions detected")).toBeVisible();
   await expect(page.getByRole("region", { name: "What's new" })).toHaveCount(0);
@@ -101,6 +124,7 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
 
   const peer = await context.newPage();
   await peer.goto(daemon.baseURL + "/#/settings/feature-flags");
+  await expandAdvanced(peer);
   const achievements = peer.getByRole("button", { name: /^Achievements:/ });
   const shortcut = board.getByRole("button", { name: "Open Achievements" });
   await achievements.click();
@@ -141,8 +165,12 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
   await test.step("narrow cards place the illustration above the text and keep actions reachable", async () => {
     const desktop = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: 844 });
-    const art = (await tours.locator("svg").boundingBox())!;
-    expect(art.y + art.height).toBeLessThan((await tours.getByRole("heading").boundingBox())!.y);
+    // Read once the narrow layout has settled: a box read in the resize's first frame can still
+    // hold the wide card's geometry.
+    await expect.poll(async () => {
+      const art = (await tours.locator("svg").boundingBox())!;
+      return art.y + art.height < (await tours.getByRole("heading").boundingBox())!.y;
+    }, { message: "the illustration sits above the heading" }).toBe(true);
     expect(await stack.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     const open = tours.getByRole("button", { name: "Open Setup" });
     await open.scrollIntoViewIfNeeded();
@@ -326,6 +354,7 @@ test("a Tours disable frame vetoes an already accepted Open Setup shortcut witho
   const board = await openUpgradeWithStream(daemon, page);
   const settings = await context.newPage();
   await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
+  await expandAdvanced(settings);
   const gallery = settings.getByRole("button", { name: /^Guided tours in Setup:/ });
   await gallery.click();
   const tours = page.getByRole("article", { name: "Explore guided tours" });
@@ -372,6 +401,7 @@ test("disabling Achievements during acknowledgment dismisses Board without leavi
   const shortcut = board.getByRole("button", { name: "Open Achievements" });
   const settings = await context.newPage();
   await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
+  await expandAdvanced(settings);
   const achievements = settings.getByRole("button", { name: /^Achievements:/ });
   await achievements.click();
   const held = await holdShortcut(page, shortcut, boardAck);
@@ -419,6 +449,7 @@ for (const { id, title, flag, action, category, ack } of [
     await openUpgradeWithStream(daemon, page);
     const settings = await context.newPage();
     await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
+    await expandAdvanced(settings);
     const toggle = settings.getByRole("button", { name: flag });
     await toggleFlag(toggle, true);
     const card = page.getByRole("article", { name: title });
@@ -465,6 +496,7 @@ test("a disconnected Fleet can dismiss Tours after a peer disables its flag and 
   const tours = page.getByRole("article", { name: "Explore guided tours" });
   const settings = await context.newPage();
   await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
+  await expandAdvanced(settings);
   const gallery = settings.getByRole("button", { name: /^Guided tours in Setup:/ });
   await toggleFlag(gallery, true);
   await expect(tours.getByRole("button", { name: "Open Setup" })).toBeVisible();
@@ -541,6 +573,7 @@ test("disconnected Fleet blocks Open Achievements immediately but still accepts 
   const board = await openUpgradeWithStream(daemon, page);
   const settings = await context.newPage();
   await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
+  await expandAdvanced(settings);
   const achievements = settings.getByRole("button", { name: /^Achievements:/ });
   await achievements.click();
   const shortcut = board.getByRole("button", { name: "Open Achievements" });
@@ -744,6 +777,7 @@ test.describe("flagged releases only", () => {
     const tours = stack.getByRole("article", { name: "Explore guided tours" });
     const settings = await context.newPage();
     await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
+    await expandAdvanced(settings);
     const gallery = settings.getByRole("button", { name: /^Guided tours in Setup:/ });
     await gallery.click();
     await expect(tours).toBeVisible();

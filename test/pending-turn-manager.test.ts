@@ -10,6 +10,7 @@ import type { PasteResult } from "../src/server/terminal/types.ts";
 import type { PaneDialog, SessionState, TranscriptMessage } from "../src/shared/types.ts";
 import type { TranscriptMessages } from "../src/server/harness/types.ts";
 import type { SessionMessages } from "../src/server/harness/index.ts";
+import type { VoiceConversationCoordinator } from "../src/server/voice/conversation.ts";
 import { activePaneDialog } from "../src/shared/session.ts";
 import { mkMuxHandle, mkSession, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -26,6 +27,11 @@ const {
   markPendingTurnUncertain,
 } = await import("../src/server/db.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+// Every case here that turns spoken replies on has a session voice able to speak, the only time an
+// operator turn carries its request line (`operatorRequestsMarked`). The case without one says so.
+const { voiceStateStore } = await import("../src/server/voice/state.ts");
+let spokenAnswersUnavailable: string | null = null;
+voiceStateStore.spokenAnswersUnavailable = () => spokenAnswersUnavailable;
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -98,7 +104,9 @@ async function until(predicate: () => boolean, what: string, timeoutMs = 2_000):
 function sdkFixture(
   name: string,
   send: (text: string, sessionId: string) => Promise<"started" | null>,
-  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean; prefaceTurn?: (session: unknown, turnId: string) => string | null } = {},
+  options: { idleSettleMs?: number; agent?: "claude" | "codex"; now?: () => number; unbound?: boolean;
+    conversationDelivery?: () => VoiceConversationCoordinator | undefined;
+    beforeBoundary?: (text: string) => Promise<void>; prefaceTurn?: (session: unknown, turnId: string) => string | null } = {},
 ) {
   const registry = new Registry();
   const id = `sdk:${name}`;
@@ -117,12 +125,14 @@ function sdkFixture(
       ...unexpectedActiveSdkDelivery,
       sendWhenIdle: async (sessionId, turn, beforeSend) => {
         calls.push(turn.text);
+        if (options.beforeBoundary) await options.beforeBoundary(turn.text);
         const blocker = beforeSend?.();
         if (blocker) throw new Error(blocker);
         return send(turn.text, sessionId);
       },
     },
-    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, ...(options.now && { now: options.now }), ...(options.prefaceTurn && { prefaceTurn: options.prefaceTurn }) },
+    { idleSettleMs: options.idleSettleMs ?? 0, pickupTimeoutMs: 15, conversationDelivery: options.conversationDelivery,
+      ...(options.now && { now: options.now }), ...(options.prefaceTurn && { prefaceTurn: options.prefaceTurn }) },
   );
   manager.start();
   return { registry, manager, id, key, calls };
@@ -177,7 +187,8 @@ function terminalFixture(
   name: string,
   inject: (text: string, beforeWrite: () => string | null, beforePaste?: (phase: "prepare" | "write") => void) => Promise<InjectResult>,
   pickupTimeoutMs = 15,
-  beforeBoundary: () => Promise<void> = async () => {},
+  beforeBoundary: (text: string) => Promise<void> = async () => {},
+  conversationDelivery?: () => VoiceConversationCoordinator | undefined,
 ) {
   const registry = new Registry();
   registry.applyDiscovery([discovered(name)]);
@@ -197,8 +208,9 @@ function terminalFixture(
     {
       idleSettleMs: 0,
       pickupTimeoutMs,
+      conversationDelivery,
       inject: async (_session, text, _deps, beforeWrite, beforePaste) => {
-        await beforeBoundary();
+        await beforeBoundary(text);
         const guard = beforeWrite ?? (() => null);
         const blocker = guard();
         if (blocker) {
@@ -471,6 +483,89 @@ const { openDb } = await import("../src/server/db.ts");
 const { parseReviewEnvelope } = await import("../src/shared/review-message-envelope.ts");
 
 for (const runtime of ["sdk", "terminal"] as const) {
+  for (const rotateAt of ["queue", "write"] as const) {
+    test(`a queued conversation cannot reach a later ${runtime} episode at ${rotateAt} without a live grant`, async t => {
+      applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false }));
+      const name = "rotated-" + runtime + "-" + rotateAt;
+      let identity = "first";
+      let prepared = 0;
+      const beforeBoundary = async () => { prepared++; identity = "second"; };
+      const sent: string[] = [];
+      const f = runtime === "sdk" ? sdkFixture(name, async text => {
+        sent.push(text);
+        return "started";
+      }, { beforeBoundary }) : terminalFixture(name, async text => {
+        sent.push(text);
+        return { ok: true, pasted: true, submitVerified: true };
+      }, 15, beforeBoundary);
+      t.after(() => f.manager.stop());
+      t.mock.method(f.registry, "operatorReplyIdentity", () => identity);
+      if (runtime === "sdk") idle(f.registry, f.id);
+      const row = f.manager.submitSpoken(f.id, "Check the build", name, undefined, "conversation").pendingTurn;
+      assert.ok(row);
+      if (rotateAt === "queue") identity = "second";
+      await until(() => listPendingTurns(f.key).length === 0, "old episode row settled");
+      assert.deepEqual(sent, []);
+      assert.equal(prepared, rotateAt === "queue" ? 0 : 1);
+      assert.equal(openDb().prepare("SELECT 1 FROM operator_request_deliveries WHERE request_id = ?").get(row.id), undefined);
+    });
+  }
+
+  test(`Push-to-talk hangup after preparation blocks the stale ${runtime} write and delivers the original turn once`, async t => {
+    const { conversationRequest } = await import("./helpers/conversation-request.ts");
+    const { deferred } = await import("./helpers/deferred.ts");
+    const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+    for (const id of ["voice", "voice-spoken-replies", "voice-conversation"] as const) {
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+    }
+    const name = "prepared-hangup-" + runtime;
+    const resume = deferred();
+    const prepared: string[] = [];
+    const accepted: string[] = [];
+    const beforeBoundary = async (text: string) => {
+      prepared.push(text);
+      if (prepared.length === 1) await resume.promise;
+    };
+    let call: VoiceConversationCoordinator | undefined;
+    const conversationDelivery = () => call;
+    const f = runtime === "sdk" ? sdkFixture(name, async text => {
+      accepted.push(text);
+      return "started";
+    }, { beforeBoundary, conversationDelivery }) : terminalFixture(name, async text => {
+      accepted.push(text);
+      return { ok: true, pasted: true, submitVerified: true };
+    }, 15, beforeBoundary, conversationDelivery);
+    t.after(() => { resume.resolve(); f.manager.stop(); });
+    if (runtime === "sdk") idle(f.registry, f.id);
+    const delivered: string[] = [];
+    t.after(f.registry.onTurnDelivered(event => delivered.push(event.turnId)));
+    const words = "Check the build.";
+    call = conversationRequest(t, f.registry, f.id, name, words, (turn, queued) => {
+      const result = f.manager.submitSpoken(f.id, turn.utterance.text, turn.utterance.id, queued, "conversation");
+      return result.pendingTurn ? "queued" : "failed";
+    });
+    await until(() => prepared.length === 1, "prepared conversation prompt");
+    const requestId = parseRequestLine(prepared[0]!)!.requestId;
+    assert.match(prepared[0]!, /Push-to-talk conversation\./);
+    assert.ok(call.hasGrant(f.id, requestId));
+    // Rebuilding guidance must not consume the last transcript verification attempt.
+    assert.equal(openDb().prepare("UPDATE pending_turns SET spoken_proof_failures = 2 WHERE id = ? AND state = 'sending'")
+      .run(requestId).changes, 1);
+    call.retire();
+    resume.resolve();
+    await until(() => delivered.length > 0, "delivery after hangup", 5_000);
+    assert.equal(prepared.length, 2);
+    assert.deepEqual(accepted, [prepared[1]]);
+    assert.doesNotMatch(accepted[0]!, /Push-to-talk conversation\./);
+    const deliveredPrompt = parseRequestLine(accepted[0]!);
+    assert.equal(deliveredPrompt?.words, words);
+    assert.equal(deliveredPrompt?.requestId, requestId);
+    assert.deepEqual(delivered, [requestId]);
+    assert.deepEqual(listPendingTurns(f.key), []);
+  });
+
   test(`conversation mode: ${runtime} receives the saved name on activation and refreshes it only after exit`, async t => {
     const { setUiConfig } = await import("../src/server/ui-config.ts");
     const { routeUtterance, VoiceUtteranceSchema } = await import("../src/shared/voice-routing.ts");
@@ -2330,8 +2425,11 @@ for (const bindFirst of [false, true]) {
   test(`a pre-binding SDK send keeps its receipt through PID restore (binding ${bindFirst ? "before" : "after"} confirmation)`, async t => {
     const { closeDb, openDb } = await import("../src/server/db.ts");
     const { stageWrittenReply, scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
-    applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
-    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
+    // A spoken answer needs Voice addressing as well as spoken replies.
+    for (const flag of ["voice", "voice-spoken-replies"] as const) {
+      applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: true });
+      t.after(() => applyFeatureFlagIntent({ kind: "flag", id: flag, enabled: false }));
+    }
     const registry = new Registry();
     const id = "sdk:pre-bind-" + bindFirst;
     const native = "conversation-" + bindFirst;
@@ -5221,4 +5319,22 @@ test("a preface the daemon owes is put ahead of the operator's words at claim, a
   assert.equal(f.calls[1], "And the docs?", "a turn with nothing owed goes out as written");
   assert.equal(prefaced.length, 2, "asked once per claimed turn");
   f.manager.stop();
+});
+
+test("with spoken replies on but no voice able to speak, an operator turn is delivered with the operator's words alone", async t => {
+  const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  spokenAnswersUnavailable = "Mission Control voices are not downloaded.";
+  t.after(() => { spokenAnswersUnavailable = null; });
+  const f = sdkFixture("no-voice-to-speak", async () => "started");
+  t.after(() => f.manager.stop());
+  idle(f.registry, f.id);
+  const turn = f.manager.submit(f.id, "check the build", true);
+  assert.ok(turn.pendingTurn);
+  await until(() => f.calls.length > 0, "delivery of the typed turn");
+  assert.equal(f.calls.at(-1), "check the build", "no request line and no spoken_reply ask");
+  assert.equal(parseRequestLine(f.calls.at(-1)!), null);
 });

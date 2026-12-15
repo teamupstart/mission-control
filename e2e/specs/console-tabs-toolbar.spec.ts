@@ -3,6 +3,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { DETAIL_TAB_RUNGS } from "../../src/web/detailTabsLadder.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -243,72 +244,85 @@ test("t reaches the tab row's launcher in the console too", async ({ dashboard, 
   await dashboard.keyboard.press("Escape");
 });
 
-test("the tab row stays one row on a narrow pane, and keeps every name", async ({
-  dashboard,
-  daemon,
-}) => {
-  await dispatch(dashboard, daemon, "hold the tab row to one line");
-  const detail = await openConsoleDetail(dashboard, daemon, /Hold the Tab Row to One Line/i);
-  const tabs = detail.locator(".detail-tabs");
+// Fixture daemons start with Voice addressing off. Shipped installs have it on, and then every
+// session's row also carries the speaker menu - the ~50px that rung 5 exists to find.
+for (const voice of [false, true]) {
+  test(`the tab row stays one row on a narrow pane, and keeps every name (voice ${voice ? "on" : "off"})`, async ({
+    dashboard,
+    daemon,
+  }) => {
+    if (voice) {
+      const response = await fetch(daemon.baseURL + "/api/feature-flags", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "flag", id: "voice", enabled: true }),
+      });
+      expect(response.ok, "Voice addressing could not be switched on").toBe(true);
+    }
+    await dispatch(dashboard, daemon, "hold the tab row to one line");
+    const detail = await openConsoleDetail(dashboard, daemon, /Hold the Tab Row to One Line/i);
+    const tabs = detail.locator(".detail-tabs");
+    await expect(tabs.getByRole("button", { name: /^Spoken announcements/ })).toHaveCount(voice ? 1 : 0);
 
-  // Wide first, so the narrow case below is a change rather than a starting condition.
-  await dashboard.setViewportSize({ width: 1800, height: 900 });
-  const wide = await readRow(dashboard);
-  expect(wide.rows, "the row is already stacked at 1800px").toBe(1);
-  const viewIcon = tabs.getByRole("button", { name: "Conversation view" }).locator("svg");
-  await expect(viewIcon).toBeVisible();
+    // Wide first, so the narrow case below is a change rather than a starting condition.
+    await dashboard.setViewportSize({ width: 1800, height: 900 });
+    const wide = await readRow(dashboard);
+    expect(wide.rows, "the row is already stacked at 1800px").toBe(1);
+    const viewIcon = tabs.getByRole("button", { name: "Conversation view" }).locator("svg");
+    await expect(viewIcon).toBeVisible();
 
-  // The reported width. The console gives the rail ~300px, so this is the pane the design
-  // mockup measured a 101px overflow at.
-  await dashboard.setViewportSize({ width: 1160, height: 900 });
-  const narrow = await readRow(dashboard);
+    // The reported width. The console gives the rail ~300px, so this is the pane the design
+    // mockup measured a 101px overflow at.
+    await dashboard.setViewportSize({ width: 1160, height: 900 });
+    const narrow = await readRow(dashboard);
 
-  // Photographed BEFORE the assertion, so the same command run against the commit this
-  // builds on produces the stacked frame rather than stopping at a red assertion with
-  // nothing to look at. "One row" is checkable in the DOM as a height; it is only legible
-  // as a toolbar here.
-  await shoot(dashboard, tabs, "03-narrow-one-row");
+    // Photographed BEFORE the assertion, so the same command run against the commit this
+    // builds on produces the stacked frame rather than stopping at a red assertion with
+    // nothing to look at. "One row" is checkable in the DOM as a height; it is only legible
+    // as a toolbar here.
+    await shoot(dashboard, tabs, voice ? "03-narrow-one-row-voice" : "03-narrow-one-row");
 
-  expect(narrow.rows, `the tab row wrapped to ${narrow.rows} rows`).toBe(1);
-  expect(narrow.rung, "the row bought that by spending no rung at all").not.toBe("");
+    expect(narrow.rows, `the tab row wrapped to ${narrow.rows} rows`).toBe(1);
+    expect(narrow.rung, "the row bought that by spending no rung at all").not.toBe("");
 
-  // The view icon and its accessible name survive at every width.
-  await expect(viewIcon).toBeVisible();
-  await expect(tabs.getByRole("button", { name: "Conversation view" })).toBeVisible();
-  // And no tab ever gives up its own word. The tabs are what this row IS.
-  for (const label of ["Conversation", "Work queue", "Workflows", "Diff", "Files"]) {
-    await expectDrawn(
-      tabs.getByRole("tab", { name: new RegExp(label) }),
-      true,
-      `the ${label} tab was shed, and no rung may ever do that`,
-    );
-  }
+    // The view icon and its accessible name survive at every width.
+    await expect(viewIcon).toBeVisible();
+    await expect(tabs.getByRole("button", { name: "Conversation view" })).toBeVisible();
+    // And no tab ever gives up its own word. The tabs are what this row IS.
+    for (const label of ["Conversation", "Intent", "Work queue", "Workflows", "Scouts", "Diff", "Files"]) {
+      await expectDrawn(
+        tabs.getByRole("tab", { name: new RegExp(label) }),
+        true,
+        `the ${label} tab was shed, and no rung may ever do that`,
+      );
+    }
 
-  // The invariant, stated without a magic number: at every width the row is either on one
-  // line or has already spent every rung it has. A threshold cannot promise that, because
-  // this row's requirement moves with the session - the agent's own name, the Foreman slot's
-  // three shapes, the queue pip.
-  const stacked: string[] = [];
-  for (let width = 1800; width >= 900; width -= 40) {
-    await dashboard.setViewportSize({ width, height: 900 });
-    const row = await readRow(dashboard);
-    if (row.rows === 1 || row.rung === "1 2 3 4") continue;
-    stacked.push(`${width}px (rungs applied: "${row.rung}")`);
-  }
-  expect(stacked, "the tab row stacked while it still had rungs in hand").toEqual([]);
+    // The invariant, stated without a magic number: at every width the row is either on one
+    // line or has already spent every rung it has. A threshold cannot promise that, because
+    // this row's requirement moves with the session - the agent's own name, the Foreman slot's
+    // three shapes, the queue pip.
+    const allRungs = Array.from({ length: DETAIL_TAB_RUNGS }, (_, i) => i + 1).join(" ");
+    const stacked: string[] = [];
+    for (let width = 1800; width >= 900; width -= 40) {
+      await dashboard.setViewportSize({ width, height: 900 });
+      const row = await readRow(dashboard);
+      if (row.rows === 1 || row.rung === allRungs) continue;
+      stacked.push(`${width}px (rungs applied: "${row.rung}")`);
+    }
+    expect(stacked, "the tab row stacked while it still had rungs in hand").toEqual([]);
 
-  // And it is a ladder, not a ratchet: the words come back when the room does. A fit that
-  // only ever collapsed would satisfy the sweep above completely and leave the row reading
-  // as unnamed glyphs for the rest of the session.
-  await dashboard.setViewportSize({ width: 1800, height: 900 });
-  const back = await readRow(dashboard);
-  expect(back.rows).toBe(1);
-  expect(
-    back.rung.split(" ").filter(Boolean).length,
-    `the wide row still holds the narrow row's rungs ("${back.rung}" after "${narrow.rung}")`,
-  ).toBeLessThan(narrow.rung.split(" ").filter(Boolean).length);
-  await expect(viewIcon).toBeVisible();
-});
+    // And it is a ladder, not a ratchet: the words come back when the room does. A fit that
+    // only ever collapsed would satisfy the sweep above completely and leave the row reading
+    // as unnamed glyphs for the rest of the session.
+    await dashboard.setViewportSize({ width: 1800, height: 900 });
+    const back = await readRow(dashboard);
+    expect(back.rows).toBe(1);
+    expect(
+      back.rung.split(" ").filter(Boolean).length,
+      `the wide row still holds the narrow row's rungs ("${back.rung}" after "${narrow.rung}")`,
+    ).toBeLessThan(narrow.rung.split(" ").filter(Boolean).length);
+    await expect(viewIcon).toBeVisible();
+  });
+}
 
 test("compact session menus share one row and support keyboard view selection", async ({ dashboard, daemon }) => {
   await dispatch(dashboard, daemon, "compact session menus");

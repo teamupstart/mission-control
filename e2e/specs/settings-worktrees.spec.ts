@@ -1444,7 +1444,7 @@ test("Destroy removes a stale task lease from a quarantined slot", async ({ dash
   await preview.getByRole("button", { name: "Execute" }).click();
   await expect(preview).toHaveCount(0);
   await expect.poll(() => existsSync(lease.path), { timeout: EXECUTES_MS }).toBe(false);
-  await expect(pool.getByText("0 of 16 slots", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
+  await expect(slot).toHaveCount(0, { timeout: EXECUTES_MS });
   await disclosure.scrollIntoViewIfNeeded();
   await shoot(dashboard, "30-stale-lease-destroy-complete", true);
 });

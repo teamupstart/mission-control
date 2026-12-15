@@ -344,11 +344,16 @@ export function InboxSplitView({
     <div ref={root} className="inbox-split-root">
       {choosing && <section className="inbox-form-chooser" aria-label="Choose a voice form">
         <strong role="status">Choose a form or say “Choose form two”.</strong>
-        {active.choices.map((choice, i) => <button key={choice.key} type="button" className="btn btn-ghost"
-          onClick={e => select(choice.key, e.detail ? "pointer" : "keyboard")}>
-          {i + 1}. {choice.name} · {choice.title}
-        </button>)}
-        <button type="button" className="btn btn-ghost" onClick={() => voiceFill?.client.close()}>Cancel voice fill</button>
+        {active.choices.map((choice, i) => (
+          <Tooltip key={choice.key} label="Use your spoken answer for this form">
+            <button type="button" className="btn btn-ghost" onClick={e => select(choice.key, e.detail ? "pointer" : "keyboard")}>
+              {i + 1}. {choice.name} · {choice.title}
+            </button>
+          </Tooltip>
+        ))}
+        <Tooltip label="Discard the pending speech and keep Inbox open">
+          <button type="button" className="btn btn-ghost" onClick={() => voiceFill?.client.close()}>Cancel voice fill</button>
+        </Tooltip>
       </section>}
       <div className="modal-bleed inbox-split-tabs" role="tablist" aria-label="Inbox filter">
         {INBOX_SPLIT_TABS.map((id) => (

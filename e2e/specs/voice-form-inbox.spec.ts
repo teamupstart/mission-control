@@ -69,6 +69,9 @@ test("automatic rows wait for a choice, spoken selection drains only the selecte
   const chooser = dialog.getByRole("region", { name: "Choose a voice form" });
   const button = chooser.getByRole("button", { name: /Second release question/ });
   await expect(button).toBeVisible();
+  await expect(button).toHaveAccessibleDescription("Use your spoken answer for this form");
+  await expect(chooser.getByRole("button", { name: "Cancel voice fill" }))
+    .toHaveAccessibleDescription("Discard the pending speech and keep Inbox open");
   expect(formTurns(daemon)).toHaveLength(0);
   await capture(dialog, "chooser");
   await say("Choose form " + (await button.innerText()).split(".")[0]);

@@ -25,11 +25,10 @@ import {
   type SessionEndPlan,
 } from "../src/shared/home-dispatch-end.ts";
 import { completeSatisfyWhy } from "../src/shared/session-end-copy.ts";
-import { SessionListSchema } from "../src/shared/home-dispatch-sessions.ts";
 import { sessionEndEligibility } from "../src/shared/session-end-actions.ts";
 import { DEFAULT_COMPLETION_OUTCOME, completeAndCloseHandler } from "../src/server/complete-and-close.ts";
 import { buildEndPlan, endHandler, endPlanHandler } from "../src/server/home-dispatch/session-end.ts";
-import { orderRows, sessionRow } from "../src/server/home-dispatch/session-list.ts";
+import { sessionListHandler, sessionRow } from "../src/server/home-dispatch/session-list.ts";
 import type { Session, Task, TaskDependency } from "../src/shared/types.ts";
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { withOverlayHost } from "./helpers/overlay-host.ts";
@@ -86,16 +85,16 @@ interface World {
 function build(world: World): Hono {
   const registry = {
     getSession: (id: string) => world.sessions.find((s) => s.id === id),
+    getTask: (id: string) => world.tasks.find((task) => task.id === id),
+    sessionList: () => world.sessions,
+    sessionsNeedingYou: () => new Set(),
     listTasks: () => world.tasks,
     listResidentRuns: () => [],
     getResidentProfile: () => undefined,
   };
   const deps = { registry } as never;
   const app = new Hono();
-  app.get("/dispatch/sessions", (c) => {
-    const rows = world.sessions.map((s) => sessionRow(s, { residentName: () => null, needsYou: new Set(), managedCompletion: PREVIEW }));
-    return c.json(SessionListSchema.parse({ sessions: orderRows(rows) }));
-  });
+  app.get("/dispatch/sessions", sessionListHandler(deps));
   app.get("/dispatch/sessions/:id/end-plan", endPlanHandler(deps, app));
   app.post("/dispatch/sessions/:id/end", endHandler(deps, app));
   app.post("/api/sessions/:id/complete-and-close", completeAndCloseHandler(app, (id) => world.sessions.find((s) => s.id === id)));
@@ -314,6 +313,58 @@ test("a name two sessions share is ambiguous, an unknown name is a usage error, 
   assert.equal(await runCli(["kill", "wibble", "--yes"], h.io), 2);
   assert.deepEqual(posts(world), []);
 });
+
+for (const command of ["kill", "complete"] as const) {
+  test(`${command} reports a sessionless ended task by call sign, title or id without calling an action`, async () => {
+    const world = newWorld({ sessions: [], tasks: [
+      mkTask({ id: "a-older", callSign: "kestrel", title: "First attempt", status: "done", completedAt: NOW - 2 * MINUTE, updatedAt: NOW }),
+      mkTask({ id: "z-newer", callSign: "Kestrel", title: "Retry the build", status: "failed", completedAt: NOW - MINUTE }),
+      mkTask({ id: "task-cancelled", title: "Cancelled attempt", status: "cancelled", completedAt: NOW - MINUTE }),
+    ] });
+
+    for (const [target, name, status] of [
+      ["KESTREL", "Kestrel", "failed"],
+      ["retry THE build", "Kestrel", "failed"],
+      ["First attempt", "kestrel", "done"],
+      ["a-older", "kestrel", "done"],
+      ["task-cancelled", "Cancelled attempt", "cancelled"],
+    ] as const) {
+      const h = harness(world);
+      assert.equal(await runCli([command, target, "-y"], h.io), 1, target);
+      assert.equal(h.err.join(""), `mctl ${command}: ${name} has already ended. Its task is ${status}.\n`);
+      assert.deepEqual(h.out, []);
+    }
+    assert.ok(world.requests.some((request) => request.path === "/dispatch/sessions?all=1&tasks=1"));
+    assert.ok(world.requests.every((request) => request.method === "GET" && request.path.startsWith("/dispatch/sessions?")));
+    assert.deepEqual(world.actions, []);
+  });
+
+  test(`${command} uses the latest update when matching ended tasks have no completion timestamp`, async () => {
+    const world = newWorld({ sessions: [], tasks: [
+      mkTask({ id: "a-older", callSign: "Wren", title: "First attempt", status: "done", completedAt: null, updatedAt: NOW - 2 * MINUTE }),
+      mkTask({ id: "z-newer", callSign: "Wren", title: "Second attempt", status: "failed", completedAt: null, updatedAt: NOW - MINUTE }),
+    ] });
+    const h = harness(world);
+    assert.equal(await runCli([command, "Wren", "-y"], h.io), 1);
+    assert.equal(h.err.join(""), `mctl ${command}: Wren has already ended. Its task is failed.\n`);
+    assert.deepEqual(posts(world), []);
+  });
+
+  test(`${command} prefers a live session to an ended task and suggests a live name for a typo`, async () => {
+    const world = newWorld();
+    world.tasks.push(mkTask({ id: "old-nova", callSign: "Nova", title: "Earlier work", status: "done", completedAt: NOW - MINUTE }));
+    const typo = harness(world);
+    assert.equal(await runCli([command, "Nvoa", "-y"], typo.io), 2);
+    assert.match(typo.err.join(""), /no session is named Nvoa\. Did you mean Nova\?/);
+    assert.deepEqual(posts(world), []);
+
+    world.requests.length = 0;
+    const live = harness(world);
+    assert.equal(await runCli([command, "Nova", "-y"], live.io), 0);
+    assert.deepEqual(posts(world).map((request) => request.path), ["/dispatch/sessions/a/end"]);
+    assert.ok(world.requests.every((request) => !request.path.includes("tasks=1")));
+  });
+}
 
 // ---- 5. every Complete choice is a flag, and the default is the dialog's ----
 

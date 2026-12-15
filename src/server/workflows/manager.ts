@@ -8635,8 +8635,14 @@ export class WorkflowManager {
           ? await this.pullRequestWriting.readbackProblem(run, binding, submission, reviewed.draft, publication.pullRequestUrl, publication.expectedHeadOid) : null;
       } catch (error) { problem = String(error); }
       const fresh = this.resolveSessionAction(attempt.id);
+      const freshSession = this.registry.getSession(session.id);
       if (!fresh || JSON.stringify(fresh.state) !== JSON.stringify(state)
-          || this.registry.getSession(session.id)?.lastActivity !== session.lastActivity) return;
+          || !freshSession || freshSession.lastActivity !== session.lastActivity) return;
+      if (reportBucket(freshSession, this.registry.sessionList()) === "needs-you"
+          || this.registry.completionHeldByQuestion(freshSession)) {
+        this.setSessionActionWait(attempt.id, "needs_operator", { pickedUpAt }, now);
+        return;
+      }
       if (problem) {
         this.blockSessionAction(attempt.id, "capture_failed", problem, now);
         return;
@@ -8993,6 +8999,27 @@ export class WorkflowManager {
       }, Date.now());
       return false;
     }
+    const sessionHeldByOperator = (): boolean => {
+      const liveSession = binding.sessionId ? this.registry.getSession(binding.sessionId) : undefined;
+      return Boolean(
+        liveSession
+        && (reportBucket(liveSession, this.registry.sessionList()) === "needs-you"
+          || this.registry.completionHeldByQuestion(liveSession)),
+      );
+    };
+    const holdForOperator = (): void => {
+      const heldAt = Date.now();
+      this.setSessionActionWait(attempt.id, "needs_operator", {}, heldAt);
+      this.store.setRunState(child.runId, "waiting_for_action", "session_action", {
+        nodeId: attempt.nodeId,
+        attemptId: attempt.id,
+        deliveryId: state.deliveryId,
+      }, heldAt);
+    };
+    if (sessionHeldByOperator()) {
+      holdForOperator();
+      return false;
+    }
     const warnings = validation?.kind === "warning" ? [validation.warning] : [];
     const receipts = sessionActionCompleteEdges(version.graph, node.id).map((edge) => ({
       edgeId: edge.id,
@@ -9003,13 +9030,19 @@ export class WorkflowManager {
         completion: snapshot.completion.kind,
       }),
     }));
-    return () => Boolean(this.store.completeSessionActionContinuation({
-      attemptId: attempt.id,
-      submissionId: child.id,
-      receipts,
-      warnings,
-      now: Date.now(),
-    }));
+    return () => {
+      if (sessionHeldByOperator()) {
+        holdForOperator();
+        return false;
+      }
+      return Boolean(this.store.completeSessionActionContinuation({
+        attemptId: attempt.id,
+        submissionId: child.id,
+        receipts,
+        warnings,
+        now: Date.now(),
+      }));
+    };
   }
 
   private trackBackgroundTask(task: Promise<void>): void {

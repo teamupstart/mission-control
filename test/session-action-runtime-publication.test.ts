@@ -1024,12 +1024,16 @@ test("an Inbox-dismissed pending question keeps a session action waiting on need
   let release: (() => void) | undefined;
   let pending: Promise<void> | undefined;
   let probeCalls = 0;
+  let onBeforeReadContext: (() => Promise<void>) | null = null;
   const h = await harness("proof-prompt-dismissed-question", {
     pullRequest: true,
     readUnchangedRepository: async () => {
       probeCalls += 1;
       if (hold) { hold.started(); await hold.released; }
       return null;
+    },
+    beforeReadContext: async () => {
+      if (onBeforeReadContext) await onBeforeReadContext();
     },
   });
   const asked = (id: string) => ({
@@ -1091,10 +1095,26 @@ test("an Inbox-dismissed pending question keeps a session action waiting on need
     assert.equal(h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.wait, "needs_operator");
     assert.equal(h.store.listSubmissions(runId).length, 1, "no continuation can capture while dismissed question is pending");
 
-    // Answering the question lifts the hold and lets publication complete.
+    // (3) Dismissed pending question arrives during continuation capture before sealing.
     hold = null;
     h.registry.upsertReview({ ...q2, status: "answered", response: "main", resolvedAt: 3, resolvedBy: "human" });
+    const q3 = asked(`dismissed-capture-${h.sessionId}`);
+    let injectedDuringCapture = false;
+    onBeforeReadContext = async () => {
+      if (injectedDuringCapture) return;
+      injectedDuringCapture = true;
+      dismissInInbox(q3);
+    };
     await h.manager.sweepSessionActions(first + 60_001);
+    assert.equal(injectedDuringCapture, true, "continuation capture ran before the seal guard");
+    assert.equal(h.store.getRun(runId)?.status, "waiting_for_action", "pre-seal guard must hold the action instead of activating");
+    assert.equal(h.store.sessionActionState(h.store.getAttempt(attemptId)!)?.wait, "needs_operator");
+    assert.equal(h.store.getAttempt(attemptId)?.state, "waiting");
+
+    // Answering q3 lifts the hold and lets the reserved continuation seal and complete.
+    onBeforeReadContext = null;
+    h.registry.upsertReview({ ...q3, status: "answered", response: "main", resolvedAt: 4, resolvedBy: "human" });
+    await h.manager.sweepSessionActions(first + 60_002);
     await waitFor(() => h.store.getRun(runId)?.status === "completed", "answering the question should allow publication to complete");
   } finally { release?.(); await pending; await h.stop(); }
 });

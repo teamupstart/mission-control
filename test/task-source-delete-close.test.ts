@@ -53,7 +53,11 @@ const {
   ghDeleteCloseArgs,
   ghDeleteCommentArgs,
 } = await import("../src/server/task-sources/github-issues.ts");
-const { deleteCloseBlocks, matchDeleteCloseTransition } = await import("../src/server/task-sources/jira.ts");
+const {
+  deleteCloseBlocks,
+  isAlreadyAtConfiguredJiraTarget,
+  matchDeleteCloseTransition,
+} = await import("../src/server/task-sources/jira.ts");
 const { backlogTaskNotice } = await import("../src/web/lib/backlog-copy.ts");
 const {
   inspectTaskSourceClose,
@@ -2806,6 +2810,7 @@ test("Foreman actor, stale recovery revisions, unlisted Jira comment ordering, g
     const cancelInFlight = await tasks.cancel(tHeld.id);
     assert.equal(cancelInFlight.ok, false);
     assert.match(cancelInFlight.error ?? "", /source close.*in progress/i);
+    await assert.rejects(() => tasks.complete(tHeld.id), /source close.*in progress/i);
     assert.equal(registry.getTask(tHeld.id)?.status, "backlog");
   } finally {
     releaseClose();
@@ -3245,4 +3250,36 @@ test("GitHub 504/stderr titles, Jira strict 201/204 + same-origin GET redirects 
   assert.match(staleDoneRes.result.error, /already in "Done" upstream/i);
   assert.equal(staleDoneRes.sent.filter((s) => s.method === "POST").length, 0);
   assert.ok(getTask(tStaleDone.id));
+
+  // 6. Jira response omitting `fields.status.name` preserves `already-closed` checkpoint (readFailed);
+  //    configured transition name matching current status is NOT treated as already closed when its
+  //    destination differs (or when transitions are unlisted).
+  const missingStatusRetry = await withScriptedJiraRest([{ status: 200, body: { fields: {}, transitions: [] } }], () =>
+    deleteTaskWithSourceClose(
+      tReadFail.id,
+      { operationKey: "op-recheck-503", confirmAlreadyClosed: true, reason: "Keep closed checkpoint" },
+      tasks,
+      registry,
+    ),
+  );
+  assert.equal(missingStatusRetry.result.ok, false);
+  assert.equal(missingStatusRetry.result.recovery?.closeState, "already-closed");
+
+  assert.equal(
+    isAlreadyAtConfiguredJiraTarget("Review", "Review", [
+      { id: "10", name: "Review", to: "Done", doneCategory: true },
+    ]),
+    false,
+    "transition named 'Review' moving to 'Done' must not mark an issue in 'Review' as already closed",
+  );
+  assert.equal(
+    isAlreadyAtConfiguredJiraTarget("Accepted", "Accepted", []),
+    true,
+    "listed transitions with no name override accept matching configured status",
+  );
+  assert.equal(
+    isAlreadyAtConfiguredJiraTarget("Review", "Review", null),
+    false,
+    "unlisted transitions must not guess that configured resolveTransition is a status",
+  );
 });

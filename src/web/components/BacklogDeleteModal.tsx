@@ -977,12 +977,20 @@ export function BacklogDeleteModal({
       recoveryAction === "retry-unknown" && currentRecovery?.commentState === "unknown"
         ? (currentRecovery.reasonText ?? "").trim()
         : reason.trim();
+    const submittedGithubCloseReason: GithubDeleteCloseReason =
+      recoveryAction === "retry-unknown" &&
+      currentRecovery?.providerKind === "github-issues" &&
+      currentRecovery.closeState === "unknown"
+        ? currentRecovery.closeTarget === "completed"
+          ? "completed"
+          : "not-planned"
+        : githubCloseReason;
     const body: DeleteTaskWithSourceClose = {
       operationKey: operationKeyRef.current,
       // Always send the trimmed reason when editable (including "") so clearing the field
       // during recovery explicitly cancels the stored reason instead of re-posting it.
       ...(commentAlreadyDone ? {} : { reason: submittedReason }),
-      ...(inspection?.github ? { githubCloseReason } : {}),
+      ...(inspection?.github ? { githubCloseReason: submittedGithubCloseReason } : {}),
       ...(jira
         ? jira.alreadyClosed
           ? { confirmAlreadyClosed: true }
@@ -1017,6 +1025,12 @@ export function BacklogDeleteModal({
       if (revChanged || r.recovery.commentState === "unknown") {
         reasonDirtyRef.current = false;
         setReason(r.recovery.reasonText ?? "");
+      }
+      if (
+        r.recovery.providerKind === "github-issues" &&
+        (revChanged || r.recovery.closeState === "unknown")
+      ) {
+        setGithubCloseReason(r.recovery.closeTarget === "completed" ? "completed" : "not-planned");
       }
     }
   }

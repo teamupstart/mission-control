@@ -1785,6 +1785,28 @@ export function matchDeleteCloseTransition(
   };
 }
 
+/**
+ * True when an issue's live status already satisfies a source's `resolveTransition` setting.
+ * When live transitions are listed and `resolveTransition` matches a transition's name (such
+ * as a transition called "Review" leading to "Done"), compare against its destination status
+ * instead of its name. When transitions are unlisted (`null`), never guess.
+ */
+export function isAlreadyAtConfiguredJiraTarget(
+  status: string,
+  configuredTarget: string | null | undefined,
+  transitions: readonly TaskSourceCloseTransition[] | null,
+): boolean {
+  const target = configuredTarget?.trim() ?? "";
+  if (!status || !target || transitions === null) return false;
+  const lowerTarget = target.toLowerCase();
+  const byName = transitions.find((t) => t.name.toLowerCase() === lowerTarget);
+  if (byName) {
+    const dest = byName.to || byName.name;
+    return status.toLowerCase() === dest.toLowerCase();
+  }
+  return status.toLowerCase() === lowerTarget;
+}
+
 /** Blocks for an explicit operator-supplied closing reason comment on backlog deletion. */
 export function deleteCloseBlocks(reason: string, beforeClose = false): string[] {
   const lead = beforeClose ? "Closing note from Mission Control." : "Closed from Mission Control.";
@@ -2083,6 +2105,7 @@ async function restIssueCall(
             !nextUrl.password &&
             nextUrl.host.toLowerCase() === expectedHost
           ) {
+            await res.body?.cancel().catch(() => {});
             currentUrl = nextUrl.href;
             continue;
           }
@@ -2495,7 +2518,7 @@ async function inspectDeleteClose(
     : null;
   const alreadyClosed =
     statusCategory === "done" ||
-    Boolean(configuredTargetStatus && currentStatus.toLowerCase() === configuredTargetStatus.toLowerCase());
+    isAlreadyAtConfiguredJiraTarget(currentStatus, configuredTargetStatus, transitions);
   return {
     supported: true,
     reasonCode: "ok",
@@ -2524,7 +2547,7 @@ async function preflightDeleteClose(
     return {
       ok: false,
       error: sanitizeProviderDiagnostic(target.problem),
-      ...(target.reasonCode === "read_only_method" ? { unsupported: true } : {}),
+      ...(target.reasonCode === "read_only_method" ? { unsupported: true } : { readFailed: true }),
     };
   }
   if (cfg.queryVia === "acli") return acliPreflightDeleteClose(cfg, input, ctx);
@@ -2564,23 +2587,29 @@ async function preflightDeleteClose(
     };
   }
   const status = currentStatusFrom(body);
+  if (!status) {
+    return {
+      ok: false,
+      error: `Jira did not report a current status for ${target.key}, so its state could not be verified`,
+      readFailed: true,
+    };
+  }
   const statusCategory = statusCategoryKeyFrom(body);
+  const transitions = deleteCloseTransitionsFrom(body);
   const configuredTarget = cfg.resolveTransition.trim();
-  const alreadyAtConfiguredTarget = Boolean(
-    configuredTarget && status && status.toLowerCase() === configuredTarget.toLowerCase(),
-  );
+  const alreadyAtConfiguredTarget = isAlreadyAtConfiguredJiraTarget(status, configuredTarget, transitions);
   const alreadyAtClosedStatus = statusCategory === "done" || alreadyAtConfiguredTarget;
   const wantedStatus = input.jiraTargetStatus?.trim() || "";
   if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
     return {
       ok: true,
       alreadyClosed: true,
-      detail: `already "${status || "Done"}"`,
-      resolvedTargetName: status || "Done",
+      detail: `already "${status}"`,
+      resolvedTargetName: status,
       resolvedTransitionId: null,
     };
   }
-  if (wantedStatus && status && status.toLowerCase() === wantedStatus.toLowerCase()) {
+  if (wantedStatus && status.toLowerCase() === wantedStatus.toLowerCase()) {
     return {
       ok: true,
       alreadyClosed: true,
@@ -2592,10 +2621,9 @@ async function preflightDeleteClose(
   if (alreadyAtClosedStatus) {
     return {
       ok: false,
-      error: `${target.key} is already in "${status || "Done"}" upstream - re-check the issue to confirm keeping its current status without changing it`,
+      error: `${target.key} is already in "${status}" upstream - re-check the issue to confirm keeping its current status without changing it`,
     };
   }
-  const transitions = deleteCloseTransitionsFrom(body);
   const matched = matchDeleteCloseTransition(transitions, input.jiraTransitionId, wantedStatus, {
     key: target.key,
     status,

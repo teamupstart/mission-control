@@ -17,9 +17,9 @@ import { sanitizeProviderDiagnostic } from "./diagnostic.ts";
 import { repoRootGone } from "./repo-root.ts";
 import {
   commentBodyAdf, currentStatusFrom, deleteCloseCommentAdf, deleteCloseTransitionsFrom,
-  issuesFrom, matchDeleteCloseTransition, MAX_SWEEP_ISSUES, NO_TARGET_STATUS,
-  siteHost, statusCategoryKeyFrom, tooBroad, transitionFor, transitionsFrom, UNKNOWN_OUTCOME,
-  writebackDone, writebackRefusal, writeTarget, type JiraWalk,
+  isAlreadyAtConfiguredJiraTarget, issuesFrom, matchDeleteCloseTransition, MAX_SWEEP_ISSUES,
+  NO_TARGET_STATUS, siteHost, statusCategoryKeyFrom, tooBroad, transitionFor, transitionsFrom,
+  UNKNOWN_OUTCOME, writebackDone, writebackRefusal, writeTarget, type JiraWalk,
 } from "./jira.ts";
 
 /** Status, search and status again fit inside the sweeper's 60-second deadline. */
@@ -451,7 +451,7 @@ export async function acliInspectDeleteClose(
   const statusCategory = statusCategoryKeyFrom(read.body);
   const alreadyClosed =
     statusCategory === "done" ||
-    Boolean(configuredTargetStatus && read.status.toLowerCase() === configuredTargetStatus.toLowerCase());
+    isAlreadyAtConfiguredJiraTarget(read.status, configuredTargetStatus, transitions);
   return {
     supported: true,
     reasonCode: "ok",
@@ -482,10 +482,11 @@ export async function acliPreflightDeleteClose(
     return { ok: false, error: writeDiagnostic(`${read.problem}, so nothing was written`), readFailed: true };
   }
   const statusCategory = statusCategoryKeyFrom(read.body);
+  const transitions = Array.isArray(record(read.body)?.transitions)
+    ? deleteCloseTransitionsFrom(read.body)
+    : null;
   const configuredTarget = cfg.resolveTransition.trim();
-  const alreadyAtConfiguredTarget = Boolean(
-    configuredTarget && read.status.toLowerCase() === configuredTarget.toLowerCase(),
-  );
+  const alreadyAtConfiguredTarget = isAlreadyAtConfiguredJiraTarget(read.status, configuredTarget, transitions);
   const alreadyAtClosedStatus = statusCategory === "done" || alreadyAtConfiguredTarget;
   const wantedStatus = input.jiraTargetStatus?.trim() || "";
   if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
@@ -514,8 +515,7 @@ export async function acliPreflightDeleteClose(
       ),
     };
   }
-  if (Array.isArray(record(read.body)?.transitions)) {
-    const transitions = deleteCloseTransitionsFrom(read.body);
+  if (transitions !== null) {
     const matched = matchDeleteCloseTransition(transitions, input.jiraTransitionId, wantedStatus, {
       key,
       status: read.status,
@@ -601,10 +601,11 @@ export async function acliCloseDeleteItem(
     return { ...writeResult(writebackRefusal(`${read.problem}, so nothing was written`)), alreadyClosed: false };
   }
   const statusCategory = statusCategoryKeyFrom(read.body);
+  const transitions = Array.isArray(record(read.body)?.transitions)
+    ? deleteCloseTransitionsFrom(read.body)
+    : null;
   const configuredTarget = cfg.resolveTransition.trim();
-  const alreadyAtConfiguredTarget = Boolean(
-    configuredTarget && read.status.toLowerCase() === configuredTarget.toLowerCase(),
-  );
+  const alreadyAtConfiguredTarget = isAlreadyAtConfiguredJiraTarget(read.status, configuredTarget, transitions);
   const alreadyAtClosedStatus = statusCategory === "done" || alreadyAtConfiguredTarget;
   const wantedStatus = input.jiraTargetStatus?.trim() || "";
   if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
@@ -624,8 +625,7 @@ export async function acliCloseDeleteItem(
     };
   }
   let destination = wantedStatus;
-  if (Array.isArray(record(read.body)?.transitions)) {
-    const transitions = deleteCloseTransitionsFrom(read.body);
+  if (transitions !== null) {
     const matched = matchDeleteCloseTransition(transitions, input.jiraTransitionId, wantedStatus, {
       key,
       status: read.status,

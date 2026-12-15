@@ -7031,6 +7031,9 @@ export class TaskManager {
     if (this.reschedulingTasks.has(id)) {
       throw new TaskStatusConflictError("task is being rescheduled");
     }
+    if (isTaskSourceCloseInFlight(id)) {
+      throw new TaskStatusConflictError("a source close for this task is currently in progress - wait for it to finish");
+    }
     const t = this.registry.getTask(id);
     if (!t) return;
     if (t.kind === "pipeline" && t.pipelineCommissionId) {

@@ -1,6 +1,11 @@
 import type {
+  DeleteCloseActionInput,
+  DeleteCloseActionResult,
+  DeleteCloseCommentInput,
+  GithubDeleteCloseReason,
   GithubIssuesConfig,
   LinkedReadResult,
+  ProviderDeleteCloseInspection,
   PushContext,
   PushDraft,
   PushResult,
@@ -21,6 +26,7 @@ import { githubIssueCreateOutcome } from "../github/issue-create.ts";
 import { checkoutGitHubRepository, type CheckoutRepository } from "../github/repository.ts";
 import { run } from "../util/exec.ts";
 import type { RunResult } from "../util/exec.ts";
+import { sanitizeProviderDiagnostic } from "./diagnostic.ts";
 import { repoRootGone } from "./repo-root.ts";
 
 // The first task source, and the proof the interface is the right shape.
@@ -744,6 +750,162 @@ async function resolve(
   return writebackResultFrom(res, `closed as ${ghCloseReason(cfg.closeReason)}`, ready.target);
 }
 
+// ---- interactive close-on-delete: one-time operator-authorized close + optional reason ----
+
+function deleteCloseNoticeRef(ref: TaskSourceRef, repoRoot: string): WritebackNotice {
+  return {
+    signal: "task-completed",
+    action: "resolve",
+    externalId: ref.externalId,
+    externalUrl: ref.url,
+    taskTitle: "",
+    prUrl: null,
+    repoRoot,
+    outcome: null,
+    observedAt: 0,
+  };
+}
+
+/**
+ * The closing comment left on GitHub when an operator supplies a free-text reason while
+ * deleting a backlog task. Keeps internal task ids, worktree paths, and local state out.
+ */
+export function deleteCloseCommentBody(reason: string): string {
+  return ["Closed from Mission Control.", "", `Reason: ${reason.trim()}`].join("\n");
+}
+
+/** The `gh issue close` argv for one operator-authorized backlog deletion. */
+export function ghDeleteCloseArgs(
+  cfg: GithubIssuesConfig,
+  ref: TaskSourceRef,
+  closeReason: GithubDeleteCloseReason,
+): string[] {
+  const target = issueTargetFor(cfg, deleteCloseNoticeRef(ref, ""));
+  return [
+    "issue",
+    "close",
+    target.arg,
+    ...(target.repo ? ["--repo", target.repo] : []),
+    "--reason",
+    ghCloseReason(closeReason),
+  ];
+}
+
+/** The `gh issue comment` argv for an optional free-text closing reason on backlog deletion. */
+export function ghDeleteCommentArgs(
+  cfg: GithubIssuesConfig,
+  ref: TaskSourceRef,
+  reason: string,
+): string[] {
+  const target = issueTargetFor(cfg, deleteCloseNoticeRef(ref, ""));
+  return [
+    "issue",
+    "comment",
+    target.arg,
+    ...(target.repo ? ["--repo", target.repo] : []),
+    "--body",
+    deleteCloseCommentBody(reason),
+  ];
+}
+
+/**
+ * Classify one `gh issue close` run for interactive backlog deletion.
+ * Recognizes "already closed" on both exit-0 and non-zero `gh` versions so an already-closed
+ * issue settles cleanly without posting a spurious closing comment or failing.
+ */
+export function deleteCloseActionResultFrom(
+  res: RunResult,
+  detail: string,
+  target: GhTarget,
+): DeleteCloseActionResult {
+  if (res.outcomeUnknown) {
+    return {
+      error: "gh did not report back - the issue may have been closed; check GitHub before retrying",
+      outcomeUnknown: true,
+      detail: null,
+      alreadyClosed: false,
+    };
+  }
+  const gone = repoRootGone(res);
+  if (gone) return { error: gone, outcomeUnknown: false, detail: null, alreadyClosed: false };
+  const said = (res.stderr || res.stdout).trim();
+  if (/already closed/i.test(said)) {
+    return { error: null, outcomeUnknown: false, detail: "already closed", alreadyClosed: true };
+  }
+  if (res.code !== 0) {
+    const why =
+      ssoRefusal(res, target) ??
+      sanitizeProviderDiagnostic((said.split("\n")[0] ?? "").slice(0, 1_000));
+    return {
+      error: `gh refused${why ? `: ${why}` : ""}`,
+      outcomeUnknown: false,
+      detail: null,
+      alreadyClosed: false,
+    };
+  }
+  return { error: null, outcomeUnknown: false, detail, alreadyClosed: false };
+}
+
+async function inspectDeleteClose(
+  cfg: GithubIssuesConfig,
+  ref: TaskSourceRef,
+  ctx: WritebackContext,
+): Promise<ProviderDeleteCloseInspection> {
+  const ready = await writebackConfig(cfg, deleteCloseNoticeRef(ref, ctx.repoRoot), ctx.repoRoot);
+  if (!ready.ok) {
+    return {
+      supported: false,
+      reasonCode: "config_invalid",
+      unsupportedReason: ready.error,
+      destinationLabel: `GitHub issue ${ref.externalId}`,
+    };
+  }
+  return {
+    supported: true,
+    reasonCode: "ok",
+    unsupportedReason: null,
+    destinationLabel: `GitHub issue ${ref.externalId}`,
+    github: {
+      repo: ready.target.repo,
+      defaultCloseReason: "not-planned",
+    },
+  };
+}
+
+async function commentDeleteClose(
+  cfg: GithubIssuesConfig,
+  input: DeleteCloseCommentInput,
+  ctx: WritebackContext,
+): Promise<WritebackResult> {
+  const ready = await writebackConfig(cfg, deleteCloseNoticeRef(input.ref, ctx.repoRoot), ctx.repoRoot);
+  if (!ready.ok) return { error: ready.error, outcomeUnknown: false, detail: null };
+  const res = await run(ghBin(), ghDeleteCommentArgs(ready.cfg, input.ref, input.reason), {
+    cwd: ctx.repoRoot,
+    timeoutMs: GH_TIMEOUT_MS,
+  });
+  const gone = repoRootGone(res);
+  if (gone) return { error: gone, outcomeUnknown: false, detail: null };
+  const out = writebackResultFrom(res, "commented", ready.target);
+  return out.error ? { ...out, error: sanitizeProviderDiagnostic(out.error) } : out;
+}
+
+async function closeDeleteItem(
+  cfg: GithubIssuesConfig,
+  input: DeleteCloseActionInput,
+  ctx: WritebackContext,
+): Promise<DeleteCloseActionResult> {
+  const ready = await writebackConfig(cfg, deleteCloseNoticeRef(input.ref, ctx.repoRoot), ctx.repoRoot);
+  if (!ready.ok) {
+    return { error: ready.error, outcomeUnknown: false, detail: null, alreadyClosed: false };
+  }
+  const closeReason: GithubDeleteCloseReason = input.githubCloseReason ?? "not-planned";
+  const res = await run(ghBin(), ghDeleteCloseArgs(ready.cfg, input.ref, closeReason), {
+    cwd: ctx.repoRoot,
+    timeoutMs: GH_TIMEOUT_MS,
+  });
+  return deleteCloseActionResultFrom(res, `closed as ${ghCloseReason(closeReason)}`, ready.target);
+}
+
 /** A linked issue remains readable after closure or leaving the source's search filter. */
 export function ghLinkedIssueArgs(ref: TaskSourceRef, fields = JSON_FIELDS): string[] {
   const url = new URL(ref.url ?? "");
@@ -813,4 +975,7 @@ export const githubIssues: TaskSourceImpl<GithubIssuesConfig> = {
   // Likewise for `canAnnotate` / `canResolve`.
   annotate,
   resolve,
+  inspectDeleteClose,
+  commentDeleteClose,
+  closeDeleteItem,
 };

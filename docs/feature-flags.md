@@ -9,7 +9,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
-[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`) and
+[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`),
+[Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`) and
 [Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),

@@ -172,8 +172,15 @@ import { INSPECTOR_MAX_EXTRA_REVIEWS } from "@shared/inspector.ts";
 import { nextShipRecoveryAt } from "./foreman/ship-shepherd.ts";
 import { readPersistedEnum } from "@shared/schedules.ts";
 import {
+  TASK_SOURCE_CLOSE_STATUSES,
+  TASK_SOURCE_CLOSE_STEP_STATES,
+  TASK_SOURCE_KINDS,
   WRITEBACK_ACTIONS,
   WRITEBACK_SIGNALS,
+  type TaskSourceCloseStatus,
+  type TaskSourceCloseStepState,
+  type TaskSourceCloseSummary,
+  type TaskSourceKind,
   type TaskSourceWritebackStatus,
   type WritebackAction,
   type WritebackNotice,
@@ -2633,6 +2640,34 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_writeback_identity
       ON task_source_writeback(source_id, external_id, signal, action, dedupe_key);
     CREATE INDEX IF NOT EXISTS idx_writeback_due ON task_source_writeback(state, next_at);
+
+    -- Checkpointed state for operator-initiated close/resolve during backlog task deletion.
+    -- Deliberately has no ON DELETE CASCADE so a completed receipt (with reason_text cleared)
+    -- survives local deletion for idempotent HTTP replay, bounded by pruneCompletedTaskSourceDeleteCloses.
+    -- Incomplete rows (failed/unknown) survive reloads and daemon restarts so the operator can
+    -- retry without duplicating comments or finish deleting locally.
+    CREATE TABLE IF NOT EXISTS task_source_delete_closes (
+      task_id             TEXT PRIMARY KEY,
+      source_id           TEXT NOT NULL,
+      external_id         TEXT NOT NULL,
+      external_url        TEXT,
+      provider_kind       TEXT NOT NULL,
+      destination_label   TEXT NOT NULL,
+      operation_key       TEXT NOT NULL,
+      reason_text         TEXT,
+      close_target        TEXT NOT NULL,
+      jira_transition_id  TEXT,
+      comment_state       TEXT NOT NULL,
+      close_state         TEXT NOT NULL,
+      status              TEXT NOT NULL,
+      last_error          TEXT,
+      last_detail         TEXT,
+      attempts            INTEGER NOT NULL DEFAULT 0,
+      created_at          INTEGER NOT NULL,
+      updated_at          INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_delete_closes_status
+      ON task_source_delete_closes(status, updated_at);
 
     -- API-equivalent estimates and token usage, one row per source event or export window.
     --
@@ -9316,9 +9351,16 @@ function rowsToTasks(rows: TaskRow[]): Task[] {
   // automatic cleanup is mid-retry has a row that projects to anything.
   const cleanup = taskAutomaticCleanupSummaries(rows.map((r) => r.id));
   const restarts = taskResidentRestartSummaries(rows.map((r) => r.id));
+  const sourceCloses = taskSourceCloseSummaries(rows.map((r) => r.id));
   const system = systemResidentTaskIds();
   return rows.map((r) => withSystemResidentMark(
-    rowToTask(r, byTask.get(r.id) ?? [], cleanup.get(r.id) ?? null, restarts.get(r.id) ?? null),
+    rowToTask(
+      r,
+      byTask.get(r.id) ?? [],
+      cleanup.get(r.id) ?? null,
+      restarts.get(r.id) ?? null,
+      sourceCloses.get(r.id) ?? null,
+    ),
     system,
   ));
 }
@@ -9611,6 +9653,7 @@ function rowToTask(
   extraRepos: TaskRepoEntry[],
   automaticCleanup: TaskAutomaticCleanup | null = null,
   residentRestart: TaskResidentRestart | null = null,
+  sourceClose: TaskSourceCloseSummary | null = null,
 ): Task {
   return {
     id: r.id,
@@ -9671,6 +9714,7 @@ function rowToTask(
         ? { sourceId: r.source_id, externalId: r.external_id, url: r.source_url }
         : null,
     sourceParent: parseSourceParent(r.source_parent),
+    ...(sourceClose && r.status === "backlog" ? { sourceClose } : {}),
     repoRoot: r.repo_root,
     workspaceKind: r.workspace_kind === "resident-workspace" ? r.workspace_kind : null,
     pipelineRun:
@@ -10006,6 +10050,7 @@ export function getTask(id: string): Task | undefined {
     taskReposFor(r.id),
     taskAutomaticCleanupSummaries([r.id]).get(r.id) ?? null,
     taskResidentRestartSummaries([r.id]).get(r.id) ?? null,
+    taskSourceCloseSummaries([r.id]).get(r.id) ?? null,
   );
   return task.kind === "resident" ? withSystemResidentMark(task, systemResidentTaskIds()) : task;
 }
@@ -11919,6 +11964,9 @@ export function deleteTask(id: string): boolean {
     // cleaning up after this function forever instead of after genuine surprises.
     d.prepare(`DELETE FROM task_worktree_retention WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_source_sync WHERE task_id = ?`).run(id);
+    // Clean up any incomplete source-close recovery row when the task leaves locally; keep
+    // completed rows (already scrubbed of reason_text) for idempotent HTTP replay.
+    d.prepare(`DELETE FROM task_source_delete_closes WHERE task_id = ? AND status != 'completed'`).run(id);
     d.prepare(`DELETE FROM task_shaping_text WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     // A task's intent history lives exactly as long as the task (schema 127).
@@ -14050,6 +14098,226 @@ export function discardWritebacks(sourceId: string): number {
     .prepare(`DELETE FROM task_source_writeback WHERE source_id = ?`)
     .run(sourceId);
   return Number(res.changes);
+}
+
+// ---- interactive backlog-delete source-close ledger ----
+
+interface DeleteCloseDbRow {
+  task_id: string;
+  source_id: string;
+  external_id: string;
+  external_url: string | null;
+  provider_kind: string;
+  destination_label: string;
+  operation_key: string;
+  reason_text: string | null;
+  close_target: string;
+  jira_transition_id: string | null;
+  comment_state: string;
+  close_state: string;
+  status: string;
+  last_error: string | null;
+  last_detail: string | null;
+  attempts: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TaskSourceDeleteCloseRow {
+  taskId: string;
+  sourceId: string;
+  externalId: string;
+  externalUrl: string | null;
+  providerKind: TaskSourceKind;
+  destinationLabel: string;
+  operationKey: string;
+  reasonText: string | null;
+  closeTarget: string;
+  jiraTransitionId: string | null;
+  commentState: TaskSourceCloseStepState;
+  closeState: TaskSourceCloseStepState;
+  status: TaskSourceCloseStatus;
+  lastError: string | null;
+  lastDetail: string | null;
+  attempts: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TaskSourceDeleteCloseWrite {
+  taskId: string;
+  sourceId: string;
+  externalId: string;
+  externalUrl: string | null;
+  providerKind: TaskSourceKind;
+  destinationLabel: string;
+  operationKey: string;
+  reasonText: string | null;
+  closeTarget: string;
+  jiraTransitionId: string | null;
+  commentState: TaskSourceCloseStepState;
+  closeState: TaskSourceCloseStepState;
+  status: TaskSourceCloseStatus;
+  lastError: string | null;
+  lastDetail: string | null;
+  attempts: number;
+}
+
+function toDeleteCloseRow(r: DeleteCloseDbRow): TaskSourceDeleteCloseRow | null {
+  const providerKind = readPersistedEnum(TASK_SOURCE_KINDS, r.provider_kind);
+  const commentState = readPersistedEnum(TASK_SOURCE_CLOSE_STEP_STATES, r.comment_state);
+  const closeState = readPersistedEnum(TASK_SOURCE_CLOSE_STEP_STATES, r.close_state);
+  const status = readPersistedEnum(TASK_SOURCE_CLOSE_STATUSES, r.status);
+  if (!providerKind || !commentState || !closeState || !status) return null;
+  return {
+    taskId: r.task_id,
+    sourceId: r.source_id,
+    externalId: r.external_id,
+    externalUrl: r.external_url,
+    providerKind,
+    destinationLabel: r.destination_label,
+    operationKey: r.operation_key,
+    reasonText: r.reason_text,
+    closeTarget: r.close_target,
+    jiraTransitionId: r.jira_transition_id,
+    commentState,
+    closeState,
+    status,
+    lastError: r.last_error,
+    lastDetail: r.last_detail,
+    attempts: r.attempts,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export function deleteCloseSummaryOf(row: TaskSourceDeleteCloseRow): TaskSourceCloseSummary | null {
+  if (row.status !== "failed" && row.status !== "unknown") return null;
+  return {
+    status: row.status,
+    destinationLabel: row.destinationLabel,
+    externalId: row.externalId,
+    externalUrl: row.externalUrl,
+    commentState: row.commentState,
+    closeState: row.closeState,
+    lastError: row.lastError,
+    lastDetail: row.lastDetail,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function taskSourceCloseSummaries(taskIds: readonly string[]): Map<string, TaskSourceCloseSummary> {
+  const out = new Map<string, TaskSourceCloseSummary>();
+  if (taskIds.length === 0) return out;
+  const rows = openDb()
+    .prepare(
+      `SELECT * FROM task_source_delete_closes
+        WHERE status IN ('failed', 'unknown')
+          AND task_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(JSON.stringify(taskIds)) as unknown as DeleteCloseDbRow[];
+  for (const raw of rows) {
+    const row = toDeleteCloseRow(raw);
+    if (!row) continue;
+    const summary = deleteCloseSummaryOf(row);
+    if (summary) out.set(row.taskId, summary);
+  }
+  return out;
+}
+
+export function getTaskSourceDeleteClose(taskId: string): TaskSourceDeleteCloseRow | null {
+  const raw = openDb()
+    .prepare(`SELECT * FROM task_source_delete_closes WHERE task_id = ?`)
+    .get(taskId) as unknown as DeleteCloseDbRow | undefined;
+  return raw ? toDeleteCloseRow(raw) : null;
+}
+
+export function getCompletedTaskSourceDeleteClose(
+  taskId: string,
+  operationKey: string,
+): TaskSourceDeleteCloseRow | null {
+  const raw = openDb()
+    .prepare(
+      `SELECT * FROM task_source_delete_closes
+        WHERE task_id = ? AND operation_key = ? AND status = 'completed'`,
+    )
+    .get(taskId, operationKey) as unknown as DeleteCloseDbRow | undefined;
+  return raw ? toDeleteCloseRow(raw) : null;
+}
+
+export function upsertTaskSourceDeleteClose(
+  row: TaskSourceDeleteCloseWrite,
+  now = Date.now(),
+): TaskSourceDeleteCloseRow {
+  openDb()
+    .prepare(
+      `INSERT INTO task_source_delete_closes
+         (task_id, source_id, external_id, external_url, provider_kind, destination_label,
+          operation_key, reason_text, close_target, jira_transition_id, comment_state,
+          close_state, status, last_error, last_detail, attempts, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET
+         source_id = excluded.source_id,
+         external_id = excluded.external_id,
+         external_url = excluded.external_url,
+         provider_kind = excluded.provider_kind,
+         destination_label = excluded.destination_label,
+         operation_key = excluded.operation_key,
+         reason_text = excluded.reason_text,
+         close_target = excluded.close_target,
+         jira_transition_id = excluded.jira_transition_id,
+         comment_state = excluded.comment_state,
+         close_state = excluded.close_state,
+         status = excluded.status,
+         last_error = excluded.last_error,
+         last_detail = excluded.last_detail,
+         attempts = excluded.attempts,
+         updated_at = excluded.updated_at`,
+    )
+    .run(
+      row.taskId,
+      row.sourceId,
+      row.externalId,
+      row.externalUrl,
+      row.providerKind,
+      row.destinationLabel,
+      row.operationKey,
+      row.reasonText,
+      row.closeTarget,
+      row.jiraTransitionId,
+      row.commentState,
+      row.closeState,
+      row.status,
+      row.lastError,
+      row.lastDetail,
+      row.attempts,
+      now,
+      now,
+    );
+  return getTaskSourceDeleteClose(row.taskId)!;
+}
+
+export function deleteTaskSourceDeleteClose(taskId: string): boolean {
+  const res = openDb()
+    .prepare(`DELETE FROM task_source_delete_closes WHERE task_id = ? AND status != 'completed'`)
+    .run(taskId);
+  return Number(res.changes) > 0;
+}
+
+/** Keep completed idempotency receipts bounded so the table never grows unboundedly. */
+export function pruneCompletedTaskSourceDeleteCloses(keep = 200): void {
+  openDb()
+    .prepare(
+      `DELETE FROM task_source_delete_closes
+        WHERE status = 'completed'
+          AND task_id NOT IN (
+            SELECT task_id FROM task_source_delete_closes
+             WHERE status = 'completed'
+             ORDER BY updated_at DESC
+             LIMIT ?
+          )`,
+    )
+    .run(keep);
 }
 
 // ---- pipelines: the projection of an external engine's own files ----

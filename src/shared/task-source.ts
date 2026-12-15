@@ -292,6 +292,170 @@ export interface WritebackResult {
  */
 export type WritebackContext = SweepContext;
 
+// ---- the interactive one-time outward direction: closing an item when deleting a backlog task ----
+
+export const TASK_SOURCE_CLOSE_STEP_STATES = [
+  "skipped",
+  "pending",
+  "done",
+  "already-closed",
+  "failed",
+  "unknown",
+] as const;
+export type TaskSourceCloseStepState = (typeof TASK_SOURCE_CLOSE_STEP_STATES)[number];
+
+export const TASK_SOURCE_CLOSE_STATUSES = [
+  "in_progress",
+  "failed",
+  "unknown",
+  "completed",
+] as const;
+export type TaskSourceCloseStatus = (typeof TASK_SOURCE_CLOSE_STATUSES)[number];
+
+export type GithubDeleteCloseReason = "not-planned" | "completed";
+
+export type DeleteCloseReasonCode =
+  | "ok"
+  | "source_missing"
+  | "unsupported_provider"
+  | "read_only_method"
+  | "credentials_unavailable"
+  | "config_invalid"
+  | "upstream_error";
+
+/** One Jira transition available from the issue's current status. */
+export interface TaskSourceCloseTransition {
+  id: string;
+  name: string;
+  to: string;
+  doneCategory?: boolean;
+}
+
+/**
+ * Bounded summary of an incomplete delete-with-source-close attempt, carried on `Task.sourceClose`
+ * so every backlog surface shows recoverable state and autopilot holds the task. Never carries
+ * the operator's free-text reason.
+ */
+export interface TaskSourceCloseSummary {
+  status: "failed" | "unknown";
+  destinationLabel: string;
+  externalId: string;
+  externalUrl: string | null;
+  commentState: TaskSourceCloseStepState;
+  closeState: TaskSourceCloseStepState;
+  lastError: string | null;
+  lastDetail: string | null;
+  updatedAt: number;
+}
+
+/** Full recoverable state returned by the inspection and recovery endpoints. */
+export interface TaskSourceCloseRecovery {
+  operationKey: string;
+  status: "failed" | "unknown";
+  destinationLabel: string;
+  externalId: string;
+  externalUrl: string | null;
+  providerKind: TaskSourceKind;
+  closeTarget: string;
+  jiraTransitionId: string | null;
+  reasonText: string | null;
+  commentState: TaskSourceCloseStepState;
+  closeState: TaskSourceCloseStepState;
+  lastError: string | null;
+  lastDetail: string | null;
+  attempts: number;
+  updatedAt: number;
+}
+
+/** Provider-specific inspection output for interactive close-on-delete. */
+export interface ProviderDeleteCloseInspection {
+  supported: boolean;
+  reasonCode: DeleteCloseReasonCode;
+  unsupportedReason: string | null;
+  destinationLabel: string;
+  github?: {
+    repo: string;
+    defaultCloseReason: GithubDeleteCloseReason;
+  };
+  jira?: {
+    site: string;
+    issueKey: string;
+    queryVia: "local" | "acli" | "upstartclaw";
+    currentStatus: string | null;
+    alreadyClosed: boolean;
+    /** Null when the transport (e.g. acli 1.3.40) cannot list transitions; array when listed. */
+    transitions: TaskSourceCloseTransition[] | null;
+    configuredTargetStatus: string | null;
+    defaultTransitionId: string | null;
+  };
+}
+
+/** Full confirmation payload returned by `GET /api/tasks/:id/source-close`. */
+export interface TaskSourceCloseInspection extends ProviderDeleteCloseInspection {
+  taskId: string;
+  taskTitle: string;
+  sourceId: string;
+  externalId: string;
+  externalUrl: string | null;
+  sourceLabel: string | null;
+  providerKind: TaskSourceKind | null;
+  providerLabel: string | null;
+  autoWritebackResolveEnabled: boolean;
+  recovery: TaskSourceCloseRecovery | null;
+}
+
+/** Input passed to a provider's delete-close preflight or close verb. */
+export interface DeleteCloseActionInput {
+  ref: TaskSourceRef;
+  githubCloseReason?: GithubDeleteCloseReason;
+  jiraTransitionId?: string | null;
+  jiraTargetStatus?: string | null;
+  /** True when the operator explicitly confirmed an item already reported in a done status. */
+  confirmAlreadyClosed?: boolean;
+}
+
+/** Input passed to a provider's delete-close comment verb. */
+export interface DeleteCloseCommentInput {
+  ref: TaskSourceRef;
+  reason: string;
+}
+
+/** Read-only preflight result before mutating Jira (or any comment-first provider). */
+export type DeleteClosePreflightResult =
+  | {
+      ok: true;
+      alreadyClosed: true;
+      detail: string;
+      resolvedTargetName: string;
+      resolvedTransitionId: string | null;
+    }
+  | {
+      ok: true;
+      alreadyClosed: false;
+      resolvedTargetName: string;
+      resolvedTransitionId: string | null;
+    }
+  | {
+      ok: false;
+      error: string;
+      /** Set when the source/method cannot close upstream at all (e.g. read-only UpstartClaw). */
+      unsupported?: boolean;
+    };
+
+/** Outcome of one provider close/resolve mutation during backlog deletion. */
+export interface DeleteCloseActionResult extends WritebackResult {
+  alreadyClosed: boolean;
+}
+
+/**
+ * Execution order for a provider's interactive close-on-delete:
+ * - `close-first`: close upstream first (GitHub), so permission/404/already-closed settles
+ *   before posting any reason comment; post reason comment afterwards only if we closed it.
+ * - `comment-first`: validate target & already-closed read-only first (Jira), post optional
+ *   reason comment while the issue is still editable, then run the transition.
+ */
+export type DeleteCloseOrder = "close-first" | "comment-first";
+
 /**
  * Per-source consent to write back, stored beside `defaults` on the instance.
  *
@@ -382,6 +546,11 @@ export interface TaskSourceKindInfo<C = unknown> {
    * the same way.
    */
   canResolve: boolean;
+  /**
+   * Execution order when closing an item interactively during backlog deletion.
+   * Required when `canResolve` is true; null otherwise.
+   */
+  deleteCloseOrder: DeleteCloseOrder | null;
   /**
    * This kind reports blocking links between its items.
    *
@@ -476,6 +645,30 @@ export interface TaskSourceImpl<C> extends TaskSourceKindInfo<C> {
     notice: WritebackNotice,
     ctx: WritebackContext,
   ): Promise<WritebackResult>;
+  /** Inspect provider-native close options and current state before deleting a backlog task. */
+  inspectDeleteClose?(
+    config: C,
+    ref: TaskSourceRef,
+    ctx: WritebackContext,
+  ): Promise<ProviderDeleteCloseInspection>;
+  /** Read-only validation before commenting on comment-first providers (Jira). */
+  preflightDeleteClose?(
+    config: C,
+    input: DeleteCloseActionInput,
+    ctx: WritebackContext,
+  ): Promise<DeleteClosePreflightResult>;
+  /** Post an explicit operator-supplied closing reason comment for a backlog deletion. */
+  commentDeleteClose?(
+    config: C,
+    input: DeleteCloseCommentInput,
+    ctx: WritebackContext,
+  ): Promise<WritebackResult>;
+  /** Perform the provider-native close/resolve transition for a backlog deletion. */
+  closeDeleteItem?(
+    config: C,
+    input: DeleteCloseActionInput,
+    ctx: WritebackContext,
+  ): Promise<DeleteCloseActionResult>;
   /**
    * What this source's own repository field resolves to when it is left blank, for the
    * editor to show. Null when the config names its repository itself. Optional: a kind
@@ -637,6 +830,7 @@ export const TASK_SOURCE_KIND_INFO: Record<TaskSourceKind, TaskSourceKindInfo> =
     // everything else here - so the write-back direction adds no token and no new secret.
     canAnnotate: true,
     canResolve: true,
+    deleteCloseOrder: "close-first",
     // `gh --json blockedBy,parent` on the sweep, and `state,stateReason` on the linked read.
     canRelate: true,
     configSchema: GithubIssuesConfigSchema,
@@ -661,6 +855,7 @@ export const TASK_SOURCE_KIND_INFO: Record<TaskSourceKind, TaskSourceKindInfo> =
     // verbs exist: `test/task-source-contract.test.ts` refuses to compile past a kind that
     // advertises either one without implementing it.
     canResolve: true,
+    deleteCloseOrder: "comment-first",
     // Jira's issue links are typed per site ("blocks", "is blocked by", or whatever a
     // project renamed them to), so reading them is a mapping of its own. Not yet.
     canRelate: false,

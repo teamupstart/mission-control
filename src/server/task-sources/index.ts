@@ -1,5 +1,11 @@
 import type {
+  DeleteCloseActionInput,
+  DeleteCloseActionResult,
+  DeleteCloseCommentInput,
+  DeleteCloseOrder,
+  DeleteClosePreflightResult,
   LinkedReadResult,
+  ProviderDeleteCloseInspection,
   PushContext,
   PushDraft,
   PushResult,
@@ -52,6 +58,8 @@ interface ErasedTaskSource {
   canAnnotate: boolean;
   /** Mirrors the kind's `canResolve`. */
   canResolve: boolean;
+  /** Mirrors the kind's `deleteCloseOrder`. */
+  deleteCloseOrder: DeleteCloseOrder | null;
   /** Mirrors the kind's `canRelate`. */
   canRelate: boolean;
   /** Null when this kind cannot write a note back. Null rather than absent, as above. */
@@ -61,6 +69,19 @@ interface ErasedTaskSource {
   /** Null when this kind cannot mark an item resolved. */
   resolve:
     | ((config: unknown, notice: WritebackNotice, ctx: WritebackContext) => Promise<WritebackResult>)
+    | null;
+  /** Interactive close-on-delete slots; present when this kind supports closing on backlog delete. */
+  inspectDeleteClose:
+    | ((config: unknown, ref: TaskSourceRef, ctx: WritebackContext) => Promise<ProviderDeleteCloseInspection>)
+    | null;
+  preflightDeleteClose:
+    | ((config: unknown, input: DeleteCloseActionInput, ctx: WritebackContext) => Promise<DeleteClosePreflightResult>)
+    | null;
+  commentDeleteClose:
+    | ((config: unknown, input: DeleteCloseCommentInput, ctx: WritebackContext) => Promise<WritebackResult>)
+    | null;
+  closeDeleteItem:
+    | ((config: unknown, input: DeleteCloseActionInput, ctx: WritebackContext) => Promise<DeleteCloseActionResult>)
     | null;
   /** Null when this kind has no repository field to resolve. */
   resolveRepository: ((config: unknown, repoRoot: string) => Promise<CheckoutRepository | null>) | null;
@@ -88,6 +109,7 @@ function erase<C>(impl: TaskSourceImpl<C>): ErasedTaskSource {
     canPush: TASK_SOURCE_KIND_INFO[impl.kind].canPush,
     canAnnotate: TASK_SOURCE_KIND_INFO[impl.kind].canAnnotate,
     canResolve: TASK_SOURCE_KIND_INFO[impl.kind].canResolve,
+    deleteCloseOrder: TASK_SOURCE_KIND_INFO[impl.kind].deleteCloseOrder,
     canRelate: TASK_SOURCE_KIND_INFO[impl.kind].canRelate,
     async preflight(config, ctx) {
       const parsed = impl.configSchema.safeParse(config ?? {});
@@ -139,6 +161,45 @@ function erase<C>(impl: TaskSourceImpl<C>): ErasedTaskSource {
             return { error: reason(parsed.error), outcomeUnknown: false, detail: null };
           }
           return impl.resolve!(parsed.data, notice, ctx);
+        }
+      : null,
+    inspectDeleteClose: impl.inspectDeleteClose
+      ? async (config, ref, ctx) => {
+          const parsed = impl.configSchema.safeParse(config ?? {});
+          if (!parsed.success) {
+            return {
+              supported: false,
+              reasonCode: "config_invalid",
+              unsupportedReason: reason(parsed.error),
+              destinationLabel: ref.externalId,
+            };
+          }
+          return impl.inspectDeleteClose!(parsed.data, ref, ctx);
+        }
+      : null,
+    preflightDeleteClose: impl.preflightDeleteClose
+      ? async (config, input, ctx) => {
+          const parsed = impl.configSchema.safeParse(config ?? {});
+          if (!parsed.success) return { ok: false, error: reason(parsed.error) };
+          return impl.preflightDeleteClose!(parsed.data, input, ctx);
+        }
+      : null,
+    commentDeleteClose: impl.commentDeleteClose
+      ? async (config, input, ctx) => {
+          const parsed = impl.configSchema.safeParse(config ?? {});
+          if (!parsed.success) {
+            return { error: reason(parsed.error), outcomeUnknown: false, detail: null };
+          }
+          return impl.commentDeleteClose!(parsed.data, input, ctx);
+        }
+      : null,
+    closeDeleteItem: impl.closeDeleteItem
+      ? async (config, input, ctx) => {
+          const parsed = impl.configSchema.safeParse(config ?? {});
+          if (!parsed.success) {
+            return { error: reason(parsed.error), outcomeUnknown: false, detail: null, alreadyClosed: false };
+          }
+          return impl.closeDeleteItem!(parsed.data, input, ctx);
         }
       : null,
     // A config the schema rejects has no repository to show; the sweep reports why.
@@ -358,6 +419,118 @@ export async function resolveWith(
       error: err instanceof Error ? err.message : String(err),
       outcomeUnknown: false,
       detail: null,
+    };
+  }
+}
+
+/** Can this configured source close/resolve an item interactively on backlog delete? */
+export function canCloseOnDelete(inst: TaskSourceInstance): boolean {
+  const entry = TASK_SOURCES[inst.kind];
+  return Boolean(entry?.canResolve && entry.closeDeleteItem && entry.inspectDeleteClose && entry.deleteCloseOrder);
+}
+
+/** Provider execution order for close-on-delete, or null when unsupported. */
+export function deleteCloseOrderOf(inst: TaskSourceInstance): DeleteCloseOrder | null {
+  return TASK_SOURCES[inst.kind]?.deleteCloseOrder ?? null;
+}
+
+/** Inspect provider-native close options and current state before deleting a backlog task. */
+export async function inspectDeleteCloseWith(
+  inst: TaskSourceInstance,
+  ref: TaskSourceRef,
+  ctx: WritebackContext,
+): Promise<ProviderDeleteCloseInspection> {
+  const entry = TASK_SOURCES[inst.kind];
+  if (!entry?.canResolve || !entry.inspectDeleteClose || !entry.closeDeleteItem) {
+    return {
+      supported: false,
+      reasonCode: "unsupported_provider",
+      unsupportedReason: `${entry?.label ?? inst.kind} sources do not support closing upstream items from Mission Control. You can still delete the local backlog task.`,
+      destinationLabel: ref.externalId,
+    };
+  }
+  try {
+    return await entry.inspectDeleteClose(inst.config, ref, ctx);
+  } catch (err) {
+    return {
+      supported: false,
+      reasonCode: "upstream_error",
+      unsupportedReason: err instanceof Error ? err.message : String(err),
+      destinationLabel: ref.externalId,
+    };
+  }
+}
+
+/** Optional read-only preflight before commenting on comment-first providers. */
+export async function preflightDeleteCloseWith(
+  inst: TaskSourceInstance,
+  input: DeleteCloseActionInput,
+  ctx: WritebackContext,
+): Promise<DeleteClosePreflightResult> {
+  const preflight = TASK_SOURCES[inst.kind]?.preflightDeleteClose;
+  if (!preflight) {
+    return {
+      ok: true,
+      alreadyClosed: false,
+      resolvedTargetName: input.jiraTargetStatus?.trim() || input.githubCloseReason || "",
+      resolvedTransitionId: input.jiraTransitionId ?? null,
+    };
+  }
+  try {
+    return await preflight(inst.config, input, ctx);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Post an explicit operator-supplied closing reason comment for a backlog deletion. */
+export async function commentDeleteCloseWith(
+  inst: TaskSourceInstance,
+  input: DeleteCloseCommentInput,
+  ctx: WritebackContext,
+): Promise<WritebackResult> {
+  const comment = TASK_SOURCES[inst.kind]?.commentDeleteClose;
+  if (!comment) {
+    return {
+      error: `${inst.kind} cannot post a closing comment`,
+      outcomeUnknown: false,
+      detail: null,
+    };
+  }
+  try {
+    return await comment(inst.config, input, ctx);
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : String(err),
+      outcomeUnknown: false,
+      detail: null,
+    };
+  }
+}
+
+/** Close/resolve one upstream item during operator-authorized backlog deletion. */
+export async function closeDeleteItemWith(
+  inst: TaskSourceInstance,
+  input: DeleteCloseActionInput,
+  ctx: WritebackContext,
+): Promise<DeleteCloseActionResult> {
+  const close = TASK_SOURCES[inst.kind]?.closeDeleteItem;
+  if (!close) {
+    return {
+      error: `${inst.kind} cannot close its items`,
+      outcomeUnknown: false,
+      detail: null,
+      alreadyClosed: false,
+    };
+  }
+  try {
+    return await close(inst.config, input, ctx);
+  } catch (err) {
+    return {
+      error: err instanceof Error ? err.message : String(err),
+      outcomeUnknown: false,
+      detail: null,
+      alreadyClosed: false,
     };
   }
 }

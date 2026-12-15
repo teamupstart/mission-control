@@ -2507,19 +2507,27 @@ export function BacklogTaskNotice({
   notice,
   className,
   onManageTrust,
+  onRecoverSourceClose,
 }: {
   notice: BacklogTaskNoticeView | null;
   className: string;
   onManageTrust?: () => void;
+  onRecoverSourceClose?: () => void;
 }): React.JSX.Element | null {
   if (!notice) return null;
   const hasDuplicateLeaves = notice.kind === "trust"
     && new Set(notice.missingRoots.map(repoLeaf)).size !== notice.missingRoots.length;
+  const toneClass =
+    notice.kind === "source-close"
+      ? notice.status === "unknown"
+        ? "is-trust"
+        : "is-error"
+      : `is-${notice.kind}`;
 
   return (
     <span
-      className={`${className} backlog-task-notice is-${notice.kind}`}
-      role={notice.kind === "error" ? "status" : undefined}
+      className={`${className} backlog-task-notice ${toneClass}`}
+      role={notice.kind === "error" || notice.kind === "source-close" ? "status" : undefined}
     >
       <span className="backlog-task-notice-copy">{notice.message}</span>
       {hasDuplicateLeaves && (
@@ -2541,6 +2549,24 @@ export function BacklogTaskNotice({
               }}
             >
               Manage trust
+            </button>
+          </Tooltip>
+        </>
+      )}
+      {notice.kind === "source-close" && onRecoverSourceClose && (
+        <>
+          {" "}
+          <Tooltip label="Retry closing the upstream item or finish deleting the local task">
+            <button
+              type="button"
+              className="backlog-task-notice-action"
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onRecoverSourceClose();
+              }}
+            >
+              Finish or retry…
             </button>
           </Tooltip>
         </>

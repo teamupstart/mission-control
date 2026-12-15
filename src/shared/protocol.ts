@@ -2394,6 +2394,33 @@ export const PushTaskSchema = z.object({
 export type PushTask = z.infer<typeof PushTaskSchema>;
 
 /**
+ * Operator-authorized one-time deletion of a backlog task together with closing/resolving its
+ * linked upstream task-source item. Bounded fields only; never accepts raw argv or credentials.
+ */
+export const DeleteTaskWithSourceCloseSchema = z.object({
+  /** Client-generated idempotency key for this deletion attempt; reused on retries and replays. */
+  operationKey: z.string().trim().min(1).max(128),
+  /** Optional free-text closing reason posted upstream as a comment when non-empty. */
+  reason: z.string().max(2000).optional(),
+  /** Provider-native GitHub close state reason; defaults to `not-planned` for backlog deletes. */
+  githubCloseReason: z.enum(["not-planned", "completed"]).optional(),
+  /** Exact Jira transition id chosen from the issue's live transitions list, when available. */
+  jiraTransitionId: z.string().trim().min(1).max(120).optional(),
+  /** Jira target status name (transition target or manual status when transitions are unlisted). */
+  jiraTargetStatus: z.string().trim().min(1).max(120).optional(),
+  /** True when confirming an item already reported closed/done upstream. */
+  confirmAlreadyClosed: z.boolean().optional(),
+  /**
+   * Explicit recovery override after an unknown outcome:
+   * - `default`: run any step not yet confirmed done
+   * - `skip-comment`: operator verified the comment already landed upstream; skip re-commenting
+   * - `skip-close`: operator verified the item is already closed upstream; skip re-closing
+   */
+  recoveryAction: z.enum(["default", "skip-comment", "skip-close"]).default("default"),
+});
+export type DeleteTaskWithSourceClose = z.infer<typeof DeleteTaskWithSourceCloseSchema>;
+
+/**
  * Store Foreman's reading of the backlog (see `BacklogPlan`).
  *
  * Written by the worker, which is the only thing that can produce it, and read by the

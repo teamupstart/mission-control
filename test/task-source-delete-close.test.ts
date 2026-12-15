@@ -1,0 +1,1640 @@
+import { after, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ReviewManager } from "../src/server/reviews.ts";
+import type { QueueManager } from "../src/server/queue.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import {
+  TaskSourcesConfigSchema,
+  type TaskSourceCloseInspection,
+  type TaskSourceCloseRecovery,
+} from "../src/shared/task-source.ts";
+import { readyBacklog } from "../src/shared/backlog.ts";
+import type { Task } from "../src/shared/types.ts";
+import { mkTask } from "./helpers/session-fixture.ts";
+import { withOverlayHost } from "./helpers/overlay-host.ts";
+import { tempDir } from "./temp-root.mjs";
+
+const home = tempDir("mission-delete-close-");
+const stateDir = join(home, "state");
+const binDir = join(home, "bin");
+const repoDir = join(home, "repo");
+mkdirSync(stateDir, { recursive: true });
+mkdirSync(binDir, { recursive: true });
+mkdirSync(repoDir, { recursive: true });
+
+process.env.MISSION_HOME = stateDir;
+
+const {
+  closeDb,
+  openDb,
+  getTask,
+  countTaskSourceSeen,
+  getTaskSourceDeleteClose,
+  getCompletedTaskSourceDeleteClose,
+} = await import("../src/server/db.ts");
+const { Registry } = await import("../src/server/registry.ts");
+const { TaskManager } = await import("../src/server/tasks.ts");
+const { buildApp } = await import("../src/server/routes.ts");
+const { setTaskSourcesConfig } = await import("../src/server/task-sources/config.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { ingestSweep } = await import("../src/server/task-sources/ingest.ts");
+const { TASK_SOURCES } = await import("../src/server/task-sources/index.ts");
+const {
+  inspectTaskSourceClose,
+  deleteTaskWithSourceClose,
+  dismissTaskSourceCloseRecovery,
+} = await import("../src/server/task-sources/delete-close.ts");
+const { sanitizeProviderDiagnostic } = await import("../src/server/task-sources/diagnostic.ts");
+const { BacklogDeleteModalView } = await import("../src/web/components/BacklogDeleteModal.tsx");
+
+const fakeGhPath = join(binDir, "fake-gh");
+const fakeAcliPath = join(binDir, "fake-acli");
+const ghLogPath = join(home, "gh-calls.jsonl");
+const ghScriptPath = join(home, "gh-script.json");
+const acliLogPath = join(home, "acli-calls.jsonl");
+const acliStatePath = join(home, "acli-state.json");
+
+writeFileSync(
+  fakeGhPath,
+  `#!/usr/bin/env node
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+const logPath = process.env.TEST_GH_LOG;
+if (logPath) fs.appendFileSync(logPath, JSON.stringify({ argv, cwd: process.cwd() }) + "\\n");
+let script = {};
+try { script = JSON.parse(fs.readFileSync(process.env.TEST_GH_SCRIPT, "utf8")); } catch {}
+const verb = argv[0] === "issue" ? argv[1] : argv[0];
+const mode = script[verb];
+if (mode === "signal") {
+  process.kill(process.pid, "SIGKILL");
+} else if (mode === "already-closed-exit0") {
+  process.stdout.write("issue is already closed\\n");
+} else if (mode === "already-closed-exit1") {
+  process.stderr.write("issue #42 is already closed\\n");
+  process.exit(1);
+} else if (mode === "sso") {
+  process.stderr.write("Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.\\n");
+  process.exit(1);
+} else if (mode === "forbidden") {
+  process.stderr.write("GraphQL: Resource not accessible by integration (HTTP 403) Authorization: Bearer ghp_secretToken1234567890\\n");
+  process.exit(1);
+} else if (mode === "fail") {
+  process.stderr.write((script.error || "network error from fake gh") + "\\n");
+  process.exit(1);
+} else if (mode === "slow") {
+  setTimeout(() => process.exit(0), 250);
+}
+`,
+);
+chmodSync(fakeGhPath, 0o755);
+
+writeFileSync(
+  fakeAcliPath,
+  `#!/usr/bin/env node
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+const logPath = process.env.TEST_ACLI_LOG;
+if (logPath) fs.appendFileSync(logPath, JSON.stringify({ argv, cwd: process.cwd() }) + "\\n");
+let state = {};
+try { state = JSON.parse(fs.readFileSync(process.env.TEST_ACLI_STATE, "utf8")); } catch {}
+const cmd = argv.slice(0, 3).join(" ");
+if (state.unauthorized) {
+  process.stderr.write("✗ Error: unauthorized: use 'acli jira auth login' to authenticate\\n");
+  process.exit(1);
+}
+if (cmd === "jira auth status") {
+  process.stdout.write("✓ Authenticated\\n  Site: " + (state.site || "acme.atlassian.net") + "\\n  Email: ops@acme.invalid\\n");
+} else if (cmd === "jira workitem view") {
+  if (state.viewError || (state.transitioned && state.confirmError)) {
+    process.stderr.write("✗ Error: " + (state.viewErrorText || "cannot read issue Authorization: Bearer tok_secret999") + "\\n");
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify({
+    key: argv[3],
+    self: state.self || "https://acme.atlassian.net/rest/api/3/issue/1",
+    fields: {
+      status: {
+        name: state.status || "In Progress",
+        ...(state.statusCategory ? { statusCategory: { key: state.statusCategory } } : {}),
+      },
+    },
+    transitions: state.transitions !== undefined ? state.transitions : null,
+  }) + "\\n");
+} else if (cmd === "jira workitem comment") {
+  if (state.comment === "signal") process.kill(process.pid, "SIGKILL");
+  if (state.comment === "fail") {
+    process.stderr.write("✗ Error: " + (state.commentError || "permission denied for alice@example.com") + "\\n");
+    process.exit(1);
+  }
+  const key = argv[argv.indexOf("--key") + 1];
+  process.stdout.write(JSON.stringify({ key, success: true }) + "\\n");
+} else if (cmd === "jira workitem transition") {
+  if (state.transition === "signal") process.kill(process.pid, "SIGKILL");
+  if (state.transition === "fail") {
+    process.stderr.write("✗ Error: " + (state.transitionError || "workflow refused transition") + "\\n");
+    process.exit(1);
+  }
+  const key = argv[argv.indexOf("--key") + 1];
+  const nextStatus = argv[argv.indexOf("--status") + 1];
+  process.stdout.write(JSON.stringify({ key, success: true }) + "\\n");
+  fs.writeFileSync(process.env.TEST_ACLI_STATE, JSON.stringify({
+    ...state,
+    transitioned: true,
+    status: state.transition === "unchanged" ? (state.status || "In Progress") : nextStatus,
+    ...(state.afterWriteSite ? { site: state.afterWriteSite } : {}),
+  }));
+} else {
+  process.stderr.write("unsupported fake acli command\\n");
+  process.exit(1);
+}
+`,
+);
+chmodSync(fakeAcliPath, 0o755);
+
+const SAVED_ENV = {
+  MISSION_GH_BIN: process.env.MISSION_GH_BIN,
+  MISSION_ACLI_BIN: process.env.MISSION_ACLI_BIN,
+  MISSION_JIRA_BIN: process.env.MISSION_JIRA_BIN,
+  JIRA_EMAIL: process.env.JIRA_EMAIL,
+  JIRA_API_TOKEN: process.env.JIRA_API_TOKEN,
+  JIRA_ALLOWED_HOSTS: process.env.JIRA_ALLOWED_HOSTS,
+  TEST_GH_LOG: process.env.TEST_GH_LOG,
+  TEST_GH_SCRIPT: process.env.TEST_GH_SCRIPT,
+  TEST_ACLI_LOG: process.env.TEST_ACLI_LOG,
+  TEST_ACLI_STATE: process.env.TEST_ACLI_STATE,
+};
+
+after(() => {
+  for (const [k, v] of Object.entries(SAVED_ENV)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
+
+function setGhScript(script: Record<string, unknown>): void {
+  writeFileSync(ghScriptPath, JSON.stringify(script));
+}
+
+function readGhCalls(): Array<{ argv: string[]; cwd: string }> {
+  try {
+    return readFileSync(ghLogPath, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
+  } catch {
+    return [];
+  }
+}
+
+function setAcliState(state: Record<string, unknown>): void {
+  writeFileSync(acliStatePath, JSON.stringify(state));
+}
+
+function readAcliCalls(): Array<{ argv: string[]; cwd: string }> {
+  try {
+    return readFileSync(acliLogPath, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { argv: string[]; cwd: string });
+  } catch {
+    return [];
+  }
+}
+
+function configureSources(sources: unknown[]): void {
+  setTaskSourcesConfig(TaskSourcesConfigSchema.parse({ sources }));
+}
+
+interface ScriptedReply {
+  status: number;
+  body?: unknown;
+  throwError?: string;
+}
+
+interface SentRequest {
+  url: string;
+  method: string;
+  body: unknown;
+}
+
+async function withScriptedJiraRest<T>(
+  replies: readonly ScriptedReply[],
+  run: () => Promise<T>,
+): Promise<{ result: T; sent: SentRequest[] }> {
+  const realFetch = globalThis.fetch;
+  const sent: SentRequest[] = [];
+  let idx = 0;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const raw = typeof init?.body === "string" ? init.body : null;
+    sent.push({
+      url: String(input),
+      method: init?.method ?? "GET",
+      body: raw ? JSON.parse(raw) : null,
+    });
+    const reply = replies[idx++] ?? { status: 500, body: { errorMessages: ["unscripted request"] } };
+    if (reply.throwError) {
+      throw new Error(reply.throwError);
+    }
+    const payload = reply.body === undefined ? null : JSON.stringify(reply.body);
+    return new Response(payload, { status: reply.status });
+  }) as typeof globalThis.fetch;
+  try {
+    return { result: await run(), sent };
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+function seedTask(
+  registry: InstanceType<typeof Registry>,
+  over: Partial<Task> = {},
+): Task {
+  const task = mkTask({
+    id: "task-1",
+    title: "Fix parser crash",
+    intent: "Parser throws on empty input",
+    status: "backlog",
+    repoRoot: repoDir,
+    source: {
+      sourceId: "src-gh",
+      externalId: "acme/demo#42",
+      url: "https://github.com/acme/demo/issues/42",
+    },
+    ...over,
+  });
+  registry.upsertTask(task);
+  return task;
+}
+
+function makeApp() {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const app = buildApp({
+    registry,
+    reviews: {} as unknown as ReviewManager,
+    tasks,
+    queues: {} as unknown as QueueManager,
+  });
+  return { registry, tasks, app };
+}
+
+beforeEach(() => {
+  openDb().exec(
+    "DELETE FROM tasks; DELETE FROM task_source_seen; DELETE FROM task_source_delete_closes; DELETE FROM task_source_writeback;",
+  );
+  rmSync(ghLogPath, { force: true });
+  rmSync(acliLogPath, { force: true });
+  setGhScript({});
+  setAcliState({});
+  process.env.MISSION_GH_BIN = fakeGhPath;
+  process.env.MISSION_ACLI_BIN = fakeAcliPath;
+  process.env.MISSION_JIRA_BIN = join(binDir, "absent-jira");
+  process.env.TEST_GH_LOG = ghLogPath;
+  process.env.TEST_GH_SCRIPT = ghScriptPath;
+  process.env.TEST_ACLI_LOG = acliLogPath;
+  process.env.TEST_ACLI_STATE = acliStatePath;
+  delete process.env.JIRA_EMAIL;
+  delete process.env.JIRA_API_TOKEN;
+  delete process.env.JIRA_ALLOWED_HOSTS;
+  applyFeatureFlagIntent({ kind: "flag", id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, enabled: false });
+  configureSources([]);
+});
+
+// ---- Feature flag & authorization HTTP contract ----
+
+test("HTTP routes return 404 when preview flag is off, 403 for non-operator, and work when enabled", async () => {
+  const { registry, app } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme Issues", repoRoot: repoDir, config: {} },
+  ]);
+  const task = seedTask(registry);
+  const localHeaders = { host: "127.0.0.1:7317", "content-type": "application/json" };
+
+  // Flag OFF: all three new endpoints return 404 with feature id.
+  const inspectOff = await app.request(`/api/tasks/${task.id}/source-close`, { headers: localHeaders });
+  assert.equal(inspectOff.status, 404);
+  assert.equal((await inspectOff.json()).feature, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
+
+  const postOff = await app.request(`/api/tasks/${task.id}/delete-with-source-close`, {
+    method: "POST",
+    headers: localHeaders,
+    body: JSON.stringify({ operationKey: "op-off" }),
+  });
+  assert.equal(postOff.status, 404);
+
+  const delOff = await app.request(`/api/tasks/${task.id}/source-close`, {
+    method: "DELETE",
+    headers: localHeaders,
+  });
+  assert.equal(delOff.status, 404);
+
+  // Enable flag live.
+  applyFeatureFlagIntent({ kind: "flag", id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, enabled: true });
+
+  // Agent / non-operator caller is refused with 403 on all three endpoints.
+  const agentHeaders = {
+    ...localHeaders,
+    "x-mission-operation-actor": "agent",
+  };
+  for (const [method, path, body] of [
+    ["GET", `/api/tasks/${task.id}/source-close`, undefined],
+    ["POST", `/api/tasks/${task.id}/delete-with-source-close`, JSON.stringify({ operationKey: "op-agent" })],
+    ["DELETE", `/api/tasks/${task.id}/source-close`, undefined],
+  ] as const) {
+    const res = await app.request(path, { method, headers: agentHeaders, body });
+    assert.equal(res.status, 403, `${method} ${path} must refuse agent caller`);
+  }
+  assert.ok(getTask(task.id), "refused agent call must not touch task");
+  assert.equal(readGhCalls().length, 0, "refused agent call must not spawn gh");
+
+  // Local operator succeeds.
+  const inspectOn = await app.request(`/api/tasks/${task.id}/source-close`, { headers: localHeaders });
+  assert.equal(inspectOn.status, 200);
+  const inspected = (await inspectOn.json()) as TaskSourceCloseInspection;
+  assert.equal(inspected.supported, true);
+  assert.equal(inspected.providerKind, "github-issues");
+  assert.equal(inspected.sourceLabel, "Acme Issues");
+  assert.equal(inspected.destinationLabel, "GitHub issue acme/demo#42");
+});
+
+test("ordinary local-only DELETE /api/tasks/:id never touches upstream source even when flag is on", async () => {
+  const { registry, app } = makeApp();
+  applyFeatureFlagIntent({ kind: "flag", id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, enabled: true });
+  configureSources([
+    {
+      id: "src-gh",
+      kind: "github-issues",
+      label: "Acme Issues",
+      repoRoot: repoDir,
+      writeback: { onPrOpened: true, onCompleted: true, resolve: true },
+      config: {},
+    },
+  ]);
+  const task = seedTask(registry);
+
+  const res = await app.request(`/api/tasks/${task.id}`, {
+    method: "DELETE",
+    headers: { host: "127.0.0.1:7317" },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(getTask(task.id), undefined, "local task deleted");
+  assert.equal(readGhCalls().length, 0, "local delete must never call gh");
+});
+
+// ---- GitHub Issues: close with reason, without reason, errors, already-closed, unknown, retries ----
+
+test("GitHub close with reason closes first, posts comment without leaking internals, records seen, scrubs reason", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    {
+      id: "src-gh",
+      kind: "github-issues",
+      label: "Acme Issues",
+      repoRoot: repoDir,
+      // Explicit auto-writeback OFF must NOT block explicit one-time close.
+      writeback: { onPrOpened: false, onCompleted: false, resolve: false },
+      config: { repo: "acme/demo" },
+    },
+  ]);
+  const task = seedTask(registry, { id: "task-secret-id-99" });
+
+  const r = await deleteTaskWithSourceClose(
+    task.id,
+    {
+      operationKey: "op-gh-reason",
+      githubCloseReason: "not-planned",
+      reason: "Duplicate of #40; out of scope for this release.",
+    },
+    tasks,
+    registry,
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.deleted, true);
+  assert.equal(r.idempotentReplay, false);
+  assert.equal(r.alreadyClosed, false);
+  assert.equal(r.commentPosted, true);
+  assert.equal(getTask(task.id), undefined, "local task deleted");
+  assert.equal(countTaskSourceSeen("src-gh"), 1, "deduplication seen row preserved");
+
+  // Verify order: close BEFORE comment.
+  const calls = readGhCalls();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0]!.argv.slice(0, 5), ["issue", "close", "42", "--repo", "acme/demo"]);
+  assert.equal(calls[0]!.argv[calls[0]!.argv.indexOf("--reason") + 1], "not planned");
+
+  assert.deepEqual(calls[1]!.argv.slice(0, 5), ["issue", "comment", "42", "--repo", "acme/demo"]);
+  const commentBody = calls[1]!.argv[calls[1]!.argv.indexOf("--body") + 1]!;
+  assert.match(commentBody, /Duplicate of #40; out of scope for this release\./);
+  assert.equal(commentBody.includes("task-secret-id-99"), false, "never leak internal task id");
+  assert.equal(commentBody.includes(repoDir), false, "never leak local filesystem path");
+
+  // Privacy: completed receipt has scrubbed reason_text.
+  const receipt = getCompletedTaskSourceDeleteClose(task.id, "op-gh-reason");
+  assert.ok(receipt);
+  assert.equal(receipt.reasonText, null, "reason text scrubbed after completion");
+  assert.equal(receipt.closeState, "done");
+  assert.equal(receipt.commentState, "done");
+
+  // Subsequent sweep/ingest with the same externalId must NOT re-import.
+  const inst = TaskSourcesConfigSchema.parse({
+    sources: [{ id: "src-gh", kind: "github-issues", repoRoot: repoDir, config: {} }],
+  }).sources[0]!;
+  const ingested = await ingestSweep(
+    inst,
+    {
+      items: [
+        {
+          ref: {
+            sourceId: "src-gh",
+            externalId: "acme/demo#42",
+            url: "https://github.com/acme/demo/issues/42",
+          },
+          repoRoot: repoDir,
+          title: "Fix parser crash",
+          intent: "re-swept",
+          priority: null,
+          labels: [],
+        },
+      ],
+      error: null,
+    },
+    tasks,
+    { resolveRepoRoot: async (p) => ({ ok: true as const, repoRoot: p }) },
+  );
+  assert.equal(ingested.filed, 0, "deleted-and-closed item must not be re-imported");
+  assert.equal(ingested.alreadySeen, 1);
+});
+
+test("GitHub close without reason runs only gh issue close and never posts a comment", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme Issues", repoRoot: repoDir, config: {} },
+  ]);
+  const task = seedTask(registry);
+
+  const r = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-gh-no-reason", githubCloseReason: "completed" },
+    tasks,
+    registry,
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.alreadyClosed, false);
+  assert.equal(r.commentPosted, false);
+  const calls = readGhCalls();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.argv[1], "close");
+  assert.equal(calls[0]!.argv[calls[0]!.argv.indexOf("--reason") + 1], "completed");
+});
+
+test("GitHub 403 permission failure stops before commenting, preserves local task, holds autopilot, scrubs tokens", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme Issues", repoRoot: repoDir, config: {} },
+  ]);
+  const task = seedTask(registry);
+  setGhScript({ close: "forbidden" });
+
+  const r = await deleteTaskWithSourceClose(
+    task.id,
+    {
+      operationKey: "op-gh-403",
+      reason: "Private operator reason should not appear on task.sourceClose",
+    },
+    tasks,
+    registry,
+  );
+  assert.equal(r.ok, false);
+  assert.equal(r.kind, "upstream");
+  assert.equal(r.error.includes("ghp_secretToken1234567890"), false, "token must be scrubbed");
+
+  // Only close was attempted; zero comment calls.
+  assert.equal(readGhCalls().length, 1);
+  assert.equal(readGhCalls()[0]!.argv[1], "close");
+
+  // Local task is preserved with recoverable summary, never leaking the operator's free-text reason.
+  const kept = getTask(task.id);
+  assert.ok(kept, "local task must not be lost when close fails");
+  assert.ok(kept.sourceClose);
+  assert.equal(kept.sourceClose.status, "failed");
+  assert.equal(kept.sourceClose.closeState, "failed");
+  assert.equal(JSON.stringify(kept.sourceClose).includes("Private operator reason"), false);
+
+  // Autopilot must not launch a task awaiting delete-close recovery.
+  assert.deepEqual(readyBacklog([kept], null), []);
+
+  // Dismissing recovery restores the task to normal backlog eligibility.
+  const dismissed = dismissTaskSourceCloseRecovery(task.id, registry);
+  assert.equal(dismissed.ok, true);
+  assert.equal(dismissed.dismissed, true);
+  const restored = getTask(task.id)!;
+  assert.equal(restored.sourceClose ?? null, null);
+  assert.equal(readyBacklog([restored], null).length, 1);
+});
+
+test("GitHub SAML SSO refusal surfaces actionable guidance and preserves local task", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme Issues", repoRoot: repoDir, config: {} },
+  ]);
+  const task = seedTask(registry);
+  setGhScript({ close: "sso" });
+
+  const r = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-gh-sso" },
+    tasks,
+    registry,
+  );
+  assert.equal(r.ok, false);
+  assert.match(r.error, /SAML SSO|gh auth refresh/i);
+  assert.ok(getTask(task.id));
+});
+
+test("GitHub already-closed issue (exit 0 and exit 1) preserves closure, records supplied reason once, skips comment when blank, and recovers cleanly on comment failure or unknown outcome", async () => {
+  const { registry, tasks, app } = makeApp();
+  applyFeatureFlagIntent({ kind: "flag", id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, enabled: true });
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme Issues", repoRoot: repoDir, config: {} },
+  ]);
+
+  // 1. Both exit 0 and exit 1 already-closed answers record a supplied reason once.
+  for (const [idx, mode] of (["already-closed-exit0", "already-closed-exit1"] as const).entries()) {
+    const task = seedTask(registry, {
+      id: `task-already-reason-${idx}`,
+      source: {
+        sourceId: "src-gh",
+        externalId: `acme/demo#${50 + idx}`,
+        url: `https://github.com/acme/demo/issues/${50 + idx}`,
+      },
+    });
+    setGhScript({ close: mode, comment: "ok" });
+    const before = readGhCalls().length;
+    const r = await deleteTaskWithSourceClose(
+      task.id,
+      {
+        operationKey: `op-already-reason-${idx}`,
+        reason: `Documenting closure context #${idx}`,
+      },
+      tasks,
+      registry,
+    );
+    assert.equal(r.ok, true);
+    assert.equal(r.alreadyClosed, true);
+    assert.equal(r.commentPosted, true);
+    assert.equal(getTask(task.id), undefined);
+    const added = readGhCalls().slice(before);
+    assert.equal(added.length, 2, "close probe plus one comment posting the supplied reason");
+    assert.equal(added[0]!.argv[1], "close");
+    assert.equal(added[1]!.argv[1], "comment");
+    assert.match(added[1]!.argv[added[1]!.argv.indexOf("--body") + 1]!, new RegExp(`Documenting closure context #${idx}`));
+  }
+
+  // 2. Without a supplied reason, already-closed posts zero comments.
+  const blankTask = seedTask(registry, {
+    id: "task-already-blank",
+    source: {
+      sourceId: "src-gh",
+      externalId: "acme/demo#52",
+      url: "https://github.com/acme/demo/issues/52",
+    },
+  });
+  setGhScript({ close: "already-closed-exit1" });
+  const beforeBlank = readGhCalls().length;
+  const blankRes = await deleteTaskWithSourceClose(
+    blankTask.id,
+    { operationKey: "op-already-blank" },
+    tasks,
+    registry,
+  );
+  assert.equal(blankRes.ok, true);
+  assert.equal(blankRes.alreadyClosed, true);
+  assert.equal(blankRes.commentPosted, false);
+  assert.equal(readGhCalls().length - beforeBlank, 1, "no comment when reason is omitted");
+
+  // 3. Comment fails on an already-closed issue: local task preserved; retry posts comment only without re-closing.
+  const retryTask = seedTask(registry, {
+    id: "task-already-comment-fail",
+    source: {
+      sourceId: "src-gh",
+      externalId: "acme/demo#53",
+      url: "https://github.com/acme/demo/issues/53",
+    },
+  });
+  setGhScript({ close: "already-closed-exit1", comment: "fail", error: "comment temporarily blocked" });
+  const failFirst = await deleteTaskWithSourceClose(
+    retryTask.id,
+    { operationKey: "op-already-fail", reason: "Record why backlog item was dropped" },
+    tasks,
+    registry,
+  );
+  assert.equal(failFirst.ok, false);
+  assert.equal(failFirst.recovery?.closeState, "already-closed");
+  assert.equal(failFirst.recovery?.commentState, "failed");
+  assert.ok(getTask(retryTask.id), "local task must be kept when comment fails on already-closed issue");
+
+  setGhScript({ close: "already-closed-exit1", comment: "ok" });
+  const beforeRetry = readGhCalls().length;
+  const retryOk = await deleteTaskWithSourceClose(
+    retryTask.id,
+    { operationKey: "op-already-fail", reason: "Record why backlog item was dropped" },
+    tasks,
+    registry,
+  );
+  assert.equal(retryOk.ok, true);
+  assert.equal(retryOk.alreadyClosed, true);
+  assert.equal(retryOk.commentPosted, true);
+  assert.equal(getTask(retryTask.id), undefined);
+  const retryAdded = readGhCalls().slice(beforeRetry);
+  assert.equal(retryAdded.length, 1, "retry must skip close and only post comment");
+  assert.equal(retryAdded[0]!.argv[1], "comment");
+
+  // 4. Unknown comment outcome on already-closed issue -> HTTP 504 with recoverable state, skip-comment settles without duplicates.
+  const unkTask = seedTask(registry, {
+    id: "task-already-comment-unk",
+    source: {
+      sourceId: "src-gh",
+      externalId: "acme/demo#54",
+      url: "https://github.com/acme/demo/issues/54",
+    },
+  });
+  setGhScript({ close: "already-closed-exit0", comment: "signal" });
+  const headers = { host: "127.0.0.1:7317", "content-type": "application/json" };
+  const unkHttp = await app.request(`/api/tasks/${unkTask.id}/delete-with-source-close`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ operationKey: "op-already-unk", reason: "May have commented" }),
+  });
+  assert.equal(unkHttp.status, 504);
+  const unkBody = await unkHttp.json();
+  assert.equal(unkBody.outcomeUnknown, true);
+  assert.equal(unkBody.recovery.closeState, "already-closed");
+  assert.equal(unkBody.recovery.commentState, "unknown");
+  assert.ok(getTask(unkTask.id));
+
+  const beforeSkip = readGhCalls().length;
+  const skipHttp = await app.request(`/api/tasks/${unkTask.id}/delete-with-source-close`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ operationKey: "op-already-unk", recoveryAction: "skip-comment" }),
+  });
+  assert.equal(skipHttp.status, 200);
+  const skipBody = await skipHttp.json();
+  assert.equal(skipBody.ok, true);
+  assert.equal(skipBody.alreadyClosed, true);
+  assert.equal(skipBody.commentPosted, false);
+  assert.equal(readGhCalls().length, beforeSkip, "skip-comment makes zero extra provider calls");
+  assert.equal(getTask(unkTask.id), undefined);
+});
+
+test("GitHub close succeeds then comment fails: retry posts comment only without re-closing", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme Issues", repoRoot: repoDir, config: {} },
+  ]);
+  const task = seedTask(registry);
+  setGhScript({ close: "ok", comment: "fail", error: "temporary comment outage" });
+
+  const first = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-gh-retry", reason: "Closing because superseded" },
+    tasks,
+    registry,
+  );
+  assert.equal(first.ok, false);
+  assert.equal(first.recovery?.closeState, "done");
+  assert.equal(first.recovery?.commentState, "failed");
+  assert.ok(getTask(task.id), "local task kept for recovery");
+  assert.equal(readGhCalls().length, 2);
+
+  // Repair comment and retry with same operationKey.
+  setGhScript({ close: "ok", comment: "ok" });
+  const second = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-gh-retry", reason: "Closing because superseded" },
+    tasks,
+    registry,
+  );
+  assert.equal(second.ok, true);
+  assert.equal(second.deleted, true);
+  assert.equal(second.commentPosted, true);
+  assert.equal(getTask(task.id), undefined);
+
+  // Total calls across both attempts: 1 close + 2 comments (NO second close!).
+  const calls = readGhCalls();
+  assert.equal(calls.filter((c) => c.argv[1] === "close").length, 1);
+  assert.equal(calls.filter((c) => c.argv[1] === "comment").length, 2);
+});
+
+test("GitHub unknown outcome on close -> HTTP 504 -> deliberate skip-close recovery completes cleanly", async () => {
+  const { registry, app } = makeApp();
+  applyFeatureFlagIntent({ kind: "flag", id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, enabled: true });
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme Issues", repoRoot: repoDir, config: {} },
+  ]);
+  const task = seedTask(registry);
+  setGhScript({ close: "signal" });
+
+  const headers = { host: "127.0.0.1:7317", "content-type": "application/json" };
+  const firstRes = await app.request(`/api/tasks/${task.id}/delete-with-source-close`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ operationKey: "op-gh-unknown", reason: "Verified upstream" }),
+  });
+  assert.equal(firstRes.status, 504);
+  const firstBody = await firstRes.json();
+  assert.equal(firstBody.outcomeUnknown, true);
+  assert.equal(firstBody.recovery.status, "unknown");
+  assert.equal(firstBody.recovery.closeState, "unknown");
+  assert.ok(getTask(task.id), "local task preserved on unknown outcome");
+
+  // Operator confirms upstream is already closed and chooses skip-close so comment posts & task deletes.
+  setGhScript({ close: "ok", comment: "ok" });
+  const recoverRes = await app.request(`/api/tasks/${task.id}/delete-with-source-close`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      operationKey: "op-gh-unknown",
+      reason: "Verified upstream",
+      recoveryAction: "skip-close",
+    }),
+  });
+  assert.equal(recoverRes.status, 200);
+  const recoverBody = await recoverRes.json();
+  assert.equal(recoverBody.ok, true);
+  assert.equal(recoverBody.deleted, true);
+  assert.equal(recoverBody.commentPosted, true);
+  assert.equal(getTask(task.id), undefined);
+  assert.equal(readGhCalls().filter((c) => c.argv[1] === "close").length, 1);
+  assert.equal(readGhCalls().filter((c) => c.argv[1] === "comment").length, 1);
+});
+
+// ---- Jira REST: live transitions, no universal assumption, comment-first retry safety, egress guard ----
+
+test("Jira REST inspects live transitions without assuming Done, comments ADF, transitions by chosen id, never duplicates on retry", async () => {
+  const { registry, tasks } = makeApp();
+  process.env.JIRA_EMAIL = "ops@acme.invalid";
+  process.env.JIRA_API_TOKEN = "jira-secret-token";
+  configureSources([
+    {
+      id: "src-jira",
+      kind: "jira",
+      label: "Acme Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "local", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+  ]);
+  const task = seedTask(registry, {
+    id: "task-jira-1",
+    source: {
+      sourceId: "src-jira",
+      externalId: "MC-431",
+      url: "https://acme.atlassian.net/browse/MC-431",
+    },
+  });
+
+  // 1. Inspect live transitions (non-standard project statuses: "Won't Do", "Ready for QA").
+  const liveIssueReply: ScriptedReply = {
+    status: 200,
+    body: {
+      fields: { status: { name: "In Progress", statusCategory: { key: "indeterminate" } } },
+      transitions: [
+        { id: "11", name: "Ready for QA", to: { name: "QA", statusCategory: { key: "indeterminate" } } },
+        { id: "41", name: "Won't Do", to: { name: "Cancelled", statusCategory: { key: "done" } } },
+      ],
+    },
+  };
+  const { result: inspected } = await withScriptedJiraRest([liveIssueReply], () =>
+    inspectTaskSourceClose(task),
+  );
+  assert.equal(inspected.supported, true);
+  assert.equal(inspected.jira?.currentStatus, "In Progress");
+  assert.equal(inspected.jira?.transitions?.length, 2);
+  assert.equal(inspected.jira?.transitions?.[1]?.id, "41");
+  assert.equal(inspected.jira?.transitions?.[1]?.doneCategory, true);
+
+  // 2. Invalid transition refuses at preflight BEFORE posting any comment.
+  const { result: badTrans, sent: badSent } = await withScriptedJiraRest([liveIssueReply], () =>
+    deleteTaskWithSourceClose(
+      task.id,
+      {
+        operationKey: "op-jira-bad",
+        jiraTargetStatus: "Done",
+        reason: "Should never be posted on bad transition",
+      },
+      tasks,
+      registry,
+    ),
+  );
+  assert.equal(badTrans.ok, false);
+  assert.match(badTrans.error, /Won't Do|Cancelled|Ready for QA/);
+  assert.equal(badSent.length, 1, "preflight GET only - zero comment POSTs");
+  assert.equal(badSent[0]!.method, "GET");
+
+  // 3. Comment succeeds, transition fails -> retry skips comment (ZERO duplicate comments!).
+  const { result: partial, sent: partialSent } = await withScriptedJiraRest(
+    [
+      liveIssueReply,
+      { status: 201, body: { id: "c-1" } },
+      liveIssueReply,
+      { status: 400, body: { errorMessages: ["Transition blocked by validator"] } },
+    ],
+    () =>
+      deleteTaskWithSourceClose(
+        task.id,
+        {
+          operationKey: "op-jira-retry",
+          jiraTransitionId: "41",
+          jiraTargetStatus: "Cancelled",
+          reason: "Line one\nLine two",
+        },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(partial.ok, false);
+  assert.equal(partial.recovery?.commentState, "done");
+  assert.equal(partial.recovery?.closeState, "failed");
+  assert.ok(getTask(task.id), "local task kept when Jira transition fails");
+  assert.equal(partialSent.filter((s) => s.url.endsWith("/comment")).length, 1);
+
+  // Verify ADF payload carries both paragraphs.
+  const adfBody = partialSent.find((s) => s.url.endsWith("/comment"))!.body as {
+    body: { type: string; content: Array<{ content: Array<{ text: string }> }> };
+  };
+  assert.equal(adfBody.body.type, "doc");
+  const adfText = adfBody.body.content.map((p) => p.content.map((c) => c.text).join("")).join("\n");
+  assert.match(adfText, /Line one/);
+  assert.match(adfText, /Line two/);
+
+  // Retry: preflight GET + close GET + transition POST ONLY - ZERO extra comment POSTs!
+  const { result: finished, sent: retrySent } = await withScriptedJiraRest(
+    [liveIssueReply, liveIssueReply, { status: 204 }],
+    () =>
+      deleteTaskWithSourceClose(
+        task.id,
+        {
+          operationKey: "op-jira-retry",
+          jiraTransitionId: "41",
+          jiraTargetStatus: "Cancelled",
+          reason: "Line one\nLine two",
+        },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(finished.ok, true);
+  assert.equal(finished.deleted, true);
+  assert.equal(finished.commentPosted, true);
+  assert.equal(retrySent.filter((s) => s.url.endsWith("/comment")).length, 0, "no duplicate comment on retry");
+  assert.equal(retrySent.filter((s) => s.url.endsWith("/transitions")).length, 1);
+  assert.deepEqual(retrySent.find((s) => s.url.endsWith("/transitions"))!.body, { transition: { id: "41" } });
+  assert.equal(getTask(task.id), undefined);
+});
+
+test("Jira REST without reason posts zero comments, handles already-closed and unknown comment outcome", async () => {
+  const { registry, tasks } = makeApp();
+  process.env.JIRA_EMAIL = "ops@acme.invalid";
+  process.env.JIRA_API_TOKEN = "jira-secret-token";
+  configureSources([
+    {
+      id: "src-jira",
+      kind: "jira",
+      label: "Acme Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "local", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+  ]);
+
+  // Already-closed Jira issue: without a reason posts zero comments and skips transition.
+  const tAlreadyBlank = seedTask(registry, {
+    id: "task-jira-closed-blank",
+    source: { sourceId: "src-jira", externalId: "MC-99", url: "https://acme.atlassian.net/browse/MC-99" },
+  });
+  const doneReply: ScriptedReply = {
+    status: 200,
+    body: {
+      fields: { status: { name: "Done", statusCategory: { key: "done" } } },
+      transitions: [],
+    },
+  };
+  const { result: alreadyBlankRes, sent: alreadyBlankSent } = await withScriptedJiraRest([doneReply], () =>
+    deleteTaskWithSourceClose(
+      tAlreadyBlank.id,
+      {
+        operationKey: "op-jira-already-blank",
+        jiraTargetStatus: "Done",
+      },
+      tasks,
+      registry,
+    ),
+  );
+  assert.equal(alreadyBlankRes.ok, true);
+  assert.equal(alreadyBlankRes.alreadyClosed, true);
+  assert.equal(alreadyBlankRes.commentPosted, false);
+  assert.equal(alreadyBlankSent.length, 1, "only preflight GET when no reason is supplied");
+
+  // Already-closed Jira issue WITH a supplied reason preserves status, posts ADF comment once,
+  // and recovers cleanly if commenting fails before succeeding on retry.
+  const tAlreadyReason = seedTask(registry, {
+    id: "task-jira-closed-reason",
+    source: { sourceId: "src-jira", externalId: "MC-98", url: "https://acme.atlassian.net/browse/MC-98" },
+  });
+  const { result: alreadyCommentFail, sent: failSent } = await withScriptedJiraRest(
+    [doneReply, { status: 403, body: { errorMessages: ["Comments temporarily restricted"] } }],
+    () =>
+      deleteTaskWithSourceClose(
+        tAlreadyReason.id,
+        {
+          operationKey: "op-jira-already-reason",
+          jiraTargetStatus: "Done",
+          confirmAlreadyClosed: true,
+          reason: "Closed manually during sprint review",
+        },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(alreadyCommentFail.ok, false);
+  assert.equal(alreadyCommentFail.recovery?.closeState, "already-closed");
+  assert.equal(alreadyCommentFail.recovery?.commentState, "failed");
+  assert.ok(getTask(tAlreadyReason.id), "local task kept when comment fails on already-closed Jira issue");
+  assert.equal(failSent.filter((s) => s.url.endsWith("/transitions")).length, 0);
+
+  const { result: alreadyCommentOk, sent: okSent } = await withScriptedJiraRest(
+    [{ status: 201, body: { id: "c-98" } }],
+    () =>
+      deleteTaskWithSourceClose(
+        tAlreadyReason.id,
+        {
+          operationKey: "op-jira-already-reason",
+          jiraTargetStatus: "Done",
+          confirmAlreadyClosed: true,
+          reason: "Closed manually during sprint review",
+        },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(alreadyCommentOk.ok, true);
+  assert.equal(alreadyCommentOk.alreadyClosed, true);
+  assert.equal(alreadyCommentOk.commentPosted, true);
+  assert.equal(okSent.length, 1, "retry posts only the comment with zero extra preflight/transition calls");
+  assert.equal(okSent[0]!.url.endsWith("/comment"), true);
+  assert.equal(getTask(tAlreadyReason.id), undefined);
+
+  // Unknown comment outcome (thrown socket error) -> recovery skip-comment completes transition only.
+  const tUnknown = seedTask(registry, {
+    id: "task-jira-unknown",
+    source: { sourceId: "src-jira", externalId: "MC-100", url: "https://acme.atlassian.net/browse/MC-100" },
+  });
+  const openReply: ScriptedReply = {
+    status: 200,
+    body: {
+      fields: { status: { name: "Open", statusCategory: { key: "new" } } },
+      transitions: [{ id: "31", name: "Close", to: { name: "Closed", statusCategory: { key: "done" } } }],
+    },
+  };
+  const { result: unkRes } = await withScriptedJiraRest(
+    [openReply, { status: 0, throwError: "socket hang up" }],
+    () =>
+      deleteTaskWithSourceClose(
+        tUnknown.id,
+        {
+          operationKey: "op-jira-unk",
+          jiraTransitionId: "31",
+          jiraTargetStatus: "Closed",
+          reason: "Dropped by triage",
+        },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(unkRes.ok, false);
+  assert.equal(unkRes.kind, "unknown-outcome");
+  assert.equal(unkRes.recovery?.commentState, "unknown");
+
+  const { result: skippedRes, sent: skippedSent } = await withScriptedJiraRest(
+    [openReply, openReply, { status: 204 }],
+    () =>
+      deleteTaskWithSourceClose(
+        tUnknown.id,
+        {
+          operationKey: "op-jira-unk",
+          jiraTransitionId: "31",
+          jiraTargetStatus: "Closed",
+          recoveryAction: "skip-comment",
+        },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(skippedRes.ok, true);
+  assert.equal(skippedRes.commentPosted, false);
+  assert.equal(skippedRes.deleted, true);
+  assert.equal(skippedSent.filter((s) => s.url.endsWith("/comment")).length, 0);
+  assert.equal(skippedSent.filter((s) => s.url.endsWith("/transitions")).length, 1);
+});
+
+test("Jira REST egress guard blocks non-Cloud host unless allowlisted; local CLI-only explains credentials needed", async () => {
+  const { registry } = makeApp();
+  process.env.JIRA_EMAIL = "ops@acme.invalid";
+  process.env.JIRA_API_TOKEN = "jira-secret-token";
+  configureSources([
+    {
+      id: "src-jira-host",
+      kind: "jira",
+      label: "Custom Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "local", site: "evil.example.net", jql: "project = MC" },
+    },
+    {
+      id: "src-jira-cli",
+      kind: "jira",
+      label: "CLI Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "local", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+  ]);
+
+  const tHost = seedTask(registry, {
+    id: "task-egress",
+    source: { sourceId: "src-jira-host", externalId: "MC-1", url: null },
+  });
+  const { result: egressRes, sent: egressSent } = await withScriptedJiraRest([], () =>
+    inspectTaskSourceClose(tHost),
+  );
+  assert.equal(egressRes.supported, false);
+  assert.match(egressRes.unsupportedReason!, /JIRA_ALLOWED_HOSTS/);
+  assert.equal(egressSent.length, 0, "egress guard refused before any fetch");
+
+  // Remove REST credentials -> local mode explains REST credentials are required.
+  delete process.env.JIRA_EMAIL;
+  delete process.env.JIRA_API_TOKEN;
+  const tCli = seedTask(registry, {
+    id: "task-cli",
+    source: { sourceId: "src-jira-cli", externalId: "MC-2", url: null },
+  });
+  const cliRes = await inspectTaskSourceClose(tCli);
+  assert.equal(cliRes.supported, false);
+  assert.equal(cliRes.reasonCode, "credentials_unavailable");
+});
+
+// ---- Jira acli and UpstartClaw ----
+
+test("Jira acli supports unlisted transitions without guessing Done, confirms transition, and scrubs diagnostics", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    {
+      id: "src-acli",
+      kind: "jira",
+      label: "Atlassian CLI Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "acli", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+  ]);
+  const task = seedTask(registry, {
+    id: "task-acli-1",
+    source: {
+      sourceId: "src-acli",
+      externalId: "MC-77",
+      url: "https://acme.atlassian.net/browse/MC-77",
+    },
+  });
+
+  // 1. Unlisted transitions (transitions: null) -> must not fabricate "Done".
+  setAcliState({ site: "acme.atlassian.net", status: "In Progress", transitions: null });
+  const inspected = await inspectTaskSourceClose(task);
+  assert.equal(inspected.supported, true);
+  assert.equal(inspected.jira?.transitions, null);
+  assert.equal(inspected.jira?.currentStatus, "In Progress");
+
+  // Attempting to close without providing target status fails at preflight before any write.
+  const noTarget = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-acli-notarget", reason: "Missing target" },
+    tasks,
+    registry,
+  );
+  assert.equal(noTarget.ok, false);
+  assert.equal(readAcliCalls().filter((c) => c.argv[2] === "comment" || c.argv[2] === "transition").length, 0);
+
+  // 2. Providing explicit target status comments, transitions, and confirms via workitem view.
+  const closed = await deleteTaskWithSourceClose(
+    task.id,
+    {
+      operationKey: "op-acli-ok",
+      jiraTargetStatus: "Won't Do",
+      reason: "Superseded by another ticket",
+    },
+    tasks,
+    registry,
+  );
+  assert.equal(closed.ok, true);
+  assert.equal(closed.deleted, true);
+  assert.equal(closed.commentPosted, true);
+  assert.equal(getTask(task.id), undefined);
+
+  const acliCalls = readAcliCalls();
+  assert.ok(acliCalls.some((c) => c.argv.slice(0, 3).join(" ") === "jira workitem comment"));
+  const transCall = acliCalls.find((c) => c.argv.slice(0, 3).join(" ") === "jira workitem transition");
+  assert.ok(transCall);
+  assert.equal(transCall.argv[transCall.argv.indexOf("--status") + 1], "Won't Do");
+
+  // 3. Diagnostic scrubber redacts credentials & email addresses.
+  const scrubbed = sanitizeProviderDiagnostic(
+    "HTTP 403 Authorization: Bearer ghp_1234567890abcdef for user alice@example.com",
+  );
+  assert.equal(scrubbed.includes("ghp_1234567890abcdef"), false);
+  assert.equal(scrubbed.includes("alice@example.com"), false);
+  assert.match(scrubbed, /\[redacted\]/);
+});
+
+test("Jira UpstartClaw is clearly reported as read-only and refuses upstream writes", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    {
+      id: "src-uc",
+      kind: "jira",
+      label: "UpstartClaw Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "upstartclaw", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+  ]);
+  const task = seedTask(registry, {
+    id: "task-uc-1",
+    source: { sourceId: "src-uc", externalId: "MC-88", url: "https://acme.atlassian.net/browse/MC-88" },
+  });
+
+  const inspected = await inspectTaskSourceClose(task);
+  assert.equal(inspected.supported, false);
+  assert.equal(inspected.reasonCode, "read_only_method");
+  assert.match(inspected.unsupportedReason!, /read-only/i);
+
+  const tried = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-uc" },
+    tasks,
+    registry,
+  );
+  assert.equal(tried.ok, false);
+  assert.equal(tried.kind, "unsupported");
+  assert.ok(getTask(task.id), "local task stays intact");
+});
+
+// ---- Missing source, unsupported provider, idempotent replay across DB restart, concurrency ----
+
+test("missing source and unsupported provider explain clearly and preserve local task", async () => {
+  const { registry, tasks } = makeApp();
+  const tMissing = seedTask(registry, {
+    id: "task-missing-src",
+    source: { sourceId: "removed-source", externalId: "acme/demo#9", url: null },
+  });
+  const missingInsp = await inspectTaskSourceClose(tMissing);
+  assert.equal(missingInsp.supported, false);
+  assert.equal(missingInsp.reasonCode, "source_missing");
+
+  const missingTry = await deleteTaskWithSourceClose(
+    tMissing.id,
+    { operationKey: "op-miss" },
+    tasks,
+    registry,
+  );
+  assert.equal(missingTry.ok, false);
+  assert.equal(missingTry.kind, "unsupported");
+  assert.ok(getTask(tMissing.id));
+
+  // Emptied provider slot simulates an unsupported future provider kind.
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme", repoRoot: repoDir, config: {} },
+  ]);
+  const tUnsup = seedTask(registry, { id: "task-unsup" });
+  const entry = TASK_SOURCES["github-issues"];
+  const saved = {
+    inspectDeleteClose: entry.inspectDeleteClose,
+    commentDeleteClose: entry.commentDeleteClose,
+    closeDeleteItem: entry.closeDeleteItem,
+  };
+  entry.inspectDeleteClose = null;
+  entry.commentDeleteClose = null;
+  entry.closeDeleteItem = null;
+  try {
+    const unsupInsp = await inspectTaskSourceClose(tUnsup);
+    assert.equal(unsupInsp.supported, false);
+    assert.equal(unsupInsp.reasonCode, "unsupported_provider");
+
+    const unsupTry = await deleteTaskWithSourceClose(
+      tUnsup.id,
+      { operationKey: "op-unsup" },
+      tasks,
+      registry,
+    );
+    assert.equal(unsupTry.ok, false);
+    assert.equal(unsupTry.kind, "unsupported");
+    assert.ok(getTask(tUnsup.id));
+  } finally {
+    Object.assign(entry, saved);
+  }
+});
+
+test("repeat request with same operationKey replays idempotently across DB reopen with zero provider calls", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme", repoRoot: repoDir, config: {} },
+  ]);
+  const task = seedTask(registry, { id: "task-idem" });
+
+  const first = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-idem-1", reason: "Duplicate" },
+    tasks,
+    registry,
+  );
+  assert.equal(first.ok, true);
+  assert.equal(first.idempotentReplay, false);
+  assert.equal(readGhCalls().length, 2);
+
+  // Close and reopen SQLite to prove durable completed receipt survives daemon restart.
+  closeDb();
+  openDb();
+
+  const second = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-idem-1", reason: "Duplicate" },
+    tasks,
+    registry,
+  );
+  assert.equal(second.ok, true);
+  assert.equal(second.deleted, true);
+  assert.equal(second.idempotentReplay, true);
+  assert.equal(readGhCalls().length, 2, "idempotent replay must make zero provider calls");
+});
+
+test("concurrent in-flight request for the same task is refused with conflict instead of double-writing", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme", repoRoot: repoDir, config: {} },
+  ]);
+  const task = seedTask(registry, { id: "task-race" });
+  setGhScript({ close: "slow" });
+
+  const firstPromise = deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-race-1" },
+    tasks,
+    registry,
+  );
+  const secondPromise = deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-race-2" },
+    tasks,
+    registry,
+  );
+  const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, false);
+  assert.equal(second.kind, "conflict");
+  assert.equal(readGhCalls().length, 1, "only one gh close subprocess ran");
+});
+
+test("local removal failure after upstream close preserves durable recovery and retries local delete only", async () => {
+  const { registry, tasks } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme", repoRoot: repoDir, config: {} },
+  ]);
+  const task = seedTask(registry, { id: "task-local-fail" });
+
+  const realRemove = tasks.remove.bind(tasks);
+  let failOnce = true;
+  tasks.remove = (async (id: string) => {
+    if (failOnce) {
+      failOnce = false;
+      return { ok: false as const, error: "simulated local remove failure" };
+    }
+    return await realRemove(id);
+  }) as typeof tasks.remove;
+
+  const first = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-local-fail" },
+    tasks,
+    registry,
+  );
+  assert.equal(first.ok, false);
+  assert.match(first.error, /simulated local remove failure/i);
+  assert.equal(first.recovery?.closeState, "done");
+  assert.ok(getTask(task.id), "local task still exists");
+  assert.ok(getTaskSourceDeleteClose(task.id));
+  assert.equal(readGhCalls().length, 1);
+
+  const retry = await deleteTaskWithSourceClose(
+    task.id,
+    { operationKey: "op-local-fail" },
+    tasks,
+    registry,
+  );
+  assert.equal(retry.ok, true);
+  assert.equal(retry.deleted, true);
+  assert.equal(getTask(task.id), undefined);
+  assert.equal(readGhCalls().length, 1, "retry must not call gh again when close already succeeded");
+});
+
+// ---- Static UI render coverage for BacklogDeleteModalView ----
+
+function renderModal(props: Parameters<typeof BacklogDeleteModalView>[0]): string {
+  return renderToStaticMarkup(withOverlayHost(createElement(BacklogDeleteModalView, props)));
+}
+
+const noop = () => {};
+const baseTask: Pick<Task, "id" | "title" | "source" | "sourceClose"> = {
+  id: "t-ui",
+  title: "Fix flaky parser",
+  source: {
+    sourceId: "src-gh",
+    externalId: "acme/demo#42",
+    url: "https://github.com/acme/demo/issues/42",
+  },
+  sourceClose: null,
+};
+
+const ghInspection: TaskSourceCloseInspection = {
+  supported: true,
+  reasonCode: "ok",
+  unsupportedReason: null,
+  taskId: "t-ui",
+  taskTitle: "Fix flaky parser",
+  sourceId: "src-gh",
+  externalId: "acme/demo#42",
+  externalUrl: "https://github.com/acme/demo/issues/42",
+  providerKind: "github-issues",
+  providerLabel: "GitHub Issues",
+  sourceLabel: "Acme Issues",
+  destinationLabel: "GitHub issue acme/demo#42",
+  autoWritebackResolveEnabled: true,
+  github: {
+    repo: "acme/demo",
+    defaultCloseReason: "not-planned",
+  },
+  recovery: null,
+};
+
+test("BacklogDeleteModalView renders local-only unchecked default even when auto-writeback resolve is on", () => {
+  const html = renderModal({
+    task: baseTask,
+    inspection: ghInspection,
+    loadingInspection: false,
+    inspectionError: null,
+    recovery: null,
+    closeUpstream: false,
+    githubCloseReason: "not-planned",
+    jiraTransitionId: "",
+    jiraTargetStatus: "",
+    reason: "",
+    busy: null,
+    actionError: null,
+    onCloseUpstreamChange: noop,
+    onGithubCloseReasonChange: noop,
+    onJiraTransitionIdChange: noop,
+    onJiraTargetStatusChange: noop,
+    onReasonChange: noop,
+    onRecheck: noop,
+    onDeleteLocalOnly: noop,
+    onSubmitClose: noop,
+    onDismissRecovery: noop,
+    onClose: noop,
+  });
+  assert.match(html, /Delete backlog task/);
+  assert.match(html, /Acme Issues/);
+  assert.match(html, /acme\/demo#42/);
+  assert.match(html, /Delete local task/);
+  assert.match(html, /stays open upstream/);
+  assert.match(html, /Source-wide automatic write-back settings never pre-select this option/);
+  assert.equal(/type="checkbox"[^>]*checked/.test(html), false, "source close checkbox must default unchecked");
+});
+
+test("BacklogDeleteModalView renders GitHub checked, Jira live transitions, unsupported source, and unknown recovery", () => {
+  // 1. GitHub checked with reason
+  const ghChecked = renderModal({
+    task: baseTask,
+    inspection: ghInspection,
+    loadingInspection: false,
+    inspectionError: null,
+    recovery: null,
+    closeUpstream: true,
+    githubCloseReason: "not-planned",
+    jiraTransitionId: "",
+    jiraTargetStatus: "",
+    reason: "Duplicate of #40",
+    busy: null,
+    actionError: null,
+    onCloseUpstreamChange: noop,
+    onGithubCloseReasonChange: noop,
+    onJiraTransitionIdChange: noop,
+    onJiraTargetStatusChange: noop,
+    onReasonChange: noop,
+    onRecheck: noop,
+    onDeleteLocalOnly: noop,
+    onSubmitClose: noop,
+    onDismissRecovery: noop,
+    onClose: noop,
+  });
+  assert.match(ghChecked, /Close upstream &amp; delete task/);
+  assert.match(ghChecked, /never deletes the upstream issue/);
+  assert.match(ghChecked, /posts your reason as a comment/);
+  assert.match(ghChecked, /GitHub close state/);
+
+  // 2. Jira with live transitions (no universal transition assumed)
+  const jiraHtml = renderModal({
+    task: {
+      ...baseTask,
+      source: { sourceId: "src-jira", externalId: "MC-431", url: "https://acme.atlassian.net/browse/MC-431" },
+    },
+    inspection: {
+      ...ghInspection,
+      github: undefined,
+      providerKind: "jira",
+      providerLabel: "Jira",
+      sourceLabel: "Acme Jira",
+      externalId: "MC-431",
+      destinationLabel: "Jira issue MC-431 (acme.atlassian.net)",
+      externalUrl: "https://acme.atlassian.net/browse/MC-431",
+      jira: {
+        site: "acme.atlassian.net",
+        issueKey: "MC-431",
+        queryVia: "local",
+        currentStatus: "In Progress",
+        alreadyClosed: false,
+        transitions: [
+          { id: "41", name: "Won't Do", to: "Cancelled", doneCategory: true },
+          { id: "11", name: "Backlog", to: "Backlog", doneCategory: false },
+        ],
+        configuredTargetStatus: null,
+        defaultTransitionId: null,
+      },
+    },
+    loadingInspection: false,
+    inspectionError: null,
+    recovery: null,
+    closeUpstream: true,
+    githubCloseReason: "not-planned",
+    jiraTransitionId: "41",
+    jiraTargetStatus: "Cancelled",
+    reason: "",
+    busy: null,
+    actionError: null,
+    onCloseUpstreamChange: noop,
+    onGithubCloseReasonChange: noop,
+    onJiraTransitionIdChange: noop,
+    onJiraTargetStatusChange: noop,
+    onReasonChange: noop,
+    onRecheck: noop,
+    onDeleteLocalOnly: noop,
+    onSubmitClose: noop,
+    onDismissRecovery: noop,
+    onClose: noop,
+  });
+  assert.match(jiraHtml, /Won&#x27;t Do/);
+  assert.match(jiraHtml, /In Progress/);
+  assert.match(jiraHtml, /Leave blank to finish without posting a comment/);
+
+  // 2b. Already-closed Jira issue still allows supplying a reason comment and states consequence accurately.
+  const jiraAlreadyClosedHtml = renderModal({
+    task: {
+      ...baseTask,
+      source: { sourceId: "src-jira", externalId: "MC-432", url: "https://acme.atlassian.net/browse/MC-432" },
+    },
+    inspection: {
+      ...ghInspection,
+      github: undefined,
+      providerKind: "jira",
+      providerLabel: "Jira",
+      sourceLabel: "Acme Jira",
+      externalId: "MC-432",
+      destinationLabel: "Jira issue MC-432 (acme.atlassian.net)",
+      externalUrl: "https://acme.atlassian.net/browse/MC-432",
+      jira: {
+        site: "acme.atlassian.net",
+        issueKey: "MC-432",
+        queryVia: "local",
+        currentStatus: "Done",
+        alreadyClosed: true,
+        transitions: [],
+        configuredTargetStatus: null,
+        defaultTransitionId: null,
+      },
+    },
+    loadingInspection: false,
+    inspectionError: null,
+    recovery: null,
+    closeUpstream: true,
+    githubCloseReason: "not-planned",
+    jiraTransitionId: "",
+    jiraTargetStatus: "",
+    reason: "Confirmed resolved outside backlog",
+    busy: null,
+    actionError: null,
+    onCloseUpstreamChange: noop,
+    onGithubCloseReasonChange: noop,
+    onJiraTransitionIdChange: noop,
+    onJiraTargetStatusChange: noop,
+    onReasonChange: noop,
+    onRecheck: noop,
+    onDeleteLocalOnly: noop,
+    onSubmitClose: noop,
+    onDismissRecovery: noop,
+    onClose: noop,
+  });
+  assert.match(jiraAlreadyClosedHtml, /keeps its current Jira status, posts your reason as a comment/);
+  assert.match(jiraAlreadyClosedHtml, /Confirmed resolved outside backlog/);
+
+  // 3. Unsupported / read-only source hides checkbox and keeps Delete local task
+  const unsupportedHtml = renderModal({
+    task: baseTask,
+    inspection: {
+      ...ghInspection,
+      github: undefined,
+      supported: false,
+      reasonCode: "read_only_method",
+      unsupportedReason: "UpstartClaw Jira sources are read-only.",
+    },
+    loadingInspection: false,
+    inspectionError: null,
+    recovery: null,
+    closeUpstream: false,
+    githubCloseReason: "not-planned",
+    jiraTransitionId: "",
+    jiraTargetStatus: "",
+    reason: "",
+    busy: null,
+    actionError: null,
+    onCloseUpstreamChange: noop,
+    onGithubCloseReasonChange: noop,
+    onJiraTransitionIdChange: noop,
+    onJiraTargetStatusChange: noop,
+    onReasonChange: noop,
+    onRecheck: noop,
+    onDeleteLocalOnly: noop,
+    onSubmitClose: noop,
+    onDismissRecovery: noop,
+    onClose: noop,
+  });
+  assert.match(unsupportedHtml, /UpstartClaw Jira sources are read-only/);
+  assert.match(unsupportedHtml, /Delete local task/);
+  assert.equal(unsupportedHtml.includes('type="checkbox"'), false);
+
+  // 4. Unknown network outcome recovery renders explicit controls without guessing
+  const unknownRecovery: TaskSourceCloseRecovery = {
+    operationKey: "op-unk",
+    status: "unknown",
+    destinationLabel: "GitHub issue acme/demo#42",
+    externalId: "acme/demo#42",
+    externalUrl: "https://github.com/acme/demo/issues/42",
+    providerKind: "github-issues",
+    closeTarget: "not-planned",
+    jiraTransitionId: null,
+    reasonText: "Operator note",
+    commentState: "pending",
+    closeState: "unknown",
+    lastError: "gh issue close did not report back",
+    lastDetail: null,
+    attempts: 1,
+    updatedAt: 1_700_000_000_000,
+  };
+  const recoveryHtml = renderModal({
+    task: baseTask,
+    inspection: { ...ghInspection, recovery: unknownRecovery },
+    loadingInspection: false,
+    inspectionError: null,
+    recovery: unknownRecovery,
+    closeUpstream: true,
+    githubCloseReason: "not-planned",
+    jiraTransitionId: "",
+    jiraTargetStatus: "",
+    reason: "",
+    busy: null,
+    actionError: null,
+    onCloseUpstreamChange: noop,
+    onGithubCloseReasonChange: noop,
+    onJiraTransitionIdChange: noop,
+    onJiraTargetStatusChange: noop,
+    onReasonChange: noop,
+    onRecheck: noop,
+    onDeleteLocalOnly: noop,
+    onSubmitClose: noop,
+    onDismissRecovery: noop,
+    onClose: noop,
+  });
+  assert.match(recoveryHtml, /Finish or retry source close/);
+  assert.match(recoveryHtml, /Unknown - check upstream first/);
+  assert.match(recoveryHtml, /Post reason &amp; delete/);
+  assert.match(recoveryHtml, /Retry after checking/);
+  assert.match(recoveryHtml, /Delete local task only/);
+  assert.match(recoveryHtml, /Keep task/);
+});

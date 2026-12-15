@@ -15456,7 +15456,8 @@ select:not([multiple]) option:focus-visible {
   color: var(--danger);
   white-space: normal;
 }
-.report-task-notice.is-trust {
+.report-task-notice.is-trust,
+.report-task-notice.is-source-close {
   color: var(--attention);
   white-space: normal;
 }
@@ -30600,7 +30601,8 @@ button.sc-row:focus-visible {
 .line-bl-notice.is-error {
   color: var(--danger);
 }
-.line-bl-notice.is-trust {
+.line-bl-notice.is-trust,
+.line-bl-notice.is-source-close {
   color: var(--attention);
 }
 .line-bl-notice .backlog-task-notice-copy {
@@ -47880,3 +47882,158 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .wt-sweep-ask p { color: var(--muted); font-size: 12px; margin: 0; }
 .wt-sweep-ask p strong { color: var(--fg); }
 .wt-sweep-ask-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+/* Backlog delete confirmation + optional upstream source closure / recovery modal.
+   Horizontal inset stays owned by `.modal` / `.modal-head` / `.modal-body` / `.modal-foot`. */
+.backlog-delete-modal {
+  width: min(560px, calc(100vw - 32px));
+}
+.backlog-delete-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.backlog-delete-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-2);
+  font-size: 12.5px;
+}
+.backlog-delete-meta dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+.backlog-delete-meta dd {
+  margin: 0;
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backlog-delete-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.backlog-delete-callout > strong,
+.backlog-delete-callout > p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.backlog-delete-callout-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.backlog-delete-callout.is-error {
+  border-color: color-mix(in oklab, var(--danger) 42%, var(--border));
+  background: color-mix(in oklab, var(--danger) 8%, var(--panel));
+  color: var(--fg);
+}
+.backlog-delete-callout.is-error strong {
+  color: var(--danger-bright);
+}
+.backlog-delete-callout.is-warn {
+  border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
+  background: color-mix(in oklab, var(--attention) 9%, var(--panel));
+  color: var(--fg);
+}
+.backlog-delete-callout.is-warn strong {
+  color: var(--attention);
+}
+.backlog-delete-callout.is-info {
+  border-color: color-mix(in oklab, var(--working) 35%, var(--border));
+  background: color-mix(in oklab, var(--working) 7%, var(--panel));
+  color: var(--fg);
+}
+.backlog-delete-steps {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-2);
+  font-size: 12px;
+}
+.backlog-delete-steps > div {
+  display: contents;
+}
+.backlog-delete-steps dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+.backlog-delete-steps dd {
+  margin: 0;
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backlog-delete-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2);
+}
+.backlog-delete-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  cursor: pointer;
+}
+.backlog-delete-checkbox input[type="checkbox"] {
+  margin-top: 2px;
+  flex: none;
+}
+.backlog-delete-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.backlog-delete-reason {
+  min-height: 68px;
+  resize: vertical;
+  font-family: var(--sans);
+}
+.backlog-delete-consequence {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.backlog-delete-consequence strong {
+  color: var(--fg);
+}
+.backlog-delete-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

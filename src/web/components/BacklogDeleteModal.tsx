@@ -1,0 +1,842 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { DeleteTaskWithSourceClose } from "@shared/protocol.ts";
+import type {
+  GithubDeleteCloseReason,
+  TaskSourceCloseInspection,
+  TaskSourceCloseRecovery,
+  TaskSourceCloseStepState,
+} from "@shared/task-source.ts";
+import type { Task } from "@shared/types.ts";
+import { api } from "../lib/api.ts";
+import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
+import { Tooltip } from "./Tooltip.tsx";
+
+function freshOperationKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `op-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function stepStateLabel(state: TaskSourceCloseStepState, kind: "close" | "comment"): string {
+  switch (state) {
+    case "done":
+      return kind === "close" ? "Closed upstream" : "Posted (will not duplicate on retry)";
+    case "already-closed":
+      return "Already closed upstream";
+    case "skipped":
+      return kind === "comment" ? "No comment needed" : "Skipped";
+    case "pending":
+      return kind === "close" ? "Not closed yet" : "Not posted yet";
+    case "failed":
+      return "Failed (safe to retry)";
+    case "unknown":
+      return "Unknown - check upstream first";
+  }
+}
+
+export interface BacklogDeleteModalViewProps {
+  task: Pick<Task, "id" | "title" | "source" | "sourceClose">;
+  inspection: TaskSourceCloseInspection | null;
+  loadingInspection: boolean;
+  inspectionError: string | null;
+  recovery: TaskSourceCloseRecovery | null;
+  closeUpstream: boolean;
+  githubCloseReason: GithubDeleteCloseReason;
+  jiraTransitionId: string;
+  jiraTargetStatus: string;
+  reason: string;
+  busy: "local" | "close" | "dismiss" | null;
+  actionError: string | null;
+  onCloseUpstreamChange: (checked: boolean) => void;
+  onGithubCloseReasonChange: (reason: GithubDeleteCloseReason) => void;
+  onJiraTransitionIdChange: (id: string) => void;
+  onJiraTargetStatusChange: (status: string) => void;
+  onReasonChange: (reason: string) => void;
+  onRecheck: () => void;
+  onDeleteLocalOnly: () => void;
+  onSubmitClose: (recoveryAction?: DeleteTaskWithSourceClose["recoveryAction"]) => void;
+  onDismissRecovery: () => void;
+  onClose: () => void;
+}
+
+/**
+ * Pure presentation for the backlog-delete source-close confirmation and recovery modal.
+ * Exported so unit render tests can exercise every state without a DOM or daemon.
+ */
+export function BacklogDeleteModalView({
+  task,
+  inspection,
+  loadingInspection,
+  inspectionError,
+  recovery,
+  closeUpstream,
+  githubCloseReason,
+  jiraTransitionId,
+  jiraTargetStatus,
+  reason,
+  busy,
+  actionError,
+  onCloseUpstreamChange,
+  onGithubCloseReasonChange,
+  onJiraTransitionIdChange,
+  onJiraTargetStatusChange,
+  onReasonChange,
+  onRecheck,
+  onDeleteLocalOnly,
+  onSubmitClose,
+  onDismissRecovery,
+  onClose,
+}: BacklogDeleteModalViewProps): React.JSX.Element {
+  const checkboxId = useId();
+  const ghReasonId = useId();
+  const jiraTransitionSelectId = useId();
+  const jiraStatusInputId = useId();
+  const reasonId = useId();
+
+  const ref = task.source;
+  const inRecovery = recovery !== null;
+  const externalId = inspection?.externalId ?? recovery?.externalId ?? ref?.externalId ?? "source item";
+  const externalUrl = inspection?.externalUrl ?? recovery?.externalUrl ?? ref?.url ?? null;
+  const destinationLabel =
+    inspection?.destinationLabel ?? recovery?.destinationLabel ?? externalId;
+  const sourceSummary = inspection?.sourceLabel
+    ? `${inspection.sourceLabel}${inspection.providerLabel && inspection.sourceLabel !== inspection.providerLabel ? ` (${inspection.providerLabel})` : ""}`
+    : inspection?.reasonCode === "source_missing"
+      ? "Removed task source"
+      : "Task source";
+
+  const jira = inspection?.jira;
+  const github = inspection?.github;
+  const trimmedReason = reason.trim();
+  const isJira =
+    Boolean(jira) ||
+    inspection?.providerKind === "jira" ||
+    recovery?.providerKind === "jira";
+  const isGithub =
+    Boolean(github) ||
+    inspection?.providerKind === "github-issues" ||
+    recovery?.providerKind === "github-issues";
+
+  // Determine selected Jira destination label for clear consequence copy.
+  const selectedJiraTransition = useMemo(() => {
+    if (!jira?.transitions) return null;
+    return jira.transitions.find((t) => t.id === jiraTransitionId) ?? null;
+  }, [jira?.transitions, jiraTransitionId]);
+
+  const jiraTargetReady = useMemo(() => {
+    if (!jira) return true;
+    if (jira.alreadyClosed && !jiraTransitionId && !jiraTargetStatus.trim()) return true;
+    if (jira.transitions !== null) {
+      return selectedJiraTransition !== null;
+    }
+    return jiraTargetStatus.trim().length > 0;
+  }, [jira, jiraTransitionId, jiraTargetStatus, selectedJiraTransition]);
+
+  const jiraWillAlreadyBeClosed = Boolean(
+    jira?.alreadyClosed && !selectedJiraTransition && !jiraTargetStatus.trim(),
+  );
+
+  const recoveryCloseAlreadyDone =
+    recovery?.closeState === "done" || recovery?.closeState === "already-closed";
+  const recoveryCommentAlreadyDone = recovery?.commentState === "done";
+  const canConfirmClose =
+    !busy &&
+    Boolean(inspection?.supported) &&
+    (!isJira || recoveryCloseAlreadyDone || jiraTargetReady);
+  const canEditJiraTargetInRecovery =
+    inRecovery && isJira && !recoveryCloseAlreadyDone && Boolean(inspection?.supported);
+  const canEditReasonInRecovery =
+    inRecovery &&
+    !recoveryCommentAlreadyDone &&
+    recovery.commentState !== "skipped" &&
+    recovery.commentState !== "unknown";
+
+  const heading = inRecovery ? "Finish or retry source close" : "Delete backlog task";
+
+  const closeActionLabel = (): string => {
+    if (busy === "close") return "Closing upstream…";
+    if (isJira && jiraWillAlreadyBeClosed) return "Confirm closed & delete task";
+    return isJira ? "Resolve upstream & delete task" : "Close upstream & delete task";
+  };
+
+  const retryButtonLabel = (): string => {
+    if (busy === "close") return "Retrying…";
+    if (!recovery) return "Retry";
+    if (recovery.status === "unknown") return "Retry after checking";
+    if (recoveryCloseAlreadyDone && recovery.commentState === "failed") {
+      return "Retry comment & delete task";
+    }
+    if (recoveryCommentAlreadyDone && recovery.closeState === "failed") {
+      return isJira ? "Retry transition & delete task" : "Retry close & delete task";
+    }
+    return isJira ? "Retry resolve & delete task" : "Retry close & delete task";
+  };
+
+  const consequenceLine = (): string => {
+    if (!closeUpstream || !inspection?.supported) {
+      return `Deletes "${task.title}" from your Mission Control backlog only. ${destinationLabel} stays open upstream and will not be re-imported automatically.`;
+    }
+    if (isGithub) {
+      const stateWord = githubCloseReason === "completed" ? "completed" : "not planned";
+      const commentClause = trimmedReason
+        ? " and posts your reason as a comment"
+        : " without posting a comment";
+      return `Closes ${destinationLabel} as ${stateWord}${commentClause} (never deletes the upstream issue), then deletes "${task.title}" from your backlog. If closing upstream fails, the local task stays in your backlog.`;
+    }
+    if (isJira) {
+      if (jiraWillAlreadyBeClosed) {
+        return trimmedReason
+          ? `${destinationLabel} is already in "${jira?.currentStatus}". Confirming keeps its current Jira status, posts your reason as a comment, and deletes "${task.title}" from your backlog.`
+          : `${destinationLabel} is already in "${jira?.currentStatus}". Confirming deletes "${task.title}" from your backlog without changing Jira.`;
+      }
+      const destName =
+        selectedJiraTransition
+          ? selectedJiraTransition.to || selectedJiraTransition.name
+          : jiraTargetStatus.trim() || "the selected status";
+      const commentClause = trimmedReason
+        ? " and posts your reason as a comment"
+        : " without posting a comment";
+      return `Moves ${destinationLabel} to "${destName}"${commentClause} (never deletes the Jira issue), then deletes "${task.title}" from your backlog. If updating Jira fails, the local task stays in your backlog.`;
+    }
+    return `Closes ${destinationLabel} upstream (never deletes it), then deletes "${task.title}" from your backlog.`;
+  };
+
+  return (
+    <Overlay
+      id={OVERLAY_IDS.backlogTaskDelete}
+      onClose={onClose}
+      className="modal backlog-delete-modal"
+      role="dialog"
+      ariaLabel={heading}
+      ariaModal
+      closable={busy === null}
+    >
+      <header className="modal-head">
+        <h2>{heading}</h2>
+        <Tooltip label={busy ? "Waiting for the request to finish" : "Cancel (Escape)"}>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close"
+            onClick={onClose}
+            disabled={busy !== null}
+          >
+            ✕
+          </button>
+        </Tooltip>
+      </header>
+
+      <div className="modal-body backlog-delete-body">
+        <dl className="backlog-delete-meta">
+          <div>
+            <dt>Local task</dt>
+            <dd>{task.title}</dd>
+          </div>
+          <div>
+            <dt>Source</dt>
+            <dd>{sourceSummary}</dd>
+          </div>
+          <div>
+            <dt>Destination</dt>
+            <dd>
+              {externalUrl ? (
+                <a
+                  className="source-provenance-link"
+                  href={externalUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {destinationLabel}
+                </a>
+              ) : (
+                destinationLabel
+              )}
+            </dd>
+          </div>
+        </dl>
+
+        {loadingInspection && !inRecovery && (
+          <p className="field-hint" role="status">
+            Checking task source capabilities…
+          </p>
+        )}
+
+        {inspectionError && (
+          <div className="backlog-delete-callout is-error" role="alert">
+            <p>{inspectionError}</p>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={onRecheck}
+              disabled={busy !== null || loadingInspection}
+            >
+              Re-check source
+            </button>
+          </div>
+        )}
+
+        {inRecovery ? (
+          <div className="backlog-delete-recovery">
+            <div
+              className={`backlog-delete-callout ${recovery.status === "unknown" ? "is-warn" : "is-error"}`}
+              role="alert"
+            >
+              <strong>
+                {recovery.status === "unknown"
+                  ? "Upstream outcome unknown - check the source item before retrying"
+                  : "Upstream update did not complete - local task was kept"}
+              </strong>
+              <p>
+                {actionError ?? recovery.lastError ?? "The upstream source could not be confirmed."}
+              </p>
+            </div>
+
+            <dl className="backlog-delete-steps">
+              <div>
+                <dt>{isJira ? "Jira status transition" : "GitHub issue close"}</dt>
+                <dd>{stepStateLabel(recovery.closeState, "close")}</dd>
+              </div>
+              <div>
+                <dt>Reason comment</dt>
+                <dd>{stepStateLabel(recovery.commentState, "comment")}</dd>
+              </div>
+              <div>
+                <dt>Local backlog task</dt>
+                <dd>Kept in backlog</dd>
+              </div>
+            </dl>
+
+            {inspection && !inspection.supported && !recoveryCloseAlreadyDone && (
+              <div className="backlog-delete-callout is-warn" role="status">
+                <p>
+                  {inspection.unsupportedReason ??
+                    "The upstream source is currently unavailable."}
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={onRecheck}
+                  disabled={busy !== null || loadingInspection}
+                >
+                  Re-check source
+                </button>
+              </div>
+            )}
+
+            {canEditJiraTargetInRecovery && jira && (
+              <div className="backlog-delete-controls">
+                {jira.currentStatus && (
+                  <p className="field-hint">
+                    Current Jira status: <strong>{jira.currentStatus}</strong>
+                  </p>
+                )}
+                {jira.transitions !== null ? (
+                  jira.transitions.length > 0 ? (
+                    <label className="field" htmlFor={jiraTransitionSelectId}>
+                      <span className="field-label">Jira transition</span>
+                      <select
+                        id={jiraTransitionSelectId}
+                        className="field-input"
+                        value={jiraTransitionId}
+                        onChange={(e) => onJiraTransitionIdChange(e.target.value)}
+                        disabled={busy !== null}
+                      >
+                        <option value="">Select a transition…</option>
+                        {jira.transitions.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.to && t.to.toLowerCase() !== t.name.toLowerCase()
+                              ? `${t.name} (to ${t.to})`
+                              : t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <p className="field-hint">
+                      {jira.issueKey} offers no available transitions from &ldquo;{jira.currentStatus}&rdquo;.
+                    </p>
+                  )
+                ) : (
+                  <label className="field" htmlFor={jiraStatusInputId}>
+                    <span className="field-label">Target Jira status</span>
+                    <input
+                      id={jiraStatusInputId}
+                      className="field-input"
+                      type="text"
+                      placeholder="e.g. Done, Won't Do, Closed"
+                      value={jiraTargetStatus}
+                      onChange={(e) => onJiraTargetStatusChange(e.target.value)}
+                      disabled={busy !== null}
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+
+            {canEditReasonInRecovery && (
+              <label className="field" htmlFor={reasonId}>
+                <span className="field-label">
+                  Close reason <span className="field-hint">optional</span>
+                </span>
+                <textarea
+                  id={reasonId}
+                  className="field-input backlog-delete-reason"
+                  rows={3}
+                  maxLength={2000}
+                  value={reason}
+                  onChange={(e) => onReasonChange(e.target.value)}
+                  disabled={busy !== null}
+                />
+              </label>
+            )}
+
+            {recovery.status === "unknown" && (
+              <p className="field-hint">
+                Verify{" "}
+                {externalUrl ? (
+                  <a className="source-provenance-link" href={externalUrl} target="_blank" rel="noreferrer">
+                    {externalId}
+                  </a>
+                ) : (
+                  externalId
+                )}{" "}
+                upstream first. If it is already closed, choose <strong>Delete local task only</strong>.
+              </p>
+            )}
+          </div>
+        ) : (
+          <>
+            {inspection && !inspection.supported && (
+              <div className="backlog-delete-callout is-warn" role="status">
+                <strong>Upstream closure unavailable</strong>
+                <p>
+                  {inspection.unsupportedReason ??
+                    "This task source cannot close upstream items. You can still delete the local backlog task."}
+                </p>
+                {(inspection.reasonCode === "upstream_error" ||
+                  inspection.reasonCode === "credentials_unavailable") && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={onRecheck}
+                    disabled={busy !== null || loadingInspection}
+                  >
+                    Re-check source
+                  </button>
+                )}
+              </div>
+            )}
+
+            {inspection?.supported && (
+              <div className="backlog-delete-choice">
+                <label className="backlog-delete-checkbox" htmlFor={checkboxId}>
+                  <input
+                    id={checkboxId}
+                    type="checkbox"
+                    checked={closeUpstream}
+                    onChange={(e) => onCloseUpstreamChange(e.target.checked)}
+                    disabled={busy !== null}
+                  />
+                  <span>
+                    {isJira
+                      ? `Also resolve Jira issue ${externalId}`
+                      : `Also close GitHub issue ${externalId}`}
+                  </span>
+                </label>
+                <p className="field-hint">
+                  {inspection.autoWritebackResolveEnabled
+                    ? "Source-wide automatic write-back settings never pre-select this option. Check it to close this item now."
+                    : "Selecting this authorizes a one-time close for this task without changing source-wide automatic write-back settings."}
+                </p>
+
+                {closeUpstream && (
+                  <div className="backlog-delete-controls">
+                    {github && (
+                      <label className="field" htmlFor={ghReasonId}>
+                        <span className="field-label">GitHub close state</span>
+                        <select
+                          id={ghReasonId}
+                          className="field-input"
+                          value={githubCloseReason}
+                          onChange={(e) =>
+                            onGithubCloseReasonChange(e.target.value as GithubDeleteCloseReason)
+                          }
+                          disabled={busy !== null}
+                        >
+                          <option value="not-planned">Not planned</option>
+                          <option value="completed">Completed</option>
+                        </select>
+                      </label>
+                    )}
+
+                    {jira && (
+                      <>
+                        {jira.currentStatus && (
+                          <p className="field-hint">
+                            Current Jira status: <strong>{jira.currentStatus}</strong>
+                          </p>
+                        )}
+                        {jira.alreadyClosed && (
+                          <p className="backlog-delete-callout is-info" role="status">
+                            {jira.issueKey} is already in &ldquo;{jira.currentStatus}&rdquo;. Confirming
+                            preserves its current Jira status
+                            {trimmedReason ? " and posts your reason as a comment." : " without modifying Jira."}
+                          </p>
+                        )}
+                        {jira.transitions !== null ? (
+                          jira.transitions.length > 0 ? (
+                            <label className="field" htmlFor={jiraTransitionSelectId}>
+                              <span className="field-label">Jira transition</span>
+                              <select
+                                id={jiraTransitionSelectId}
+                                className="field-input"
+                                value={jiraTransitionId}
+                                onChange={(e) => onJiraTransitionIdChange(e.target.value)}
+                                disabled={busy !== null}
+                              >
+                                <option value="">
+                                  {jira.alreadyClosed
+                                    ? `Keep current status (${jira.currentStatus ?? "already closed"})`
+                                    : "Select a transition…"}
+                                </option>
+                                {jira.transitions.map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.to && t.to.toLowerCase() !== t.name.toLowerCase()
+                                      ? `${t.name} (to ${t.to})`
+                                      : t.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          ) : !jira.alreadyClosed ? (
+                            <p className="backlog-delete-callout is-warn" role="status">
+                              {jira.issueKey} offers no available transitions from &ldquo;{jira.currentStatus}&rdquo; for
+                              your account. Check Jira workflow or permissions, or uncheck to delete only
+                              the local task.
+                            </p>
+                          ) : null
+                        ) : (
+                          <label className="field" htmlFor={jiraStatusInputId}>
+                            <span className="field-label">Target Jira status</span>
+                            <input
+                              id={jiraStatusInputId}
+                              className="field-input"
+                              type="text"
+                              placeholder="e.g. Done, Won't Do, Closed"
+                              value={jiraTargetStatus}
+                              onChange={(e) => onJiraTargetStatusChange(e.target.value)}
+                              disabled={busy !== null}
+                            />
+                            <span className="field-hint">
+                              Jira workflows vary by project and acli does not list transitions for this
+                              issue. Enter the exact status name to move {jira.issueKey} to.
+                            </span>
+                          </label>
+                        )}
+                      </>
+                    )}
+
+                    <label className="field" htmlFor={reasonId}>
+                      <span className="field-label">
+                        Close reason <span className="field-hint">optional</span>
+                      </span>
+                      <textarea
+                        id={reasonId}
+                        className="field-input backlog-delete-reason"
+                        rows={3}
+                        maxLength={2000}
+                        placeholder={
+                          isJira
+                            ? "Optional reason to post as a comment on Jira"
+                            : "Optional reason to post as a comment on GitHub"
+                        }
+                        value={reason}
+                        onChange={(e) => onReasonChange(e.target.value)}
+                        disabled={busy !== null}
+                      />
+                      <span className="field-hint">
+                        Leave blank to finish without posting a comment.
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <p className="backlog-delete-consequence">{consequenceLine()}</p>
+
+            {actionError && (
+              <p className="dispatch-error" role="alert">
+                {actionError}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+
+      <footer className="modal-foot">
+        {inRecovery ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={onDismissRecovery}
+              disabled={busy !== null}
+            >
+              {busy === "dismiss" ? "Keeping…" : "Keep task"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger-ghost"
+              onClick={onDeleteLocalOnly}
+              disabled={busy !== null}
+            >
+              {busy === "local" ? "Deleting…" : "Delete local task only"}
+            </button>
+            <span className="actions-spacer" />
+            {recovery.status === "unknown" &&
+              recovery.commentState === "unknown" &&
+              recovery.closeState === "pending" && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => onSubmitClose("skip-comment")}
+                  disabled={!canConfirmClose}
+                >
+                  Close without re-commenting
+                </button>
+              )}
+            {recovery.status === "unknown" &&
+              recovery.closeState === "unknown" &&
+              recovery.commentState === "pending" &&
+              Boolean(recovery.reasonText) && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => onSubmitClose("skip-close")}
+                  disabled={!canConfirmClose}
+                >
+                  Post reason &amp; delete
+                </button>
+              )}
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => onSubmitClose("default")}
+              disabled={!canConfirmClose}
+            >
+              {retryButtonLabel()}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={onClose}
+              disabled={busy !== null}
+            >
+              Cancel
+            </button>
+            <span className="actions-spacer" />
+            {closeUpstream && inspection?.supported ? (
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => onSubmitClose("default")}
+                disabled={!canConfirmClose}
+              >
+                {closeActionLabel()}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={onDeleteLocalOnly}
+                disabled={busy !== null}
+              >
+                {busy === "local" ? "Deleting…" : "Delete local task"}
+              </button>
+            )}
+          </>
+        )}
+      </footer>
+    </Overlay>
+  );
+}
+
+/**
+ * Confirmation and recovery dialog for deleting a backlog task linked to an external task source.
+ * Local-only deletion is always the unchecked default and never touches the external provider.
+ */
+export function BacklogDeleteModal({
+  task,
+  onDeleted,
+  onClose,
+}: {
+  task: Task;
+  /** Called once the local task has been deleted (with or without upstream closure). */
+  onDeleted: () => void;
+  onClose: () => void;
+}): React.JSX.Element {
+  const [inspection, setInspection] = useState<TaskSourceCloseInspection | null>(null);
+  const [loadingInspection, setLoadingInspection] = useState(true);
+  const [inspectionError, setInspectionError] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<TaskSourceCloseRecovery | null>(null);
+  const [closeUpstream, setCloseUpstream] = useState(false);
+  const [githubCloseReason, setGithubCloseReason] = useState<GithubDeleteCloseReason>("not-planned");
+  const [jiraTransitionId, setJiraTransitionId] = useState("");
+  const [jiraTargetStatus, setJiraTargetStatus] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState<"local" | "close" | "dismiss" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const operationKeyRef = useRef<string>(freshOperationKey());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadInspection = useCallback(async (): Promise<void> => {
+    setLoadingInspection(true);
+    setInspectionError(null);
+    const res = await api.inspectTaskSourceClose(task.id);
+    if (!mountedRef.current) return;
+    setLoadingInspection(false);
+    if (!res.ok || !res.inspection) {
+      setInspectionError(res.error ?? "Could not inspect this task's source.");
+      return;
+    }
+    const info = res.inspection;
+    setInspection(info);
+    if (info.recovery) {
+      setRecovery(info.recovery);
+      operationKeyRef.current = info.recovery.operationKey;
+      setCloseUpstream(true);
+      if (info.recovery.reasonText) setReason(info.recovery.reasonText);
+      if (info.recovery.providerKind === "github-issues") {
+        setGithubCloseReason(info.recovery.closeTarget === "completed" ? "completed" : "not-planned");
+      }
+      if (info.recovery.providerKind === "jira") {
+        if (info.recovery.jiraTransitionId) setJiraTransitionId(info.recovery.jiraTransitionId);
+        if (info.recovery.closeTarget) setJiraTargetStatus(info.recovery.closeTarget);
+      }
+    } else if (info.jira) {
+      // Never pre-select the checkbox; only seed provider-native controls when the source
+      // itself names a valid transition or status.
+      if (info.jira.defaultTransitionId) {
+        setJiraTransitionId(info.jira.defaultTransitionId);
+      } else {
+        setJiraTransitionId("");
+      }
+      setJiraTargetStatus(info.jira.transitions === null ? (info.jira.configuredTargetStatus ?? "") : "");
+    } else if (info.github) {
+      setGithubCloseReason(info.github.defaultCloseReason);
+    }
+  }, [task.id]);
+
+  useEffect(() => {
+    void loadInspection();
+  }, [loadInspection]);
+
+  async function deleteLocalOnly(): Promise<void> {
+    if (busy) return;
+    setBusy("local");
+    setActionError(null);
+    const r = await api.deleteTask(task.id);
+    if (!mountedRef.current) return;
+    setBusy(null);
+    if (!r.ok) {
+      setActionError(r.error ?? "could not delete the task");
+      return;
+    }
+    onDeleted();
+  }
+
+  async function submitClose(
+    recoveryAction: DeleteTaskWithSourceClose["recoveryAction"] = "default",
+  ): Promise<void> {
+    if (busy) return;
+    setBusy("close");
+    setActionError(null);
+    const jira = inspection?.jira;
+    const selectedTransition = jira?.transitions?.find((t) => t.id === jiraTransitionId) ?? null;
+    const body: DeleteTaskWithSourceClose = {
+      operationKey: operationKeyRef.current,
+      ...(reason.trim() ? { reason: reason.trim() } : {}),
+      ...(inspection?.github ? { githubCloseReason } : {}),
+      ...(jira
+        ? {
+            ...(selectedTransition ? { jiraTransitionId: selectedTransition.id } : {}),
+            ...(selectedTransition
+              ? { jiraTargetStatus: selectedTransition.to || selectedTransition.name }
+              : jiraTargetStatus.trim()
+                ? { jiraTargetStatus: jiraTargetStatus.trim() }
+                : {}),
+            ...(jira.alreadyClosed && !selectedTransition && !jiraTargetStatus.trim()
+              ? { confirmAlreadyClosed: true }
+              : {}),
+          }
+        : {}),
+      recoveryAction,
+    };
+    const r = await api.deleteTaskWithSourceClose(task.id, body);
+    if (!mountedRef.current) return;
+    setBusy(null);
+    if (r.ok && r.deleted) {
+      onDeleted();
+      return;
+    }
+    setActionError(r.error ?? "Could not close the upstream item.");
+    if (r.recovery) {
+      setRecovery(r.recovery);
+      operationKeyRef.current = r.recovery.operationKey;
+    }
+  }
+
+  async function dismissRecovery(): Promise<void> {
+    if (busy) return;
+    setBusy("dismiss");
+    setActionError(null);
+    const r = await api.dismissTaskSourceClose(task.id);
+    if (!mountedRef.current) return;
+    setBusy(null);
+    if (!r.ok) {
+      setActionError(r.error ?? "Could not clear recovery status.");
+      return;
+    }
+    onClose();
+  }
+
+  return (
+    <BacklogDeleteModalView
+      task={task}
+      inspection={inspection}
+      loadingInspection={loadingInspection}
+      inspectionError={inspectionError}
+      recovery={recovery}
+      closeUpstream={closeUpstream}
+      githubCloseReason={githubCloseReason}
+      jiraTransitionId={jiraTransitionId}
+      jiraTargetStatus={jiraTargetStatus}
+      reason={reason}
+      busy={busy}
+      actionError={actionError}
+      onCloseUpstreamChange={setCloseUpstream}
+      onGithubCloseReasonChange={setGithubCloseReason}
+      onJiraTransitionIdChange={setJiraTransitionId}
+      onJiraTargetStatusChange={setJiraTargetStatus}
+      onReasonChange={setReason}
+      onRecheck={() => void loadInspection()}
+      onDeleteLocalOnly={() => void deleteLocalOnly()}
+      onSubmitClose={(action) => void submitClose(action)}
+      onDismissRecovery={() => void dismissRecovery()}
+      onClose={onClose}
+    />
+  );
+}

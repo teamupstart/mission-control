@@ -11,8 +11,10 @@ import {
 } from "@shared/backlog.ts";
 import { backlogTasks } from "@shared/session.ts";
 import { PRIORITY_LABELS, TASK_PRIORITIES } from "@shared/task.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { BacklogPlan, ForemanStatus, Task, TaskPriority } from "@shared/types.ts";
 import { api } from "../../lib/api.ts";
+import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import {
   autopilotReadout,
   backlogTaskNotice,
@@ -29,6 +31,7 @@ import {
 } from "../../lib/backlog-copy.ts";
 import { relativeTime } from "../../lib/format.ts";
 import { BacklogTaskNotice, DeadBlockerButton, ScheduleSwitch } from "../session-bits.tsx";
+import { BacklogDeleteModal } from "../BacklogDeleteModal.tsx";
 import { Tooltip } from "../Tooltip.tsx";
 import { LineDrawer, LineDrawerEmpty } from "./LineDrawer.tsx";
 import { HibernatedSection } from "../HibernatedTasks.tsx";
@@ -183,6 +186,7 @@ function BacklogRow({
   onRemoveSource,
   notice,
   onManageTrust,
+  onRecoverSourceClose,
   highlight = "",
 }: {
   row: Row;
@@ -204,6 +208,7 @@ function BacklogRow({
   onRemoveSource: (blocker: DeadSourceBlocker) => void;
   notice: BacklogTaskNoticeView | null;
   onManageTrust?: () => void;
+  onRecoverSourceClose?: () => void;
   /** The drawer's search text, marked in the title. */
   highlight?: string;
 }): React.JSX.Element {
@@ -257,6 +262,7 @@ function BacklogRow({
           notice={notice}
           className="line-bl-notice"
           onManageTrust={onManageTrust}
+          onRecoverSourceClose={onRecoverSourceClose}
         />
       </span>
       <span className="line-bl-marks">
@@ -407,6 +413,9 @@ export function BacklogDrawer({
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [autoBusy, setAutoBusy] = useState(false);
+  const closeSourceOnDelete = useFeatureFlag(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
+  const [recoverTaskId, setRecoverTaskId] = useState<string | null>(null);
+  const recoverTask = recoverTaskId ? tasks.find((t) => t.id === recoverTaskId) ?? null : null;
 
   const { rows, index } = useMemo(() => {
     // One index for the whole pass, and the planner's "unblocks N" reads the same one:
@@ -515,11 +524,14 @@ export function BacklogDrawer({
             onManageTrust();
           }
         : undefined,
+      onRecoverSourceClose:
+        closeSourceOnDelete && row.task.source ? () => setRecoverTaskId(id) : undefined,
       highlight: filtering.filter.query,
     };
   };
 
   return (
+    <>
     <LineDrawer
       stage="backlog"
       count={filtering.active ? `${shownRows.length} of ${rows.length} shown` : bandCount(rows)}
@@ -630,5 +642,13 @@ export function BacklogDrawer({
         </>
       )}
     </LineDrawer>
+    {recoverTask && (
+      <BacklogDeleteModal
+        task={recoverTask}
+        onDeleted={() => setRecoverTaskId(null)}
+        onClose={() => setRecoverTaskId(null)}
+      />
+    )}
+    </>
   );
 }

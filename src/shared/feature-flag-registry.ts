@@ -161,6 +161,15 @@ export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 
 export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
 
+/**
+ * The one owner of the backlog-delete source-close preview flag's id. While it is on,
+ * deleting a backlog task linked to a task source offers an optional choice to close or
+ * resolve the upstream item with an optional reason. Off, backlog deletion stays local-only
+ * and the close-on-delete endpoints answer 404. See
+ * `docs/dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task`.
+ */
+export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
@@ -607,6 +616,15 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Only the operator can turn on trusted folders, which grant repository trust.",
     keywords: ["trust", "folder", "code", "workspace", "allowlist"],
+  },
+  {
+    id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID,
+    label: "Close source item when deleting backlog tasks",
+    description:
+      "When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable closing external source items when deleting backlog tasks.",
+    keywords: ["backlog", "delete", "task source", "github", "jira", "close", "resolve", "writeback"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

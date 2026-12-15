@@ -306,8 +306,9 @@ export function writeGhProductScript(home: string, script: FakeGhProductScript):
  * unknown split is that it is read off what the process did.
  */
 export interface FakeGhWritebackScript {
-  comment?: "ok" | "refused";
-  close?: "ok" | "refused";
+  comment?: "ok" | "refused" | "no-answer";
+  close?: "ok" | "refused" | "already-closed" | "no-answer";
+  error?: string;
 }
 
 /** Where a spec scripts `FAKE_GH`'s write-back behavior for one daemon. */
@@ -743,8 +744,15 @@ if (argv[0] === "--version") {
   // The two write-back verbs. Recorded above like everything else, so a spec reads the body
   // and the close reason off the argv - and nothing is published either way.
   const verb = argv[1] === "comment" ? "comment" : "close";
-  if (writebackScript()[verb] === "refused") {
-    process.stderr.write("could not " + verb + " issue: HTTP 403 (fake)\\n");
+  const script = writebackScript();
+  const mode = script[verb];
+  if (mode === "no-answer") {
+    process.kill(process.pid, "SIGKILL");
+  } else if (mode === "already-closed" && verb === "close") {
+    process.stderr.write("issue is already closed\\n");
+    process.exit(1);
+  } else if (mode === "refused") {
+    process.stderr.write((script.error || ("could not " + verb + " issue: HTTP 403 (fake)")) + "\\n");
     process.exit(1);
   }
 } else if (command.startsWith("issue create") && command.includes("${PRODUCT_ISSUE_STATUS_LABEL}")) {
@@ -1016,7 +1024,13 @@ if (argv[0] === "--version") {
   } else {
     process.stdout.write(JSON.stringify({
       key: argv[3], self: state.self || "https://jira-prod-us-0-0.prod.atl-paas.net/rest/api/3/issue/1",
-      fields: { status: { name: state.status || "In Review" } }, transitions: state.transitions ?? null,
+      fields: {
+        status: {
+          name: state.status || "In Review",
+          ...(state.statusCategory ? { statusCategory: { key: state.statusCategory } } : {}),
+        },
+      },
+      transitions: state.transitions ?? null,
     }) + "\\n");
   }
 } else if (command === "jira workitem comment" || command === "jira workitem transition") {

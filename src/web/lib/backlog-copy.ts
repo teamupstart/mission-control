@@ -150,6 +150,7 @@ export function backlogTrustHold(
 /** The one task-local explanation shown in backlog status slots. */
 export type BacklogTaskNoticeView =
   | { kind: "error"; message: string; missingRoots: null }
+  | { kind: "source-close"; status: "failed" | "unknown"; message: string; missingRoots: null }
   | { kind: "trust"; message: string; missingRoots: string[] };
 
 function readableList(items: string[]): string {
@@ -178,11 +179,19 @@ export function backlogTrustNoticeText(missingRoots: readonly string[]): string 
  * Trust remains derived browser state and is never copied into `task.error`.
  */
 export function backlogTaskNotice(
-  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "scheduleId" | "repoRoot" | "extraRepos">,
+  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "scheduleId" | "repoRoot" | "extraRepos" | "sourceClose">,
   view: BacklogTrustView | null,
 ): BacklogTaskNoticeView | null {
   if (task.error !== null) {
     return { kind: "error", message: task.error, missingRoots: null };
+  }
+  if (task.status === "backlog" && task.sourceClose) {
+    const label = task.sourceClose.externalId;
+    const message =
+      task.sourceClose.status === "unknown"
+        ? `Source close outcome unknown for ${label}. Check upstream, then retry or finish deleting.`
+        : `Could not close ${label} upstream: ${task.sourceClose.lastError ?? "write refused"}. Task kept in backlog.`;
+    return { kind: "source-close", status: task.sourceClose.status, message, missingRoots: null };
   }
   const missingRoots = backlogTrustHold(task, view);
   return missingRoots

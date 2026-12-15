@@ -13,6 +13,17 @@ import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { capture, heard, test } from "../fixtures/voice-replies.ts";
 import { expect } from "../fixtures/test.ts";
 
+async function setupListener(daemon: DaemonHandle, state: () => Promise<VoiceState>, options?: Parameters<typeof beSpeaker>[1]) {
+  const speaker = await beSpeaker(daemon, options);
+  try {
+    const keys = await beVoiceShortcut(daemon, await state());
+    return { speaker, keys };
+  } catch (error) {
+    await speaker.exit();
+    throw error;
+  }
+}
+
 async function enableConversation(daemon: DaemonHandle, request: APIRequestContext, activation: "individual" | "master" = "individual") {
   const api = (path: string) => daemon.baseURL + "/api/" + path;
   const put = async (path: string, data: unknown) => {
@@ -179,8 +190,7 @@ for (const scenario of ["start", "start after focus moves", "start after replaci
     const { api, put, state } = await enableConversation(daemon, request);
     const steve = await runningAgent(page, daemon, "Steve");
     const stevie = await runningAgent(page, daemon, "Stevie");
-    const speaker = await beSpeaker(daemon, { holdPlayback: true });
-    const keys = await beVoiceShortcut(daemon, await state());
+    const { speaker, keys } = await setupListener(daemon, state, { holdPlayback: true });
     try {
       expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
       await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -316,8 +326,7 @@ for (const [type, original, preview, expected, scenario = "restore"] of [
     const expectValue = (value: string) => type === "contenteditable"
       ? expect(field).toHaveJSProperty("textContent", value)
       : expect(field).toHaveValue(value);
-    const speaker = await beSpeaker(daemon);
-    const keys = await beVoiceShortcut(daemon, await state());
+    const { speaker, keys } = await setupListener(daemon, state);
     try {
       expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
       await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -387,8 +396,7 @@ test("pressing Enter again while toolbar Start is pending sends one PUT and leav
   await page.goto(daemon.baseURL + "/#/fleet");
   await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
   const toggle = page.locator("button.conversation-toggle");
-  const speaker = await beSpeaker(daemon);
-  const keys = await beVoiceShortcut(daemon, await state());
+  const { speaker, keys } = await setupListener(daemon, state);
   const resume = Promise.withResolvers<void>();
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
@@ -445,15 +453,14 @@ test("pressing Enter again while toolbar Start is pending sends one PUT and leav
 
 for (const mutedOnLoad of [true, false]) {
   const title = mutedOnLoad
-    ? "Luna's muted toolbar disables Switch, explains why and sends no mutation on Enter while Finch stays connected"
+    ? "Luna's muted toolbar ignores Enter while Finch stays connected and enables Switch on remote unmute"
     : "a button switch to a muted speaker preserves Finch's verified reply on 409 and one retry connects Luna after unmute";
   test(title, async ({ dashboard: page, daemon, request }) => {
     test.setTimeout(90_000);
     const { api, put, state } = await enableConversation(daemon, request);
     const finch = await runningAgent(page, daemon, "Finch");
     const luna = await runningAgent(page, daemon, "Luna");
-    const speaker = await beSpeaker(daemon, { holdPlayback: true });
-    const keys = await beVoiceShortcut(daemon, await state());
+    const { speaker, keys } = await setupListener(daemon, state, { holdPlayback: true });
     try {
       expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
       await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -511,11 +518,14 @@ for (const mutedOnLoad of [true, false]) {
           session_id: finch.id, final_record_id: expect.any(String), final_evidence: expect.stringMatching(/^(exact-prose|receipt)$/),
         }]);
 
-        // Another client mutes Luna after this window has loaded her speaker settings.
-        await setLunaMuted(true);
+        // Mute after the operator clicks, before the daemon receives the switch.
+        await page.route(api("voice/conversation"), async route => {
+          await setLunaMuted(true);
+          await route.continue();
+        }, { times: 1 });
         expect(await switchToLuna()).toBe(409);
         await expect(muteAlert).toBeVisible();
-        await expect(toggle).toBeEnabled();
+        await expect(toggle).toBeDisabled();
         const rejected = await state();
         expect(rejected.conversation).toEqual(before);
         expect(rejected.speech.job).toMatchObject({ id: reply.id, state: "speaking" });
@@ -532,16 +542,16 @@ for (const mutedOnLoad of [true, false]) {
       expect(after.speech.job).toBeNull();
       expect(speaker.acceptedStarts).toBe(mutedOnLoad ? 1 : 2);
       expect(speaker.audioCount).toBe(mutedOnLoad ? 1 : 2);
-      if (mutedOnLoad) return;
-
       await setLunaMuted(false);
+      await expect(toggle).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
       expect(await switchToLuna()).toBe(200);
       await expect(muteAlert).toBeHidden();
       await expect(page.locator(".vi-conversation")).toContainText("Conversation with Luna");
       expect((await state()).conversation).toMatchObject({ status: "connected", target: { sessionId: luna.id } });
-      expect(mutations).toEqual([startLuna, startLuna]);
-      await capture("voice-conversation", page.locator("body"), "muted-switch-retry");
-      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(3);
+      expect(mutations).toEqual(mutedOnLoad ? [startLuna] : [startLuna, startLuna]);
+      await capture("voice-conversation", page.locator("body"), mutedOnLoad ? "remote-unmute" : "muted-switch-retry");
+      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(mutedOnLoad ? 2 : 3);
       expect(heard(speaker.lastAudio)?.text).toBe("Luna here. Ready to listen.");
       await speaker.end();
     } finally {
@@ -572,8 +582,7 @@ for (const restoreBeforeRelease of [false, true]) {
     await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
     const draft = page.getByRole("textbox", { name: /^Reply to this session/ });
     const start = page.getByRole("button", { name: "Start conversation", exact: true });
-    const speaker = await beSpeaker(daemon);
-    const keys = await beVoiceShortcut(daemon, await state());
+    const { speaker, keys } = await setupListener(daemon, state);
     try {
       expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
       await expect(start).toBeEnabled({ timeout: 30_000 });
@@ -640,8 +649,7 @@ test("a voice start retracts the dictation preview without losing an operator ed
   await page.goto(daemon.baseURL + "/#/fleet");
   await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
   const draft = page.getByRole("textbox", { name: /^Reply to this session/ });
-  const speaker = await beSpeaker(daemon);
-  const keys = await beVoiceShortcut(daemon, await state());
+  const { speaker, keys } = await setupListener(daemon, state);
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
     await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -682,8 +690,7 @@ test("starting from the toolbar retracts a held preview before key-up and the ol
   await page.goto(daemon.baseURL + "/#/fleet");
   await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
   const draft = page.getByRole("textbox", { name: /^Reply to this session/ });
-  const speaker = await beSpeaker(daemon);
-  const keys = await beVoiceShortcut(daemon, await state());
+  const { speaker, keys } = await setupListener(daemon, state);
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
     await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -721,8 +728,7 @@ test("toolbar Start blocks an in-flight preview while the composer focus respons
   await page.goto(daemon.baseURL + "/#/fleet");
   await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
   const draft = page.getByRole("textbox", { name: /^Reply to this session/ });
-  const speaker = await beSpeaker(daemon);
-  const keys = await beVoiceShortcut(daemon, await state());
+  const { speaker, keys } = await setupListener(daemon, state);
   const resume = Promise.withResolvers<void>();
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
@@ -775,8 +781,7 @@ test("starting a conversation during the release focus check refuses stale dicta
   await page.goto(daemon.baseURL + "/#/fleet");
   await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
   const draft = page.getByRole("textbox", { name: /^Reply to this session/ });
-  const speaker = await beSpeaker(daemon);
-  const keys = await beVoiceShortcut(daemon, await state());
+  const { speaker, keys } = await setupListener(daemon, state);
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
     await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -827,8 +832,7 @@ test("joining Finch during ordinary work plays exactly one working greeting", as
   const finch = await runningAgent(page, daemon, "Finch");
   await page.goto(daemon.baseURL + "/#/fleet");
   await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
-  const speaker = await beSpeaker(daemon);
-  const keys = await beVoiceShortcut(daemon, await state());
+  const { speaker, keys } = await setupListener(daemon, state);
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
     await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -858,8 +862,7 @@ test("a busy session drains one queued turn with guidance and speaks its verifie
   const finch = await runningAgent(page, daemon, "Finch");
   await page.goto(daemon.baseURL + "/#/fleet");
   await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
-  const speaker = await beSpeaker(daemon);
-  const keys = await beVoiceShortcut(daemon, await state());
+  const { speaker, keys } = await setupListener(daemon, state);
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
     await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -932,8 +935,7 @@ for (const detectedCall of [false, true]) {
     const status = page.locator(".vi-conversation");
     const statusLine = page.locator(".app > .vi-status-line");
     const end = status.getByRole("button", { name: "End conversation" });
-    const speaker = await beSpeaker(daemon, { holdPlayback: true, ignoreStop: true });
-    const keys = await beVoiceShortcut(daemon, await state());
+    const { speaker, keys } = await setupListener(daemon, state, { holdPlayback: true, ignoreStop: true });
     try {
       expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
       await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -1015,8 +1017,7 @@ test("the talk key stops a verified reply for one follow-up and switching sessio
   const { api, put, state } = await enableConversation(daemon, request);
   const finch = await runningAgent(page, daemon, "Finch");
   const luna = await runningAgent(page, daemon, "Luna");
-  const speaker = await beSpeaker(daemon, { holdPlayback: true, ignoreStop: true });
-  const keys = await beVoiceShortcut(daemon, await state());
+  const { speaker, keys } = await setupListener(daemon, state, { holdPlayback: true, ignoreStop: true });
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
     await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
@@ -1093,8 +1094,7 @@ test("two windows share one Push-to-talk conversation, a protected draft and one
   await expect(toggle).toBeDisabled();
   const peer = await page.context().newPage();
   await peer.goto(daemon.baseURL + "/#/fleet");
-  const speaker = await beSpeaker(daemon);
-  const keys = await beVoiceShortcut(daemon, await state());
+  const { speaker, keys } = await setupListener(daemon, state);
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
     await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();

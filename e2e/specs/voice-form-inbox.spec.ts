@@ -135,6 +135,39 @@ test("keyboard selection, local multi-select correction, Other and typed notes s
   expect(posts).toHaveLength(1);
 });
 
+test("a local badge correction keeps the withdrawn preview out of the next provider turn", async ({ dashboard: page, daemon }) => {
+  const session = await runningAgent(page, daemon, "Luna");
+  const id = await ask(daemon, session, "Storage plan", { kind: "plan-decisions", decisions: [
+    { id: "layout", question: "Which layout?", options: [{ id: "left", label: "B" }, { id: "right", label: "A" }] },
+    { id: "db", question: "Which storage?", allowOther: true, options: [{ id: "cloud", label: "Cloud" }] },
+  ] });
+  const { dialog, listener, say, status, posts } = await start(page, daemon);
+  await listener.activity("words", "Inbox slow use the right layout");
+  await listener.activity("pause");
+  await expectContentClearsBorder(dialog);
+  await expect.poll(() => formTurns(daemon).length).toBe(1);
+  await say("Inbox first one A");
+  await expect(status).toContainText("Local shortcut");
+  releaseTurn(daemon);
+  await say("other answer");
+  await expect(dialog.getByPlaceholder("Other answer, or add context…")).toHaveValue("Local disk");
+  expect(formTurns(daemon).map(turn => turn.speech)).toEqual([
+    [{ sequence: 0, status: "new", text: "slow use the right layout" }],
+    [{ sequence: 2, status: "new", text: "other answer" }],
+  ]);
+  await expect(dialog.getByRole("radio").first()).toBeChecked();
+  await capture(dialog, "correction");
+  const sent = resolved(page, id);
+  await say("submit");
+  const response = await sent;
+  expect(response.ok(), await response.text()).toBe(true);
+  expect(response.request().postDataJSON().selections).toEqual([
+    { decisionId: "layout", selected: ["left"], other: null },
+    { decisionId: "db", selected: [], other: "Local disk", note: "Keep the index" },
+  ]);
+  expect(posts).toHaveLength(1);
+});
+
 test("final approval has a stoppable countdown and explicit, reversible future approval", async ({ dashboard: page, daemon }) => {
   const { save, ask } = await finalBundle(daemon);
   const first = await save(0, "Documentation plan");

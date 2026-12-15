@@ -68,6 +68,17 @@ test("incomplete, ambiguous and forged choices stay unsubmitted and fixed shortc
   }
 });
 
+test("single badges take precedence over conflicting labels and ordinary words still match labels", () => {
+  const options = [{ id: "first", label: "B" }, { id: "second", label: "A" }, { id: "third", label: "No" }];
+  const review = { ...plan, decisions: [{ ...plan.decisions![0]!, options }] };
+  const { snapshot } = new FormVersions().read("inbox", inboxFields(review, "", {}), []);
+  const fixed = (words: string) => fixedInboxPatch(review, snapshot, words);
+  assert.deepEqual(fixed("first one A")?.set, { "choice.db": "first" });
+  assert.deepEqual(fixed("b")?.set, { "choice.db": "second" });
+  assert.deepEqual(fixed("first one no")?.set, { "choice.db": "third" });
+  assert.deepEqual(fixed("first one D")?.unsure, ["choice.db"]);
+});
+
 test("a manual correction wins over a delayed patch, independent notes apply and chat and other context survive", () => {
   const versions = new FormVersions();
   const before = form(versions);

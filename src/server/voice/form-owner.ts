@@ -528,7 +528,9 @@ export class VoiceFormOwner {
     if (accepted) {
       if (request.local) {
         const local = s.localSegments ??= new Set();
-        for (const entry of s.speech) if (entry.text !== s.accepted[entry.sequence]) local.add(entry.sequence);
+        // Blank revisions retract earlier provider previews. Only the shortcut's
+        // actual words belong to the local patch.
+        for (const entry of s.speech) if (entry.text && entry.text !== s.accepted[entry.sequence]) local.add(entry.sequence);
       }
       s.accepted = s.speech.map(entry => entry.text);
       s.settled = s.revision;

@@ -99,6 +99,25 @@ test("the v1 plugin name has one owner: the shared module and the mod's own cons
   assert.equal(MOD_NAME, MOD_PLUGIN_NAMES.v1);
 });
 
+test("the packaged launch context follows changes to the shared section type", async () => {
+  const { renderPluginState } = await import("../scripts/build-modv2.ts");
+  const dir = tempDir("mission-modv2-types-");
+  const contract = join(dir, "modv2/types/index.d.ts");
+  const shared = join(dir, "shared/home-dispatch.ts");
+  mkdirSync(join(dir, "modv2/types"), { recursive: true });
+  mkdirSync(join(dir, "shared"));
+  writeFileSync(contract, readFileSync(join(root, "src/modv2/types/index.d.ts")));
+  // Change only the imported type, as a developer would during a watch build.
+  writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "first" };');
+  assert.match(renderPluginState(contract), /state: "first"/);
+  writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "second"; count: number | null };');
+  const updated = renderPluginState(contract);
+  assert.match(updated, /state: "second"; count: number \| null/);
+  assert.doesNotMatch(updated, /"first"/);
+  writeFileSync(shared, "export {};");
+  assert.throws(() => renderPluginState(contract), /Cannot inline plugin state type/);
+});
+
 test("the v2 mod builds on its own, under the size Claude Code will load, and is the only mod in the shipped marketplace", async () => {
   const { MODV2_BUNDLE_MAX_BYTES, buildModV2 } = await import("../scripts/build-modv2.ts");
   assert.ok(MODV2_BUNDLE_MAX_BYTES < 1024 * 1024, "the guard leaves room under the engine's cap");

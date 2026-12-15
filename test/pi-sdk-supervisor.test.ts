@@ -224,7 +224,8 @@ test("cancelling a timed Pi dispatch stops its unanswered startup question", { t
     await dispatch;
     assert.equal(registry.getTask(task.id)?.status, "cancelled");
     assert.equal(supervisor.handleFor(provisional.id), null, "Cancel stopped the provisional launch");
-    assert.equal(registry.getSession(provisional.id)?.state, "exited");
+    // Reclaim can take longer than the exited card's linger under load.
+    assert.equal(getSdkSession(provisional.id)?.status, "exited");
     assert.equal(sdk.runtime.session.deliveries.length, 0);
     assert.equal(supervisor.hasInFlightWork(), false);
   } finally {

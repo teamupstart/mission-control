@@ -110,6 +110,7 @@ export function writeCodexCatalogMode(home: string, mode: FakeCodexCatalogMode):
  */
 export interface FakePullRequest {
   headRefName?: string;
+  headRepository?: string;
   /** The branch it targets. Defaults to `main`, the fixture repository's default branch. */
   baseRefName?: string;
   /**
@@ -125,6 +126,8 @@ export interface FakePullRequest {
   issueComments?: { nodes: unknown[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
   reviewError?: boolean;
   diff?: string;
+  /** Expose this PR to open-only branch lookup while the poller's all-state lookup sees none. */
+  openListOnly?: boolean;
   /** Absolute path of the worktree whose `gh pr list` should report this pull request. */
   cwd: string;
   url: string;
@@ -134,6 +137,7 @@ export interface FakePullRequest {
   createdAt: string;
   mergedAt: string | null;
   headRefOid: string;
+  headTreeOid?: string;
   /**
    * The head commit's checks, in the shape `gh pr list --json statusCheckRollup` prints: one
    * entry per check RUN, so a check that ran twice on one commit appears twice. Omitted means
@@ -799,12 +803,14 @@ if (argv[0] === "--version") {
   if (pr?.reviewError) process.stdout.write(JSON.stringify({ errors: [{ message: "scripted provider unavailable" }] }));
   else process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: pr ? {
     state: pr.state, headRefOid: pr.headRefOid, headRefName: pr.headRefName ?? "fix",
+    headRepository: pr.headRepository ? { nameWithOwner: pr.headRepository } : null,
     baseRefName: pr.baseRefName ?? "main", baseRefOid: pr.baseRefOid ?? "ba5e".repeat(10),
     mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null, mergedAt: pr.mergedAt ?? null,
     repository: { defaultBranchRef: { name: pr.defaultBranch ?? "main" } },
-    ...(pr.checkRollupState ? { reviewDecision: null, commits: { nodes: [{ commit: {
-      oid: pr.headRefOid, statusCheckRollup: { state: pr.checkRollupState,
-        contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checkContexts } },
+    ...(pr.checkRollupState || pr.headTreeOid ? { reviewDecision: null, commits: { nodes: [{ commit: {
+      oid: pr.headRefOid, tree: pr.headTreeOid ? { oid: pr.headTreeOid } : undefined,
+      statusCheckRollup: pr.checkRollupState ? { state: pr.checkRollupState,
+        contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checkContexts } } : null,
     } }] } } : {}),
     isDraft: false, title: "CodeRabbit fixture PR", body: "", createdAt: pr.createdAt,
     ...(pr.mergeGate ? { mergeable: pr.mergeGate.mergeable ?? "MERGEABLE", reviewDecision: null,
@@ -912,7 +918,8 @@ if (argv[0] === "--version") {
   const found = scriptedPrs().find((pr) => pr.url === url);
   if (found) process.stdout.write(JSON.stringify({ state: found.state, mergedAt: found.mergedAt ?? null }) + "\\n");
 } else if (command.startsWith("pr list")) {
-  const here = scriptedPrs().filter((pr) => pr.cwd === process.cwd());
+  const openOnly = argv[argv.indexOf("--state") + 1] === "open";
+  const here = scriptedPrs().filter((pr) => pr.cwd === process.cwd() && (!pr.openListOnly || openOnly));
   process.stdout.write(JSON.stringify(here) + "\\n");
 } else if (command.startsWith("issue list") || command.startsWith("issue view")) {
   let refusal = "";

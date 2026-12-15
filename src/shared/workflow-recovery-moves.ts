@@ -362,6 +362,17 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
   }
 
   if (primary === "retry") {
+    if (detail.summary.actionWait === "awaiting_pull_request") {
+      return {
+        id: "retry",
+        kind: "retry",
+        label: "Recheck pull request",
+        tooltip: "Check GitHub for the reviewed pull request without starting another review",
+        path: runPath(detail, "retry"),
+        body: {},
+        confirm: null,
+      };
+    }
     // A refused action packet: nothing was typed, so Retry sends that same instruction once.
     if (sessionActionRedeliveryOffered(detail)) {
       return {

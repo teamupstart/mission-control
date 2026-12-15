@@ -224,7 +224,9 @@ test("repeat findings survive a failed readback and cannot reuse any reviewed he
       repoSlot: "repo-01", repoRoot: "/repo", checkout: "/repo", writing, candidate: { title: "Reviewed PR", body: "Evidence" },
     },
   }));
-  t.mock.method(manager.pullRequestWriting, "readbackProblem", async () => "GitHub readback unavailable.");
+  t.mock.method(manager.pullRequestWriting, "readback", async () => ({
+    kind: "unavailable", detail: "GitHub readback unavailable.",
+  }));
   await (manager as unknown as {
     evaluateInspectorGate(id: string, observation: null): Promise<void>;
   }).evaluateInspectorGate("run", null);

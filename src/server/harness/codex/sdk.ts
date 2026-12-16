@@ -35,7 +35,8 @@ import type {
   SessionRequestAnswer,
 } from "../types.ts";
 import { AppServerClient } from "./app-server/client.ts";
-import { isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
+import { isPromptOverflow, isProviderCapacityMessage, isUsageExhaustion } from "../../llm/provider-failure.ts";
+import { providerOverflowFigures, turnOverflowMessage } from "@shared/context-fit.ts";
 import type {
   AskForApproval,
   ApprovalsReviewer,
@@ -1162,7 +1163,12 @@ class CodexSdkSession implements SdkSessionHandle {
         // over an earlier capacity notice. The held `error` frame fills in only when the
         // completed turn carries no error at all.
         let failure: SdkTurnFailure | null | undefined = null;
-        if (turn.status === "failed") failure = turn.error ? codexTurnFailure(turn.error) : undefined;
+        if (turn.status === "failed") {
+          failure = turn.error
+            ? codexTurnFailure(turn.error, this.modelId) ?? codexFailedTurn(turn.error)
+            // No error of its own: the held `error` frame decides, and without one it still failed.
+            : this.turnFailure?.turnId === turn.id ? undefined : codexFailedTurn(null);
+        }
         this.finishTurn(turn.id, failure);
         return;
       }
@@ -1264,7 +1270,7 @@ class CodexSdkSession implements SdkSessionHandle {
       case "error": {
         const err = params as ErrorNotification;
         const message = err.error?.message?.trim();
-        const failure = err.willRetry ? null : codexTurnFailure(err.error);
+        const failure = err.willRetry ? null : codexTurnFailure(err.error, this.modelId) ?? codexFailedTurn(err.error);
         if (failure && this.isCurrentThread(params) && err.turnId) {
           this.turnFailure = { turnId: err.turnId, failure };
         }
@@ -1582,9 +1588,28 @@ export function codexExhaustionFailure(error: TurnError | null | undefined): Sdk
   return null;
 }
 
-/** What a Codex turn error lets the daemon act on: capacity first, then usage exhaustion. */
-export function codexTurnFailure(error: TurnError | null | undefined): SdkTurnFailure | null {
-  return codexCapacityFailure(error) ?? codexExhaustionFailure(error);
+/**
+ * A Codex turn refused as larger than the model's context window, or null: the structured
+ * `contextWindowExceeded`, or wording `isPromptOverflow` reads as one ("Codex ran out of room in
+ * the model's context window"). Codex sends no MCP tool definitions up front, so the conversation
+ * is what grew; the message says so in plain words on every such turn.
+ */
+export function codexOverflowFailure(error: TurnError | null | undefined, model: string | null = null): SdkTurnFailure | null {
+  if (!error) return null;
+  const said = error.message?.trim() ?? "";
+  const info = typeof error.codexErrorInfo === "string" ? error.codexErrorInfo : null;
+  if (info !== "contextWindowExceeded" && !(said && isPromptOverflow(said, info))) return null;
+  return { kind: "context_overflow", message: turnOverflowMessage({ fit: null, figures: providerOverflowFigures(said), model }) };
+}
+
+/** What a Codex turn error lets the daemon act on: capacity first, then usage exhaustion, then an overflow. */
+export function codexTurnFailure(error: TurnError | null | undefined, model: string | null = null): SdkTurnFailure | null {
+  return codexCapacityFailure(error) ?? codexExhaustionFailure(error) ?? codexOverflowFailure(error, model);
+}
+
+/** A failed turn no kind above names: still unsuccessful, in Codex's own words when it gave some. */
+function codexFailedTurn(error: TurnError | null | undefined): SdkTurnFailure {
+  return { kind: "failed", message: clip(error?.message?.trim() || "") ?? "Codex ended the turn with an error." };
 }
 
 function frameThreadId(params: unknown): string | null {

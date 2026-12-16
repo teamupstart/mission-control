@@ -530,6 +530,14 @@ One receipt may cross submissions, and only one: the attempt a child segment nam
 cross-submission source would let a node activated on one evidence snapshot advance a graph
 running on another.
 
+The opt-in serial Local Inspector adds an attempt-local operation under the same
+submission. Its versioned digest binds repository, run, round, segment, node, attempt,
+comparison and publication tree, active artifact, Phase 1 inventory, policy, goal,
+prior issues, severity, prompt, execution and time allowance. Never reuse a unit
+across these boundaries. Each child has its own call and workload ID. All children
+share the attempt's Command claim. See [Checkpoints](../repository-review-workloads.md#checkpoints)
+for the serial Local Inspector publication rules.
+
 Criterion coverage follows the same evidence identity. One current mutable registration is keyed
 by `(note_key, client_criterion_id)` and carries the staged generation. Earlier versions may remain
 in the same staging table for sibling repositories after a scope change. Freezing selects one

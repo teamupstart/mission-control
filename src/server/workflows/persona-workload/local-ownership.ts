@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { PersonaWorkloadResultSchema } from "@shared/repository-access.ts";
+import { PersonaWorkloadResultSchema, repositoryResultContract } from "@shared/repository-access.ts";
 import { WORKFLOW_EXECUTION_LIMITS } from "@shared/workflow.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
 import { liveRun, LiveRunDraining } from "../../live-run.ts";
@@ -137,9 +137,12 @@ export class LocalRepositoryWorkloadOwnership {
     if (unreadable) fail(`Repository provider worker returned an unreadable result: ${unreadable}`);
     const result = PersonaWorkloadResultSchema.parse(JSON.parse(replied.text));
     const accounting = { usage: result.usage ?? {}, providerRunId: result.providerRunId };
-    if (result.status === "completed") return { verdict: result.result.verdict, ...accounting };
+    if (result.status === "completed") {
+      const expected = repositoryResultContract(launch.request).kind;
+      return { verdict: result.result.kind === expected ? result.result.verdict : null, ...accounting };
+    }
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };
-    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure);
+    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure, result.resetAt);
     if (result.capabilityReason) throw new RepositoryCapabilityError(result.capabilityReason);
     throw new Error(result.diagnostic ?? result.code);
   }

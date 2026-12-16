@@ -35,6 +35,8 @@ function slot(
     repositoryMatches: true,
     observedHead: "abc",
     dirty,
+    dirtyForRemoval: dirty,
+    legacyReturnBlockers: [],
     occupancy: { status: "known", occupants: [] },
     ownerReferenced: false,
     mergedIntoDefault: true,

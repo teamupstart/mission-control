@@ -30,7 +30,6 @@ import {
   type CheckSupervisorLookup,
 } from "./check-supervisor.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
-import { leaseOwnedSlotState } from "../worktrees/native-lease-return.ts";
 
 // The execution runtime a Check node reaches: the ONE place the worktree lease and the gated
 // process supervisor meet, and the change that makes a configured check gate stop passing
@@ -54,7 +53,7 @@ import { leaseOwnedSlotState } from "../worktrees/native-lease-return.ts";
 //     lease a SECOND tree while the first group may still be writing into the first.
 //  4. **Only a proven-empty group authorises the return.** Anything else keeps the row and
 //     the pin and hands the lease to the reclamation pass.
-//  5. **A proved run's result stands** (Lease-owned slot state). Proved, before the hand-back,
+//  5. **A proved run's result stands**. Proved, before the hand-back,
 //     means the group is empty, the lease is still this attempt's and the tree is still at the
 //     pinned commit. A hand-back that then fails is the pool's problem: the command's own
 //     result is reported with `handBack` attached, and reclamation keeps the lease as before.
@@ -482,12 +481,12 @@ export class CheckRuntime {
   }
 
   /**
-   * Rule 5's proof, asked only under Lease-owned slot state and only for a Command that exited
+   * Rule 5's proof, asked only for a Command that exited
    * with its process group proved empty. Never throws: a proof that cannot be completed is not a
    * proof, and the run keeps today's withhold path.
    */
   private async proveRun(attemptId: string, headSha: string | null, outcome: CheckSpawnOutcome): Promise<boolean> {
-    if (!leaseOwnedSlotState() || outcome.result.kind !== "exited" || outcome.emptiness !== "empty" || !headSha) {
+    if (outcome.result.kind !== "exited" || outcome.emptiness !== "empty" || !headSha) {
       return false;
     }
     try {

@@ -150,6 +150,7 @@ export function backlogTrustHold(
 /** The one task-local explanation shown in backlog status slots. */
 export type BacklogTaskNoticeView =
   | { kind: "error"; message: string; missingRoots: null }
+  | { kind: "source-close"; status: "in_progress" | "failed" | "unknown"; message: string; missingRoots: null }
   | { kind: "trust"; message: string; missingRoots: string[] };
 
 function readableList(items: string[]): string {
@@ -174,13 +175,25 @@ export function backlogTrustNoticeText(missingRoots: readonly string[]): string 
 /**
  * Resolve status-slot precedence once for Board, Backlog drawer, and Sitrep.
  *
- * A persisted launch error is the more specific recovery explanation and always wins.
- * Trust remains derived browser state and is never copied into `task.error`.
+ * An active or pending source-close recovery takes precedence over launch errors so a task with
+ * a prior launch error never hides its "Finish or retry…" recovery control (while preserving the
+ * launch error text alongside it). Otherwise a persisted launch error wins over derived trust.
  */
 export function backlogTaskNotice(
-  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "scheduleId" | "repoRoot" | "extraRepos">,
+  task: Pick<Task, "status" | "enabled" | "error" | "kind" | "scheduleId" | "repoRoot" | "extraRepos" | "sourceClose">,
   view: BacklogTrustView | null,
 ): BacklogTaskNoticeView | null {
+  if (task.status === "backlog" && task.sourceClose) {
+    const label = task.sourceClose.externalId;
+    const base =
+      task.sourceClose.status === "in_progress"
+        ? `Closing ${label} upstream…`
+        : task.sourceClose.status === "unknown"
+          ? `Source close outcome unknown for ${label}. Check upstream, then retry or finish deleting.`
+          : `Could not close ${label} upstream: ${task.sourceClose.lastError ?? "write refused"}. Task kept in backlog.`;
+    const message = task.error ? `${base} (Launch error: ${task.error})` : base;
+    return { kind: "source-close", status: task.sourceClose.status, message, missingRoots: null };
+  }
   if (task.error !== null) {
     return { kind: "error", message: task.error, missingRoots: null };
   }

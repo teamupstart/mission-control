@@ -462,6 +462,8 @@ test("computeRuntimeMeta derives model + context% from the newest assistant usag
   assert.deepEqual(m, {
     modelId: "claude-haiku-4-5",
     contextTokens: 100_000, // output excluded
+    // ...and reported apart, as the response the next request carries.
+    responseTokens: 500,
     contextWindow: 1_000_000,
     contextPct: 10,
     longContext: true,

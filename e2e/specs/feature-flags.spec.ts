@@ -5,39 +5,6 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 // The panel as an untouched install shows it: no flag switched off, so Enable all asks nothing.
 test.use({ shippedFlagDefaults: true });
 
-test("Lease-owned slot state starts on under Advanced and remembers an explicit off", async ({ dashboard, daemon }) => {
-  await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const evidence = process.env.MC_E2E_EVIDENCE === "1" ? artifactsDir("feature-flags") : null;
-  const panel = dashboard.getByRole("region", { name: "Feature flags" });
-  const advanced = dashboard.getByRole("button", { name: /Advanced/ });
-  const on = dashboard.getByRole("button", { name: "Lease-owned slot state: on" });
-  const off = dashboard.getByRole("button", { name: "Lease-owned slot state: off" });
-  await expect(dashboard.getByRole("checkbox", { name: "Enable all feature flags" })).not.toBeChecked();
-  await expect(advanced).toHaveAttribute("aria-expanded", "false");
-  await expect(dashboard.getByRole("button", { name: /^Lease-owned slot state:/ })).toHaveCount(0);
-  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Lease-owned slot state");
-  await expect(advanced).toHaveAttribute("aria-expanded", "true");
-  await expect(on).toHaveAttribute("aria-pressed", "true");
-  if (evidence) {
-    mkdirSync(evidence, { recursive: true });
-    await panel.screenshot({ path: `${evidence}lease-owned-default-on.png` });
-  }
-
-  const [saved] = await Promise.all([
-    dashboard.waitForResponse((res) => res.request().method() === "PUT" && res.url().endsWith("/api/feature-flags")),
-    on.click(),
-  ]);
-  expect(saved.ok()).toBe(true);
-  await dashboard.reload();
-  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Lease-owned slot state");
-  await expect(advanced).toHaveAttribute("aria-expanded", "true");
-  await expect(off).toBeEnabled();
-  await expect(off).toHaveAttribute("aria-pressed", "false");
-  if (evidence) {
-    await panel.screenshot({ path: `${evidence}lease-owned-saved-off.png` });
-  }
-});
-
 /** A desktop update bridge whose alpha switch starts off and publishes each change. */
 function fakeAlphaBridge(): void {
   let snapshot = { phase: "up-to-date", alpha: false, currentVersion: "1.2.3" };
@@ -88,27 +55,6 @@ test("workflow Persona model fallback is on by default under Advanced, and the o
   await expect(on).toHaveAttribute("aria-pressed", "true");
 });
 
-test("the operator can find and switch on the Task proposal card preview, and it stays off until then", async ({ dashboard, context, daemon }) => {
-  await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const peer = await context.newPage();
-  await peer.goto(dashboard.url());
-  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Task proposal card");
-  await expect(dashboard.getByText(/Show Claude Code's start_dispatch call as a short sentence/)).toBeVisible();
-  const off = dashboard.getByRole("button", { name: "Task proposal card: off" });
-  await expect(off).toHaveAttribute("aria-pressed", "false");
-  await off.click();
-  await expect(dashboard.getByRole("button", { name: "Task proposal card: on" })).toHaveAttribute("aria-pressed", "true");
-  if (process.env.MC_E2E_EVIDENCE) {
-    mkdirSync(artifactsDir("task-proposal-card"), { recursive: true });
-    await dashboard.screenshot({ path: `${artifactsDir("task-proposal-card")}row-enabled.png` });
-  }
-  // A second window follows with no reload, and the choice survives one.
-  await expect(peer.getByRole("button", { name: /^Task proposal card:/ })).toHaveAttribute("aria-pressed", "true");
-  await dashboard.reload();
-  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Task proposal card");
-  await expect(dashboard.getByRole("button", { name: "Task proposal card: on" })).toBeVisible();
-});
-
 test("shipped preview, live master and individual changes, reload, search, and alpha opt-in enabling all", async ({ dashboard: page, context, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const tabs = await page.getByRole("tab").allTextContents();
@@ -122,7 +68,7 @@ test("shipped preview, live master and individual changes, reload, search, and a
   const signIn = page.getByRole("button", { name: /^Shaper sign-in:/ });
   await expect(signIn).toHaveAttribute("aria-pressed", "false");
   // A retired preview is no longer a row: its feature is simply on.
-  for (const retired of [/^Automatic PR branch updates:/, /^Resident active hours:/, /^Session control requests:/, /^Awaiting background work:/]) {
+  for (const retired of [/^Automatic PR branch updates:/, /^Resident active hours:/, /^Session control requests:/, /^Awaiting background work:/, /^Task proposal card:/]) {
     await expect(page.getByRole("button", { name: retired })).toHaveCount(0);
   }
   await expect(page.getByRole("button", { name: /^Save/ })).toHaveCount(0);

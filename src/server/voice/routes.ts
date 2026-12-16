@@ -1,3 +1,4 @@
+import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { OpenCardsSchema, VOICE_DASHBOARD_CONFIRM_MS, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER, VOICE_FOCUS_TIME_HEADER, VOICE_MONOTONIC_TIME_HEADER, VOICE_OBSERVATION_ID_HEADER, VOICE_REPORT_REVISION_HEADER } from "@shared/voice-answers.ts";
 import type { VoiceQuestions } from "./questions.ts";
 import { desktopVoiceVerifier } from "./desktop-verifier.ts";
@@ -9,7 +10,7 @@ import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
 import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
-import { commandPreview } from "./conversation-listener.ts";
+import { speechCaptureKey } from "./conversation-capture.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
 import { settingsLookup } from "@shared/voice-form-navigation.ts";
 import { settingsForm, VoiceFormExchange } from "@shared/voice-form-targets.ts";
@@ -17,10 +18,10 @@ import { VoiceFormOwner } from "./form-owner.ts";
 import { voiceFormConversations } from "./form-conversation.ts";
 import { VoiceHeardLog } from "./heard-log.ts";
 import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
-import { defaultVoiceDecider, voiceModelRoutingAllowed, type VoiceDecider } from "./decide.ts";
+import { turnComplete, defaultVoiceDecider, voiceModelRoutingAllowed, type VoiceDecider } from "./decide.ts";
 import { decisionKeyAvailability, decisionKeyRevisions, removeDecisionKey, saveDecisionKey, savedDecisionKeys } from "./decision-key.ts";
 import {
-  VoiceDecisionKeyProviderSchema,
+  VoiceEndpointSchema, VoiceDecisionKeyProviderSchema,
   VoiceDecisionKeyPutSchema,
   voiceDecisionKeyReport,
   type VoiceKeyAvailability,
@@ -33,7 +34,7 @@ import { endedOnShutdown, openEndedRequests } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
-  VOICE_CONVERSATION_FLAG, ConversationMutationSchema,
+  VOICE_CONVERSATION_FLAG, ConversationMutationSchema, ConversationFinishSchema, ConversationPlaybackSchema, ConversationInterruptionSchema,
   heardCaptureMode,
   VOICE_FLAG, VOICE_FORM_FILL_FLAG,
   VOICE_BACKENDS,
@@ -87,10 +88,6 @@ import { correctHeardText, correctHeardTranscript } from "./custom-words.ts";
  * disabled route still answers 404 before any body is read.
  */
 const VOICE_BODY_MAX_BYTES = 128 * 1024;
-
-function speechCaptureKey(owner: string | undefined, revision: string | undefined, onsetUs: number): string {
-  return JSON.stringify([owner, revision, onsetUs]);
-}
 
 function writeExpired(value?: string): boolean {
   if (value === undefined) return false;
@@ -488,12 +485,16 @@ export function registerVoiceRoutes(
   });
   app.get("/voice/speech/jobs/:id/audio", gate, c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
-    if (store.capturePausePending) return c.notFound();
+    const id = c.req.param("id");
+    const instance = c.req.header(VOICE_INSTANCE_HEADER);
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    if (store.playbackBlocked(id, instance, owner)) return c.notFound();
     // A multi-part job names the part its directive handed off; any other part is not served.
     const part = c.req.query("part");
     if (part !== undefined && !/^[1-9]\d{0,3}$/u.test(part)) return c.notFound();
-    const wav = store.speech.audio(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), part === undefined ? undefined : Number(part));
+    const wav = store.speech.audio(id, instance, part === undefined ? undefined : Number(part));
     if (!wav) return c.notFound();
+    store.conversationEvent(owner, instance, id)?.fetched?.();
     if (c.req.query("timings") === "1" && store.state().speech.overlay?.captions && store.speech.requestTimings(c.req.param("id"))) {
       c.header("X-Mission-Caption-Timing", "1");
     }
@@ -502,12 +503,12 @@ export function registerVoiceRoutes(
   app.post("/voice/speech/jobs/:id/events", drainGate, limitBody, async c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, z.discriminatedUnion("type", [
-      z.object({ type: z.literal("started"), part: z.int().min(1).optional() }),
+      z.object({ type: z.literal("started"), playback: ConversationPlaybackSchema.optional(), part: z.int().min(1).optional() }),
       z.object({ type: z.literal("timings"), part: z.int().positive(), includeReference: z.boolean().optional(),
         words: z.array(z.object({ text: z.string().max(512), startMs: z.number().nonnegative() })).max(2048) }),
-      z.object({ type: z.literal("ended"), outcome: z.enum(["finished", "stopped", "failed"]), part: z.int().min(1).optional() }),
+      z.object({ type: z.literal("ended"), finished: ConversationFinishSchema.optional(), interruption: ConversationInterruptionSchema.optional(), outcome: z.enum(["finished", "stopped", "failed"]), part: z.int().min(1).optional() }),
       // A multi-part job's part other than the last ended; the hold stays until `ended`.
-      z.object({ type: z.literal("part-ended"), part: z.int().min(1) }),
+      z.object({ type: z.literal("part-ended"), part: z.int().min(1), finished: ConversationFinishSchema.optional() }),
     ]));
     if (!parsed.ok) return parsed.res;
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
@@ -521,8 +522,19 @@ export function registerVoiceRoutes(
       return c.json({ ok: true, ...ack,
         ...(event.includeReference && reference && store.state().speech.overlay?.captions && { reference }) });
     }
-    const result = store.speech.event(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), event.type,
-      event.type === "ended" ? event.outcome : undefined, store.capturePausePending, event.part);
+    const instance = c.req.header(VOICE_INSTANCE_HEADER);
+    const id = c.req.param("id");
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    const finished = event.type === "ended" && event.outcome === "finished" ? event.finished : undefined;
+    const physical = store.conversationEvent(owner, instance, id, {
+      started: event.type === "started" ? event.playback : undefined,
+      interruption: event.type === "ended" && event.outcome === "stopped" ? event.interruption : undefined,
+      finished,
+      partFinish: event.type === "part-ended" ? event.finished : undefined,
+    });
+    if (event.type === "part-ended" && event.finished && !physical?.partEnded) return c.json({ ok: false }, 409);
+    const result = store.speech.event(id, instance, event.type,
+      event.type === "ended" ? event.outcome : undefined, store.playbackBlocked(id, instance, owner), finished?.part ?? event.part, physical);
     if (result === "hold_unavailable") return c.json({ error: "speech_hold_unavailable" }, 503);
     if (result === "stopping") return c.json({ ok: false, speak: { id: c.req.param("id"), stop: true } }, 409);
     if (result === "capture_active") return c.json({ ok: false, error: "capture_active" }, 409);
@@ -558,6 +570,9 @@ export function registerVoiceRoutes(
     const refusal = directiveRefusal(c);
     if (refusal) return refusal;
     const next = store.directiveFor(c.req.header(VOICE_INSTANCE_HEADER), state);
+    if (next.conversation?.overlap && !store.ownsCapture(c.req.header(VOICE_LISTENER_ID_HEADER))) {
+      return c.json({ error: "not_listener_owner" }, 409);
+    }
     const caption = state.speech.overlay?.current?.caption;
     if (caption && next.speak && !("stop" in next.speak) && next.speak.kind === "audio" &&
         caption.jobId === next.speak.id && caption.part === (next.speak.part ?? 1) && store.speech.requestTimings(caption.jobId)) {
@@ -750,6 +765,7 @@ export function registerVoiceUtteranceRoutes(
     const enabled = () => featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_FORM_FILL_FLAG);
     const owner = router.formOwner = new VoiceFormOwner({
       enabled: () => enabled() && !["off", "unavailable", "muted"].includes(voiceStateStore.state().mode),
+      directAnswers: () => featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
       current: () => router.openCards.current,
       lookups: new Map([[settingsForm.id, settingsLookup(() => settingsControls(getFeatureFlagsConfig()))]]),
       review: id => router.inboxReview(id),
@@ -886,6 +902,22 @@ export function registerVoiceUtteranceRoutes(
       observation: bounds, observationId, calibrating, confirmed });
     return c.json({ ok }, ok ? 200 : 409);
   });
+  app.post("/voice/listener/endpoint", gate, requireFeature(VOICE_CONVERSATION_FLAG), limitBody, async c => {
+    if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, VoiceEndpointSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    const { generation, onsetUs, lastVoiceUs, text } = parsed.data;
+    const store = voiceStateStore;
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    if (!store.ownsCapture(owner) || generation !== store.conversation?.current?.generation) {
+      return c.json({ complete: false });
+    }
+    const check = store.checkConversationSpeech(owner, c.req.query("revision"), onsetUs, lastVoiceUs);
+    if (!check) return c.json({ complete: false });
+    const signal = AbortSignal.any([check.signal, c.req.raw.signal]);
+    const complete = await turnComplete(text, signal, (check.deadlineUs - store.hostNowUs()) / 1000);
+    return c.json({ complete: complete && !signal.aborted && generation === store.conversation?.epoch && store.hostNowUs() < check.deadlineUs });
+  });
   app.post("/voice/listener/speech", gate, limitBody, async c => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const onset = z.number().int().nonnegative();
@@ -905,12 +937,22 @@ export function registerVoiceUtteranceRoutes(
     const capture = () => voiceStateStore.ownsCapture(owner) && featureEnabled(VOICE_FLAG)
       ? voiceStateStore.speechCapture(revision, speechStartUs, phase === "start" || phase === "capture-limit") : undefined;
     const call = voiceStateStore.conversation;
-    const previewEnabled = call && featureEnabled(VOICE_CONVERSATION_FLAG) && getVoiceConfig().listeningMode === "push-to-talk";
+    const previewEnabled = call && featureEnabled(VOICE_CONVERSATION_FLAG);
+    if (call?.current?.mode === "always-on") {
+      if (phase === "start" && voiceStateStore.beginConversationSpeech(owner, revision, speechStartUs)) {
+        call.input.onset(key, voiceStateStore.state().roster, call.identity);
+        return c.json({ accepted: true });
+      }
+      const accepted = (phase === "finish" || phase === "capture-limit") &&
+        voiceStateStore.finishConversationSpeech(owner, revision, speechStartUs);
+      if (accepted && phase === "capture-limit") router.captureLimit(key);
+      return c.json({ accepted });
+    }
     if (call?.input.retired(speechStartUs)) return c.json({ accepted: false });
     if (previewEnabled && phase === "start" && capture()) {
       call.input.onset(key, voiceStateStore.state().roster, call.identity);
     }
-    if (call?.current || (previewEnabled && parsed.data.phase === "preview" && commandPreview(parsed.data.text))) {
+    if (call?.current) {
       return c.json({ accepted: phase === "finish" || capture() !== undefined });
     }
     const epoch = call?.epoch;
@@ -923,8 +965,11 @@ export function registerVoiceUtteranceRoutes(
       return c.json({ accepted });
     }
     if (phase === "preview" || phase === "focus") {
-      // Words typed into a focused field while the phrase continues are written with custom words.
+      // Command recognition and dictation must see the same custom-word corrections.
       const preview = parsed.data.phase === "preview" ? correctHeardText(parsed.data.text, voiceStateStore) : undefined;
+      if (previewEnabled && preview !== undefined && call.input.commandPreview(key, preview)) {
+        return c.json({ accepted: authorized() });
+      }
       const claimed = await router.probeDictationCapture(key, authorized, preview, activityKey);
       if (claimed) c.header("x-voice-dictation", "1");
       return c.json({ accepted: claimed });
@@ -1035,7 +1080,7 @@ export function registerVoiceUtteranceRoutes(
     const onsetHeader = c.req.header(VOICE_SPEECH_START_HEADER);
     const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader.trim() || NaN);
     const classify = (revision: string | undefined) =>
-      voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { startUs, onsetUs, endMs: end }, receivedUtterance.id);
+      voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { owner, startUs, onsetUs, endMs: end }, receivedUtterance.id);
     let disposition = classify(submitted);
     if (disposition.kind === "held") {
       await waitForDirective(voiceStateStore, disposition.revision, c.req.raw.signal);
@@ -1078,8 +1123,12 @@ export function registerVoiceUtteranceRoutes(
       // Bind it before any focus await. A retired hold can never fall back into a field.
       const call = voiceStateStore.conversation;
       const epoch = call?.epoch;
-      if (release && call) {
-        if (call.input.retired(release.pressedAtUs)) return c.json({ accepted: false });
+      const physicalStart = release?.pressedAtUs ?? onsetUs;
+      if (call?.current?.mode === "always-on" && receivedUtterance.backend !== voiceStateStore.routingState().backend) {
+        return c.json({ accepted: false });
+      }
+      if (call && physicalStart !== undefined && (release || voiceStateStore.state().mode === "listening")) {
+        if (call.input.retired(physicalStart)) return c.json({ accepted: false });
         if (featureEnabled(VOICE_CONVERSATION_FLAG)) {
           const utterance = corrected();
           const command = call.input.command(captureKey, utterance.text, voiceStateStore.state().roster, call.identity);
@@ -1087,7 +1136,7 @@ export function registerVoiceUtteranceRoutes(
             const listener = voiceStateStore.conversationListener();
             if (router.heard.has(utterance.id)) return c.json({ accepted: false });
             if (captureKey && (call.current || command?.action !== "start" || !command.sessionId)) router.retractPreviews(captureKey);
-            const turn = listener && call.input.complete(release.pressedAtUs, onsetUs ?? startUs ?? release.pressedAtUs,
+            const turn = listener && call.input.complete(physicalStart, onsetUs ?? startUs ?? physicalStart,
               utterance, listener, call.epoch, call.current);
             if (!turn) {
               if (captureKey) router.retractPreviews(captureKey);
@@ -1097,10 +1146,10 @@ export function registerVoiceUtteranceRoutes(
             if (captureKey && !accepted) router.retractPreviews(captureKey);
             if (command || !accepted) {
               const detail = accepted ? "Conversation" : command
-                ? "Conversation unavailable. Check the call sign, listener and speaker." : "Message not sent.";
+                ? voiceStateStore.state().conversation?.unavailable ?? "Conversation unavailable. Check the call sign, listener and speaker." : "Message not sent.";
               router.heard.record({ id: utterance.id, time: utterance.capturedAt, text: utterance.text,
                 outcome: accepted ? "control" : "failed", matchedName: call.current?.name ?? null,
-                rule: "conversation", pauseMs: null, detail }, "push-to-talk");
+                rule: "conversation", pauseMs: null, detail }, release ? "push-to-talk" : "always-on");
               if (!accepted) router.publishNotSent(utterance.id, detail);
             }
             return c.json({ accepted });
@@ -1160,6 +1209,7 @@ export function registerVoiceUtteranceRoutes(
         captureKey, dictation: dictation ?? null, onCapacity: allowRetry }, state) });
     } finally {
       if (captureKey) router.speechFinished(captureKey);
+      if (voiceStateStore.conversation?.current?.mode === "always-on") voiceStateStore.publish();
     }
   });
   // Recently heard, and the heard log behind it. `since`, `before`/`beforeId`, `ids` and `limit` ask

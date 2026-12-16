@@ -728,17 +728,33 @@ test("flag off: answering an item from another repository is the disabled 404 an
   assert.equal(inbox.status, 404);
 });
 
-test("chat_first is refused where the follow-up message could not be sent, and settles nothing", async () => {
+test("chat_first is accepted for any task in the global inbox, and refused to the command line", async () => {
   const h = await homeIn("chatfirst-a");
   const other = await homeIn("chatfirst-b");
   const worker = addTask("t-chatfirst", h.repo, "home-session");
   const review = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
-  const refused = await answer(other, { action: "chat_first", taskId: "t-chatfirst", reviewId: review.id });
-  assert.equal(refused.status, 403);
-  assert.match(await errorOf(refused), /chat first would leave the worker waiting/);
-  assert.equal(row(review.id).status, "pending");
-  // A plain answer from the same session is still accepted: only the chat promise needs the send rule.
-  assert.equal((await answer(other, { action: "answer", taskId: "t-chatfirst", reviewId: review.id, option: "Keep" })).status, 200);
+  // Another repository's session may chat first: the inbox is global (7.7).
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst", reviewId: review.id })).status, 200);
+  // A task whose session cannot take a message now: chat_first would promise messages the send
+  // route refuses, so it is refused and the review stays pending.
+  const mute = addTask("t-chatfirst-mute", h.repo, "home-session");
+  const muteReview = reviews.create(mute, "input", "Q", "Keep?", [QUESTION]);
+  discovered.find((d) => d.syntheticId === mute)!.terminals = [];
+  registry.applyDiscovery(discovered);
+  const muted = await answer(other, { action: "chat_first", taskId: "t-chatfirst-mute", reviewId: muteReview.id });
+  assert.equal(muted.status, 409);
+  assert.equal(row(muteReview.id).status, "pending");
+  // A retry of a chat_first that already settled returns its receipt even once the session cannot take a message.
+  const kept = addTask("t-chatfirst-kept", h.repo, "home-session");
+  const keptReview = reviews.create(kept, "input", "Q", "Keep?", [QUESTION]);
+  const first = await answer(other, { action: "chat_first", taskId: "t-chatfirst-kept", reviewId: keptReview.id });
+  assert.equal(first.status, 200);
+  discovered.find((d) => d.syntheticId === kept)!.terminals = [];
+  registry.applyDiscovery(discovered);
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-kept", reviewId: keptReview.id })).status, 200, "the retry replays the receipt");
+  const dash = addTask("t-chatfirst-dash", h.repo, null);
+  const dashReview = reviews.create(dash, "input", "Q", "Keep?", [QUESTION]);
+  assert.equal((await answer(other, { action: "chat_first", taskId: "t-chatfirst-dash", reviewId: dashReview.id })).status, 200, "a dashboard task");
   // A task the caller started keeps chat_first, wherever it is registered now.
   const mine = addTask("t-chatfirst-own", h.repo, "home-session");
   openDb().prepare(`UPDATE tasks SET origin_session_id = ? WHERE id = ?`).run(other.sessionId, "t-chatfirst-own");
@@ -781,7 +797,7 @@ test("canMessage is true only where the send route would accept a message", asyn
   const read = async (who: { sessionId: string }) => (await (await app.request(`/dispatch/inbox?session=${who.sessionId}`, { headers })).json()) as
     { items: Array<{ taskId: string; canMessage: boolean }> };
   assert.equal((await read(h)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, true);
-  assert.equal((await read(other)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, false, "another repository's task offers no message box");
+  assert.equal((await read(other)).items.find((i) => i.taskId === "t-canmsg")?.canMessage, true, "the inbox is global: another repository's task offers the message box too");
 });
 
 // ---- a multi-decision form, answered one decision at a time in the pane ----------------
@@ -900,6 +916,63 @@ test("text is refused for a decision that takes none, and an unknown decision is
   assert.equal(unknown.status, 400);
   assert.match(await errorOf(unknown), /not one of this review's decisions/);
   assert.equal(row(review.id).status, "pending");
+
+  // Enabling the Direct decision answers preview permits direct text on every plan decision live.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
+  try {
+    applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
+    const enabledForm = decisionFormOf(row(review.id));
+    assert.ok(enabledForm);
+    assert.equal(enabledForm.decisions.every((d) => d.allowsText), true);
+    const allowed = await answer(h, {
+      action: "answer_decisions",
+      taskId,
+      reviewId: review.id,
+      revisionHash: enabledForm.revisionHash,
+      answers: [
+        { decisionId: "memory-one", option: "add" },
+        { decisionId: "memory-two", text: "my own words" },
+      ],
+    });
+    assert.equal(allowed.status, 200);
+    assert.deepEqual(row(review.id).selections, [
+      { decisionId: "memory-one", selected: ["add"], other: null },
+      { decisionId: "memory-two", selected: [], other: "my own words" },
+    ]);
+
+    // A single-decision request_input stored without allowOther also preserves text in formatted response.
+    const directQuestion = reviews.create(review.sessionId, "input", "Q", "Keep?", [QUESTION]);
+    const directRes = await answer(h, {
+      action: "answer",
+      taskId,
+      reviewId: directQuestion.id,
+      text: "Archive it instead",
+    });
+    assert.equal(directRes.status, 200);
+    assert.match(row(directQuestion.id).response ?? "", /Other: Archive it instead/);
+    assert.doesNotMatch(row(directQuestion.id).response ?? "", /\(no selection\)/);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+  }
+
+  // With the preview flag off, a legacy positional request_input stored without allowOther
+  // also includes its restored free-form text in the formatted response.
+  const legacyQuestion = reviews.create(review.sessionId, "input", "Legacy Q", "Pick one", [{
+    id: "q",
+    question: "Pick one",
+    options: [{ id: "o0", label: "First" }, { id: "o1", label: "Second" }],
+  }]);
+  const legacyRes = await answer(h, {
+    action: "answer",
+    taskId,
+    reviewId: legacyQuestion.id,
+    text: "Use a third approach",
+  });
+  assert.equal(legacyRes.status, 200);
+  assert.match(row(legacyQuestion.id).response ?? "", /Other: Use a third approach/);
+  assert.doesNotMatch(row(legacyQuestion.id).response ?? "", /\(no selection\)/);
 });
 
 test("the form is offered at 60,000 characters of body and withheld at 60,001, which keeps the dashboard link", async () => {

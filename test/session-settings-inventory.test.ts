@@ -125,7 +125,6 @@ test("the live owner catalog and explicit dispositions cover every indexed contr
   }
   assert.equal(catalog.find(setting => setting.key === "ui.operatorName")?.access, "protected");
   assert.equal(catalog.find(setting => setting.key === "worktrees.preservePaths")?.access, "protected");
-  assert.equal(catalog.find(setting => setting.key === "featureFlags.pooled-ignored-sweep")?.access, "protected");
   const editableLeaves = [
     ...Object.keys(SHAPING_CONFIG_DEFAULTS.limits).map(id => `shaping.limits.${id}`),
     ...Object.keys(VOICE_CONFIG_DEFAULTS.cancelWindow).map(id => `voice.cancelWindow.${id}`),
@@ -171,6 +170,7 @@ test("the live owner catalog and explicit dispositions cover every indexed contr
     ["foreman.autoApproveAccess", "protected"], ["harnesses.autoModeOnDispatch", "protected"],
     ["sessionSettings.access", "protected"], ["updates.alpha", "protected"], ["reports.muted", "protected"],
     ["featureFlags.local-inspector-opt-in", "protected"],
+    ["featureFlags.local-inspector-recovery", "protected"],
     ["telemetry.user", "protected"], ["telemetry.product", "protected"], ["telemetry.identity", "protected"],
   ]) {
     assert.equal(catalog.find(setting => setting.key === key)?.access, access, key);

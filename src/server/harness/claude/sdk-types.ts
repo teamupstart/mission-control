@@ -124,8 +124,31 @@ export interface ClaudeSdkQuery extends AsyncIterable<ClaudeSdkMessage> {
    */
   usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(): Promise<ClaudeSdkUsageResponse>;
   /** The MCP servers this query configured, by name. Absent on scripted test transports. */
-  mcpServerStatus?(): Promise<Array<{ name: string; status: string }>>;
+  mcpServerStatus?(): Promise<ClaudeSdkMcpStatus[]>;
+  /**
+   * Claude Code's own breakdown of the request it would send, as `/context` shows it. `summary`
+   * counts locally, with no token-count call. Absent on scripted test transports and older CLIs.
+   */
+  getContextUsage?(opts?: { detail?: "summary" | "full" }): Promise<ClaudeSdkContextUsage>;
 }
+
+/**
+ * One server as Claude Code's `mcp_status` reports it: the fields the resident checks and the
+ * start preflight's fallback estimate read. `tools` (names and descriptions, no schemas) arrive
+ * once it is connected; `config` is its configuration, `alwaysLoad` included.
+ */
+export interface ClaudeSdkMcpStatus {
+  name: string;
+  status: string;
+  tools?: Array<{ name: string; description?: string }>;
+  config?: { alwaysLoad?: boolean } & Record<string, unknown>;
+}
+
+/** The fields of Claude Code's context breakdown the start preflight reads. */
+export type ClaudeSdkContextUsage = Pick<
+  import("@anthropic-ai/claude-agent-sdk").SDKControlGetContextUsageResponse,
+  "categories" | "maxTokens" | "rawMaxTokens" | "model" | "mcpTools" | "mcpInstructions" | "systemPromptSections"
+>;
 
 /**
  * The permission modes Claude Code itself has.
@@ -307,6 +330,10 @@ export interface ClaudeSdkDeps {
   env(cwd?: string, stateHome?: string, namedEnvironment?: NamedAgentEnvironment): Record<string, string | undefined>;
   /** How long a resident's start waits to confirm its MCP servers. Production uses the default. */
   residentMcpSettleMs?: number;
+  /** How long the start preflight waits for servers still connecting before it measures. */
+  contextPreflightSettleMs?: number;
+  /** How long one context-breakdown read may take before it is retried, then estimated. */
+  contextUsageReadMs?: number;
   /**
    * How long a resident start that is about to be refused waits for its process to report how its
    * start went, so a late authentication failure is named instead of a server. Production uses the

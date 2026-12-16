@@ -34,6 +34,7 @@ import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { parseBody } from "../http-body.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
 import { stampTaskOrigin } from "./drafts.ts";
+import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
 import { catalogModelLabel, liveModelChoices, type ModelChoice } from "./catalog.ts";
 import { repoNameOf } from "./inbox.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
@@ -248,10 +249,37 @@ function refusalOf(refused: Refused): RunRefusal {
   return fix ? { error, code: "refused", fix } : { error, code: refused.status === 409 || refused.status === 503 ? "refused" : "invalid" };
 }
 
+/** The one sentence for a session that cannot be the origin of a run. The CLI adds "Nothing was created". */
+export const UNKNOWN_CALLING_SESSION = "the calling session is not a live Mission Control home session";
+
+/**
+ * How long a registered home session may stay unknown to the registry before it counts as ended.
+ * Registration comes from the session's start hook and can precede terminal discovery, so a fresh
+ * registration is accepted; one the registry never found, or has since evicted, is not live.
+ */
+export const HOME_DISCOVERY_GRACE_MS = 2 * 60_000;
+
+/** The registered home session when it is live, else null: exited, evicted, or never discovered past the grace. */
+function callingSession(deps: HomeDispatchDeps, sessionId: string, now: number = Date.now()): HomeSessionRow | null {
+  const home = requireHomeSession(deps, sessionId);
+  if (!home.ok) return null;
+  const known =
+    deps.registry.getSession(sessionId) ?? deps.registry.sessionList().find((s) => s.agentSessionId === sessionId);
+  if (known) return known.state === "exited" ? null : home.session;
+  return now - home.session.startedAt < HOME_DISCOVERY_GRACE_MS ? home.session : null;
+}
+
 export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => async (c) => {
   const parsed = await parseBody(c, RunRequestSchema);
   if (!parsed.ok) return parsed.res;
   const request = parsed.data;
+
+  // Before anything is resolved or created: a run that names a session must name a live home session.
+  let caller: HomeSessionRow | null = null;
+  if (request.sessionId !== undefined) {
+    caller = callingSession(deps, request.sessionId);
+    if (!caller) return c.json({ error: UNKNOWN_CALLING_SESSION, code: "invalid" } satisfies RunRefusal, 400);
+  }
 
   const planned = planRun(request, await liveRunFacts(deps));
   if (!planned.ok) return c.json(planned.refusal, 400);
@@ -293,7 +321,8 @@ export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => 
     const refusal = refusalOf(created);
     return c.json(refusal, refusal.code === "invalid" ? 400 : 409);
   }
-  stampTaskOrigin(created.task.id, "mctl", null, null);
+  if (caller) stampTaskOrigin(created.task.id, "home-session", caller.repoRoot, caller.sessionId);
+  else stampTaskOrigin(created.task.id, "mctl", null, null);
   // What the new task still waits on, as the daemon holds it: an unmet dependency made it a waiting backlog task.
   const live = deps.registry.getTask(created.task.id) ?? created.task;
   const waitingOn = live.dependencies

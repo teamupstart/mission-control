@@ -8,12 +8,13 @@ import {
   type SessionEndRequest,
   type SessionEndResult,
 } from "../../shared/home-dispatch-end.ts";
+import { ENDED_REASON } from "../../shared/session-end-actions.ts";
 import { parseArgs, type FlagSpec } from "../args.ts";
 import { postDaemon, readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { emitJson, usageError } from "../present/output.ts";
 import { confirm } from "../present/prompt.ts";
 import { bold, colorFor } from "../present/style.ts";
-import { resolveTarget, type TargetRule } from "../resolve/target.ts";
+import { readTargetRows, resolveTarget, rowsNamed, rowsWithId, type TargetRule } from "../resolve/target.ts";
 import type { CliIo } from "./types.ts";
 
 // The shared body of `mctl kill` and `mctl complete`: resolve the target through the shared
@@ -64,6 +65,23 @@ function failureText(reading: { problem: string; body: unknown }): string {
   return reading.problem;
 }
 
+/** Reports an ended task after its session leaves the list. */
+async function refuseEndedTask(io: CliIo, command: string, input: string): Promise<1 | undefined> {
+  const history = await readTargetRows(io, true);
+  if (!history.ok) {
+    io.stderr(`mctl ${command}: ${history.problem}\n`);
+    return 1;
+  }
+  const settled = history.rows.filter((row) => row.taskSettlement !== undefined);
+  const ids = rowsWithId(settled, input);
+  const matches = ids.length > 0 ? ids : rowsNamed(settled, input, true);
+  const latest = matches.sort((a, b) => b.taskSettlement!.endedAt - a.taskSettlement!.endedAt)[0];
+  if (!latest?.taskSettlement) return;
+
+  io.stderr(`mctl ${command}: ${latest.name} ${ENDED_REASON}. Its task is ${latest.taskSettlement.status}.\n`);
+  return 1;
+}
+
 export async function runEnd(command: EndCommand, argv: readonly string[], io: CliIo): Promise<number> {
   const complete = command.action === "complete";
   const parsed = parseArgs(argv, endFlags(command.action));
@@ -83,6 +101,7 @@ export async function runEnd(command: EndCommand, argv: readonly string[], io: C
     eligible: (row) => (complete ? row.canComplete === true : row.canKill === true),
     refusal: (row) => (complete ? row.completeRefusal : row.killRefusal) ?? "cannot be ended this way",
     prompt: complete ? "Complete which session?" : "Kill which session?",
+    onMiss: (input) => refuseEndedTask(io, command.name, input),
   };
   const target = await resolveTarget(io, rule, positionals[0]);
   if (!target.ok) return target.code;
@@ -90,8 +109,7 @@ export async function runEnd(command: EndCommand, argv: readonly string[], io: C
 
   const interactive = io.stdinIsTty && io.stdoutIsTty === true && io.ask !== undefined;
   if (!yes && !interactive) {
-    io.stderr("mctl " + command.name + ": " + row.name + " " + needsYes(command, row.name) + "\nusage: " + command.usage + "\n");
-    return 2;
+    return usageError(io, command.name, needsYes(command, row.name), command.usage);
   }
 
   const retro = flags.has("retro");

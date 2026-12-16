@@ -1,45 +1,16 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { APIRequestContext, Page } from "@playwright/test";
-import type { Session } from "../../src/shared/types.ts";
-import type { VoiceState } from "../../src/shared/voice.ts";
+import type { Page } from "@playwright/test";
+import { setupListener, enableConversation, holdOrdinaryWork } from "../fixtures/voice-conversation.ts";
 import { matchHeardName } from "../../src/shared/voice-heard-words.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
-import { beSpeaker, beVoiceShortcut, enableVoice, voiceToken } from "../fixtures/voice.ts";
+import { beSpeaker, beVoiceShortcut, voiceToken } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { capture, heard, test } from "../fixtures/voice-replies.ts";
 import { expect } from "../fixtures/test.ts";
-
-async function setupListener(daemon: DaemonHandle, state: () => Promise<VoiceState>, options?: Parameters<typeof beSpeaker>[1]) {
-  const speaker = await beSpeaker(daemon, options);
-  try {
-    const keys = await beVoiceShortcut(daemon, await state());
-    return { speaker, keys };
-  } catch (error) {
-    await speaker.exit();
-    throw error;
-  }
-}
-
-async function enableConversation(daemon: DaemonHandle, request: APIRequestContext) {
-  const api = (path: string) => daemon.baseURL + "/api/" + path;
-  const put = async (path: string, data: unknown) => {
-    const response = await request.put(api(path), { data });
-    expect(response.ok(), await response.text()).toBe(true);
-  };
-  const flag = (id: string, enabled = true) => put("feature-flags", { kind: "flag", id, enabled });
-  const state = async (): Promise<VoiceState> => (await (await request.get(api("voice/mute"))).json()).state;
-  await enableVoice(daemon);
-  await flag("voice-spoken-replies");
-  await flag("voice-conversation");
-  await put("voice/config", { listeningMode: "push-to-talk", muted: false, cancelWindow: { enabled: true, seconds: 30 },
-    spokenReplies: { directAnswers: false } });
-  await put("ui/config", { layout: "console", conversationView: "chat" });
-  return { api, put, flag, state };
-}
 
 function spokenTurnIds(daemon: DaemonHandle) {
   // The outbox keeps the ID even when the agent has already accepted the message.
@@ -49,6 +20,149 @@ function spokenTurnIds(daemon: DaemonHandle) {
 function expectNoSpokenTurns(daemon: DaemonHandle) {
   expect(spokenTurnIds(daemon)).toEqual([]);
 }
+
+// Quick finals can beat the work-start timer. Hold these builds through the
+// start cue so the tests always interrupt or switch during the verified reply.
+async function holdBuildReply(daemon: DaemonHandle, throughStart: () => Promise<void>) {
+  const hold = join(daemon.recordDir, "hold-conversation-build-reply");
+  writeFileSync(hold, "");
+  try {
+    await throughStart();
+  } finally {
+    unlinkSync(hold);
+  }
+}
+
+test("Enable all without a conversation override starts Sidekick with both “talk to Sidekick” and “Sidekick, let’s talk”", async ({ dashboard: page, daemon, request }) => {
+  test.setTimeout(90_000);
+  const { api, state } = await enableConversation(daemon, request, "master");
+  const { config } = await (await request.get(api("feature-flags"))).json();
+  expect(config.enableAll).toBe(true);
+  expect(config.overrides).not.toHaveProperty("voice-conversation");
+  expect((await state()).conversation).toBeDefined();
+  const sidekick = await runningAgent(page, daemon, "Sidekick");
+  const speaker = await beSpeaker(daemon);
+  const keys = await beVoiceShortcut(daemon, await state());
+  try {
+    expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
+    await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
+    const status = page.locator(".vi-conversation");
+    for (const phrase of ["talk to Sidekick", "Sidekick, let’s talk"]) {
+      expect((await state()).conversation?.status).toBe("idle");
+      await keys.set(true);
+      await expect.poll(() => speaker.capturing).toBe(true);
+      const hold = await speaker.beginHold();
+      expect(await hold.finish(phrase, await keys.set(false))).toBe(true);
+      await expect(status).toContainText("Conversation with Sidekick");
+      expect((await state()).conversation?.target?.sessionId).toBe(sidekick.id);
+      expectNoSpokenTurns(daemon);
+      await status.getByRole("button", { name: "End conversation" }).click();
+      await expect(status).toHaveCount(0);
+    }
+  } finally {
+    keys.stop();
+    await speaker.exit();
+  }
+});
+
+for (const [callSign, address, separator, ...partials] of [
+  ["Sidekick", "Um, hmm, Sidekick", ",", "U", "Um, h", "Um, hmm,", "Um, hmm, Side"],
+  ["Sidekick", "Hmm, Sidekick", ",", "H", "Hm", "Hmm,", "Hmm, Side"],
+  ["Sidekick", "Well, Sidekick", ",", "Wel", "Well,", "Well, Side"],
+  ["Sidekick", "Hmm Sidekick", ",", "Hmm", "Hmm Side"],
+  ["Finch", "Blue Jay", ","],
+  ["Captain L", "Captain L", ",", "Captain"],
+  ["Talk to Finch", "Talk to Finch", ",", "Talk to"],
+  ["Sidekick", "Sidekick", ":", "Side"],
+  ["Sidekick", "Sidekick", ";", "Side"],
+] as const) {
+  const punctuated = address + separator;
+  const customWord = address === "Blue Jay" ? { word: callSign, heardAs: [address] } : undefined;
+  const phrase = punctuated + " let’s talk";
+  const title = customWord ? `${phrase} with custom word correction to ${callSign}` : phrase;
+  test(`${title} connects on release without dictation or a spoken turn`, async ({ dashboard: page, daemon, request }) => {
+    test.setTimeout(90_000);
+    const { api, state, put } = await enableConversation(daemon, request);
+    if (customWord) await put("voice/config", { customWords: [customWord] });
+    const agent = await runningAgent(page, daemon, callSign);
+    const competing = address === "Hmm Sidekick" ? await runningAgent(page, daemon, address) : null;
+    await page.goto(daemon.baseURL + "/#/fleet");
+    await page.locator("button.rail-row").filter({ hasText: (competing ? address : callSign) + " on builds" }).first().click();
+    const draft = page.getByRole("textbox", { name: /^Reply to this session/ });
+    const speaker = await beSpeaker(daemon);
+    const keys = await beVoiceShortcut(daemon, await state());
+    try {
+      expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
+      await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
+      if (competing) {
+        expect((await state()).roster).toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: address, sessionId: competing.id }),
+          expect.objectContaining({ name: callSign, sessionId: agent.id }),
+        ]));
+      }
+      await draft.fill("Keep this draft");
+      await keys.set(true);
+      await expect.poll(() => speaker.capturing).toBe(true);
+      const hold = await speaker.beginHold();
+      for (const words of [...partials, address, punctuated, punctuated + " let’s ta", phrase]) {
+        const preview = await hold.preview(words);
+        expect(await preview.json()).toEqual({ accepted: true });
+        expect(preview.headers.get("x-voice-dictation"), words).toBeNull();
+        await expect(draft).toHaveValue("Keep this draft");
+      }
+      expect((await state()).conversation?.status).toBe("idle");
+      expect(await hold.finish(phrase + ".", await keys.set(false))).toBe(true);
+      await expect(page.locator(".vi-conversation")).toContainText("Conversation with " + callSign);
+      expect((await state()).conversation?.target?.sessionId).toBe(agent.id);
+      await expect.poll(() => heard(speaker.lastAudio)?.text).toBe(callSign + " here. Ready to listen.");
+      await expect(draft).toHaveValue("Keep this draft");
+      await expect(page.getByRole("button", { name: "Send now", exact: true })).toHaveCount(0);
+      expectNoSpokenTurns(daemon);
+      const variant = competing ? "-competing" : address === "Hmm, Sidekick" ? "-partial-filler"
+        : address === "Well, Sidekick" ? "-partial-opener"
+        : separator === ":" ? "-colon" : separator === ";" ? "-semicolon" : "";
+      await capture("voice-conversation", page.locator("body"), callSign.toLowerCase().replaceAll(" ", "-") + variant + "-lets-talk");
+    } finally {
+      keys.stop();
+      await speaker.exit();
+    }
+  });
+}
+
+test("Hmm Finch, let’s talk switches from an unnamed session without a Finch match or a spoken turn", async ({ dashboard: page, daemon, request }) => {
+  test.setTimeout(90_000);
+  const { api, put, state } = await enableConversation(daemon, request);
+  const initial = await runningAgent(page, daemon, "");
+  // The built-in Sidekick remains a match even when offline. Finch has no built-in owner.
+  const target = await runningAgent(page, daemon, "Hmm Finch");
+  const speaker = await beSpeaker(daemon);
+  const keys = await beVoiceShortcut(daemon, await state());
+  try {
+    expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
+    await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
+    await put("voice/conversation", { action: "start", sessionId: initial.id, generation: (await state()).conversation!.generation });
+    await expect.poll(() => speaker.acceptedStarts).toBe(1);
+    await expect.poll(async () => (await state()).speech.job).toBeNull();
+    const before = await state();
+    expect(before.conversation?.target?.sessionId).toBe(initial.id);
+    expect(matchHeardName(["finch"], before.roster)).toBeNull();
+    expect(before.roster.filter(entry => entry.state === "running")).toEqual([
+      expect.objectContaining({ name: "Hmm Finch", sessionId: target.id }),
+    ]);
+    await keys.set(true);
+    await expect.poll(() => speaker.capturing).toBe(true);
+    const hold = await speaker.beginHold();
+    await hold.preview("Hmm Finch, let’s ta");
+    expect(await hold.finish("Hmm Finch, let’s talk.", await keys.set(false))).toBe(true);
+    expectNoSpokenTurns(daemon);
+    expect((await state()).conversation?.target?.sessionId).toBe(target.id);
+    await expect(page.locator(".vi-conversation")).toContainText("Conversation with Hmm Finch");
+    await capture("voice-conversation", page.locator("body"), "hmm-finch-switch");
+  } finally {
+    keys.stop();
+    await speaker.exit();
+  }
+});
 
 for (const scenario of ["start", "start after focus moves", "start after replacing selected text and moving focus", "switch"] as const) {
   const action = scenario === "switch" ? "switch" : "start";
@@ -380,8 +494,13 @@ for (const mutedOnLoad of [true, false]) {
         await keys.set(true);
         await expect.poll(() => speaker.capturing).toBe(true);
         const hold = await speaker.beginHold();
-        expect(await hold.finish("Check the fixture build status", await keys.set(false))).toBe(true);
-        await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(2);
+        await holdBuildReply(daemon, async () => {
+          expect(await hold.finish("Check the fixture build status", await keys.set(false))).toBe(true);
+          await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(2);
+          expect(heard(speaker.lastAudio)?.text).toBe("I’m on it.");
+          await speaker.end();
+        });
+        await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(3);
         expect(heard(speaker.lastAudio)?.text).toBe("The build passed.");
         const reply = (await state()).speech.job!;
         expect(reply.state).toBe("speaking");
@@ -413,8 +532,8 @@ for (const mutedOnLoad of [true, false]) {
       expect(mutations).toEqual(mutedOnLoad ? [] : [startLuna]);
       expect(after.conversation).toEqual(before);
       expect(after.speech.job).toBeNull();
-      expect(speaker.acceptedStarts).toBe(mutedOnLoad ? 1 : 2);
-      expect(speaker.audioCount).toBe(mutedOnLoad ? 1 : 2);
+      expect(speaker.acceptedStarts).toBe(mutedOnLoad ? 1 : 3);
+      expect(speaker.audioCount).toBe(mutedOnLoad ? 1 : 3);
       await setLunaMuted(false);
       await expect(toggle).toBeEnabled();
       await expect(page.getByRole("button", { name: "Spoken announcements: On" })).toBeVisible();
@@ -424,7 +543,7 @@ for (const mutedOnLoad of [true, false]) {
       expect((await state()).conversation).toMatchObject({ status: "connected", target: { sessionId: luna.id } });
       expect(mutations).toEqual(mutedOnLoad ? [startLuna] : [startLuna, startLuna]);
       await capture("voice-conversation", page.locator("body"), mutedOnLoad ? "remote-unmute" : "muted-switch-retry");
-      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(mutedOnLoad ? 2 : 3);
+      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(mutedOnLoad ? 2 : 4);
       expect(heard(speaker.lastAudio)?.text).toBe("Luna here. Ready to listen.");
       await speaker.end();
     } finally {
@@ -686,19 +805,6 @@ test("starting a conversation during the release focus check refuses stale dicta
   }
 });
 
-async function holdOrdinaryWork(request: APIRequestContext, api: (path: string) => string, sessionId: string) {
-  const work = await request.post(api("sessions/" + sessionId + "/send"), {
-    data: { text: "E2E_HOLD_TURN_UNTIL_RELEASED", submit: true, origin: "human" },
-  });
-  expect(work.ok(), await work.text()).toBe(true);
-  const session = async () => {
-    const sessions: Session[] = await (await request.get(api("sessions"))).json();
-    return sessions.find(s => s.id === sessionId)!;
-  };
-  await expect.poll(async () => (await session()).state).toBe("working");
-  return session;
-}
-
 test("joining Finch during ordinary work plays exactly one working greeting", async ({ dashboard: page, daemon, request }) => {
   test.setTimeout(90_000);
   const { api, state } = await enableConversation(daemon, request);
@@ -729,67 +835,64 @@ test("joining Finch during ordinary work plays exactly one working greeting", as
   }
 });
 
-test("a busy session drains one queued turn with guidance and speaks its verified reply in the same conversation", async ({ dashboard: page, daemon, request }) => {
+test("a busy session queues speech behind earlier work and delivers the verified reply after idle", async ({ dashboard: page, daemon, request }) => {
   test.setTimeout(90_000);
-  const { api, put, state } = await enableConversation(daemon, request);
+  const { api, state } = await enableConversation(daemon, request);
   const finch = await runningAgent(page, daemon, "Finch");
   await page.goto(daemon.baseURL + "/#/fleet");
   await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
-  const { speaker, keys } = await setupListener(daemon, state);
+  const { speaker, keys } = await setupListener(daemon, state, { holdPlayback: true });
+  const release = () => writeFileSync(join(daemon.recordDir, "e2e-release-held-turn"), "");
+  const playback: string[] = [];
+  const listen = async () => {
+    await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(playback.length + 1);
+    const line = heard(speaker.lastAudio)!.text;
+    playback.push(line);
+    await speaker.end();
+    return line;
+  };
   try {
     expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
     await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
-    const hear = async (index: number, line: string) => {
-      await expect.poll(() => speaker.acceptedStarts, { timeout: 25_000 }).toBe(index);
-      expect(heard(speaker.lastAudio)?.text).toBe(line);
-      await expect.poll(async () => (await state()).speech.job).toBeNull();
-      console.log("Supervised fixture playback", index, line);
-    };
-    await put("voice/conversation", { action: "start", sessionId: finch.id, generation: (await state()).conversation!.generation });
-    await hear(1, "Finch here. Ready to listen.");
-    const active = (await state()).conversation!;
-    expect(active).toMatchObject({ status: "connected", target: { sessionId: finch.id } });
-
-    // Keep ordinary SDK work open until the listener has heard the queue acknowledgment.
     const session = await holdOrdinaryWork(request, api, finch.id);
+    await page.getByRole("button", { name: "Start conversation", exact: true }).click();
+    expect(await listen()).toBe("Finch here. I’m working.");
+    const generation = (await state()).conversation!.generation;
+    // A spoken follow-up cannot steer past an earlier queued composer message.
+    const earlier = await request.post(api("sessions/" + finch.id + "/send"), {
+      data: { text: "Check the logs first", submit: true, origin: "human" },
+    });
+    expect(earlier.ok(), await earlier.text()).toBe(true);
     const words = "Check the fixture build status";
     await keys.set(true);
     await expect.poll(() => speaker.capturing).toBe(true);
     const hold = await speaker.beginHold();
     expect(await hold.finish(words, await keys.set(false))).toBe(true);
-    await hear(2, "Your message is queued.");
+    expect(await listen()).toBe("Your message is queued.");
     const queued = page.locator(".pending-turn").filter({ hasText: words });
     await expect(queued.getByRole("status")).toHaveText("queued");
     const busy = await session();
     expect(busy.state).toBe("working");
-    expect(busy.pendingTurns).toEqual([expect.objectContaining({ spokenWords: words, state: "queued" })]);
-    expect((await state()).conversation).toEqual(active);
+    expect(busy.pendingTurns).toMatchObject([{ state: "queued" }, { state: "queued", spokenWords: words }]);
     await capture("voice-conversation", page.locator("body"), "busy-queued");
-
-    writeFileSync(join(daemon.recordDir, "e2e-release-held-turn"), "");
+    release();
     await expect(queued).toHaveCount(0);
-    await hear(3, "The build passed.");
+    // The earlier turns may finish before their start cues.
+    while (await listen() !== "The build passed.") {
+      expect(playback.at(-1)).toMatch(/^(I’m on it|My (previous )?turn has ended)\.$/u);
+    }
     await expect.poll(async () => (await session()).state).toBe("idle");
-    const spoken = page.getByRole("article").filter({ has: page.getByText("Spoken", { exact: true }), hasText: words });
-    await expect(spoken).toHaveCount(1);
-    await expect(spoken.getByText(words, { exact: true })).toBeVisible();
-    await spoken.getByText("What the agent received", { exact: true }).click();
-    const received = spoken.locator(".review-received-text");
-    await expect(received).toContainText("Push-to-talk conversation.");
-    expect((await received.innerText()).split("\n\n")[0]).toBe(words);
-    await expect(page.getByText(/The fixture finished all four checks/).first()).toBeVisible();
+    await expect.poll(async () => (await state()).speech.job).toBeNull();
+    expect((await state()).conversation).toMatchObject({ status: "connected", generation });
     expect(withDaemonDb(daemon, db => db.prepare(`
-      SELECT session_id, request_id, answer_policy, final_record_id, final_evidence
-      FROM operator_request_deliveries WHERE channel = 'voice'
+      SELECT request_id, answer_policy, final_record_id FROM operator_request_deliveries WHERE channel = 'voice'
     `).all())).toEqual([{
-      session_id: finch.id, request_id: busy.pendingTurns[0].id, answer_policy: "conversation",
-      final_record_id: expect.any(String), final_evidence: expect.stringMatching(/^(exact-prose|receipt)$/),
+      request_id: busy.pendingTurns[1]!.id, answer_policy: "conversation", final_record_id: expect.any(String),
     }]);
-    expect((await state()).conversation).toEqual(active);
-    expect(speaker.acceptedStarts).toBe(3);
-    expect(speaker.audioCount).toBe(3);
-    console.log("Finch received the queued words once with conversation guidance. The same request matched a native final without changing generation.");
+    await expect(page.getByText(/The fixture finished all four checks/).first()).toBeVisible();
+    console.log("Queued follow-up playback", playback);
   } finally {
+    release();
     keys.stop();
     await speaker.exit();
   }
@@ -831,8 +934,13 @@ for (const detectedCall of [false, true]) {
       await keys.set(true);
       await expect.poll(() => speaker.capturing).toBe(true);
       const hold = await speaker.beginHold();
-      expect(await hold.finish("Check the fixture build status", await keys.set(false))).toBe(true);
-      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(2);
+      await holdBuildReply(daemon, async () => {
+        expect(await hold.finish("Check the fixture build status", await keys.set(false))).toBe(true);
+        await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(2);
+        expect(heard(speaker.lastAudio)?.text).toBe("I’m on it.");
+        await speaker.end();
+      });
+      await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(3);
       expect(heard(speaker.lastAudio)?.text).toBe("The build passed.");
       const playing = await state();
       const reply = playing.speech.job!;
@@ -874,10 +982,10 @@ for (const detectedCall of [false, true]) {
       }
       expect((await speaker.poll()).speak).toBeNull();
       expect(speaker.playing).toBe(false);
-      expect(speaker.acceptedStarts).toBe(2);
-      expect(speaker.audioCount).toBe(2);
+      expect(speaker.acceptedStarts).toBe(3);
+      expect(speaker.audioCount).toBe(3);
       if (detectedCall) console.log("Detected call stopped Finch’s verified reply", reply.id,
-        "with holding active. Held list empty during and after the call. Only the greeting and reply played.");
+        "with holding active. Held list empty during and after the call. Only the greeting, start and reply played.");
     } finally {
       keys.stop();
       await speaker.exit();
@@ -901,11 +1009,13 @@ test("the talk key stops a verified reply for one follow-up and switching sessio
       expect(heard(speaker.lastAudio)?.text).toBe(line);
       audio.push(line);
     };
-    const release = async (text: string) => {
+    const release = (text: string) => holdBuildReply(daemon, async () => {
       await expect.poll(() => speaker.capturing).toBe(true);
       const capture = await speaker.beginHold();
       expect(await capture.finish(text, await keys.set(false))).toBe(true);
-    };
+      await playing("I’m on it.");
+      await speaker.end();
+    });
     await put("voice/conversation", { action: "start", sessionId: finch.id, generation: (await state()).conversation!.generation });
     await playing("Finch here. Ready to listen.");
     await speaker.end();
@@ -938,15 +1048,15 @@ test("the talk key stops a verified reply for one follow-up and switching sessio
     await put("voice/conversation", { action: "start", sessionId: luna.id, generation: before.conversation!.generation });
     expect(await speaker.poll()).toMatchObject({ capture: false, speak: { id: reply.id, stop: true } });
     expect(speaker.playing).toBe(true);
-    expect(speaker.acceptedStarts).toBe(3);
-    expect(speaker.audioCount).toBe(3);
+    expect(speaker.acceptedStarts).toBe(5);
+    expect(speaker.audioCount).toBe(5);
     await speaker.end("stopped");
     await playing("Luna here. Ready to listen.");
     expect((await state()).conversation?.target?.sessionId).toBe(luna.id);
     await speaker.end();
     await expect.poll(async () => (await state()).speech.job).toBeNull();
-    expect(speaker.acceptedStarts).toBe(4);
-    expect(speaker.audioCount).toBe(4);
+    expect(speaker.acceptedStarts).toBe(6);
+    expect(speaker.audioCount).toBe(6);
     console.log("The talk key delivered one follow-up. Switching stopped Finch's exact reply job before Luna greeted the operator. Playback order", audio);
   } finally {
     keys.stop();
@@ -1030,7 +1140,10 @@ test("two windows share one Push-to-talk conversation, a protected draft and one
     await expect(status).toContainText("Listening");
     await message.preview("Steve, retry");
     await expect(draft).toHaveValue("Keep this draft");
-    expect(await message.finish(words, await keys.set(false))).toBe(true);
+    await holdBuildReply(daemon, async () => {
+      expect(await message.finish(words, await keys.set(false))).toBe(true);
+      await hear("I’m on it.");
+    });
     await hear("The build passed.");
     await expect(page.getByText(words, { exact: true }).first()).toBeVisible();
     await expect(page.getByText(/The fixture finished all four checks/).first()).toBeVisible();
@@ -1136,10 +1249,12 @@ test("two windows share one Push-to-talk conversation, a protected draft and one
     expect(ask.ok(), await ask.text()).toBe(true);
     const review = await ask.json();
     expect(review.wait).toBe("call");
+    await hear("I have a question. Answer it in your inbox.");
     await say("verify the release", "verify");
-    await hear("Message queued. Answer the question in your inbox.");
+    await hear("Message queued. Check your inbox.");
     const queued = page.locator(".pending-turn").filter({ hasText: "verify the release" });
     await expect(queued.getByRole("status")).toHaveText("queued");
+    await screenshot("question-queue");
     await toggle.click();
     await expect(status).toHaveCount(0);
     const wait = await request.get(daemon.baseURL + "/mcp/reviews/" + review.id + "/wait?convertible=1", { headers });

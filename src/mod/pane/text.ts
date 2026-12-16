@@ -75,3 +75,8 @@ export function formatAge(ms: number): string {
   if (h < 48) return `${h}h`;
   return `${Math.floor(h / 24)}d`;
 }
+
+/** Joins non-empty parts with ` · `, the separator every card line uses. */
+export function dotted(parts: readonly (string | null | undefined | false)[]): string {
+  return parts.filter((part): part is string => typeof part === "string" && part !== "").join(" · ");
+}

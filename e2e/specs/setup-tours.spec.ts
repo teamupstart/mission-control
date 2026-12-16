@@ -125,10 +125,10 @@ test("an untouched install has a live, keyboard-accessible tour gallery in Setup
   await expect(startPractice).toBeVisible();
   expect(await gallery.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.setViewportSize({ width: 1280, height: 880 });
-  await test.step("Start Practice voice opens the practice page at its first step", async () => {
+  await test.step("Start Practice voice opens setup before the first speaking step", async () => {
     await startPractice.click();
     await expect(page).toHaveURL(/#\/voice\/practice$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Say the name first", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Get ready for voice", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Exit practice" }).click();
     await expect(page).toHaveURL(/#\/fleet$/);
   });

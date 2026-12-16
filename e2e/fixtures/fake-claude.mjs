@@ -1098,7 +1098,7 @@ function runHeadlessSdk() {
       const settings = form.formId === "settings";
       const set = settings ? last.includes("uncertain") ? {} : { destination: "format-messages" }
         : inbox ? last.includes("approve this bundle") ? { "choice.approve-final-bundle": "approve" }
-        : last.includes("other answer") ? { "other.db": "Local disk", "note.db": "Keep the index" }
+        : last.includes("other answer") ? (form.fields.some((f) => f.id === "note.db") ? { "other.db": "Local disk", "note.db": "Keep the index" } : { "other.db": "Local disk" })
         : last.includes("uncertain") ? {} : { answer: last.replace(/ and send it$/, "") }
         : crew ?? (last.startsWith("submission fixture ")
         ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }
@@ -1847,6 +1847,9 @@ function claudeAiConnectorsLoad() {
     && flags.env?.ENABLE_CLAUDEAI_MCP_SERVERS !== "false";
 }
 
+/** Whether this conversation has already been refused as too long. */
+let refusedOnce = false;
+
 /** The context limit the real CLI reports for the models the fixtures name. */
 const CONTEXT_LIMIT_TOKENS = 1_000_000;
 
@@ -1861,8 +1864,52 @@ function connectorRequestTokens() {
   const count = Number(process.env.MC_E2E_NATIVE_CONNECTOR_TOOLS ?? 0);
   if (!count || !claudeAiConnectorsLoad()) return 0;
   const tools = argvValue("--tools");
-  const toolSearch = tools === undefined || tools.split(",").map((tool) => tool.trim()).includes("ToolSearch");
+  // `MC_E2E_NATIVE_CONNECTORS_ALWAYS_LOAD`: the connectors' own configuration marks them
+  // always-load, so tool search defers none of them.
+  const toolSearch = process.env.MC_E2E_NATIVE_CONNECTORS_ALWAYS_LOAD !== "1"
+    && (tools === undefined || tools.split(",").map((tool) => tool.trim()).includes("ToolSearch"));
   return 7_000 + count * (toolSearch ? 12 : 900);
+}
+
+/**
+ * The large claude.ai connectors, and each one's share of the connector tools: the names the
+ * operator's install had, which `get_context_usage` and `mcp_status` report.
+ */
+const LARGE_CONNECTORS = [["claude.ai Datadog", 0.5], ["claude.ai Vercel", 0.3], ["claude.ai Slack", 0.2]];
+
+/**
+ * The `get_context_usage` answer the real CLI gives before a turn, summary detail: what is sent
+ * before the conversation, with each connector's tool definitions under its normalized name.
+ */
+function contextUsage() {
+  // `MC_E2E_CONTEXT_USAGE_MISSES_CONNECTORS`: the breakdown is taken before the connectors have
+  // connected, so it counts none of them and the start goes ahead into a refused turn.
+  const missed = process.env.MC_E2E_CONTEXT_USAGE_MISSES_CONNECTORS === "1";
+  const connectors = missed ? 0 : Math.max(0, connectorRequestTokens() - 7_000);
+  const used = 7_000 + connectors;
+  const normalized = (name) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return {
+    model: argvValue("--model") ?? "claude-sonnet-5-5",
+    maxTokens: CONTEXT_LIMIT_TOKENS,
+    rawMaxTokens: CONTEXT_LIMIT_TOKENS,
+    totalTokens: used,
+    percentage: Math.round((used / CONTEXT_LIMIT_TOKENS) * 100),
+    categories: [
+      { id: "system_prompt", name: "System prompt", tokens: 4_000, color: "", kind: "used" },
+      { id: "system_tools", name: "System tools", tokens: 3_000, color: "", kind: "used" },
+      ...(connectors ? [{ id: "mcp_tools", name: "MCP tools", tokens: connectors, color: "", kind: "used" }] : []),
+      { id: "autocompact_buffer", name: "Autocompact buffer", tokens: 33_000, color: "", kind: "buffer" },
+      { id: "free_space", name: "Free space", tokens: Math.max(0, CONTEXT_LIMIT_TOKENS - used - 33_000), color: "", kind: "free" },
+    ],
+    mcpTools: connectors
+      ? LARGE_CONNECTORS.map(([name, share]) => ({ name: `mcp__${normalized(name)}__search`, serverName: normalized(name), tokens: Math.round(connectors * share), isLoaded: true }))
+      : [],
+    mcpInstructions: [],
+    memoryFiles: [],
+    agents: [],
+    gridRows: [],
+    isAutoCompactEnabled: true,
+  };
 }
 
 /**
@@ -1874,11 +1921,19 @@ function connectorRequestTokens() {
 function answer(prompts, record = {}) {
   // Over the context limit the real CLI sends nothing to the model: it ends the turn with a
   // synthetic assistant message naming the request's size, as Copilot's console showed.
-  const tokens = connectorRequestTokens();
+  // `MC_E2E_REFUSE_PROMPT`: a turn whose prompt carries this phrase is refused as too long, as a
+  // conversation that grew past the window would be, whatever the connectors take.
+  const marker = process.env.MC_E2E_REFUSE_PROMPT;
+  const forced = !!marker && prompts.some((prompt) => String(prompt).includes(marker));
+  const tokens = forced ? 1_080_117 : connectorRequestTokens();
   if (tokens > CONTEXT_LIMIT_TOKENS) {
-    const text = `Prompt is too long \u00b7 the request is ~${tokens} tokens (limit ${CONTEXT_LIMIT_TOKENS}) but this conversation is only ~7000 tokens \u2014 the rest is system prompt, tool definitions, and attachment content.`;
+    // Like the real CLI, only the conversation's first refusal says why; every later one is bare.
+    const text = refusedOnce
+      ? "Prompt is too long"
+      : `Prompt is too long \u00b7 the request is ~${tokens} tokens (limit ${CONTEXT_LIMIT_TOKENS}) but this conversation is only ~7000 tokens \u2014 the rest is system prompt, tool definitions, and attachment content.`;
+    refusedOnce = true;
     appendTurn("assistant", [{ type: "text", text }], record);
-    emit({ type: "assistant", session_id: SESSION_ID, message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text }] } });
+    emit({ type: "assistant", session_id: SESSION_ID, error: "invalid_request", message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text }] } });
     emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", result: text, session_id: SESSION_ID, ...turnUsage() });
     return;
   }
@@ -2584,7 +2639,11 @@ rl.on("line", (line) => {
         return { status: new URL(server.url).hostname.startsWith("needs-login.") ? "needs-auth" : "connected" };
       };
       const connectors = claudeAiConnectorsLoad()
-        ? [{ name: "claude.ai Slack", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" }]
+        ? [
+          ...(process.env.MC_E2E_NATIVE_CONNECTOR_TOOLS
+            ? [{ name: "claude.ai Datadog", status: "connected" }, { name: "claude.ai Vercel", status: "connected" }] : []),
+          { name: "claude.ai Slack", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" },
+        ]
         : [];
       const nativeFixture = duplicatePluginState();
       ok(frame.request_id, {
@@ -2593,6 +2652,10 @@ rl.on("line", (line) => {
             ? [...nativeFixture.plugins, ...nativeFixture.connectors].map((server) => ({ name: server.name, status: "connected" }))
             : connectors)],
       });
+      return;
+    }
+    if (frame.request?.subtype === "get_context_usage") {
+      ok(frame.request_id, contextUsage());
       return;
     }
     ok(frame.request_id, frame.request?.subtype === "get_usage" ? { rate_limits_available: false } : {});
@@ -2644,10 +2707,13 @@ rl.on("line", (line) => {
       appendTurn("user", "I copied this request line from the terminal.\n\n" + prompt.split("\n").at(-1));
     }
     // The work-start probe needs the native parent chain through its written final.
-    const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe");
+    const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe") || prompt.startsWith("E2E_SPOKEN_REPLY:");
     const userRecord = frame.uuid ? { uuid: frame.uuid } : {};
     if (workProbe) userRecord.parentUuid = null;
-    const userId = openTurn?.probeSteer ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
+    const liveBuild = openTurn && prompt.includes("live fixture build status") && prompt.includes("Push-to-talk conversation.");
+    const milestoneOnly = liveBuild && prompt.includes("milestone only");
+    if (liveBuild && !milestoneOnly) clearInterval(openTurn.timer);
+    const userId = openTurn?.probeSteer || liveBuild ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
     if (prompt.startsWith("Wait for the probe steer")) {
       openTurn = { prompts: [], probeSteer: true };
       return;
@@ -2662,6 +2728,23 @@ rl.on("line", (line) => {
       }), { stop_reason: "end_turn" }, finalRecord);
       return;
     }
+    if (prompt.startsWith("E2E_SPOKEN_REPLY:")) {
+      const requestId = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt)?.[1];
+      const payloadLine = prompt.slice("E2E_SPOKEN_REPLY:".length).split(/\r?\n/u, 1)[0]?.trim() ?? "{}";
+      const { writtenAnswer, takeaway } = JSON.parse(payloadLine);
+      beginHeldTurn(withMissionMcp(async (request) => {
+        if (!requestId) throw new Error("Missing mission-control request id on E2E_SPOKEN_REPLY prompt");
+        const called = await request("tools/call", {
+          name: "spoken_reply",
+          arguments: { requestId, kind: "work", final: true, writtenAnswer, takeaway, covers: false },
+        });
+        const text = called.result?.content?.[0]?.text ?? "";
+        if (called.result?.isError) throw new Error(text || "spoken_reply failed");
+        const receipt = text.match(/\[mission-control:final receipt=[0-9a-f-]+\]$/u)?.[0];
+        return receipt ? `${writtenAnswer}\n\n${receipt}` : writtenAnswer;
+      }), { stop_reason: "end_turn" }, { parentUuid: userId });
+      return;
+    }
     if (prompt.startsWith("Show the fixture receipt example")) {
       beginHeldTurn(Promise.resolve("An exported receipt looks like this.\n\n[mission-control:final receipt=11111111-2222-4333-8444-555555555555]"),
         { stop_reason: "end_turn" });
@@ -2669,11 +2752,33 @@ rl.on("line", (line) => {
     }
     const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
     if (spokenRequest && prompt.includes("Push-to-talk conversation.") && prompt.includes("fixture build status")) {
-      beginHeldTurn(withMissionMcp(async request => {
+      const report = withMissionMcp(async request => {
+        // Let the listener finish the work-start cue before proposing a held answer.
+        if (recordDir) {
+          const hold = join(recordDir, "hold-conversation-build-reply");
+          while (existsSync(hold)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const line = prompt.includes("second fixture") ? "The second build passed." : "The build passed.";
+        if (liveBuild) {
+          const send = async update => {
+            const response = await request("tools/call", { name: "spoken_reply", arguments: {
+              requestId: spokenRequest[1], kind: "work", final: false, update,
+            } });
+            if (response.error || !response.result?.content?.length) throw new Error("Spoken reply RPC failed");
+            return response.result;
+          };
+          const update = { event: "progress", milestone: "compiler-passed", spoken: "<spoken>The compiler checks passed.</spoken>" };
+          if ((await send()).isError || (await send(update)).isError) throw new Error("Work start or milestone refused");
+          const duplicate = await send(update);
+          if (!duplicate.isError || !duplicate.content[0].text.includes("No eligible new milestone")) {
+            throw new Error("Expected a duplicate milestone refusal");
+          }
+          if (milestoneOnly) return "duplicate refused";
+          while (!existsSync(RELEASE_TURN_SIGNAL)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const written = "The fixture finished all four checks. The deployment log remains in the written report.";
         const propose = async writtenAnswer => (await request("tools/call", { name: "spoken_reply", arguments: {
-          requestId: spokenRequest[1], kind: "information", final: true, takeaway: line, writtenAnswer,
+          requestId: spokenRequest[1], kind: liveBuild ? "work" : "information", final: true, takeaway: line, writtenAnswer,
         } })).result;
         if (prompt.includes("retry fixture")) {
           const first = await propose(written);
@@ -2684,7 +2789,14 @@ rl.on("line", (line) => {
         if (result?.isError) throw new Error("Conversation proposal failed");
         const marker = result.content[0].text.match(/\[mission-control:final receipt=[^\]]+\]$/u)?.[0];
         return marker ? final + "\n\n" + marker : final;
-      }), { stop_reason: "end_turn" });
+      });
+      // A hook can end this work without an assistant final. Keep the fixture
+      // available for a second steer while the spec drives the native hooks.
+      if (milestoneOnly) {
+        const order = prompt.startsWith("First ") ? "First" : "Second";
+        const verdict = join(recordDir, "milestone-" + order);
+        scoutTurn = report.then(result => writeFileSync(verdict, result), error => writeFileSync(verdict, String(error)));
+      } else beginHeldTurn(report, { stop_reason: "end_turn" });
       return;
     }
     if (spokenRequest && prompt.includes("fixture build status")) {

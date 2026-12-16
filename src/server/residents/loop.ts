@@ -1,5 +1,5 @@
 import { liveRun as instanceRun, LiveRunDraining } from "../live-run.ts";
-import { RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
+import { RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON, RESIDENT_LOOP_OFF_REFUSAL, RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, ScheduleNextIterationSchema, residentLoops, residentCompactionFocus, residentRunSummary, type ResidentPacingRequest, type ResidentRun } from "@shared/residents.ts";
 import { awaitsOperator } from "@shared/session.ts";
 import type { Session } from "@shared/types.ts";
 import { sessionMessages, type SessionMessages } from "../harness/index.ts";
@@ -24,7 +24,8 @@ const BUSY_BLOCKER = "A human message or active turn has priority.";
 export const RESIDENT_COMPACTION_RETRY_DELAYS_S = [60, 300, 900] as const;
 
 interface LoopDeps {
-  registry: Pick<Registry, "subscribe" | "getTask" | "getSession" | "upsertResidentRun" | "onTurnDelivered" | "onCompacted">;
+  registry: Pick<Registry, "subscribe" | "getTask" | "getSession" | "upsertResidentRun" | "onTurnDelivered" | "onCompacted">
+    & Partial<Pick<Registry, "onDriverTurnDone">>;
   sdk: Pick<SdkSupervisor, "sendWhenIdle" | "compact">;
   refreshSession: (session: Session) => void;
   now?: () => number;
@@ -108,6 +109,30 @@ export class ResidentLoop {
         this.enqueue(run.id);
       }
     }));
+    // A turn the provider refused as too long would be refused again on the next wake, since what
+    // is sent before the conversation is the same: pause the loop with the reason rather than wake
+    // it into the same refusal. A person's message still reaches it, and Resume wakes it again.
+    // The pause is its own: a later turn that fits (the operator's, once the cause is fixed)
+    // resumes the loop, so a resident that works again is not left paused on a stale reason.
+    const unsubscribeTurns = this.deps.registry.onDriverTurnDone?.(({ sessionId, failure }) => {
+      const session = this.deps.registry.getSession(sessionId);
+      const run = session?.task?.kind === "resident" ? residentRunForTask(session.task.id)?.run : undefined;
+      if (!run || run.endedAt !== null || !residentLoops(run.settings.loop)) return;
+      const pausedForIt = run.loopState === "paused" && run.pauseReason === RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON;
+      if (failure?.kind === "context_overflow") {
+        if (run.loopState !== "paused") this.pause(run.id, RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON);
+        return;
+      }
+      if (!failure && pausedForIt) {
+        try {
+          this.resume(run.id);
+        } catch (error) {
+          // A guardrail or an open request keeps it paused, with Resume for later.
+          console.warn(`[residents] run ${run.id} fits again but stays paused:`, error instanceof Error ? error.message : error);
+        }
+      }
+    });
+    if (unsubscribeTurns) this.subscriptions.push(unsubscribeTurns);
     // The one path that records a compaction: every one the driver observes, this loop's own
     // maintenance `/compact` included, as well as the harness's auto-compact, Codex's native
     // backstop, or a `/compact` the operator typed. Completion only settles loop state.

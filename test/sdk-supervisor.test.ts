@@ -6,7 +6,7 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import fs, { existsSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
@@ -37,10 +37,11 @@ const { MAX_RESUME_DEFERRALS, RESTART_CONTINUATION_PROMPT, SdkSupervisor } = awa
 const { CAPACITY_CONTINUATION_PROMPT, CAPACITY_RETRY_MAX_ATTEMPTS, capacityRetryPlan } = await import(
   "../src/server/sdk/capacity-retry.ts"
 );
-const { getSdkSession, listSdkSessions, upsertSdkSession, getSdkSessionProcess } = await import(
+const { getSdkSession, listSdkSessions, upsertSdkSession, getSdkSessionProcess, recordSdkSessionContextFixed } = await import(
   "../src/server/sdk/store.ts"
 );
 const { HARNESSES } = await import("../src/server/harness/index.ts");
+const { capabilitiesFor } = await import("../src/shared/harness-capabilities.ts");
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { claimHumanEcho, claimInjectionEcho, originOf, reserveInjection } = await import("../src/server/injections.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -471,6 +472,483 @@ test("a system resident launches and resumes with only tool search among its bui
   assert.equal("preapprovedMissionTools" in fake.calls[before]!, false);
   assert.equal("refuseToolCall" in fake.calls[before]!, false);
 });
+
+test("a resident's start preflight is re-derived on every restore: Copilot falls back to Mission Control only, another resident is refused, other tasks have none", async t => {
+  const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+  const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+  const { endResidentRun, liveSystemResidentRunId } = await import("../src/server/residents/store.ts");
+  // One live Copilot run at a time: end the one an earlier test in this file left live.
+  const { COPILOT_PROFILE_ID } = await import("../src/server/copilot/supervisor.ts");
+  const earlier = liveSystemResidentRunId(COPILOT_PROFILE_ID);
+  if (earlier) endResidentRun(earlier, Date.now());
+  seedResidentRun("copilot-preflight-task");
+  seedResidentRun("sidekick-preflight-task", builtinResidentProfileId("sidekick"));
+  // The Sidekick restore is refused the way the Claude driver refuses an overflowing start.
+  const refusal = "Sidekick did not start: its first request would not fit in the context window (about 1,357,000 tokens against Sonnet 5.5's limit of 1,000,000). Then launch it again.";
+  const fake = withFakeDriver(async (opts) => {
+    if (opts.resume === "sidekick-thread") throw new Error(refusal);
+    return fakeHandle();
+  });
+  t.after(fake.restore);
+  const warn = t.mock.method(console, "error", () => {});
+  const registry = new Registry();
+  for (const id of ["copilot-preflight-task", "sidekick-preflight-task"]) {
+    registry.upsertTask(mkTask({ id, kind: "resident", status: "running", agent: "claude" }));
+  }
+  const descriptor = { serverName: "mission-control", command: "node", args: [], env: {} };
+  const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const copilot = await original.start({ ...START, mcp: descriptor, taskId: "copilot-preflight-task" });
+  const sidekick = await original.start({ ...START, mcp: descriptor, taskId: "sidekick-preflight-task" });
+  await original.start({ ...START, mcp: descriptor, taskId: null });
+  assert.equal(fake.calls[0]?.contextPreflight?.onOverflow, "mission-only");
+  assert.equal(fake.calls[0]?.contextPreflight?.place.mcpCard, "Residents → Copilot → MCP servers");
+  assert.equal(fake.calls[1]?.contextPreflight?.onOverflow, "refuse");
+  assert.equal(fake.calls[1]?.contextPreflight?.place.relaunch, "launch it again");
+  assert.equal("contextPreflight" in fake.calls[2]!, false, "only a resident's start is measured");
+  upsertSdkSession({ ...START, id: copilot.id, taskId: "copilot-preflight-task", agentSessionId: "copilot-thread", status: "suspended", turnInProgress: false });
+  upsertSdkSession({ ...START, id: sidekick.id, taskId: "sidekick-preflight-task", agentSessionId: "sidekick-thread", status: "suspended", turnInProgress: false });
+  await original.stopAll();
+
+  const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => restored.stopAll());
+  await restored.restore();
+  const resumedCopilot = fake.calls.find((call) => call.resume === "copilot-thread");
+  const resumedSidekick = fake.calls.find((call) => call.resume === "sidekick-thread");
+  assert.equal(resumedCopilot?.contextPreflight?.onOverflow, "mission-only", "a resumed Copilot is measured again");
+  assert.equal(resumedSidekick?.contextPreflight?.onOverflow, "refuse", "a resumed resident is measured again");
+  // The refused resident is not resumed into the loop, and its reason is what was reported.
+  assert.notEqual(getSdkSession(sidekick.id)?.status, "running");
+  assert.ok(warn.mock.calls.some((call) => call.arguments.some((arg) => String(arg instanceof Error ? arg.message : arg).includes("Sidekick did not start"))),
+    "the refusal names the same facts");
+});
+
+test("on Codex the supervisor applies the estimate: Copilot starts with an empty pinned MCP set and its notice, another resident is refused before its driver starts", async t => {
+  const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+  const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+  const { endResidentRun, liveSystemResidentRunId } = await import("../src/server/residents/store.ts");
+  const { COPILOT_PROFILE_ID } = await import("../src/server/copilot/supervisor.ts");
+  const { defaultWindowForModel } = await import("../src/shared/model.ts");
+  const earlier = liveSystemResidentRunId(COPILOT_PROFILE_ID);
+  if (earlier) endResidentRun(earlier, Date.now());
+  // Copilot on its Codex fallback, the one Codex slot a system resident may run in.
+  seedResidentRun("copilot-codex-estimate");
+  openDb().prepare("UPDATE resident_runs SET execution_slot = 'fallback' WHERE task_id = ?").run("copilot-codex-estimate");
+  seedResidentRun("sidekick-codex-estimate", builtinResidentProfileId("sidekick"));
+  const fake = withFakeCodexDriver(async () => fakeHandle());
+  t.after(fake.restore);
+  const registry = new Registry();
+  for (const id of ["copilot-codex-estimate", "sidekick-codex-estimate"]) {
+    registry.upsertTask(mkTask({ id, kind: "resident", status: "running", agent: "codex" }));
+  }
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  // Codex's base, these instructions and Mission Control's entry fit; ten more servers do not.
+  const model = "gpt-6.1-terra";
+  const text = "x".repeat((defaultWindowForModel(model) - 8_000 - 500) * 3);
+  const servers = Array.from({ length: 10 }, (_, index) => "server-" + index);
+  const residentMcp = {
+    nativeSources: "all" as const, names: servers, privateDir: "/runs/codex/mcp",
+    forStart: () => assert.fail("the run's own servers never start"),
+    prepareStart: () => assert.fail("the run's own servers never start"),
+    preview: () => [],
+  };
+  const launch = (taskId: string) => supervisor.start({
+    ...START, agent: "codex", model, taskId, residentMcp,
+    mcp: { serverName: "mission-control", command: "node", args: [], env: {} },
+    standingInstructions: { delivery: { text, mechanism: "codex-developer-instructions", sources: [] }, fallbackPrompt: "" },
+  });
+
+  const copilot = await launch("copilot-codex-estimate");
+  assert.equal(fake.calls.length, 1);
+  const passed = fake.calls[0]!.residentMcp;
+  assert.equal(passed?.nativeSources, "pinned", "Codex reads none of its own configuration");
+  assert.deepEqual(passed?.names, []);
+  assert.deepEqual(passed?.forStart(), []);
+  assert.equal(passed?.privateDir, "/runs/codex/mcp");
+  const notice = registry.getSession(copilot.id)?.connectorsNotice;
+  assert.equal(registry.getSession(copilot.id)?.contextNotice, undefined, "a start notice, not a turn notice");
+  assert.equal(notice?.kind, "connectors_dropped");
+  assert.match(notice?.message ?? "", /^Copilot started with Mission Control's tools only: its connectors would not fit/);
+
+  await assert.rejects(launch("sidekick-codex-estimate"), /^Error: Sidekick did not start: its first request would not fit/);
+  assert.equal(fake.calls.length, 1, "refused before the driver started");
+});
+
+/** The usage of a turn the provider answered, which proves its request was recorded. */
+const ANSWERED = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, modelId: null, costUsd: null };
+
+/** Point Gemini's harness slot at a scripted driver for the duration of one test. */
+function withFakeGeminiDriver(
+  launch: (opts: LaunchOptions) => Promise<Handle>,
+): { restore: () => void; calls: LaunchOptions[] } {
+  const calls: LaunchOptions[] = [];
+  const real = HARNESSES.gemini.sdk;
+  HARNESSES.gemini.sdk = {
+    answersRequests: true,
+    launch: (opts) => {
+      calls.push(opts);
+      return launch(opts);
+    },
+  };
+  return { restore: () => (HARNESSES.gemini.sdk = real), calls };
+}
+
+for (const harness of [
+  {
+    agent: "codex" as const,
+    model: "gpt-6.1-terra",
+    driver: withFakeCodexDriver,
+    /** A Codex rollout recording its last request, under `CODEX_HOME` as Codex writes it. */
+    record(home: string, thread: string, tokens: number): void {
+      const dir = join(home, "sessions", "2026", "12", "15");
+      mkdirSync(dir, { recursive: true });
+      const at = "2026-12-15T10:00:00.000Z";
+      writeFileSync(join(dir, "rollout-2026-12-15T10-00-00-" + thread + ".jsonl"), [
+        JSON.stringify({ timestamp: at, type: "session_meta", payload: { id: thread, timestamp: at, cwd: START.cwd, cli_version: "1", source: "cli", thread_source: "user" } }),
+        JSON.stringify({ timestamp: at, type: "turn_context", payload: { model: "gpt-6.1-terra", effort: "medium" } }),
+        JSON.stringify({ timestamp: at, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: tokens }, last_token_usage: { total_tokens: tokens }, model_context_window: 1_000_000 } } }),
+      ].join("\n") + "\n");
+    },
+    env: "CODEX_HOME",
+  },
+  {
+    agent: "gemini" as const,
+    model: "gemini-3.1-pro",
+    driver: withFakeGeminiDriver,
+    /** An agy transcript recording its last request, under `HOME/.gemini` as agy writes it. */
+    record(home: string, thread: string, tokens: number): void {
+      const dir = join(home, ".gemini", "antigravity-cli", "brain", thread, ".system_generated", "logs");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "transcript.jsonl"), JSON.stringify({
+        type: "PLANNER_RESPONSE", step_index: 1, status: "DONE", created_at: "2026-12-15T10:00:00.000Z",
+        model: "gemini-3.1-pro", input_tokens: tokens - 1_000, cache_read_tokens: 1_000,
+      }) + "\n");
+    },
+    env: "HOME",
+  },
+]) {
+  test(`a ${harness.agent} resident's resume is estimated from its own transcript: over the window or answered but unreadable it is refused, inside it or never answered it resumes`, async t => {
+    const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+    const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+    const { defaultWindowForModel } = await import("../src/shared/model.ts");
+    const window = defaultWindowForModel(harness.model);
+    const home = tempDir(`${harness.agent}-resume-estimate-`);
+    const tasks = {
+      over: `${harness.agent}-resume-over`, under: `${harness.agent}-resume-under`, unrecorded: `${harness.agent}-resume-unrecorded`,
+      grown: `${harness.agent}-resume-grown`, unanswered: `${harness.agent}-resume-unanswered`,
+    };
+    for (const task of Object.values(tasks)) seedResidentRun(task, builtinResidentProfileId("sidekick"));
+    harness.record(home, `${harness.agent}-thread-over`, window + 200_000);
+    harness.record(home, `${harness.agent}-thread-under`, Math.round(window / 3));
+    // Just inside the window if today's fixed part is taken off it; past it once the fixed part it
+    // was really sent with (recorded below as none) is: the conversation is nearly all of it.
+    harness.record(home, `${harness.agent}-thread-grown`, window - 3_000);
+    const handles: FakeHandle[] = [];
+    const fake = harness.driver(async () => {
+      const handle = fakeHandle();
+      handles.push(handle);
+      return handle;
+    });
+    t.after(fake.restore);
+    const errors = t.mock.method(console, "error", () => {});
+    const registry = new Registry();
+    for (const task of Object.values(tasks)) registry.upsertTask(mkTask({ id: task, kind: "resident", status: "running", agent: harness.agent }));
+    const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    const started: Record<string, string> = {};
+    for (const [name, task] of Object.entries(tasks)) {
+      const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
+      started[name] = session.id;
+      upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: `${harness.agent}-thread-${name}`, status: "suspended", turnInProgress: false });
+      // A start leaves an unknown figure unknown (a fresh row has none), and sets it exactly once a
+      // turn it sent is answered. A turn refused for its size, or one that ended with no usage,
+      // proves nothing and changes nothing.
+      const base = capabilitiesFor(harness.agent).contextReport?.baseTokens;
+      assert.equal(getSdkSession(session.id)?.contextFixedTokens, undefined, name);
+      assert.equal(getSdkSession(session.id)?.contextRequestRecorded, undefined, name);
+      // Never answered: no request on record anywhere.
+      if (name === "unanswered") continue;
+      recordSdkSessionContextFixed(session.id, 1);
+      handles.at(-1)!.push({ kind: "turn_done", usage: null, failure: { kind: "context_overflow", message: "too long" } });
+      handles.at(-1)!.push({ kind: "turn_done", usage: null });
+      await drain();
+      assert.equal(getSdkSession(session.id)?.contextFixedTokens, 1, name);
+      handles.at(-1)!.push({ kind: "turn_done", usage: ANSWERED });
+      await drain();
+      assert.equal(getSdkSession(session.id)?.contextFixedTokens, base, name);
+      assert.equal(getSdkSession(session.id)?.contextRequestRecorded, true, name);
+    }
+    recordSdkSessionContextFixed(started.grown!, 0);
+    await original.stopAll();
+    const before = fake.calls.length;
+
+    const previous = process.env[harness.env];
+    process.env[harness.env] = home;
+    t.after(() => { if (previous === undefined) delete process.env[harness.env]; else process.env[harness.env] = previous; });
+    const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+    t.after(() => restored.stopAll());
+    await restored.restore();
+    const resumed = fake.calls.slice(before).map((call) => call.resume);
+    // Its recorded request was past the window: refused before its driver started, with the reason.
+    assert.ok(!resumed.includes(`${harness.agent}-thread-over`), JSON.stringify(resumed));
+    assert.notEqual(getSdkSession(started.over!)?.status, "running");
+    assert.ok(errors.mock.calls.some((call) => call.arguments.some((arg) => /Sidekick did not start: .*The conversation itself is the largest part/.test(String(arg instanceof Error ? arg.message : arg)))),
+      "the refusal names the conversation as what is large");
+    // Inside the window it resumes.
+    assert.ok(resumed.includes(`${harness.agent}-thread-under`), JSON.stringify(resumed));
+    // Answered, so its transcript must record a request, but none can be read: its size is
+    // unknown, not empty. Refused before its driver started, saying so and how to move on.
+    assert.ok(!resumed.includes(`${harness.agent}-thread-unrecorded`), JSON.stringify(resumed));
+    assert.ok(errors.mock.calls.some((call) => call.arguments.some((arg) => /Sidekick did not start\. It resumes a conversation that has answered turns, but the harness's transcript of it could not be found or read, .* End this run and launch it again to start a new conversation\./.test(String(arg instanceof Error ? arg.message : arg)))),
+      "the refusal says the conversation's size is unknown");
+    // Never answered and no record: an empty conversation, which resumes.
+    assert.ok(resumed.includes(`${harness.agent}-thread-unanswered`), JSON.stringify(resumed));
+    // Its fixed part has grown since its last request: refused, though the old reckoning admitted it.
+    assert.ok(!resumed.includes(`${harness.agent}-thread-grown`), JSON.stringify(resumed));
+  });
+
+  test(`a ${harness.agent} restore that sends no turn keeps the fixed part the transcript's last request was sent with: a later, larger start is still measured against it`, async t => {
+    const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+    const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+    const { defaultWindowForModel } = await import("../src/shared/model.ts");
+    const window = defaultWindowForModel(harness.model);
+    const base = capabilitiesFor(harness.agent).contextReport!.baseTokens;
+    const perServer = capabilitiesFor(harness.agent).contextReport!.perServerTokens;
+    const home = tempDir(`${harness.agent}-idle-restore-`);
+    const task = `${harness.agent}-idle-restore`;
+    const thread = `${harness.agent}-thread-idle`;
+    seedResidentRun(task, builtinResidentProfileId("sidekick"));
+    // The last request was sent with the start's own base and no servers. Each restore below
+    // names more servers, growing its fixed part by `perServer` a server: 30 at the first, 60 at
+    // the second. The first fits; the second does not, once the first's growth is not taken off.
+    harness.record(home, thread, window - 30 * perServer - 1_500);
+    const handles: FakeHandle[] = [];
+    const fake = harness.driver(async () => {
+      const handle = fakeHandle();
+      handles.push(handle);
+      return handle;
+    });
+    t.after(fake.restore);
+    const errors = t.mock.method(console, "error", () => {});
+    const servers = (count: number) => ({
+      nativeSources: "pinned" as const, names: Array.from({ length: count }, (_, index) => "server-" + index), privateDir: "/runs/idle/mcp",
+      forStart: () => [], prepareStart: () => ({ entries: [], issue: () => {}, revoke: () => {} }), preview: () => [],
+    });
+    const registry = new Registry();
+    registry.upsertTask(mkTask({ id: task, kind: "resident", status: "running", agent: harness.agent }));
+    const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
+    handles.at(-1)!.push({ kind: "turn_done", usage: ANSWERED });
+    await drain();
+    assert.equal(getSdkSession(session.id)?.contextFixedTokens, base);
+    await original.stopAll();
+    const suspend = () => upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: thread, status: "suspended", turnInProgress: false });
+    suspend();
+
+    const previous = process.env[harness.env];
+    process.env[harness.env] = home;
+    t.after(() => { if (previous === undefined) delete process.env[harness.env]; else process.env[harness.env] = previous; });
+    const restoreWith = async (count: number) => {
+      const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+      supervisor.registerResidentMcp(() => servers(count));
+      const before = fake.calls.length;
+      await supervisor.restore();
+      const resumed = fake.calls.slice(before).some((call) => call.resume === thread);
+      await supervisor.stopAll();
+      return resumed;
+    };
+    // An idle restore with 30 servers fits and sends no turn: the row keeps the base the last
+    // request was sent with, not the larger figure this start counted.
+    assert.equal(await restoreWith(30), true, "the first restore fits");
+    assert.equal(getSdkSession(session.id)?.contextFixedTokens, base, "an idle restore records nothing");
+    suspend();
+    // With 60 servers the request is the whole conversation plus today's fixed part: past the
+    // window. Taking the idle restore's figure off instead would have admitted it.
+    assert.equal(await restoreWith(60), false, "the larger restore is refused");
+    assert.ok(errors.mock.calls.some((call) => call.arguments.some((arg) => /Sidekick did not start: its first request would not fit/.test(String(arg instanceof Error ? arg.message : arg)))),
+      "the refusal names the same facts");
+  });
+
+  test(`a ${harness.agent} restore whose fixed part shrank lowers the row before it sends anything: a request recorded before a crash is never taken off by the larger, earlier figure`, async t => {
+    const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+    const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+    const { defaultWindowForModel } = await import("../src/shared/model.ts");
+    const window = defaultWindowForModel(harness.model);
+    const base = capabilitiesFor(harness.agent).contextReport!.baseTokens;
+    const perServer = capabilitiesFor(harness.agent).contextReport!.perServerTokens;
+    const home = tempDir(`${harness.agent}-crash-restore-`);
+    const task = `${harness.agent}-crash-restore`;
+    const thread = `${harness.agent}-thread-crash`;
+    seedResidentRun(task, builtinResidentProfileId("sidekick"));
+    const fake = harness.driver(async () => fakeHandle());
+    t.after(fake.restore);
+    const errors = t.mock.method(console, "error", () => {});
+    const servers = (count: number) => ({
+      nativeSources: "pinned" as const, names: Array.from({ length: count }, (_, index) => "server-" + index), privateDir: "/runs/crash/mcp",
+      forStart: () => [], prepareStart: () => ({ entries: [], issue: () => {}, revoke: () => {} }), preview: () => [],
+    });
+    const registry = new Registry();
+    registry.upsertTask(mkTask({ id: task, kind: "resident", status: "running", agent: harness.agent }));
+    const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
+    await original.stopAll();
+    const suspend = () => upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: thread, status: "suspended", turnInProgress: false });
+    suspend();
+    // An earlier start's last answered turn was sent with 60 servers, and its transcript records it.
+    recordSdkSessionContextFixed(session.id, base + 60 * perServer);
+    harness.record(home, thread, base + 60 * perServer + 1_000);
+
+    const previous = process.env[harness.env];
+    process.env[harness.env] = home;
+    t.after(() => { if (previous === undefined) delete process.env[harness.env]; else process.env[harness.env] = previous; });
+    const restoreWith = async (count: number, whileRunning?: () => void) => {
+      const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+      supervisor.registerResidentMcp(() => servers(count));
+      const before = fake.calls.length;
+      await supervisor.restore();
+      const resumed = fake.calls.slice(before).some((call) => call.resume === thread);
+      whileRunning?.();
+      // The daemon stops with no turn ended: nothing commits.
+      await supervisor.stopAll();
+      return resumed;
+    };
+    // Restored with no servers, it fits and lowers the row to its own figure before sending.
+    // It then sends a request, which the transcript records, and the daemon dies before the turn
+    // ends: the recorded request carries this start's fixed part, not the earlier one.
+    assert.equal(await restoreWith(0, () => {
+      // Its own figure: the base and Mission Control's entry, well under the earlier one.
+      assert.ok((getSdkSession(session.id)?.contextFixedTokens ?? Infinity) <= base + perServer, "lowered before any turn");
+      harness.record(home, thread, window - 3_000);
+    }), true, "the smaller restore fits");
+    suspend();
+    // With 60 servers again, the conversation is that request less this start's base: past the
+    // window. Taking the earlier 60-server figure off instead would have admitted it.
+    assert.equal(await restoreWith(60), false, "the larger restore is refused");
+    assert.ok(errors.mock.calls.some((call) => call.arguments.some((arg) => /Sidekick did not start: its first request would not fit/.test(String(arg instanceof Error ? arg.message : arg)))),
+      "the refusal names the same facts");
+  });
+
+  test(`a ${harness.agent} restore of a session with no recorded fixed part keeps it unknown until a turn is answered, so a crash cannot leave a figure the old request was never sent with`, async t => {
+    const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+    const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+    const { defaultWindowForModel } = await import("../src/shared/model.ts");
+    const window = defaultWindowForModel(harness.model);
+    const perServer = capabilitiesFor(harness.agent).contextReport!.perServerTokens;
+    const home = tempDir(`${harness.agent}-legacy-restore-`);
+    const task = `${harness.agent}-legacy-restore`;
+    const thread = `${harness.agent}-thread-legacy`;
+    seedResidentRun(task, builtinResidentProfileId("sidekick"));
+    const fake = harness.driver(async () => fakeHandle());
+    t.after(fake.restore);
+    const errors = t.mock.method(console, "error", () => {});
+    const servers = (count: number) => ({
+      nativeSources: "pinned" as const, names: Array.from({ length: count }, (_, index) => "server-" + index), privateDir: "/runs/legacy/mcp",
+      forStart: () => [], prepareStart: () => ({ entries: [], issue: () => {}, revoke: () => {} }), preview: () => [],
+    });
+    const registry = new Registry();
+    registry.upsertTask(mkTask({ id: task, kind: "resident", status: "running", agent: harness.agent }));
+    const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
+    await original.stopAll();
+    const suspend = () => upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: thread, status: "suspended", turnInProgress: false });
+    suspend();
+    // A session from before the figure was kept: no fixed part on record, and a last request whose
+    // own fixed part is unknown and may have been much smaller than today's.
+    assert.equal(getSdkSession(session.id)?.contextFixedTokens, undefined);
+    const base = capabilitiesFor(harness.agent).contextReport!.baseTokens;
+    // Today's fixed part with no servers is the base and Mission Control's entry; 2,000 to spare.
+    harness.record(home, thread, window - base - perServer - 2_000);
+    const previous = process.env[harness.env];
+    process.env[harness.env] = home;
+    t.after(() => { if (previous === undefined) delete process.env[harness.env]; else process.env[harness.env] = previous; });
+    const restoreWith = async (count: number) => {
+      const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+      supervisor.registerResidentMcp(() => servers(count));
+      const before = fake.calls.length;
+      await supervisor.restore();
+      const resumed = fake.calls.slice(before).some((call) => call.resume === thread);
+      // The daemon stops with no turn answered.
+      await supervisor.stopAll();
+      return resumed;
+    };
+    // The whole old request counts, and today's small fixed part still fits beside it.
+    assert.equal(await restoreWith(0), true, "the first restore fits");
+    assert.equal(getSdkSession(session.id)?.contextFixedTokens, undefined, "nothing answered: still unknown, not this start's figure");
+    suspend();
+    // With 60 more servers the whole old request beside today's larger fixed part is past the
+    // window. Had the first restore written its figure, it would have been taken off and admitted.
+    assert.equal(await restoreWith(60), false, "the larger restore is refused");
+    assert.ok(errors.mock.calls.some((call) => call.arguments.some((arg) => /Sidekick did not start: its first request would not fit/.test(String(arg instanceof Error ? arg.message : arg)))),
+      "the refusal names the same facts");
+  });
+
+  test(`a ${harness.agent} restore of an interrupted turn budgets the continuation it will send; an idle restore budgets none`, async t => {
+    const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+    const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+    const { RESTART_CONTINUATION_PROMPT } = await import("../src/server/sdk/supervisor.ts");
+    const home = tempDir(`${harness.agent}-continuation-`);
+    const tasks = { idle: `${harness.agent}-continuation-idle`, interrupted: `${harness.agent}-continuation-interrupted` };
+    for (const task of Object.values(tasks)) seedResidentRun(task, builtinResidentProfileId("sidekick"));
+    const fake = harness.driver(async () => fakeHandle());
+    t.after(fake.restore);
+    t.mock.method(console, "error", () => {});
+    const registry = new Registry();
+    for (const task of Object.values(tasks)) registry.upsertTask(mkTask({ id: task, kind: "resident", status: "running", agent: harness.agent }));
+    const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    for (const [name, task] of Object.entries(tasks)) {
+      const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
+      upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: `${harness.agent}-thread-cont-${name}`, status: "suspended", turnInProgress: name === "interrupted" });
+      harness.record(home, `${harness.agent}-thread-cont-${name}`, 50_000);
+    }
+    await original.stopAll();
+    const previous = process.env[harness.env];
+    process.env[harness.env] = home;
+    t.after(() => { if (previous === undefined) delete process.env[harness.env]; else process.env[harness.env] = previous; });
+    const before = fake.calls.length;
+    const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+    t.after(() => restored.stopAll());
+    await restored.restore();
+    const byThread = new Map(fake.calls.slice(before).map((call) => [call.resume, call.contextPreflight]));
+    assert.equal(byThread.get(`${harness.agent}-thread-cont-interrupted`)?.continuationPrompt, RESTART_CONTINUATION_PROMPT, "the continuation is part of its first request");
+    assert.equal(byThread.get(`${harness.agent}-thread-cont-idle`)?.continuationPrompt, undefined, "an idle restore sends none");
+  });
+
+  test(`a ${harness.agent} restore whose launch fails puts the fixed part it lowered back, since it sent nothing`, async t => {
+    const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+    const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+    const base = capabilitiesFor(harness.agent).contextReport!.baseTokens;
+    const home = tempDir(`${harness.agent}-failed-restore-`);
+    const task = `${harness.agent}-failed-restore`;
+    const thread = `${harness.agent}-thread-failed`;
+    seedResidentRun(task, builtinResidentProfileId("sidekick"));
+    let failing = false;
+    const fake = harness.driver(async () => {
+      if (failing) throw new Error("the harness could not start");
+      return fakeHandle();
+    });
+    t.after(fake.restore);
+    t.mock.method(console, "error", () => {});
+    const registry = new Registry();
+    registry.upsertTask(mkTask({ id: task, kind: "resident", status: "running", agent: harness.agent }));
+    const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
+    await original.stopAll();
+    upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: thread, status: "suspended", turnInProgress: false });
+    // The last answered request was sent with a larger fixed part than this restore counts.
+    const earlier = base + 50_000;
+    recordSdkSessionContextFixed(session.id, earlier);
+    harness.record(home, thread, earlier + 1_000);
+    const previous = process.env[harness.env];
+    process.env[harness.env] = home;
+    t.after(() => { if (previous === undefined) delete process.env[harness.env]; else process.env[harness.env] = previous; });
+    failing = true;
+    const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+    t.after(() => restored.stopAll());
+    await restored.restore();
+    // Lowered before the launch, then put back when it failed: the transcript's last request is
+    // still the one the earlier figure was recorded for.
+    assert.equal(getSdkSession(session.id)?.contextFixedTokens, earlier);
+  });
+}
 
 test("a resident's measured native limit is persisted and replayed by a fresh supervisor", async t => {
   const { ResidentProfileRevisionSchema, residentLaunchInput } = await import("../src/shared/residents.ts");

@@ -215,6 +215,16 @@ its orderly shutdown, and the Electron process exited. Run under a desktop sessi
 The same spec verifies that an invalid duration shows a startup error and leaves the
 owned daemon stopped.
 
+### Closing a source item on backlog delete
+
+`backlog-delete-close-source.spec.ts` exercises the `backlog-delete-close-source` preview flag
+with fake `gh` and `acli` fixtures (no real tracker traffic and no model tokens): flag-off
+immediate delete, live toggle on, local-only deletion with deduplication preserved, GitHub close
+with and without a reason across the Backlog editor and Sitrep, Jira live and unlisted
+transitions, partial failure and unknown-outcome recovery across reload without duplicate
+writes, idempotent repeat replay, and read-only or removed sources. With `MC_E2E_EVIDENCE=1`,
+screenshots land in gitignored `e2e/.artifacts/backlog-delete-close-source/`.
+
 ### Accepting a desktop update during a workflow check
 
 `update-during-workflow.spec.ts` runs on macOS with complete disposable Electron bundles.

@@ -38,6 +38,7 @@ import {
   canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers, type SourceBlocker, type SourceContent,
 } from "@shared/task-source-sync.ts";
 import { saveSourceSync } from "./task-sources/sync-store.ts";
+import { isTaskSourceCloseInFlight } from "./task-sources/delete-close.ts";
 import { blockerDependencies } from "./task-sources/relations.ts";
 import { inTransaction } from "./db.ts";
 import { TaskKillReceipts } from "./task-kill-receipts.ts";
@@ -149,7 +150,7 @@ import {
   type RecordedPullRequestLookup,
 } from "./worktrees/orphaned-task-checkout.ts";
 import type { CheckoutPreservation } from "./archives/manager.ts";
-import { exactTaskSlots, killedTaskAttempt, taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
+import { exactTaskSlots, taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
 import { ENV_COPY_OWNERSHIP_QUARANTINE, type WorktreeSlotRow } from "./worktrees/store.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
@@ -212,8 +213,8 @@ import {
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, ignoredSweepMode, leaseOwnedSlotState, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
-import { preserveDisposableIgnored } from "./worktrees/ignored-sweep.ts";
+import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { preserveDisposableIgnored } from "./worktrees/disposable-ignored.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -4459,6 +4460,13 @@ export class TaskManager {
       if (refusedAsDisabled(t, options.overrideDisabled)) {
         return { ok: false, error: DISABLED_REFUSAL, task: t };
       }
+      if (t.sourceClose || isTaskSourceCloseInFlight(id)) {
+        return {
+          ok: false,
+          error: "task has an unfinished upstream source close - finish or dismiss recovery before dispatching",
+          task: t,
+        };
+      }
       // The operator's launch hold (Pause all, or a priority session), by the same inversion
       // and with its own claim: only a launch that claims `overridePauseHold` gets through it.
       const held = options.overridePauseHold === true ? null : this.launchHold();
@@ -4523,6 +4531,13 @@ export class TaskManager {
           const current = this.registry.getTask(id);
           if (!current || current.status !== t.status || this.dependencyBlockers(current).length > 0) {
             return { ok: false, error: "task changed while it was being dispatched", task: current ?? t };
+          }
+          if (current.sourceClose || isTaskSourceCloseInFlight(id)) {
+            return {
+              ok: false,
+              error: "task has an unfinished upstream source close - finish or dismiss recovery before dispatching",
+              task: current,
+            };
           }
           // The plan was made on the task as it stood before GitHub answered. An edit meanwhile
           // can remove or replace the stacked dependency - or stamp one - and still leave the
@@ -5507,6 +5522,14 @@ export class TaskManager {
           failed: [],
         };
       }
+      if (isTaskSourceCloseInFlight(id)) {
+        return {
+          ok: false,
+          error: `"${t.title}" has an upstream source close in progress - wait for it to finish`,
+          removed: [],
+          failed: [],
+        };
+      }
     }
     const removed: string[] = [];
     const failed: Array<{ taskId: string; error: string }> = [];
@@ -5794,6 +5817,13 @@ export class TaskManager {
     // on one path only is the drift this whole feature is built to avoid.
     if (refusedAsDisabled(t, opts.overrideDisabled)) {
       return { ok: false, error: DISABLED_REFUSAL, scope: "task" };
+    }
+    if (t.sourceClose || isTaskSourceCloseInFlight(id)) {
+      return {
+        ok: false,
+        error: "task has an unfinished upstream source close - finish or dismiss recovery before assigning",
+        scope: "task",
+      };
     }
     const held = opts.overridePauseHold === true ? null : this.launchHold();
     if (held) return { ok: false, error: held, scope: "task" };
@@ -6161,6 +6191,21 @@ export class TaskManager {
         scope: "session",
       };
     }
+    const taskBeforeReset = this.registry.getTask(t.id);
+    if (!taskBeforeReset || taskBeforeReset.status !== "backlog") {
+      return {
+        ok: false,
+        error: taskBeforeReset ? `task is ${taskBeforeReset.status}, not in the backlog` : "no such task",
+        scope: "task",
+      };
+    }
+    if (taskBeforeReset.sourceClose || isTaskSourceCloseInFlight(t.id)) {
+      return {
+        ok: false,
+        error: "task has an unfinished upstream source close - finish or dismiss recovery before assigning",
+        scope: "task",
+      };
+    }
 
     if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, scope: "task" };
     const done = await reset(s);
@@ -6202,6 +6247,13 @@ export class TaskManager {
       return {
         ok: false,
         error: ready ? `task is ${ready.status}, not in the backlog` : "no such task",
+        scope: "task",
+      };
+    }
+    if (ready.sourceClose || isTaskSourceCloseInFlight(t.id)) {
+      return {
+        ok: false,
+        error: "task has an unfinished upstream source close - finish or dismiss recovery before assigning",
         scope: "task",
       };
     }
@@ -6398,10 +6450,16 @@ export class TaskManager {
           this.registry.getSession(s.id) ?? s,
           withTaskContext(unshapedTurn, shaping.section),
           undefined,
-          // Once pasted, complete that admitted write; refusing its Enter would leave a
-          // backlog task liable to paste the same prompt a second time on the next startup.
-          (phase) => (phase !== "submit" && !liveRun.allowsStart() ? new LiveRunDraining().message : null)
-            ?? taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
+          (phase) => {
+            // Once pasted, complete that admitted write even if the live deadline has passed.
+            // Refusing Enter on expiry would leave the prompt liable to be pasted twice.
+            if (phase !== "submit" && !liveRun.allowsStart()) return new LiveRunDraining().message;
+            const liveTask = this.registry.getTask(t.id);
+            if (!liveTask || liveTask.status !== "backlog" || liveTask.sourceClose || isTaskSourceCloseInFlight(t.id)) {
+              return "task is no longer eligible for assignment";
+            }
+            return taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged();
+          },
           (phase) => {
             liveRun.assertCanStart();
             if (phase === "write") releaseSubmission = this.pendingTurns?.retainTerminalSubmission?.(s.id, Date.now());
@@ -6632,6 +6690,9 @@ export class TaskManager {
   async cancel(id: string): Promise<Ok> {
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    if (isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     const engineerReservation = t.kind === "pipeline"
       ? this.registry.requestPipelineEngineerReservationCancellation(id)
       : null;
@@ -6658,6 +6719,9 @@ export class TaskManager {
 
   /** `cancel`'s body, once the cleanup reservation is held. */
   private async cancelReserved(id: string, t: Task): Promise<Ok> {
+    if (isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     const cancellationWarnings: string[] = [];
     const commission = this.registry.pipelineCommissionForTask(id);
     // Once Engineer handed off a specification, cancelling the Task applies to the later
@@ -7020,8 +7084,16 @@ export class TaskManager {
     if (this.reschedulingTasks.has(id)) {
       throw new TaskStatusConflictError("task is being rescheduled");
     }
+    if (isTaskSourceCloseInFlight(id)) {
+      throw new TaskStatusConflictError("a source close for this task is currently in progress - wait for it to finish");
+    }
     const t = this.registry.getTask(id);
     if (!t) return;
+    if (t.sourceClose) {
+      throw new TaskStatusConflictError(
+        "task has an unfinished upstream source close - finish or dismiss recovery before completing",
+      );
+    }
     if (t.kind === "pipeline" && t.pipelineCommissionId) {
       const commission = this.registry.pipelineCommission(t.pipelineCommissionId);
       const linkedKey = t.pipelineRun ? pipelineRunKeyOf(t.pipelineRun) : null;
@@ -7658,6 +7730,11 @@ export class TaskManager {
     return this.cleanupReservations.has(id);
   }
 
+  /** Is an assignment currently holding this task? Read by interactive source-close admission. */
+  taskIsBeingAssigned(id: string): boolean {
+    return this.assigningTasks.has(id);
+  }
+
   private cleanupPaths(task: Task): string[] {
     return taskRepoRefs(task).flatMap((ref) => ref.worktreePath ? [canonicalWorktreePath(ref.worktreePath)] : []);
   }
@@ -7684,7 +7761,7 @@ export class TaskManager {
 
   /**
    * A quarantined slot whose task was deleted has no archive left to capture and no task that
-   * will ever settle, so under Lease-owned slot state it is rebuilt like any lease-free slot.
+   * will ever settle, so it is rebuilt like any lease-free slot.
    * The rebuild's own checks still refuse while a process occupies it or a row references it.
    */
   private async rebuildDeletedTaskSlot(slot: WorktreeSlotRow, taskId: string): Promise<void> {
@@ -7706,14 +7783,13 @@ export class TaskManager {
   /**
    * Scan slot history too: a released task can already have left the board.
    *
-   * Under Lease-owned slot state this is how a task's quarantined slot is rebuilt, whatever
+   * This is how a task's quarantined slot is rebuilt, whatever
    * ended the task: its completion archive is captured first, and a slot whose archive cannot
    * be captured is held, with `held_reason` saying why, and tried again on the next pass. That
    * protects the task's unsaved work. Held slots use none of the pool's capacity.
    */
   async destroyTerminalQuarantines(): Promise<void> {
     if (worktreeCleanupReportOnly()) return;
-    const leaseOwned = leaseOwnedSlotState();
     for (const slot of this.worktrees.store.slots()) {
       if (slot.state !== "quarantined" || slot.quarantineCategory === ENV_COPY_OWNERSHIP_QUARANTINE) continue;
       const active = slot.activeLeaseId !== null;
@@ -7724,13 +7800,11 @@ export class TaskManager {
       if (kind !== "task" || !leaseId || !key || !owner || key !== taskOwnerKey(owner.taskId, owner.position)) continue;
       const original = getDurableTask(owner.taskId);
       if (!original) {
-        if (leaseOwned) await this.rebuildDeletedTaskSlot(slot, owner.taskId);
+        await this.rebuildDeletedTaskSlot(slot, owner.taskId);
         continue;
       }
       const settled = (task: Task) => (task.status === "done" && task.completedAt !== null) ||
-        ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null &&
-          (leaseOwned || this.worktrees.store.slot(slot.id)?.killedTaskAttempt ===
-          killedTaskAttempt(task.id, task.dispatchedAt, leaseId)));
+        ((task.status === "failed" || task.status === "cancelled") && task.sessionId === null);
       if (!settled(original)) continue;
       const generation = taskResourceGeneration(original);
       const current = () => {
@@ -7755,7 +7829,7 @@ export class TaskManager {
         if (!reservation || !current() || await this.backgroundWorktreeOccupancyBlocker(original, slot.path)) return;
         const archived = await this.settleArchivesBeforeTeardown(owner.taskId);
         if (!archived.ok) {
-          if (leaseOwned) this.worktrees.store.markArchiveHeld(slot.id, slot.version, archived.error ?? "the task's archive could not be captured");
+          this.worktrees.store.markArchiveHeld(slot.id, slot.version, archived.error ?? "the task's archive could not be captured");
           return;
         }
         if (slot.heldReason !== null) this.worktrees.store.clearArchiveHeld(slot.id);
@@ -8321,7 +8395,7 @@ export class TaskManager {
           blocked = await this.backgroundWorktreeOccupancyBlocker(before) ?? checkOwner();
           if (blocked) return { kind: "validation-unknown", detail: blocked };
           for (const path of paths) {
-            const captureIgnored = !request.early && ignoredSweepMode() === "enforce"
+            const captureIgnored = !request.early && !worktreeCleanupReportOnly()
               ? (inventory: IgnoredReturnInventory) => {
                 if (inventory.roots.length) ignoredByPath.set(path, inventory);
                 return null;
@@ -8377,7 +8451,7 @@ export class TaskManager {
         const guardReturn = async (path: string, expected?: IgnoredReturnInventory): Promise<string | null> => {
           const refusal = checkOwner();
           if (refusal) return (blocked = refusal);
-          const captureIgnored = expected && ignoredSweepMode() === "enforce" ? (inventory: IgnoredReturnInventory) =>
+          const captureIgnored = expected && !worktreeCleanupReportOnly() ? (inventory: IgnoredReturnInventory) =>
             inventory.fileListDigest === expected.fileListDigest && inventory.roots.length === expected.roots.length &&
               inventory.roots.every((entry, i) => entry === expected.roots[i])
               ? null : "checkout ignored work changed during cleanup" : undefined;
@@ -8410,14 +8484,14 @@ export class TaskManager {
           if (refusal) blocked = refusal;
           return refusal;
         };
-        const ignoredSweep: TeardownExtensions["ignoredSweep"] = (path) => {
+        const disposableIgnored: TeardownExtensions["disposableIgnored"] = (path) => {
           const inventory = ignoredByPath.get(path);
           if (!inventory) return undefined;
           return {
             guard: () => guardReturn(path, inventory),
             preserve: async () => {
               const refusal = await preserveDisposableIgnored(path, inventory.roots, () => checkOwner() ??
-                (ignoredSweepMode() === "enforce" ? null : "ignored file sweep is off"));
+                (worktreeCleanupReportOnly() ? "worktree cleanup is report-only" : null));
               if (refusal) {
                 blocked = refusal;
                 throw new Error(refusal);
@@ -8439,7 +8513,7 @@ export class TaskManager {
             request.claimIsCurrent
               ? {
                 ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }),
-                retainedUnder, ignoredSweep, beforeLeaseCleanup,
+                retainedUnder, disposableIgnored, beforeLeaseCleanup,
                 // Read per attempt, so turning the preview off returns retention to plain removal.
                 ...(this.checkoutHolding?.enabled() ? { holdCheckout: this.checkoutHolding.hold } : {}),
               }
@@ -8614,18 +8688,31 @@ export class TaskManager {
     return { ok: true };
   }
 
-  async remove(id: string): Promise<Ok> {
+  async remove(
+    id: string,
+    opts?: { allowInFlightSourceClose?: boolean; beforeCommit?: () => void },
+  ): Promise<Ok> {
+    if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
     return this.withCleanupReservation<Ok>(
       id,
       { ok: false, error: "this task's resources are being cleaned up - try again in a moment" },
-      () => this.removeReserved(id, t),
+      () => this.removeReserved(id, t, opts),
     );
   }
 
   /** `remove`'s body, once the cleanup reservation is held. */
-  private async removeReserved(id: string, t: Task): Promise<Ok> {
+  private async removeReserved(
+    id: string,
+    t: Task,
+    opts?: { allowInFlightSourceClose?: boolean; beforeCommit?: () => void },
+  ): Promise<Ok> {
+    if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     if (isActiveTask(t.status)) {
       return { ok: false, error: "cancel the task before removing it" };
     }
@@ -8665,7 +8752,19 @@ export class TaskManager {
         };
       }
     }
-    this.registry.removeTask(id);
+    // Re-check after all async teardown awaits so a source close that entered inFlight
+    // cannot race with the final row deletion commit.
+    if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
+    try {
+      this.registry.removeTask(id, opts?.beforeCommit ? { beforeCommit: opts.beforeCommit } : undefined);
+    } catch (error) {
+      return {
+        ok: false,
+        error: `could not delete the task: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
     return { ok: true };
   }
 

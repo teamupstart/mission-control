@@ -343,6 +343,14 @@ test("a pull request action waits for adoption, then warns and advances on a dif
     assert.equal(waitingAttempt(h, runId)?.state, "waiting");
     assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
     assert.equal(h.store.listSubmissions(runId).length, 1, "a segment was captured with no proof");
+    assert.deepEqual(h.store.runSummary(runId)?.recovery?.operations, ["cancel", "retry"]);
+    const request = { requestId: "recheck-pr", nodeAttemptId: waitingActionAttemptId(h, runId) };
+    assert.equal(h.manager.retry(runId, request, SETTLED()).ok, true);
+    assert.partialDeepStrictEqual(h.manager.retry(runId, request, SETTLED()), { ok: true, idempotent: true });
+    await h.manager.settleBackgroundWork();
+    assert.equal(h.store.listEvents(runId).filter(event => event.kind === "pull_request_recheck_requested").length, 1);
+    assert.equal(h.store.runSummary(runId)?.actionWait, "awaiting_pull_request");
+    assert.equal(h.store.listSubmissions(runId).length, 1);
 
     // A pull request appears on the branch, but the poller last saw it at the old commit. The
     // publication is complete, so the mismatch is advisory and downstream review starts.

@@ -2004,7 +2004,7 @@ test("the SDK subprocess env adds no OpenTelemetry routing of its own", () => {
   assert.deepEqual(Object.keys(env).filter((name) => CLAUDE_OTEL_ROUTING.test(name)), []);
 });
 
-test("a turn Claude ended at capacity reports the failure on turn_done; other API errors do not", async () => {
+test("a turn Claude ended at capacity reports the failure on turn_done; other API errors end it as failed, never capacity", async () => {
   const { deps, started } = fakeDeps();
   const handle = await claudeSdkSpec(deps).launch(launchOpts());
   const { query } = await started;
@@ -2040,7 +2040,7 @@ test("a turn Claude ended at capacity reports the failure on turn_done; other AP
   });
   query.emit({ type: "result", subtype: "success", is_error: true, result: "API Error: 500 Internal server error", session_id: "agent-1" });
   const second = (await collect(handle.events, (e) => e.kind === "turn_done")).at(-1);
-  assert.equal(second?.kind === "turn_done" && second.failure, undefined);
+  assert.deepEqual(second?.kind === "turn_done" && second.failure, { kind: "failed", message: "API Error: 500 Internal server error" });
 
   // A stream with no assistant error frame: the error result alone still names the capacity.
   assert.equal(await handle.sendIfIdle({ text: "once more" }), "started");
@@ -2071,7 +2071,7 @@ test("a turn Claude ended at capacity reports the failure on turn_done; other AP
   );
   const highLoad = "Opus is experiencing high load, please use /model to switch to Sonnet";
   assert.deepEqual(await turnEndingWith("rate_limit", highLoad), { kind: "capacity", message: highLoad });
-  assert.equal(await turnEndingWith("rate_limit", "API Error: 429 Too Many Requests"), undefined);
+  assert.deepEqual(await turnEndingWith("rate_limit", "API Error: 429 Too Many Requests"), { kind: "failed", message: "Claude Code ended the turn with an error." });
   query.end();
 });
 
@@ -2097,7 +2097,7 @@ test("a tagged Claude weekly-limit refusal survives a result without error detai
   assert.equal(await handle.sendIfIdle({ text: "again" }), "started");
   query.emit({ ...assistant, error: "rate_limit", parent_tool_use_id: "toolu_1" });
   query.emit(result);
-  assert.equal(await failure(), undefined, "a subagent's refusal does not exhaust the parent turn");
+  assert.deepEqual(await failure(), { kind: "failed", message: "Claude Code ended the turn with an error." }, "a subagent's refusal does not exhaust the parent turn");
 
   assert.equal(await handle.sendIfIdle({ text: "quote the limit" }), "started");
   query.emit(assistant);
@@ -2147,10 +2147,11 @@ test("a turn Claude ended at its usage limit reports exhausted on turn_done; an 
   assert.equal(second?.kind === "turn_done" && second.failure?.kind, "exhausted");
 
   // An overlong prompt is the conversation's problem, not the account's: no fallback answers it.
+  // It is explained in plain words instead (`context_overflow`), which moves nothing.
   assert.equal(await handle.sendIfIdle({ text: "once more" }), "started");
   query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", result: "Prompt is too long", session_id: "agent-1" });
   const third = (await collect(handle.events, (e) => e.kind === "turn_done")).at(-1);
-  assert.equal(third?.kind === "turn_done" && third.failure, undefined);
+  assert.equal(third?.kind === "turn_done" && third.failure?.kind, "context_overflow");
   query.end();
 });
 

@@ -44,6 +44,8 @@ export interface Pair {
 
 export interface Core {
   entryId: string;
+  /** Unchanged bytes before this edit, shared by both sides and all split pieces. */
+  edit?: number;
   side: "old" | "new";
   start: number;
   end: number;
@@ -60,7 +62,8 @@ export interface Entry extends Pair {
   group: string;
   checks: string[];
   /** Search seeds only. All removed ranges still require caller and registration checks. */
-  removedDeclarations: { name: string; offset: number }[];
+  removedDeclarations: { name: string; offset: number; nameEnd?: number; window?: { start: number; end: number } }[];
+  addedDeclarations?: { name: string; offset: number; nameEnd: number }[];
   ranges: Core[];
   replacement: boolean;
 }
@@ -94,8 +97,13 @@ export function openInventory(subject: Subject) {
         CREATE TABLE paths(raw BLOB PRIMARY KEY, folded TEXT, oldMode TEXT, oldId TEXT, newMode TEXT, newId TEXT, status TEXT) WITHOUT ROWID;
         CREATE INDEX collision ON paths(folded);
         CREATE TABLE inventory(n INTEGER PRIMARY KEY, entry TEXT);
-        CREATE TABLE units(n INTEGER PRIMARY KEY, digest TEXT);`);
+        CREATE TABLE units(n INTEGER PRIMARY KEY, digest TEXT);
+        CREATE TABLE search_hits(query TEXT PRIMARY KEY, hits INTEGER) WITHOUT ROWID;`);
       const insert = db.prepare("INSERT INTO inventory(entry) VALUES(?)");
+      const seed = db.prepare("INSERT OR IGNORE INTO search_hits(query, hits) VALUES(?, 0)");
+      const terms = db.prepare("SELECT query, hits FROM search_hits WHERE query > ? ORDER BY query LIMIT 256");
+      const addHits = db.prepare("UPDATE search_hits SET hits=hits+? WHERE query=?");
+      const hits = db.prepare("SELECT hits FROM search_hits WHERE query=?");
       const update = db.prepare("UPDATE inventory SET entry=? WHERE n=?");
       const record = db.prepare("INSERT INTO units(n, digest) VALUES(?, ?)");
       const lookup = db.prepare("SELECT digest FROM units WHERE n=?");
@@ -115,6 +123,22 @@ export function openInventory(subject: Subject) {
         db,
         insert(entry: Entry) { insert.run(JSON.stringify(entry)); },
         rows,
+        seedSearch(query: string) { seed.run(query); },
+        *searches() {
+          // Finish each page before updating counts. Updating a live SQLite
+          // cursor's table can cause the same term to be visited again.
+          let after = "";
+          for (;;) {
+            const page = terms.all(after);
+            if (!page.length) return;
+            for (const row of page) {
+              after = String(row.query);
+              yield { query: after, hits: Number(row.hits) };
+            }
+          }
+        },
+        addSearchHits(query: string, count: number) { addHits.run(count, query); },
+        searchHits(query: string) { return Number(hits.get(query)?.hits ?? 0); },
         *entries() { for (const { entry } of rows()) yield entry; },
         recordUnit(unit: NumberedUnit) {
           const digest = unitDigest(unit);

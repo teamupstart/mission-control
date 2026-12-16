@@ -23,7 +23,7 @@ import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, 
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
 import type { CallHoldList } from "@shared/voice-call-holds.ts";
-import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover } from "@shared/voice-practice.ts";
+import { VOICE_PRACTICE_TOUR_ID, type VoicePracticeAgent, type VoicePracticeLeftover, type VoicePracticePreferences } from "@shared/voice-practice.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import { VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER, type DispatchOperation } from "@shared/voice-form-targets.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoicePlaybackWaitResponse, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
@@ -131,6 +131,7 @@ import type {
   SetupInstallerLaunchBody,
   SetupServiceStartBody,
   TaskSourcesConfigPatch,
+  DeleteTaskWithSourceClose,
   ReorderTask,
   UpdateTask,
   BulkUpdateTasksInput,
@@ -207,7 +208,13 @@ import type {
   ScheduleTemplate,
   ScheduleValidationField,
 } from "@shared/schedules.ts";
-import type { SweepReport, TaskSourceRef, TaskSourcesView } from "@shared/task-source.ts";
+import type {
+  SweepReport,
+  TaskSourceCloseInspection,
+  TaskSourceCloseRecovery,
+  TaskSourceRef,
+  TaskSourcesView,
+} from "@shared/task-source.ts";
 import type {
   PipelineActionRequest,
   PipelineActionResult,
@@ -613,6 +620,8 @@ function keyWriteRequest({ revision, expiresAt, signal }: VoiceKeyWriteOptions) 
   return { signal, headers: { "x-voice-key-revision": revision, "x-voice-key-expires-at": String(expiresAt) } };
 }
 
+export const fetchVoicePracticePreferences = (signal: AbortSignal) =>
+  fetchJson<VoicePracticePreferences>(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/preferences`, { signal });
 /** Voice settings, or null while the `voice` flag is off (the route answers 404) or on a failed read. */
 export const fetchVoiceConfig = (signal?: AbortSignal) => fetchJson<VoiceDashboardSnapshot & { config: VoiceConfig }>("/api/voice/config",
   { signal, headers: { "x-voice-provider-revision": "read" } });
@@ -2331,6 +2340,20 @@ export interface PushTaskResult extends ActionResult {
   outcomeUnknown?: boolean;
 }
 
+export interface InspectTaskSourceCloseResult extends ActionResult {
+  inspection?: TaskSourceCloseInspection;
+}
+
+export interface DeleteTaskWithSourceCloseResult extends ActionResult {
+  deleted?: boolean;
+  idempotentReplay?: boolean;
+  alreadyClosed?: boolean;
+  commentPosted?: boolean;
+  detail?: string | null;
+  outcomeUnknown?: boolean;
+  recovery?: TaskSourceCloseRecovery | null;
+}
+
 export interface DispatchInput {
   repoRoot: string;
   /** Secondary repos to attach; the daemon resolves, dedupes and refuses each one. */
@@ -2998,6 +3021,45 @@ export const api = {
       ...(choices.confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
     }),
   deleteTask: (id: string) => del(`/api/tasks/${encodeURIComponent(id)}`),
+  /** Inspect provider-native close options and prior recovery state for a source-linked backlog task. */
+  inspectTaskSourceClose: async (
+    id: string,
+    opts?: { localOnly?: boolean },
+  ): Promise<InspectTaskSourceCloseResult> => {
+    try {
+      const qs = opts?.localOnly ? "?localOnly=1" : "";
+      const r = await fetch(`/api/tasks/${encodeURIComponent(id)}/source-close${qs}`);
+      const text = await r.text();
+      const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      if (!r.ok) {
+        return {
+          ok: false,
+          status: r.status,
+          error: typeof body.error === "string" ? body.error : `HTTP ${r.status}`,
+        };
+      }
+      return { ok: true, status: r.status, inspection: body as unknown as TaskSourceCloseInspection };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not reach Mission Control",
+      };
+    }
+  },
+  /** Close/resolve a task's linked upstream source item and delete the local backlog task. */
+  deleteTaskWithSourceClose: (id: string, body: DeleteTaskWithSourceClose) =>
+    post<DeleteTaskWithSourceCloseResult>(
+      `/api/tasks/${encodeURIComponent(id)}/delete-with-source-close`,
+      body,
+    ),
+  /** Dismiss an incomplete delete-close recovery state and keep the task in the backlog. */
+  dismissTaskSourceClose: (id: string, recoveryRevision?: string) => {
+    const qs = recoveryRevision ? `?recoveryRevision=${encodeURIComponent(recoveryRevision)}` : "";
+    return request<ActionResult & { dismissed?: boolean; recovery?: TaskSourceCloseRecovery | null }>(
+      "DELETE",
+      `/api/tasks/${encodeURIComponent(id)}/source-close${qs}`,
+    );
+  },
   /**
    * The board's bulk edit: one change to several backlog tasks, written to all of them or
    * to none. A refusal names the task that stopped it.

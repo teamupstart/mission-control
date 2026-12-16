@@ -344,7 +344,7 @@ function declaredReachable(
 export function readyBacklog(tasks: Task[], plan: BacklogPlan | null): Task[] {
   const index = backlogIndex(tasks, plan);
   return backlogTasks(tasks)
-    .filter((task) => task.enabled && task.error === null && !taskHoldsLaunchResources(task) && taskAllowsBacklog(task))
+    .filter((task) => task.enabled && task.error === null && !task.sourceClose && !taskHoldsLaunchResources(task) && taskAllowsBacklog(task))
     .filter((task) => blockersIn(task, index).length === 0);
 }
 

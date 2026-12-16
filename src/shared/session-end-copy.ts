@@ -6,7 +6,7 @@ import type { RetroResponse } from "./protocol.ts";
  * the dialog shows for the same session. Browser safe, no `node:` imports.
  */
 
-const POOL_SLOTS = "After verified departure, eligible quarantined pool slots and their local work are removed.";
+const POOL_SLOTS = "After verified departure, clean quarantined pool slots that pass the safety checks can be removed or returned to the pool. Slots with local work stay in place.";
 
 /** The first sentence of the Kill dialog. */
 export function killTerminatesText(killsTerminalHome: boolean): string {

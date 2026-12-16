@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
-  REPOSITORY_EVIDENCE_CAPABILITY,
+  REPOSITORY_EVIDENCE_CAPABILITY, INSPECTOR_UNIT_CAPABILITY,
   PersonaWorkloadRequestSchema,
   PersonaWorkloadResultSchema,
   parseRepositoryWorkloadVerdict,
@@ -57,6 +57,7 @@ export interface LocalPersonaWorkloadExecutorOptions {
 }
 /** Unwired reference executor. Durable dispatch and reconciliation belong to Phase 3. */
 export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
+  readonly inspectorUnitCapability = INSPECTOR_UNIT_CAPABILITY;
   readonly repositoryEvidenceCapability = REPOSITORY_EVIDENCE_CAPABILITY;
   private readonly jobs = new Map<string, Job>();
   private readonly cancelled = new Map<string, number>();
@@ -238,7 +239,9 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
           budgets: request.budgets,
           auditPath,
           deadline: request.deadline,
-          ...(request.accounting.purpose === "inspector_review" ? { verifyWorktreeAbsenceByDefault: true } : {}),
+          inspectorUnit: request.inspectorUnit,
+          ...(request.accounting.purpose === "inspector_review" && !request.inspectorUnit
+            ? { verifyWorktreeAbsenceByDefault: true } : {}),
         }),
         { mode: 0o600 },
       );
@@ -296,7 +299,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       // Before anything judges the reply: a returned response has spent its execution even if
       // its usage, audit seal or verdict is rejected below. The supervisor's sink records it
       // durably in this same tick, before the stream can carry it, so it survives the daemon.
-      const returned = stamp({ type: "persona_returned" }) as Extract<PersonaWorkloadEvent, { type: "persona_returned" }>;
+      const known = request.inspectorUnit && PersonaWorkloadResultSchema.options[0].shape.usage.safeParse(output.usage);
+      const returned = stamp({ type: "persona_returned", ...(known?.success ? { usage: known.data } : {}) }) as Extract<PersonaWorkloadEvent, { type: "persona_returned" }>;
       try {
         job.sinks?.returned?.(structuredClone(returned), structuredClone(job.events));
       } catch {
@@ -313,7 +317,7 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
       auditTimer = undefined;
       await journal.finish(job.controller.signal);
       result = { status: "failed", code: "invalid_verdict" };
-      const parsed = parseRepositoryWorkloadVerdict(request.accounting.purpose, output.verdict);
+      const parsed = parseRepositoryWorkloadVerdict(request, output.verdict);
       if (!parsed.success) throw parsed.error;
       const verdict = parsed.data.kind === "persona_verdict" ? parsed.data.verdict : null;
       const evidence = !verdict ? [] : verdict.verdict === "pass"

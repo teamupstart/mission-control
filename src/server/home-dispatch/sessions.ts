@@ -14,12 +14,13 @@ import {
   type HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
 import { dispatchBannerPlain } from "@shared/home-dispatch-banner.ts";
+import { canMessage } from "@shared/pane.ts";
+import type { Session } from "@shared/types.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
 import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { TASK_PROPOSAL_CARD_FLAG } from "@shared/task-proposal-card.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P3. `POST /dispatch/sessions` registers a home session (spec 7.2), and this file holds
@@ -243,14 +244,31 @@ export function canAnswerTask(
   return null;
 }
 
-/** Whether a caller may message a task's worker: home sessions only, as they read; never the `cli`. */
-export function canMessageTask(
-  caller: HomeDispatchCaller,
-  task: TaskOrigin,
-  options: TaskRuleOptions = {},
-): HomeSessionRefusal | null {
+/**
+ * The follow rule (7.7, 7.23): what a caller may read and message in the inbox pane. The inbox is
+ * global, so a registered home session follows and messages any task it lists, whatever the task's
+ * repository or origin (home-session, mctl, dashboard or resident): the daemon is loopback only and
+ * token authenticated, and the person at the pane is the local operator. The `cli` keeps the
+ * narrower repository-scoped read rule of `canReadTask` and never messages. `requireHomeSession`
+ * already refused a worker before a caller reaches this.
+ */
+export function canFollowTask(caller: HomeDispatchCaller, task: TaskOrigin): HomeSessionRefusal | null {
+  if (caller.surface === "home-session") return null;
+  return canReadTask(caller, task);
+}
+
+/** Whether a caller may message a task's worker: home sessions only, never the `cli`. */
+export function canMessageTask(caller: HomeDispatchCaller, task: TaskOrigin): HomeSessionRefusal | null {
   if (caller.surface === "cli") return deny("the command line never messages a session");
-  return canReadTask(caller, task, options);
+  return canFollowTask(caller, task);
+}
+
+/**
+ * The one answer to "can this home session send to this task now?", shared by the inbox item, the
+ * transcript response and the send route: the task rule plus the session's own state.
+ */
+export function taskCanMessage(caller: HomeDispatchCaller, task: TaskOrigin, session: Session | undefined): boolean {
+  return session !== undefined && canMessage(session) && canMessageTask(caller, task) === null;
 }
 
 /** `counts` for the banner, read from the inbox (7.2): running tasks, and what needs the person. */
@@ -332,7 +350,6 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
     offerLauncher: offered,
     launcherMenu: featureEnabled(HEADLESS_MODE_FLAG_ID),
     keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
-    dispatchCard: featureEnabled(HEADLESS_MODE_FLAG_ID) && featureEnabled(TASK_PROPOSAL_CARD_FLAG),
     counts,
     global,
     daemonVersion: SERVICE_VERSION,

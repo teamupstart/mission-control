@@ -7,7 +7,7 @@ import {
 import { PullRequestWritingUpdateSchema } from "@shared/pull-request-writing-source.ts";
 import { pullRequestRefreshProblem, pullRequestWritingEnabled, resolvePullRequestWriting } from "./skills/pull-request-policy.ts";
 import { voiceStateStore } from "./voice/state.ts";
-import { admitWorkStart } from "./voice/direct-answer-playback.ts";
+import { admitWorkStart, admitWorkUpdate } from "./voice/direct-answer-playback.ts";
 import { deliveredAnswerLevel, operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -27,7 +27,8 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
@@ -345,6 +346,7 @@ import {
   PromptedWrapupSchema,
   WrapupAskedSchema,
   PushTaskSchema,
+  DeleteTaskWithSourceCloseSchema,
   ProductIssueDashboardSubmitRequestSchema,
   ProductIssueConfirmRequestSchema,
   ProductIssuePreviewRequestSchema,
@@ -485,6 +487,7 @@ import {
   VoicePracticeStopSchema,
   type VoicePracticeAgent,
   type VoicePracticeLeftover,
+  type VoicePracticePreferences,
 } from "@shared/voice-practice.ts";
 import { sseHandler } from "./sse.ts";
 import { openEndedRequests } from "./http-shutdown.ts";
@@ -624,6 +627,13 @@ import { ensureGhDefaultRepository } from "./github/repository.ts";
 import { getTaskSourcesConfig, setTaskSourcesConfig, taskSourceById } from "./task-sources/config.ts";
 import { sourceRepositories, taskSourceKinds } from "./task-sources/index.ts";
 import { pushTask } from "./task-sources/push.ts";
+import {
+  deleteTaskWithSourceClose,
+  dismissTaskSourceCloseRecovery,
+  hasAnyTaskSourceCloseRecord,
+  hasPendingTaskSourceCloseRecovery,
+  inspectTaskSourceClose,
+} from "./task-sources/delete-close.ts";
 import { noteTaskSourceConfigChange, preflightOnce, sweepOnce, taskSourceStatuses } from "./task-sources/sweeper.ts";
 import type { TaskSourcesView } from "@shared/task-source.ts";
 import { getPipelinesConfig, setPipelinesConfig } from "./pipelines/config.ts";
@@ -1035,6 +1045,9 @@ const REVISION_ONLY_BODY_MAX_BYTES = 1024;
  * bounded reason. The multiplier admits JSON's six-byte unicode escape spelling and the
  * fixed allowance covers property names, punctuation, booleans, and whitespace.
  */
+const TASK_SOURCE_DELETE_CLOSE_BODY_MAX_BYTES =
+  (128 + 2000 + 120 + 120 + 256) * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
+
 const WORKFLOW_READINESS_RETRY_BODY_MAX_BYTES = 200 * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
 const WORKFLOW_READINESS_OVERRIDE_BODY_MAX_BYTES =
   (200 + WORKFLOW_LIMITS.readinessOverrideReason) * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
@@ -5899,6 +5912,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         workflowDecisionEligible: parsed.data.workflowDecisionEligible ?? (kind === "input" && snoozable === true),
         ...waitOptions,
         meanwhile: parsed.data.meanwhile || null,
+        question: parsed.data.question || null,
+        bodyIsContext: parsed.data.bodyIsContext === true,
       });
       return created(review);
     } catch (error) {
@@ -6342,10 +6357,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/mcp/spoken-reply", requireFeature(VOICE_SPOKEN_REPLIES_FLAG), async c => {
     if (!authed(c)) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, SpokenReplyInputSchema);
-    if (!parsed.ok) return parsed.res;
+    if (!parsed.ok) return c.json({ error: parsed.issues?.[0]?.message ?? parsed.error }, 400);
     const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     const identity = caller && registry.operatorReplyIdentity(caller);
     if (!caller || !identity) return c.json({ error: "A live registered caller is required." }, 403);
+    if (parsed.data.update) {
+      const { requestId, update } = parsed.data;
+      const admitted = admitWorkUpdate(registry, caller, identity, requestId, update);
+      if (admitted === "pending") return c.json({ error: "Checking the active request." }, 425);
+      if (!admitted) return c.json({ error: "No eligible new milestone. Continue work without repeating this update." }, 409);
+      return c.json({ instruction: "work-update", receipt: null });
+    }
     if (!parsed.data.final && parsed.data.kind !== "work") return c.json({ error: "Only work can announce a start." }, 409);
     const session = registry.getSession(caller);
     if (!parsed.data.final) {
@@ -6920,7 +6942,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           !registry.voiceRouter?.forms.take(parsed.data.voiceSubmitId, id, voiceClaim)) {
         return c.json({ error: "The voice submit request expired." }, 409);
       }
-      const complete = review.decisions?.every(d => {
+      const effectiveDecisions = restoreRequestInputText(
+        review.kind,
+        review.decisions ?? null,
+        featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
+      );
+      const complete = effectiveDecisions?.every(d => {
         const answer = parsed.data.selections?.find(s => s.decisionId === d.id);
         return answer && (answer.chat || (d.allowOther && answer.other?.trim()) || answer.selected.some(id => d.options.some(o => o.id === id)));
       });
@@ -10615,15 +10642,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     submit(turn, queued) {
       const session = turn.sessionId && registry.getSession(turn.sessionId);
       if (!session || !pendingTurns || registry.operatorReplyIdentity(session.id) !== turn.identity) return "failed";
-      const waiting = session.state !== "idle" || session.pendingTurns.length > 0;
       const result = pendingTurns.submitSpoken(session.id, turn.utterance.text, turn.utterance.id, id => {
         queued(id);
         registry.voiceRouter?.trackConversation(session, turn.utterance, id);
       }, "conversation");
       if (!result.pendingTurn) return "failed";
-      // Leave questions and tool receipts with their owners. Conversation cannot answer them.
-      if (registry.hasPendingReviewCall(session.id)) return "blocked";
-      return waiting ? "queued" : "sent";
+      // Only the outbox knows whether this busy turn can steer or must wait.
+      return "accepted";
     },
   });
 
@@ -11855,6 +11880,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     check();
   }
 
+  // Setup guidance is available before activation. Keep the full Voice config behind its flag.
+  app.get(`/api/tours/${VOICE_PRACTICE_TOUR_ID}/preferences`, (c) => {
+    const { listeningMode, speech } = getVoiceConfig();
+    return c.json({ listeningMode, playback: speech.playback } satisfies VoicePracticePreferences);
+  });
+
   // Voice practice's two agents, launched together for one practice run. The body names only the
   // repository they open in; everything else is the recipes' (`VOICE_PRACTICE_RECIPES`). Each takes
   // its own call sign (`VOICE_PRACTICE_CALL_SIGNS`): the names are reserved, so no other agent is
@@ -12425,6 +12456,106 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const r = await tasks.remove(c.req.param("id"));
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   });
+
+  /**
+   * Inspect provider-native close options and prior recoverable state before deleting a
+   * source-linked backlog task. Read-only, operator-only, behind the preview flag (while
+   * keeping existing pending recovery rows accessible even if the preview is later disabled).
+   */
+  const isOperatorSourceCloseCaller = (c: Context): boolean =>
+    sessionControlCallerRefusal(c) === null &&
+    (c.req.header("x-mission-operation-actor") ?? "").trim().toLowerCase() !== "foreman";
+
+  app.get("/api/tasks/:id/source-close", async (c) => {
+    const id = c.req.param("id");
+    if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
+      return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+    }
+    if (!isOperatorSourceCloseCaller(c)) {
+      return c.json({ error: "Only the operator can inspect external task-source closure." }, 403);
+    }
+    const task = tasks.get(id);
+    if (!task) return c.json({ error: "no such task" }, 404);
+    if (task.status !== "backlog") {
+      return c.json({ error: `task is ${task.status}, not in the backlog` }, 409);
+    }
+    if (!task.source) {
+      return c.json({ error: "this task is not linked to a task source" }, 409);
+    }
+    const localOnly = c.req.query("localOnly") === "1";
+    return c.json(await inspectTaskSourceClose(task, undefined, { localOnly }));
+  });
+
+  /**
+   * Operator-authorized one-time close/resolve of a linked task-source item followed by local
+   * backlog task deletion. Never deletes the upstream item; keeps the local task on failure
+   * or unknown network outcome with durable recovery status.
+   *
+   *   403 non-operator caller
+   *   404 preview flag off (without pending recovery), or no such task
+   *   409 task not in backlog, unlinked, unsupported/missing source, or close already running
+   *   502 upstream refused (retry-safe; local task preserved with recovery state)
+   *   504 upstream outcome unknown (local task preserved; check upstream before retrying)
+   */
+  app.post(
+    "/api/tasks/:id/delete-with-source-close",
+    async (c, next) => {
+      const id = c.req.param("id");
+      const flagOn = featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
+      if (!flagOn && !hasAnyTaskSourceCloseRecord(id)) {
+        return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+      }
+      if (!isOperatorSourceCloseCaller(c)) {
+        return c.json({ error: "Only the operator can close external task-source items." }, 403);
+      }
+      return next();
+    },
+    bodyLimit({
+      maxSize: TASK_SOURCE_DELETE_CLOSE_BODY_MAX_BYTES,
+      onError: (c) => c.json({ ok: false, error: "Source-close request is too large" }, 413),
+    }),
+    async (c) => {
+      const id = c.req.param("id");
+      const parsed = await parseBody(c, DeleteTaskWithSourceCloseSchema);
+      if (!parsed.ok) return parsed.res;
+      const r = await deleteTaskWithSourceClose(id, parsed.data, tasks, registry, undefined, {
+        requireExistingRecovery: !featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID),
+      });
+      if (r.ok) return c.json(r);
+      switch (r.kind) {
+        case "disabled":
+          return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+        case "not_found":
+          return c.json({ ok: false, error: r.error, recovery: r.recovery }, 404);
+        case "conflict":
+        case "unsupported":
+          return c.json({ ok: false, error: r.error, recovery: r.recovery }, 409);
+        case "upstream":
+          return c.json({ ok: false, error: r.error, recovery: r.recovery }, 502);
+        case "unknown-outcome":
+          return c.json({ ok: false, error: r.error, outcomeUnknown: true, recovery: r.recovery }, 504);
+      }
+    },
+  );
+
+  /** Clear an incomplete delete-close recovery status and keep the backlog task intact. */
+  app.delete(
+    "/api/tasks/:id/source-close",
+    async (c) => {
+      const id = c.req.param("id");
+      if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
+        return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+      }
+      if (!isOperatorSourceCloseCaller(c)) {
+        return c.json({ error: "Only the operator can dismiss source-close recovery." }, 403);
+      }
+      if (!tasks.get(id)) return c.json({ error: "no such task" }, 404);
+      const recoveryRevision = c.req.query("recoveryRevision")?.trim() || undefined;
+      const r = dismissTaskSourceCloseRecovery(id, registry, recoveryRevision);
+      if (!r.ok) return c.json({ ok: false, error: r.error, recovery: r.recovery ?? null }, 409);
+      return c.json(r);
+    },
+  );
 
   // --- Recurring Missions: schedule catalog, preview, and paginated history ---
   //

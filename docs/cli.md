@@ -289,7 +289,7 @@ If the start fails, the profile still exists. The command exits 1 and says so: *
 ## mctl run
 
 ```
-mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]
+mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--session <id>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]
 ```
 
 Create and start a task.
@@ -323,6 +323,7 @@ When the daemon refuses a description written in the editor, nothing is lost: `m
 | `--repo <name\|path>` | The repository: its short name, or a path inside it. Repeatable: the first is primary and the rest are attached, so each repository that changes gets its own pull request, as in the dashboard. |
 | `--here` | Make the repository holding the working directory primary. Every `--repo` is then attached. |
 | `--shelve` | Save the task to the backlog instead of starting it. The summary says it was saved and the command does not wait. |
+| `--session <id>` | The Claude Code home session that is asking. The task is attributed to it, so its banner, notices and finished cards return to that session. An unknown or ended session is refused and nothing is created. Without it the task's origin stays `mctl`. |
 | `--depends-on <task>` | A task this one waits on, by call sign, title, session name or id. Repeatable. Backlog tasks resolve too. See Dependencies below. |
 | `--priority <priority>` | The task's priority: `low`, `med`, `high` or `blocker`, or the names Low, Medium, High and Blocker. |
 | `--label <label>` | A label. Repeatable. Labels are trimmed, de-duplicated without regard to case and capped, as in the dashboard. |
@@ -348,7 +349,7 @@ Names resolve through the shared resolver, so an unknown kind, workflow, provide
 
 The `mctl run` summary and `--json` plan use the display name from `mctl get models`. `mctl ls` uses the same names from the daemon's catalog cache, with shipped names before discovery.
 
-A refusal the operator can fix by changing a flag is exit 2. A refusal that is the daemon's policy, such as trust, is exit 1. Both say `Nothing was created`.
+A refusal the operator can fix by changing a flag is exit 2. A refusal that is the daemon's policy, such as trust, is exit 1. Both say `Nothing was created`. When the CLI follows the daemon's reason with its own sentence, it keeps a final period, exclamation point or question mark and adds a period only when the reason has none of those marks at the end.
 
 ### Dependencies
 
@@ -425,7 +426,11 @@ mctl kill [<session>] [-y|--yes] [--json] [--no-color]
 
 End a session from the terminal exactly as the dashboard does. `mctl complete` is the dashboard's **Complete & close**: it marks the session's task done, then closes the session. `mctl kill` is its **Kill**: it terminates the agent, and a task-backed session's task settles as failed. Residents are ended with these two commands; there is no separate resident stop.
 
+### Targets
+
 Each command resolves its target through the [shared target resolver](#naming-things): a call sign, a session name (exact, any letter case) or a full id. With no target, a terminal gets a picker that lists **only the sessions the command may act on**, and anything else exits 2.
+
+When no session matches, both commands check the daemon's ended task rows by call sign, task title or full task id. A matching session takes precedence, even while it lingers after exit. If several ended tasks match a name, the command orders them by completion time and reports the latest. For any task without a completion timestamp, it uses the last update time for ordering. For example, `mctl complete Kestrel -y` can report `Kestrel has already ended. Its task is done.` The command exits 1 without calling an action route. An unknown target exits 2 and suggests an eligible session name when there is a close match.
 
 Eligibility is the dashboard's, decided in the daemon by one rule (`src/shared/session-end-actions.ts`) that the action bar and the dialogs read too. `mctl complete` is offered for a task-backed session, a resident, and a managed session (which ends through its episode). `mctl kill` is offered for every live session except a managed one. An ended session is offered neither. A target that is not eligible exits 1 with the reason the dashboard gives:
 
@@ -442,7 +447,7 @@ On a terminal the command prints what the matching dashboard dialog tells the op
 
 `mctl complete` states what the Complete dialog states: that the task is marked done and the session closed, what happens to the worktrees, what completing does to the task's pull request (it leaves it as it is and never merges or closes it), and each task waiting on this one, which stays blocked until a pull request from this work is merged. For a resident it also describes the retro, which completing skips.
 
-`-y` or `--yes` skips the prompt anywhere. With no terminal (stdin or stdout is not one) and no `--yes`, the command exits 2 naming `--yes` and requests nothing.
+`-y` or `--yes` skips the prompt anywhere. Without `--yes`, the command exits 2 before sending an end request if either stdin or stdout lacks a terminal, including when stdout is redirected to a log file. The refusal names the session once and ends with `Pass --yes to go ahead`.
 
 ### The Complete dialog's choices
 
@@ -467,14 +472,14 @@ The result is one line on stdout naming the outcome, such as `Completed Phase 1:
 
 ### Daemon routes
 
-Both commands sit behind the `headless-mode` preview flag. They read `GET /dispatch/sessions` (each row carries `canComplete`, `canKill` and the reason when not), then `GET /dispatch/sessions/:id/end-plan?action=kill|complete` for the facts the dialog states, then make one call, `POST /dispatch/sessions/:id/end`. The daemon runs the dashboard's own routes in the dialog's order (`/api/tasks/:id/complete` then `/api/sessions/:id/kill`, `/api/managed-episodes/:id/end`, `/api/sessions/:id/retro`), so the CLI keeps no copy of a default or a rule.
+Both commands sit behind the `headless-mode` preview flag. They read `GET /dispatch/sessions?all=1` for session eligibility and `GET /dispatch/sessions?all=1&tasks=1` on a target miss for ended task settlements. To confirm a live target, they read `GET /dispatch/sessions/:id/end-plan?action=kill|complete` for the facts the dialog states, then call `POST /dispatch/sessions/:id/end`. The daemon runs the dashboard's own routes in the dialog's order (`/api/tasks/:id/complete` then `/api/sessions/:id/kill`, `/api/managed-episodes/:id/end`, `/api/sessions/:id/retro`), so the CLI keeps no copy of a default or a rule.
 
 ### Exit codes
 
 | Code | When |
 | --- | --- |
 | 0 | The action was accepted. |
-| 1 | The daemon did not answer, refused the token or has headless mode off; the target is not eligible; the prompt was declined; the daemon refused the action; or a scout needs `--close-without-report`. |
+| 1 | The target already ended, including a match for a sessionless task with status `done`, `failed` or `cancelled`. Also used when the daemon is unreachable or refuses a request, the target is ineligible, the prompt was declined, or a scout needs `--close-without-report`. |
 | 2 | An unknown flag, an unknown or ambiguous target, no target without a terminal, or no `--yes` without a terminal. |
 | 130 | The picker or a prompt was cancelled. |
 

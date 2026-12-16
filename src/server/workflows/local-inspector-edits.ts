@@ -1,10 +1,18 @@
 import { isUtf8 } from "node:buffer";
+import { setImmediate } from "node:timers/promises";
+import { INSPECTOR_UNIT_SATURATION } from "@shared/inspector-review.ts";
 import { holdsSecretShape } from "@shared/secret-shapes.ts";
 import { REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 import { RepositoryGitOutputLimit } from "./persona-workload/git.ts";
 import { InventoryGap, type Inventory, type Pair, type Core, type Entry, type enumerate } from "./local-inspector-inventory.ts";
+
+const rangeLimit = 4096;
+const declarationLimit = 32;
+// One small byte read per declaration leaves room for the anchor, searches
+// and other declarations in the same 24 KiB journal, including base64 framing.
+const declarationWindowBytes = 512;
 
 type Bodies = Record<Core["side"], Buffer>;
 type Source = Awaited<ReturnType<typeof enumerate>>;
@@ -115,7 +123,7 @@ async function replay(source: Source, entry: Entry, data: Bodies, patch: string)
     if (!pending) return;
     for (const side of ["old", "new"] as const) {
       if (start[side] === cursor[side]) continue;
-      if (pending.length >= 4096) {
+      if (pending.length >= rangeLimit) {
         pending = null;
         return;
       }
@@ -250,7 +258,80 @@ async function singlePatch(source: Source, context: 0 | 3, entries: Iterable<Ent
   return { text, sections };
 }
 
-export async function indexEdits(source: Source, store: Inventory, context: 0 | 3, signal: AbortSignal) {
+// Matches never overlap. Seek by exclusive end so a split between the
+// keyword and the end of the name requires the search in both children.
+export function* declarationsInRange(seeds: Entry["removedDeclarations"], start: number, end: number) {
+  let lo = 0, hi = seeds.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const seed = seeds[mid]!;
+    if ((seed.nameEnd ?? seed.offset + 1) <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  for (; lo < seeds.length && seeds[lo]!.offset < end; lo++) yield seeds[lo]!;
+}
+
+export function requiredSearches(path: string, entry: Entry, ranges: Core[]) {
+  const file = path.split("/").at(-1)!;
+  const terms = new Map<string, Set<number>>([[file.replace(/\.[^.]+$/, "") || file, new Set()]]);
+  const mixed = ranges.some(range => range.edit !== ranges[0]!.edit);
+  for (const side of ["old", "new"] as const) {
+    const seeds = side === "old" ? entry.removedDeclarations : entry.addedDeclarations ?? [];
+    for (const range of ranges) if (range.side === side)
+      for (const { name } of declarationsInRange(seeds, range.start, range.end)) {
+        const edits = terms.get(name) ?? new Set<number>();
+        if (mixed && range.edit !== undefined) edits.add(range.edit);
+        terms.set(name, edits);
+      }
+  }
+  // In a mixed assignment a declaration hit belongs to each declaring edit.
+  // A module-only search leaves the choice of responsible edit to the reviewer.
+  return { searches: [...terms.keys()], ...(mixed && { searchEdits: [...terms.values()].map(ids => [...ids]) }) };
+}
+
+// The reader returns one hit per matching line per case-sensitive search.
+function matchingLines(data: Buffer, query: string) {
+  let hits = 0;
+  for (let pos = 0; pos < data.length && hits < INSPECTOR_UNIT_SATURATION;) {
+    const match = data.indexOf(query, pos);
+    if (match < 0) break;
+    hits++;
+    const lf = data.indexOf(10, match);
+    if (lf < 0) break;
+    pos = lf + 1;
+  }
+  return hits;
+}
+
+// A declaration may be seeded after its callers in path order. Collect all terms
+// first, then count against each verified new regular file, one blob at a time.
+async function indexSearchHits(store: Inventory, signal: AbortSignal) {
+  for (const entry of store.entries()) {
+    signal.throwIfAborted();
+    if (!entry.path) throw new InventoryGap("policy", entry.id);
+    for (const query of requiredSearches(entry.path, entry, entry.ranges).searches) store.seedSearch(query);
+  }
+  let scanned = 0;
+  for (const entry of store.entries()) {
+    signal.throwIfAborted();
+    if (!entry.newMode.startsWith("100") || !entry.newBytes) continue;
+    const data = await store.read("blob", entry.newId, signal);
+    for (const { query, hits } of store.searches()) {
+      // A single required search cannot be divided across assignments.
+      const count = matchingLines(data, query);
+      if (hits + count >= INSPECTOR_UNIT_SATURATION) throw new InventoryGap("unsplittable", entry.id);
+      if (count) store.addSearchHits(query, count);
+      // Let the deadline interrupt a large file with many distinct terms.
+      scanned += data.length;
+      if (scanned >= 64 * 1024 * 1024) {
+        await setImmediate(undefined, { signal });
+        scanned = 0;
+      }
+    }
+  }
+}
+
+export async function indexEdits(source: Source, store: Inventory, context: 0 | 3, signal: AbortSignal, serial = false) {
   let expanded = 0, gaps = 0, single = source.count > 0 && source.count <= REVIEW_PROMPT_CAPS.changedPathRows;
   for (const pair of source.pairs()) {
     signal.throwIfAborted();
@@ -294,20 +375,42 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
       if (text === null) replacement(entry, data);
       else await replay(source, entry, data, text);
     }
-    // Small, bounded hints for the later consumer search. Never treat a failed
-    // lexical match (including unsupported languages) as evidence of absence.
+    const names = { old: new Set<string>(), new: new Set<string>() };
+    const changedBytes = { old: 0, new: 0 };
     for (const r of entry.ranges) {
-      if (r.side !== "old" || entry.removedDeclarations.length >= 32) continue;
-      const removed = data.old.toString("latin1", r.start, r.end);
-      const declaration = /\b(?:class|function|const|let|def|interface|type|enum)\s+([a-zA-Z_$][\w$]{0,127})\b/g;
-      for (const match of removed.matchAll(declaration)) {
-        entry.removedDeclarations.push({ name: match[1]!, offset: r.start + match.index });
-        if (entry.removedDeclarations.length === 32) break;
+      if (serial) {
+        // Count unchanged bytes once on the verified ranges, before packing
+        // or subdividing. Both sides of a replacement share this offset.
+        r.edit = r.start - changedBytes[r.side];
+        changedBytes[r.side] += r.end - r.start;
+      }
+      // Lexical hints for consumer searches cannot prove absence.
+      if (!serial && (r.side !== "old" || entry.removedDeclarations.length >= 32)) continue;
+      const seeds = r.side === "old" ? entry.removedDeclarations : entry.addedDeclarations ??= [];
+      const changed = data[r.side].toString("latin1", r.start, r.end);
+      const declaration = /\b(?:class|function|const|let|def|interface|type|enum)\s+([a-zA-Z_$][\w$]{0,127})(?![\w$])/g;
+      // Count distinct terms against the search budget, but retain offsets
+      // until the planner has assigned each occurrence to a unit or split child.
+      for (const match of changed.matchAll(declaration)) {
+        const name = match[1]!;
+        if (serial && (names[r.side].add(name).size > declarationLimit || seeds.length >= declarationLimit * rangeLimit))
+          throw new InventoryGap("quota", entry.id);
+        const offset = r.start + match.index;
+        const nameEnd = offset + match[0].length;
+        if (serial && r.side === "old" && r.end - r.start > declarationWindowBytes) {
+          // The latin1 match indices are byte offsets. Keep the complete name
+          // even when a long whitespace run separates it from the keyword.
+          const start = Math.max(r.start, nameEnd - declarationWindowBytes, offset - 64);
+          entry.removedDeclarations.push({ name, offset, nameEnd, window: { start, end: Math.min(r.end, start + declarationWindowBytes) } });
+        } else if (serial) seeds.push({ name, offset, nameEnd });
+        else entry.removedDeclarations.push({ name, offset });
+        if (!serial && seeds.length === 32) break;
       }
     }
     replaced ||= entry.replacement;
     ranges += entry.ranges.length;
     save();
   }
+  if (serial && !gaps) await indexSearchHits(store, signal);
   return { gaps, patch: !replaced && ranges <= 8192 ? patch?.text : undefined };
 }

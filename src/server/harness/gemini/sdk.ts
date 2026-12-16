@@ -8,7 +8,8 @@ import { agyBilling, type AgyBilling } from "./pricing.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
 import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
 import { injectionFingerprint } from "../../injections.ts";
-import { OPERATOR_INPUT_TOOLS } from "../../ask-channel-prompt.ts";
+import { OPERATOR_INPUT_TOOLS, operatorInputGuidance } from "../../ask-channel-prompt.ts";
+import { appendBeforeRequestLine } from "@shared/voice-direct-answers.ts";
 import { AGY_UPDATE_COMMAND } from "../../agy/version.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
 import { AppServerClient, AppServerError, AppServerRequestTimeoutError } from "../codex/app-server/client.ts";
@@ -60,6 +61,8 @@ import { prepareAgyGeminiDir } from "./agy-home.ts";
 import { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } from "@shared/gemini-pricing.ts";
 import { geminiResidentAcpServers, geminiUnsupportedRemoteServers } from "./resident-mcp.ts";
 import { agyContextWindowSize } from "./meta.ts";
+import { isPromptOverflow } from "../../llm/provider-failure.ts";
+import { providerOverflowFigures, turnOverflowMessage } from "@shared/context-fit.ts";
 import { CompactionCompletion, type CompactionResult } from "../compaction.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
 import { agyTranscriptPath } from "./transcript.ts";
@@ -1099,7 +1102,10 @@ class GeminiSdkSession implements SdkSessionHandle {
         },
         (err: unknown) => {
           const failure = classifyGeminiFailure(err);
-          if (!active.accepted && !queued && failure.kind !== "capacity" && this.turn === active) {
+          // A request refused as too long ends as a turn, so its plain explanation reaches the
+          // card and the inbox on every refusal, rather than only failing the one send.
+          const overflow = isPromptOverflow(failure.message);
+          if (!active.accepted && !queued && failure.kind !== "capacity" && !overflow && this.turn === active) {
             this.turn = null;
             rejectAccepted(new Error(failureSentence(failure), { cause: err }));
             // A message sent while this one was still unaccepted was acknowledged as `queued`;
@@ -1132,15 +1138,24 @@ class GeminiSdkSession implements SdkSessionHandle {
     // A maintenance turn this driver reads itself (`done`) reports its failure to its own caller:
     // a capacity failure here must not arm the supervisor's ordinary continuation as well.
     const capacity = failure?.kind === "capacity" && !active.done;
+    const overflow = failure && failure.kind !== "capacity" && !active.done
+      && isPromptOverflow(failure.message)
+      ? { kind: "context_overflow" as const, message: turnOverflowMessage({ fit: null, figures: providerOverflowFigures(failure.message), model: active.modelId }) }
+      : null;
+    // Any other failure of an ordinary turn still ends it unsuccessfully (`failed`).
+    const failed = failure && !capacity && !overflow && !active.done ? clip(failureSentence(failure), 300) : null;
     this.out.emit({
       kind: "turn_done",
       usage,
       ...(capacity && failure ? { failure: { kind: "capacity" as const, message: failure.message } } : {}),
+      ...(overflow ? { failure: overflow } : {}),
+      ...(failed ? { failure: { kind: "failed" as const, message: failed } } : {}),
     });
     const notice = this.notice;
     this.notice = null;
     if (notice) this.out.emit({ kind: "permission_mode_fallback", message: notice });
-    if (failure && failure.kind !== "capacity") this.activity = clip(failureSentence(failure), 300);
+    if (overflow) this.activity = null;
+    else if (failure && failure.kind !== "capacity") this.activity = clip(failureSentence(failure), 300);
     else {
       this.activity = (response ? stopNote(response.stopReason) : null)
         ?? autoApprovedNote(active.autoApproved)
@@ -1997,13 +2012,17 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
           throw new Error(`agy's private configuration could not be written, so this session's skill folder cannot reach it: ${why}`, { cause: err });
         }
       }
-      // Standing instructions ride agy's system-prompt append on every session this launch opens
-      // (spike answer 17), so they are never composed into turn one as well.
+      // Shared Mission Control operator-input guidance (when the Mission MCP server is attached)
+      // and standing instructions ride agy's system-prompt append whenever agy advertises append
+      // support (spike answer 17); when append is unavailable, turn one falls back to carrying
+      // them ahead of any trailing request line.
       const standing = opts.standingInstructions.trim();
+      const missionGuidance = opts.mcp ? operatorInputGuidance() : "";
+      const systemPromptAppend = [missionGuidance, standing].filter(Boolean).join("\n\n");
       const launch = prepareGeminiAcpLaunch({
         mcp: opts.mcp,
         extraDirs: opts.extraDirs,
-        standingInstructions: standing,
+        standingInstructions: systemPromptAppend,
         permissionMode: opts.permissionMode,
         geminiDir,
       });
@@ -2097,7 +2116,7 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         imagesAccepted: first.init.agentCapabilities?.promptCapabilities?.image === true,
         mcpServers: [],
         launch,
-        standingInstructions: standing,
+        standingInstructions: systemPromptAppend,
         missionServer,
         autoAllowTools: new Set([...OPERATOR_INPUT_TOOLS, ...(opts.preapprovedMissionTools ?? [])]),
         capabilities: sessionCapabilities(first.init),
@@ -2117,7 +2136,10 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         // sends no intent - the conversation already holds it, and the standing instructions
         // ride the resume's system-prompt append. Only when the append is unavailable is the
         // caller's prose sent: turn one with the block composed in, or the block alone on a resume.
-        const turnOne = standingMechanism === "prompt-prefix" ? opts.standingInstructionsPrompt : opts.prompt;
+        const baseTurnOne = standingMechanism === "prompt-prefix" ? opts.standingInstructionsPrompt : opts.prompt;
+        const turnOne = !appends && missionGuidance && baseTurnOne
+          ? appendBeforeRequestLine(baseTurnOne, missionGuidance)
+          : baseTurnOne;
         if (turnOne) await session.seed(turnOne);
       } catch (err) {
         // Nothing above is durable yet - no row, no card - so the subprocess is all there is.

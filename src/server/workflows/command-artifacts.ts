@@ -1,4 +1,5 @@
-import { LocalInspectorFindingSchema } from "@shared/inspector-review.ts";
+import { LocalInspectorFindingSchema, type LocalInspectorFinding } from "@shared/inspector-review.ts";
+import { canonicalJson } from "@shared/shaping.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -27,6 +28,7 @@ import { openDb } from "../db.ts";
 
 export const WORKFLOW_COMMAND_OUTPUT_DIR = join(STATE_DIR, "workflow-command-output");
 
+type FindingsOwner = { runId: string; submissionId: string; attemptId: string };
 type StreamKind = "stdout" | "stderr";
 
 interface WorkflowCommandArtifactIo {
@@ -469,7 +471,7 @@ export class WorkflowCommandArtifactService {
     return rows.map(descriptor);
   }
 
-  readLocalInspectorFindings(runId: string, attemptId: string, artifactId: string) {
+  readLocalInspectorFindings(runId: string, attemptId: string, artifactId: string, expectedDigest?: string) {
     let cursor: string | null = null;
     const chunks: string[] = [];
     do {
@@ -477,10 +479,28 @@ export class WorkflowCommandArtifactService {
       chunks.push(page.text);
       cursor = page.nextCursor;
     } while (cursor);
-    return LocalInspectorFindingSchema.array().parse(JSON.parse(chunks.join("")));
+    const text = chunks.join("");
+    if (expectedDigest !== undefined && createHash("sha256").update(text).digest("hex") !== expectedDigest)
+      throw new Error("Retained Inspector findings digest mismatch");
+    return LocalInspectorFindingSchema.array().parse(JSON.parse(text));
   }
 
-  retainFindings(input: { runId: string; submissionId: string; attemptId: string }, body: Buffer): WorkflowCommandArtifactDescriptor {
+  retainLocalInspectorFindings(input: FindingsOwner, findings: readonly LocalInspectorFinding[]) {
+    return this.retainFindings(input, Buffer.from(JSON.stringify(findings, null, 2)));
+  }
+
+  /** Replay can reuse an existing body. Verify its own bytes and the decision it represents. */
+  retainVerifiedInspectorFindings(input: FindingsOwner, findings: readonly LocalInspectorFinding[]) {
+    const artifact = this.retainLocalInspectorFindings(input, findings);
+    const { id, sha256 } = artifact;
+    if (artifact.kind !== "findings" || artifact.availability !== "retained" || artifact.captureState !== "complete" || !sha256)
+      throw new Error("Inspector findings were not fully retained");
+    const stored = this.readLocalInspectorFindings(input.runId, input.attemptId, id, sha256);
+    if (canonicalJson(stored) !== canonicalJson(findings)) throw new Error("Retained Inspector findings differ from the review");
+    return { ...artifact, sha256 };
+  }
+
+  retainFindings(input: FindingsOwner, body: Buffer): WorkflowCommandArtifactDescriptor {
     this.reserve(input.runId, input.attemptId, body.length);
     return this.publishFindings(input, body, true);
   }

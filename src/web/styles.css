@@ -1369,7 +1369,8 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 /* A stage that never ran because the run died reads as ABSENT, not as failed: the attempts
    were cancelled where they stood, and blaming the reviewers for a session that disappeared
    underneath them is a different (and untrue) claim. */
-.workflow-stopped {
+.workflow-stopped,
+.workflow-skipped {
   color: var(--exited);
   border-color: var(--border-soft);
   background: color-mix(in srgb, var(--exited) 7%, var(--panel));
@@ -2031,6 +2032,20 @@ button.wf-run-version:focus-visible {
    is `margin-right: auto` in a flex row and an uncapped paragraph pushes the action row it is
    explaining off to the far edge. No `margin` of its own: it is a `<p>`, so the rule above
    zeroes it and the identity grid's own 4px gap does the spacing. */
+.wf-inspector-progress {
+  display: grid;
+  gap: 4px;
+  max-width: 66ch;
+  padding-block: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.wf-inspector-progress strong { color: var(--fg); }
+.wf-inspector-progress progress { width: 100%; height: 6px; }
+
 .wf-run-why {
   color: var(--muted);
   font-size: 12px;
@@ -7962,6 +7977,7 @@ a.btn {
    close action remain reachable. The generic `.modal-body` limit is not sufficient here:
    its 74vh plus the header can exceed a short viewport. */
 .review-modal {
+  --vt-dialog-min-height: 120px;
   display: flex;
   flex-direction: column;
   max-height: calc(100dvh - 96px);
@@ -8092,6 +8108,21 @@ a.btn {
   gap: 9px;
   flex-wrap: wrap;
 }
+/* Free-text-only request_input: give the answer textarea full width and vertical room,
+   with Dismiss, Chat about it, Remind me later, and Send answer cleanly below it. */
+.review-input-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.review-input-composer .answer-box {
+  flex: none;
+  width: 100%;
+  min-width: 0;
+  min-height: 98px;
+  line-height: 1.48;
+  box-sizing: border-box;
+}
 .note-input,
 .answer-box {
   flex: 1;
@@ -8155,6 +8186,7 @@ a.btn {
 .inbox-file-preview img { display: block; max-width: 100%; margin: auto; }
 .inbox-file-preview article { max-width: 90ch; margin: auto; }
 .attention-inbox {
+  --vt-dialog-min-height: 160px;
   display: flex;
   flex-direction: column;
   max-height: calc(100dvh - 96px);
@@ -8198,7 +8230,8 @@ a.btn {
   border-left: 3px solid var(--attention);
 }
 .inbox-parked,
-.inbox-launch-failure {
+.inbox-launch-failure,
+.inbox-overflow {
   border-left: 3px solid var(--danger);
 }
 /* A Did not start row's actions sit under its sentences, like the tile they come from. */
@@ -8545,6 +8578,44 @@ a.btn {
   width: min(1080px, 100%);
   height: calc(100dvh - 96px);
 }
+/* Reserve bottom clearance while live voice transcription or visible voice confirmation cards
+   are hosted inside a participating dialog (`Overlay` with `showVoiceTranscript`), so the
+   centered capsule, corner card, and confirmation stack sit in the bottom gutter below the dialog
+   and never cover Submit, Send answer, Dismiss, or Up next. */
+.modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript, > [data-voice-transcript-host="true"] > .voice-card-stack .voice-card:not([hidden])) {
+  --vt-inbox-top: var(--vt-inbox-top-inset, 48px);
+  --vt-inbox-bottom: max(48px, var(--vt-inbox-clearance, 96px));
+  padding-top: var(--vt-inbox-top);
+  padding-bottom: var(--vt-inbox-bottom);
+}
+[data-voice-transcript-host="true"]:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) {
+  max-height: calc(100dvh - var(--vt-inbox-top, 48px) - var(--vt-inbox-bottom, 48px));
+}
+[data-voice-transcript-host="true"].is-split:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) {
+  height: calc(100dvh - var(--vt-inbox-top, 48px) - var(--vt-inbox-bottom, 48px));
+}
+@media (max-height: 300px) {
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .modal-head {
+    padding-block: 6px;
+  }
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .inbox-split-tabs {
+    padding-top: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .inbox-split-tab {
+    flex: none;
+    padding: 4px 8px;
+  }
+}
+@media (max-width: 480px) and (max-height: 300px) {
+  .modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript, > [data-voice-transcript-host="true"] > .voice-card-stack .voice-card:not([hidden])) {
+    padding-inline: 8px;
+  }
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .modal-head .dim {
+    display: none;
+  }
+}
 .inbox-split-notice {
   flex: 0 0 auto;
   display: flex;
@@ -8841,6 +8912,10 @@ a.btn {
   border-radius: 8px;
   cursor: pointer;
 }
+.decision-option.is-picked {
+  border-color: color-mix(in oklab, var(--attention) 55%, var(--border));
+  background: color-mix(in oklab, var(--attention) 8%, var(--bg-2));
+}
 .decision-option.decision-foreman-pick {
   border-color: color-mix(in oklab, var(--foreman) 45%, var(--border));
   background: color-mix(in oklab, var(--foreman) 7%, var(--bg-2));
@@ -8874,26 +8949,105 @@ a.btn {
   color: var(--muted);
   line-height: 1.4;
 }
+.decision-freeform {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+.decision-freeform-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.decision-freeform-label {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--fg);
+  cursor: pointer;
+}
+.decision-freeform-role {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--panel);
+}
+.decision-freeform-role.is-direct {
+  color: var(--attention);
+  border-color: color-mix(in oklab, var(--attention) 50%, var(--border));
+  background: color-mix(in oklab, var(--attention) 11%, var(--bg-2));
+}
+.decision-freeform-role.is-context {
+  color: var(--idle);
+  border-color: color-mix(in oklab, var(--idle) 45%, var(--border));
+  background: color-mix(in oklab, var(--idle) 10%, var(--bg-2));
+}
+.decision-freeform-role.is-chat {
+  color: var(--working);
+  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
+  background: color-mix(in oklab, var(--working) 10%, var(--bg-2));
+}
+.decision-freeform-clear {
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.decision-freeform-clear:hover:not(:disabled) {
+  color: var(--fg);
+}
+.decision-freeform-clear:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.decision-freeform-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+/* Several lines tall and resizable: carries either a direct free-form answer or context beside choices. */
 .decision-other,
 .decision-note {
+  width: 100%;
+  box-sizing: border-box;
   font: inherit;
   font-size: 13px;
+  min-height: 72px;
+  resize: vertical;
+  line-height: 1.48;
   color: var(--fg);
-  background: var(--bg-2);
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 7px 10px;
+  padding: 8px 11px;
   outline: none;
 }
-/* Several lines tall and resizable: a note carries instructions, not a one-word answer. */
-.decision-note {
-  min-height: 64px;
-  resize: vertical;
-  line-height: 1.45;
+.decision-other.is-answering {
+  border-color: color-mix(in oklab, var(--attention) 60%, var(--border));
+  background: color-mix(in oklab, var(--attention) 4%, var(--bg));
 }
 .decision-other:focus,
 .decision-note:focus {
-  border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
+  border-color: color-mix(in oklab, var(--attention) 55%, var(--border));
+}
+.decision-other:focus-visible,
+.decision-note:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
 }
 .decisions-actions {
   display: flex;
@@ -9485,8 +9639,21 @@ a.btn {
   padding: 0;
   font-size: inherit;
 }
-.markdown a {
+.markdown a,
+.inline-ext-link {
   color: var(--working);
+}
+.inline-ext-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.inline-ext-link:hover,
+.inline-ext-link:focus-visible {
+  text-decoration-thickness: 1.5px;
+}
+.agent-report-title-links {
+  margin: 0 0 8px;
+  font-weight: 600;
 }
 /* A path the agent typed as prose, marked up as a link into this session's checkout
    (`rehypeWorkspacePaths`). It keeps the colour of whatever it sits in - body text, or the
@@ -15460,6 +15627,10 @@ select:not([multiple]) option:focus-visible {
   color: var(--attention);
   white-space: normal;
 }
+.report-task-notice.is-source-close {
+  color: var(--attention);
+  white-space: normal;
+}
 /* The path is the flexible one on this line, so it absorbs the remainder and ellipsises
    rather than squeezing the label chips. */
 .report-line-sub .report-sub {
@@ -19515,6 +19686,27 @@ select.ensemble-judge-persona {
   margin: 0;
   font-size: 12px;
   color: var(--muted);
+}
+/* Why a resident's live run has no connectors, or why its last turn did not fit, with the fix:
+   under Copilot's supervision line, and under any other live run's status. */
+.resident-context-notice {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklab, var(--attention) 40%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--attention) 7%, transparent);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.resident-context-notice-kind {
+  margin-right: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--attention);
 }
 .resident-override-markers {
   display: flex;
@@ -23804,8 +23996,12 @@ button.wf-carried.is-link:focus-visible {
 }
 /* Display stacks two panels in one category, and a category may grow a second any time.
    Sections are peers, so they get the same air between them as a group label gets. */
+.display-subpanel[hidden] {
+  display: none;
+}
 .settings-pane > .settings-section + .settings-section,
-#setup-view-checks > .settings-section + .settings-section {
+#setup-view-checks > .settings-section + .settings-section,
+.display-subpanel > .settings-section + .settings-section {
   margin-top: 26px;
 }
 /* A measure, not the whole page. These panels are label-left/control-right rows, and the
@@ -23813,8 +24009,192 @@ button.wf-carried.is-link:focus-visible {
    sentence it answers. Task sources opts out - it is master-detail, and the room IS the
    reason it moved off the modal. */
 .settings-pane > .settings-section,
-#setup-view-checks > .settings-section {
+#setup-view-checks > .settings-section,
+.settings-pane > .display-hub,
+.settings-pane > .display-drill {
   max-width: 900px;
+}
+.display-hub-intro {
+  margin: 0 0 14px;
+}
+.display-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.display-hub-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  font: inherit;
+  text-align: left;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease,
+    transform 0.14s ease;
+}
+.display-hub-card:hover {
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: var(--panel-2);
+  transform: translateY(-1px);
+}
+.display-hub-card:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 2px;
+}
+.display-hub-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.display-hub-card-copy {
+  min-width: 0;
+}
+.display-hub-card-copy h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--fg);
+}
+.display-hub-card-copy p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.display-hub-card-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--working);
+  font-size: 14px;
+}
+.display-hub-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+.display-hub-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.display-hub-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--fg);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.display-hub-swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.display-hub-open {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--working);
+  white-space: nowrap;
+}
+.display-drill-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.display-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.display-back-btn:hover {
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: var(--panel-2);
+}
+.display-back-btn:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 2px;
+}
+.display-sibling-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: auto;
+}
+.display-sibling-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--muted);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.display-sibling-tab:hover {
+  color: var(--fg);
+}
+.display-sibling-tab.is-active {
+  color: var(--fg);
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: color-mix(in oklab, var(--working) 16%, var(--panel-2));
+  font-weight: 600;
+}
+.display-sibling-tab:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 2px;
+}
+@media (max-width: 720px) {
+  .display-hub-grid {
+    grid-template-columns: 1fr;
+  }
+  .display-sibling-nav {
+    margin-left: 0;
+  }
 }
 .settings-pane > .ts-panel {
   max-width: none;
@@ -24176,7 +24556,31 @@ button.wf-carried.is-link:focus-visible {
   font-size: 11px;
 }
 /* Settings > Voice > Names & routing > Custom words (`voice-custom-words`): the list reuses the
-   roster table, with an inline editor, the import and export text and the Try a word box below. */
+   roster table, with a top toolbar, inline editor, import/export box and Try a word card below. */
+.voice-custom-words-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+.voice-custom-words-heading-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.voice-custom-words-heading-row .settings-group-label {
+  margin: 0;
+}
+.voice-custom-words-count {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+.voice-custom-words-toolbar-actions {
+  margin-top: 0;
+}
 .voice-custom-words-table td:nth-child(2) {
   overflow-wrap: anywhere;
 }
@@ -24222,8 +24626,20 @@ button.wf-carried.is-link:focus-visible {
   gap: 6px;
   margin-top: 8px;
 }
+.voice-custom-words-try-box {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel);
+  display: grid;
+  gap: 8px;
+}
 .voice-custom-words-try {
-  margin-top: 12px;
+  margin-top: 0;
+}
+.voice-custom-words-result {
+  margin: 0;
 }
 .voice-custom-words-result output {
   font-weight: 600;
@@ -30603,6 +31019,9 @@ button.sc-row:focus-visible {
 .line-bl-notice.is-trust {
   color: var(--attention);
 }
+.line-bl-notice.is-source-close {
+  color: var(--attention);
+}
 .line-bl-notice .backlog-task-notice-copy {
   flex: 1;
   min-width: 0;
@@ -36016,6 +36435,32 @@ span.line-run-prov {
 .tile-blocker-waiting {
   color: var(--muted);
 }
+/* A context notice on a card: why its last turn was refused as too long, or why it started
+   without its connectors. Clamped to three lines; the tooltip holds the whole explanation. */
+.tile-context {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--fg);
+  min-width: 0;
+}
+.tile-context-kind {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--danger);
+}
+.tile-context-message {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 .tile-blocker-link {
   position: relative;
   z-index: 1;
@@ -39894,6 +40339,7 @@ body.foreman-sidecar-open .modal-backdrop {
   margin: 0;
   font: 13px/1.45 var(--sans);
   color: var(--fg);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 /* A note is instructions, so its line breaks are kept as typed. */
@@ -43009,6 +43455,23 @@ body.foreman-sidecar-open .modal-backdrop {
 .compose-notice .cn-glyph {
   color: var(--dim);
 }
+/* A turn refused as too long for the model: the reason the next turn will be refused too. */
+.compose-notice-context {
+  align-items: baseline;
+  flex-wrap: nowrap;
+  color: var(--fg);
+  border-top: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  background: color-mix(in oklab, var(--danger) 6%, transparent);
+  line-height: 1.4;
+}
+.compose-notice-kind {
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--danger);
+}
 .compose-notice .cn-link {
   color: var(--working);
   text-decoration: none;
@@ -45385,6 +45848,8 @@ body.foreman-sidecar-open .modal-backdrop {
 .resident-compaction-layers { display: block; margin-top: 3px; }
 .resident-loop-error { color: var(--danger); flex-basis: 100%; font-size: 12px; }
 .resident-live-run { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px; border-bottom: 1px solid var(--border); }
+/* A context notice takes a line of its own under the run's status and controls. */
+.resident-live-run .resident-context-notice { flex: 1 1 100%; margin: 0; }
 .resident-card-loop { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .resident-card-loop-menu { display: inline-flex; flex: none; }
 /* The dock card's loop facts: the short ones as tags, a reason as its sentence, compaction as
@@ -45727,6 +46192,9 @@ body.foreman-sidecar-open .modal-backdrop {
   line-height: 1.4;
   color: var(--dim);
   overflow-wrap: anywhere;
+}
+.bl-hib-card .bl-excerpt {
+  padding-right: 0;
 }
 .bl-excerpt-where {
   font-size: 9.5px;
@@ -46402,6 +46870,8 @@ button.vi { cursor: pointer; }
 .app > .vi-status-line { margin-top: auto; width: 100%; container: voice-status / inline-size; }
 .vi-conversation { color: var(--fg); background: color-mix(in oklab, var(--idle) 9%, var(--panel)); }
 .vi-conversation strong { color: var(--idle); }
+.vi-conversation:has(.vi-pause-disclosure) { flex-wrap: wrap; height: auto; min-height: 26px; padding-block: 2px; }
+.vi-conversation .vi-pause-disclosure { margin-left: auto; white-space: normal; color: var(--muted); font-weight: 400; }
 .vi-conversation > span { overflow: hidden; text-overflow: ellipsis; }
 .vi-conversation .vi-action { margin-left: 8px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); font: inherit; color: var(--fg); cursor: pointer; }
 .vi-conversation .vi-action:hover { text-decoration: underline; }
@@ -46557,6 +47027,13 @@ button.vi { cursor: pointer; }
 .vp-heard .rh-scroll { max-height: 260px; overflow: auto; }
 .vp-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
 /* Recently heard needs the room: its words-heard column must not be squeezed. */
+.vp-setup { align-self: flex-start; overflow-wrap: anywhere; }
+.vp-setup h2 { margin: 0; font-size: 15px; color: var(--fg-strong); }
+.vp-setup .vp-coach, .vp-preferences { display: grid; justify-items: start; gap: 6px; padding: 16px; }
+.vp-setup .vp-coach p, .vp-preferences p { margin: 0; line-height: 1.5; }
+.vp-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.vp-requirement { font: 600 11px var(--mono); color: var(--working); }
+.vp-preferences { border-block: 1px solid var(--border-soft); color: var(--muted); }
 .vp-stage.is-heard-step { width: min(940px, 100%); }
 /* A note the operator must not miss: bold, in the skin's attention colour (each skin tunes it for text contrast). */
 .vp-loud { margin: 0; padding: 10px 14px; border-radius: 10px; border: 2px solid var(--attention); background: color-mix(in oklab, var(--attention) 8%, var(--panel)); color: var(--fg); font-size: 14px; line-height: 1.45; }
@@ -46594,20 +47071,26 @@ button.vi { cursor: pointer; }
 .voice-settings .kb-capture { min-width: 66px; }
 .voice-settings .kb-row-desc:empty { display: none; }
 
-.voice-spoken-replies .kb-row, .voice-spoken-replies .kb-row-controls { flex-wrap: wrap; }
-.voice-spoken-replies .kb-row-controls { min-width: 0; max-width: 100%; }
+.voice-spoken-replies .kb-row, .voice-spoken-replies .kb-row-controls,
+.voice-names-routing .kb-row, .voice-names-routing .kb-row-controls { flex-wrap: wrap; }
+.voice-spoken-replies .kb-row-controls,
+.voice-names-routing .kb-row-controls { min-width: 0; max-width: 100%; }
 .voice-speech-speed input { width: 140px; accent-color: var(--select); }
 .voice-speech-speed span { min-width: 11ch; font-size: 12px; font-variant-numeric: tabular-nums; }
 /* The picker's status line takes its own line under the label and the menu. */
 .voice-picker-row { row-gap: 4px; }
 .voice-picker-row [role="status"] { flex-basis: 100%; margin: 0; }
-.voice-spoken-replies .kb-row-text { flex: 1 1 220px; }
-.voice-spoken-replies .settings-select { max-width: 100%; min-width: 0; }
+.voice-spoken-replies .kb-row-text,
+.voice-names-routing .kb-row-text { flex: 1 1 220px; }
+.voice-spoken-replies .settings-select,
+.voice-names-routing .settings-select { max-width: 100%; min-width: 0; }
 .voice-spoken-replies .voice-model-progress { flex: 1 1 180px; }
 .voice-spoken-replies .settings-hint { margin: 4px 10px 8px; }
-.voice-spoken-replies .settings-group-label { margin: 0 10px 4px; }
-/* Spoken replies shows one section at a time. Its section tabs are pills, so they read as a
-   second level under the Voice tab strip rather than as a second strip of the same kind. */
+.voice-spoken-replies .settings-group-label,
+.voice-names-routing .settings-group-label { margin: 0 10px 4px; }
+.voice-names-routing .voice-custom-words-heading-row .settings-group-label { margin: 0; }
+/* Spoken replies and Names & routing each show one section at a time. Their section tabs are pills,
+   so they read as a second level under the Voice tab strip rather than as a second strip of the same kind. */
 .spoken-replies-sections {
   display: flex;
   flex-wrap: wrap;
@@ -46616,6 +47099,9 @@ button.vi { cursor: pointer; }
   margin: 0 10px;
 }
 .spoken-replies-section {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 5px 11px;
   font: inherit;
   font-size: 12px;
@@ -46634,6 +47120,22 @@ button.vi { cursor: pointer; }
   border-color: color-mix(in oklab, var(--working) 55%, var(--border));
   background: color-mix(in oklab, var(--working) 16%, var(--panel-2));
 }
+.voice-section-badge {
+  font: 600 10.5px var(--mono);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.voice-section-badge.is-ok {
+  background: color-mix(in oklab, var(--idle) 16%, var(--panel));
+  color: var(--idle);
+}
+.voice-section-badge.is-warn {
+  background: color-mix(in oklab, var(--attention) 18%, var(--panel));
+  color: var(--attention);
+}
 .spoken-replies-lede {
   margin: 8px 10px 10px;
   font-size: 11.5px;
@@ -46644,6 +47146,92 @@ button.vi { cursor: pointer; }
    instead of sitting tight under the row before it. */
 .spoken-replies-subgroup { margin-top: 14px; }
 .spoken-replies-panel > .spoken-replies-subgroup:nth-child(2) { margin-top: 0; }
+
+/* Names & routing: compact cross-link to Decision model, roster summary bar, and inset panels. */
+.voice-names-routing .voice-routing-line {
+  margin: 0 10px 8px;
+}
+.voice-routing-opt-in {
+  margin: 0 10px 8px;
+}
+.voice-routing-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 6px 10px 0;
+  padding: 8px 11px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--muted);
+}
+.voice-routing-callout.is-warn {
+  border-color: color-mix(in oklab, var(--attention) 42%, var(--border-soft));
+  color: var(--fg);
+}
+.voice-routing-callout-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.voice-routing-callout-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dim);
+}
+.voice-routing-callout-dot.is-ok {
+  background: var(--idle);
+}
+.voice-routing-callout-dot.is-warn {
+  background: var(--attention);
+}
+.voice-names-routing .voice-roster,
+.voice-names-routing .voice-custom-words {
+  margin: 0 10px;
+}
+.voice-names-routing .voice-roster .settings-group-label {
+  margin: 0 0 6px;
+}
+.voice-roster-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0 0 10px;
+  padding: 8px 11px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.voice-roster-summary-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.voice-roster-summary-chips strong {
+  color: var(--fg);
+  font-weight: 620;
+}
+.voice-roster-summary-note {
+  color: var(--dim);
+}
+@container (max-width: 560px) {
+  .voice-names-routing .voice-key-input {
+    width: 100%;
+    flex: 1 1 160px;
+  }
+}
 
 .voice-settings { container-type: inline-size; }
 
@@ -47675,6 +48263,19 @@ button.vi { cursor: pointer; }
   font: 12.5px var(--sans);
 }
 .copilot-notice-dismiss { margin-left: auto; border: 0; background: none; color: var(--muted); font: 12px var(--sans); cursor: pointer; }
+/* The notices and the tip card above the conversation: together capped (below), and
+   scrolled within that, so the conversation and its message box always keep the rest. */
+.copilot-bands {
+  /* Its own height up to the cap: the conversation below is what gives way. */
+  flex: 0 0 auto;
+  min-height: 0;
+  /* At most 45% of the console, and never so tall that the header, a refused turn's notice and
+     the message box below it lose their room (about 190px together). */
+  max-height: min(45%, calc(100% - 190px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.copilot-bands > * { flex: none; }
 .copilot-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .copilot-body > * { flex: 1 1 auto; min-height: 0; }
 /* The embedded conversation: the console's own inset, and no terminal prompt beside its box. */
@@ -47767,6 +48368,35 @@ button.vi { cursor: pointer; }
 }
 .copilot-tip-text { margin: 0; font: 13px/1.45 var(--sans); }
 .copilot-tip-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Why Copilot runs without its connectors, for the whole run: the tip card's band, in the
+   attention tone, with the fix beside it. Not dismissible, so it carries no Dismiss. */
+.copilot-context {
+  flex: none;
+  display: flex;
+  /* The fix's button beside the words on a wide console, under them on a narrow one. */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 0;
+  padding: 10px 14px;
+  border-bottom: 1px solid color-mix(in oklab, var(--attention) 35%, var(--border-soft));
+  background: color-mix(in oklab, var(--attention) 8%, transparent);
+}
+.copilot-context-text {
+  flex: 1 1 420px;
+  min-width: 0;
+  margin: 0;
+  font: 13px/1.45 var(--sans);
+  overflow-wrap: anywhere;
+}
+.copilot-context-kind {
+  margin-right: 6px;
+  font: 700 10px var(--sans);
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--attention);
+}
+.copilot-context-actions { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
 .copilot-menu-group { display: flex; flex-direction: column; border-top: 1px solid var(--border-soft); }
 .copilot-menu-group > button {
   padding: 6px 10px 6px 18px;
@@ -47836,7 +48466,8 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 
 /* Copilot on its fallback model (Phase 5): the model chip turns amber, as the resident fallback chip
    does, and the closed tab names the fallback model. A paused Copilot says so on its tab. */
-.copilot-chip-fallback {
+.copilot-chip-fallback,
+.copilot-chip-context {
   border-color: color-mix(in oklab, var(--attention) 55%, transparent);
   color: var(--attention);
   font-weight: 600;
@@ -47880,3 +48511,158 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .wt-sweep-ask p { color: var(--muted); font-size: 12px; margin: 0; }
 .wt-sweep-ask p strong { color: var(--fg); }
 .wt-sweep-ask-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+/* Backlog delete confirmation + optional upstream source closure / recovery modal.
+   Horizontal inset stays owned by `.modal` / `.modal-head` / `.modal-body` / `.modal-foot`. */
+.backlog-delete-modal {
+  width: min(560px, calc(100vw - 32px));
+}
+.backlog-delete-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.backlog-delete-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-2);
+  font-size: 12.5px;
+}
+.backlog-delete-meta dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+.backlog-delete-meta dd {
+  margin: 0;
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backlog-delete-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.backlog-delete-callout > strong,
+.backlog-delete-callout > p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.backlog-delete-callout-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.backlog-delete-callout.is-error {
+  border-color: color-mix(in oklab, var(--danger) 42%, var(--border));
+  background: color-mix(in oklab, var(--danger) 8%, var(--panel));
+  color: var(--fg);
+}
+.backlog-delete-callout.is-error strong {
+  color: var(--danger-bright);
+}
+.backlog-delete-callout.is-warn {
+  border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
+  background: color-mix(in oklab, var(--attention) 9%, var(--panel));
+  color: var(--fg);
+}
+.backlog-delete-callout.is-warn strong {
+  color: var(--attention);
+}
+.backlog-delete-callout.is-info {
+  border-color: color-mix(in oklab, var(--working) 35%, var(--border));
+  background: color-mix(in oklab, var(--working) 7%, var(--panel));
+  color: var(--fg);
+}
+.backlog-delete-steps {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-2);
+  font-size: 12px;
+}
+.backlog-delete-steps > div {
+  display: contents;
+}
+.backlog-delete-steps dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+.backlog-delete-steps dd {
+  margin: 0;
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backlog-delete-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2);
+}
+.backlog-delete-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  cursor: pointer;
+}
+.backlog-delete-checkbox input[type="checkbox"] {
+  margin-top: 2px;
+  flex: none;
+}
+.backlog-delete-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.backlog-delete-reason {
+  min-height: 68px;
+  resize: vertical;
+  font-family: var(--sans);
+}
+.backlog-delete-consequence {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.backlog-delete-consequence strong {
+  color: var(--fg);
+}
+.backlog-delete-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

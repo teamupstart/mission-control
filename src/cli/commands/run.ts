@@ -1,7 +1,7 @@
 import { parseArgs, type FlagSpec } from "../args.ts";
 import { postDaemon, readDaemon, UNREADABLE_ANSWER_PROBLEM } from "../daemon-read.ts";
 import { matchChoice, type Choice } from "../present/choices.ts";
-import { emitJson, usageError } from "../present/output.ts";
+import { appendSentence, emitJson, usageError } from "../present/output.ts";
 import { printable, watchRun } from "../run-watch.ts";
 import type { RunWatchLine } from "../../shared/home-dispatch-run-watch.ts";
 import {
@@ -29,6 +29,7 @@ import {
   type RunStatus,
   type RunTask,
 } from "../../shared/home-dispatch-run.ts";
+import { nothingRunningLine, previewHeading, savedHeading, startedHeading, waitingHeading } from "../../shared/launcher-wording.ts";
 import { PRIORITY_LABELS, TASK_KIND_INFO, TASK_PRIORITIES } from "../../shared/task.ts";
 import { deriveTitle } from "../../shared/title.ts";
 import { TASK_KINDS, type TaskKind, type TaskPriority } from "../../shared/types.ts";
@@ -41,7 +42,7 @@ import type { CliIo, CommandSpec } from "./types.ts";
 // kept here. After creating, it waits for the session to be confirmed running.
 
 const USAGE =
-  "mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]";
+  "mctl run [<prompt> | -f <file> | -] [--shelve] [--depends-on <task>]... [--priority <priority>] [--label <label>]... [--kind <kind>] [--after-work <workflow|none>] [--agent <provider>] [--model <model>] [--effort <effort>] [--repo <name|path>]... [--here] [--persona <name>] [--name <call sign>] [--session <id>] [--dry-run] [--watch] [--json] [--no-color] [--timeout <seconds>]";
 
 const SPECS: readonly FlagSpec[] = [
   { name: "file", short: "f", takesValue: true },
@@ -57,6 +58,7 @@ const SPECS: readonly FlagSpec[] = [
   { name: "persona", takesValue: true },
   { name: "name", takesValue: true },
   { name: "timeout", takesValue: true },
+  { name: "session", takesValue: true },
   { name: "here", takesValue: false },
   { name: "shelve", takesValue: false },
   { name: "dry-run", takesValue: false },
@@ -191,15 +193,14 @@ const namesOf = (list: ReadonlyArray<{ name: string }>): string => list.map((ent
 /** The summary, one setting a line, each marked when nobody chose it. */
 export function summaryLines(plan: RunPlan, task: RunTask | undefined, preview: boolean, prompt: string, notes: RunOutcomeNotes = {}): string[] {
   const where = task?.branch ? `${plan.repo.name} @ ${task.branch}` : plan.repo.name;
-  const called = task?.callSign ? ` as ${task.callSign}` : "";
   const title = task?.title ?? deriveTitle(prompt);
   let heading: string;
   // With dependencies the daemon decides at creation whether the task waits, so a preview does not predict a start.
   const verb = notes.shelved ? "save to the backlog" : plan.dependsOn?.length ? "create" : "start";
-  if (preview) heading = `Preview: would ${verb} "${title}". Nothing was created.`;
-  else if (notes.shelved) heading = `Saved "${title}" to the backlog${called}. Nothing was started`;
-  else if (notes.waitingOn?.length) heading = `Created "${title}"${called}, waiting on ${namesOf(notes.waitingOn)}. It starts when they finish`;
-  else heading = `Started "${title}"${called}`;
+  if (preview) heading = previewHeading(verb, title);
+  else if (notes.shelved) heading = savedHeading(title, task?.callSign);
+  else if (notes.waitingOn?.length) heading = waitingHeading(title, namesOf(notes.waitingOn), task?.callSign);
+  else heading = startedHeading(title, task?.callSign);
   const lines = [heading, `  kind        ${mark(plan.kind)}`, `  repository  ${where}`];
   if (plan.attached?.length) lines.push(`  also in     ${namesOf(plan.attached)}`);
   lines.push(`  after work  ${mark(plan.afterWork)}`, `  provider    ${mark(plan.provider)}`, `  model       ${mark(plan.model)}`, `  effort      ${mark(plan.effort)}`);
@@ -442,6 +443,11 @@ async function runCommand(argv: readonly string[], io: CliIo, session: Submissio
     }
     request.repo = repos.value.path;
     if (repos.value.attached.length > 0) request.attach = repos.value.attached;
+    const sessionId = values.get("session")?.[0]?.trim();
+    if (sessionId !== undefined) {
+      if (sessionId === "") return usageError(io, "run", "--session needs the id of the Claude Code session that is asking", USAGE);
+      request.sessionId = sessionId;
+    }
     if (flags.has("shelve")) request.shelve = true;
     if (dryRun) request.dryRun = true;
 
@@ -464,16 +470,19 @@ async function runCommand(argv: readonly string[], io: CliIo, session: Submissio
       if (!refusal.success) {
         // With no answer the task may exist, and the request has no idempotency key: a retry hint could create a second one.
         if (sent.status === null) session.accepted = true;
-        io.stderr(`mctl run: ${sent.problem}${sent.status === null ? ". The task may have been created; run `mctl ls` to check" : ""}\n`);
+        const problem = sent.status === null
+          ? appendSentence(sent.problem, "The task may have been created; run `mctl ls` to check")
+          : sent.problem;
+        io.stderr(`mctl run: ${problem}\n`);
         return 1;
       }
       const { error, code, fix } = refusal.data;
-      const hint = fix ? `. Fix it with \`mctl trust grant ${shellQuote(request.repo)}\`` : "";
       // A script that asked for JSON gets the refusal as its one object, with the exit code unchanged.
       // Under --watch no task exists to watch, so the watch stream stays empty: the reason is on stderr.
       if (json && !watch) emitJson(io, { outcome: "refused", reason: error, ...(fix ? { fix } : {}) } satisfies RunResult);
-      if (code === "invalid") return usageError(io, "run", `${error}. Nothing was created`, USAGE);
-      io.stderr(`mctl run: ${error}${hint}. Nothing was created\n`);
+      if (code === "invalid") return usageError(io, "run", appendSentence(error, "Nothing was created"), USAGE);
+      const reason = fix ? appendSentence(error, `Fix it with \`mctl trust grant ${shellQuote(request.repo)}\``) : error;
+      io.stderr(`mctl run: ${appendSentence(reason, "Nothing was created")}\n`);
       return 1;
     }
     const answer = RunAnswerSchema.safeParse(sent.body);
@@ -570,7 +579,8 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
         if (body?.feature === "headless-mode") {
           if (wait.watch && json) emitJson(io, { line: "outcome", outcome: "starting", ...(nameOf(task) ? { name: nameOf(task) } : {}), taskId: task.id, reason: reading.problem } satisfies RunWatchLine);
           else if (json) emitJson(io, { outcome: "starting", ...(nameOf(task) ? { name: nameOf(task) } : {}), task, plan } satisfies RunResult);
-          io.stderr(`mctl run: ${reading.problem}. ${nameOf(task) ?? "The task"} was created and keeps starting\n`);
+          const next = `${nameOf(task) ?? "The task"} was created and keeps starting`;
+          io.stderr(`mctl run: ${appendSentence(reading.problem, next)}\n`);
           return 1;
         }
         // Under `--watch --json` stdout is watch lines only, so the loss ends with an outcome line.
@@ -608,7 +618,8 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
     // Under `--watch --json` every stdout line is a watch line, so the failure ends with an outcome line.
     if (wait.watch && json) emitJson(io, { line: "outcome", outcome: "starting", ...(name ? { name } : {}), taskId: task.id, reason: readProblem } satisfies RunWatchLine);
     else if (json) emitJson(io, { outcome: "starting", ...(name ? { name } : {}), task, plan, reason: readProblem } satisfies RunResult);
-    io.stderr(`mctl run: ${readProblem}. ${name ?? "The task"} was created and may still be starting. Check it with \`mctl ls\`\n`);
+    const next = `${name ?? "The task"} was created and may still be starting. Check it with \`mctl ls\``;
+    io.stderr(`mctl run: ${appendSentence(readProblem, next)}\n`);
     return 1;
   }
   const result = (outcome: RunResult["outcome"], extra: Partial<RunResult> = {}): RunResult => ({ outcome, ...(name ? { name } : {}), task, plan, ...extra });
@@ -651,7 +662,7 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
   if (status?.outcome === "refused") {
     const reason = status.reason ?? "the dispatch was refused";
     if (!stopped("refused", reason) && json) emitJson(io, result("refused", { reason }));
-    io.stderr(`mctl run: ${printable(reason)}\n${name ?? "The task"} is ${state}. Nothing is running for it\n`);
+    io.stderr(`mctl run: ${printable(reason)}\n${nothingRunningLine(name, state)}\n`);
     return 1;
   }
   const step = status?.step;

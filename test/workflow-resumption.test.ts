@@ -242,6 +242,7 @@ function harness(
   resumptionIntervalMs?: number,
   cwd = "/repo",
   parkedReminderMs?: number,
+  sourceBase?: string,
 ): Harness {
   const registry = new Registry();
   registry.applyDiscovery([discovered({
@@ -329,6 +330,7 @@ function harness(
       return {
         raw,
         context: fallbackWorkflowContext(raw, null),
+        ...(sourceBase && { repositoryCapture: { checkout: cwd, sourceBase } }),
         boundary: {
           noteKey: binding.noteKey,
           sessionId: binding.sessionId!,
@@ -450,6 +452,66 @@ async function personaFeedbackRun(
   );
   return { ...h, runId, bindingId, agentSessionId, paneId };
 }
+
+test("Local Inspector capture preserves absent recovery policy on recapture and pins fresh opt-ins", async t => {
+  const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
+  const { getInspectorConfig } = await import("../src/server/inspector/config.ts");
+  const { graph, repository } = await import("./helpers/local-inspector-accounting-fixture.ts");
+  const source = repository();
+  const checkout = realpathSync(source.repo);
+  const { getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const policy = getWorkflowPolicy();
+  // The first capture pins consent without a repository claim while Commands is unavailable.
+  setWorkflowPolicy({ ...policy, checksEnabled: false, repoAllowlist: [checkout] });
+  t.after(() => { setWorkflowPolicy(policy); });
+  const local = "local-inspector-opt-in", recovery = "local-inspector-recovery";
+  const previousLocal = featureEnabled(local), previousRecovery = featureEnabled(recovery);
+  applyFeatureFlagIntent({ kind: "flag", id: local, enabled: true });
+  const previous = getInspectorConfig();
+  t.after(() => {
+    setInspectorConfig({ enabled: previous.enabled, localReview: previous.localReview });
+    applyFeatureFlagIntent({ kind: "flag", id: local, enabled: previousLocal });
+    applyFeatureFlagIntent({ kind: "flag", id: recovery, enabled: previousRecovery });
+  });
+  setInspectorConfig({ enabled: true, localReview: true });
+  applyFeatureFlagIntent({ kind: "flag", id: recovery, enabled: false });
+  // Keep the engine stopped so no provider can run between the two captures.
+  async function submit(sessionId: string) {
+    const workflowVersionId = "v-" + sessionId;
+    seedVersion(workflowVersionId, graph, { kind: "none" }, {
+      triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 5,
+    }, "manual");
+    const h = harness(sessionId, undefined, checkout, undefined, source.base);
+    h.head.sha = source.head;
+    t.after(() => h.manager.stop());
+    const binding = h.manager.createBinding({ workflowVersionId, sessionId });
+    assert.ok(binding.ok);
+    const result = await h.manager.submit(binding.value.id, { requestId: "first" });
+    assert.ok(result.ok, JSON.stringify(result));
+    const { run, submission } = result.value;
+    const evidence = () => WorkflowContextSnapshotSchema.parse(h.store.getSubmission(submission.id)!.context).evidence;
+    assert.equal(evidence().localInspectorEnabled, true);
+    return { ...h, run, submission, evidence };
+  }
+  const baseline = await submit("baseline-local-review");
+  assert.equal(baseline.evidence().localInspectorPolicy, undefined);
+  // Reproduce a retryable capture failure after saving the initial context.
+  baseline.store.setSubmissionState(baseline.submission.id, "failed");
+  baseline.store.setRunState(baseline.run.id, "blocked", "capture_error", { code: "ENOSPC", error: "Disk full" });
+  applyFeatureFlagIntent({ kind: "flag", id: recovery, enabled: true });
+  setWorkflowPolicy({ ...policy, checksEnabled: true, repoAllowlist: [checkout] });
+  const retry = await baseline.manager.resubmit(baseline.run.id, {
+    requestId: "capture-retry", captureSubmissionId: baseline.submission.id,
+  });
+  assert.ok(retry.ok, JSON.stringify(retry));
+  assert.equal(retry.value.submission.id, baseline.submission.id);
+  assert.ok(baseline.store.listEvents(baseline.run.id).some(event => event.kind === "capture_resumed"));
+  assert.equal(baseline.evidence().localInspectorPolicy, undefined);
+  const fresh = await submit("fresh-local-review");
+  assert.equal(fresh.evidence().localInspectorPolicy, "automatic-v1");
+  const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
+  await WorkflowRepositoryArtifactService.forRoot(fresh.store).settled();
+});
 
 test("replaying a superseded failed capture leaves the latest low-space submission blocked and preserves staged and reserved evidence", async t => {
   const checkout = realpathSync(tempDir("superseded-capture-"));

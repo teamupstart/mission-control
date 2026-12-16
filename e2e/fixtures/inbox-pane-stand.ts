@@ -29,11 +29,18 @@ input{background:#16181d;color:inherit;border:0;border-bottom:1px solid #3a4050;
 span,div{white-space:pre-wrap}
 </style><div id="pane" aria-label="Mission Control inbox"></div>`;
 
-export async function stand(page: Page, daemon: DaemonHandle, SESSION = DEFAULT_SESSION): Promise<{ ctl: InboxController; render: () => Promise<void>; holdPolls: () => void }> {
+export async function stand(
+  page: Page,
+  daemon: DaemonHandle,
+  SESSION = DEFAULT_SESSION,
+  options: { followTasks?: boolean } = {},
+): Promise<{ ctl: InboxController; render: () => Promise<void>; holdPolls: () => void; transcriptReads: () => number }> {
+  // With `followTasks` the pane reads the daemon's real transcript route; otherwise a followed task answers 404.
+  let reads = 0;
   // Scheduled inbox reads can be held, so a spec that changes the run elsewhere decides when the pane reads again.
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let held = false;
-  const { createInboxController, drawInbox, fetchInbox, fetchResidents, inboxNodes, postAnswer, postResidentAction, postSend, postWorkflowFix, registerSession } = await loadModv2Inbox();
+  const { createInboxController, drawInbox, fetchInbox, fetchResidents, fetchTranscript, inboxNodes, postAnswer, postResidentAction, postSend, postWorkflowFix, registerSession } = await loadModv2Inbox();
   await page.setContent(PAGE);
   const handlers = new Map<number, () => unknown>();
   const typed = new Map<number, (v: string) => void>();
@@ -57,7 +64,12 @@ export async function stand(page: Page, daemon: DaemonHandle, SESSION = DEFAULT_
     } as never),
     inbox: () => fetchInbox(host as never, { repoRoot: null, sessionId: SESSION }),
     residents: () => fetchResidents(host as never, { repoRoot: null, sessionId: SESSION }),
-    transcript: async () => ({ kind: "error", status: 404 }),
+    transcript: options.followTasks
+      ? (taskId, since) => {
+        reads += 1;
+        return fetchTranscript(host as never, { taskId, sessionId: SESSION, since });
+      }
+      : async () => ({ kind: "error", status: 404 }),
     launchContext: async () => ({ kind: "error", status: 404 }),
     send: (taskId, text) => postSend(host as never, taskId, { sessionId: SESSION, text }),
     answer: (request) => postAnswer(host as never, { ...request, ...caller }),
@@ -159,5 +171,5 @@ export async function stand(page: Page, daemon: DaemonHandle, SESSION = DEFAULT_
   };
   // The pane polls the daemon while shown: stop when the spec's page goes away, so no read outlives it.
   page.on("close", holdPolls);
-  return { ctl, render, holdPolls };
+  return { ctl, render, holdPolls, transcriptReads: () => reads };
 }

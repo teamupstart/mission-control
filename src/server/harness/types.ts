@@ -53,6 +53,13 @@ export interface RuntimeMetaRead {
   modelId: string | null;
   /** Tokens occupying the context window (input + cache), excludes output. */
   contextTokens: number | null;
+  /**
+   * The newest response's own output tokens, which the conversation's next request carries
+   * beside `contextTokens`: a resume reckons from both (`resumedRequestSize`). Absent where the
+   * harness reports none, and where `contextTokens` already includes it (Codex's
+   * `last_token_usage.total_tokens`).
+   */
+  responseTokens?: number;
   contextWindow: number | null;
   /** 0-100, rounded; null when tokens/window couldn't be determined. */
   contextPct: number | null;
@@ -944,8 +951,45 @@ export interface ScriptedAgentLaunch {
   runtime: { command: string; env: Record<string, string | undefined> };
 }
 
+/**
+ * What a resident's start does when its first request would not fit its model's context window
+ * (`docs/residents.md#when-a-launch-would-not-fit`). Decided by the resident launch layer from the
+ * run (`residentContextPreflightForTask`), never by the driver.
+ *
+ * - `mission-only`: a system resident starts again with Mission Control's own server alone, for
+ *   this start, and reports why (`context_notice`). Refused if it does not fit even then.
+ * - `refuse`: the start is refused with the measurement in plain words.
+ */
+export interface SdkContextPreflight {
+  onOverflow: "mission-only" | "refuse";
+  /** Where the operator fixes it, for the words the driver reports. */
+  place: import("@shared/context-fit.ts").ContextFixPlace;
+  /**
+   * On a resume, the size of the last request the harness recorded for the conversation, from its
+   * own transcript; for the documented estimate a driver falls back to when it cannot measure.
+   */
+  resumedRequestTokens?: number | null;
+  /** The fixed part that last request was sent with, as its start recorded it, or null. */
+  resumedFixedTokens?: number | null;
+  /**
+   * On a resume of a conversation with an answered turn, whose transcript could not be found or
+   * read: its size is unknown, not empty (`ContextFit.conversationUnread`).
+   */
+  resumedUnreadable?: true;
+  /**
+   * On a restore of an interrupted turn, the continuation Mission Control sends as the resumed
+   * conversation's next turn (`RESTART_CONTINUATION_PROMPT`): part of the first request.
+   */
+  continuationPrompt?: string;
+}
+
 export interface SdkLaunchOptions {
   childOwner?: SdkChildOwner;
+  /**
+   * Measure the first request against the model's window before any turn, on launch and on every
+   * resume, on a harness that declares `contextReport`. Absent for every non-resident session.
+   */
+  contextPreflight?: SdkContextPreflight;
   /** Run this scripted player instead of the harness binary. Only a voice practice task sets it. */
   scriptedAgent?: ScriptedAgentLaunch;
   /** Launch-only. Never persist or project the resolved values. */
@@ -1137,6 +1181,11 @@ export interface SdkSessionHandle {
   /** Native resident backstop actually configured at launch; persisted for the next resume. */
   readonly residentCompactionTokenLimit?: number;
   /**
+   * What the start preflight measured or estimated as sent before any conversation, on a harness
+   * that measures itself; persisted so the next resume can tell the conversation from it.
+   */
+  readonly contextFixedTokens?: number;
+  /**
    * The process whose lifetime owns this driver, for read-only crash recovery. An
    * in-process driver names the daemon; a subprocess driver names its current child.
    * Missing/null is unknown, never absence. This is not a signal or eviction target.
@@ -1315,7 +1364,23 @@ export interface SdkUsage {
  */
 export type SdkTurnFailure =
   | { kind: "capacity"; message: string }
-  | { kind: "exhausted"; message: string };
+  | { kind: "exhausted"; message: string }
+  /**
+   * The provider refused the request as larger than the model's context window. `message` is
+   * Mission Control's plain explanation (`turnOverflowMessage`), never the provider's bare words,
+   * on every such turn: Claude Code explains only the first one and says just "Prompt is too long"
+   * after it. Not retried and never a fallback move; the registry shows it on the card and in the
+   * inbox, and a resident's loop pauses on it.
+   */
+  | { kind: "context_overflow"; message: string }
+  /**
+   * The turn ended in an error none of the kinds above names: a provider or harness error nobody
+   * retries. It shows nothing about the request's size, so it never clears a turn notice nor
+   * resumes a loop paused for an overflow, which only a turn that ended cleanly does. `message` is
+   * the harness's sentence for it. Any other consumer treats it as it treated the turn before this
+   * kind existed, as an ordinary end (`ResidentFallback`).
+   */
+  | { kind: "failed"; message: string };
 
 /**
  * What a driver tells the daemon about its session.
@@ -1365,6 +1430,11 @@ export type SdkEvent =
     }
   | { kind: "state"; state: "working" | "idle"; activity: string | null }
   | { kind: "permission_mode_fallback"; message: string }
+  /**
+   * What the start preflight decided, on every start and resume of a session that has one: a
+   * notice when it started without some of what it was launched with, null when it started whole.
+   */
+  | { kind: "context_notice"; notice: import("@shared/types.ts").SessionContextNotice | null }
   /** The active mode reported by an embedded driver, independent of the saved preference. */
   | { kind: "permission_mode"; mode: PermissionMode | null }
   /**

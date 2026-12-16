@@ -15,7 +15,7 @@ struct ConversationAudio {
     private var pitches: [Int] = []
     private var continuationPitch: (period: Int, frames: Int)?
     private var awaitingConfirmation = false
-    private var reference: [Float] = []
+    private var reference: ArraySlice<Float> = []
     private var startUs: Int64?
     private var stoppedUs: Int64?
     private var waiting: Bool
@@ -74,16 +74,22 @@ struct ConversationAudio {
             let count = min(elapsed, 3520)
             let lower = elapsed - count
             let tail = reference.dropFirst(lower).prefix(count)
-            reference = Array(tail) + Array(repeating: 0, count: count - tail.count) + samples
+            reference = (Array(tail) + Array(repeating: 0, count: count - tail.count) + samples)[...]
             startUs = startedUs - Int64(count) * 1000 / 16
         } else {
-            reference = samples
+            reference = samples[...]
             startUs = startedUs
         }
         waiting = false
     }
 
-    mutating func stopped(at time: Int64) { stoppedUs = time }
+    mutating func stopped(at time: Int64) {
+        stoppedUs = time
+        // Only emitted samples can echo, including across the next part's start.
+        if let startUs {
+            reference = reference.prefix(Int(max(0, time - startUs) * 16 / 1000))
+        }
+    }
 
     mutating func resetPhrase() {
         opening = nil
@@ -115,7 +121,7 @@ struct ConversationAudio {
     // against the actual WAV, so a quiet or inverted copy is still echo. Keep the residual for ASR.
     private func residual(_ samples: [Float], at start: Int) -> [Float] {
         let lower = max(0, start - 3200)
-        let upper = min(start, reference.count - samples.count)
+        let upper = min(start, reference.count - 1)
         guard upper >= lower else { return samples }
         let power = samples.reduce(Float.zero) { $0 + $1 * $1 }
         guard power > 0 else { return samples }
@@ -123,7 +129,8 @@ struct ConversationAudio {
         var offset = lower
         func measure(_ i: Int, stride step: Int) {
             var energy: Float = 0, dot: Float = 0
-            for j in Swift.stride(from: 0, to: samples.count, by: step) {
+            let emitted = min(samples.count, reference.count - i)
+            for j in Swift.stride(from: 0, to: emitted, by: step) {
                 let x = reference[i+j]
                 energy += x*x
                 dot += x*samples[j]
@@ -137,8 +144,12 @@ struct ConversationAudio {
         best = 0
         for i in max(lower, center - 4)...min(upper, center + 4) { measure(i, stride: 1) }
         guard best > power * 0.16 else { return samples }
-        if best > power * 0.87 { return Array(repeating: 0, count: samples.count) }
-        return samples.indices.map { samples[$0] - reference[offset+$0] * gain }
+        let emitted = min(samples.count, reference.count - offset)
+        var result = samples
+        for j in 0..<emitted {
+            result[j] = best > power * 0.87 ? 0 : samples[j] - reference[offset+j] * gain
+        }
+        return result
     }
 
     // WebRTC also fires on percussion, coughs and steady tones. Require a sustained,

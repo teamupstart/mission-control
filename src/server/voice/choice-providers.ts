@@ -125,8 +125,10 @@ export class VoiceChoiceProviders {
       : error instanceof ProviderFailure ? error.resetAt : undefined;
     const reset = reported !== undefined && Number.isFinite(reported) && reported >= now
       ? reported : now + DEFAULT_RESET_MS;
+    // Concurrent forms and pause checks can fail in either order for one credential.
+    const until = auth ? Infinity : Math.max(reset, this.#health.get(key)?.retryAt ?? 0);
     this.#health.delete(key);
-    this.#health.set(key, { provider, retryAt: auth ? Infinity : reset });
+    this.#health.set(key, { provider, retryAt: until });
     if (this.#health.size > MAX_HEALTH_RECORDS) this.#health.delete(this.#health.keys().next().value!);
   }
 

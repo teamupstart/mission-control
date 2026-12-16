@@ -14,6 +14,27 @@ final class ConversationTests: XCTestCase {
         XCTAssertNil(Microphone.qualifiedRoute())
     }
 
+    func testEchoTailUsesOnlySamplesPlayedBeforeStop() {
+        var audio = ConversationAudio(overlap: true)
+        let unplayed = tone(700)
+        let last = Array(tone(200).prefix(160))
+        let reference = Array(repeating: Float.zero, count: 1440) + last + Array(repeating: unplayed, count: 8).flatMap { $0 }
+        audio.playback(reference, startedUs: origin)
+        audio.stopped(at: origin + 100_000)
+
+        // At 220 ms a matching future frame must survive. A 150 ms room delay
+        // puts the last 10 ms of actual playback in the next microphone frame.
+        let silence = tone(0)
+        _ = audio.filter(unplayed, endNs: end(11)) { input in
+            XCTAssertEqual(input, unplayed)
+            return false
+        }
+        _ = audio.filter(last + silence.suffix(160), endNs: end(12)) { input in
+            XCTAssertEqual(input, silence)
+            return false
+        }
+    }
+
     func testPlaybackReferenceAndNearEndOnsetRetainSoftLead() {
         var audio = ConversationAudio(overlap: true)
         let reference = (0..<25).flatMap { tone(220 + Double($0) * 10, 0.03) }

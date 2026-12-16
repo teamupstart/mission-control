@@ -1,6 +1,7 @@
 // Playback admission and endpointing share a physical onset, never a recipient decision.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { deferred } from "./helpers/deferred.ts";
 import { ConversationCapture } from "../src/server/voice/conversation-capture.ts";
 import { turnComplete } from "../src/server/voice/decide.ts";
 import { VoiceChoiceProviders } from "../src/server/voice/choice-providers.ts";
@@ -196,7 +197,39 @@ test("forms and pause checks share provider health without opening a form conver
   assert.equal(requests, 1);
 });
 
-test("a stalled or unhealthy provider leaves local grace", async () => {
+test("a late quota response cannot shorten another request's authentication block", async () => {
+  const quota = deferred();
+  let key = "rejected";
+  let requests = 0;
+  const providers = new VoiceChoiceProviders({
+    decisionSettings: () => ({ preference: "openai", saved: { openai: key }, env: {} }),
+    model: () => null,
+    fetch: async () => {
+      if (++requests === 1) {
+        await quota.promise;
+        return new Response("", { status: 429, headers: { "Retry-After": "0" } });
+      }
+      return new Response("", { status: 401 });
+    },
+  });
+  const signal = new AbortController().signal;
+  const check = () => turnComplete("and", signal, 1000, providers, () => true);
+  const pending = check();
+  const forms = new VoiceFormProviders(providers);
+  await forms.resolve({
+    snapshot: { formId: "dispatch", version: 0, fields: [] }, context: "keep it open", newSpeech: ["keep it open"],
+  }, signal, Date.now() + 1000);
+  assert.equal(requests, 2);
+  quota.resolve();
+  await pending;
+  await check();
+  assert.equal(requests, 2);
+  key = "replacement";
+  await check();
+  assert.equal(requests, 3);
+});
+
+test("an unhealthy provider leaves local grace", async () => {
   let calls = 0;
   const providers = fakeProviders(async () => {
     calls++;
@@ -205,11 +238,29 @@ test("a stalled or unhealthy provider leaves local grace", async () => {
   const signal = new AbortController().signal;
   for (let i = 0; i < 2; i++) assert.equal(await turnComplete("and", signal, 1000, providers, () => true), false);
   assert.equal(calls, 1);
+});
+
+test("the pause deadline returns false while the provider is still pending", async () => {
+  const release = deferred();
+  let started = false;
   const slow = fakeProviders(async () => {
-    await new Promise(resolve => setTimeout(resolve, 50));
+    started = true;
+    await release.promise;
     return Response.json({ answers: [{ name: "q1", type: "choice", choice: "complete", confidence: 1 }] });
   });
-  assert.equal(await turnComplete("and", signal, 10, slow, () => true), false);
+  // Keep the process alive for the unref'ed abort timer and bound a broken implementation.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("pause check waited for the provider")), 1000);
+  });
+  try {
+    const check = turnComplete("and", new AbortController().signal, 10, slow, () => true);
+    assert.equal(await Promise.race([check, timeout]), false);
+    assert.ok(started);
+  } finally {
+    clearTimeout(timer);
+    release.resolve();
+  }
 });
 
 test("only an enabled signed-in runner may check a pause and resumed speech invalidates its reply", async () => {

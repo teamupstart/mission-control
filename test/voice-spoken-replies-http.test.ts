@@ -17,6 +17,7 @@ import { admitWrittenAnswer } from "../src/server/voice/direct-answer-playback.t
 import { toMessage } from "../src/server/harness/claude/transcript.ts";
 import { parseWrittenReply } from "../src/shared/voice-direct-answers.ts";
 import { voiceChoiceProviders } from "../src/server/voice/choice-providers.ts";
+import { SpeechHolds } from "../src/server/voice/speech-holds.ts";
 import { speechModelManager } from "../src/server/voice/models.ts";
 import { NeuralSynthesizer } from "../src/server/voice/synthesizer.ts";
 import { VOICE_TURN_PREFIX } from "../src/shared/voice-delivery.ts";
@@ -37,7 +38,7 @@ import { getVoiceConfig, setVoiceConfig } from "../src/server/voice/config.ts";
 import { featureEnabled } from "../src/server/feature-flags/index.ts";
 import { VOICE_CAPTURE_END_HEADER, VOICE_CAPTURE_START_HEADER, VOICE_CONVERSATION_FLAG, VOICE_FLAG, VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VOICE_SPEECH_START_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
-import { VOICE_INSTANCE_HEADER } from "../src/shared/voice-speech.ts";
+import { VOICE_INSTANCE_HEADER, VOICE_SPEECH_START_LIMIT_MS } from "../src/shared/voice-speech.ts";
 import { type VoiceCard, VoiceUtteranceSchema } from "../src/shared/voice-routing.ts";
 import { SPEAKER_VOICE_IDS, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_SPEECH_NEURAL_VOICES } from "../src/shared/voice-models.ts";
@@ -770,6 +771,35 @@ for (const [reason, accepted] of [["same grant", true], ["before grant", false],
   });
 }
 
+for (const outcome of ["stopped", "finished"] as const) {
+  for (const started of [true, false]) {
+    test(`Always-on retries a ${outcome} receipt after hold release fails (start acknowledged: ${started})`, async t => {
+      const { job, player, report, playback, onsetUs, advance, upload, submitted, store, headers, server } = await automaticPlayback(t);
+      assert.equal((await player.audio(job)).status, 200);
+      if (started) assert.equal((await report({ type: "started", playback })).status, 200);
+      const time = advance(180_000);
+      const receipt = outcome === "stopped"
+        ? { type: "ended", outcome, interruption: { ...playback, onsetUs, stoppedUs: time } }
+        : { type: "ended", outcome, finished: { ...playback, finishedUs: time } };
+      t.mock.method(SpeechHolds.prototype, "save", () => false, { times: 1 });
+      assert.equal((await report(receipt)).status, 503);
+      assert.equal(store.speech.live?.state, "stopping");
+      assert.deepEqual((await player.poll()).speak, { id: job, stop: true });
+      assert.equal((await player.audio(job)).status, 404);
+      assert.equal((await report({ type: "started", playback })).status, 409);
+      assert.equal((await report({ type: "part-ended", part: 1, finished: { ...playback, finishedUs: time } })).status, 409);
+      assert.equal((await report(receipt)).status, 200);
+      assert.equal((await player.poll()).captureRevision, playback.grant);
+      const start = await server.request("/voice/listener/speech?revision=" + playback.grant, { method: "POST", headers,
+        body: JSON.stringify({ phase: "start", speechStartUs: onsetUs }) });
+      assert.deepEqual(await start.json(), { accepted: outcome === "finished" });
+      assert.equal(await upload(), true);
+      assert.equal(await upload(), false);
+      assert.deepEqual(submitted.map(turn => [turn.onsetUs, turn.interruptedJob]), [[onsetUs, outcome === "stopped" ? job : undefined]]);
+    });
+  }
+}
+
 test("Always-on recovers a fetched start from the stop receipt before acknowledgment and delivers once", async t => {
   const { job, player, report, playback, onsetUs, advance, upload, submitted, store } = await automaticPlayback(t);
   const events: Array<[string, number]> = [];
@@ -1130,6 +1160,9 @@ test("Always-on drains a confirmed onset racing the speaker pause before acknowl
   assert.equal(await send(), true);
   assert.equal(await send(), false);
   assert.deepEqual(submitted.map(turn => [turn.onsetUs, turn.interruptedJob]), [[onsetUs, undefined]]);
+  // The upload can finish a full start window before the tap actually pauses.
+  t.mock.timers.tick(VOICE_SPEECH_START_LIMIT_MS + 1);
+  assert.equal(store.speech.live?.state, "ready");
   assert.notEqual((await player.audio(reply.id)).status, 200);
   const next = await player.poll(pause.revision);
   assert.equal(next.speak.id, reply.id);
@@ -1140,6 +1173,8 @@ test("Always-on drains a confirmed onset racing the speaker pause before acknowl
   });
   assert.deepEqual(await stale.json(), { accepted: false });
   assert.equal((await player.audio(reply.id)).status, 200);
+  t.mock.timers.tick(VOICE_SPEECH_START_LIMIT_MS);
+  assert.equal(store.speech.live?.state, "stopping");
 });
 
 for (const beforeGrant of [false, true]) {

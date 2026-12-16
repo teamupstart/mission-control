@@ -913,20 +913,22 @@ export class VoiceStateStore {
 
   /** The overlap receipt never clears another owner's pause, even after daemon recovery. */
   playbackBlocked(job: string, instance: string | undefined, owner: string | undefined) {
-    if (!this.capturePausePending) return false;
+    return this.capturePausePending && !this.overlapPart(job, instance, owner);
+  }
+
+  private overlapPart(job: string, instance: string | undefined, owner: string | undefined, terminal?: "finished" | "stopped") {
     const call = this.automaticCall;
-    return !owner || !this.ownsCapture(owner) || !call?.owns(job) || call.listener !== this.conversationListener() ||
-      !this.manager?.conversationPart(job, instance, call.generation) ||
-      this.captureGrants.entries.size !== 1 || this.captureGrants.entries.get(owner)?.instance !== instance;
+    if (!owner || !this.ownsCapture(owner) || !call?.owns(job) || call.listener !== this.conversationListener() ||
+        this.captureGrants.entries.size !== 1 || this.captureGrants.entries.get(owner)?.instance !== instance) return;
+    return this.manager?.conversationPart(job, instance, call.generation, terminal);
   }
 
   conversationEvent(owner: string | undefined, instance: string | undefined, job: string,
     receipt: { started?: ConversationPlayback; interruption?: ConversationInterruption; finished?: ConversationFinish; partFinish?: ConversationFinish } = {}) {
     const { started, interruption, finished, partFinish } = receipt;
     const call = this.automaticCall;
-    if (!owner || !call || !this.ownsCapture(owner) || !call.owns(job) || call.listener !== this.conversationListener() ||
-        this.captureGrants.entries.get(owner)?.instance !== instance || this.playbackBlocked(job, instance, owner)) return;
-    const part = this.manager?.conversationPart(job, instance, call.generation);
+    if (!owner || !call || !this.capturePausePending) return;
+    const part = this.overlapPart(job, instance, owner, finished ? "finished" : interruption ? "stopped" : undefined);
     if (!part) return;
     if (started) return { started: () => started.part === part && call.start(job, started, this.hostNowUs())
       ? started.startedUs : undefined };
@@ -977,7 +979,7 @@ export class VoiceStateStore {
     const grant = this.callGrant(owner, revision);
     if (!grant || !revision || !grant.call.automatic(revision, onsetUs, grant.issuedUs, this.hostNowUs())) return false;
     if (grant.pendingJob) {
-      this.manager?.waitForTurn(grant.pendingJob, () => grant.call === this.automaticCall && grant.call.open);
+      this.manager?.waitForTurn(grant.pendingJob);
     }
     return true;
   }

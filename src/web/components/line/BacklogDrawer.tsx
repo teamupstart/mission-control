@@ -46,6 +46,7 @@ import {
   EXCERPT_LEAD_ONE_LINE,
   backlogFacetCounts,
   matchesBacklogFilter,
+  matchesHibernatedBacklogFilter,
   taskTextExcerpt,
 } from "../../lib/backlog-filter.ts";
 
@@ -428,8 +429,14 @@ export function BacklogDrawer({
   const shownRows = filtering.active
     ? rows.filter((r) => matchesBacklogFilter({ task: r.task, blocked: r.blockers.length > 0 }, filtering.filter))
     : rows;
+  const shownSleeping = filtering.active
+    ? sleeping.filter((t) => matchesHibernatedBacklogFilter(t, filtering.filter))
+    : sleeping;
   const shownReady = shownRows.filter((r) => r.band === "ready");
   const held = shownRows.filter((r) => r.band !== "ready");
+  const totalCount = rows.length + sleeping.length;
+  const shownCount = shownRows.length + shownSleeping.length;
+  const hasItems = totalCount > 0;
 
   /**
    * The planner's read of the head of the queue, or null when nothing is ready.
@@ -522,24 +529,28 @@ export function BacklogDrawer({
   return (
     <LineDrawer
       stage="backlog"
-      count={filtering.active ? `${shownRows.length} of ${rows.length} shown` : bandCount(rows)}
+      count={filtering.active ? `${shownCount} of ${totalCount} shown` : bandCount(rows)}
       // The strip's own amber rule, to the word: a backlog with items in it and none of them
       // ready is a queue that capacity will never clear, which is the one backlog state that
       // needs a person.
       attention={rows.length > 0 && ready.length === 0 ? "nothing ready" : ""}
       actions={
-        rows.length > 0 ? (
-          <BacklogFilterButtons state={filtering} counts={backlogFacetCounts(subjects, filtering.filter)} />
+        hasItems ? (
+          <BacklogFilterButtons
+            state={filtering}
+            counts={backlogFacetCounts(subjects, filtering.filter)}
+            showFacets={rows.length > 0}
+          />
         ) : null
       }
       notice={
         <>
           {error && <p className="line-drawer-alert" role="alert">{error}</p>}
-          {rows.length > 0 && <BacklogFilterStrip state={filtering} />}
+          {hasItems && <BacklogFilterStrip state={filtering} />}
           <BacklogFilterEmpty
             className="line-bl-hidden"
-            hidden={rows.length - shownRows.length}
-            shown={shownRows.length}
+            hidden={totalCount - shownCount}
+            shown={shownCount}
             onClear={filtering.clear}
           />
         </>
@@ -601,7 +612,7 @@ export function BacklogDrawer({
         </>
       )}
     >
-      <HibernatedSection tasks={sleeping} />
+      <HibernatedSection tasks={shownSleeping} highlight={filtering.filter.query} />
       {rows.length === 0 ? (
         sleeping.length > 0 ? null : <LineDrawerEmpty>
           Nothing is queued. Dispatch files a task here when you shelve it instead of launching

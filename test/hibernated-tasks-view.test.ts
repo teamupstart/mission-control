@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HibernatedSection } from "../src/web/components/HibernatedTasks.tsx";
 import { BacklogColumn } from "../src/web/components/layouts/BacklogColumn.tsx";
+import { BacklogDrawer } from "../src/web/components/line/BacklogDrawer.tsx";
 import { mkTask } from "./helpers/session-fixture.ts";
 
 const record = {
@@ -83,4 +84,54 @@ test("no hibernated task draws nothing, and the Backlog draws the section above 
   const queue = html.indexOf(">Queued</h3>");
   const card = html.indexOf("Queued work");
   assert.ok(hib >= 0 && queue > hib && card > queue, "Hibernated, then the Queued heading, then the queued cards");
+});
+
+test("hibernated cards highlight matching search terms and show a task-text excerpt when needed", () => {
+  const html = renderToStaticMarkup(createElement(HibernatedSection, {
+    tasks: [mkTask({
+      id: "h",
+      title: "Migrate billing webhooks",
+      intent: "Rotate the signing secret before cutover",
+      status: "hibernated",
+      hibernation: {
+        ...record,
+        failure: { reason: "checkout missing", at: 2, launch: null },
+      },
+    })],
+    highlight: "billing stripe signing checkout",
+  }));
+  assert.match(html, /bl-hib-title">Migrate <mark class="bl-hit">billing<\/mark> webhooks</);
+  assert.match(html, /bl-hib-blocker-reason">Needs the staging <mark class="bl-hit">Stripe<\/mark> key</);
+  assert.match(html, /Could not resume: <mark class="bl-hit">checkout<\/mark> missing\./);
+  assert.match(html, /Task text<\/span> .*<mark class="bl-hit">signing<\/mark> secret/);
+});
+
+test("a backlog with only hibernated tasks still shows Search and omits queued-only facets", () => {
+  const sleeping = mkTask({ id: "s", title: "Sleeping work", status: "hibernated", hibernation: record });
+  const columnHtml = renderToStaticMarkup(createElement(BacklogColumn, {
+    tasks: [],
+    hibernated: [sleeping],
+    allTasks: [sleeping],
+    plan: null,
+    onAssignError: () => {},
+    onDragging: () => {},
+    onEdit: () => {},
+  }));
+  assert.match(columnHtml, /aria-label="Search the backlog"/);
+  assert.doesNotMatch(columnHtml, /aria-label="Filter the backlog/);
+
+  const drawerHtml = renderToStaticMarkup(createElement(BacklogDrawer, {
+    tasks: [sleeping],
+    backlogPlan: null,
+    now: Date.now(),
+    autoBacklog: false,
+    autopilot: null,
+    autopilotGate: "launches",
+    onClose: () => {},
+    onEditTask: () => {},
+    onOpenSitrep: () => {},
+    onSetAutoBacklog: async () => true,
+  }));
+  assert.match(drawerHtml, /aria-label="Search the backlog"/);
+  assert.doesNotMatch(drawerHtml, /aria-label="Filter the backlog/);
 });

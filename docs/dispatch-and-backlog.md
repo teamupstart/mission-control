@@ -1010,9 +1010,9 @@ applies. A failed base freeze still provisions nothing and can be retried manual
 
 A task whose agent you [hibernated](sessions.md#hibernate-a-task-and-resume-it-later) leaves the
 board and waits in a **Hibernated** section above the queued cards, in the Board's Backlog column
-and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not backlog work:
-they are never ordered, selected, filtered by the column's own search or taken by the backlog
-autopilot. The column's count includes them, and the fleet filter narrows them like any card.
+and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not queued work:
+they are never ordered, selected, or taken by the backlog autopilot. The column's count includes
+them, and both the fleet filter and the backlog's own search narrow them like any card.
 
 ### Search and filter the backlog
 
@@ -1020,18 +1020,21 @@ The Board's Backlog column and the Line's **Backlog** drawer both carry a search
 **Filter** menu in their header.
 
 - **Search** opens a field that matches every word you type against a task's title, task text,
-  labels, and repository name, ignoring case. Matching words are highlighted in each title.
+  labels, and repository name (plus branch, blocker, and resume-failure details on hibernated
+  tasks), ignoring case. Both queued and hibernated tasks are narrowed by the search, and matching
+  words are highlighted in each title.
   A task whose title lacks a word the search found in its task text shows that text around the
   match, under **Task text**. A match in another field, such as a label past the card's third,
   shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and age
-  line.
+  line on queued rows.
   `Esc` in the field, or the search button again, clears the search and hides the field.
 - **Filter** opens a menu with two groups. **Dependencies** offers **Ready to start** (no unmet
   dependency) and **Blocked** (at least one). **Autopilot** offers **Autopilot on** and
   **Autopilot off**, read from each task's own [autopilot switch](#hold-a-backlog-item-back).
   Values in one group widen the view, the two groups narrow each other, and each row's count is
-  how many tasks it would show with the search and the other group applied. **Ready to start**
-  with **Autopilot on** is the list autopilot schedules from.
+  how many queued tasks it would show with the search and the other group applied. **Ready to start**
+  with **Autopilot on** is the list autopilot schedules from; selecting either group hides
+  hibernated tasks because those facets apply only to queued items.
 
 While anything is filtered, the header count reads `3 of 23`, each active filter shows as a chip
 you can click to remove, and a line says how many tasks are hidden with a **Clear** link. The

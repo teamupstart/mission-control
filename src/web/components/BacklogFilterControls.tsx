@@ -80,9 +80,12 @@ export function backlogShownCount(shown: number, total: number, active: boolean)
 export function BacklogFilterButtons({
   state,
   counts,
+  showFacets = true,
 }: {
   state: BacklogFilterState;
   counts: BacklogFacetCounts;
+  /** False when only hibernated tasks are present and no queued items exist for the facet menu. */
+  showFacets?: boolean;
 }): React.JSX.Element {
   const { filter, setFilter, setSearchOpen } = state;
   const [open, setOpen] = useState(false);
@@ -211,19 +214,21 @@ export function BacklogFilterButtons({
           </svg>
         </button>
       </Tooltip>
-      <Tooltip label="Show only tasks that are ready or blocked, or that autopilot may or may not start">
-        <button
-          ref={trigger}
-          type="button"
-          className={`bl-filter-btn${checked > 0 ? " is-on" : ""}`}
-          aria-label={checked > 0 ? `Filter the backlog, ${checked} active` : "Filter the backlog"}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-        >
-          Filter{checked > 0 && <span className="bl-filter-badge">{checked}</span>}
-        </button>
-      </Tooltip>
+      {(showFacets || checked > 0) && (
+        <Tooltip label="Show only tasks that are ready or blocked, or that autopilot may or may not start">
+          <button
+            ref={trigger}
+            type="button"
+            className={`bl-filter-btn${checked > 0 ? " is-on" : ""}`}
+            aria-label={checked > 0 ? `Filter the backlog, ${checked} active` : "Filter the backlog"}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+          >
+            Filter{checked > 0 && <span className="bl-filter-badge">{checked}</span>}
+          </button>
+        </Tooltip>
+      )}
       {open &&
         at &&
         createPortal(

@@ -107,7 +107,7 @@ test("The detail line is blocked-role only when something failed", () => {
 
 test("A long detail line is cut to the card, not wrapped past it", () => {
   const lines = text(workflowBlock({ ...SLUG, stages: RUNNING }, 40, 44));
-  assert.equal(lines.at(-1), "stage 3 · 2 of 3 reviewers in · waiting…");
+  assert.equal(lines.at(-1), "stage 3 · waiting on design", "counts give way before names");
 });
 
 test("The detail line names a failed stage with no failed member, and a stage not yet started", () => {
@@ -141,4 +141,12 @@ test("Wide characters are measured in cells so later columns stay aligned", () =
   const header = lines[2]!;
   assert.equal(cellWidth(row.slice(0, row.indexOf("○ next"))), cellWidth(header.slice(0, header.indexOf("○ 2"))));
   for (const l of lines) assert.ok(cellWidth(l) <= 40, l);
+});
+
+test("Five parallel reviewers: the detail line gives up its counts before it gives up their names", () => {
+  const five = [m("alpha", "running"), m("bravo", "running"), m("carol", "running"), m("delta", "running"), m("echo", "running")];
+  const line = spansText(stageDetailLine([stage("running", ...five)], 56));
+  assert.equal(line, "stage 1 · waiting on alpha, bravo, carol, delta, echo");
+  const rows = text(workflowBlock({ ...SLUG, stages: [stage("running", ...five)] }, 52, 56));
+  assert.ok(rows.some((l) => l.includes("+2 more ⠹2")), "the overflow row counts the running members it hides");
 });

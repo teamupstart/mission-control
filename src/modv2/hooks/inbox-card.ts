@@ -270,6 +270,14 @@ function kindCounts(members: Members): string {
 }
 
 /**
+ * The first of `candidates` (fullest first) that fits `columns`, else the last one cut to fit. The
+ * counts go before the names do, so a stage with many running members still says who they are.
+ */
+function fitNames(candidates: readonly string[], columns: number): string {
+  return candidates.find((text) => cellWidth(text) <= columns) ?? fit(candidates[candidates.length - 1]!, columns);
+}
+
+/**
  * The line about the current stage. Healthy: how many of its members are done and who is still
  * running (`stage 3 · 2 of 3 reviewers in · waiting on design`). With a failure it names the failed
  * ones in the blocked role (`stage 1 · ╳ lint · 2 of 3 checks passed`).
@@ -283,11 +291,11 @@ export function stageDetailLine(stages: readonly HomeDispatchStage[], columns: n
   const running = members.filter((m) => m.tone === "running").map((m) => shortFailureName(plain(m.name)));
   const counts = members.length > 0 ? kindCounts(members) : null;
   if (failed.length > 0 || stage.tone === "failed") {
-    const text = dotted([`stage ${at + 1}`, failed.length > 0 ? `╳ ${failed.join(", ")}` : "╳ failed", counts]);
-    return [span(fit(text, columns), "blocked")];
+    const who = failed.length > 0 ? `╳ ${failed.join(", ")}` : "╳ failed";
+    return [span(fitNames([dotted([`stage ${at + 1}`, who, counts]), dotted([`stage ${at + 1}`, who])], columns), "blocked")];
   }
   const waiting = running.length > 0 ? `waiting on ${running.join(", ")}` : members.some((m) => m.tone === "waiting") ? "waiting to start" : null;
-  return [span(fit(dotted([`stage ${at + 1}`, counts, waiting]), columns), "meta")];
+  return [span(fitNames([dotted([`stage ${at + 1}`, counts, waiting]), dotted([`stage ${at + 1}`, waiting])], columns), "meta")];
 }
 
 /**

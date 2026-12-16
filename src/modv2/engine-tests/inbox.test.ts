@@ -119,7 +119,7 @@ test("the inbox opens on Running as cards, switches tabs, and follows a session 
     expect(await ui.find({ type: "Text", text: /fix-auth-bug/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /Opus 4\.8 · 12m/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /general-review/ })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: /stage 2 · 1 of 2 reviewers in/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /stage 2 · waiting on design/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /design/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /R2\/3/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /Librarian/ })).toBeUndefined();

@@ -204,7 +204,12 @@ The offline smoke test bundles Mission Control's [Factory connection probe](harn
 It opens, closes, and resumes a session against a local executable fixture without sending a prompt.
 Run `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` to repeat the smoke
 with a staged macOS app and its Electron runtime. A real CLI, Factory account, and shell-tool and
-MCP child credential inheritance require separate validation before dispatch.
+MCP child credential inheritance require separate validation before dispatch. Factory is also not
+offered as a background-job provider: the local Droid CLI 1.35.0 tool listing exposed allowed
+`ToolSearch`, `Script`, and `Execute` tools despite `--require-folder-trust`, and the CLI rejects an
+empty `--only-tools` list. The zero-tool boundary and refusal of attempted invocation are unproven;
+see [Models](models.md#the-background-jobs) and issue #2398. This probe was not run on the named
+ec2-ssm environment, so that host remains unverified.
 
 ## Operator controls
 

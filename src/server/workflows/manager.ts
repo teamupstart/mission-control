@@ -26,7 +26,7 @@ import { checkBlockedReason, checkRunBudgetSpent, defaultWorkflowCommandMaxRuns,
 import type { WorkflowRepositoryArtifactCandidate } from "./repository-artifact/service.ts";
 import type { WorkflowRawCaptureRead, RawWorkflowContext } from "./context.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
-import { previousEvidenceSubmission, submissionCoverageSelection } from "./coverage-selection.ts";
+import { previousCapturedEvidenceSubmission, previousEvidenceSubmission, submissionCoverageSelection } from "./coverage-selection.ts";
 import { checkoutDigest, continuationDigest, evidenceContract, packetDigest } from "./continuation-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -3360,11 +3360,17 @@ export class WorkflowManager {
       phase: run.currentPhase,
       gateState: run.gateState ?? null,
     });
+    const draftCaptureCode = captureFailure?.code ?? this.store.evidencePreparationFailure(latest.id)?.code;
     const preserveDraftCaptureEvidence = run.status === "blocked"
-      && (run.currentPhase === "capture_error" || run.currentPhase === "pull_request_draft_capture")
+      && (
+        run.currentPhase === "capture_error"
+        || run.currentPhase === "pull_request_draft_capture"
+        || run.currentPhase === "delivery_refused"
+        || run.currentPhase === "delivery_blocked"
+      )
       && latest.status === "failed"
       && latest.evidenceFingerprint.startsWith("capturing:")
-      && isPullRequestDraftCaptureCode(captureFailure?.code);
+      && isPullRequestDraftCaptureCode(draftCaptureCode);
     const created = this.store.createRepairSubmission({
       id: randomUUID(),
       runId: run.id,
@@ -8046,7 +8052,7 @@ export class WorkflowManager {
     }
     if (recovery.kind === "pr_draft") {
       const failure = this.store.evidencePreparationFailure(latest.id);
-      const ready = failure ? this.pullRequestWriting.draftRepairReady(run, binding, session, failure) : null;
+      const ready = failure ? await this.pullRequestWriting.draftRepairReady(run, binding, session, failure) : null;
       const child = ready
         ? this.store.reservePullRequestDraftCaptureRepair({
           id: randomUUID(), runId, parentId: latest.id, draftRevision: ready.revision, now,
@@ -10778,13 +10784,7 @@ export class WorkflowManager {
       }
       const beforeActivation = recheckLiveCapture();
       if (beforeActivation) return beforeActivation;
-      let selectionSource = previousEvidenceSubmission(this.store, submission);
-      const selectionVisited = new Set<string>();
-      while (selectionSource && !selectionVisited.has(selectionSource.id)
-          && selectionSource.status === "failed" && !selectionSource.repositoryFingerprint) {
-        selectionVisited.add(selectionSource.id);
-        selectionSource = previousEvidenceSubmission(this.store, selectionSource);
-      }
+      const selectionSource = previousCapturedEvidenceSubmission(this.store, submission);
       const operatorAnswers = frozenIntent && binding.sessionId
         ? this.operatorAnswers(binding.sessionId, frozenIntent, run.id, binding)
         : [];

@@ -751,12 +751,12 @@ export class WorkflowPullRequestWriting {
   }
 
   /** Whether the owning session staged or restaged a matching draft after a capture refusal. */
-  draftRepairReady(
+  async draftRepairReady(
     run: Pick<WorkflowRun, "id">,
     binding: WorkflowBinding,
     session: Session,
     failure: { code?: unknown; repoSlot?: unknown; priorStagedRevision?: unknown },
-  ): { revision: number } | null {
+  ): Promise<{ revision: number } | null> {
     try {
       const scope = this.scopeForBinding(session, binding);
       const anchor = this.store.activeBindingForNote(binding.noteKey);
@@ -764,7 +764,7 @@ export class WorkflowPullRequestWriting {
       if (typeof failure.repoSlot === "string" && failure.repoSlot !== scope.repoSlot) return null;
       const pinned = this.store.readRunPullRequestDraft(binding.id, run.id);
       const draft = pinned ?? this.store.readStagedPullRequestDraft(anchor.id, scope.repoSlot);
-      if (!draft?.candidate) return null;
+      if (!draft?.candidate || !draft.candidateCheckout) return null;
       if (draft.episode !== scope.episode || draft.repoSlot !== scope.repoSlot
         || draft.repoRoot !== scope.repoRoot || draft.checkout !== scope.checkout) {
         return null;
@@ -773,6 +773,11 @@ export class WorkflowPullRequestWriting {
       if (failure.code === PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE) {
         const prior = typeof failure.priorStagedRevision === "number" ? failure.priorStagedRevision : 0;
         if ((draft.stagedRevision ?? 0) <= prior) return null;
+      }
+      const liveCheckout = await this.captureCandidateCheckout(scope.checkout);
+      if (liveCheckout.headOid !== draft.candidateCheckout.headOid
+        || liveCheckout.treeOid !== draft.candidateCheckout.treeOid) {
+        return null;
       }
       return { revision };
     } catch {

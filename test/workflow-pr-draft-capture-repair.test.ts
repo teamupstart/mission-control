@@ -31,6 +31,8 @@ const {
   waitFor,
   WorkflowContextSnapshotSchema,
 } = await import("./helpers/session-action-harness.ts");
+const { openDb } = await import("../src/server/db.ts");
+const { submissionCoverageSelection } = await import("../src/server/workflows/coverage-selection.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const {
   applySkillsConfig,
@@ -421,6 +423,10 @@ test("stale PR draft on repair round (retry) repairs automatically while preserv
   assert.equal(repaired.round, 2);
   assert.equal(repaired.segment, 1);
   assert.equal(repaired.refinementReason, "pull_request_draft_capture");
+  // Coverage-selection provenance reader agrees with the producer when skipping the uncaptured failed parent.
+  const selection = submissionCoverageSelection(h.store, repaired);
+  assert.ok(selection, "submissionCoverageSelection should accept a repaired submission that skipped an uncaptured failed parent");
+  assert.equal(selection.sourceSubmissionId, first.value.submission.id);
   // Preserves BOTH round 2's reserved command output AND round 1's inherited screenshot!
   assert.deepEqual(
     h.store.listSubmissionTextArtifacts(repaired.id).map((a) => a.displayName),
@@ -468,16 +474,37 @@ test("bounded retries exhaust cleanly, idle sessions stall cleanly, and restart 
   assert.equal(initial.ok, false);
   const runId = h.store.activeRunForBinding(bound.value.id)!.id;
 
+  await waitFor(
+    () => h.store.listDeliveries(runId).filter((d) =>
+      d.kind === "pull_request_draft_capture_repair" && d.state === "delivered").length === 1,
+    "Initial repair delivery should land",
+  );
+  // Staging a draft and mutating the checkout before settling MUST NOT reserve or burn a retry.
+  await stageDraftForSlot(h, "repo-01", { title: "fix: stale before settle", body: "Stale body" });
+  writeFileSync(join(checkout, "README.md"), "# Mutated before settling\n");
+  h.contentTree.oid = (await captureWorktreeTree(checkout)).treeOid;
+  h.reportIdle();
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(runId).length, 1);
+  assert.equal(
+    workflowPreparationRecovery({
+      status: h.store.getRun(runId)!.status,
+      phase: h.store.getRun(runId)!.currentPhase,
+      gateState: h.store.getRun(runId)!.gateState,
+    })?.attempts,
+    0,
+  );
+
   for (let attempt = 1; attempt <= WORKFLOW_CAPTURE_REPAIR_LIMIT; attempt += 1) {
     await waitFor(
       () => h.store.listDeliveries(runId).filter((d) =>
         d.kind === "pull_request_draft_capture_repair" && d.state === "delivered").length === attempt,
       `Repair delivery ${attempt} should land`,
     );
-    // Stage draft for current tree, THEN edit checkout without restaging so recapture fails stale_checkout.
+    // Stage draft matching the live worktree so readiness passes, then simulate a checkout change
+    // occurring during capture (divergent captured tree OID) so validateCaptureDraft refuses it.
     await stageDraftForSlot(h, "repo-01", { title: `fix: try ${attempt}`, body: `Body ${attempt}` });
-    writeFileSync(join(checkout, "README.md"), `# Mutated after stage ${attempt}\n`);
-    h.contentTree.oid = (await captureWorktreeTree(checkout)).treeOid;
+    h.contentTree.oid = createHash("sha1").update(`mid-capture-drift-${attempt}`).digest("hex");
     h.reportIdle();
     await h.manager.sweepResumptions(SETTLED());
   }
@@ -799,6 +826,64 @@ test("non-repairable capture errors and manual/preview modes stay distinct witho
     hManual.store.listSubmissionTextArtifacts(manualRetry.value.submission.id).map((a) => a.displayName),
     ["node --test test/manual.test.ts"],
   );
+
+  // 4. Manual resubmit after delivery_refused/delivery_blocked following PR draft capture failure also preserves reserved evidence.
+  for (const deliveryPhase of ["delivery_refused", "delivery_blocked"] as const) {
+    const hDel = await harness(`pr-draft-${deliveryPhase}`, {
+      pullRequest: true,
+      checkout,
+      resumptionPolicy: "auto",
+      deliveryMode: "live",
+      refuseInject: deliveryPhase === "delivery_refused",
+      assessPullRequestDraft: async () => ({ kind: "ok", value: { verdict: "pass", summary: "OK." } }),
+    });
+    t.after(() => hDel.stop());
+    hDel.reportIdle();
+    const bDel = hDel.manager.createBinding({
+      workflowVersionId: hDel.versionId,
+      sessionId: hDel.sessionId,
+      deliveryMode: "live",
+    });
+    assert.ok(bDel.ok);
+    const delOut = `ok 1 - ${deliveryPhase} proof\n`;
+    hDel.store.stageWorkflowEvidence(bDel.value.noteKey, [{
+      id: `cmd-${deliveryPhase}`,
+      clientItemId: `proof-${deliveryPhase}`,
+      sourceKind: "command",
+      evidenceKind: "text",
+      sourceRoot: checkout,
+      sourceLocator: `node --test test/${deliveryPhase}.test.ts`,
+      inlineContent: delOut,
+      commandExitCode: 0,
+      displayName: `node --test test/${deliveryPhase}.test.ts`,
+      caption: `Proof for ${deliveryPhase}`,
+      repositoryScope: "repo-01",
+      mimeType: "text/plain",
+      bytes: Buffer.byteLength(delOut),
+      sha256: createHash("sha256").update(delOut).digest("hex"),
+    }], Date.now());
+    const init = await hDel.manager.submit(bDel.value.id, { requestId: `init-${deliveryPhase}` });
+    assert.equal(init.ok, false);
+    const delRun = hDel.store.activeRunForBinding(bDel.value.id)!;
+    if (deliveryPhase === "delivery_refused") {
+      await waitFor(
+        () => hDel.store.getRun(delRun.id)?.currentPhase === "delivery_refused",
+        "Refused repair delivery should move the run to delivery_refused",
+      );
+    } else {
+      openDb().prepare("UPDATE workflow_runs SET status = 'blocked', current_phase = 'delivery_blocked', gate_state_json = ? WHERE id = ?").run(
+        JSON.stringify({ error: "Simulated delivery_blocked" }),
+        delRun.id,
+      );
+    }
+    await stageDraftForSlot(hDel, "repo-01", { title: `fix: ${deliveryPhase}`, body: "## Summary\n\nRecovered." });
+    const recovered = await hDel.manager.resubmit(delRun.id, { requestId: `resubmit-${deliveryPhase}` });
+    assert.ok(recovered.ok, JSON.stringify(recovered));
+    assert.deepEqual(
+      hDel.store.listSubmissionTextArtifacts(recovered.value.submission.id).map((a) => a.displayName),
+      [`node --test test/${deliveryPhase}.test.ts`],
+    );
+  }
 });
 
 test("launch and repair handoff guidance covers PR-preparing workflows across task kinds and repair packets", async (t) => {

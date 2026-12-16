@@ -1,6 +1,6 @@
 # First dispatch without repositories: phased implementation
 
-Source plan: [plan.md](plan.md) (revision 4; content unchanged from the approved revision 3). Every phase below is one mergeable pull request in
+Source plan: [plan.md](plan.md) (revision 5: the approved revision 3 design with GitHub Inspector's round 1 fixes). Every phase below is one mergeable pull request in
 this repository (`mission-control`). No phase touches another repository. Phase files cite
 `main` at `b24324575`.
 

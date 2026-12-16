@@ -32,7 +32,10 @@ the flag (phase 8), new behaviour.
 1. Move `REPOSITORY_CLONE_FLAG_ID` to `stage: "default-on"` in
    `src/shared/feature-flag-registry.ts`.
 2. Update the default-behaviour tests: the route tests and one Playwright spec from phases 3 to 5
-   run without enabling the flag; keep one explicit-off case each.
+   run without enabling the flag; keep one explicit-off case each. Phase 1's
+   `e2e/specs/first-run-empty-states.spec.ts` asserts the Repo empty note and the slug note, which
+   the card and the resolve row replace while the flag is on, so its note cases switch the flag off
+   explicitly; its disabled-button, fleet and banner cases need no flag.
 3. Docs: `docs/setup.md#repositories` explains the card, the clone folder rule and the trust box;
    `docs/setup-guide.html` matches; `docs/dispatch-and-backlog.md` describes the Repo field's
    clone row and GitHub group; `docs/configuration.md` drops "preview" and keeps the guard rails
@@ -45,8 +48,8 @@ No route or stored data changes. Installs that switched the flag off keep it off
 
 ## 7. Tests and verification
 
-The updated route tests alone with the preload; the default-behaviour Playwright spec alone after
-`npm run build`; `npm run typecheck`, `npm run lint`, `npm run konsistent`; the doc-link check.
+The updated route tests alone with the preload; the default-behaviour Playwright spec and
+`e2e/specs/first-run-empty-states.spec.ts` alone after `npm run build`; `npm run typecheck`, `npm run lint`, `npm run konsistent`; the doc-link check.
 
 ## 8. Merge and exit criteria
 
@@ -61,4 +64,6 @@ being removable.
 ## 10. Cross-phase audit
 
 - Against phases 2 to 6: only their gates' default changes; no behaviour changes.
-- Against phase 1: unaffected; it was never gated.
+- Against phase 1 (corrected after GitHub Inspector round 1): its code is never gated, but its
+  spec's note cases assume the flag is off, which stops being the default here; step 2 pins them to
+  the flag being off.

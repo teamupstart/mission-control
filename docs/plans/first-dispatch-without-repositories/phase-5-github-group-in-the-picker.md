@@ -43,6 +43,8 @@ repository of an organization, a "load all" control, any change to the Trust pan
    - Every answer marks `onDisk` with phase 2's comparison (folder-name candidates only), carries
      `paused: { until } | null` (set when `remaining` falls under 50) and per-organization SSO
      notes, and has an 8-second timeout. Add `fetchGitHubRepositories` to `src/web/lib/api.ts`.
+   - Update `test/fixtures/route-surface.json` for the new route (`MISSION_UPDATE_ROUTE_SURFACE=1`),
+     as phase 2 does for its six.
 2. **Grouped list.** Give `RepoCombobox` an optional `remote` prop; only Dispatch passes it, so the
    Trust pane is unchanged. With it, the list draws **On this machine** first from the existing
    repository list, with no wait, then **On GitHub** with "signed in as `<login>`", at most 8 rows
@@ -64,6 +66,7 @@ Trust pane never passes `remote`.
 
 - `test/github-repositories-route.test.ts` with a fake `gh`: one call per cache window, joined
   in-flight queries, the paused state, SSO notes, timeout, flag off 404.
+- `test/route-surface-oracle.test.ts` with the updated fixture.
 - Browser-logic unit test of the request rules: at most one GitHub call per open, debounce, abort,
   no call under 2 characters, and the local group rendered before any GitHub answer.
 - Extend the fake `gh`'s `api graphql` branch for `viewer.repositories` and `search` with a
@@ -87,3 +90,5 @@ and the "local first" rule.
 - Against phase 2: reuses `viewer.ts` and the `onDisk` comparison; no second identity cache.
 - Against phase 4: only feeds a reference string.
 - Against Pixel's Trust pane: `remote` is opt-in, so **Add repositories** is unchanged.
+- GitHub Inspector round 1 (revision 5): the route-surface fixture update and oracle test were
+  missing here, though phase 2 lists them for its routes; added.

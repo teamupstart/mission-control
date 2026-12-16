@@ -46,8 +46,11 @@ Not in scope: the GitHub list and search (phase 5), the first-run card (phase 3)
 4. **Clone and dispatch.** While the row is resolved, the primary label reads **Clone and
    dispatch** and **Add to backlog** reads **Clone and add to backlog**. Pressing either calls
    `startClone` with the chosen folder and trust, shows the running row, and when the job is
-   `done` sets the draft's repository to the destination and runs the same `submit(operation)`.
-   A failed or cancelled job leaves the draft untouched with the row's Retry. `canSubmit` is
+   `done` sets the draft's repository to the destination. With no agent configuration found it
+   then runs the same `submit(operation)`. With any found (`agentConfig` not empty), it stops at
+   done instead: the row shows the agent-config notice and the primary button reads **Dispatch**
+   (or **Add to backlog**), so the notice is read before the first agent loads the repository's
+   settings (G6). That is a pause, not a gate: one click continues. A failed or cancelled job leaves the draft untouched with the row's Retry. `canSubmit` is
    satisfied by a resolved row with no clone running.
 5. **Closing the form.** The clone keeps running. When the form reopens and a `done` job matches
    the draft's reference, the Repo value becomes the destination path and the row shows done; a
@@ -63,18 +66,20 @@ draft keeps the typed reference as today; no new draft field.
 ## 7. Tests and verification
 
 - Unit: the row's visibility rule, the primary and backlog labels, `canSubmit` with a resolved row,
-  and the reopen rule.
+  the stop at done when agent configuration is found, and the reopen rule.
 - Playwright `e2e/specs/clone-from-repo-field.spec.ts` on a fixture with one indexed repository and
   the fake `gh` from phase 3: a typed slug and a pasted URL resolve; **Clone and dispatch** files a
-  task against `<folder>/<name>`; a reference already on disk offers **Use it**; a collision offers
+  task against `<folder>/<name>` when the clone has no agent configuration; a clone with
+  `.claude/settings.json` hooks stops at done with the notice and files the task only on
+  **Dispatch**; a reference already on disk offers **Use it**; a collision offers
   the alternative; closing mid-clone and reopening shows progress; the flag off shows phase 1's
   note.
 - `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, then that spec alone.
 
 ## 8. Merge and exit criteria
 
-A typed slug becomes a dispatched task in one action on an install with repositories; nothing is
-filed against an uncloned reference; CI is green.
+A typed slug becomes a dispatched task in one action on an install with repositories (two when the
+clone carries agent configuration, G6); nothing is filed against an uncloned reference; CI is green.
 
 ## 9. Downstream handoff
 
@@ -87,3 +92,5 @@ after the pick. Keep the row's entry point a reference string, not a phase-5 typ
 - Against phase 5: phase 5 only feeds this row; the clone and submit sequence stays here.
 - Against Pixel's `DispatchTrustCard`: untouched; after a clone with an unticked box, a
   Live-delivery refusal still shows that card.
+- GitHub Inspector round 1 (revision 5): step 4 dispatched the moment the clone landed, so G6's
+  notice was never read on this path; it now stops at done when agent configuration is found.

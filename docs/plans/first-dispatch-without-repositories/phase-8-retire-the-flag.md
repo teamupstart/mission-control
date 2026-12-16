@@ -31,7 +31,8 @@ scope: behaviour changes.
    `RETIRED_FEATURE_FLAG_IDS` in `src/shared/feature-flag-registry.ts`.
 2. Run `npm run typecheck`; remove each gate it reports and the off paths behind them, including
    phase 1's Repo empty note and slug note where phases 3 and 4 now always replace them.
-3. Remove off-state tests; keep every behaviour test.
+3. Remove off-state tests, including the flag-off note cases phase 7 pinned in
+   `e2e/specs/first-run-empty-states.spec.ts`; keep every behaviour test.
 4. Remove the flag's row from `docs/feature-flags.md` and the word "preview" from the guides.
 
 ## 6. Data, API and compatibility
@@ -56,4 +57,5 @@ None. Later changes treat cloning as permanent behaviour.
 
 - Against phase 1: its notes are removed only where an unconditional surface now covers the same
   state; the disabled-button reasons and the banner deep link stay.
-- Against phase 7: requires its release.
+- Against phase 7: requires its release, and removes the flag-off note cases phase 7 pinned in phase
+  1's spec.

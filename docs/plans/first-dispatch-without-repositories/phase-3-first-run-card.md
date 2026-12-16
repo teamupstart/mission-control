@@ -64,43 +64,56 @@ Pixel's `DispatchTrustCard` or Trust pane.
      (`trust: "repository"`). Ticked when `ownedByViewer`, unticked otherwise with "You are not a
      member of `<owner>`". Hidden, with "Covered by the trusted folder X", when the folder is
      already covered. Never YOLO merges.
-   - On **Clone**, `startClone` and render `CloneJobRow`; on done, hand back.
+   - On **Clone**, `startClone` and render `CloneJobRow`. A card holding a clone job stays mounted
+     when the index gains that repository, so the done row and its notice are not unmounted by the
+     clone's own success. On done, hand back with the done row (G6).
 4. **Dispatch.** In `DispatchModal.tsx`, while the flag is on and the index holds no repository,
    render the card in the Repo step in Guided and plain modes instead of phase 1's note. On done,
-   set the draft's repository to the destination; Guided resumes at Kind.
+   set the draft's repository to the destination and keep the done row, with its agent-config
+   notice, under the Repo field until the form is submitted or closed, so the notice is on screen
+   before the first dispatch (G6); Guided resumes at Kind.
 5. **Setup.** In `RepositoriesPanel.tsx`, while the flag is on and no repository is indexed, render
    the card above the indexed-directories editor, inside the anchor phase 1 links to. Add a
    **Clones** list of `CloneJobRow`s while any job exists. While the flag is on, whatever the
    index holds, draw a **Clone folder** row at `setup/repositories-clone-folder` (phase 2's
    control): the saved folder, or the suggestion marked "suggested, not saved yet", with
    **change**, which saves through `saveCloneDirectory` and shows its refusal sentences (D3:
-   Settings can change it).
+   Settings can change it). The Setup card keeps its done row until it is dismissed; after that the
+   row stays in the **Clones** list, which shows phase 2's last 20 finished jobs.
 6. **Fleet.** With the flag on and no repository, phase 1's fleet **Dispatch** button reads
    **Dispatch your first agent**.
-7. **gh sign-in.** Change the `gh-auth` remedy to `{ kind: "command", purpose: "sign-in", argv:
-   ["gh", "auth", "login", "--web", "--hostname", "github.com"], note }` and add the matching
-   `SETUP_SIGN_IN_COMMANDS` entry, run with the same home the `gh auth status` probe uses. The clone
-   row's **Sign in with gh** runs the same Setup action.
+7. **gh sign-in.** While the flag is on, the `gh-auth` row offers the remedy `{ kind: "command",
+   purpose: "sign-in", argv: ["gh", "auth", "login", "--web", "--hostname", "github.com"], note }`,
+   with the matching `SETUP_SIGN_IN_COMMANDS` entry, run with the same home the `gh auth status`
+   probe uses. With the flag off it keeps today's link remedy, so this new control lands behind the
+   preview flag like the rest of the phase. Choose the remedy from the flag where the Setup check
+   builds the row. The clone row's **Sign in with gh** runs the same Setup action.
 8. **Copy** for every sentence above lives in one place (a small `src/web/lib/repo-clone-copy.ts`)
    so phases 4 to 6 reuse it.
 
 ## 6. Data, API and compatibility
 
-No new route or stored data. The `gh-auth` remedy changes kind, which `test/setup-catalog.test.ts`
-covers. With the flag off, Dispatch and Setup show phase 1's notes, unchanged. Installs with any
+No new route or stored data. The `gh-auth` remedy changes kind only while the flag is on, which
+`test/setup-catalog.test.ts` covers in both states. With the flag off, Dispatch and Setup show
+phase 1's notes and today's `gh-auth` link, unchanged. Installs with any
 repository never see the card (D5).
 
 ## 7. Tests and verification
 
 - Unit: the card's visibility rule, the folder confirmation gate, the trust box's three states, and
-  the copy for every error code; `test/setup-catalog.test.ts` for the sign-in remedy.
+  the copy for every error code; `test/setup-catalog.test.ts` for the sign-in remedy with the flag
+  on and off.
 - Extend the fake `gh` in `e2e/fixtures/fake-agents.ts` with `repo view` answers per repository,
   `repo clone` performed as a `git clone` of a fixture bare repository with progress lines,
   `api user` and `api user/orgs`, plus scripted failures (`not-found`, SSO, slow clone).
 - Playwright `e2e/specs/first-run-clone-card.spec.ts` on an empty-index fixture: the card in
   Dispatch and in Setup; the required folder; a clone that lands, trusts the folder and hands back
   to the Repo step, after which a default ship dispatch is accepted; cancel; a failure with Retry;
-  the SSO link; the not-member unticked box; the agent-config notice; `expectContentClearsBorder`.
+  the SSO link; the not-member unticked box; the agent-config notice, still under the Repo field
+  after the hand-back; the Setup **Clone folder** row and its change control on an index that
+  already holds a repository; **Sign in with gh** in Setup's `gh-auth` row and in a failed clone
+  row, each starting the Setup sign-in action (the fake `gh` records the `auth login --web` call);
+  the fleet's **Dispatch your first agent** button; `expectContentClearsBorder`.
 - `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, then that spec alone.
 
 ## 8. Merge and exit criteria
@@ -124,3 +137,7 @@ or copy source. The card stays the only surface that requires the folder confirm
 - Reconciled with the plan: revision 2's G6 said "a link to read them in Files". The Files viewer
   belongs to a session, and a fresh clone has none, so the notice lists the paths, as revision 3's
   G6 now says.
+- GitHub Inspector round 1 (revision 5): the card no longer unmounts its done row when the clone
+  lands, and the hand-back keeps the notice under the Repo field (G6); the `gh-auth` command remedy
+  is gated on the flag, so sections 6 and 8 hold; the spec now covers the Clone folder row, gh
+  sign-in and the fleet button.

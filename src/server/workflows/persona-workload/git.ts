@@ -136,7 +136,7 @@ export function streamRepositoryGit(
 ): Promise<void> {
   return withRepositoryGit(directory, args, signal, async (argv, options) => {
     const stop = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
-    const launch = applyBackgroundQos(executable, argv);
+    const launch = applyBackgroundQos(executable, argv, { searchPath: options.env.PATH });
     const child = spawn(launch.command, launch.args, {
       ...options,
       env: { ...options.env, GIT_ALLOC_LIMIT: String(REPOSITORY_MAX_BLOB_BYTES + 1) },
@@ -195,7 +195,7 @@ export function repositoryGit(
 ): Promise<Buffer> {
   return withRepositoryGit(directory, args, signal, (argv, options) =>
     new Promise<Buffer>((resolve, reject) => {
-      const launch = applyBackgroundQos(executable, argv);
+      const launch = applyBackgroundQos(executable, argv, { searchPath: options.env.PATH });
       execFile(
         launch.command, launch.args, { ...options, signal, timeout, encoding: "buffer", maxBuffer },
         (error, stdout) => (error ? reject(error) : resolve(stdout)),

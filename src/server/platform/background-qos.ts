@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants } from "node:fs";
-import { isAbsolute } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 
 // macOS background QoS launch wrapper (`taskpolicy -b` / `PRIO_DARWIN_BG`).
 //
@@ -32,6 +32,7 @@ export interface BackgroundQosLaunch {
 export interface BackgroundQosOptions {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+  searchPath?: string;
   taskpolicyPath?: string;
   taskpolicyAvailable?: () => boolean;
   canExecuteCommand?: (command: string) => boolean;
@@ -46,6 +47,21 @@ function isExecutableFile(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isExecutableOnSearchPath(command: string, searchPath: string): boolean {
+  if (!command || !searchPath) return false;
+  for (const directory of searchPath.split(delimiter)) {
+    if (!directory) continue;
+    if (isExecutableFile(join(directory, command))) return true;
+  }
+  return false;
+}
+
+function defaultCanExecuteCommand(target: string, searchPath: string): boolean {
+  if (isAbsolute(target)) return isExecutableFile(target);
+  if (target.includes("/") || target.includes("\\")) return true;
+  return isExecutableOnSearchPath(target, searchPath);
 }
 
 /**
@@ -113,9 +129,10 @@ export function applyBackgroundQos(
   if (command === taskpolicyPath || !isBackgroundQosAvailable(options)) {
     return { command, args, wrapped: false };
   }
+  const searchPath = options.searchPath ?? options.env?.PATH ?? process.env.PATH ?? "";
   const canExecute = options.canExecuteCommand
-    ?? (platform === process.platform
-      ? (target: string) => !isAbsolute(target) || isExecutableFile(target)
+    ?? (platform === process.platform || options.searchPath !== undefined
+      ? (target: string) => defaultCanExecuteCommand(target, searchPath)
       : () => true);
   if (!canExecute(command)) {
     return { command, args, wrapped: false };

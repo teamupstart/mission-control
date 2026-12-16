@@ -62,11 +62,12 @@ export async function checkoutGit(
   directories?: CheckoutDirectories,
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const launch = applyBackgroundQos(executable, [...flags, ...args]);
+    const childEnv = checkoutEnvironment(args[0] === "config", directories);
+    const launch = applyBackgroundQos(executable, [...flags, ...args], { searchPath: childEnv.PATH });
     execFile(
       launch.command,
       launch.args,
-      { cwd, env: checkoutEnvironment(args[0] === "config", directories), signal, timeout: 30_000, maxBuffer: 128 << 20, encoding: "buffer" },
+      { cwd, env: childEnv, signal, timeout: 30_000, maxBuffer: 128 << 20, encoding: "buffer" },
       (error, stdout) => {
         if (missing && Number(error?.code) === 1) resolve(Buffer.alloc(0));
         else if (error) reject(error);
@@ -87,9 +88,10 @@ function gitExit(child: ChildProcess) {
 export async function checkoutRecords(executable: string, directories: CheckoutDirectories, args: string[], signal: AbortSignal,
   maxRecordBytes: number, accept: (record: Buffer) => void,
   options?: { input?: Iterable<Buffer>; tail?: (record: Buffer) => void }) {
-  const launch = applyBackgroundQos(executable, [...flags, ...args]);
+  const childEnv = checkoutEnvironment(false, directories);
+  const launch = applyBackgroundQos(executable, [...flags, ...args], { searchPath: childEnv.PATH });
   const child = spawn(launch.command, launch.args, {
-    cwd: directories.root, signal, env: checkoutEnvironment(false, directories), timeout: 30_000, stdio: ["pipe", "pipe", "ignore"],
+    cwd: directories.root, signal, env: childEnv, timeout: 30_000, stdio: ["pipe", "pipe", "ignore"],
   });
   const finished = gitExit(child);
   const source = options?.input && Readable.from(options.input);
@@ -172,7 +174,7 @@ export async function openObjectReader(
   const start = async () => {
     const packs = await pinPacks(root, wrapper, signal);
     const git = (args: string[]) => {
-      const launch = applyBackgroundQos(executable, [...flags, "--git-dir", wrapper, ...args]);
+      const launch = applyBackgroundQos(executable, [...flags, "--git-dir", wrapper, ...args], { searchPath: env.PATH });
       return spawn(launch.command, launch.args, {
         cwd: wrapper, env, signal, stdio: ["pipe", "pipe", "ignore", ...packs],
       });

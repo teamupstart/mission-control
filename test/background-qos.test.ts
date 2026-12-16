@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -156,6 +156,87 @@ test("applyBackgroundQos falls back cleanly when taskpolicy is absent, already w
   assert.equal(missingBinary.wrapped, false);
   assert.equal(missingBinary.command, "/no/such/binary");
 });
+
+test("applyBackgroundQos leaves missing bare command names unwrapped and wraps bare names found on searchPath", (t) => {
+  const dir = tempDir("mission-qos-path-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const present = join(dir, "fake-git");
+  writeFileSync(present, "#!/bin/sh\nexit 0\n");
+  chmodSync(present, 0o755);
+
+  const missing = applyBackgroundQos("mission-control-missing-bare-git", ["status"], {
+    platform: "darwin",
+    env: {},
+    searchPath: dir,
+    taskpolicyAvailable: () => true,
+  });
+  assert.equal(missing.wrapped, false);
+  assert.equal(missing.command, "mission-control-missing-bare-git");
+  assert.deepEqual(missing.args, ["status"]);
+
+  const found = applyBackgroundQos("fake-git", ["status"], {
+    platform: "darwin",
+    env: {},
+    searchPath: dir,
+    taskpolicyAvailable: () => true,
+  });
+  assert.equal(found.wrapped, true);
+  assert.equal(found.command, MACOS_TASKPOLICY_PATH);
+  assert.deepEqual(found.args, ["-b", "--", "fake-git", "status"]);
+});
+
+test(
+  "applyBackgroundQos caches a failed taskpolicy probe and falls back cleanly",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const dir = tempDir("mission-qos-probe-");
+    t.after(() => {
+      resetBackgroundQosProbeCache();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const fakePolicy = join(dir, "fake-taskpolicy");
+    writeFileSync(fakePolicy, "#!/bin/sh\nexit 1\n");
+    chmodSync(fakePolicy, 0o755);
+    resetBackgroundQosProbeCache();
+
+    const first = applyBackgroundQos("/usr/bin/git", ["status"], {
+      platform: "darwin",
+      env: {},
+      taskpolicyPath: fakePolicy,
+      canExecuteCommand: () => true,
+    });
+    assert.equal(first.wrapped, false);
+    assert.equal(first.command, "/usr/bin/git");
+    assert.deepEqual(first.args, ["status"]);
+
+    // Rewrite to exit 0: the cached failure must still keep the call unwrapped until cache reset.
+    writeFileSync(fakePolicy, "#!/bin/sh\nexit 0\n");
+    chmodSync(fakePolicy, 0o755);
+
+    const cached = applyBackgroundQos("/usr/bin/git", ["status"], {
+      platform: "darwin",
+      env: {},
+      taskpolicyPath: fakePolicy,
+      canExecuteCommand: () => true,
+    });
+    assert.equal(cached.wrapped, false);
+    assert.equal(cached.command, "/usr/bin/git");
+    assert.deepEqual(cached.args, ["status"]);
+
+    // After resetting the cache, the now-passing probe enables wrapping.
+    resetBackgroundQosProbeCache();
+    const afterReset = applyBackgroundQos("/usr/bin/git", ["status"], {
+      platform: "darwin",
+      env: {},
+      taskpolicyPath: fakePolicy,
+      canExecuteCommand: () => true,
+    });
+    assert.equal(afterReset.wrapped, true);
+    assert.equal(afterReset.command, fakePolicy);
+    assert.deepEqual(afterReset.args, ["-b", "--", "/usr/bin/git", "status"]);
+  },
+);
 
 test("spawnSdkChild preserves fd 3 handshake, exact PID recording, exit code, and process-group teardown", async (t) => {
   const dir = tempDir("mission-qos-sdk-");

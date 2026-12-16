@@ -32,7 +32,7 @@ const BARE_NO = /^\W*(no|nope|nah|stop|cancel|no thanks)\W*$/i;
 const withdraws = (text: string): boolean => CALLS_OFF.test(text) || BARE_NO.test(text);
 
 /** A reply that says outright when the task should run: "start it now", "right now", "not the backlog". */
-const STARTS_NOW = /\b(?:(?:start|run|launch|file|dispatch)\s+(?:it|this|that|the task)\s+(?:right\s+)?now|right now|immediately|straight away|instead of (?:the )?backlog|not (?:in )?the backlog|(?:don'?t|do not) (?:queue|save|shelve))\b/i;
+const STARTS_NOW = /\b(?:(?:start|run|launch|file|dispatch)\b[^.!?]*\bnow|right now|immediately|straight away|instead of (?:the )?backlog|not (?:in )?the backlog|(?:don'?t|do not) (?:queue|save|shelve))\b/i;
 
 /** Forgets everything: a new conversation starts closed. */
 export function resetRunGate(): void {

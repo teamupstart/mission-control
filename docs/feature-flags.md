@@ -99,9 +99,12 @@ updates** also switches on **Enable all**. An individual Off choice takes preced
 Both “talk to Sidekick” and “Sidekick, let’s talk” use this preview. The 2.6.0 What's new
 card is eligible only while the preview is on. Dismissing it keeps it hidden.
 
-The preview needs Voice addressing, Spoken inbox
-announcements, playback, an available speaker and a connected Push-to-talk listener.
-While connected, holds bypass dictation and the send countdown. Turning off the preview
+The preview needs Voice addressing, Spoken inbox announcements, playback, an available
+speaker and a connected listener. Push-to-talk works with the current desktop listener.
+[Always-on](voice.md#always-on-listener-qualification) requires a separately qualified audio route.
+While connected, holds bypass dictation and the send countdown. The active session can
+receive a live steer when supported and announce work milestones. Switching the preview
+off restores ordinary spoken delivery and announcement preferences. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
 the written transcript and inbox items in place. Turning it on again requires a new start.
 See [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview).

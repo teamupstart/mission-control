@@ -598,6 +598,7 @@
   "POST /v1/metrics": "401 {\"error\":\"unauthorized\"}",
   "POST /voice/listener/dictation": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/dropped": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "POST /voice/listener/endpoint": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/form-activity": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/form-coverage": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /voice/listener/hello": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",

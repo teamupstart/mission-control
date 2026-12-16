@@ -143,7 +143,7 @@ import type {
 } from "@shared/protocol.ts";
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
-import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
+import { agentActive, hasBlocker, isAwaiting, lastCompletedWorkGeneration, reportBucket } from "@shared/session.ts";
 import { isReviewDismissed as isReviewDismissedByMap } from "@shared/inbox/index.ts";
 import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalDetails, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
 import { sendIntentNotice } from "./intent/notice.ts";
@@ -481,7 +481,7 @@ export interface TurnDelivered {
   humanText?: string;
   deliveredAt: number;
   /** For a spoken message, the work-cycle generation observed at handoff. */
-  spoken?: { generation: number };
+  spoken?: { generation: number; awaitingRead?: boolean };
 }
 
 /** Daemon-minted authority for the interval before a managed Pipeline host is registered. */
@@ -2988,8 +2988,15 @@ export class Registry extends EventEmitter {
 
   /** Announce a confirmed delivery. `PendingTurnManager.journalDelivered` is the only caller. */
   turnDelivered(e: TurnDelivered): void {
-    if (e.spoken) this.voiceRouter?.settleSpoken(e.turnId, "sent");
+    if (e.spoken) this.confirmSpokenDelivery(e.turnId, e.spoken);
     this.emit("turn_delivered", e);
+  }
+
+  /** A transport acceptance can require a later read. Neither native evidence
+   * nor the operator marking an uncertain send should emit a second delivery. */
+  confirmSpokenDelivery(id: string, evidence: NonNullable<TurnDelivered["spoken"]> | "native-read" | "marked-sent") {
+    if (typeof evidence !== "string" && evidence.awaitingRead) return;
+    this.voiceRouter?.settleSpoken(id, "sent");
   }
 
   /**
@@ -4363,6 +4370,25 @@ export class Registry extends EventEmitter {
       return `SDK session ${id} is already registered`;
     }
     return null;
+  }
+
+  /** A native read can precede the SDK's start event. Multiple inputs can
+   * belong to one observed turn. An inactive generation during deferred
+   * idle is the gap before another start, not proof of consumption. */
+  queuedSpokenRead(session: Session, acceptedGeneration: number, matched: boolean): number | "pending" | "unconfirmed" {
+    const cycle = session.workCycle;
+    if (!cycle || session.state === "exited" || session.state === "stopping" || session.state === "starting") {
+      return "unconfirmed";
+    }
+    const completed = lastCompletedWorkGeneration(cycle);
+    if (completed !== null && completed > acceptedGeneration) {
+      // The completion scan can prove a read even during deferred idle.
+      // Once another turn starts, an unmatched read is ambiguous.
+      if (cycle.active || completed !== acceptedGeneration + 1) return "unconfirmed";
+      if (matched) return completed;
+      return session.state === "working" ? "pending" : "unconfirmed";
+    }
+    return matched && cycle.active && cycle.generation > acceptedGeneration ? cycle.generation : "pending";
   }
 
   /**

@@ -2710,7 +2710,10 @@ rl.on("line", (line) => {
     const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe") || prompt.startsWith("E2E_SPOKEN_REPLY:");
     const userRecord = frame.uuid ? { uuid: frame.uuid } : {};
     if (workProbe) userRecord.parentUuid = null;
-    const userId = openTurn?.probeSteer ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
+    const liveBuild = openTurn && prompt.includes("live fixture build status") && prompt.includes("Push-to-talk conversation.");
+    const milestoneOnly = liveBuild && prompt.includes("milestone only");
+    if (liveBuild && !milestoneOnly) clearInterval(openTurn.timer);
+    const userId = openTurn?.probeSteer || liveBuild ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
     if (prompt.startsWith("Wait for the probe steer")) {
       openTurn = { prompts: [], probeSteer: true };
       return;
@@ -2749,11 +2752,33 @@ rl.on("line", (line) => {
     }
     const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
     if (spokenRequest && prompt.includes("Push-to-talk conversation.") && prompt.includes("fixture build status")) {
-      beginHeldTurn(withMissionMcp(async request => {
+      const report = withMissionMcp(async request => {
+        // Let the listener finish the work-start cue before proposing a held answer.
+        if (recordDir) {
+          const hold = join(recordDir, "hold-conversation-build-reply");
+          while (existsSync(hold)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const line = prompt.includes("second fixture") ? "The second build passed." : "The build passed.";
+        if (liveBuild) {
+          const send = async update => {
+            const response = await request("tools/call", { name: "spoken_reply", arguments: {
+              requestId: spokenRequest[1], kind: "work", final: false, update,
+            } });
+            if (response.error || !response.result?.content?.length) throw new Error("Spoken reply RPC failed");
+            return response.result;
+          };
+          const update = { event: "progress", milestone: "compiler-passed", spoken: "<spoken>The compiler checks passed.</spoken>" };
+          if ((await send()).isError || (await send(update)).isError) throw new Error("Work start or milestone refused");
+          const duplicate = await send(update);
+          if (!duplicate.isError || !duplicate.content[0].text.includes("No eligible new milestone")) {
+            throw new Error("Expected a duplicate milestone refusal");
+          }
+          if (milestoneOnly) return "duplicate refused";
+          while (!existsSync(RELEASE_TURN_SIGNAL)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const written = "The fixture finished all four checks. The deployment log remains in the written report.";
         const propose = async writtenAnswer => (await request("tools/call", { name: "spoken_reply", arguments: {
-          requestId: spokenRequest[1], kind: "information", final: true, takeaway: line, writtenAnswer,
+          requestId: spokenRequest[1], kind: liveBuild ? "work" : "information", final: true, takeaway: line, writtenAnswer,
         } })).result;
         if (prompt.includes("retry fixture")) {
           const first = await propose(written);
@@ -2764,7 +2789,14 @@ rl.on("line", (line) => {
         if (result?.isError) throw new Error("Conversation proposal failed");
         const marker = result.content[0].text.match(/\[mission-control:final receipt=[^\]]+\]$/u)?.[0];
         return marker ? final + "\n\n" + marker : final;
-      }), { stop_reason: "end_turn" });
+      });
+      // A hook can end this work without an assistant final. Keep the fixture
+      // available for a second steer while the spec drives the native hooks.
+      if (milestoneOnly) {
+        const order = prompt.startsWith("First ") ? "First" : "Second";
+        const verdict = join(recordDir, "milestone-" + order);
+        scoutTurn = report.then(result => writeFileSync(verdict, result), error => writeFileSync(verdict, String(error)));
+      } else beginHeldTurn(report, { stop_reason: "end_turn" });
       return;
     }
     if (spokenRequest && prompt.includes("fixture build status")) {

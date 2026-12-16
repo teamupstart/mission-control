@@ -90,7 +90,7 @@ export interface AnnouncementJob {
    */
   speaker: string;
   conversation?: string;
-  playbackStarted?(id: string): void;
+  playbackStarted?(id: string, atUs?: number): void;
   /** The speaker's display name, for the held list when the roster knows no call sign for it. */
   speakerName?: string;
   /**
@@ -146,7 +146,7 @@ export interface AnnouncementJob {
    * `open` returning null means the job was never admitted and this is never called; the
    * producer treats that refusal as `dropped` itself. Must not throw; an error is ignored.
    */
-  settled?(outcome: AnnouncementOutcome): void;
+  settled?(outcome: AnnouncementOutcome, atUs?: number): void;
 }
 
 /** How an admitted announcement ended. See `AnnouncementJob.settled`. */
@@ -175,6 +175,8 @@ function spokenLine(announcement: AnnouncementJob, callSign: string | null, part
   return withCallSign(line.text, callSign) + (tail ? " " + tail : "");
 }
 
+type PlaybackEnd = (pending: boolean) => { endedUs: number; recoveredStartUs?: number } | undefined;
+
 interface HandoffClock {
   wall: number;
   monotonic: number;
@@ -190,6 +192,10 @@ interface Playback {
   wordStartsMs?: number[];
   timingReceipt?: TimingReceipt;
   playBy?: number;
+  /** A confirmed ordinary turn delayed the first microphone pause acknowledgment. */
+  waitingForPause?: boolean;
+  /** A failed hold release moves the job to stopping, hiding its prior start state. */
+  retryEnd?: { pendingStart: boolean };
   hold?: Hold;
   wav?: Uint8Array<ArrayBuffer>;
   timer?: unknown;
@@ -301,7 +307,7 @@ export class VoiceSpeechManager {
   private lastStop?: Required<Pick<SpeakerOverlayState, "stoppedAt" | "stoppedPart">>;
   private lateAlignment?: { holder: string; text: string; starts: number[]; timingReceipt?: TimingReceipt;
     pcmStartsMs?: number[]; durationMs: number; elapsedMs: number; timer: unknown };
-  private readonly history: ReturnType<typeof playbackInterval>[] = [];
+  private readonly history: (ReturnType<typeof playbackInterval> & { job: string })[] = [];
   private discardedThrough = -Infinity;
   private awaitingRestartGrant: boolean;
   private unknown = false;
@@ -433,16 +439,17 @@ export class VoiceSpeechManager {
     this.discardedThrough = Math.max(this.discardedThrough, at - 1);
     this.awaitingRestartGrant = false;
   }
-  captureConflict(time: number, grantTime?: number): "while-speaking" | "stale" | null {
+  captureConflict(time: number, grantTime?: number, interruptedJob?: string, pendingJob?: string): "while-speaking" | "stale" | null {
     const monotonic = this.deps.now();
     const wall = (this.deps.wallNow ?? Date.now)();
     this.pruneHistory(monotonic);
-    if (this.items().some(i => i.handoff && time >= playbackInterval(i.handoff, wall, monotonic).from)) return "while-speaking";
+    if (this.items().some(i => i.handoff && !(i.job.id === pendingJob && i.waitingForPause && !i.delivered && i.job.state === "ready") &&
+        time >= playbackInterval(i.handoff, wall, monotonic).from)) return "while-speaking";
     // At millisecond precision the first captured frame and the playback confirmation
     // can share a timestamp. Only a valid capture grant issued at that boundary counts.
     // A capture granted after a line ended opened its microphone after that line stopped, so none of
     // its audio is the line, even when clock skew dates its first frame a moment earlier.
-    if (this.history.some(h => (h.ambiguous || grantTime === undefined || grantTime < h.until) && time >= h.from &&
+    if (this.history.some(h => h.job !== interruptedJob && (h.ambiguous || grantTime === undefined || grantTime < h.until) && time >= h.from &&
       (time < h.until || (time === h.until && (h.ambiguous || grantTime !== time))))) return "while-speaking";
     return this.awaitingRestartGrant || time <= this.discardedThrough ? "stale" : null;
   }
@@ -528,6 +535,36 @@ export class VoiceSpeechManager {
     if (job.voice?.engine === "system") return { id: job.id, kind: "system", voiceId: job.voice.id, text: job.text };
     return { id: job.id, kind: "audio", durationMs: job.durationMs!,
       ...(item.parts && { part: item.part!, last: item.part === item.parts.length }) };
+  }
+
+  retryingEnd(id: string) { return !!this.jobs.get(id)?.retryEnd; }
+
+  conversationPart(id: string, instance: string | undefined, generation: string, terminal?: "finished" | "stopped"): number | undefined {
+    const item = this.jobs.get(id);
+    if (!instance || !item?.hold || item.job.holder !== instance || item.announcement?.conversation !== generation) return;
+    // Only the matching terminal receipt may retry. Never reopen fetch, start or part advance.
+    if (item.job.state === "stopping") {
+      if (!terminal || !item.retryEnd || terminal !== item.onStop) return;
+    } else if (item.job.state !== "ready" && item.job.state !== "speaking") return;
+    // While synthesis catches up, keep the tap on the last part under the same hold.
+    return item.part ?? 1;
+  }
+
+  // The hold stays durable and no audio can be fetched until the owner actually
+  // pauses. Time spent finishing its turn is not time spent starting the player.
+  waitForTurn(id: string) {
+    const item = this.jobs.get(id);
+    if (!item || item.job.state !== "ready" || item.delivered || !item.announcement?.conversation) return;
+    item.waitingForPause = true;
+    this.clear(item);
+    delete item.playBy;
+  }
+
+  capturePaused(id: string) {
+    const item = this.jobs.get(id);
+    if (!item?.waitingForPause) return;
+    delete item.waitingForPause;
+    if (item.job.state === "ready") this.armPlayback(item, VOICE_SPEECH_START_LIMIT_MS);
   }
 
   requestTimings(id: string) {
@@ -965,36 +1002,65 @@ export class VoiceSpeechManager {
   }
 
   event(id: string, instance: string | undefined, type: "started" | "ended" | "part-ended", outcome: "finished" | "stopped" | "failed" = "finished",
-    capturePausePending = false, part?: number) {
+    capturePausePending = false, part?: number, physical?: {
+      partEnded?: (pending: boolean) => number | undefined;
+      started?: () => number | undefined;
+      stopped?: PlaybackEnd;
+      finished?: PlaybackEnd;
+    }) {
     const item = this.jobs.get(id);
     if (!instance || item?.job.holder !== instance) return "not_holder";
     this.checkPlaybackDeadline(item);
     if (type === "ended") {
       // Finished means every part played: a multi-part job that ends early was not fully spoken.
       const early = outcome === "finished" && !!item.parts && item.part! < item.parts.length;
-      return this.finish(item, item.onStop ?? (early ? "stopped" : outcome)) ? "accepted" : "hold_unavailable";
+      if (outcome === "finished" && part !== undefined && part !== (item.part ?? 1)) return "wrong_part";
+      // A physical finish must be final. A legacy listener can acknowledge
+      // an early stop with just the current part number.
+      if (early && physical?.finished) return "wrong_part";
+      const terminal = item.onStop ?? (early ? "stopped" : outcome);
+      const end = terminal === "finished" ? physical?.finished : terminal === "stopped" ? physical?.stopped : undefined;
+      const pending = item.retryEnd?.pendingStart ??
+        (!!end && item.job.state === "ready" && !capturePausePending && !!item.announcement?.valid());
+      const released = this.finish(item, terminal, () => {
+        const receipt = end?.(pending);
+        if (receipt?.recoveredStartUs !== undefined) item.announcement?.playbackStarted?.(id, receipt.recoveredStartUs);
+        return receipt?.endedUs;
+      });
+      if (!released && end) item.retryEnd = { pendingStart: pending };
+      return released ? "accepted" : "hold_unavailable";
     }
     if (item.job.state === "stopping") return "stopping";
-    if (type === "part-ended") return this.partEnded(item, part);
+    if (type === "part-ended") {
+      if (capturePausePending && item.announcement?.conversation) return "capture_active";
+      return this.partEnded(item, part, physical?.partEnded);
+    }
     // A retry acknowledges the original start, even if the admission window has since closed.
     if (item.job.state === "speaking") return "accepted";
     if (this.stopIfConversationExpired(item)) return "stopping";
     if (capturePausePending) return "capture_active";
     if (item.announcement?.checkHandoff && item.wav && !item.delivered) return "audio_unfetched";
-    item.delivered = true;
     if (item.job.state === "ready") {
-      item.job.state = "speaking";
-      if (item.announcement) {
-        this.playbackRevision++;
-        this.clearAlignment();
-        this.lastStop = undefined;
-        item.speakingSince = this.deps.now();
-      }
-      item.announcement?.playbackStarted?.(id);
+      const startedUs = physical?.started?.();
+      // A cancelled start may reach us once the next part is ready.
+      if (physical?.started && startedUs === undefined) return "wrong_part";
+      item.delivered = true;
+      this.recordStart(item, startedUs);
       this.armPlayback(item, item.job.durationMs === null ? VOICE_SPEECH_SYSTEM_LIMIT_MS : item.job.durationMs + VOICE_SPEECH_END_MARGIN_MS);
       this.deps.changed();
     }
     return "accepted";
+  }
+
+  private recordStart(item: Playback, startedUs?: number) {
+    item.job.state = "speaking";
+    if (item.announcement) {
+      this.playbackRevision++;
+      this.clearAlignment();
+      this.lastStop = undefined;
+      item.speakingSince = this.deps.now();
+      item.announcement.playbackStarted?.(item.job.id, startedUs);
+    }
   }
 
   /**
@@ -1002,8 +1068,14 @@ export class VoiceSpeechManager {
    * ready, and the answer ends here (outcome `stopped`) if it failed or ran late, or if another
    * line is waiting for the speaker.
    */
-  private partEnded(item: Playback, part: number | undefined) {
-    if (!item.parts || part === undefined || part !== item.part || part >= item.parts.length || item.job.state !== "speaking") return "wrong_part";
+  private partEnded(item: Playback, part: number | undefined, carryCapture?: (pending: boolean) => number | undefined) {
+    if (item.awaitingNext || !item.parts || part === undefined || part !== item.part || part >= item.parts.length) return "wrong_part";
+    const pending = item.job.state === "ready";
+    if (pending && (!carryCapture || !item.announcement?.valid())) return "wrong_part";
+    if (!pending && item.job.state !== "speaking") return "wrong_part";
+    const startedUs = carryCapture?.(pending);
+    if (carryCapture && startedUs === undefined) return "wrong_part";
+    if (pending) this.recordStart(item, startedUs);
     this.endSpeakerPart(item, true);
     this.clear(item);
     delete item.playBy;
@@ -1019,7 +1091,7 @@ export class VoiceSpeechManager {
     return "accepted";
   }
 
-  private finish(item: Playback, state: "stopped" | "timed-out" | "failed" | "finished") {
+  private finish(item: Playback, state: "stopped" | "timed-out" | "failed" | "finished", terminalTime?: () => number | undefined) {
     this.endSpeakerPart(item, state === "finished");
     if (item.confirmBy !== undefined && this.deps.now() >= item.confirmBy) this.missedConfirmation(item);
     const wasFirst = item.job === this.live;
@@ -1043,21 +1115,21 @@ export class VoiceSpeechManager {
       const monotonic = this.deps.now();
       const ended = (this.deps.wallNow ?? Date.now)();
       this.pruneHistory(monotonic);
-      this.history.push(playbackInterval(item.handoff, ended, monotonic));
+      this.history.push({ ...playbackInterval(item.handoff, ended, monotonic), job: item.job.id });
       if (!this.held) this.unknown = false;
     }
     if (item.job.purpose === "audition") this.lastAudition = { id: item.job.id, state };
-    this.settle(item, item.dropped ? "dropped" : state);
+    this.settle(item, item.dropped ? "dropped" : state, terminalTime?.());
     this.deps.changed();
     const next = this.jobs.values().next().value;
     if (wasFirst && this.enabled && !this.held && next?.job.state === "preparing" && !next.started) void this.prepare(next);
     return true;
   }
 
-  private settle(item: Playback, outcome: AnnouncementOutcome) {
+  private settle(item: Playback, outcome: AnnouncementOutcome, atUs?: number) {
     if (!item.announcement?.settled || item.settled) return;
     item.settled = true;
-    try { item.announcement.settled(outcome); } catch { /* A producer's bookkeeping cannot break playback. */ }
+    try { item.announcement.settled(outcome, atUs); } catch { /* A producer's bookkeeping cannot break playback. */ }
   }
 
   private confirm(item: Playback) {

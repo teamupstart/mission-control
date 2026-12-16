@@ -10,6 +10,7 @@ import test from "node:test";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const {
+  "POST /voice/listener/endpoint": pauseCheck,
   "POST /voice/listener/form-activity": formActivity,
   "POST /voice/listener/form-coverage": formCoverage,
   "POST /api/voice/forms": formExchange,
@@ -52,6 +53,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
+  assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
   assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
   assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
   assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");

@@ -95,6 +95,14 @@ const LIVE_STATUSES: readonly SdkSessionStatus[] = ["starting", "running", "susp
  */
 export interface SdkSessionRow {
   residentCompactionTokenLimit?: number;
+  /** What its last start measured or estimated as sent before any conversation (`recordSdkSessionContextFixed`). */
+  contextFixedTokens?: number;
+  /**
+   * A turn of this conversation was answered, so the harness's transcript records a request
+   * (`recordSdkSessionContextFixed`). Absent for a conversation that never had one, and for rows
+   * from before this was kept.
+   */
+  contextRequestRecorded?: true;
   id: string;
   agent: AgentType | null;
   agentSessionId: string | null;
@@ -153,6 +161,8 @@ export interface SdkSessionWrite {
 
 interface Row {
   resident_compaction_token_limit: number | null;
+  context_fixed_tokens: number | null;
+  context_request_recorded: number | null;
   id: string;
   agent: string;
   agent_session_id: string | null;
@@ -186,6 +196,9 @@ function mapRow(r: Row): SdkSessionRow {
   return {
     ...(r.resident_compaction_token_limit !== null && Number.isSafeInteger(r.resident_compaction_token_limit) && r.resident_compaction_token_limit > 0
       ? { residentCompactionTokenLimit: r.resident_compaction_token_limit } : {}),
+    ...(r.context_fixed_tokens !== null && Number.isSafeInteger(r.context_fixed_tokens) && r.context_fixed_tokens >= 0
+      ? { contextFixedTokens: r.context_fixed_tokens } : {}),
+    ...(r.context_request_recorded === 1 ? { contextRequestRecorded: true as const } : {}),
     id: r.id,
     agent: readPersistedEnum(AGENT_TYPES, r.agent),
     agentSessionId: r.agent_session_id,
@@ -226,7 +239,7 @@ export function listSdkSessions(conversationId?: string): SdkSessionRow[] {
   return openDb()
     .prepare(
       `SELECT id, agent, agent_session_id, cwd, extra_dirs_json, task_id, model, effort, advisor_model, permission_mode,
-              status, turn_in_progress, display_name, resident_compaction_token_limit, created_at, updated_at
+              status, turn_in_progress, display_name, resident_compaction_token_limit, context_fixed_tokens, context_request_recorded, created_at, updated_at
          FROM sdk_sessions ${conversationId === undefined ? "" : "WHERE agent_session_id = ?"} ORDER BY created_at ASC`,
     )
     .all(...(conversationId === undefined ? [] : [conversationId]))
@@ -250,7 +263,7 @@ export function getSdkSession(id: string): SdkSessionRow | null {
   const row = openDb()
     .prepare(
       `SELECT id, agent, agent_session_id, cwd, extra_dirs_json, task_id, model, effort, advisor_model, permission_mode,
-              status, turn_in_progress, display_name, resident_compaction_token_limit, created_at, updated_at
+              status, turn_in_progress, display_name, resident_compaction_token_limit, context_fixed_tokens, context_request_recorded, created_at, updated_at
          FROM sdk_sessions WHERE id = ?`,
     )
     .get(id) as unknown as Row | undefined;
@@ -338,6 +351,39 @@ export function confirmFencedSdkDriverClosed(sessionId: string, driverInstance: 
 
 export function sdkRuntimeClosed(id: string): boolean {
   return !!openDb().prepare("SELECT 1 FROM sdk_sessions WHERE id=? AND runtime_closed_at IS NOT NULL").get(id);
+}
+
+/**
+ * Record what a session's start measured or estimated as sent before any conversation, once a
+ * request sent with it has ended: the next resume's preflight takes it off the transcript's last
+ * request. Marks the conversation as having a recorded request too (`contextRequestRecorded`).
+ * Kept by `upsertSdkSession`, which never names either.
+ */
+export function recordSdkSessionContextFixed(id: string, tokens: number): void {
+  if (!Number.isSafeInteger(tokens) || tokens < 0) return;
+  openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = ?, context_request_recorded = 1 WHERE id = ?").run(tokens, id);
+}
+
+/**
+ * Lower the recorded fixed part to a start's own figure, never raise it: called before a start
+ * sends anything. Until one of its turns ends, the transcript's last request may have been sent
+ * with either the earlier start's fixed part or this one's, so the row keeps the smaller. A resume
+ * that takes the smaller off counts more conversation, never less, so it cannot admit a request
+ * past the window on a stale figure.
+ */
+export function lowerSdkSessionContextFixed(id: string, tokens: number): void {
+  if (!Number.isSafeInteger(tokens) || tokens < 0) return;
+  openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = MIN(COALESCE(context_fixed_tokens, ?), ?) WHERE id = ?").run(tokens, tokens, id);
+}
+
+/**
+ * Put the recorded fixed part back to what it was before a start lowered it
+ * (`lowerSdkSessionContextFixed`), for a start that failed before it could send anything: the
+ * transcript's last request is then still the one the earlier figure was recorded for.
+ */
+export function restoreSdkSessionContextFixed(id: string, tokens: number | null): void {
+  if (tokens !== null && (!Number.isSafeInteger(tokens) || tokens < 0)) return;
+  openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = ? WHERE id = ?").run(tokens, id);
 }
 
 /**

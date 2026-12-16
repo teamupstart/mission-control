@@ -2834,7 +2834,12 @@ function createSchemaObjects(d: DatabaseSync): void {
       display_name      TEXT,
       created_at        INTEGER NOT NULL,
       updated_at        INTEGER NOT NULL,
-      extra_dirs_json   TEXT
+      extra_dirs_json   TEXT,
+      -- What the session's start counted as sent before any conversation (context preflight).
+      -- Declared here so a fresh database needs no ALTER for it; upgrades add it in migrate().
+      context_fixed_tokens INTEGER,
+      -- 1 once a turn of the conversation was answered, so its transcript records a request.
+      context_request_recorded INTEGER
     );
 
     -- Human turns the daemon still owns. Unlike a harness's internal queue, rows here have
@@ -5036,6 +5041,12 @@ function migrate(d: DatabaseSync): void {
   // A completed event stream is not child-exit proof. Older rows have no captured lifetime.
   addColumn(d, "sdk_sessions", "recovery_process_json", "TEXT");
   addColumn(d, "sdk_sessions", "resident_compaction_token_limit", "INTEGER");
+  // What the session's start measured or estimated as sent before any conversation, so a resume
+  // can take the conversation alone off the last recorded request. NULL for older rows.
+  addColumn(d, "sdk_sessions", "context_fixed_tokens", "INTEGER");
+  // 1 once a turn was answered with usage, so the conversation's transcript must record a request:
+  // a resume that cannot read one then knows its size is unknown, not empty. NULL for older rows.
+  addColumn(d, "sdk_sessions", "context_request_recorded", "INTEGER");
   // The task's advisor pin, kept on the driver row so a relaunch renders the same flag
   // layer the first launch did. NULL inherits, which is what every older row did.
   addColumn(d, "sdk_sessions", "advisor_model", "TEXT");

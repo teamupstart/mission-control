@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deferred } from "./deferred.ts";
+import { managedClaudeDropsStdioServer } from "./managed-agent-policy.ts";
 import { tempDir } from "../temp-root.mjs";
 
 // Copilot on the real bundled Claude Code, launched by the SDK supervisor for a seeded Copilot run
@@ -37,9 +38,21 @@ export interface RealCopilot {
   connectorCalls(): Array<{ name: string; arguments: Record<string, unknown> }>;
   /** Sends a turn and waits for it to end, failing on a driver failure. */
   sendTurn(text: string): Promise<void>;
+  /** The session as the registry holds it now. */
+  session(): import("../../src/shared/types.ts").Session | undefined;
 }
 
 export const CONNECTOR_SERVER = "fixture";
+
+/**
+ * Why this machine cannot run these tests, or null. Every server they hand Claude Code is a stdio
+ * server, and a managed `allowedMcpServers` list of remote URLs drops them all, Mission Control's
+ * own included, which managed policy applies ahead of the test's private CLAUDE_CONFIG_DIR. Machine
+ * policy, not product behaviour: CI runs these on Linux, where no managed policy applies.
+ */
+export function realClaudeStdioSkip(): string | null {
+  return managedClaudeDropsStdioServer("mission-control", [process.execPath]);
+}
 
 export const readJsonLines = <T>(path: string): T[] => existsSync(path)
   ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as T)
@@ -48,6 +61,13 @@ export const readJsonLines = <T>(path: string): T[] => existsSync(path)
 export async function startRealCopilot(t: TestContext, options: {
   taskId: string;
   connectorTools: number;
+  /**
+   * Set `alwaysLoad: true` on the connector in the operator's configuration, so Claude Code sends
+   * its every definition on every request whatever tool search does: the request that overflowed.
+   */
+  alwaysLoad?: boolean;
+  /** The resident profile the run belongs to: Copilot's unless named. */
+  profileId?: string;
   /** The connector tool the operator's own Claude Code permissions allow. */
   allowedConnectorTool: string;
   /** Mission Control's server for the launch: command arguments run with this Node. */
@@ -66,7 +86,10 @@ export async function startRealCopilot(t: TestContext, options: {
   // install with many claude.ai and plugin connectors.
   writeFileSync(join(config, ".claude.json"), JSON.stringify({
     mcpServers: {
-      [CONNECTOR_SERVER]: { type: "stdio", command: process.execPath, args: [resolve("test/fixtures/many-tools-mcp.mjs"), String(options.connectorTools), calls], env: {} },
+      [CONNECTOR_SERVER]: {
+        type: "stdio", command: process.execPath, args: [resolve("test/fixtures/many-tools-mcp.mjs"), String(options.connectorTools), calls], env: {},
+        ...(options.alwaysLoad ? { alwaysLoad: true } : {}),
+      },
     },
   }));
   writeFileSync(join(config, "settings.json"), JSON.stringify({ permissions: { allow: [options.allowedConnectorTool] } }));
@@ -82,7 +105,7 @@ export async function startRealCopilot(t: TestContext, options: {
   const { residentMcpLaunchForRun } = await import("../../src/server/residents/mcp-launch.ts");
   const { seedResidentRun } = await import("./system-resident-run.ts");
   const { mkTask } = await import("./session-fixture.ts");
-  const runId = seedResidentRun(options.taskId);
+  const runId = options.profileId ? seedResidentRun(options.taskId, options.profileId) : seedResidentRun(options.taskId);
   const { settings } = residentRunForTask(options.taskId)!.run;
   assert.equal(settings.mcp.nativeSources, "all");
   writeRunMcpSnapshot(runId, [], Date.now());
@@ -165,5 +188,6 @@ export async function startRealCopilot(t: TestContext, options: {
   return {
     runId, loopPrompt: settings.loop.prompt, requests, results, sendTurn,
     connectorCalls: () => readJsonLines(calls),
+    session: () => registry.getSession(session.id),
   };
 }

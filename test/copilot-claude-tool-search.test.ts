@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import test from "node:test";
-import { CONNECTOR_SERVER, startRealCopilot } from "./helpers/real-copilot-claude.ts";
+import { CONNECTOR_SERVER, realClaudeStdioSkip, startRealCopilot } from "./helpers/real-copilot-claude.ts";
 
 /** About the size of an operator's native connector set: 1,500 tools of roughly 900 tokens each. */
 const CONNECTOR_TOOLS = 1500;
@@ -11,7 +11,7 @@ const CONNECTOR_TOOLS = 1500;
  */
 const MAX_REQUEST_BYTES = 400_000;
 
-test("Copilot keeps tool search on Claude Code, so a large connector set loads on demand and stays behind its wake rule", { timeout: 90_000 }, async t => {
+test("Copilot keeps tool search on Claude Code, so a large connector set loads on demand and stays behind its wake rule", { timeout: 90_000, skip: realClaudeStdioSkip() ?? false }, async t => {
   const connectorTool = `mcp__${CONNECTOR_SERVER}__fixture_tool_0007`;
   const human = "What does fixture resource 7 hold?";
   let loopPrompt = "";

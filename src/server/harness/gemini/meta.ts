@@ -90,9 +90,11 @@ export function computeAgyRuntimeMeta(list: readonly AgyStep[]): RuntimeMetaRead
     const contextTokens = input === null ? null : input + cached;
     if (!model && contextTokens === null) continue;
     const size = effectiveContextWindow(agyContextWindowSize(model), contextTokens);
+    const output = count(step.record.output_tokens);
     return {
       modelId: model,
       contextTokens,
+      ...(output ? { responseTokens: output } : {}),
       contextWindow: contextTokens !== null ? size : null,
       contextPct: contextTokens !== null ? Math.round(Math.min(100, (contextTokens / size) * 100)) : null,
       longContext: isLongContext(size),

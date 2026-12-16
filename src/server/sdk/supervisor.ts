@@ -7,7 +7,7 @@ import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentOpeningForTask, residentOpeningHeld } from "../residents/store.ts";
-import { residentWorkspaceForTask, residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
+import { estimatedContextDecision, residentContextPreflightForTask, residentWorkspaceForTask, residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
 import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
@@ -29,12 +29,13 @@ import type {
   RestoringSession,
   SdkSendDisposition,
   Session,
+  SessionContextNotice,
   Task,
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkModelSelector, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
-import { sdkFor } from "../harness/index.ts";
+import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkModelSelector, SdkSessionHandle, SdkTurn, SdkTurnFailure, SessionRequestAnswer } from "../harness/types.ts";
+import { sdkFor, transcriptFor } from "../harness/index.ts";
 import {
   COPILOT_MISSION_MCP_TOOLS,
   copilotRequirementTools,
@@ -95,6 +96,9 @@ import {
   clearSdkSessionResumeDeferrals,
   setSdkSessionTurnInProgress,
   upsertSdkSession,
+  recordSdkSessionContextFixed,
+  lowerSdkSessionContextFixed,
+  restoreSdkSessionContextFixed,
   type SdkSessionRow,
   type SdkSessionStatus,
 } from "./store.ts";
@@ -167,6 +171,35 @@ function missionMcpForSession(
 /** The Mission MCP calls a launch is held to: Copilot's for a system resident, on either boundary. */
 function systemResidentMissionCalls(boundary: SystemResidentBoundary | undefined): readonly string[] | undefined {
   return boundary ? COPILOT_MISSION_MCP_TOOLS : undefined;
+}
+
+/**
+ * The size of the last request a resumed conversation sent, from the harness's own transcript
+ * (`RuntimeMetaRead.contextTokens`: what occupied the window, input and cache). Read before a
+ * resident resumes on a harness that cannot measure itself, so a conversation that has outgrown
+ * the window is not resumed into a refusal.
+ *
+ * - `tokens`: the recorded size, or null when no request is on record, which is an empty
+ *   conversation only when the session never had an answered turn.
+ * - `unreadable`: the session had an answered turn (`contextRequestRecorded`), but its transcript
+ *   could not be found, read, or gave no size: the conversation's size is unknown, not empty.
+ */
+function resumedRequestSize(row: SdkSessionRow): { tokens: number | null; unreadable: boolean } {
+  const known = (tokens: number | null) => ({ tokens, unreadable: tokens === null && row.contextRequestRecorded === true });
+  if (!row.agent || !row.agentSessionId || !row.cwd) return known(null);
+  try {
+    const transcript = transcriptFor({ agent: row.agent });
+    const path = transcript?.locateByConversation?.({
+      agent: row.agent, id: row.id, cwd: row.cwd, agentSessionId: row.agentSessionId, startedAt: row.createdAt, transcriptPath: null,
+    });
+    const meta = path ? transcript!.passiveRead(path).meta : null;
+    // What that request held, and the response to it, which the next request carries too.
+    const held = meta?.contextTokens ?? null;
+    return known(held === null ? null : held + (meta?.responseTokens ?? 0));
+  } catch (error) {
+    console.warn(`[sdk] could not read the resumed conversation's size for ${row.id}:`, error);
+    return known(null);
+  }
 }
 
 /**
@@ -282,6 +315,12 @@ export class SdkSupervisor {
   private pumps = new Map<string, Promise<void>>();
   /** Disposable state owned until the corresponding driver event stream ends. */
   private stateHomes = new Map<string, string>();
+  /**
+   * The fixed part a start counted, held until a turn it sent ends: only then is the transcript's
+   * last request known to carry it (`commitContextFixed`). Until then the row holds the smaller of
+   * it and the earlier figure (`lowerSdkSessionContextFixed`).
+   */
+  private pendingContextFixed = new Map<string, number | undefined>();
   private unfinishedTurns = new Map<string, number>();
   private acceptingTurns = new Set<string>();
   /**
@@ -655,6 +694,10 @@ export class SdkSupervisor {
       this.startOwnership.delete(ownership);
     };
     let deferResidentOpening: ReturnType<typeof residentOpeningForTask>;
+    /** Why an estimating harness's start went ahead with Mission Control's server alone. */
+    let launchContextNotice: SessionContextNotice | undefined;
+    /** What an estimating harness's start counted as sent before any conversation. */
+    let launchContextFixed: number | undefined;
     let handle: LaunchedSdkSession;
     let namedEnvironment: NamedAgentEnvironment | undefined;
     try {
@@ -668,8 +711,19 @@ export class SdkSupervisor {
       const undeliveredSkills = undeliveredSkillProblem(input.agent, sessionSkills, input.requiredSkills ?? []);
       if (undeliveredSkills) throw new Error(undeliveredSkills);
       deferResidentOpening = residentOpeningForTask(input.taskId, id);
+      const contextPreflight = await residentContextPreflightForTask(input.taskId);
+      const estimated = estimatedContextDecision({
+        agent: input.agent, preflight: contextPreflight, model: input.model ?? null, standingInstructions: outOfBandStanding || null,
+        missionServer: input.mcp?.serverName ?? null, residentMcp: input.residentMcp ?? null,
+        openingPrompt: input.prompt || null,
+      });
+      if (estimated.kind === "refuse") throw new Error(estimated.message);
+      if (estimated.kind === "mission-only") launchContextNotice = estimated.notice;
+      launchContextFixed = estimated.fixedTokens;
+      const launchResidentMcp = estimated.kind === "mission-only" ? estimated.residentMcp : input.residentMcp ?? null;
       handle = await spec.launch({
         deferResidentOpening,
+        ...(contextPreflight ? { contextPreflight } : {}),
         childOwner,
         ...(scriptedAgent ? { scriptedAgent } : {}),
         cwd: input.cwd,
@@ -691,7 +745,7 @@ export class SdkSupervisor {
         ...(requiresInstalledMissionTools(input.agent, input.taskId) ? { missionToolsRequired: true } : {}),
         ...(capabilitiesFor(input.agent).missionTools?.mechanism === "installed-extension"
           ? { missionToolCaller: missionToolCaller(id) } : {}),
-        residentMcp: input.residentMcp ?? null,
+        residentMcp: launchResidentMcp,
         extraDirs,
         sessionSkillsDir: sessionSkills.directory,
         // A runtime that refuses the folder leaves its skills undelivered: discard it, and refuse
@@ -734,6 +788,8 @@ export class SdkSupervisor {
         throw new Error("The replacement driver did not hold its opening turn. Update the harness before retrying.");
       }
       started = this.adopt({
+        ...(launchContextNotice ? { contextNotice: launchContextNotice } : {}),
+        ...(launchContextFixed !== undefined ? { contextFixedTokens: launchContextFixed } : {}),
         registration: {
           id,
           agent: input.agent,
@@ -814,6 +870,18 @@ export class SdkSupervisor {
     stateHome?: string;
     /** A fresh launch's already-accepted turn one, held until `bound` supplies its key. */
     acceptedInitialPrompt?: string;
+    /**
+     * Why the start preflight started this session with Mission Control's server alone, on a
+     * harness whose driver does not measure itself (`estimatedContextDecision`). Applied once the
+     * card exists, as a driver's own `context_notice` would be.
+     */
+    contextNotice?: SessionContextNotice;
+    /**
+     * What an estimating harness's start counted as sent before any conversation; a driver that
+     * measures itself reports its own (`SdkSessionHandle.contextFixedTokens`). The row is lowered
+     * to it at once and set to it once a turn this start sent ends (`commitContextFixed`).
+     */
+    contextFixedTokens?: number;
     /**
      * How the dashboard should present turn one. Persisted BEFORE registration - see the
      * write below for why that ordering is the contract and not a preference.
@@ -899,6 +967,10 @@ export class SdkSupervisor {
       configuredModel: durable.model,
       agentSessionId: durable.agentSessionId ?? null,
     });
+    if (input.contextNotice) this.registry.applyDriverEvent(registration.id, { kind: "context_notice", notice: input.contextNotice });
+    this.pendingContextFixed.set(registration.id, input.contextFixedTokens);
+    const startFixed = handle.contextFixedTokens ?? input.contextFixedTokens;
+    if (startFixed !== undefined) lowerSdkSessionContextFixed(registration.id, startFixed);
     this.handles.set(registration.id, handle);
     this.lifetimeOwners.set(registration.id, handle);
     if (input.stateHome) this.stateHomes.set(registration.id, input.stateHome);
@@ -1720,6 +1792,29 @@ export class SdkSupervisor {
   }
 
   /**
+   * Record the fixed part this start counted, exactly, once a turn it sent has been answered: from
+   * then on the transcript's last request is one sent with it, which the next resume's preflight
+   * takes off. Only a turn that ended cleanly with usage proves that; one refused for its size or
+   * capacity, or ended with no usage (as when its login closed), may have left the last request as
+   * it was, so it commits nothing and the row keeps the smaller figure the start lowered it to.
+   * Read from the handle at commit time, so a start that measured itself again (a mission-only
+   * restart) records that figure.
+   */
+  private commitContextFixed(id: string, handle: SdkSessionHandle, failure: SdkTurnFailure | undefined, usage: unknown): void {
+    if (!this.pendingContextFixed.has(id)) return;
+    if (failure || usage === null || usage === undefined) return;
+    const tokens = handle.contextFixedTokens ?? this.pendingContextFixed.get(id);
+    // An auxiliary write: a failure is logged and left pending for the next clean turn, never
+    // allowed to end the event pump (and the session) before the registry hears this turn ended.
+    try {
+      if (tokens !== undefined) recordSdkSessionContextFixed(id, tokens);
+      this.pendingContextFixed.delete(id);
+    } catch (error) {
+      console.warn(`[sdk] could not record the context preflight's fixed part for ${id}:`, error);
+    }
+  }
+
+  /**
    * Best-effort durable mirror of the driver's turn lifecycle.
    *
    * A write failure after delivery cannot change an already-acknowledged turn into a
@@ -2017,6 +2112,8 @@ export class SdkSupervisor {
     // Held outside the `try` so a failure between launch and adoption can stop the driver it
     // started: nothing else owns it, and a retried wake would start a second one.
     let launched: SdkSessionHandle | null = null;
+    // Puts back the fixed part this restore lowers, on every exit that sends nothing.
+    let restoreFixed = (): void => {};
     try {
       const residentStateDir = await residentStateForTask(row.taskId);
       const boundary = await residentSystemBoundaryForTask(row.agent, row.taskId);
@@ -2024,75 +2121,120 @@ export class SdkSupervisor {
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const childOwner = createSdkChildOwner(row.id);
       const scriptedAgent = voicePracticeLaunch(task);
-      const handle = await spec.launch({
-        childOwner,
-        ...(scriptedAgent ? { scriptedAgent } : {}),
-        namedEnvironment,
-        cwd: row.cwd,
-        stateHome,
-        // No prompt: this is a continuation, and re-sending the original intent would make the
-        // agent start the task over on top of whatever it had already done.
-        prompt: "",
-        residentStateDir,
-        ...(await systemResidentLaunch(boundary, mcp?.serverName ?? null)),
-        deferResidentOpening: residentOpeningForTask(row.taskId, row.id, true),
-        residentWorkspace: await residentWorkspaceForTask(row.agent, row.taskId, row.permissionMode),
-        residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
-        model: row.model,
-        effort: row.effort,
-        // From the row, not the task: the relaunch renders the flag layer the first launch
-        // did, even if somebody has since edited the task's pin.
-        advisorModel: row.advisorModel,
-        permissionMode: row.permissionMode,
-        mcp: missionMcpForSession(mcp, row.id, systemResidentMissionCalls(boundary)),
-        // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
-        ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
-        ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
-        ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
-          ? { missionToolCaller: missionToolCaller(row.id) } : {}),
-        // A resident's MCP set comes from its run's snapshot, never from native configuration,
-        // so a restart resumes exactly the servers it launched with.
-        residentMcp: task ? this.residentMcp?.(task) ?? null : null,
-        extraDirs,
-        // Rebuilt for the restored driver under the same session id: a restart may have swept
-        // the old folder, and the catalog or the enabled set may have moved since.
-        sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
-        // A restore has no required skills to enforce; a refused folder is only discarded.
-        sessionSkillsRefused: (reason) => void refusedSessionSkills(agent, row.id, reason, []),
-        // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
-        // ends the process that carried the operator's text, so a resume that omitted it
-        // would quietly drop a rule the session had been running under - but re-reading live
-        // configuration would be worse, because it would hand the session a rule it was
-        // never launched with. A session keeps the standing instructions it launched with.
-        //
-        // Read by note key rather than through the registry: `adopt` has not run yet, so
-        // this session has no card to ask.
-        standingInstructions: resumeStanding,
-        // The SAME text as prose, for a driver that finds its channel unusable on this path
-        // too. A resume has no turn one to compose the block into, but that is an argument
-        // about where it goes, not about whether it is sent: this session was launched under
-        // these rules, the restart is the daemon's doing and not the operator's, and coming
-        // back running under none of them is the one outcome the operator cannot see.
-        //
-        // The block ALONE, without the original intent, because the intent is already in the
-        // conversation being reopened - re-sending it would make the agent start the task
-        // over on top of work it had already done. And only ever the block a snapshot records
-        // as having ridden the durable channel: one that rode turn one is in the transcript
-        // this resume reopens, so `standingInstructionsForResume` already returns `""` for it
-        // and nothing is repeated.
-        standingInstructionsPrompt: resumeStanding,
-        resume: row.agentSessionId,
-        // The same session id derives the same parent, so the restored process continues the
-        // trace its first launch started rather than opening a second one.
-        traceContext: sessionTraceContext(row.id),
-        workUnitId,
+      // Measured again on every restore: native configuration is read again at each start.
+      const resumedPreflight = await residentContextPreflightForTask(row.taskId);
+      const resumedSize = resumedPreflight ? resumedRequestSize(row) : { tokens: null, unreadable: false };
+      const resumedTokens = resumedSize.tokens;
+      // An interrupted restore sends its continuation as the resumed conversation's next turn.
+      const continuation = row.turnInProgress ? RESTART_CONTINUATION_PROMPT : null;
+      const contextPreflight = resumedPreflight && {
+        ...resumedPreflight, resumedRequestTokens: resumedTokens, resumedFixedTokens: row.contextFixedTokens ?? null,
+        ...(resumedSize.unreadable ? { resumedUnreadable: true as const } : {}),
+        ...(continuation ? { continuationPrompt: continuation } : {}),
+      };
+      const snapshotMcp = task ? this.residentMcp?.(task) ?? null : null;
+      const estimated = estimatedContextDecision({
+        agent: row.agent, preflight: contextPreflight, model: row.model ?? null, standingInstructions: resumeStanding || null,
+        missionServer: mcp?.serverName ?? null, residentMcp: snapshotMcp,
+        resumedRequestTokens: resumedTokens,
+        resumedFixedTokens: row.contextFixedTokens ?? null,
+        resumedUnreadable: resumedSize.unreadable,
+        openingPrompt: continuation,
       });
+      if (estimated.kind === "refuse") throw new Error(estimated.message);
+      // Before the driver can send anything on the resumed conversation. Put back if the launch
+      // fails, which sends nothing: the earlier figure still describes the last request.
+      if (estimated.fixedTokens !== undefined) lowerSdkSessionContextFixed(row.id, estimated.fixedTokens);
+      // Best effort, and never throws: it runs on exits whose own cleanup (stopping an unadopted
+      // driver, removing its state home) must still happen, often because the database failed.
+      restoreFixed = () => {
+        if (estimated.fixedTokens === undefined) return;
+        try {
+          restoreSdkSessionContextFixed(row.id, row.contextFixedTokens ?? null);
+        } catch (rollbackError) {
+          console.error(`[sdk] could not restore the context preflight's fixed part for ${row.id}:`, rollbackError);
+        }
+      };
+      const restoredMcp = estimated.kind === "mission-only" ? estimated.residentMcp : snapshotMcp;
+      const restoredNotice = estimated.kind === "mission-only" ? estimated.notice : undefined;
+      // Its options are awaited inside the try, so a failure preparing them puts the figure back too.
+      let handle: SdkSessionHandle;
+      try {
+        handle = await spec.launch({
+          childOwner,
+          ...(contextPreflight ? { contextPreflight } : {}),
+          ...(scriptedAgent ? { scriptedAgent } : {}),
+          namedEnvironment,
+          cwd: row.cwd,
+          stateHome,
+          // No prompt: this is a continuation, and re-sending the original intent would make the
+          // agent start the task over on top of whatever it had already done.
+          prompt: "",
+          residentStateDir,
+          ...(await systemResidentLaunch(boundary, mcp?.serverName ?? null)),
+          deferResidentOpening: residentOpeningForTask(row.taskId, row.id, true),
+          residentWorkspace: await residentWorkspaceForTask(row.agent, row.taskId, row.permissionMode),
+          residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
+          model: row.model,
+          effort: row.effort,
+          // From the row, not the task: the relaunch renders the flag layer the first launch
+          // did, even if somebody has since edited the task's pin.
+          advisorModel: row.advisorModel,
+          permissionMode: row.permissionMode,
+          mcp: missionMcpForSession(mcp, row.id, systemResidentMissionCalls(boundary)),
+          // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
+          ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
+          ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
+          ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
+            ? { missionToolCaller: missionToolCaller(row.id) } : {}),
+          // A resident's MCP set comes from its run's snapshot, never from native configuration,
+          // so a restart resumes exactly the servers it launched with.
+          residentMcp: restoredMcp,
+          extraDirs,
+          // Rebuilt for the restored driver under the same session id: a restart may have swept
+          // the old folder, and the catalog or the enabled set may have moved since.
+          sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
+          // A restore has no required skills to enforce; a refused folder is only discarded.
+          sessionSkillsRefused: (reason) => void refusedSessionSkills(agent, row.id, reason, []),
+          // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
+          // ends the process that carried the operator's text, so a resume that omitted it
+          // would quietly drop a rule the session had been running under - but re-reading live
+          // configuration would be worse, because it would hand the session a rule it was
+          // never launched with. A session keeps the standing instructions it launched with.
+          //
+          // Read by note key rather than through the registry: `adopt` has not run yet, so
+          // this session has no card to ask.
+          standingInstructions: resumeStanding,
+          // The SAME text as prose, for a driver that finds its channel unusable on this path
+          // too. A resume has no turn one to compose the block into, but that is an argument
+          // about where it goes, not about whether it is sent: this session was launched under
+          // these rules, the restart is the daemon's doing and not the operator's, and coming
+          // back running under none of them is the one outcome the operator cannot see.
+          //
+          // The block ALONE, without the original intent, because the intent is already in the
+          // conversation being reopened - re-sending it would make the agent start the task
+          // over on top of work it had already done. And only ever the block a snapshot records
+          // as having ridden the durable channel: one that rode turn one is in the transcript
+          // this resume reopens, so `standingInstructionsForResume` already returns `""` for it
+          // and nothing is repeated.
+          standingInstructionsPrompt: resumeStanding,
+          resume: row.agentSessionId,
+          // The same session id derives the same parent, so the restored process continues the
+          // trace its first launch started rather than opening a second one.
+          traceContext: sessionTraceContext(row.id),
+          workUnitId,
+        });
+      } catch (error) {
+        restoreFixed();
+        throw error;
+      }
       launched = handle;
       // A signal can arrive while a provider handshake is in flight. The handle is now ours,
       // but no real Registry session has been published yet, so stop and clean it at this
       // existing ownership boundary instead of briefly adopting an actionable card.
       if (this.shuttingDown) {
         await handle.stop().catch(() => {});
+        restoreFixed();
         cleanupDisposableAgentStateHome(stateHome);
         if (task?.kind === "pipeline") {
           this.registry.endManagedPipelineCaller(task.id, row.id, callerCredential!);
@@ -2100,6 +2242,8 @@ export class SdkSupervisor {
         return;
       }
       this.adopt({
+        ...(restoredNotice ? { contextNotice: restoredNotice } : {}),
+        ...(estimated.fixedTokens !== undefined ? { contextFixedTokens: estimated.fixedTokens } : {}),
         registration: {
           id: row.id,
           agent: row.agent,
@@ -2146,6 +2290,8 @@ export class SdkSupervisor {
         this.registry.markStandingInstructionsPrefixed(row.id);
       }
     } catch (error) {
+      // Never adopted, so nothing was sent: the earlier fixed part still describes the last request.
+      if (!adopted) restoreFixed();
       // A driver that started but was never taken by `adopt` (its row or registration write
       // threw) is stopped before its state home goes, as the shutdown branch does. The home goes
       // even when the stop fails: nothing will ever adopt that driver, and nothing else removes
@@ -2356,6 +2502,7 @@ export class SdkSupervisor {
           }
           this.recordTurnInProgress(id, remaining > 0 || retryPending !== null);
           deferIdle = remaining > 0;
+          this.commitContextFixed(id, handle, evt.failure, evt.usage);
         }
         // The driver is idle while a retry waits, but the work is not done. No current driver
         // reports idle after a turn ends; this keeps one that does from releasing it early.
@@ -2414,6 +2561,7 @@ export class SdkSupervisor {
       this.acceptingTurns.delete(id);
       this.pendingLaunchGoalPrompts.delete(id);
       this.launchGoalNoteKeys.delete(id);
+      this.pendingContextFixed.delete(id);
       // Decided before `stopping` is forgotten: nobody asked this driver to end. Not a stop, a
       // hibernation, a handoff or the daemon going down, so its runtime went away by itself.
       const unexpected = !this.shuttingDown && !this.stopping.has(id) && !this.endsHibernated(id) && !this.handingOff.has(id);

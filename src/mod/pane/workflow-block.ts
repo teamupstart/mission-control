@@ -373,6 +373,7 @@ export function workflowLines(item: HomeDispatchInboxItem, columns: number, pane
 /** The workflow bound to the task that has no run yet: named, and said to be waiting to start. */
 function waitingLine(workflow: NonNullable<HomeDispatchInboxItem["workflow"]>, columns: number): PaneSpan[] {
   const note = " · waiting to start";
-  return [span(fit(plain(workflow.slug), Math.max(6, columns - note.length)), "workflow"), span(note, "meta")];
+  // The slug keeps at least 6 columns, so the whole line is fitted too: the note alone is wider than a narrow pane.
+  return fitSpans([span(fit(plain(workflow.slug), Math.max(6, columns - note.length)), "workflow"), span(note, "meta")], columns);
 }
 

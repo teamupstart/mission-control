@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import type { HomeDispatchStage, HomeDispatchStageMember } from "../src/shared/home-dispatch.ts";
-import { cardColumns, cellWidth, sessionCard, stageDetailLine, visibleMembers, workflowBlock } from "../src/modv2/hooks/inbox-card.ts";
+import { cardColumns, cellWidth, sessionCard, stageDetailLine, visibleMembers, workflowBlock, workflowLines } from "../src/modv2/hooks/inbox-card.ts";
 import { item, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 type Tone = HomeDispatchStage["tone"];
@@ -162,4 +162,14 @@ test("A failure keeps the running members' names, and a wide-character name is c
   assert.equal(spansText(stageDetailLine(stages, 80)), "stage 1 · ╳ e · 0 of 5 reviewers in · waiting on a, b, c, d");
   const wide = spansText(stageDetailLine([stage("running", m("界".repeat(40), "running"))], 30));
   assert.ok(cellWidth(wide) <= 30, wide);
+});
+
+test("A bound workflow with no run never draws wider than the line, however narrow", () => {
+  const waiting = { ...item({ taskId: "mc-w", state: "running" }), workflow: { slug: "no-mistakes-review" } } as Parameters<typeof workflowLines>[0];
+  for (const columns of [16, 20, 24, 40, 80]) {
+    const lines = workflowLines(waiting, columns, columns + 4);
+    assert.equal(lines.length, 1);
+    assert.ok(spansText(lines[0]!).length <= columns, `${columns}: ${spansText(lines[0]!)}`);
+  }
+  assert.equal(spansText(workflowLines(waiting, 80, 84)[0]!), "no-mistakes-review · waiting to start");
 });

@@ -24,6 +24,7 @@ export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
  * it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
  */
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
 export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 
@@ -325,6 +326,15 @@ export const FEATURE_FLAGS = [
     optIn: true,
     sessionSetting: "Controls whether the workflow can review the submitted checkout before publication.",
     keywords: ["workflow", "inspector", "review", "repository"],
+  },
+  {
+    id: INSPECTOR_RECOVERY_FLAG_ID,
+    label: "Automatic Local Inspector recovery",
+    description: "Review large changes in timed steps and retry missing evidence automatically. Requires Local Inspector. Extra provider calls may increase cost.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can authorize additional paid Local Inspector calls.",
+    keywords: ["workflow", "inspector", "review", "large", "recovery", "cost"],
   },
   {
     id: BUG_FIX_INSPECTOR_FLAG_ID,

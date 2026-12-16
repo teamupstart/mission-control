@@ -501,6 +501,12 @@ Inspector must be on. Both Dry run and Live support local review. Findings go to
 session, and enabled reviews require a verified read-only workload on the submitted checkout.
 Tune the blocking severity, timeout and allowance in **Library > Commands > Local Inspector**.
 
+The separate [automatic recovery preview](workflows.md#automatic-local-inspector-recovery)
+can use multiple paid calls. Waiting, partial receipts and unresolved evidence all
+keep the workflow merge veto. No extra GitHub review substitutes for missing local proof.
+See [Checkpoints](repository-review-workloads.md#checkpoints) for the serial
+review publication requirements.
+
 With Local review on, a workflow that runs the Local Inspector last before its Pull Request
 action (No-Mistakes Review version 23 onward) skips the GitHub review round only for a pushed head that
 matches a passed Local Inspector attempt. A skipped or failed attempt and a head whose content or

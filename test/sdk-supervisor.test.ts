@@ -658,11 +658,11 @@ for (const harness of [
       const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
       started[name] = session.id;
       upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: `${harness.agent}-thread-${name}`, status: "suspended", turnInProgress: false });
-      // A start lowers the row to what it counted before any conversation at once, and sets it
-      // exactly once a turn it sent is answered. A turn refused for its size, or one that ended
-      // with no usage, proves nothing and changes nothing.
+      // A start leaves an unknown figure unknown (a fresh row has none), and sets it exactly once a
+      // turn it sent is answered. A turn refused for its size, or one that ended with no usage,
+      // proves nothing and changes nothing.
       const base = capabilitiesFor(harness.agent).contextReport?.baseTokens;
-      assert.equal(getSdkSession(session.id)?.contextFixedTokens, base, name);
+      assert.equal(getSdkSession(session.id)?.contextFixedTokens, undefined, name);
       assert.equal(getSdkSession(session.id)?.contextRequestRecorded, undefined, name);
       // Never answered: no request on record anywhere.
       if (name === "unanswered") continue;
@@ -821,6 +821,60 @@ for (const harness of [
     suspend();
     // With 60 servers again, the conversation is that request less this start's base: past the
     // window. Taking the earlier 60-server figure off instead would have admitted it.
+    assert.equal(await restoreWith(60), false, "the larger restore is refused");
+    assert.ok(errors.mock.calls.some((call) => call.arguments.some((arg) => /Sidekick did not start: its first request would not fit/.test(String(arg instanceof Error ? arg.message : arg)))),
+      "the refusal names the same facts");
+  });
+
+  test(`a ${harness.agent} restore of a session with no recorded fixed part keeps it unknown until a turn is answered, so a crash cannot leave a figure the old request was never sent with`, async t => {
+    const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+    const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+    const { defaultWindowForModel } = await import("../src/shared/model.ts");
+    const window = defaultWindowForModel(harness.model);
+    const perServer = capabilitiesFor(harness.agent).contextReport!.perServerTokens;
+    const home = tempDir(`${harness.agent}-legacy-restore-`);
+    const task = `${harness.agent}-legacy-restore`;
+    const thread = `${harness.agent}-thread-legacy`;
+    seedResidentRun(task, builtinResidentProfileId("sidekick"));
+    const fake = harness.driver(async () => fakeHandle());
+    t.after(fake.restore);
+    const errors = t.mock.method(console, "error", () => {});
+    const servers = (count: number) => ({
+      nativeSources: "pinned" as const, names: Array.from({ length: count }, (_, index) => "server-" + index), privateDir: "/runs/legacy/mcp",
+      forStart: () => [], prepareStart: () => ({ entries: [], issue: () => {}, revoke: () => {} }), preview: () => [],
+    });
+    const registry = new Registry();
+    registry.upsertTask(mkTask({ id: task, kind: "resident", status: "running", agent: harness.agent }));
+    const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
+    await original.stopAll();
+    const suspend = () => upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: thread, status: "suspended", turnInProgress: false });
+    suspend();
+    // A session from before the figure was kept: no fixed part on record, and a last request whose
+    // own fixed part is unknown and may have been much smaller than today's.
+    assert.equal(getSdkSession(session.id)?.contextFixedTokens, undefined);
+    const base = capabilitiesFor(harness.agent).contextReport!.baseTokens;
+    // Today's fixed part with no servers is the base and Mission Control's entry; 2,000 to spare.
+    harness.record(home, thread, window - base - perServer - 2_000);
+    const previous = process.env[harness.env];
+    process.env[harness.env] = home;
+    t.after(() => { if (previous === undefined) delete process.env[harness.env]; else process.env[harness.env] = previous; });
+    const restoreWith = async (count: number) => {
+      const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+      supervisor.registerResidentMcp(() => servers(count));
+      const before = fake.calls.length;
+      await supervisor.restore();
+      const resumed = fake.calls.slice(before).some((call) => call.resume === thread);
+      // The daemon stops with no turn answered.
+      await supervisor.stopAll();
+      return resumed;
+    };
+    // The whole old request counts, and today's small fixed part still fits beside it.
+    assert.equal(await restoreWith(0), true, "the first restore fits");
+    assert.equal(getSdkSession(session.id)?.contextFixedTokens, undefined, "nothing answered: still unknown, not this start's figure");
+    suspend();
+    // With 60 more servers the whole old request beside today's larger fixed part is past the
+    // window. Had the first restore written its figure, it would have been taken off and admitted.
     assert.equal(await restoreWith(60), false, "the larger restore is refused");
     assert.ok(errors.mock.calls.some((call) => call.arguments.some((arg) => /Sidekick did not start: its first request would not fit/.test(String(arg instanceof Error ? arg.message : arg)))),
       "the refusal names the same facts");

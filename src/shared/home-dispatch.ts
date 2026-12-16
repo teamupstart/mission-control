@@ -460,6 +460,8 @@ export const HomeDispatchInboxItemSchema = z.object({
    */
   prs: z.array(HomeDispatchPullRequestSchema).optional(),
   run: z.object({
+    /** The run itself, so a client can read its board. Optional and additive. */
+    runId: Text.optional(),
     workflowId: Text,
     slug: z.string(),
     version: Count,
@@ -1107,6 +1109,10 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
   // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
+  // The Herdr workflow board: a run's rounds, stages and steps (`src/shared/workflow-run-board.ts`),
+  // and the last lines of a step's retained command output (docs/plans/herdr-workflow-board).
+  { method: "GET", path: "/dispatch/workflow-runs/:id/board", owner: "herdr-workflow-board" },
+  { method: "GET", path: "/dispatch/workflow-runs/:id/attempts/:attemptId/tail", owner: "herdr-workflow-board" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

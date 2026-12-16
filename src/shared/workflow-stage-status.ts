@@ -903,8 +903,12 @@ function memberName(
  * Null when there is nothing to walk: no published version, a graph that does not project into
  * stages, or a run with no submission yet.
  */
-export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null {
-  const submission = selectedSubmission(detail, null);
+/**
+ * The stages of one submission: the requested one when it still exists, else the latest. A
+ * surface that shows every round walks each round's submission in turn.
+ */
+export function walkWorkflowStages(detail: WorkflowRunDetail, submissionId: string | null = null): StageWalk | null {
+  const submission = selectedSubmission(detail, submissionId);
   const pipeline = detail.version ? projectStages(detail.version.graph) : null;
   if (!pipeline || !submission || !detail.version) return null;
   const graph = detail.version.graph;
@@ -1020,19 +1024,27 @@ const MEMBER_KINDS: Record<StageWalkMember["member"]["kind"], WorkflowStageMembe
   session_action: "action",
 };
 
-
-/** The latest round's stages for a surface with room for one segment per stage. */
-export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageProgress | null {
-  const walk = walkWorkflowStages(detail);
-  const stages = walk?.stages;
-  if (!walk || !stages) return null;
+/**
+ * The stage a walked round is on: the first that failed or is running, else, while the round can
+ * still move, the first waiting stage with work left. Null once every stage has resolved. One
+ * rule for every surface that marks a current stage.
+ */
+export function currentStageIndex(stages: StageWalkStage[], canMove: boolean): number | null {
   const active = stages.find((stage) => stage.status.tone === "failed" || stage.status.tone === "running");
-  // A run that can no longer move has no stage still to run, whatever its stages read.
-  const next = workflowRunIsOpen(detail.run.status)
+  const next = canMove
     ? stages.find((stage) =>
       stage.status.tone === "waiting" && !stage.status.degraded && stage.status.skipKind !== "carried_pass"
       && stageHasWorkLeft(stage))
     : undefined;
+  return (active ?? next)?.index ?? null;
+}
+
+/** The latest round's stages for a surface with room for one segment per stage. */
+export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageProgress | null {
+  const stages = walkWorkflowStages(detail)?.stages;
+  if (!stages) return null;
+  // A run that can no longer move has no stage still to run, whatever its stages read.
+  const current = currentStageIndex(stages, workflowRunIsOpen(detail.run.status));
   return {
     stages: stages.map((stage) => ({
       name: stage.name,
@@ -1050,6 +1062,6 @@ export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageP
         reason: status.tooltip ?? null,
       })),
     })),
-    current: (active ?? next)?.index ?? null,
+    current,
   };
 }

@@ -28,6 +28,7 @@ import {
 } from "../../src/shared/home-dispatch-end.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
 import { HomeDispatchRetroResultSchema } from "../../src/shared/home-dispatch-retro.ts";
+import { WorkflowRunBoardSchema, WorkflowStepTailSchema } from "../../src/shared/workflow-run-board.ts";
 import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
 import {
@@ -302,6 +303,17 @@ const CANNED_RUN_PLAN = {
 const CANNED_RUN_TASK = { id: "task-1", title: "Fix logging", callSign: "Granite" };
 const CANNED_RUN_ANSWER = { preview: false, plan: CANNED_RUN_PLAN, task: CANNED_RUN_TASK };
 const CANNED_RUN_END = { key: "end:done", at: 1, kind: "end", outcome: "done" };
+const CANNED_WORKFLOW_BOARD = {
+  runId: "run-1", workflow: "Ship", version: 1, status: "running", phase: "reviewing",
+  statusLine: "Running", round: 1, maxRounds: 3,
+  rounds: [{ submissionId: "sub-1", round: 1, label: "Round 1", current: 0, stages: [{
+    name: "Checks", tone: "running", steps: [{
+      nodeId: "node-1", attemptId: "attempt-1", kind: "check", name: "Tests", tone: "running",
+      label: "Running", reason: null, errored: false, error: null, summary: null, outputs: [], rerun: false,
+    }],
+  }] }],
+  actions: { retry: false, grantRounds: null, cancel: true },
+};
 const CANNED_RUN_STATUS = { outcome: "running", taskStatus: "running", task: CANNED_RUN_TASK };
 
 /** One canned, schema-valid reply for every `/dispatch/*` route. */
@@ -366,6 +378,10 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/workflow-fixes": json({
     ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: 2, status: "waiting_for_session", phase: "pr_handoff",
   }),
+  "GET /dispatch/workflow-runs/:id/board": json(CANNED_WORKFLOW_BOARD),
+  "GET /dispatch/workflow-runs/:id/attempts/:attemptId/tail": json({
+    artifact: { id: "artifact-1", kind: "stderr" }, text: "npm ERR! test failed", truncated: false,
+  }),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */
@@ -410,6 +426,8 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": HomeDispatchIntentAdoptResultSchema,
   "POST /dispatch/workflow-fixes": HomeDispatchFixResultSchema,
+  "GET /dispatch/workflow-runs/:id/board": WorkflowRunBoardSchema,
+  "GET /dispatch/workflow-runs/:id/attempts/:attemptId/tail": WorkflowStepTailSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */

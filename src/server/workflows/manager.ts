@@ -1725,6 +1725,11 @@ export class WorkflowManager {
     return this.options.commandArtifacts?.read(input) ?? null;
   }
 
+  /** The last lines of a retained Command output, or null when no artifact service runs. */
+  readCommandOutputTail(input: { runId: string; attemptId: string; artifactId: string; lines: number }) {
+    return this.options.commandArtifacts?.readTail(input) ?? null;
+  }
+
   /** Add current recovery facts at the response boundary, never to persisted run rows. */
   presentRun(run: WorkflowRun): WorkflowRun;
   presentRun(run: WorkflowRun | null): WorkflowRun | null;

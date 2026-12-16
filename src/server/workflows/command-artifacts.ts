@@ -548,10 +548,8 @@ export class WorkflowCommandArtifactService {
     ).all(attemptId) as unknown as ArtifactRow[]).map(descriptor);
   }
 
-  read(input: {
-    runId: string; attemptId: string; artifactId: string;
-    cursor?: string | null; limit?: number;
-  }): WorkflowCommandOutputPage {
+  /** The artifact's row when its body is retained and readable; the read refusals otherwise. */
+  private retainedRow(input: { runId: string; attemptId: string; artifactId: string }): ArtifactRow & { storage_key: string; sha256: string } {
     const row = this.db.prepare(
       `SELECT * FROM workflow_command_artifacts
         WHERE id = ? AND run_id = ? AND attempt_id = ?`,
@@ -565,6 +563,61 @@ export class WorkflowCommandArtifactService {
         "command_output_unavailable", row.unavailable_reason ?? "Retained Command output is unavailable", 409,
       );
     }
+    return row as ArtifactRow & { storage_key: string; sha256: string };
+  }
+
+  /**
+   * The end of a retained body: its last `lines` lines, read from at most the final
+   * `readBytesMax` bytes in one bounded read. The read starts after the first line break it
+   * finds, so the sanitizer starts on a line boundary instead of inside an escape sequence, and
+   * so a partial first line is never shown as if it were whole; that also leaves it starting on a
+   * character boundary. Invalid UTF-8 fails closed, as `read` does. `truncated` says lines came before.
+   */
+  readTail(input: { runId: string; attemptId: string; artifactId: string; lines: number }): {
+    artifact: WorkflowCommandArtifactDescriptor; text: string; truncated: boolean;
+  } {
+    const row = this.retainedRow(input);
+    const span = Math.min(row.retained_bytes, WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax);
+    const start = row.retained_bytes - span;
+    const path = this.bodyPath(row.storage_key);
+    let fd: number | null = null;
+    try {
+      if (lstatSync(path).isSymbolicLink()) throw new Error("symbolic link");
+      fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      const data = Buffer.alloc(span);
+      const bytes = readSync(fd, data, 0, span, start);
+      let body = data.subarray(0, bytes);
+      if (start > 0) {
+        const lineBreak = body.indexOf(0x0a);
+        body = lineBreak >= 0 ? body.subarray(lineBreak + 1) : Buffer.alloc(0);
+      }
+      let decoded: string;
+      try {
+        decoded = new TextDecoder("utf-8", { fatal: true }).decode(body);
+      } catch {
+        throw new CommandArtifactReadError("command_output_encoding", "Retained Command output contains invalid UTF-8", 409);
+      }
+      const text = sanitize(decoded, "plain").text;
+      const all = text.replace(/\n$/, "").split("\n");
+      const kept = all.slice(-Math.max(1, input.lines));
+      return {
+        artifact: descriptor(row),
+        text: kept.join("\n"),
+        truncated: start > 0 || kept.length < all.length,
+      };
+    } catch (error) {
+      if (error instanceof CommandArtifactReadError) throw error;
+      throw new CommandArtifactReadError("command_output_unavailable", "Retained Command output could not be opened safely", 409);
+    } finally {
+      if (fd !== null) closeSync(fd);
+    }
+  }
+
+  read(input: {
+    runId: string; attemptId: string; artifactId: string;
+    cursor?: string | null; limit?: number;
+  }): WorkflowCommandOutputPage {
+    const row = this.retainedRow(input);
     const cursor = decodeCursor(input.cursor);
     if (!cursor) throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is invalid", 400);
     if (input.cursor && (cursor.id !== row.id || cursor.sha256 !== row.sha256)) {

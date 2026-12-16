@@ -423,6 +423,46 @@ test("reader binds ownership and cursor identity and reports pruning", () => {
   );
 });
 
+test("the tail is the last lines of a retained body, without its escapes", () => {
+  const output = capture("attempt-tail");
+  output.push("stdout", Buffer.from(["one", "two", "\u001b[31mthree\u001b[0m", "four", ""].join("\n"), "utf8"));
+  const stdout = output.finalize(true).find((artifact) => artifact.kind === "stdout")!;
+  const tail = service.readTail({ runId: "run-1", attemptId: "attempt-tail", artifactId: stdout.id, lines: 2 });
+  assert.equal(tail.text, "three\nfour");
+  assert.equal(tail.truncated, true);
+  const whole = service.readTail({ runId: "run-1", attemptId: "attempt-tail", artifactId: stdout.id, lines: 40 });
+  assert.equal(whole.text, "one\ntwo\nthree\nfour");
+  assert.equal(whole.truncated, false);
+});
+
+test("a tail past one read's span starts on a whole line and stays valid UTF-8", () => {
+  const output = capture("attempt-long-tail");
+  const wide = "🙂".repeat(100);
+  const lines = Array.from({ length: 400 }, (_unused, index) => String(index) + " " + wide);
+  output.push("stdout", Buffer.from(lines.join("\n"), "utf8"));
+  const stdout = output.finalize(true).find((artifact) => artifact.kind === "stdout")!;
+  assert.ok(stdout.retainedBytes > WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax);
+  const tail = service.readTail({ runId: "run-1", attemptId: "attempt-long-tail", artifactId: stdout.id, lines: 1_000 });
+  assert.equal(tail.truncated, true);
+  const shown = tail.text.split("\n");
+  assert.equal(shown.at(-1), lines.at(-1));
+  assert.ok(shown.every((text) => lines.includes(text)), "every shown line is a whole line of the body");
+});
+
+test("the tail refuses what the reader refuses", () => {
+  assert.throws(
+    () => service.readTail({ runId: "run-1", attemptId: "no-such-attempt", artifactId: "nope", lines: 5 }),
+    (error: unknown) => error instanceof CommandArtifactReadError && error.status === 404,
+  );
+  const invalid = capture("attempt-tail-invalid");
+  invalid.push("stdout", Buffer.from([0x6f, 0x6b, 0x0a, 0xc3, 0x28]));
+  const artifact = invalid.finalize(true).find((item) => item.kind === "stdout")!;
+  assert.throws(
+    () => service.readTail({ runId: "run-1", attemptId: "attempt-tail-invalid", artifactId: artifact.id, lines: 5 }),
+    (error: unknown) => error instanceof CommandArtifactReadError && error.code === "command_output_encoding",
+  );
+});
+
 test("invalid UTF-8 and internal path tricks fail closed", () => {
   const invalid = capture("attempt-invalid");
   invalid.push("stdout", Buffer.from([0xc3, 0x28]));

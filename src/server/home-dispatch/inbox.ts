@@ -306,6 +306,7 @@ function historyOf(
 function runBlock(deps: Pick<HomeDispatchDeps, "workflows">, run: WorkflowRunSummary): NonNullable<HomeDispatchInboxItem["run"]> {
   const fixes = fixesOf(deps, run);
   return {
+    runId: run.id,
     workflowId: run.workflowId,
     slug: workflowSlug(run.workflowName),
     version: run.workflowVersion,

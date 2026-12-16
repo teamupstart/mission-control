@@ -30,12 +30,15 @@ const { setLauncherPrompt } = await import("../src/server/home-dispatch/config.t
 const { revisionHashFor } = await import("../src/server/home-dispatch/approval.ts");
 const { buildInbox, globalOf } = await import("../src/server/home-dispatch/inbox.ts");
 const { ladderDetail } = await import("./helpers/workflow-ladder.ts");
+const { WorkflowRunBoardSchema } = await import("../src/shared/workflow-run-board.ts");
+const { CommandArtifactReadError } = await import("../src/server/workflows/command-artifacts.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 
 const registry = new Registry();
 const reviews = new ReviewManager(registry);
 let fakeRuns: unknown[] = [];
+let fakeTail: (input: unknown) => unknown = () => null;
 const fakeDetails = new Map<string, WorkflowRunDetail>();
 const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
@@ -44,6 +47,7 @@ const app = buildApp({
     bindingSummaries: () => [],
     runEndedReason: () => null,
     run: (id: string) => (fakeDetails.has(id) ? { kind: "found", detail: fakeDetails.get(id) } : { kind: "missing" }),
+    readCommandOutputTail: (input: unknown) => fakeTail(input),
     localPlanPublication: () => null,
   } as never,
 });
@@ -54,6 +58,7 @@ beforeEach(() => {
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
   fakeRuns = [];
   fakeDetails.clear();
+  fakeTail = () => null;
 });
 
 // ---- fixtures ---------------------------------------------------------------------------
@@ -562,6 +567,7 @@ test("an open run carries its stages and the one it is on; a finished run carrie
   assert.deepEqual(open.stages?.map((stage) => stage.tone), ["passed", "passed", "failed"]);
   assert.ok(open.stages?.every((stage) => (stage.members?.length ?? 0) > 0), "each stage forwards its members");
   assert.equal(open.stageIndex, 2, "the stage that asked for changes");
+  assert.equal(open.runId, "run-stages", "the row can name its run to read the board");
   fakeRuns = [summary("completed")];
   const done = await run();
   assert.equal(done.stages, undefined, "a finished run's ladder is not read again");
@@ -877,4 +883,44 @@ test("the global block counts a task with several pending requests as one waitin
   const scoped = await inboxFor(h);
   assert.ok(scoped.items.filter((i) => i.state === "waiting").length >= 2, "the scoped inbox lists each request as its own item");
   assert.equal(globalNow().waiting, waitingBefore + 1, "the global block counts the task once");
+});
+
+test("the board route serves a run's rounds, stages and steps, and 404s an unknown run", async () => {
+  fakeDetails.set("run-board", ladderDetail("changes"));
+  const res = await app.request("/dispatch/workflow-runs/run-board/board", { headers });
+  assert.equal(res.status, 200);
+  const board = WorkflowRunBoardSchema.parse(await res.json());
+  assert.equal(board.rounds.at(-1)!.stages.length, 3);
+  assert.equal(board.rounds.at(-1)!.current, 2);
+  const missing = await app.request("/dispatch/workflow-runs/nope/board", { headers });
+  assert.equal(missing.status, 404);
+  assert.equal(((await missing.json()) as { code: string }).code, "workflow_run_not_found");
+});
+
+test("the board and tail routes need the token and Headless mode", async () => {
+  fakeDetails.set("run-board", ladderDetail("changes"));
+  const { "x-harness-token": _token, ...tokenless } = headers;
+  assert.equal((await app.request("/dispatch/workflow-runs/run-board/board", { headers: tokenless })).status, 401);
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: false }).ok, true);
+  const off = await app.request("/dispatch/workflow-runs/run-board/board", { headers });
+  assert.equal(off.status, 404);
+  assert.equal(((await off.json()) as { feature: string }).feature, "headless-mode");
+});
+
+test("the tail route reads the step's retained output end, bounded, and passes the reader's refusals on", async () => {
+  const asked: unknown[] = [];
+  fakeTail = (input) => {
+    asked.push(input);
+    return { artifact: { id: "a1" }, text: "last line", truncated: true };
+  };
+  const res = await app.request("/dispatch/workflow-runs/run-1/attempts/att-1/tail?artifact=a1", { headers });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { artifact: { id: "a1" }, text: "last line", truncated: true });
+  assert.deepEqual(asked, [{ runId: "run-1", attemptId: "att-1", artifactId: "a1", lines: 40 }]);
+  assert.equal((await app.request("/dispatch/workflow-runs/run-1/attempts/att-1/tail?artifact=a1&lines=999", { headers })).status, 400);
+  assert.equal((await app.request("/dispatch/workflow-runs/run-1/attempts/att-1/tail", { headers })).status, 400);
+  fakeTail = () => { throw new CommandArtifactReadError("command_output_pruned", "Retained Command output has been pruned", 410); };
+  const pruned = await app.request("/dispatch/workflow-runs/run-1/attempts/att-1/tail?artifact=a1", { headers });
+  assert.equal(pruned.status, 410);
+  assert.equal(((await pruned.json()) as { code: string }).code, "command_output_pruned");
 });

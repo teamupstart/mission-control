@@ -1711,13 +1711,22 @@ test("boundedWorkflowTranscript drops empty tool-only turns and enforces the 100
     tools: [],
     ts: 1000 + i,
   }));
-  const bounded = boundedWorkflowTranscript([...toolOnly, ...prose]);
+  // Intersperse blank tool-only turns among the newest prose turns so a cap-before-filter
+  // regression would drop substantive turns and retain fewer than 100 entries.
+  const interleaved = [
+    ...toolOnly.slice(0, 25),
+    ...prose.slice(0, 70),
+    ...prose.slice(70).flatMap((turn, i) => (i < 50 ? [toolOnly[25 + i]!, turn] : [turn])),
+  ];
+  const bounded = boundedWorkflowTranscript(interleaved);
   assert.equal(bounded.transcript.length, 100);
   assert.equal(bounded.truncated, true);
   assert.ok(bounded.omittedHeadBytes > 0);
   assert.ok(bounded.transcript.every((turn) => turn.content.trim().length > 0));
-  assert.equal(bounded.transcript[0]?.content, "substantive-20");
-  assert.equal(bounded.transcript.at(-1)?.content, "substantive-119");
+  assert.deepEqual(
+    bounded.transcript.map((turn) => turn.content),
+    Array.from({ length: 100 }, (_, i) => `substantive-${20 + i}`),
+  );
 
   // When only tool-only turns are dropped and substantive turns all fit, transcript is not truncated.
   const onlyToolsAndFewProse = boundedWorkflowTranscript([
@@ -3404,4 +3413,390 @@ test("readWorkflowContextRaw clears transcriptMiddleOmitted when aggregate budge
   assert.equal(allDropped.parsed.evidence.transcriptOmittedHeadBytes, 11 * 500 + 900);
   assert.equal(allDropped.parsed.evidence.transcriptTruncated, true);
   assert.equal(allDropped.parsed.evidence.transcriptMiddleOmitted, false);
+});
+
+test("PendingTurnManager Gemini recovery note rebases (0, null) baseline, attributes while running, and drops pre-accept finished:false", async () => {
+  const { appendFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { openDb } = await import("../src/server/db.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const { forgetInjections } = await import("../src/server/injections.ts");
+  const { readWorkflowIntentSnapshot, clearResolvedPendingTurnCache } = await import("../src/server/workflows/context.ts");
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+
+  const checkout = join(home, "gemini-recovery-edge-repo");
+  seedGitRepo(checkout);
+  const recoveryText = recoveryNoteText(
+    { runId: "run-edge", round: 2, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+  const userLine = (step: number, text: string, ts: number) =>
+    JSON.stringify({
+      step_index: step,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: new Date(Math.floor(ts / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"),
+      content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>`,
+    }) + "\n";
+
+  // Case A: Earlier identical operator turn creates transcript from (0, null) baseline; queued
+  // recovery note rebases matchIndex to 0 at EOF and is attributed immediately on beforeStart
+  // while the turn is still running (before onSettled), keeping both operator turns intact.
+  {
+    const db = openDb();
+    const transcriptPath = join(home, "gemini-recovery-rebase.jsonl");
+    const registry = new Registry();
+    const sessionId = "sdk:gem-rec-rebase";
+    registry.registerSdkSession({
+      id: sessionId,
+      agent: "gemini",
+      name: "gem-rec-rebase",
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId: "gem-rec-rebase",
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(sessionId)!;
+    const noteKey = noteKeyFor(session);
+    const binding = { id: "binding-rec-rebase", sessionId, noteKey } as WorkflowBinding;
+
+    let capturedLifecycle: import("../src/server/harness/types.ts").SdkTurnLifecycle | undefined;
+    let startedDone!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedDone = resolve;
+    });
+    const outbox = new PendingTurnManager(
+      registry,
+      {
+        sendWhenIdle: async (_id, turn, beforeSend) => {
+          if (beforeSend?.()) return null;
+          capturedLifecycle = turn.turnLifecycle;
+          // Earlier operator turn creates the transcript before the recovery note dispatches.
+          writeFileSync(transcriptPath, userLine(0, recoveryText, now));
+          // Driver dispatches the recovery note with the (0, null) baseline from the earlier send.
+          capturedLifecycle?.beforeStart?.({
+            priorSameFingerprint: 1,
+            priorStartOffset: 0,
+            priorStartFileId: null,
+          });
+          setImmediate(startedDone);
+          return "started";
+        },
+        send: async () => "queued",
+        interruptForDelivery: async () => {},
+      },
+      { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s) },
+    );
+
+    const now = Date.now();
+    clearResolvedPendingTurnCache();
+    outbox.start();
+    registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+    try {
+      assert.equal(outbox.submitWorkflowRecoveryNote(sessionId, recoveryText).ok, true);
+      await started;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.ok(capturedLifecycle?.beforeStart, "recovery note must arm lifecycle");
+
+      // Daemon note lands on disk while the turn is STILL running (before onSettled fires!).
+      appendFileSync(transcriptPath, userLine(1, recoveryText, now));
+      // Operator repeats the recovery text again afterward.
+      appendFileSync(transcriptPath, userLine(2, recoveryText, now));
+
+      const inFlightIntent = readWorkflowIntentSnapshot(registry, binding, [])!;
+      assert.deepEqual(
+        inFlightIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        ["step-0", "step-2"],
+        "running recovery note (step-1) must be excluded immediately after beforeStart, preserving both operator turns",
+      );
+
+      // Even after settlement and a simulated restart (in-memory injections cleared), both operator turns stay.
+      capturedLifecycle!.onSettled?.("accepted", true);
+      capturedLifecycle!.onSettled?.("finished", true);
+      forgetInjections(sessionId);
+      clearResolvedPendingTurnCache();
+      const postRestartCapture = await readWorkflowContextRaw(registry, binding, [], []);
+      assert.deepEqual(
+        postRestartCapture.context.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        ["step-0", "step-2"],
+        "rebased persisted recovery anchor must exclude step-1 and retain both operator turns after restart",
+      );
+      db.prepare("DELETE FROM gemini_recovery_note_evidence WHERE note_key = ?").run(noteKey);
+    } finally {
+      outbox.stop();
+      clearResolvedPendingTurnCache();
+      forgetInjections(sessionId);
+      rmSync(transcriptPath, { force: true });
+    }
+  }
+
+  // Case B: Pre-acceptance finished:false refusal (e.g. context overflow returning "started") must
+  // leave neither a persisted recovery anchor nor a fallback delivery count.
+  {
+    const db = openDb();
+    const transcriptPath = join(home, "gemini-recovery-refused.jsonl");
+    const now = Date.now();
+    writeFileSync(transcriptPath, userLine(0, "Opening ask", now));
+    const registry = new Registry();
+    const sessionId = "sdk:gem-rec-refused";
+    registry.registerSdkSession({
+      id: sessionId,
+      agent: "gemini",
+      name: "gem-rec-refused",
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId: "gem-rec-refused",
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(sessionId)!;
+    const noteKey = noteKeyFor(session);
+    const binding = { id: "binding-rec-refused", sessionId, noteKey } as WorkflowBinding;
+
+    let refusedDone!: () => void;
+    const refused = new Promise<void>((resolve) => {
+      refusedDone = resolve;
+    });
+    const outbox = new PendingTurnManager(
+      registry,
+      {
+        sendWhenIdle: async (_id, turn, beforeSend) => {
+          if (beforeSend?.()) return null;
+          turn.turnLifecycle?.beforeStart?.({ priorSameFingerprint: 0 });
+          // Pre-acceptance refusal fires finished:false before sendWhenIdle resolves "started".
+          turn.turnLifecycle?.onSettled?.("finished", false);
+          setImmediate(refusedDone);
+          return "started";
+        },
+        send: async () => "queued",
+        interruptForDelivery: async () => {},
+      },
+      { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s) },
+    );
+
+    clearResolvedPendingTurnCache();
+    outbox.start();
+    registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+    try {
+      assert.equal(outbox.submitWorkflowRecoveryNote(sessionId, recoveryText).ok, true);
+      await refused;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      const persistedRows = db.prepare("SELECT COUNT(*) AS n FROM gemini_recovery_note_evidence WHERE note_key = ?").get(noteKey) as { n: number };
+      assert.equal(persistedRows.n, 0, "pre-acceptance finished:false must not leave persisted recovery evidence");
+
+      // A later operator message repeating the recovery text must remain an operator decision.
+      appendFileSync(transcriptPath, userLine(1, recoveryText, Date.now()));
+      const captured = await readWorkflowContextRaw(registry, binding, [], []);
+      assert.deepEqual(
+        captured.context.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        ["step-0", "step-1"],
+        "rejected recovery note must never suppress a later identical operator turn",
+      );
+    } finally {
+      outbox.stop();
+      clearResolvedPendingTurnCache();
+      forgetInjections(sessionId);
+      rmSync(transcriptPath, { force: true });
+    }
+  }
+});
+
+test("pending-turn cache never applies a live match past a frozen cut or caches bytes from a replaced file", async () => {
+  const { appendFileSync, renameSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const {
+    clearResolvedPendingTurnCache,
+    hydratePendingWorkflowTurnAnchors,
+    readWorkflowIntentSnapshot,
+  } = await import("../src/server/workflows/context.ts");
+  const { agyMessages } = await import("../src/server/harness/gemini/transcript.ts");
+  const { transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+
+  const checkout = join(home, "pending-cache-bounds-repo");
+  seedGitRepo(checkout);
+  const packet = "Repeat this exact sentence";
+  const userLine = (step: number, text: string, ts: number) =>
+    JSON.stringify({
+      step_index: step,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: new Date(Math.floor(ts / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"),
+      content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>`,
+    }) + "\n";
+
+  // Case A: Operator sends `packet` inside a frozen cut; workflow sends identical `packet` AFTER
+  // the cut in the same second and live resolution caches its native ID. A frozen capture pinned
+  // to the earlier cut must NOT reuse that post-cut cache hit or drop the operator's message.
+  {
+    const transcriptPath = join(home, "frozen-cut-cache.jsonl");
+    const sameSec = Math.floor(Date.now() / 1000) * 1000;
+    writeFileSync(transcriptPath, userLine(0, "Opening ask", sameSec) + userLine(1, packet, sameSec));
+    const snapAtCut = transcriptSnapshot(transcriptPath)!;
+    const cutSize = snapAtCut.size;
+
+    const registry = new Registry();
+    const sessionId = "sdk:gem-frozen-cache";
+    registry.registerSdkSession({
+      id: sessionId,
+      agent: "gemini",
+      name: "gem-frozen-cache",
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId: "gem-frozen-cache",
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(sessionId)!;
+    const binding = { id: "binding-frozen-cache", sessionId, noteKey: noteKeyFor(session) } as WorkflowBinding;
+
+    // Pin the frozen cut BEFORE workflow step-2 is appended.
+    let pinnedCut: import("../src/server/workflows/context.ts").WorkflowTranscriptPrefix | undefined;
+    await readWorkflowContextRaw(registry, binding, [], [], null, undefined, [], undefined, (cut) => {
+      pinnedCut = cut;
+    });
+    assert.ok(pinnedCut?.transcriptAnchor === cutSize);
+
+    // Workflow packet lands AFTER the frozen cut, in the same second.
+    appendFileSync(transcriptPath, userLine(2, packet, sameSec));
+    const anchors: import("../src/server/workflows/context.ts").DeliveredWorkflowTranscriptAnchor[] = [{
+      payload: packet,
+      transcriptAnchor: null,
+      transcriptPath,
+      pendingDispatchedTurn: {
+        fileId: snapAtCut.fileId,
+        offset: cutSize,
+        matchIndex: 0,
+        minTs: sameSec,
+      },
+    }];
+
+    clearResolvedPendingTurnCache();
+    try {
+      // Populate live cache with step-2 (which lies beyond `cutSize`).
+      const liveIntent = readWorkflowIntentSnapshot(registry, binding, anchors)!;
+      assert.deepEqual(
+        liveIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        ["step-0", "step-1"],
+      );
+      // Frozen capture pinned to `cutSize` (before step-2) must preserve operator step-1!
+      const frozen = await readWorkflowContextRaw(registry, binding, [], anchors, null, undefined, [], pinnedCut);
+      assert.deepEqual(
+        frozen.context.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        ["step-0", "step-1"],
+        "frozen cut before post-cut workflow turn must keep operator step-1 instead of reusing live cache hit",
+      );
+      assert.equal(
+        frozen.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet).length,
+        1,
+        "frozen transcript must retain operator step-1",
+      );
+    } finally {
+      clearResolvedPendingTurnCache();
+      rmSync(transcriptPath, { force: true });
+    }
+  }
+
+  // Case B: Replacing the transcript file at `transcriptPath` with a new inode mid-scan must NOT
+  // allow pages from the replacement file to be read or cached under the original fileId.
+  {
+    const transcriptPath = join(home, "replaced-mid-scan.jsonl");
+    const replacementPath = join(home, "replaced-mid-scan-new.jsonl");
+    const now = Date.now();
+    // Write 60 filler turns (requiring >1 page of 50 messages) in the original file, with NO match.
+    const origLines = [userLine(0, "Opening ask", now)];
+    for (let i = 1; i <= 60; i++) {
+      origLines.push(JSON.stringify({
+        step_index: i,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: new Date(Math.floor((now + i * 1000) / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"),
+        content: `reply-${i}`,
+      }) + "\n");
+    }
+    writeFileSync(transcriptPath, origLines.join(""));
+    const origSnap = transcriptSnapshot(transcriptPath)!;
+
+    // Prepare a replacement file (distinct inode) that places `packet` right after page 1.
+    const newLines = [...origLines.slice(0, 52), userLine(52, packet, now + 61_000)];
+    writeFileSync(replacementPath, newLines.join(""));
+
+    const registry = new Registry();
+    const sessionId = "sdk:gem-replaced-file";
+    registry.registerSdkSession({
+      id: sessionId,
+      agent: "gemini",
+      name: "gem-replaced-file",
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId: "gem-replaced-file",
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(sessionId)!;
+    const anchors: import("../src/server/workflows/context.ts").DeliveredWorkflowTranscriptAnchor[] = [{
+      payload: packet,
+      transcriptAnchor: null,
+      transcriptPath,
+      pendingDispatchedTurn: {
+        fileId: origSnap.fileId,
+        offset: 0,
+        matchIndex: 0,
+        minTs: Math.floor(now / 1000) * 1000,
+      },
+    }];
+
+    const origAfter = agyMessages.after;
+    let swapped = false;
+    let sawReplacementStep = false;
+    agyMessages.after = ((src, start, limit, mode) => {
+      const page = origAfter(src, start, limit, mode);
+      if (page.messages.some((m) => m.id === "step-52" && m.role === "user")) {
+        sawReplacementStep = true;
+      }
+      if (!swapped) {
+        swapped = true;
+        renameSync(replacementPath, transcriptPath);
+      }
+      return page;
+    }) as typeof agyMessages.after;
+
+    clearResolvedPendingTurnCache();
+    try {
+      await hydratePendingWorkflowTurnAnchors(session, anchors);
+      assert.equal(swapped, true, "test must replace the file between pages");
+      assert.equal(
+        sawReplacementStep,
+        false,
+        "descriptor-bound pending scan must keep reading the original inode after path replacement",
+      );
+    } finally {
+      agyMessages.after = origAfter;
+      clearResolvedPendingTurnCache();
+      rmSync(transcriptPath, { force: true });
+      rmSync(replacementPath, { force: true });
+    }
+  }
 });

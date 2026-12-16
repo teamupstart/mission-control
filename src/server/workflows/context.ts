@@ -62,10 +62,11 @@ import {
 import { clipUtf8Bytes } from "../util/utf8.ts";
 import { clampPrompt } from "../util/prompt-text.ts";
 import { loadPersistedGeminiRecoveryEvidence, loadResolvedWorkflowReviews } from "../db.ts";
+import { isTestStateIsolationError } from "../state/isolation.ts";
 import { sdkFor, sessionMessages, transcriptFor } from "../harness/index.ts";
 import type { TranscriptWindow } from "../harness/types.ts";
-import { readRange, sourceSize, type TranscriptByteView, type TranscriptSource } from "../util/file-tail.ts";
-import { prepareInitialTranscriptCut, readFrozenTranscriptPrefix, transcriptFileIdentity, type TranscriptHandoff } from "../transcript-boundary.ts";
+import { readRange, type TranscriptByteView, type TranscriptSource } from "../util/file-tail.ts";
+import { openVerifiedTranscriptView, prepareInitialTranscriptCut, readFrozenTranscriptPrefix, transcriptFileIdentity, type TranscriptHandoff } from "../transcript-boundary.ts";
 import { attributeTranscript } from "../transcript-attribution.ts";
 import { changedPaths } from "../inspector/diff-lines.ts";
 import { getLlmConfig, llmJobModel, llmRunnerChoice } from "../llm/config.ts";
@@ -481,7 +482,7 @@ export interface DeliveredWorkflowTranscriptAnchor {
   transcriptPath?: string;
   legacySend?: { start: number; end: number };
   turn?: { id: string; ts: number; fileId?: string };
-  pendingDispatchedTurn?: { fileId: string; offset: number; matchIndex: number; minTs: number };
+  pendingDispatchedTurn?: { fileId: string | null; offset: number; matchIndex: number; minTs: number };
   beforeSend?: true;
   receiptId?: string;
 }
@@ -654,21 +655,26 @@ export async function inspectSdkWorkflowTurnAsync(
   const maxPages = options.maxPages ?? PENDING_RESOLVE_ASYNC_MAX_PAGES;
   const maxBytes = options.maxBytes ?? PENDING_RESOLVE_ASYNC_MAX_BYTES;
   const minTs = Math.floor(boundary.at / 1000) * 1000;
-  const cacheKey = pendingTurnCacheKey({ fileId, offset, matchIndex, minTs }, fingerprint);
-  const cacheEpoch = resolvedPendingCacheEpoch;
+  let bound: ReturnType<typeof openVerifiedTranscriptView> = null;
   try {
     const end = read.snapshot?.(path);
     if (!end || end.fileId !== fileId || end.size < offset) {
       return { kind: "unusable" };
     }
     if (end.size === offset) return { kind: "pending" };
-    const scanLimit = Math.min(end.size, offset + maxBytes);
-    const budgetCapped = scanLimit < end.size;
+    bound = openVerifiedTranscriptView(path, fileId);
+    if (!bound || bound.size < offset) {
+      return { kind: "unusable" };
+    }
+    const observedSize = bound.size;
+    if (observedSize === offset) return { kind: "pending" };
+    const scanLimit = Math.min(observedSize, offset + maxBytes);
+    const budgetCapped = scanLimit < observedSize;
     const baseView: TranscriptByteView = {
-      fileId: end.fileId ?? fileId,
-      birthtimeMs: 0,
+      fileId: bound.fileId,
+      birthtimeMs: bound.view.birthtimeMs,
       size: scanLimit,
-      read: (start, finish) => readRange(path, start, Math.min(finish, scanLimit)),
+      read: (start, finish) => bound!.view.read(start, Math.min(finish, scanLimit)),
     };
     let cursor = offset;
     let pages = 0;
@@ -676,29 +682,16 @@ export async function inspectSdkWorkflowTurnAsync(
     for (;;) {
       if (shouldAbort?.()) return { kind: "pending" };
       if (cursor >= scanLimit) {
-        if (budgetCapped) {
-          cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded" }, cacheEpoch);
-          return { kind: "budget_exceeded" };
-        }
+        if (budgetCapped) return { kind: "budget_exceeded" };
         break;
       }
-      if (pages >= maxPages) {
-        cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded" }, cacheEpoch);
-        return { kind: "budget_exceeded" };
-      }
+      if (pages >= maxPages) return { kind: "budget_exceeded" };
       const page = read.after(baseView, cursor, 50, "cooperative");
       if (page.skippedRecord || page.finishOversizedRecord) {
         const next = await skipIrrelevantOversizedAsync(read, baseView, cursor, scanLimit, shouldAbort);
         if (shouldAbort?.()) return { kind: "pending" };
         if (next === null) {
-          if (budgetCapped) {
-            cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded" }, cacheEpoch);
-            return { kind: "budget_exceeded" };
-          }
-          if (end.size > cursor && readRange(path, end.size - 1, end.size)[0] === 0x0a) {
-            cachePendingTurnEntry(cacheKey, { kind: "unusable", atSize: null }, cacheEpoch);
-          }
-          return { kind: "unusable" };
+          return budgetCapped ? { kind: "budget_exceeded" } : { kind: "unusable" };
         }
         pages += 1;
         cursor = next;
@@ -712,14 +705,11 @@ export async function inspectSdkWorkflowTurnAsync(
       }
       pages += 1;
       if (page.atEnd || page.end <= cursor) {
-        if (budgetCapped) {
-          cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded" }, cacheEpoch);
-          return { kind: "budget_exceeded" };
-        }
-        if (page.end !== end.size) {
-          if (page.partialTailEnd === end.size && users.length <= matchIndex) {
+        if (budgetCapped) return { kind: "budget_exceeded" };
+        if (page.end !== observedSize) {
+          if (page.partialTailEnd === observedSize && users.length <= matchIndex) {
             const after = read.snapshot?.(path);
-            return after && after.fileId === end.fileId && after.size >= end.size
+            return after && after.fileId === bound.fileId && after.size >= observedSize
               ? { kind: "pending" }
               : { kind: "unusable" };
           }
@@ -731,13 +721,15 @@ export async function inspectSdkWorkflowTurnAsync(
       if (cursor < scanLimit) await yieldToDaemon();
     }
     const after = read.snapshot?.(path);
-    if (!after || after.fileId !== end.fileId || after.size < end.size) return { kind: "unusable" };
+    if (!after || after.fileId !== bound.fileId || after.size < observedSize) return { kind: "unusable" };
     if (users.length <= matchIndex) return { kind: "pending" };
     const turn = users[matchIndex];
     if (!turn || turn.ts < minTs || turn.ts > confirmedAt) return { kind: "unusable" };
-    return { kind: "confirmed", turn: { path, fileId, id: turn.id, ts: turn.ts }, endOffset: end.size };
+    return { kind: "confirmed", turn: { path, fileId, id: turn.id, ts: turn.ts }, endOffset: observedSize };
   } catch {
     return { kind: "unusable" };
+  } finally {
+    bound?.close();
   }
 }
 
@@ -911,20 +903,23 @@ const PENDING_RESOLVE_ASYNC_MAX_BYTES = 256 * 1024 * 1024;
 const RESOLVED_PENDING_TURN_CACHE_MAX = 256;
 
 type PendingTurnCacheEntry =
-  | { kind: "resolved"; turn: { id: string; ts: number } }
-  | { kind: "budget_exceeded" }
+  | { kind: "resolved"; turn: { id: string; ts: number }; endOffset: number }
+  | { kind: "budget_exceeded"; atSize: number }
+  | { kind: "scan_blocked"; atSize: number | null }
   | { kind: "unusable"; atSize: number | null };
 
 type SyncPendingTurnResolution =
   | { kind: "resolved"; turn: { id: string; ts: number } }
   | { kind: "hydrating" }
   | { kind: "budget_exceeded" }
+  | { kind: "scan_blocked" }
   | { kind: "not_found" }
   | { kind: "unusable" };
 
 type AsyncPendingTurnResolution =
   | { kind: "resolved"; turn: { id: string; ts: number } }
   | { kind: "budget_exceeded" }
+  | { kind: "scan_blocked" }
   | { kind: "not_found" }
   | { kind: "unusable" };
 
@@ -954,13 +949,23 @@ function cachePendingTurnEntry(key: string, entry: PendingTurnCacheEntry, epoch:
   }
 }
 
-function lookupCachedPendingTurn(key: string, currentSize: number): PendingTurnCacheEntry | null {
+function lookupCachedPendingTurn(
+  key: string,
+  currentSize: number,
+  frozenCut = false,
+): PendingTurnCacheEntry | null {
   const entry = resolvedPendingTurnCache.get(key);
   if (!entry) return null;
-  if (entry.kind === "resolved" || entry.kind === "budget_exceeded") return entry;
+  if (entry.kind === "resolved") {
+    // A live match beyond `currentSize` must never be applied to an earlier frozen cut.
+    return entry.endOffset <= currentSize ? entry : null;
+  }
+  if (entry.kind === "budget_exceeded") {
+    return !frozenCut || currentSize >= entry.atSize ? entry : null;
+  }
   if (entry.atSize === null || currentSize <= entry.atSize) return entry;
   // The earlier miss was an incomplete record at EOF and the file has since grown.
-  resolvedPendingTurnCache.delete(key);
+  if (!frozenCut) resolvedPendingTurnCache.delete(key);
   return null;
 }
 
@@ -1009,18 +1014,39 @@ function resolvePendingDispatchedWorkflowTurn(
   if (pending.offset < 0 || pending.matchIndex < 0) return { kind: "unusable" };
   const cacheKey = pendingTurnCacheKey(pending, fingerprint);
   const epoch = resolvedPendingCacheEpoch;
+  const isFrozenView = typeof bytesPath !== "string";
+  let bound: ReturnType<typeof openVerifiedTranscriptView> = null;
   try {
-    const size = sourceSize(bytesPath);
-    const cached = lookupCachedPendingTurn(cacheKey, size);
-    if (cached) return cached;
+    let size: number;
+    let sourceView: TranscriptByteView;
+    if (isFrozenView) {
+      if (bytesPath.fileId !== pending.fileId) return { kind: "unusable" };
+      size = bytesPath.size;
+      sourceView = bytesPath;
+    } else {
+      bound = openVerifiedTranscriptView(bytesPath, pending.fileId);
+      if (!bound) return { kind: "unusable" };
+      size = bound.size;
+      sourceView = bound.view;
+    }
+    const cached = lookupCachedPendingTurn(cacheKey, size, isFrozenView);
+    if (cached) {
+      return cached.kind === "resolved"
+        ? { kind: "resolved", turn: cached.turn }
+        : cached.kind === "budget_exceeded"
+          ? { kind: "budget_exceeded" }
+          : cached.kind === "scan_blocked"
+            ? { kind: "scan_blocked" }
+            : { kind: "unusable" };
+    }
     if (pending.offset >= size) return { kind: "not_found" };
     const scanLimit = Math.min(size, pending.offset + PENDING_RESOLVE_SYNC_MAX_BYTES);
     const budgetCapped = scanLimit < size;
     const view: TranscriptByteView = {
-      fileId: pending.fileId,
-      birthtimeMs: 0,
+      fileId: sourceView.fileId,
+      birthtimeMs: sourceView.birthtimeMs,
       size: scanLimit,
-      read: (start, finish) => readRange(bytesPath, start, Math.min(finish, scanLimit)),
+      read: (start, finish) => sourceView.read(start, Math.min(finish, scanLimit)),
     };
     let cursor = pending.offset;
     let matched = 0;
@@ -1028,7 +1054,7 @@ function resolvePendingDispatchedWorkflowTurn(
     for (;;) {
       if (cursor >= scanLimit) {
         if (budgetCapped) {
-          if (typeof bytesPath === "string") {
+          if (!isFrozenView) {
             schedulePendingTurnHydration(located, bytesPath, pending, fingerprint);
           }
           return { kind: "hydrating" };
@@ -1036,7 +1062,7 @@ function resolvePendingDispatchedWorkflowTurn(
         return { kind: "not_found" };
       }
       if (pages > 0 && pages >= PENDING_RESOLVE_SYNC_MAX_PAGES) {
-        if (typeof bytesPath === "string") {
+        if (!isFrozenView) {
           schedulePendingTurnHydration(located, bytesPath, pending, fingerprint);
         }
         return { kind: "hydrating" };
@@ -1044,7 +1070,7 @@ function resolvePendingDispatchedWorkflowTurn(
       const page = located.read.after(view, cursor, 50, "cooperative");
       if (page.skippedRecord || page.finishOversizedRecord) {
         // Never synchronously scan an oversized >16 MiB line on a live intent read; hydrate cooperatively.
-        if (typeof bytesPath === "string") {
+        if (!isFrozenView) {
           schedulePendingTurnHydration(located, bytesPath, pending, fingerprint);
         }
         return { kind: "hydrating" };
@@ -1055,7 +1081,7 @@ function resolvePendingDispatchedWorkflowTurn(
         if (matched === pending.matchIndex) {
           if (message.ts < pending.minTs) return { kind: "unusable" };
           const found = { id: message.id, ts: message.ts };
-          cachePendingTurnEntry(cacheKey, { kind: "resolved", turn: found }, epoch);
+          cachePendingTurnEntry(cacheKey, { kind: "resolved", turn: found, endOffset: page.end }, epoch);
           return { kind: "resolved", turn: found };
         }
         matched += 1;
@@ -1063,7 +1089,7 @@ function resolvePendingDispatchedWorkflowTurn(
       pages += 1;
       if (page.atEnd || page.end <= cursor) {
         if (budgetCapped) {
-          if (typeof bytesPath === "string") {
+          if (!isFrozenView) {
             schedulePendingTurnHydration(located, bytesPath, pending, fingerprint);
           }
           return { kind: "hydrating" };
@@ -1074,6 +1100,8 @@ function resolvePendingDispatchedWorkflowTurn(
     }
   } catch {
     return { kind: "unusable" };
+  } finally {
+    bound?.close();
   }
 }
 
@@ -1085,9 +1113,10 @@ export interface PendingTurnResolveAsyncOptions {
 /**
  * Cooperative async resolver for a pending dispatched SDK workflow turn. Yields between bounded
  * pages and every 64 KiB inside provably non-user oversized records against `bytesPath` (pinned
- * prefix during frozen capture), enforces the remaining byte ceiling inside oversized-record
- * scans, and distinguishes `budget_exceeded` (unknown authorship) from `unusable` (fail-closed)
- * while caching terminal outcomes so live hydration never repeats an unresolvable scan.
+ * prefix during frozen capture or a single verified descriptor for live paths), enforces the
+ * remaining byte ceiling inside oversized-record scans, and distinguishes `budget_exceeded` /
+ * `scan_blocked` (unknown authorship) from `unusable` (identity/invalid anchor) while caching
+ * terminal outcomes keyed to the verified file identity.
  */
 async function resolvePendingDispatchedWorkflowTurnAsync(
   located: NonNullable<ReturnType<typeof sessionMessages>>,
@@ -1101,55 +1130,71 @@ async function resolvePendingDispatchedWorkflowTurnAsync(
   const maxPages = options.maxPages ?? PENDING_RESOLVE_ASYNC_MAX_PAGES;
   const cacheKey = pendingTurnCacheKey(pending, fingerprint);
   const epoch = resolvedPendingCacheEpoch;
+  const isFrozenView = typeof bytesPath !== "string";
+  let bound: ReturnType<typeof openVerifiedTranscriptView> = null;
   try {
-    const size = sourceSize(bytesPath);
-    const cached = lookupCachedPendingTurn(cacheKey, size);
+    let size: number;
+    let sourceView: TranscriptByteView;
+    if (isFrozenView) {
+      if (bytesPath.fileId !== pending.fileId) return { kind: "unusable" };
+      size = bytesPath.size;
+      sourceView = bytesPath;
+    } else {
+      bound = openVerifiedTranscriptView(bytesPath, pending.fileId);
+      if (!bound) return { kind: "unusable" };
+      size = bound.size;
+      sourceView = bound.view;
+    }
+    const cached = lookupCachedPendingTurn(cacheKey, size, isFrozenView);
     if (cached) {
       return cached.kind === "resolved"
-        ? cached
+        ? { kind: "resolved", turn: cached.turn }
         : cached.kind === "budget_exceeded"
           ? { kind: "budget_exceeded" }
-          : { kind: "unusable" };
+          : cached.kind === "scan_blocked"
+            ? { kind: "scan_blocked" }
+            : { kind: "unusable" };
     }
     if (pending.offset >= size) return { kind: "not_found" };
     const scanLimit = Math.min(size, pending.offset + maxBytes);
     const budgetCapped = scanLimit < size;
-    const baseView: TranscriptSource = budgetCapped
-      ? {
-          fileId: pending.fileId,
-          birthtimeMs: 0,
-          size: scanLimit,
-          read: (start, finish) => readRange(bytesPath, start, Math.min(finish, scanLimit)),
-        }
-      : bytesPath;
+    const baseView: TranscriptByteView = {
+      fileId: sourceView.fileId,
+      birthtimeMs: sourceView.birthtimeMs,
+      size: scanLimit,
+      read: (start, finish) => sourceView.read(start, Math.min(finish, scanLimit)),
+    };
     let cursor = pending.offset;
     let matched = 0;
     let pages = 0;
     for (;;) {
       if (cursor >= scanLimit) {
         if (budgetCapped) {
-          cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded" }, epoch);
+          if (!isFrozenView) cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded", atSize: scanLimit }, epoch);
           return { kind: "budget_exceeded" };
         }
         return { kind: "not_found" };
       }
       if (pages >= maxPages) {
-        cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded" }, epoch);
+        if (!isFrozenView) cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded", atSize: cursor }, epoch);
         return { kind: "budget_exceeded" };
       }
       const page = located.read.after(baseView, cursor, 50, "cooperative");
       if (page.skippedRecord || page.finishOversizedRecord) {
         const next = await skipIrrelevantOversizedAsync(located.read, baseView, cursor, scanLimit);
         if (next === null) {
-          // Distinguish exhausting the byte ceiling (authorship unknown: keep candidates
-          // `originUnresolved`) from an unskippable user/malformed record inside budget (fail closed).
+          // Distinguish exhausting the byte ceiling (`budget_exceeded`) from an unskippable
+          // record inside budget (`scan_blocked`): both leave authorship unknown so a later
+          // visible workflow packet is never misclassified as an operator decision.
           if (budgetCapped) {
-            cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded" }, epoch);
+            if (!isFrozenView) cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded", atSize: scanLimit }, epoch);
             return { kind: "budget_exceeded" };
           }
-          const permanent = size > cursor && readRange(bytesPath, size - 1, size)[0] === 0x0a;
-          cachePendingTurnEntry(cacheKey, { kind: "unusable", atSize: permanent ? null : size }, epoch);
-          return { kind: "unusable" };
+          const permanent = size > cursor && sourceView.read(size - 1, size)[0] === 0x0a;
+          if (!isFrozenView) {
+            cachePendingTurnEntry(cacheKey, { kind: "scan_blocked", atSize: permanent ? null : size }, epoch);
+          }
+          return { kind: "scan_blocked" };
         }
         pages += 1;
         cursor = next;
@@ -1162,7 +1207,7 @@ async function resolvePendingDispatchedWorkflowTurnAsync(
         if (matched === pending.matchIndex) {
           if (message.ts < pending.minTs) return { kind: "unusable" };
           const found = { id: message.id, ts: message.ts };
-          cachePendingTurnEntry(cacheKey, { kind: "resolved", turn: found }, epoch);
+          cachePendingTurnEntry(cacheKey, { kind: "resolved", turn: found, endOffset: page.end }, epoch);
           return { kind: "resolved", turn: found };
         }
         matched += 1;
@@ -1170,7 +1215,7 @@ async function resolvePendingDispatchedWorkflowTurnAsync(
       pages += 1;
       if (page.atEnd || page.end <= cursor) {
         if (budgetCapped) {
-          cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded" }, epoch);
+          if (!isFrozenView) cachePendingTurnEntry(cacheKey, { kind: "budget_exceeded", atSize: scanLimit }, epoch);
           return { kind: "budget_exceeded" };
         }
         return { kind: "not_found" };
@@ -1180,6 +1225,8 @@ async function resolvePendingDispatchedWorkflowTurnAsync(
     }
   } catch {
     return { kind: "unusable" };
+  } finally {
+    bound?.close();
   }
 }
 
@@ -1204,8 +1251,10 @@ function recoveryNotePendingDescriptors(
       seenEvidenceIds.add(item.evidence.id);
       recorded.push(item);
     }
-  } catch {
-    // Allow isolated tests without an initialized DB to fall back to in-memory evidence.
+  } catch (err) {
+    // Allow isolated tests without a test-state home to fall back to in-memory evidence,
+    // without silently swallowing production SQLite or migration failures.
+    if (!isTestStateIsolationError(err)) throw err;
   }
   for (const item of recoveryNoteEvidenceFor(session.id)) {
     if (item.evidence.id && seenEvidenceIds.has(item.evidence.id)) continue;
@@ -1225,16 +1274,18 @@ function recoveryNotePendingDescriptors(
       out.push({ fingerprint, turnId: evidence.turnId });
       continue;
     }
-    if (evidence.fileId && evidence.offset !== undefined) {
-      if (!identity || identity !== evidence.fileId) continue;
+    if (evidence.offset !== undefined && identity) {
+      if (evidence.fileId && identity !== evidence.fileId) continue;
+      if (!evidence.fileId && evidence.offset !== 0) continue;
+      const resolvedFileId = evidence.fileId ?? identity;
       const baseMatchIndex = evidence.matchIndex ?? 0;
-      const groupKey = `${evidence.fileId}\0${evidence.offset}\0${baseMatchIndex}\0${fingerprint}`;
+      const groupKey = `${resolvedFileId}\0${evidence.offset}\0${baseMatchIndex}\0${fingerprint}`;
       const duplicateOffset = offsetMatchCounts.get(groupKey) ?? 0;
       offsetMatchCounts.set(groupKey, duplicateOffset + 1);
       out.push({
         fingerprint,
         pending: {
-          fileId: evidence.fileId,
+          fileId: resolvedFileId,
           offset: evidence.offset,
           matchIndex: baseMatchIndex + duplicateOffset,
           minTs: evidence.minTs ?? 0,
@@ -1262,11 +1313,11 @@ export async function hydratePendingWorkflowTurnAnchors(
   for (const delivery of deliveries) {
     if (!delivery.pendingDispatchedTurn || delivery.turn || !delivery.payload.trim()) continue;
     if (delivery.transcriptPath !== undefined && delivery.transcriptPath !== located.path) continue;
-    if (delivery.pendingDispatchedTurn.fileId !== liveFileId) continue;
+    if (delivery.pendingDispatchedTurn.fileId !== null && delivery.pendingDispatchedTurn.fileId !== liveFileId) continue;
     await resolvePendingDispatchedWorkflowTurnAsync(
       located,
       located.path,
-      delivery.pendingDispatchedTurn,
+      { ...delivery.pendingDispatchedTurn, fileId: liveFileId },
       injectionFingerprint(delivery.payload),
       options,
     );
@@ -1385,7 +1436,7 @@ function deliveredWorkflowTurnIdentities(
   for (const delivery of deliveries) {
     if (delivery.transcriptPath !== undefined && delivery.transcriptPath !== located.path) continue;
     if (delivery.clientMessageId || (delivery.receiptId && !delivery.turn) || !delivery.payload.trim()) continue;
-    if (delivery.transcriptPath === undefined) {
+    if (delivery.transcriptPath === undefined && !delivery.pendingDispatchedTurn) {
       if (!delivery.legacySend || delivery.turn) continue;
       if (legacyFileBirth === undefined) {
         legacyFileBirth = legacyConversationFileBirth(session, located.path, bytesPath);
@@ -1399,14 +1450,16 @@ function deliveredWorkflowTurnIdentities(
       continue;
     }
     if (delivery.pendingDispatchedTurn) {
-      if (!fileIdentity || fileIdentity !== delivery.pendingDispatchedTurn.fileId) continue;
+      if (!fileIdentity) continue;
+      if (delivery.pendingDispatchedTurn.fileId !== null && fileIdentity !== delivery.pendingDispatchedTurn.fileId) continue;
+      const boundPending = { ...delivery.pendingDispatchedTurn, fileId: fileIdentity };
       const res = preResolvedPending?.has(delivery)
         ? preResolvedPending.get(delivery)!
-        : resolvePendingDispatchedWorkflowTurn(located, bytesPath, delivery.pendingDispatchedTurn, payloadFingerprint);
+        : resolvePendingDispatchedWorkflowTurn(located, bytesPath, boundPending, payloadFingerprint);
       if (res.kind === "resolved") {
         identities.push({ id: res.turn.id, ts: res.turn.ts, payloadFingerprint });
-      } else if (res.kind === "hydrating" || res.kind === "budget_exceeded") {
-        unresolvedPending.push({ payloadFingerprint, minTs: delivery.pendingDispatchedTurn.minTs });
+      } else if (res.kind === "hydrating" || res.kind === "budget_exceeded" || res.kind === "scan_blocked") {
+        unresolvedPending.push({ payloadFingerprint, minTs: boundPending.minTs });
       }
       continue;
     }
@@ -1435,7 +1488,7 @@ function deliveredWorkflowTurnIdentities(
         : resolvePendingDispatchedWorkflowTurn(located, bytesPath, entry.pending, entry.fingerprint);
       if (res.kind === "resolved") {
         identities.push({ id: res.turn.id, ts: res.turn.ts, payloadFingerprint: entry.fingerprint });
-      } else if (res.kind === "hydrating" || res.kind === "budget_exceeded") {
+      } else if (res.kind === "hydrating" || res.kind === "budget_exceeded" || res.kind === "scan_blocked") {
         unresolvedPending.push({ payloadFingerprint: entry.fingerprint, minTs: entry.pending.minTs });
       }
     }
@@ -1461,11 +1514,11 @@ async function deliveredWorkflowTurnIdentitiesAsync(
     for (const delivery of deliveries) {
       if (!delivery.pendingDispatchedTurn || delivery.turn || !delivery.payload.trim()) continue;
       if (delivery.transcriptPath !== undefined && delivery.transcriptPath !== located.path) continue;
-      if (delivery.pendingDispatchedTurn.fileId !== identity) continue;
+      if (delivery.pendingDispatchedTurn.fileId !== null && delivery.pendingDispatchedTurn.fileId !== identity) continue;
       const resolved = await resolvePendingDispatchedWorkflowTurnAsync(
         located,
         bytesPath,
-        delivery.pendingDispatchedTurn,
+        { ...delivery.pendingDispatchedTurn, fileId: identity },
         injectionFingerprint(delivery.payload),
       );
       preResolvedPending.set(delivery, resolved);

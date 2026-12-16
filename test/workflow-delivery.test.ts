@@ -2274,8 +2274,8 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
           1,
           "frozen capture must exclude workflow step-3",
         );
-        await manager.stop();
       } finally {
+        await manager.stop();
         rmSync(transcriptPath, { force: true });
       }
     }
@@ -2384,14 +2384,27 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
         const intent = readWorkflowIntentSnapshot(registry, binding, anchors)!;
         assert.deepEqual(
           intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
-          ["step-0", "step-2"],
-          "capture-time resolution behind oversized USER_INPUT must fail closed and strip no turn",
+          ["step-0"],
+          "blocked resolution behind oversized USER_INPUT must keep workflow packet step-2 out of operator decisions",
         );
         const failClosedCapture = await readWorkflowContextRaw(registry, binding, [], anchors);
+        const retainedPackets = failClosedCapture.context.evidence.transcript.filter(
+          (t) => t.role === "user" && t.content === packet,
+        );
         assert.equal(
-          failClosedCapture.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet).length,
+          retainedPackets.length,
           1,
-          "frozen capture behind oversized USER_INPUT must fail closed and retain step-2",
+          "frozen capture behind oversized USER_INPUT must retain visible step-2 in transcript evidence",
+        );
+        assert.equal(
+          retainedPackets[0]?.nonOperator,
+          true,
+          "frozen capture behind oversized USER_INPUT must mark step-2 nonOperator=true rather than crediting it to the operator",
+        );
+        assert.deepEqual(
+          failClosedCapture.context.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["step-0"],
+          "frozen capture behind oversized USER_INPUT must keep step-2 out of humanDecisions",
         );
 
         // Direct verifier checks (sync & async): duplicate `"type":"USER_INPUT"`, CANCELLED,
@@ -2509,6 +2522,7 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
           "async verifier must accept valid unicode escape split across 64 KiB chunk boundary",
         );
       } finally {
+        await manager.stop();
         rmSync(transcriptPath, { force: true });
         rmSync(dupPath, { force: true });
         rmSync(cancelPath, { force: true });
@@ -2736,8 +2750,8 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
         ["step-0", `step-${earlierOperatorStep}`, `step-${trailingOperatorStep}`],
         "confirmed attribution after async catch-up must keep opening ask and both operator turns",
       );
-      await manager.stop();
     } finally {
+      await manager.stop();
       rmSync(transcriptPath, { force: true });
     }
   }
@@ -2903,8 +2917,8 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
         expectedOperatorTs,
         "frozen capture must preserve the operator's distinct timestamp (step-62), not workflow step-1",
       );
-      await manager.stop();
     } finally {
+      await manager.stop();
       rmSync(transcriptPath, { force: true });
     }
   }
@@ -2912,7 +2926,7 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
 });
 
 test("Gemini background settlement byte ceiling preserves unknown authorship in live intent and frozen capture", async () => {
-  const { appendFileSync, rmSync, statSync, writeFileSync } = await import("node:fs");
+  const { appendFileSync, rmSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { openDb } = await import("../src/server/db.ts");
   const { Registry } = await import("../src/server/registry.ts");
@@ -3031,7 +3045,6 @@ test("Gemini background settlement byte ceiling preserves unknown authorship in 
     // 17 MiB PLANNER_RESPONSE crosses the 16.5 MiB settlement ceiling before visible packet step-3.
     appendFileSync(transcriptPath, assistantLine(2, "x".repeat(17 * 1024 * 1024), now));
     appendFileSync(transcriptPath, userLine(3, packet, now));
-    const fileSize = statSync(transcriptPath).size;
 
     const verifierCalls: Array<{ start: number; size: number }> = [];
     let resolveSettlement!: () => void;
@@ -3052,47 +3065,64 @@ test("Gemini background settlement byte ceiling preserves unknown authorship in 
     await new Promise<void>((resolve) => setImmediate(resolve));
 
     assert.ok(verifierCalls.length >= 1, "background settlement must invoke oversized verifier");
-    assert.ok(
-      verifierCalls.every((call) => call.size < fileSize),
-      "background settlement must cap oversized verifier at the settlement byte limit",
-    );
-    const callsAfterSettlement = verifierCalls.length;
     const anchors = new WorkflowStore(db).listDeliveredTranscriptAnchors(sessionId, noteKey);
     assert.equal(anchors.length, 1);
     assert.equal(anchors[0]?.turn, undefined, "ceiling-exhausted settlement must not confirm a turn id");
     assert.ok(anchors[0]?.pendingDispatchedTurn?.fileId, "accepted delivery must keep its pending anchor");
+    const pendingOffset = anchors[0]!.pendingDispatchedTurn!.offset;
+    assert.ok(
+      verifierCalls.every((call) => call.size <= pendingOffset + tightBudget),
+      "background settlement must cap oversized verifier at pendingAnchor.offset + tightBudget",
+    );
 
     forgetInjections(sessionId);
     forgetDeliveryBindingState();
     const binding = store.getBinding(`binding-${suffix}`)!;
 
-    const liveIntent = readWorkflowIntentSnapshot(registry, binding, anchors)!;
+    // Settlement's tighter ceiling must NOT poison the pending-turn cache: when pending hydration
+    // itself hits tightBudget, it caches budget_exceeded and keeps step-3 visible as nonOperator=true
+    // without rescanning on subsequent reads.
+    const { hydratePendingWorkflowTurnAnchors } = await import("../src/server/workflows/context.ts");
+    await hydratePendingWorkflowTurnAnchors(registry.getSession(sessionId)!, anchors, { maxBytes: tightBudget });
+    const callsAfterTightHydration = verifierCalls.length;
+
+    const liveIntentAfterTight = readWorkflowIntentSnapshot(registry, binding, anchors)!;
     assert.deepEqual(
-      liveIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      liveIntentAfterTight.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
       ["step-0", "step-1"],
-      "live intent must keep the visible workflow packet out of human decisions after settlement hits its byte ceiling",
+      "live intent must keep the visible workflow packet out of human decisions after pending budget ceiling",
     );
 
-    const frozenCapture = await readWorkflowContextRaw(registry, binding, [], anchors);
+    const budgetFrozen = await readWorkflowContextRaw(registry, binding, [], anchors);
     assert.deepEqual(
-      frozenCapture.context.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      budgetFrozen.context.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
       ["step-0", "step-1"],
-      "frozen capture must keep the visible workflow packet out of humanDecisions after settlement hits its byte ceiling",
+      "frozen capture must keep the visible workflow packet out of humanDecisions after pending budget ceiling",
     );
-    const packetTurns = frozenCapture.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet);
+    const packetTurns = budgetFrozen.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet);
     assert.equal(packetTurns.length, 1, "visible packet turn remains in frozen evidence transcript");
     assert.equal(
       packetTurns[0]?.nonOperator,
       true,
-      "frozen evidence must mark the visible workflow packet nonOperator=true after settlement hits its byte ceiling",
+      "frozen evidence must mark the visible workflow packet nonOperator=true after pending budget ceiling",
     );
     assert.equal(
       verifierCalls.length,
-      callsAfterSettlement,
-      "subsequent live intent and frozen capture reads must hit cached budget_exceeded without rescanning",
+      callsAfterTightHydration,
+      "subsequent live intent and frozen capture must hit cached pending budget_exceeded without rescanning",
     );
-    await manager.stop();
+
+    // Clear pending cache and let frozen capture run with its default 256 MiB ceiling: without
+    // settlement cache poisoning, it skips the 17 MiB PLANNER_RESPONSE and excludes step-3 cleanly!
+    clearResolvedPendingTurnCache();
+    const resolvedFrozen = await readWorkflowContextRaw(registry, binding, [], anchors);
+    assert.equal(
+      resolvedFrozen.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet).length,
+      0,
+      "without settlement cache poisoning, default-budget frozen capture resolves and excludes step-3",
+    );
   } finally {
+    await manager.stop();
     agyMessages.skipNonUserOversizedRecordAsync = origAsyncSkip;
     clearResolvedPendingTurnCache();
     setWorkflowPolicy({ liveEnabled: false, repoAllowlist: [] });
@@ -3255,13 +3285,245 @@ test("resubmit recovers a blocked capture_error run on a >100-step <512 KiB Gemi
     },
   });
 
-  const resubmitted = await manager.resubmit("run-blocked-recovery", { requestId: "recover-blocked-capture" }, 10);
-  assert.equal(resubmitted.ok, true, "resubmit must recover out of blocked capture_error");
-  if (!resubmitted.ok) return;
-  const parsed = WorkflowContextSnapshotSchema.parse(resubmitted.value.submission.context);
-  assert.equal(parsed.evidence.transcript.length, 37);
-  assert.ok(parsed.evidence.transcript.every((turn) => turn.content.trim().length > 0));
-  assert.equal(parsed.evidence.transcript[0]?.content, "Fix backlog search for hibernated tasks");
-  assert.equal(parsed.evidence.transcript.at(-1)?.content, "Verification note 108");
-  await manager.stop();
+  try {
+    const resubmitted = await manager.resubmit("run-blocked-recovery", { requestId: "recover-blocked-capture" }, 10);
+    assert.equal(resubmitted.ok, true, "resubmit must recover out of blocked capture_error");
+    if (!resubmitted.ok) return;
+    const parsed = WorkflowContextSnapshotSchema.parse(resubmitted.value.submission.context);
+    assert.equal(parsed.evidence.transcript.length, 37);
+    assert.ok(parsed.evidence.transcript.every((turn) => turn.content.trim().length > 0));
+    assert.equal(parsed.evidence.transcript[0]?.content, "Fix backlog search for hibernated tasks");
+    assert.equal(parsed.evidence.transcript.at(-1)?.content, "Verification note 108");
+  } finally {
+    await manager.stop();
+  }
+});
+
+test("Gemini direct delivery persists pending anchor when finished fires before send returns or transcript appears after finish", async () => {
+  const { appendFileSync, rmSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { openDb } = await import("../src/server/db.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+  const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const { runtimePromptInjector } = await import("../src/server/sdk/deliver.ts");
+  const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+  const { forgetInjections } = await import("../src/server/injections.ts");
+  const { forgetDeliveryBindingState } = await import("../src/server/delivery-binding.ts");
+  const {
+    clearResolvedPendingTurnCache,
+    readWorkflowContextRaw,
+    readWorkflowIntentSnapshot,
+  } = await import("../src/server/workflows/context.ts");
+  const { seedGitRepo } = await import("./helpers/git-fixture.ts");
+
+  const repo = join(home, "gemini-direct-edge-repo");
+  seedGitRepo(repo, { branch: "main" });
+  const iso = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const userLine = (step: number, text: string, ts: number) =>
+    JSON.stringify({
+      step_index: step,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: iso(ts),
+      content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>`,
+    }) + "\n";
+
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repo] });
+  try {
+    // Sub-case 1: Direct send where both accepted and finished callbacks fire BEFORE sendWhenIdle returns "started".
+    {
+      const db = openDb();
+      const suffix = "prov-finished-before-return";
+      const store = seededStore(suffix);
+      const sessionId = `sdk:gemini-${suffix}`;
+      const noteKey = `gemini-note-${suffix}`;
+      const transcriptPath = join(home, `gemini-${suffix}.jsonl`);
+      const now = Date.now();
+      writeFileSync(transcriptPath, userLine(0, "Opening ask", now));
+      store.reattachBinding(`binding-${suffix}`, {
+        noteKey,
+        sessionId,
+        sessionAgent: "gemini",
+        sessionName: suffix,
+        sessionCwd: repo,
+        sessionRepoRoot: repo,
+      }, 3);
+      const registry = new Registry();
+      registry.registerSdkSession({
+        id: sessionId,
+        agent: "gemini",
+        name: `gemini-${suffix}`,
+        cwd: repo,
+        gitRoot: repo,
+        repoRoot: repo,
+      });
+      registry.applyDriverEvent(sessionId, {
+        kind: "bound",
+        agentSessionId: noteKey,
+        transcriptPath,
+        modelId: null,
+        pid: null,
+      });
+      const packet = "Direct Gemini packet finishing before send returns";
+      const del = store.prepareDelivery({
+        id: `del-${suffix}`,
+        runId: `run-${suffix}`,
+        submissionId: `submission-${suffix}`,
+        sessionId,
+        noteKey,
+        kind: "persona_feedback",
+        payload: packet,
+        payloadSha256: "f".repeat(64),
+      }).delivery;
+      store.setDeliveryState(del.id, "refused", "ready_for_sdk_retry", 4);
+      const supervisor = {
+        sendWhenIdle: async (_id: string, input: { turnLifecycle?: import("../src/server/harness/types.ts").SdkTurnLifecycle }, guard?: () => string | null) => {
+          if (guard?.()) return null;
+          input.turnLifecycle?.beforeStart?.({ priorSameFingerprint: 0 });
+          // Both callbacks fire BEFORE sendWhenIdle returns "started" while USER_INPUT is still buffered.
+          input.turnLifecycle?.onSettled?.("accepted", true);
+          input.turnLifecycle?.onSettled?.("finished", true);
+          return "started" as const;
+        },
+        send: async (_id: string, input: { turnLifecycle?: import("../src/server/harness/types.ts").SdkTurnLifecycle }, guard?: () => string | null) => {
+          if (guard?.()) return null;
+          input.turnLifecycle?.beforeStart?.({ priorSameFingerprint: 0 });
+          input.turnLifecycle?.onSettled?.("accepted", true);
+          input.turnLifecycle?.onSettled?.("finished", true);
+          return "started" as const;
+        },
+      } as unknown as import("../src/server/sdk/supervisor.ts").SdkSupervisor;
+      const manager = new WorkflowManager(registry, store, { inject: runtimePromptInjector(supervisor) });
+      clearResolvedPendingTurnCache();
+      try {
+        const res = await manager.retryDelivery(del.id, {
+          requestId: `send-${suffix}`,
+          expectedSessionId: sessionId,
+          expectedNoteKey: noteKey,
+        }, 10);
+        assert.equal(res.ok && res.value.state, "delivered");
+
+        const anchors = new WorkflowStore(db).listDeliveredTranscriptAnchors(sessionId, noteKey);
+        assert.equal(anchors.length, 1);
+        assert.ok(anchors[0]?.pendingDispatchedTurn?.fileId, "pending anchor must be persisted atomically even when finished ran before send returned");
+
+        // Flush packet and a later identical operator turn; restart-safe capture excludes only step-1.
+        appendFileSync(transcriptPath, userLine(1, packet, Date.now()));
+        appendFileSync(transcriptPath, userLine(2, packet, Date.now()));
+        forgetInjections(sessionId);
+        forgetDeliveryBindingState();
+        const binding = store.getBinding(`binding-${suffix}`)!;
+        const intent = readWorkflowIntentSnapshot(registry, binding, anchors)!;
+        assert.deepEqual(
+          intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["step-0", "step-2"],
+        );
+        const captured = await readWorkflowContextRaw(registry, binding, [], anchors);
+        assert.equal(captured.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet).length, 1);
+      } finally {
+        await manager.stop();
+        clearResolvedPendingTurnCache();
+        rmSync(transcriptPath, { force: true });
+      }
+    }
+
+    // Sub-case 2: Accepted send whose transcript file is created AFTER both accepted and finished callbacks.
+    {
+      const db = openDb();
+      const suffix = "prov-file-created-after-finish";
+      const store = seededStore(suffix);
+      const sessionId = `sdk:gemini-${suffix}`;
+      const noteKey = `gemini-note-${suffix}`;
+      const transcriptPath = join(home, `gemini-${suffix}.jsonl`);
+      store.reattachBinding(`binding-${suffix}`, {
+        noteKey,
+        sessionId,
+        sessionAgent: "gemini",
+        sessionName: suffix,
+        sessionCwd: repo,
+        sessionRepoRoot: repo,
+      }, 3);
+      const registry = new Registry();
+      registry.registerSdkSession({
+        id: sessionId,
+        agent: "gemini",
+        name: `gemini-${suffix}`,
+        cwd: repo,
+        gitRoot: repo,
+        repoRoot: repo,
+      });
+      registry.applyDriverEvent(sessionId, {
+        kind: "bound",
+        agentSessionId: noteKey,
+        transcriptPath,
+        modelId: null,
+        pid: null,
+      });
+      const packet = "Accepted Gemini packet before transcript file exists";
+      const del = store.prepareDelivery({
+        id: `del-${suffix}`,
+        runId: `run-${suffix}`,
+        submissionId: `submission-${suffix}`,
+        sessionId,
+        noteKey,
+        kind: "persona_feedback",
+        payload: packet,
+        payloadSha256: "d".repeat(64),
+      }).delivery;
+      store.setDeliveryState(del.id, "refused", "ready_for_sdk_retry", 4);
+      const supervisor = {
+        sendWhenIdle: async (_id: string, input: { turnLifecycle?: import("../src/server/harness/types.ts").SdkTurnLifecycle }, guard?: () => string | null) => {
+          if (guard?.()) return null;
+          input.turnLifecycle?.beforeStart?.({ priorSameFingerprint: 0, priorStartOffset: 0, priorStartFileId: null });
+          input.turnLifecycle?.onSettled?.("accepted", true);
+          input.turnLifecycle?.onSettled?.("finished", true);
+          return "started" as const;
+        },
+        send: async (_id: string, input: { turnLifecycle?: import("../src/server/harness/types.ts").SdkTurnLifecycle }, guard?: () => string | null) => {
+          if (guard?.()) return null;
+          input.turnLifecycle?.beforeStart?.({ priorSameFingerprint: 0, priorStartOffset: 0, priorStartFileId: null });
+          input.turnLifecycle?.onSettled?.("accepted", true);
+          input.turnLifecycle?.onSettled?.("finished", true);
+          return "started" as const;
+        },
+      } as unknown as import("../src/server/sdk/supervisor.ts").SdkSupervisor;
+      const manager = new WorkflowManager(registry, store, { inject: runtimePromptInjector(supervisor) });
+      clearResolvedPendingTurnCache();
+      try {
+        const res = await manager.retryDelivery(del.id, {
+          requestId: `send-${suffix}`,
+          expectedSessionId: sessionId,
+          expectedNoteKey: noteKey,
+        }, 10);
+        assert.equal(res.ok && res.value.state, "delivered");
+
+        const anchors = new WorkflowStore(db).listDeliveredTranscriptAnchors(sessionId, noteKey);
+        assert.equal(anchors.length, 1);
+        assert.equal(anchors[0]?.pendingDispatchedTurn?.fileId, null, "file-less pending anchor must be persisted atomically");
+        assert.equal(anchors[0]?.pendingDispatchedTurn?.offset, 0);
+
+        // Transcript file is created AFTER both callbacks and delivery confirmation.
+        const flushNow = Date.now();
+        writeFileSync(transcriptPath, userLine(0, packet, flushNow) + userLine(1, packet, flushNow));
+        forgetInjections(sessionId);
+        forgetDeliveryBindingState();
+        const binding = store.getBinding(`binding-${suffix}`)!;
+        const intent = readWorkflowIntentSnapshot(registry, binding, anchors)!;
+        assert.deepEqual(
+          intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["step-1"],
+          "file-less pending anchor must exclude step-0 once the transcript appears and retain operator step-1",
+        );
+        const captured = await readWorkflowContextRaw(registry, binding, [], anchors);
+        assert.equal(captured.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet).length, 1);
+      } finally {
+        await manager.stop();
+        clearResolvedPendingTurnCache();
+        rmSync(transcriptPath, { force: true });
+      }
+    }
+  } finally {
+    setWorkflowPolicy({ liveEnabled: false, repoAllowlist: [] });
+  }
 });

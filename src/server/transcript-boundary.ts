@@ -155,6 +155,64 @@ export function transcriptSnapshot(path: string) {
   }
 }
 
+export interface BoundTranscriptView {
+  view: TranscriptByteView;
+  fileId: string;
+  size: number;
+  close(): void;
+}
+
+/**
+ * Open a transcript path once, verify it is a regular file matching `expectedFileId` (when
+ * provided), and expose a fixed-size `TranscriptByteView` backed by that single descriptor.
+ * Later path replacements cannot redirect reads or poison caches keyed by `fileId`.
+ */
+export function openVerifiedTranscriptView(
+  path: string,
+  expectedFileId: string | null,
+  maxBytes?: number,
+): BoundTranscriptView | null {
+  let opened: { fd: number; stat: BigIntStats } | null;
+  try {
+    opened = openTranscript(path);
+  } catch {
+    return null;
+  }
+  if (!opened) return null;
+  const { fd, stat } = opened;
+  const actualFileId = fileId(stat);
+  if (expectedFileId !== null && actualFileId !== expectedFileId) {
+    closeSync(fd);
+    return null;
+  }
+  const fullSize = Number(stat.size);
+  const viewSize = maxBytes !== undefined ? Math.min(fullSize, maxBytes) : fullSize;
+  let closed = false;
+  return {
+    fileId: actualFileId,
+    size: fullSize,
+    view: {
+      fileId: actualFileId,
+      birthtimeMs: Number(stat.birthtimeMs),
+      size: viewSize,
+      read(start: number, end: number): Buffer {
+        if (closed) return Buffer.alloc(0);
+        const clampedEnd = Math.min(end, viewSize);
+        const len = Math.max(0, clampedEnd - start);
+        if (len === 0) return Buffer.alloc(0);
+        const buf = Buffer.allocUnsafe(len);
+        const n = readSync(fd, buf, 0, len, start);
+        return buf.subarray(0, n);
+      },
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      closeSync(fd);
+    },
+  };
+}
+
 export function transcriptBoundary(path: string, offset?: number): TranscriptBoundary | null {
   try {
     return captureBoundary(path, offset)?.boundary ?? null;

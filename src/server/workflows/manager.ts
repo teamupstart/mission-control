@@ -9651,7 +9651,7 @@ export class WorkflowManager {
     let clientMessageId: string | undefined;
     const SDK_DISPATCH_SYNC_MAX_PAGES = 2;
     const SDK_DISPATCH_SYNC_MAX_BYTES = 1024 * 1024;
-    type PendingTurnAnchor = { path: string; fileId: string; offset: number; matchIndex: number; minTs: number };
+    type PendingTurnAnchor = { path: string | null; fileId: string | null; offset: number; matchIndex: number; minTs: number };
     type UnresolvedSdkCatchup = {
       transcript: NonNullable<ReturnType<typeof sessionMessages>>;
       fileId: string;
@@ -9668,6 +9668,7 @@ export class WorkflowManager {
       pendingAnchor: PendingTurnAnchor | null;
       pendingTurn: PendingTurnAnchor | null;
       pendingRecorded: boolean;
+      pendingRecordedFileBound: boolean;
       finished: boolean;
       rejected: boolean;
       confirmedTurn: { path: string; fileId: string; id: string; ts: number } | null;
@@ -9686,6 +9687,7 @@ export class WorkflowManager {
       pendingAnchor: null,
       pendingTurn: null,
       pendingRecorded: false,
+      pendingRecordedFileBound: false,
       finished: false,
       rejected: false,
       confirmedTurn: null,
@@ -9810,12 +9812,15 @@ export class WorkflowManager {
         }
       })());
     };
-    const persistPendingAnchor = (): void => {
-      if (!submitState.pendingAnchor) return;
-      submitState.pendingTurn = submitState.pendingAnchor;
-      if (submitState.delivered && !submitState.pendingRecorded) {
-        this.store.recordDeliveryPendingTurn(sending.id, submitState.pendingTurn);
+    const persistPendingAnchor = (anchor: PendingTurnAnchor | null = submitState.pendingAnchor): void => {
+      if (!anchor) return;
+      submitState.pendingTurn = anchor;
+      const shouldWrite = !submitState.pendingRecorded
+        || (!submitState.pendingRecordedFileBound && anchor.fileId !== null);
+      if (submitState.delivered && shouldWrite) {
+        this.store.recordDeliveryPendingTurn(sending.id, anchor);
         submitState.pendingRecorded = true;
+        if (anchor.fileId !== null) submitState.pendingRecordedFileBound = true;
       }
     };
     const startSdkAsyncSettlement = (): void => {
@@ -9887,6 +9892,16 @@ export class WorkflowManager {
       if (!active || noteKeyFor(active) !== sending.noteKey) return;
       const boundary = materializeMissingFileBoundary(active);
       if (!boundary) {
+        if (submitState.deferredMissingFileStart && delivered !== false && (phase === "accepted" || phase === "finished")) {
+          const { at, priorSameFingerprint } = submitState.deferredMissingFileStart;
+          persistPendingAnchor({
+            path: null,
+            fileId: null,
+            offset: 0,
+            matchIndex: priorSameFingerprint,
+            minTs: Math.floor(at / 1000) * 1000,
+          });
+        }
         if (phase === "finished" && !submitState.settlementRunning) {
           submitState.closed = true;
           submitState.deferredMissingFileStart = null;
@@ -10286,8 +10301,19 @@ export class WorkflowManager {
               submitState.closed = true;
             }
           } else if (result.delivery === "started" && submitState.deferredMissingFileStart && submitState.lifecycleArmed) {
-            // Transcript did not exist yet when agy started this turn; keep lifecycle open so
-            // settlement can bind offset 0 once the accepted packet creates the transcript file.
+            // Transcript did not exist yet when agy started this turn: persist a file-less pending
+            // descriptor atomically with delivery confirmation, and keep lifecycle open so
+            // settlement can upgrade it to a concrete fileId once the transcript file appears.
+            const { at, priorSameFingerprint } = submitState.deferredMissingFileStart;
+            if (!submitState.pendingTurn) {
+              submitState.pendingTurn = {
+                path: null,
+                fileId: null,
+                offset: 0,
+                matchIndex: priorSameFingerprint,
+                minTs: Math.floor(at / 1000) * 1000,
+              };
+            }
           } else if (result.delivery === "queued") {
             // A queued packet has not been accepted by agy yet: persist NO durable attribution
             // until turnLifecycle observes acceptance/completion, so a pre-dispatch restart or
@@ -10314,6 +10340,9 @@ export class WorkflowManager {
       submitState.unresolvedCatchup = null;
     }
     const keepReceipt = Boolean(usableReceipt);
+    const initialPendingTurn = !usableReceipt && !terminalTurn && !submitState.rejected
+      ? submitState.pendingTurn
+      : null;
     const confirmed = this.store.confirmDeliverySend(
       sending.id,
       transcriptAnchor,
@@ -10322,7 +10351,7 @@ export class WorkflowManager {
       usableReceipt?.transcriptOffset ?? null,
       usableReceipt
         ? { clientMessageId: usableReceipt.id, transcriptPath: usableReceipt.transcriptPath ?? transcript?.path }
-        : { unusableReceiptId: receipt?.id, terminalTurn },
+        : { unusableReceiptId: receipt?.id, terminalTurn, pendingTurn: initialPendingTurn },
     );
     if (!keepReceipt && receipt) noteDiscardedWorkflowReceipt(sending.noteKey);
     if (!confirmed) {
@@ -10332,10 +10361,15 @@ export class WorkflowManager {
       return;
     }
     submitState.delivered = true;
+    if (initialPendingTurn) {
+      submitState.pendingRecorded = true;
+      submitState.pendingRecordedFileBound = initialPendingTurn.fileId !== null;
+    }
     if (keepReceipt) workflowDeliveryLedger.forgetConversation(sending.noteKey);
-    if (!submitState.closed && submitState.pendingTurn && !submitState.pendingRecorded) {
+    if (!submitState.closed && submitState.pendingTurn && (!submitState.pendingRecorded || (!submitState.pendingRecordedFileBound && submitState.pendingTurn.fileId !== null))) {
       this.store.recordDeliveryPendingTurn(sending.id, submitState.pendingTurn);
       submitState.pendingRecorded = true;
+      if (submitState.pendingTurn.fileId !== null) submitState.pendingRecordedFileBound = true;
       if (submitState.finished && !submitState.unresolvedCatchup && !submitState.settlementRunning) {
         submitState.closed = true;
         submitState.boundary = null;

@@ -11893,7 +11893,8 @@ export class WorkflowStore {
                     AND json_type(e.payload_json, '$.clientMessageId') IS NULL
                     AND json_type(e.payload_json, '$.transcriptPath') IS NULL
                     AND json_type(tc.payload_json, '$.transcriptTurn.id') IS NULL
-                    AND json_type(tp.payload_json, '$.pendingTurn.fileId') IS NULL
+                    AND json_type(e.payload_json, '$.pendingTurn.offset') IS NULL
+                    AND json_type(tp.payload_json, '$.pendingTurn.offset') IS NULL
                    THEN COALESCE((
                      SELECT sending.ts FROM workflow_events sending
                       WHERE sending.run_id = e.run_id AND sending.id < e.id
@@ -11907,10 +11908,14 @@ export class WorkflowStore {
                        json_extract(tc.payload_json, '$.transcriptTurn.fileId')) AS turn_file_id,
               COALESCE(json_extract(e.payload_json, '$.transcriptTurn.ts'),
                        json_extract(tc.payload_json, '$.transcriptTurn.ts')) AS turn_ts,
-              json_extract(tp.payload_json, '$.pendingTurn.fileId') AS pending_turn_file_id,
-              json_extract(tp.payload_json, '$.pendingTurn.offset') AS pending_turn_offset,
-              json_extract(tp.payload_json, '$.pendingTurn.matchIndex') AS pending_turn_match_index,
-              json_extract(tp.payload_json, '$.pendingTurn.minTs') AS pending_turn_min_ts,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.fileId'),
+                       json_extract(e.payload_json, '$.pendingTurn.fileId')) AS pending_turn_file_id,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.offset'),
+                       json_extract(e.payload_json, '$.pendingTurn.offset')) AS pending_turn_offset,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.matchIndex'),
+                       json_extract(e.payload_json, '$.pendingTurn.matchIndex')) AS pending_turn_match_index,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.minTs'),
+                       json_extract(e.payload_json, '$.pendingTurn.minTs')) AS pending_turn_min_ts,
               COALESCE(json_extract(e.payload_json, '$.transcriptStart'),
                        json_extract(e.payload_json, '$.transcriptAnchor')) AS transcript_anchor,
               json_type(e.payload_json, '$.transcriptStart') = 'integer' AS before_send
@@ -11935,7 +11940,8 @@ export class WorkflowStore {
             OR json_type(e.payload_json, '$.clientMessageId') = 'text'
             OR json_type(e.payload_json, '$.transcriptTurn.id') = 'text'
             OR json_type(tc.payload_json, '$.transcriptTurn.id') = 'text'
-            OR json_type(tp.payload_json, '$.pendingTurn.fileId') = 'text')
+            OR json_type(e.payload_json, '$.pendingTurn.offset') = 'integer'
+            OR json_type(tp.payload_json, '$.pendingTurn.offset') = 'integer')
         ORDER BY d.delivered_at DESC, d.id DESC
         LIMIT ?`,
     ).all(noteKey, ...sessions, limit) as Array<{
@@ -11961,8 +11967,7 @@ export class WorkflowStore {
       ...(row.transcript_path !== null ? { transcriptPath: row.transcript_path } : {}),
       ...(row.turn_id && row.turn_ts !== null ? { turn: { id: row.turn_id, ts: row.turn_ts,
         ...(row.turn_file_id ? { fileId: row.turn_file_id } : {}) } } : {}),
-      ...(row.pending_turn_file_id
-        && row.pending_turn_offset !== null
+      ...(row.pending_turn_offset !== null
         && row.pending_turn_match_index !== null
         && row.pending_turn_min_ts !== null ? {
           pendingDispatchedTurn: {
@@ -12218,8 +12223,13 @@ export class WorkflowStore {
     submitVerified: boolean,
     now = Date.now(),
     transcriptStart: number | null = null,
-    attribution?: { clientMessageId?: string; transcriptPath?: string; unusableReceiptId?: string;
-      terminalTurn?: { path: string; fileId: string; id: string; ts: number } | null },
+    attribution?: {
+      clientMessageId?: string;
+      transcriptPath?: string;
+      unusableReceiptId?: string;
+      terminalTurn?: { path: string; fileId: string; id: string; ts: number } | null;
+      pendingTurn?: { path: string | null; fileId: string | null; offset: number; matchIndex: number; minTs: number } | null;
+    },
   ): { delivery: WorkflowDelivery; rearmed: WorkflowCompletionKind | null } | null {
     return this.mutate(() => {
       if (attribution?.unusableReceiptId) this.discardDeliveryReceipt(id, attribution.unusableReceiptId, now);
@@ -12271,6 +12281,15 @@ export class WorkflowStore {
         ...(attribution?.clientMessageId ? { clientMessageId: attribution.clientMessageId, transcriptPath: attribution.transcriptPath } : {}),
         ...(attribution?.terminalTurn ? { transcriptPath: attribution.terminalTurn.path,
           transcriptTurn: { id: attribution.terminalTurn.id, ts: attribution.terminalTurn.ts, fileId: attribution.terminalTurn.fileId } } : {}),
+        ...(!attribution?.clientMessageId && !attribution?.terminalTurn && attribution?.pendingTurn ? {
+          ...(attribution.pendingTurn.path ? { transcriptPath: attribution.pendingTurn.path } : {}),
+          pendingTurn: {
+            fileId: attribution.pendingTurn.fileId,
+            offset: attribution.pendingTurn.offset,
+            matchIndex: attribution.pendingTurn.matchIndex,
+            minTs: attribution.pendingTurn.minTs,
+          },
+        } : {}),
         submitVerified,
       }, now);
       const rearmed = this.rearmCompletionForDelivery(delivery, now);
@@ -12322,13 +12341,14 @@ export class WorkflowStore {
   }
 
   /**
-   * Durably record the exact file-bound dispatch boundary of a single-prompt SDK workflow turn
-   * that ran and completed before its USER_INPUT record flushed to disk. Write-once per delivery
-   * and ignored if the native turn id was already confirmed.
+   * Durably record the exact dispatch boundary of a single-prompt SDK workflow turn whose
+   * USER_INPUT record has not yet flushed (or whose transcript file has not yet appeared).
+   * Write-once for file-bound descriptors (upgrading a file-less descriptor if needed) and
+   * ignored once the native turn id is confirmed.
    */
   recordDeliveryPendingTurn(
     deliveryId: string,
-    pending: { path: string; fileId: string; offset: number; matchIndex: number; minTs: number },
+    pending: { path: string | null; fileId: string | null; offset: number; matchIndex: number; minTs: number },
     now = Date.now(),
   ): boolean {
     return this.mutate(() => {
@@ -12340,13 +12360,15 @@ export class WorkflowStore {
             AND json_extract(payload_json, '$.deliveryId') = ?
             AND (event_kind = 'delivery_transcript_turn_confirmed'
               OR event_kind = 'delivery_transcript_turn_pending'
-              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.transcriptTurn.id') = 'text'))
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.transcriptTurn.id') = 'text')
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.pendingTurn.fileId') = 'text')
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.pendingTurn.offset') = 'integer' AND ? IS NULL))
           LIMIT 1`,
-      ).get(delivery.runId, delivery.id);
+      ).get(delivery.runId, delivery.id, pending.fileId);
       if (existing) return false;
       this.appendEvent(delivery.runId, "delivery_transcript_turn_pending", {
         deliveryId: delivery.id,
-        transcriptPath: pending.path,
+        ...(pending.path ? { transcriptPath: pending.path } : {}),
         pendingTurn: {
           fileId: pending.fileId,
           offset: pending.offset,

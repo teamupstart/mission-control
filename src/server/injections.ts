@@ -567,8 +567,20 @@ function hasConcreteTurnEvidence(evidence: InjectionTurnEvidence | undefined): e
   return Boolean(
     evidence
     && !evidence.deferred
-    && (evidence.turnId || (evidence.fileId && evidence.offset !== undefined)),
+    && (evidence.turnId || evidence.offset !== undefined),
   );
+}
+
+function upsertRecoveryEvidence(entry: RememberedInjection, evidence: InjectionTurnEvidence): void {
+  entry.recoveryEvidence ??= [];
+  if (evidence.id) {
+    const idx = entry.recoveryEvidence.findIndex((item) => item.id === evidence.id);
+    if (idx >= 0) {
+      entry.recoveryEvidence[idx] = evidence;
+      return;
+    }
+  }
+  entry.recoveryEvidence.push(evidence);
 }
 
 function attachRecoveryEvidence(
@@ -584,8 +596,7 @@ function attachRecoveryEvidence(
     return;
   }
   if (!hasConcreteTurnEvidence(evidence)) return;
-  entry.recoveryEvidence ??= [];
-  entry.recoveryEvidence.push(evidence);
+  upsertRecoveryEvidence(entry, evidence);
 }
 
 /** Remember that `origin` - not the human - typed `text` into this session. */
@@ -634,21 +645,41 @@ export function confirmReservedInjection(
   notifyObserver(sessionId, text, origin);
 }
 
-/** Record dispatch/acceptance-time turn evidence for a previously queued workflow recovery note. */
+/** Record or upgrade dispatch/acceptance-time turn evidence for a workflow recovery note. */
 export function recordRecoveryNoteEvidence(
   sessionId: string,
   text: string,
   evidence: InjectionTurnEvidence,
+  consumeDeferred = true,
 ): void {
   if (!isRecoveryNoteText(text) || !hasConcreteTurnEvidence(evidence)) return;
   const entry = seen.get(sessionId)?.get(injectionFingerprint(text));
   if (!entry) return;
   entry.isRecoveryNote = true;
-  if (entry.deferredRecoveryEvidenceCount && entry.deferredRecoveryEvidenceCount > 0) {
+  if (consumeDeferred && entry.deferredRecoveryEvidenceCount && entry.deferredRecoveryEvidenceCount > 0) {
     entry.deferredRecoveryEvidenceCount -= 1;
   }
-  entry.recoveryEvidence ??= [];
-  entry.recoveryEvidence.push(evidence);
+  upsertRecoveryEvidence(entry, evidence);
+}
+
+/** Revoke previously recorded concrete recovery-note evidence (e.g. after a pre-acceptance refusal). */
+export function revokeRecoveryNoteEvidence(
+  sessionId: string,
+  text: string,
+  evidenceId: string,
+  dropDeliveryCount = false,
+): void {
+  if (!isRecoveryNoteText(text)) return;
+  const entry = seen.get(sessionId)?.get(injectionFingerprint(text));
+  if (!entry) return;
+  if (entry.recoveryEvidence?.length) {
+    entry.recoveryEvidence = entry.recoveryEvidence.filter((item) => item.id !== evidenceId);
+  }
+  if (!dropDeliveryCount) return;
+  const confirmed = entry.deliveredByOrigin.workflow ?? 0;
+  if (confirmed > 0) {
+    entry.deliveredByOrigin.workflow = confirmed - 1;
+  }
 }
 
 /**

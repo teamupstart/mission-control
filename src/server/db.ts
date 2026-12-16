@@ -520,7 +520,9 @@ let checkpointer: WalCheckpointer | undefined;
 //      closures during backlog task deletion.
 // 157: preserve original open-ended request_input question (`reviews.question`) and mark
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 157;
+// 158: `gemini_recovery_note_evidence`, an additive table persisting Gemini workflow
+//      recovery-note transcript boundaries and native turn identities across daemon restarts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 158;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -23519,6 +23521,13 @@ export function recordPersistedGeminiRecoveryEvidence(
       evidence.turnId ?? null,
       createdAt,
     );
+}
+
+export function deletePersistedGeminiRecoveryEvidence(evidenceId: string): void {
+  if (!evidenceId) return;
+  openDb()
+    .prepare("DELETE FROM gemini_recovery_note_evidence WHERE evidence_id = ?")
+    .run(evidenceId);
 }
 
 export function loadPersistedGeminiRecoveryEvidence(noteKey: string): PersistedGeminiRecoveryEvidence[] {

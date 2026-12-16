@@ -396,13 +396,15 @@ function kindFixture(t: import("node:test").TestContext) {
   t.mock.method(registry, "sessionList", () => sessions);
   t.mock.method(registry, "reviewList", () => []);
   t.mock.method(registry, "getResidentProfile", (id: string) => profiles.get(id));
-  t.mock.method(registry, "listResidentRuns", () => [
+  const runs = [
     runOf("kt-user", "operator-profile"),
     runOf("kt-shepherd", builtinResidentProfileId("agent-shepherd")),
     runOf("kt-copilot", builtinResidentProfileId("copilot")),
     runOf("kt-sidekick", builtinResidentProfileId("sidekick")),
-  ]);
+  ];
+  t.mock.method(registry, "listResidentRuns", () => runs);
   t.mock.method(registry, "listTasks", () => [mkTask({ id: "kt-backlog", title: "Saved idea", status: "backlog" })]);
+  return { sessions, runs, runOf, residentTask };
 }
 
 test("kind classifies a task, a user resident, Agent Shepherd, Copilot, Sidekick and an ad-hoc session", async (t) => {
@@ -471,29 +473,59 @@ test("Foreman and ad-hoc sessions yield no row under any kind a mctl request nam
 
 test("the stream applies kind to its snapshot and to later changes", async (t) => {
   setFlag(true);
-  kindFixture(t);
+  const fixture = kindFixture(t);
   const { SessionStreamEventSchema } = await import("../src/shared/home-dispatch-sessions.ts");
+  assert.equal((await app.request("/dispatch/sessions/stream?kind=nope", { headers: authed })).status, 400);
   const res = await app.request("/dispatch/sessions/stream?kind=copilot", { headers: authed });
   assert.equal(res.status, 200);
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  try {
+  const next = async () => {
     for (;;) {
       const end = buffer.indexOf("\n\n");
-      if (end !== -1) break;
+      if (end !== -1) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+        if (data) return SessionStreamEventSchema.parse(JSON.parse(data));
+        continue;
+      }
       const { value, done } = await reader.read();
-      assert.equal(done, false);
+      assert.equal(done, false, "the stream stays open");
       buffer += decoder.decode(value, { stream: true });
     }
-    const data = buffer.slice(0, buffer.indexOf("\n\n")).split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
-    const first = SessionStreamEventSchema.parse(JSON.parse(data));
+  };
+  const nudge = (id: string) => registry.registerSdkSession({ id, agent: "claude", name: id, cwd: "/repo/" + id, agentSessionId: "conv:" + id });
+  try {
+    const first = await next();
     assert.ok(first.type === "snapshot");
     assert.deepEqual(first.sessions.map((r) => r.sessionId).sort(), ["k-copilot", "k-sidekick"]);
+
+    // An unselected task session and a selected copilot arrive together; only the copilot is sent.
+    fixture.sessions.push(
+      mkSession({ id: "k-late-task", name: "late-task", state: "working", agent: "claude", lastActivity: 9500,
+        task: mkTaskSummary({ id: "kt-late", title: "Late task", kind: "ship" }) }),
+      mkSession({ id: "k-late-copilot", name: "late-copilot", state: "idle", agent: "claude", lastActivity: 9400, task: fixture.residentTask("kt-late-copilot") }),
+    );
+    fixture.runs.push(fixture.runOf("kt-late-copilot", builtinResidentProfileId("sidekick")));
+    nudge("sdk:nudge-kind-1");
+    const seen: string[] = [];
+    for (let event = await next(); ; event = await next()) {
+      if (event.type === "upsert") seen.push(event.session.sessionId);
+      if (event.type === "upsert" && event.session.sessionId === "k-late-copilot") break;
+    }
+    assert.deepEqual(seen, ["k-late-copilot"], "the copilot joins and the task session never does");
+
+    // The copilot leaves the registry: a removal reaches the stream, again with no task event.
+    fixture.sessions.splice(fixture.sessions.findIndex((row) => row.id === "k-late-copilot"), 1);
+    nudge("sdk:nudge-kind-2");
+    let gone = await next();
+    while (!(gone.type === "remove" || gone.type === "leave")) gone = await next();
+    assert.ok(gone.type === "remove" && gone.sessionId === "k-late-copilot");
   } finally {
     await reader.cancel();
   }
-  assert.equal((await app.request("/dispatch/sessions/stream?kind=nope", { headers: authed })).status, 400);
 });
 
 test("kind=task lists only work still to start: a finished or hibernated task with no session is not a row, but tasks=1 keeps every one", async (t) => {

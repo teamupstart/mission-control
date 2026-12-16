@@ -754,6 +754,10 @@ export const CreateReviewSchema = z
       .transform((line) => oneLine(line))
       .pipe(z.string().max(MEANWHILE_MAX_CHARS))
       .optional(),
+    /** Original unclipped `request_input` question text, independent of the preview `title`. */
+    question: z.string().trim().min(1).optional(),
+    /** True when a structured `request_input` review stores only submitted context in `body`. */
+    bodyIsContext: z.boolean().optional(),
     /**
      * The review id of the filed plan form this one revises, `plan-decisions` only. The daemon
      * accepts it for the same session's filed plan form that is still open, which it withdraws
@@ -778,6 +782,18 @@ export const CreateReviewSchema = z
     message: "only kind 'input' can carry a meanwhile line",
     path: ["meanwhile"],
   })
+  .refine((r) => r.kind === "input" || r.question === undefined, {
+    message: "only kind 'input' can carry a question field",
+    path: ["question"],
+  })
+  .refine((r) => r.question === undefined || (r.decisions?.length ?? 0) === 0, {
+    message: "structured reviews carry their question in decisions, not a separate question field",
+    path: ["question"],
+  })
+  .refine((r) => r.bodyIsContext !== true || (r.kind === "input" && r.decisions?.[0]?.id === "q"), {
+    message: "only structured request_input reviews can mark body as context-only",
+    path: ["bodyIsContext"],
+  })
   .refine((r) => r.kind !== "plan-decisions" || r.managedPlan !== undefined || (r.decisions?.length ?? 0) > 0, {
     message: "kind 'plan-decisions' requires at least one decision",
     path: ["decisions"],
@@ -795,7 +811,10 @@ export const CreateReviewSchema = z
   .superRefine((r, ctx) => {
     if (r.kind !== "input") return;
     const decision = r.decisions?.[0];
-    const problem = inputQuestionProblem(decision ? decision.question : r.body.trim() || r.title, decision?.options);
+    const problem = inputQuestionProblem(
+      decision ? decision.question : (r.question ?? (r.body.trim() || r.title)),
+      decision?.options,
+    );
     if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `This question cannot be answered on its card: ${problem}`, path: ["decisions"] });
   })
   .refine((r) => r.kind === "plan-decisions" || r.kind === "input" || !r.decisions?.length, {

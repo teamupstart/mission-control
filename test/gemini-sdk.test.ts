@@ -6,6 +6,8 @@ import { tempDir } from "./temp-root.mjs";
 import { deferred } from "./helpers/deferred.ts";
 import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
+import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
+import { parseRequestLine, withRequestLine } from "../src/shared/voice-direct-answers.ts";
 
 // agy keeps everything under `$HOME/.gemini` (`agyGeminiDir`): its conversation store, its
 // transcripts, its skills and its MCP config. Point HOME at a fixture before anything resolves
@@ -526,6 +528,71 @@ test("an agy that does not advertise the system-prompt append gets the caller's 
   assert.equal((resumed.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text, "Always run the linter.");
 });
 
+test("an MCP-enabled agy without system-prompt append gets operatorInputGuidance once ahead of the intact request line on turn one", async () => {
+  const noAppend = withoutStandingAppend(INIT);
+  const reqId = "11111111-1111-4111-8111-111111111111";
+  const promptWithRequestLine = withRequestLine("fix the flaky test", reqId, { explicit: true, covers: true });
+  const guidance = operatorInputGuidance();
+
+  // With standing instructions present (standingMechanism === "prompt-prefix").
+  let withStanding!: FakeAcp;
+  withStanding = new FakeAcp(replies({ initialize: noAppend, "session/prompt": acceptAndHold(() => withStanding) }));
+  const firstRun = await launch(withStanding, {
+    mcp: MISSION as never,
+    prompt: promptWithRequestLine,
+    standingInstructions: "Always run the linter.",
+    standingInstructionsPrompt: `Always run the linter.\n\n${promptWithRequestLine}`,
+  });
+  assert.equal((withStanding.calls("session/new")[0]!.params as Record<string, unknown>)._meta, undefined);
+  const firstPrompt = (withStanding.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  const parsedFirst = parseRequestLine(firstPrompt);
+  assert.ok(parsedFirst, "request line remains intact at the end of turn one");
+  assert.equal(parsedFirst.requestId, reqId);
+  assert.equal(parsedFirst.words, `Always run the linter.\n\nfix the flaky test\n\n${guidance}`);
+  await firstRun.handle.stop();
+
+  // Without standing instructions (baseTurnOne comes directly from opts.prompt).
+  let withoutStanding!: FakeAcp;
+  withoutStanding = new FakeAcp(replies({ initialize: noAppend, "session/prompt": acceptAndHold(() => withoutStanding) }));
+  const secondRun = await launch(withoutStanding, {
+    mcp: MISSION as never,
+    prompt: promptWithRequestLine,
+    standingInstructions: "",
+    standingInstructionsPrompt: "",
+  });
+  assert.equal((withoutStanding.calls("session/new")[0]!.params as Record<string, unknown>)._meta, undefined);
+  const secondPrompt = (withoutStanding.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  const parsedSecond = parseRequestLine(secondPrompt);
+  assert.ok(parsedSecond, "request line remains intact without standing instructions");
+  assert.equal(parsedSecond.requestId, reqId);
+  assert.equal(parsedSecond.words, `fix the flaky test\n\n${guidance}`);
+  await secondRun.handle.stop();
+});
+
+test("an MCP-enabled agy with system-prompt append receives both operatorInputGuidance and standing instructions in order while keeping turn one intact", async () => {
+  const standing = "Always run the linter.";
+  const prompt = "fix the flaky test";
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle } = await launch(server, {
+    mcp: MISSION as never,
+    prompt,
+    standingInstructions: standing,
+    standingInstructionsPrompt: `${standing}\n\n${prompt}`,
+  });
+  const sessionNew = server.calls("session/new")[0]!.params as {
+    _meta?: { antigravity?: { systemPrompt?: { append?: string } } };
+  };
+  assert.equal(
+    sessionNew._meta?.antigravity?.systemPrompt?.append,
+    `${operatorInputGuidance()}\n\n${standing}`,
+  );
+  const firstPrompt = (server.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  assert.equal(firstPrompt, prompt);
+  assert.equal(handle.standingInstructionsMechanism, "agy-system-prompt-append");
+  await handle.stop();
+});
+
 test("a cleared conversation retries the standing instructions with its first accepted turn", async () => {
   const standing = "Always run the linter.";
   let attempts = 0;
@@ -557,7 +624,12 @@ test("a cleared conversation retries the standing instructions with its first ac
 test("Mission's MCP server and secondary worktrees ride every session's parameters, not agy's argv", async () => {
   const server = new FakeAcp(replies());
   const { handle, connected } = await launch(server, { mcp: MISSION as never, extraDirs: ["/work/second"] });
-  const expected = { cwd: "/work/repo", mcpServers: [MISSION_ACP], additionalDirectories: ["/work/second"] };
+  const expected = {
+    cwd: "/work/repo",
+    mcpServers: [MISSION_ACP],
+    additionalDirectories: ["/work/second"],
+    _meta: { antigravity: { systemPrompt: { append: operatorInputGuidance() } } },
+  };
   assert.deepEqual(server.calls("session/new")[0]!.params, expected);
   assert.deepEqual(connected.args, [], "no flag, and nothing written to agy's settings");
   await handle.clearContext!();
@@ -895,7 +967,7 @@ test("compaction seeds the summary with standing instructions when the replaceme
   await handle.compact!("");
   assert.equal((second.calls("session/new")[0]!.params as Record<string, unknown>)._meta, undefined);
   const seed = second.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
-  assert.equal(seed.prompt[0]?.text, standing);
+  assert.equal(seed.prompt[0]?.text, `${operatorInputGuidance()}\n\n${standing}`);
   assert.match(seed.prompt[1]!.text, /SUMMARY/);
   await handle.stop();
 });
@@ -2111,6 +2183,7 @@ test("fork opens a copy with this launch's servers, returns its id, and closes i
     cwd: "/work/repo",
     mcpServers: [MISSION_ACP],
     additionalDirectories: ["/work/second"],
+    _meta: { antigravity: { systemPrompt: { append: operatorInputGuidance() } } },
   });
   await until(() => server.calls("session/close").length === 1, "the fork's close");
   assert.deepEqual(server.calls("session/close")[0]!.params, { sessionId: FORKED });

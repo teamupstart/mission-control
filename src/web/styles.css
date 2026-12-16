@@ -9639,8 +9639,21 @@ a.btn {
   padding: 0;
   font-size: inherit;
 }
-.markdown a {
+.markdown a,
+.inline-ext-link {
   color: var(--working);
+}
+.inline-ext-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.inline-ext-link:hover,
+.inline-ext-link:focus-visible {
+  text-decoration-thickness: 1.5px;
+}
+.agent-report-title-links {
+  margin: 0 0 8px;
+  font-weight: 600;
 }
 /* A path the agent typed as prose, marked up as a link into this session's checkout
    (`rehypeWorkspacePaths`). It keeps the colour of whatever it sits in - body text, or the

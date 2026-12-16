@@ -5908,6 +5908,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         workflowDecisionEligible: parsed.data.workflowDecisionEligible ?? (kind === "input" && snoozable === true),
         ...waitOptions,
         meanwhile: parsed.data.meanwhile || null,
+        question: parsed.data.question || null,
+        bodyIsContext: parsed.data.bodyIsContext === true,
       });
       return created(review);
     } catch (error) {

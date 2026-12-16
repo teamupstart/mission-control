@@ -46,6 +46,7 @@ import { ReminderBanner, RemindLaterButton, SnoozeSheet } from "./ReviewSnooze.t
 import { RevisionTag } from "./ReviewRevision.tsx";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import { QuestionBody } from "./QuestionBody.tsx";
+import { InlineLinks, ReviewTitleText } from "./InlineLinks.tsx";
 import type { OpenCheckoutPath } from "../lib/checkoutLinks.ts";
 import { questionStatusLine, questionWait, useQuestionAgent, type QuestionAgent } from "../lib/async-questions.ts";
 import { useNow } from "../useNow.ts";
@@ -509,7 +510,9 @@ export function ReviewCard({
         </span>
         {review.snooze?.remindedAt != null && <span className="kind-tag kind-reminder">reminder</span>}
         {namesAsker && session && <AgentName view={asker} className="review-agent" />}
-        <h3 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{review.title}</h3>
+        <h3 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>
+          <ReviewTitleText review={review} />
+        </h3>
         <RevisionTag review={review} />
         {foremanAvailable && (
           <ForemanRecommendationButton
@@ -794,7 +797,7 @@ function QuestionStatus({
       <span className="review-wait-state">{line.label}</span>
       {line.meanwhile && (
         <span className="review-wait-meanwhile">
-          <span className="review-wait-tag">Meanwhile</span> {line.meanwhile}
+          <span className="review-wait-tag">Meanwhile</span> <InlineLinks text={line.meanwhile} />
         </span>
       )}
       <span className="review-wait-asked">{line.asked}</span>
@@ -996,7 +999,9 @@ function IntentProposalCard({
     <section className="review review-input review-intent" data-dialog-action-scope>
       <div className="review-head">
         <span className="kind-tag kind-input">intent</span>
-        <h3 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{review.title}</h3>
+        <h3 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>
+          <ReviewTitleText review={review} />
+        </h3>
       </div>
       <div className="review-content intent-card">
         <div className="intent-summary" aria-live="polite">

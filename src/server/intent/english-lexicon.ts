@@ -1008,9 +1008,9 @@ function normalizeLiteral(value: string): string {
 /**
  * Independent source-language detector relying only on positive non-English script, accent,
  * elision, and foreign function-word evidence (never coupled to `ENGLISH_LEXICON`).
- * Requires either strong non-ASCII/elision evidence, at least two lowercase foreign markers, or
- * lowercase foreign markers at least matching the English cue count so a single shared word in an
- * English source intent never misclassifies it as foreign.
+ * Requires either strong non-ASCII/elision evidence or at least two lowercase foreign markers
+ * outnumbering English cues so a single shared word in an English source intent never
+ * misclassifies it as foreign.
  */
 function hasNonEnglishSourceText(text: string): boolean {
   const withoutSingleTokenLiterals = text
@@ -1037,32 +1037,17 @@ function hasNonEnglishSourceText(text: string): boolean {
       englishCues++;
     }
   }
-  return foreignMarkers >= 2 || (foreignMarkers >= 1 && foreignMarkers >= englishCues);
-}
-
-function extractCapitalizedSourceWords(sourceTexts: readonly string[]): ReadonlySet<string> {
-  const names = new Set<string>();
-  for (const text of sourceTexts) {
-    for (const match of text.matchAll(/\b([A-Z][A-Za-z]+)(?:['’]s)?\b/g)) {
-      if (match[1]) names.add(match[1]);
-    }
-  }
-  return names;
+  return foreignMarkers >= 2 && foreignMarkers > englishCues;
 }
 
 function isUnlistedProperName(
   word: string,
-  wordIndex: number,
   isAllCapsClause: boolean,
-  englishSourceCapitalizedWords: ReadonlySet<string>,
 ): boolean {
   if (isAllCapsClause) return false;
   const base = word.replace(/['’]s$/u, "");
   if (FOREIGN_BLOCKLIST.has(base.toLowerCase())) return false;
-  if (SHORT_ASCII_ACRONYM.test(word)) return true;
-  if (!TITLE_CASE_PROPER_NAME.test(word)) return false;
-  if (wordIndex > 0) return true;
-  return englishSourceCapitalizedWords.has(base);
+  return SHORT_ASCII_ACRONYM.test(word) || TITLE_CASE_PROPER_NAME.test(word);
 }
 
 /**
@@ -1123,16 +1108,33 @@ function isExemptToken(rawToken: string, allowedLiterals: ReadonlySet<string> | 
  * `(`, `)`, `[`, `]`, `{`, `}`, `|`, `/`, `—`, `–`, and spaced ` - `) regardless of surrounding
  * whitespace.
  */
-function splitIntoClauses(text: string): string[] {
+interface ClauseSegment {
+  text: string;
+  precededByComma: boolean;
+}
+
+function splitIntoClauses(text: string): ClauseSegment[] {
   const shieldedSpans: string[] = [];
   const shielded = text.replace(SHIELDED_TECHNICAL_SPANS, (match) => {
     const index = shieldedSpans.push(match) - 1;
     return `\uE000${index}\uE001`;
   });
-  return shielded
-    .split(/[.!?;,:()[\]{}|/—–]+|\s+-\s+/)
-    .map((part) => part.replace(/\uE000(\d+)\uE001/g, (_, idx) => shieldedSpans[Number(idx)] ?? "").trim())
-    .filter(Boolean);
+  const tokens = shielded.split(/([.!?;,:()[\]{}|/—–]+|\s+-\s+)/);
+  const result: ClauseSegment[] = [];
+  let precededByComma = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const part = tokens[i]!;
+    if (i % 2 === 1) {
+      precededByComma = part.trim() === ",";
+      continue;
+    }
+    const restored = part.replace(/\uE000(\d+)\uE001/g, (_, idx) => shieldedSpans[Number(idx)] ?? "").trim();
+    if (restored) {
+      result.push({ text: restored, precededByComma });
+      precededByComma = false;
+    }
+  }
+  return result;
 }
 
 function hasEnglishCue(words: readonly string[]): boolean {
@@ -1152,22 +1154,27 @@ function isContiguousPair(first: string, second: string, haystack: readonly stri
   return false;
 }
 
-interface ConjunctionSegment {
-  conjunction: string | null;
-  words: string[];
+interface ClauseWord {
+  lower: string;
+  properName: boolean;
 }
 
-function splitOnConjunctions(words: readonly string[]): ConjunctionSegment[] {
+interface ConjunctionSegment {
+  conjunction: string | null;
+  words: ClauseWord[];
+}
+
+function splitOnConjunctions(words: readonly ClauseWord[]): ConjunctionSegment[] {
   const parts: ConjunctionSegment[] = [];
   let conjunction: string | null = null;
-  let current: string[] = [];
+  let current: ClauseWord[] = [];
   for (const word of words) {
-    if (CLAUSE_CONJUNCTIONS.has(word)) {
+    if (CLAUSE_CONJUNCTIONS.has(word.lower)) {
       if (current.length > 0) {
         parts.push({ conjunction, words: current });
         current = [];
       }
-      conjunction = word;
+      conjunction = word.lower;
     } else {
       current.push(word);
     }
@@ -1228,17 +1235,19 @@ function isTokenSubsequence(needle: readonly string[], haystack: readonly string
  * - Rejects non-Latin letters, non-ASCII Latin letters, non-English/CJK punctuation, and any
  *   non-exempt prose word outside `ENGLISH_LEXICON` (plus standard English inflections and
  *   `CAPITALIZED_TOOL_NAMES`), rejecting words in `FOREIGN_BLOCKLIST`. Unlisted ASCII proper names
- *   (mid-clause TitleCase names, English-source-grounded sentence-initial names, and short ASCII
- *   acronyms outside all-caps clauses and `FOREIGN_BLOCKLIST`) are tolerated when recognized
- *   English words in the clause are at least as numerous as unlisted proper names.
+ *   (TitleCase names and short ASCII acronyms outside all-caps clauses and `FOREIGN_BLOCKLIST`) are
+ *   tolerated when recognized English words in the clause are at least as numerous as unlisted
+ *   proper names (or for a single proper name in a comma-separated list inside an English sentence).
  * - Applies a cue heuristic requiring every letter-bearing segment (and every sub-clause of 2 or
  *   more words separated by a conjunction in `CLAUSE_CONJUNCTIONS`) to include at least one word in
  *   `ENGLISH_CUES` (a heuristic signal list that omits `"and"` and shared short words like
  *   `"on"`/`"or"`/`"in"`/`"for"`) or a uniquely English inflectional ending (`UNIQUELY_ENGLISH_ENDING`),
  *   while rejecting French `on <verb>` clauses matched by `FRENCH_ON_VERBS`. Two-word `"and"`/`"or"`
- *   tails immediately following a determiner phrase (such as `"in the board column and rail panel"`)
- *   are exempted only when neither word is a shared short function word and the exact pair appears
- *   contiguously in an English source intent (when `sourceTexts` contain no non-English source).
+ *   tails are also accepted when they pair an unlisted proper name with a known English word (such
+ *   as `"and Kotlin support"`) or immediately follow a determiner phrase and appear contiguously in
+ *   an English source intent (such as `"in the board column and rail panel"`). Single-word
+ *   comma-separated list items (such as `"Kotlin"` in `"Add Java, Kotlin, and Scala support."`)
+ *   rely on an English cue elsewhere in the sentence.
  * - When `sourceTexts` contain positive non-English indicators (`hasNonEnglishSourceText`), also
  *   rejects segments whose words form an in-order subsequence echoed from that non-English source.
  *
@@ -1259,21 +1268,18 @@ export function isEnglishProse(text: string, sourceTexts?: readonly string[]): b
   const englishSourceWordLists = nonEnglishSourceWordLists.length === 0
     ? (sourceTexts ?? []).map(normalizeSourceWords).filter((words) => hasEnglishCue(words))
     : [];
-  const englishSourceCapitalizedWords = nonEnglishSourceWordLists.length === 0 && sourceTexts?.length
-    ? extractCapitalizedSourceWords(sourceTexts)
-    : new Set<string>();
 
   const normalizedMarkup = text
     .replace(BARE_HTML_TAG, " ")
     .replace(SAFE_MARKDOWN_LINK, "$1");
   const clauses = splitIntoClauses(normalizedMarkup);
   let totalProseWords = 0;
+  let sentenceHasCue = false;
 
-  for (const clause of clauses) {
+  for (const { text: clause, precededByComma } of clauses) {
     const clauseLetters = clause.replace(/[^A-Za-z]/g, "");
     const isAllCapsClause = clauseLetters.length >= 4 && clauseLetters === clauseLetters.toUpperCase();
-    const clauseWords: string[] = [];
-    let wordIndex = 0;
+    const clauseWords: ClauseWord[] = [];
     let knownEnglishWords = 0;
     let unlistedProperNames = 0;
     for (const rawToken of clause.split(/\s+/)) {
@@ -1285,35 +1291,64 @@ export function isEnglishProse(text: string, sourceTexts?: readonly string[]): b
       if (!words) continue;
       for (const word of words) {
         const parts = word.split("-");
+        const lower = word.toLowerCase().replace(/’/g, "'");
         if (parts.every((part) => /^\d+$/.test(part) || isEnglishWord(part))) {
           knownEnglishWords++;
+          const isMidClauseProper = !isAllCapsClause && clauseWords.length > 0 && TITLE_CASE_PROPER_NAME.test(word);
+          clauseWords.push({
+            lower,
+            properName: isMidClauseProper || CAPITALIZED_TOOL_NAMES.has(word.replace(/['’]s$/u, "")),
+          });
         } else if (
-          isUnlistedProperName(word, wordIndex, isAllCapsClause, englishSourceCapitalizedWords) ||
-          (parts.length > 1 && parts.every((part, partIdx) =>
+          isUnlistedProperName(word, isAllCapsClause) ||
+          (parts.length > 1 && parts.every((part) =>
             /^\d+$/.test(part) ||
             isEnglishWord(part) ||
-            isUnlistedProperName(part, wordIndex + partIdx, isAllCapsClause, englishSourceCapitalizedWords)))
+            isUnlistedProperName(part, isAllCapsClause)))
         ) {
           unlistedProperNames++;
+          clauseWords.push({ lower, properName: true });
         } else {
           return false;
         }
-        clauseWords.push(word);
-        wordIndex++;
       }
     }
     if (clauseWords.length === 0) continue;
-    if (knownEnglishWords === 0 || knownEnglishWords < unlistedProperNames) return false;
     totalProseWords += clauseWords.length;
-    const lowered = clauseWords.map((word) => word.toLowerCase().replace(/’/g, "'"));
-    if (isFrenchOnClause(lowered) || !hasEnglishCue(lowered)) return false;
-    const subClauses = splitOnConjunctions(lowered);
+    const lowered = clauseWords.map((word) => word.lower);
+    if (isFrenchOnClause(lowered)) return false;
+
+    const isSingleCommaListItem = precededByComma && clauseWords.length === 1;
+    if (!isSingleCommaListItem && (knownEnglishWords === 0 || knownEnglishWords < unlistedProperNames)) {
+      return false;
+    }
+
+    const clauseHasCue = hasEnglishCue(lowered);
+    if (clauseHasCue) sentenceHasCue = true;
+
+    const subClauses = splitOnConjunctions(clauseWords);
+    const hasProperNameListTail = precededByComma &&
+      subClauses.length === 1 &&
+      subClauses[0]!.conjunction !== null &&
+      subClauses[0]!.words.length === 2 &&
+      subClauses[0]!.words.some((w) => w.properName) &&
+      subClauses[0]!.words.every((w) => !SHARED_FUNCTION_WORDS.has(w.lower));
+
+    if (!clauseHasCue && !isSingleCommaListItem && !hasProperNameListTail) return false;
+
     for (let i = 0; i < subClauses.length; i++) {
       const sub = subClauses[i]!;
-      if (isFrenchOnClause(sub.words)) return false;
-      if (sub.words.length < 2 || hasEnglishCue(sub.words)) continue;
-      const prevWords = i > 0 ? subClauses[i - 1]!.words : [];
-      if (!isDeterminerCoordinatedNounPair(prevWords, sub.conjunction, sub.words, englishSourceWordLists)) {
+      const subLowered = sub.words.map((w) => w.lower);
+      if (isFrenchOnClause(subLowered)) return false;
+      if (sub.words.length < 2 || hasEnglishCue(subLowered)) continue;
+      const isProperNameTail =
+        (sub.conjunction === "and" || sub.conjunction === "or") &&
+        sub.words.length === 2 &&
+        sub.words.some((w) => w.properName) &&
+        sub.words.every((w) => !SHARED_FUNCTION_WORDS.has(w.lower));
+      if (isProperNameTail) continue;
+      const prevWords = i > 0 ? subClauses[i - 1]!.words.map((w) => w.lower) : [];
+      if (!isDeterminerCoordinatedNounPair(prevWords, sub.conjunction, subLowered, englishSourceWordLists)) {
         return false;
       }
     }
@@ -1324,5 +1359,5 @@ export function isEnglishProse(text: string, sourceTexts?: readonly string[]): b
       }
     }
   }
-  return totalProseWords > 0;
+  return totalProseWords > 0 && sentenceHasCue;
 }

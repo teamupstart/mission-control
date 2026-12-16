@@ -198,6 +198,9 @@ test("intent summary parser applies English heuristic checks and literal exempti
     { label: "valid English summary with capitalized software tool name Jest", summary: "Run Jest before publishing.", accept: true },
     { label: "valid English summary with possessive software tool name Jest's", summary: "Use Jest's watch mode locally.", accept: true },
     { label: "valid English summary with unlisted technology name Java", summary: "Add Java support.", accept: true },
+    { label: "valid English summary with conjunction-joined unlisted names", summary: "Add Java and Kotlin support.", accept: true },
+    { label: "valid English summary with comma-listed unlisted names", summary: "Add Java, Kotlin, and Scala support.", accept: true },
+    { label: "valid English summary with sentence-initial unlisted name without source", summary: "Java support is now required.", accept: true },
     { label: "valid English summary with unlisted proper names and acronym", summary: "Migrate JVM auth from Okta to Keycloak.", accept: true },
     { label: "TitleCase Danish clause with more unlisted words than English words rejected", summary: "Include Beskeden Straks.", accept: false },
     { label: "valid English summary with ARIA and TODO", summary: "Preserve ARIA roles and resolve TODO comments.", accept: true },
@@ -350,7 +353,7 @@ test("intent summary parser applies English heuristic checks and literal exempti
   assert.equal(
     parseIntentSummaryReply(
       JSON.stringify({ summary: "Include active mode." }),
-      ["Configurer le Quxly: include active mode."],
+      ["Configurer le Quxly dans le mode: include active mode."],
     ),
     null,
     "cue-bearing phrase echoed from a French source is rejected by isTokenSubsequence",
@@ -373,11 +376,11 @@ test("intent summary parser applies English heuristic checks and literal exempti
   );
   assert.deepEqual(
     parseIntentSummaryReply(
-      JSON.stringify({ summary: "Java support is now required." }),
-      ["Require Java support."],
+      JSON.stringify({ summary: "Enable active mode." }),
+      ["Disable active mode for aux input.", "Enable active mode for aux input."],
     ),
-    { summary: "Java support is now required." },
-    "sentence-initial proper name grounded in English source is accepted",
+    { summary: "Enable active mode." },
+    "single foreign marker word aux in an English source does not trigger foreign-source subsequence rejection",
   );
   assert.equal(
     parseIntentSummaryReply(

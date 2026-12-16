@@ -35,11 +35,18 @@ OSStatus AudioObjectGetPropertyData(AudioObjectID object, const AudioObjectPrope
     *bytes = sizeof(processes);
     return noErr;
   }
+  if (address->mSelector == kAudioProcessPropertyBundleID) {
+    if (*bytes != sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
+    if (object == other && (scenario("bundle-error") || scenario("unresolved"))) return kAudioHardwareIllegalOperationError;
+    *static_cast<CFStringRef*>(output) = object == other ? CFSTR("test.other.app") : CFSTR("test.own.app");
+    return noErr;
+  }
   if (*bytes != sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
   if (address->mSelector == kAudioProcessPropertyPID) {
     if (object == changing && scenario("vanished-pid")) return kAudioHardwareBadObjectError;
     if (object == changing && scenario("pid-error")) return kAudioHardwareIllegalOperationError;
-    *static_cast<pid_t*>(output) = object == shell ? getpid() : getpid() + object;
+    // "unresolved": no bundle name and a process no one can look up, so neither name lookup can succeed.
+    *static_cast<pid_t*>(output) = object == shell ? getpid() : object == other && scenario("unresolved") ? 2147483000 : getpid() + object;
     return noErr;
   }
   if (address->mSelector == kAudioProcessPropertyIsRunningInput) {

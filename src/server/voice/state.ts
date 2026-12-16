@@ -53,6 +53,7 @@ import {
   type VoiceInputDevice,
   type VoiceListenerHello,
   type VoiceModelState,
+  type VoiceShellHolders,
   type VoiceShellReport,
   type VoiceState,
   type VoiceFormActivity,
@@ -245,6 +246,16 @@ export class VoiceStateStore {
   private playbackOff = false;
   /** Whether the last publication was holding lines for a call, so each start and end is seen once. */
   private holdingCall = false;
+  /** When the hold in force began, for the line that says it ended. */
+  private holdSince = 0;
+  /** The apps the shell last named as holding the microphone, kept only for the lines that say a call ended. */
+  private lastCallApps = "";
+  /** When the shell sampled the names in `lastCallApps`, on its clock; absent when the report carried no sample time. */
+  private lastAppsUs: number | undefined;
+  /** The latest holders-only message and when the shell sampled it. Never read for the call, the key or the permission. */
+  private holderUpdate: { apps: string[]; sampledUs: number } | null = null;
+  /** What decided the hold at the last publication, so the next change can say which condition moved. */
+  private holdConditions: { call: boolean; voice: boolean; preview: boolean; setting: boolean } | null = null;
   private held?: CallHoldQueue;
   /** The speech job playing a held line, so Stop can end it. */
   private heldJob?: string;
@@ -305,6 +316,7 @@ export class VoiceStateStore {
       conversation: () => this.conversation?.current?.generation,
       // Holding the talk key defers an announcement; release (the next publish) starts it.
       holdAnnouncements: () => this.state().mode === "push-to-talk" || !!this.automaticCall?.open,
+      callDetected: () => this.callActive(),
       // Any spoken line waits while the listener still holds dictation it has not posted, and in
       // Push-to-talk while a message counts down: playback would close the microphone and retire the
       // hold's grant, so a spoken Cancel could neither be heard nor proved absent.
@@ -485,6 +497,111 @@ export class VoiceStateStore {
       this.heldJob = undefined;
     },
   };
+
+  /** Whether the last publication saw a call, and since when, so each start and end is logged once. */
+  private callLogged: { since: number } | null = null;
+
+  /**
+   * One line when a call is first seen and one when it ends: whether lines are being held, whether the
+   * shell's detection was healthy (a failing query keeps its last reading), who held the microphone,
+   * and for how long. `unread` at the end is the list's real unread count then, whether or not lines
+   * were held when the call began. Never a word of any line.
+   */
+  private logCall(detected: boolean, holding: boolean): void {
+    const now = this.deps.now();
+    if (detected && !this.callLogged) {
+      this.callLogged = { since: now };
+      const detection = this.report?.report.capabilities["call-detection"];
+      console.warn(`[voice] call detected holding=${holding ? "yes" : "no"} autoMute=${this.deps.config().autoMuteDuringCalls ? "on" : "off"} ` +
+        `detection=${detection?.available === false ? "failing" : "ok"} apps=${this.appsNow()}`);
+    } else if (!detected && this.callLogged) {
+      // A report that still says a call but has lapsed ended it here, not at the shell.
+      this.logCallCleared(now, this.report?.report.callActive ? "shell-report-lapsed" : "shell-reported");
+    }
+  }
+
+  private logCallCleared(now: number, reason: "shell-report-lapsed" | "shell-reported"): void {
+    if (!this.callLogged) return;
+    const { since } = this.callLogged;
+    this.callLogged = null;
+    console.warn(`[voice] call cleared durationMs=${Math.round(now - since)} unread=${this.callHolds.summary().unread} ` +
+      `reason=${reason} apps=${this.appsLast()}`);
+  }
+
+  /**
+   * One line when lines start being held and one when that ends, whatever the call itself did: a
+   * hold can start after the call (the setting or the preview turns on mid-call) or end before it.
+   * `reason` names every condition that changed since the last publication (`call-ended`,
+   * `setting-off`, `preview-off`, `voice-off` and their opposites), `startup` when none did.
+   * `unread` is what the list holds at that moment. Never a word of any line.
+   */
+  private logHold(holding: boolean, now: { call: boolean; voice: boolean; preview: boolean; setting: boolean }): void {
+    const at = this.deps.now();
+    const before = this.holdConditions;
+    const labels = { call: ["call-started", "call-ended"], voice: ["voice-on", "voice-off"],
+      preview: ["preview-on", "preview-off"], setting: ["setting-on", "setting-off"] } as const;
+    const changed = before ? (Object.keys(labels) as (keyof typeof labels)[])
+      .filter(key => before[key] !== now[key]).map(key => labels[key][now[key] ? 0 : 1]) : [];
+    const reason = changed.join("+") || "startup";
+    if (holding) {
+      this.holdSince = at;
+      console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} apps=${this.appsNow()}`);
+    } else {
+      // While the call goes on the current holder is the answer; once it has ended, the last one.
+      console.warn(`[voice] call hold ended reason=${reason} durationMs=${Math.round(at - this.holdSince)} ` +
+        `unread=${this.callHolds.summary().unread} apps=${now.call ? this.appsNow() : this.appsLast()}`);
+    }
+  }
+
+  /**
+   * Who holds the microphone, from the shell's holders-only message. It is kept even when it arrives
+   * before the report that starts the call, since the shell may have sampled it after that report: what
+   * decides whether it names the holder is its sample time against the report's, never its arrival.
+   * A message older than the report's names nobody, and one older than the report lapse is dropped. It
+   * touches no report and is read only while a report says a call is on, so it cannot start a call or
+   * renew its freshness or lengthen a hold.
+   */
+  acceptShellHolders(update: VoiceShellHolders): void {
+    const ageMs = (this.hostNowUs() - update.reportedAtHostUs) / 1000;
+    if (ageMs < 0 || ageMs >= VOICE_SHELL_REPORT_LAPSE_MS) return;
+    if (this.holderUpdate && update.reportedAtHostUs <= this.holderUpdate.sampledUs) return;
+    this.holderUpdate = { apps: update.callApps, sampledUs: update.reportedAtHostUs };
+    this.noteHolders(update.callApps, update.reportedAtHostUs);
+  }
+
+  /**
+   * Remember the last names the shell gave, for the lines that say a call ended. Ordered by when the shell
+   * sampled them, never by when they arrived: a heartbeat delayed behind a newer holders message must not put
+   * the earlier holder back. A report with no sample time has no order to compare and is taken as it comes.
+   */
+  private noteHolders(apps: readonly string[], sampledUs: number | undefined): void {
+    if (!apps.length) return;
+    if (sampledUs !== undefined && this.lastAppsUs !== undefined && sampledUs <= this.lastAppsUs) return;
+    this.lastCallApps = apps.join(",");
+    this.lastAppsUs = sampledUs;
+  }
+
+  /**
+   * Who the shell says holds the microphone now: `unknown` when it names nobody, never
+   * an earlier call's or sample's name. While the shell's microphone query is failing it keeps its last
+   * reading, so those names are marked `last-known:` rather than presented as confirmed.
+   */
+  private appsNow(): string {
+    const report = this.report?.report;
+    if (!report?.callActive) return "unknown";
+    // A holders-only message sampled after the report names who holds it now; the report names who held it then.
+    const update = this.holderUpdate;
+    const newer = update && update.sampledUs > (report.reportedAtHostUs ?? -1);
+    const apps = newer ? update.apps : report.callApps ?? [];
+    if (!apps.length) return "unknown";
+    const names = apps.join(",");
+    return report.capabilities["call-detection"]?.available === false ? "last-known:" + names : names;
+  }
+
+  /** Who held it last during this call, for the lines that say the call ended. */
+  private appsLast(): string {
+    return this.lastCallApps || "unknown";
+  }
 
   private callActive(): boolean {
     return !!this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS;
@@ -1502,6 +1619,25 @@ export class VoiceStateStore {
     // This revokes its held and released revisions just as the timer would.
     const expired = this.report && at - this.report.at >= VOICE_SHELL_REPORT_LAPSE_MS;
     if (expired) this.directive();
+    // A call that lapsed with no report to say so ends here, logged with its own holder, before the
+    // new report can replace the holder or restore the call: its end lines must not name the next one.
+    // Only the call line moves: a hold line is written when the held list itself starts or ends, which a
+    // late report that keeps the call going does not do.
+    if (expired && this.report?.report.callActive) this.logCallCleared(this.deps.now(), "shell-report-lapsed");
+    // Remember the latest holder as each report arrives, so the lines that end a call name who held
+    // the microphone last, not who held it when the previous line happened to be written. A new call
+    // that names nobody forgets the last one's names: the last holder is never carried across calls.
+    if (report.callActive) {
+      if (report.callApps?.length) this.noteHolders(report.callApps, report.reportedAtHostUs);
+      else if (!this.callActive()) {
+        // A new call that names nobody forgets the last call's holder. A holders message the shell sampled
+        // after this report, and that arrived before it, still names who holds the microphone now.
+        this.lastCallApps = "";
+        this.lastAppsUs = undefined;
+        const early = this.holderUpdate;
+        if (early && early.sampledUs > (report.reportedAtHostUs ?? -1)) this.noteHolders(early.apps, early.sampledUs);
+      }
+    }
     const pushToTalk = report.pushToTalk && order !== undefined;
     const lastChange = this.report?.keyChangedHostUs ?? null;
     const heldSince = this.report?.report.pushToTalk && !expired ? lastChange : null;
@@ -1589,32 +1725,39 @@ export class VoiceStateStore {
     const playbackOff = config?.speech.playback === false;
     const becomingOff = playbackOff && !this.playbackOff;
     this.playbackOff = playbackOff;
-    if (becomingOff) this.manager?.stopAll();
+    if (becomingOff) this.manager?.stopAll(undefined, "playback-off");
     else if (muted || config?.listeningMode === "push-to-talk" || (automatic && config.autoMuteDuringCalls &&
         this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS)) {
-      this.manager?.stopAll("ask");
+      // A routing question stops for three different reasons: say which one, since only the call is the detector's.
+      this.manager?.stopAll("ask", muted ? "muted" : config?.listeningMode === "push-to-talk" ? "push-to-talk" : "call-auto-mute");
     }
     // A call that holds lines (Hold spoken replies during calls) starts and ends once each. Its
     // start retires every line waiting or playing, keeping each announcement in the held list, and
     // stops Mission Control's own lines too. Its end plays nothing: the list waits for the operator.
     const holding = enabled && this.holdingForCall();
+    const conditions = { call: this.callActive(), voice: enabled, preview: this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG),
+      setting: this.deps.config().spokenReplies.holdDuringCalls };
+    // The call itself is logged whether or not Voice is on: only whether lines are held depends on the flags.
+    this.logCall(conditions.call, holding);
     if (holding !== this.holdingCall) {
       this.holdingCall = holding;
+      this.logHold(holding, conditions);
       if (holding) this.callHolds.callStarted();
       else this.callHolds.callEnded();
     }
+    this.holdConditions = conditions;
     if (holding) {
       this.manager?.holdAnnouncementsForCall((announcement, delivered) => { this.holdLine(announcement, delivered); });
-      this.manager?.stopAll();
+      this.manager?.stopAll(undefined, "call-hold");
     } else if (enabled && this.callActive()) {
       // Without the hold, a detected call still silences announcements even with call auto-mute
       // off, and a focus confirmation whatever its stage: one already handed to the listener stops
       // through the listener's stop handshake. Holding the talk key silences a confirmation too.
-      this.manager?.stopAll("announcement");
-      this.manager?.stopAll("reply");
-      this.manager?.stopAll("confirmation");
+      this.manager?.stopAll("announcement", "call");
+      this.manager?.stopAll("reply", "call");
+      this.manager?.stopAll("confirmation", "call");
     } else if (enabled && this.state().mode === "push-to-talk") {
-      this.manager?.stopAll("confirmation");
+      this.manager?.stopAll("confirmation", "push-to-talk");
       // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
       const press = this.report?.keyChangedHostUs;
       const job = this.manager?.live?.id;
@@ -1781,6 +1924,9 @@ export class VoiceStateStore {
     this.held = undefined;
     this.heldJob = undefined;
     this.holdingCall = false;
+    this.lastCallApps = "";
+    this.lastAppsUs = undefined;
+    this.holderUpdate = null;
     this.pushToTalkSession = undefined;
     this.directCapture = undefined;
     this.servedOnsetGrants = 0;

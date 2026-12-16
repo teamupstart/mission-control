@@ -6,11 +6,12 @@ import { enableVoice, listenerDirective, sendHello, voiceToken } from "../fixtur
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
-async function reportCall(daemon: DaemonHandle, callActive: boolean, detection: VoiceCapability = { available: true, reason: null }) {
+async function reportCall(daemon: DaemonHandle, callActive: boolean, detection: VoiceCapability = { available: true, reason: null },
+  callApps?: string[]) {
   const response = await fetch(daemon.baseURL + "/voice/shell-report", {
     method: "POST",
     headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon) },
-    body: JSON.stringify({ callActive, reportedAtHostUs: voiceHostTimeUs(), capabilities: { "call-detection": detection } }),
+    body: JSON.stringify({ callActive, ...(callApps && { callApps }), reportedAtHostUs: voiceHostTimeUs(), capabilities: { "call-detection": detection } }),
   });
   expect(response.ok, await response.text()).toBe(true);
 }
@@ -129,3 +130,68 @@ test("unavailable call detection leaves a saved on preference turnable off", asy
   await expect(mode).toContainText("Listening");
   expect((await listenerDirective(daemon)).capture).toBe(true);
 });
+
+test("a detected call and its end are written to the daemon log once each, naming a failing detection", async ({ daemon }) => {
+  await enableVoice(daemon);
+  await setFeatureFlag(daemon.baseURL, "voice-spoken-replies", true);
+  expect(await sendHello(daemon)).toBe(200);
+  await reportCall(daemon, false);
+  expect(daemon.readLog()).not.toContain("[voice] call detected");
+
+  const available = { available: true, reason: null };
+  await reportCall(daemon, true, available, ["us.zoom.xos"]);
+  await reportCall(daemon, true, available, ["us.zoom.xos"]);
+  await expect.poll(() => daemon.readLog().split("\n").filter(line => line.includes("[voice] call detected")).length).toBe(1);
+  expect(daemon.readLog()).toMatch(/\[voice\] call detected holding=yes autoMute=on detection=ok apps=us\.zoom\.xos/u);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold started reason=call-started unread=\d+ apps=us\.zoom\.xos/u);
+
+  await reportCall(daemon, false);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call cleared durationMs=\d+ unread=0 reason=shell-reported apps=us\.zoom\.xos/u);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold ended reason=call-ended durationMs=\d+ unread=\d+ apps=us\.zoom\.xos/u);
+
+  const retrying = { available: false, reason: VOICE_CALL_POLL_RETRY + "CoreAudio busy." };
+  await reportCall(daemon, true, retrying);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call detected holding=yes autoMute=on detection=failing apps=unknown/u);
+});
+
+test("a hold switched off right after the microphone changed hands names the new holder in the daemon log", async ({ daemon }) => {
+  await enableVoice(daemon);
+  await setFeatureFlag(daemon.baseURL, "voice-spoken-replies", true);
+  expect(await sendHello(daemon)).toBe(200);
+  const available = { available: true, reason: null };
+  await reportCall(daemon, true, available, ["us.zoom.xos"]);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold started reason=call-started unread=\d+ apps=us\.zoom\.xos/u);
+
+  // The shell sends who holds the microphone now, apart from a report, and then the operator turns the hold off.
+  const holders = await fetch(daemon.baseURL + "/voice/shell-holders", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon) },
+    body: JSON.stringify({ callApps: ["com.example.dictation"], reportedAtHostUs: voiceHostTimeUs() }),
+  });
+  expect(holders.ok, await holders.text()).toBe(true);
+  const saved = await fetch(daemon.baseURL + "/api/voice/config", {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ spokenReplies: { holdDuringCalls: false } }),
+  });
+  expect(saved.ok, await saved.text()).toBe(true);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold ended reason=setting-off durationMs=\d+ unread=\d+ apps=com\.example\.dictation/u);
+});
+
+test("a holders message that arrives before the call-start report still names the holder in the daemon log", async ({ daemon }) => {
+  await enableVoice(daemon);
+  await setFeatureFlag(daemon.baseURL, "voice-spoken-replies", true);
+  expect(await sendHello(daemon)).toBe(200);
+  const sampled = voiceHostTimeUs() - 100_000;
+  const post = (path: string, body: object) => fetch(daemon.baseURL + path, {
+    method: "POST", headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon) }, body: JSON.stringify(body),
+  });
+  // The shell sampled Zoom, then dictation, and the later message reaches the daemon first.
+  const holders = await post("/voice/shell-holders", { callApps: ["com.example.dictation"], reportedAtHostUs: sampled + 2_000 });
+  expect(holders.ok, await holders.text()).toBe(true);
+  expect(daemon.readLog()).not.toContain("[voice] call detected");
+  const report = await post("/voice/shell-report", { callActive: true, callApps: ["us.zoom.xos"], reportedAtHostUs: sampled + 1_000,
+    capabilities: { "call-detection": { available: true, reason: null } } });
+  expect(report.ok, await report.text()).toBe(true);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call detected holding=yes autoMute=on detection=ok apps=com\.example\.dictation/u);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold started reason=call-started unread=\d+ apps=com\.example\.dictation/u);
+});
+

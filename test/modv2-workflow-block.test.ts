@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { spansText } from "../src/mod/pane/roles.ts";
+import type { HomeDispatchStage, HomeDispatchStageMember } from "../src/shared/home-dispatch.ts";
+import { cardColumns, sessionCard, stageDetailLine, visibleMembers, workflowBlock } from "../src/modv2/hooks/inbox-card.ts";
+import { item, run } from "./helpers/modv2-inbox-fixtures.ts";
+
+type Tone = HomeDispatchStage["tone"];
+const m = (name: string, tone: Tone, kind: HomeDispatchStageMember["kind"] = "reviewer"): HomeDispatchStageMember => ({ name, tone, kind });
+const stage = (tone: Tone, ...members: HomeDispatchStageMember[]): HomeDispatchStage => ({ name: "s", tone, members });
+const text = (lines: ReturnType<typeof workflowBlock>): string[] => (lines ?? []).map((l) => spansText(l));
+
+const RUNNING: HomeDispatchStage[] = [
+  stage("passed", m("typecheck", "passed", "check"), m("test", "passed", "check"), m("lint", "passed", "check")),
+  stage("passed", m("intent", "passed"), m("coverage", "passed")),
+  stage("running", m("risk", "passed"), m("quality", "passed"), m("design", "running")),
+  stage("waiting", m("evidence", "waiting"), m("docs", "waiting"), m("slop", "waiting")),
+  stage("waiting", m("pull request", "waiting", "action")),
+];
+const SLUG = { slug: "no-mistakes-review" };
+
+test("A running run reads as a name, a bar, stage columns, a detail line", () => {
+  assert.deepEqual(text(workflowBlock({ ...SLUG, stages: RUNNING }, 84, 88)), [
+    "no-mistakes-review",
+    "████████████████ ████████████████ ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ ░░░░░░░░░░░░░░░░ ░░░░░░░░░░░░░░░░",
+    "✓ 1              ✓ 2              ⠹ 3              ○ 4              ○ 5",
+    "✓ typecheck      ✓ intent         ✓ risk           ○ evidence       ○ pull request",
+    "✓ test           ✓ coverage       ✓ quality        ○ docs",
+    "✓ lint                            ⠹ design         ○ slop",
+    "stage 3 · 2 of 3 reviewers in · waiting on design",
+  ]);
+});
+
+test("A failed check names the failure in the blocked role and the later stages wait", () => {
+  const stages = [
+    stage("failed", m("typecheck", "passed", "check"), m("test", "passed", "check"), m("lint", "failed", "check")),
+    stage("waiting", m("intent", "waiting"), m("coverage", "waiting")),
+  ];
+  const lines = workflowBlock({ ...SLUG, stages }, 40, 80)!;
+  assert.equal(spansText(lines[2]!), "✗ 1                 ○ 2");
+  assert.equal(spansText(lines.at(-1)!), "stage 1 · ╳ lint · 2 of 3 checks passed");
+  assert.equal(lines.at(-1)![0]!.role, "blocked");
+  assert.match(spansText(lines[3]!), /^✓ typecheck {2,}○ intent/);
+});
+
+test("A carried stage is skipped, and parallel reviewers show side by side in the running stage", () => {
+  const stages = [
+    stage("skipped", m("typecheck", "skipped", "check")),
+    stage("passed", m("intent", "passed")),
+    stage("passed", m("risk", "passed")),
+    stage("running", m("design", "running"), m("slop", "running"), m("quality", "passed")),
+  ];
+  const lines = text(workflowBlock({ ...SLUG, stages }, 60, 64));
+  assert.match(lines[1]!, /^▒+ █+ █+ ▓+$/);
+  assert.match(lines[2]!, /^– 1 +✓ 2 +✓ 3 +⠹ 4$/);
+  assert.match(lines[3]!, /^– typecheck +✓ intent +✓ risk +⠹ design$/);
+  assert.match(lines[4]!, /⠹ slop$/);
+  assert.equal(lines.at(-1), "stage 4 · 1 of 3 reviewers in · waiting on design, slop");
+});
+
+test("A narrow pane collapses the columns to one strip and stacks only the current stage", () => {
+  const lines = workflowBlock({ ...SLUG, stages: RUNNING }, 50, 54)!;
+  assert.deepEqual(text(lines).slice(2), ["✓1 ✓2 ⠹3 ○4 ○5", "✓ risk", "✓ quality", "⠹ design", "stage 3 · 2 of 3 reviewers in · waiting on design"]);
+  for (const line of lines) assert.ok(spansText(line).length <= 50);
+});
+
+test("A stage of six shows three and `+3 more`, and a running or failed member is never the hidden one", () => {
+  const members = [m("a", "passed"), m("b", "passed"), m("c", "passed"), m("d", "waiting"), m("e", "running"), m("f", "failed")];
+  const { shown, more } = visibleMembers(members);
+  assert.equal(more, 3);
+  assert.deepEqual(shown.map((x) => x.name), ["a", "e", "f"]);
+  assert.equal(visibleMembers(members.slice(0, 4)).more, 0, "four fit without a more row");
+  const lines = text(workflowBlock({ ...SLUG, stages: [stage("failed", ...members)] }, 40, 80));
+  assert.deepEqual(lines.slice(3, 7), ["✓ a", "⠹ e", "✗ f", "  +3 more"]);
+});
+
+test("Every line fits `columns` at any width", () => {
+  for (const pane of [20, 30, 44, 60, 80, 120]) {
+    const columns = cardColumns(pane);
+    for (const line of text(workflowBlock({ slug: "a-very-long-workflow-name", stages: [...RUNNING, ...RUNNING] }, columns, pane))) {
+      assert.ok(line.length <= columns, `${pane}: "${line}" is ${line.length}`);
+    }
+  }
+});
+
+test("A run without members keeps the older bar, and a finished run keeps the words", () => {
+  assert.equal(workflowBlock({ ...SLUG, stages: [{ name: "x", tone: "running" }] }, 40, 80), null);
+  const old = sessionCard(item({ taskId: "t", run: run({ slug: "review", stages: [{ name: "Checks", tone: "passed" }, { name: "Review", tone: "running" }], stageIndex: 1 }) }), 60);
+  assert.match(spansText(old.lines[1]!), /^review {2}█.*Review 2\/2$/);
+  const done = sessionCard(item({ taskId: "t", run: run({ slug: "review", status: "completed", phase: "done", stages: RUNNING }) }), 80);
+  assert.equal(spansText(done.lines[1]!), "review · done");
+});
+
+test("The card carries the block, then the rounds line", () => {
+  const card = sessionCard(item({ taskId: "t", run: run({ slug: "no-mistakes-review", step: 2, of: 3, stages: RUNNING }) }), 100);
+  const lines = card.lines.map((l) => spansText(l));
+  assert.equal(lines[1], "no-mistakes-review");
+  assert.equal(lines.at(-1), "rounds ●●○ R2/3");
+  assert.equal(lines.length, 1 + 7 + 1);
+});
+
+test("The detail line is blocked-role only when something failed", () => {
+  assert.equal(stageDetailLine(RUNNING, 80)[0]!.role, "meta");
+});
+
+test("A long detail line is cut to the card, not wrapped past it", () => {
+  const lines = text(workflowBlock({ ...SLUG, stages: RUNNING }, 40, 44));
+  assert.equal(lines.at(-1), "stage 3 · 2 of 3 reviewers in · waiting…");
+});
+
+test("The detail line names a failed stage with no failed member, and a stage not yet started", () => {
+  assert.equal(spansText(stageDetailLine([stage("failed", m("a", "passed"), m("b", "passed"))], 60)), "stage 1 · ╳ failed · 2 of 2 reviewers in");
+  assert.equal(spansText(stageDetailLine([stage("waiting", m("a", "waiting"), m("b", "waiting"))], 60)), "stage 1 · 0 of 2 reviewers in · waiting to start");
+});

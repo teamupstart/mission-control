@@ -1,4 +1,4 @@
-import type { HomeDispatchInboxItem, HomeDispatchResident, HomeDispatchStage } from "@shared/home-dispatch.ts";
+import type { HomeDispatchInboxItem, HomeDispatchResident, HomeDispatchStage, HomeDispatchStageMember } from "@shared/home-dispatch.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import { STATE_GLYPH, span, spansText, type PaneRole, type PaneSpan } from "../../mod/pane/roles.ts";
@@ -111,6 +111,176 @@ export function stageBar(stages: readonly HomeDispatchStage[], index: number | n
   return left >= 2 ? [...bar, span("  "), span(fit(captionText, left), "meta")] : bar;
 }
 
+// ── The workflow block ──────────────────────────────────────────────────────
+
+/**
+ * The glyph a stage or member shows for each tone, one shape per tone so the block reads without
+ * colour. A running one is a spinner; `RUNNING_STILL` stands in where the surface cannot run a
+ * module (`inbox-draw.ts` swaps it). `stopped` draws as `skipped`: neither is a failure.
+ */
+export const RUNNING_GLYPH = "⠹";
+export const RUNNING_STILL = "●";
+const TONE_GLYPH: Readonly<Record<HomeDispatchStage["tone"], { glyph: string; role: PaneRole }>> = {
+  passed: { glyph: "✓", role: "ready" },
+  running: { glyph: RUNNING_GLYPH, role: "running" },
+  failed: { glyph: "✗", role: "blocked" },
+  skipped: { glyph: "–", role: "meta" },
+  stopped: { glyph: "–", role: "meta" },
+  waiting: { glyph: "○", role: "meta" },
+};
+
+/** The most member rows a stage stacks; a longer stack shows one fewer and a `+N more` row. */
+export const MEMBER_ROWS_MAX = 4;
+/** Pane columns under which the stage columns collapse to one strip. */
+export const NARROW_PANE_COLUMNS = 60;
+/** The narrowest a stage column is drawn; under it the block uses the narrow layout. */
+const COLUMN_MIN = 8;
+
+type Members = readonly HomeDispatchStageMember[];
+
+/** Whether any stage carries members: the block needs them, and an older daemon sends none. */
+export function hasMembers(stages: readonly HomeDispatchStage[]): boolean {
+  return stages.some((stage) => (stage.members?.length ?? 0) > 0);
+}
+
+/** The stage the block is about: the first failed or running one, else the last. */
+export function currentStageIndex(stages: readonly HomeDispatchStage[]): number {
+  const at = stages.findIndex((stage) => stage.tone === "failed" || stage.tone === "running");
+  return at >= 0 ? at : stages.length - 1;
+}
+
+/**
+ * The members a stage stacks and how many it hides. Up to `MEMBER_ROWS_MAX` all show. A longer list
+ * keeps `MEMBER_ROWS_MAX - 1` of them, chosen running and failed first so neither is ever the hidden
+ * one, and shows them in their own order so a stack does not reshuffle as it grows.
+ */
+export function visibleMembers(members: Members): { shown: Members; more: number } {
+  if (members.length <= MEMBER_ROWS_MAX) return { shown: members, more: 0 };
+  const keep = MEMBER_ROWS_MAX - 1;
+  const urgent = (m: HomeDispatchStageMember): boolean => m.tone === "running" || m.tone === "failed";
+  const chosen = new Set([...members.filter(urgent), ...members.filter((m) => !urgent(m))].slice(0, keep));
+  return { shown: members.filter((m) => chosen.has(m)), more: members.length - keep };
+}
+
+/** One progress segment a stage, stretched to fill `columns`, a one-column gap between them while it fits. */
+export function progressBar(stages: readonly HomeDispatchStage[], columns: number): PaneSpan[] {
+  if (stages.length === 0) return [];
+  const gap = 2 * stages.length - 1 <= columns ? " " : "";
+  const width = Math.max(1, Math.floor((columns - gap.length * (stages.length - 1)) / stages.length));
+  return fitSpans(
+    stages.flatMap((stage, i) => {
+      const { glyph, role } = STAGE_SEGMENT[stage.tone];
+      return [...(i > 0 && gap ? [span(gap)] : []), span(glyph.repeat(width), role)];
+    }),
+    columns,
+  );
+}
+
+/** A glyph, a space and a label cut to `width`, padded out to it. */
+function cell(tone: HomeDispatchStage["tone"], label: PaneSpan[], width: number): PaneSpan[] {
+  const { glyph, role } = TONE_GLYPH[tone];
+  const used = 2 + spansText(label).length;
+  return [span(glyph, role), span(" "), ...label, ...(used < width ? [span(" ".repeat(width - used))] : [])];
+}
+
+/** A member's row: its glyph and short name, the name in the tone's weight. */
+function memberCell(member: HomeDispatchStageMember, width: number): PaneSpan[] {
+  const role: PaneRole = member.tone === "failed" ? "blocked" : member.tone === "passed" || member.tone === "running" ? "plain" : "meta";
+  return cell(member.tone, [span(fit(shortFailureName(plain(member.name)), Math.max(1, width - 2)), role)], width);
+}
+
+/** A stage's stacked rows, as unpadded-to-the-line cells: members, then `+N more` when some are hidden. */
+function stackCells(stage: HomeDispatchStage, width: number): PaneSpan[][] {
+  const { shown, more } = visibleMembers(stage.members ?? []);
+  return [...shown.map((member) => memberCell(member, width)), ...(more > 0 ? [[span(fit(`  +${more} more`, width), "meta")]] : [])];
+}
+
+/** `spans` less trailing blanks, so a padded last column never counts against the line. */
+function trimEndSpans(spans: PaneSpan[]): PaneSpan[] {
+  const out = [...spans];
+  while (out.length > 0) {
+    const last = out[out.length - 1]!;
+    const text = last.text.trimEnd();
+    if (text.length > 0) {
+      out[out.length - 1] = span(text, last.role);
+      break;
+    }
+    out.pop();
+  }
+  return out;
+}
+
+const joinCells = (cells: readonly PaneSpan[][]): PaneSpan[] => trimEndSpans(cells.flatMap((c, i) => (i > 0 ? [span(" "), ...c] : c)));
+
+/** `1 of 3 reviewers in`, per kind, in the order the kinds first appear. */
+function kindCounts(members: Members): string {
+  const kinds = [...new Set(members.map((m) => m.kind))];
+  return kinds
+    .map((kind) => {
+      const of = members.filter((m) => m.kind === kind);
+      const done = of.filter((m) => m.tone === "passed" || m.tone === "skipped").length;
+      const noun = kind === "reviewer" ? "reviewers" : kind === "check" ? "checks" : "actions";
+      return `${done} of ${of.length} ${noun} ${kind === "reviewer" ? "in" : "passed"}`;
+    })
+    .join(", ");
+}
+
+/**
+ * The line about the current stage. Healthy: how many of its members are done and who is still
+ * running (`stage 3 · 2 of 3 reviewers in · waiting on design`). With a failure it names the failed
+ * ones in the blocked role (`stage 1 · ╳ lint · 2 of 3 checks passed`).
+ */
+export function stageDetailLine(stages: readonly HomeDispatchStage[], columns: number): PaneSpan[] {
+  const at = currentStageIndex(stages);
+  const stage = stages[at];
+  if (!stage) return [];
+  const members = stage.members ?? [];
+  const failed = members.filter((m) => m.tone === "failed").map((m) => shortFailureName(plain(m.name)));
+  const running = members.filter((m) => m.tone === "running").map((m) => shortFailureName(plain(m.name)));
+  const counts = members.length > 0 ? kindCounts(members) : null;
+  if (failed.length > 0 || stage.tone === "failed") {
+    const text = dotted([`stage ${at + 1}`, failed.length > 0 ? `╳ ${failed.join(", ")}` : "╳ failed", counts]);
+    return [span(fit(text, columns), "blocked")];
+  }
+  const waiting = running.length > 0 ? `waiting on ${running.join(", ")}` : members.some((m) => m.tone === "waiting") ? "waiting to start" : null;
+  return [span(fit(dotted([`stage ${at + 1}`, counts, waiting]), columns), "meta")];
+}
+
+/**
+ * A run's stages as the workflow block: its name, a progress bar, the stage columns with each
+ * stage's members stacked under it, then the current stage's detail. The rounds line follows it,
+ * drawn by the caller. Under `NARROW_PANE_COLUMNS` (or when a column would be too thin) the columns
+ * become one numbered strip with only the current stage stacked beneath. Null when no stage has
+ * members, so the caller keeps the older drawing.
+ */
+export function workflowBlock(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "slug"> & { stages?: readonly HomeDispatchStage[] }, columns: number, paneColumns: number): PaneSpan[][] | null {
+  const stages = run.stages ?? [];
+  if (stages.length === 0 || !hasMembers(stages)) return null;
+  const n = stages.length;
+  const current = currentStageIndex(stages);
+  const width = Math.floor((columns - (n - 1)) / n);
+  const wide = paneColumns >= NARROW_PANE_COLUMNS && width >= COLUMN_MIN;
+  const name = [span(fit(plain(run.slug), columns), "workflow")];
+  const bar = progressBar(stages, columns);
+  const tail = [stageDetailLine(stages, columns)];
+  if (wide) {
+    const stacks = stages.map((stage) => stackCells(stage, width));
+    const rows = Math.max(0, ...stacks.map((stack) => stack.length));
+    const headers = stages.map((stage, i) => cell(stage.tone, [span(String(i + 1), i === current ? "strong" : "plain")], width));
+    const body = Array.from({ length: rows }, (_, row) => joinCells(stacks.map((stack) => stack[row] ?? [span(" ".repeat(width))])));
+    return [name, bar, joinCells(headers), ...body, ...tail];
+  }
+  const strip = stages.map((stage, i) => {
+    const { glyph, role } = TONE_GLYPH[stage.tone];
+    return [span(glyph, role), span(String(i + 1), i === current ? "strong" : "plain")];
+  });
+  const loose = joinCells(strip);
+  const packed = fitSpans(strip.flat(), columns);
+  const stripLine = spansText(loose).length <= columns ? loose : packed;
+  const stack = stackCells(stages[current]!, columns).map((c) => trimEndSpans(c));
+  return [name, bar, stripLine, ...stack, ...tail];
+}
+
 /** A budget longer than this is drawn as a number: a dot a round would be wider than it is useful. */
 export const ROUND_DOTS_MAX = 8;
 
@@ -181,14 +351,20 @@ function workflowWords(run: NonNullable<HomeDispatchInboxItem["run"]>, columns: 
   return [span(clip(dotted([plain(run.slug), plain(where)]), columns), stuck ? "blocked" : "workflow")];
 }
 
-function workflowLine(item: HomeDispatchInboxItem, columns: number): PaneSpan[] | null {
+/**
+ * The workflow's lines. A live run whose stages carry members is the block; a finished run keeps the
+ * words, and one without members (an older daemon) keeps the old bar.
+ */
+function workflowLines(item: HomeDispatchInboxItem, columns: number, paneColumns: number): PaneSpan[][] {
   const run = item.run;
   if (run) {
-    if (!run.stages || run.stages.length === 0) return workflowWords(run, columns);
+    if (!run.stages || run.stages.length === 0 || ENDED_RUN[run.status]) return [workflowWords(run, columns)];
+    const block = workflowBlock(run, columns, paneColumns);
+    if (block) return block;
     const name = fit(plain(run.slug), Math.max(6, Math.floor(columns / 4)));
-    return [span(name, "workflow"), span("  "), ...stageBar(run.stages, run.stageIndex ?? null, columns - name.length - 2)];
+    return [[span(name, "workflow"), span("  "), ...stageBar(run.stages, run.stageIndex ?? null, columns - name.length - 2)]];
   }
-  return item.workflow ? waitingLine(item.workflow, columns) : null;
+  return item.workflow ? [waitingLine(item.workflow, columns)] : [];
 }
 
 /** The workflow bound to the task that has no run yet: named, and said to be waiting to start. */
@@ -330,7 +506,7 @@ export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number, fi
     item.elapsedMs !== undefined ? durationLabel(item.elapsedMs) : null,
     elsewhere(item),
   ]);
-  const workflow = workflowLine(item, columns);
+  const workflow = workflowLines(item, columns, paneColumns);
   const rounds = item.run ? roundsLine(item.run, fixAware) : null;
   const prFailures = prFailuresLine(item, columns);
   const history = item.history ? historyLine(item.history, columns) : null;
@@ -338,7 +514,7 @@ export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number, fi
     key: `session:${item.taskId}`,
     label: plain(item.title),
     heading: heading(glyphFor(item.state), item.title, columns),
-    lines: [[span(clip(facts, columns), "meta")], ...(workflow ? [workflow] : []), ...(rounds ? [rounds] : []), ...(history ? [history] : []), ...(prFailures ? [prFailures] : [])],
+    lines: [[span(clip(facts, columns), "meta")], ...workflow, ...(rounds ? [rounds] : []), ...(history ? [history] : []), ...(prFailures ? [prFailures] : [])],
     attention: false,
     follow: { taskId: item.taskId, title: item.title },
   };

@@ -38,7 +38,11 @@ const INBOX = {
       taskId: "fix", title: "fix-auth-bug", kind: "ship", state: "running", origin: "dashboard", changedAt: 1, canMessage: true, agent: "claude", runtime: "sdk", model: "Opus 4.8", elapsedMs: 720_000,
       run: {
         workflowId: "w", slug: "general-review", version: 1, status: "running", phase: "review", step: 2, of: 3, checks: [], blockedReason: null, reviewers: [],
-        stages: [{ name: "Checks", tone: "passed" }, { name: "Review", tone: "running" }, { name: "Ship", tone: "waiting" }], stageIndex: 1,
+        stages: [
+          { name: "Checks", tone: "passed", members: [{ name: "lint", kind: "check", tone: "passed" }] },
+          { name: "Review", tone: "running", members: [{ name: "risk-review", kind: "reviewer", tone: "passed" }, { name: "design-review", kind: "reviewer", tone: "running" }] },
+          { name: "Ship", tone: "waiting", members: [{ name: "pull request", kind: "action", tone: "waiting" }] },
+        ], stageIndex: 1,
       },
     },
   ],
@@ -114,7 +118,9 @@ test("the inbox opens on Running as cards, switches tabs, and follows a session 
     // Running first: the active session's card, and no resident until its tab is chosen.
     expect(await ui.find({ type: "Text", text: /fix-auth-bug/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /Opus 4\.8 · 12m/ })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: /Review/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /general-review/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /stage 2 · 1 of 2 reviewers in/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /design/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /R2\/3/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /Librarian/ })).toBeUndefined();
     await ui.press({ key: "tab:residents" });

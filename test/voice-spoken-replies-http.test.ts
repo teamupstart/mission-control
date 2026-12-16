@@ -972,6 +972,43 @@ for (const handedOff of [false, true]) {
   });
 }
 
+for (const handedOff of [false, true]) {
+  const result = handedOff ? "leaves a heard outcome silent" : "restores an outcome missed during grace";
+  test(`returning to idle Finch after a session switch ${result}`, async t => {
+    const { player, store, synthesized, sessionId, start, put, conversation, playNext } =
+      await conversationRig(t);
+    const luna = conversationSession("Luna");
+    const roster = [...store.state().roster, luna];
+    store.useRoster(() => roster);
+    const hear = async (line: string) => {
+      const id = await playNext(line);
+      assert.equal((await player.event(id, "ended")).status, 200);
+    };
+    await start();
+    await hear("Finch here. Ready to listen.");
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    registry.applyDriverEvent(sessionId, { kind: "state", state: "working", activity: null });
+    registry.applyDriverEvent(sessionId, { kind: "turn_done", usage: null });
+    assert.equal(registry.getSession(sessionId)?.state, "idle");
+    t.mock.timers.tick(handedOff ? 1200 : 1199);
+    if (handedOff) await hear("My turn has ended.");
+    await put("conversation", { action: "start", sessionId: luna.sessionId, generation: conversation().generation });
+    await hear("Luna here. Ready to listen.");
+    t.mock.timers.tick(2000);
+    await flush();
+    assert.equal((await player.poll()).speak, null, "Finch must stay silent during Luna’s call");
+    await start();
+    await hear("Finch here. Ready to listen.");
+    t.mock.timers.tick(1200);
+    await flush();
+    assert.equal(synthesized.filter(line => line.text === "My turn has ended.").length, 1);
+    if (!handedOff) await hear("My turn has ended.");
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal((await player.poll()).speak, null);
+  });
+}
+
 test("a supervised listener hears one neutral outcome when a verified final expires before audio handoff", async t => {
   const { store, player, synthesized, sessionId, sourceKey, conversation, start, playNext } =
     await conversationRig(t, (turn, queued) => { queued(turn.utterance.id); return "accepted"; });

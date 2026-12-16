@@ -166,6 +166,64 @@ test("a restart during grace neither resets the end deadline nor lets a later fi
   assert.equal(cues.length, 1);
 });
 
+test("a switch preserves the completion deadline and replaces only unplayed audio", t => {
+  const { session, work, change, cues, tick } = observe(t);
+  change({ state: "idle", workCycle: cycle(2, false) });
+  tick(800);
+  work.detach("switch");
+  work.attach("another", session);
+  tick(200);
+  work.detach("switch");
+  work.attach("episode", session);
+  tick(199);
+  assert.equal(cues.length, 0);
+  tick(1);
+  const original = cues[0]!;
+  assert.ok(original.valid());
+  work.detach("switch");
+  assert.equal(original.valid(), false);
+  work.attach("episode", session);
+  original.settled?.();
+  const replacement = cues[1]!;
+  assert.notEqual(replacement.key, original.key);
+  assert.ok(replacement.valid());
+  replacement.handedOff?.();
+  work.detach("switch");
+  work.attach("episode", session);
+  tick(5000);
+  assert.deepEqual(cues.map(cue => cue.line), ["My turn has ended.", "My turn has ended."]);
+});
+
+for (const boundary of ["switch", "hangup", "replacement"] as const) {
+  test(`a turn completed while away can be heard only on return to the same episode: ${boundary}`, t => {
+    const { session, work, cues, tick } = observe(t);
+    work.detach("switch");
+    work.attach("another", session);
+    Object.assign(session, { state: "idle", workCycle: cycle(2, false) });
+    work.detach(boundary === "hangup" ? "end" : "switch");
+    work.attach(boundary === "replacement" ? "replacement" : "episode", session);
+    tick(1500);
+    assert.deepEqual(cues.map(cue => cue.line), boundary === "switch" ? ["My turn has ended."] : []);
+  });
+}
+
+test("a completed turn whose queued final is stopped by a switch still has one outcome", t => {
+  const { session, work, change, cues, tick } = observe(t);
+  const unplayed = work.onAnswerUnplayed(1);
+  work.settleAnswer(1, true);
+  change({ state: "idle", workCycle: cycle(2, false) });
+  work.detach("switch");
+  work.attach("another", session);
+  unplayed();
+  tick(2000);
+  assert.equal(cues.length, 0);
+  work.detach("switch");
+  work.attach("episode", session);
+  tick(1200);
+  assert.deepEqual(cues.map(cue => cue.line), ["My turn has ended."]);
+  assert.ok(cues[0]!.valid());
+});
+
 test("retiring the conversation cancels all overlapping end timers", t => {
   const { work, change, cues, tick } = observe(t);
   change({ workCycle: cycle(2, true) });

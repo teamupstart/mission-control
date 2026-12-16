@@ -23,6 +23,7 @@ interface Episode {
 
 interface Completion {
   logicalKey: string;
+  dueAt?: number;
   timer?: ReturnType<typeof setTimeout>;
   retry: boolean;
   renewed: boolean;
@@ -88,6 +89,7 @@ export class ConversationWork {
   private inputSequence = 0;
   private startTimer?: ReturnType<typeof setTimeout>;
   private readonly completions = new Map<number, Completion>();
+  private readonly suspended = new Map<string, { active?: WorkCycleSummary; completions: Map<number, Completion> }>();
   private manualTimer?: ReturnType<typeof setTimeout>;
   private readonly decisionRetries = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -95,17 +97,42 @@ export class ConversationWork {
 
   attach(identity: string, session: Session) {
     this.identity = digest(identity);
-    this.active = session.workCycle?.active ? session.workCycle : undefined;
+    const cycle = session.workCycle;
+    this.active = cycle?.active ? cycle : undefined;
     this.started = session.state === "working"; // the greeting already identified this work
+    const previous = this.suspended.get(this.identity);
+    this.suspended.delete(this.identity);
+    if (previous && cycle) {
+      for (const [generation, pending] of previous.completions) {
+        if (pending.logicalKey !== cycle.logicalKey || generation >= cycle.generation) continue;
+        this.completions.set(generation, pending);
+        const remaining = (pending.dueAt ?? 0) - this.ports.now();
+        if (remaining > 0) this.armCompletion(pending, remaining);
+      }
+      // Work observed before the switch may have finished while another
+      // speaker had the floor. Never infer an outcome on a first visit.
+      const completed = lastCompletedWorkGeneration(cycle);
+      if (completed !== null && previous.active?.logicalKey === cycle.logicalKey && previous.active.generation === completed) {
+        this.scheduleCompletion(completed, cycle.logicalKey);
+      }
+    }
     this.changed(session);
   }
 
-  detach() {
+  detach(reason: "switch" | "end" = "end") {
     clearTimeout(this.startTimer);
     clearTimeout(this.blockerRetry);
     for (const pending of this.completions.values()) {
       clearTimeout(pending.timer);
-      pending.cue = undefined;
+      pending.timer = undefined;
+      this.deferCue(pending);
+    }
+    if (reason === "end") this.suspended.clear();
+    else if (this.identity) {
+      // Keep only work metadata. A return needs a fresh speech claim and
+      // the original deadline, never a timer or job from the old call.
+      this.suspended.set(this.identity, { active: this.active, completions: new Map(this.completions) });
+      if (this.suspended.size > 64) this.suspended.delete(this.suspended.keys().next().value!);
     }
     this.completions.clear();
     clearTimeout(this.manualTimer);
@@ -176,11 +203,18 @@ export class ConversationWork {
   /** A switch can settle queued audio after detach. Remember the missed
    * outcome for its original episode, but only schedule speech while attached. */
   onAnswerUnplayed(generation: number) {
+    const identity = this.identity;
     const key = this.episodeKey(generation);
+    const logicalKey = this.ports.session()?.workCycle?.logicalKey;
     return () => {
       if (this.outcomes.get(key) !== "final") return;
       this.outcomes.set(key, "unplayed");
-      if (this.episodeKey(generation) !== key) return;
+      if (this.identity !== identity) {
+        // Stop may have preceded the switch, leaving no active turn on return.
+        const previous = this.suspended.get(identity);
+        if (previous && logicalKey) previous.completions.set(generation, this.newCompletion(logicalKey));
+        return;
+      }
       const cycle = this.ports.session()?.workCycle;
       if (cycle && cycle.generation > generation) this.scheduleCompletion(generation, cycle.logicalKey);
     };
@@ -191,16 +225,22 @@ export class ConversationWork {
   private scheduleCompletion(generation: number, logicalKey: string) {
     const outcome = this.outcomes.get(this.episodeKey(generation));
     if ((outcome && outcome !== "unplayed") || this.completions.has(generation)) return;
-    const pending: Completion = { logicalKey, retry: false, renewed: false, revision: 0 };
+    const pending = this.newCompletion(logicalKey);
     this.completions.set(generation, pending);
     this.armCompletion(pending);
   }
 
-  private armCompletion(pending: Completion) {
+  private newCompletion(logicalKey: string): Completion {
+    return { logicalKey, retry: false, renewed: false, revision: 0 };
+  }
+
+  private armCompletion(pending: Completion, delay = TRANSITION_GRACE) {
+    pending.dueAt = this.ports.now() + delay;
     pending.timer = setTimeout(() => {
       pending.timer = undefined;
+      pending.dueAt = undefined;
       this.offerCompletions();
-    }, TRANSITION_GRACE).unref();
+    }, delay).unref();
   }
 
   /** Recheck deferred outcomes when the Registry clears a need or the

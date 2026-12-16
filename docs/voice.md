@@ -1092,6 +1092,10 @@ available. You can still hear the notice if the accepted audio expires before
 handoff while the call stays connected. Capacity retries continue the same
 work. Repeated events and interrupted audio do not replay.
 
+If you switch sessions before a turn’s outcome reaches the listener, returning
+to that session during the same call can restore the neutral notice. Ending
+the call discards pending notices.
+
 For a concrete milestone, the agent can use `spoken_reply` after its work-start
 receipt, with the same request ID, `kind` set to `work`, and `final` set to false.
 The `update` object carries `event` set to `progress`, a stable `milestone` key for

@@ -143,7 +143,7 @@ export class VoiceConversationCoordinator {
       clearTimeout(request.notice?.retry);
     }
     this.requests.clear();
-    this.work.detach();
+    this.work.detach(next ? "switch" : "end");
     try {
       this.ports.speech().stopAll();
       if (next) {

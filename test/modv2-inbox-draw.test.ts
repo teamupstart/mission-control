@@ -130,13 +130,19 @@ test("Added by Mission Control sits on a neutral rail, its summary and rows are 
   assert.ok(elements.some((el) => el.type === "Text" && el.props.dimColor === true && el.props.children === "Appended to turn one."));
 });
 
-test("A running stage's spinner is a still dot where the surface cannot run a module, and stays the spinner where it can", () => {
+test("A running glyph in a line is its own module where the surface runs one, and a still dot where it cannot", () => {
   const running: InboxNode = {
     kind: "card",
-    card: { key: "session:a", label: "a", heading: [span("● a", "strong")], lines: [[span("⠹", "running"), span(" design")]], attention: false, follow: { taskId: "a", title: "a" } },
+    card: { key: "session:a", label: "a", heading: [span("● a", "strong")], lines: [[span("⠹", "running"), span(" design  "), span("⠹", "running"), span(" lint")]], attention: false, follow: { taskId: "a", title: "a" } },
     press: null,
   };
-  const glyphs = (ui: InboxElements): unknown[] => walk(drawInbox(ui, [running])).filter((el) => el.type === "Text" && /^[⠹●]$/.test(String(el.props.children))).map((el) => el.props.children);
-  assert.deepEqual(glyphs(UI), ["●"]);
-  assert.deepEqual(glyphs({ ...UI, Client: record("Client") }), ["⠹"]);
+  const texts = (ui: InboxElements): unknown[] => walk(drawInbox(ui, [running])).filter((el) => el.type === "Text").map((el) => el.props.children);
+  assert.ok(!texts(UI).includes("⠹"), "no braille placeholder is ever drawn as text");
+  assert.equal(texts(UI).filter((t) => t === "●").length, 2);
+  const turning = walk(drawInbox({ ...UI, Client: record("Client") }, [running]));
+  const clients = turning.filter((el) => el.type === "Client");
+  assert.equal(clients.length, 2, "each running glyph is its own module instance");
+  assert.equal(new Set(clients.map((el) => el.props.key)).size, 2, "with its own key, so each keeps its own frame clock");
+  assert.ok(clients.every((el) => el.props.module === "./working-glyph.js"));
+  assert.ok(!turning.some((el) => el.type === "Text" && el.props.children === "⠹"));
 });

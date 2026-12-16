@@ -21,7 +21,6 @@ const NO_TASKS: readonly Task[] = [];
 import type { ShapingSettings } from "../useShapingSettings.ts";
 import type { ShapingSignInView } from "@shared/shaping.ts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { PauseControlsPanel } from "./PauseControlsPanel.tsx";
 import { KeyboardPanel } from "./KeyboardPanel.tsx";
 import { SkillsPanel, skillsPanelScope } from "./SkillsPanel.tsx";
 import { useSkills } from "../useSkills.ts";
@@ -47,13 +46,7 @@ import { WorkflowSettingsPanel } from "./WorkflowSettingsPanel.tsx";
 import { TaskSettingsPanel } from "./TaskSettingsPanel.tsx";
 import { useWorkflowSettings } from "../useWorkflowSettings.ts";
 import type { WorkflowRunFilters } from "../workflows/useWorkflowRoute.ts";
-import { ResidentPlacementPanel } from "./ResidentPlacementPanel.tsx";
-import { BlockedPlacementPanel } from "./BlockedPlacementPanel.tsx";
-import { LayoutPanel } from "./LayoutPanel.tsx";
-import { ConversationViewPanel } from "./ConversationViewPanel.tsx";
-import { BoardCardPanel } from "./BoardCardPanel.tsx";
-import { TopbarPanel } from "./TopbarPanel.tsx";
-import { AppearancePanel } from "./AppearancePanel.tsx";
+import { DisplaySettingsPanel } from "./DisplaySettingsPanel.tsx";
 import { UpdateSettingsPanel } from "./UpdateSettingsPanel.tsx";
 import { BackgroundServicePanel } from "./BackgroundServicePanel.tsx";
 import { DispatchSettingsPanel } from "./DispatchSettingsPanel.tsx";
@@ -642,33 +635,13 @@ export function SettingsPage({
   function renderCategory(id: SettingsCategoryId): React.JSX.Element {
     switch (id) {
       case "display":
-        // Layout, the Line, Conversation and Appearance stacked, not four rail peers: all
-        // of them are one browser's preference about this screen, and a category holding a
-        // single checkbox sat as a visual equal of the one that merges pull requests.
-        // Stacked outside in: how sessions are arranged, how the strip ABOVE every
-        // arrangement is drawn, how a conversation is read, how the messages inside it are
-        // formatted.
         return (
-          <>
-            <LayoutPanel layout={layout} onLayoutChange={onLayoutChange} />
-            {/* Beside Layout: where residents are drawn is part of how sessions are arranged. */}
-            <ResidentPlacementPanel />
-            <BlockedPlacementPanel />
-            <ConversationViewPanel />
-            <AppearancePanel />
-            {/* Last, and inside out like the three above it: having chosen an arrangement,
-                a rendering and a format, this is what an individual card inside that
-                arrangement states. It is also the tallest panel here, because it carries a
-                live card, so it belongs at the bottom of the scroll rather than pushing
-                the three one-line choices below the fold. */}
-            <BoardCardPanel />
-            {/* Beside the card panel: which pause controls those cards and the console draw,
-                each with its own preview. */}
-            <PauseControlsPanel />
-            {/* After the card, because it is the one panel here about the chrome around every
-                page rather than about sessions - and it carries a whole bar as its preview. */}
-            <TopbarPanel />
-          </>
+          <DisplaySettingsPanel
+            layout={layout}
+            onLayoutChange={onLayoutChange}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
+          />
         );
       case "keyboard":
         return <KeyboardPanel />;

@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 
 /**
  * Folding the Line, end to end: a caret -> a PUT -> the band -> the conversation below it.
@@ -249,6 +250,7 @@ test("the Settings picker sets the density, and the strip and the daemon both fo
   await page.goto(`${daemon.baseURL}/#/settings/display`);
   await page.evaluate(() => window.localStorage.clear());
   await page.reload();
+  await openDisplaySection(page, "Top bar & Line");
 
   const picker = page.getByRole("radiogroup", { name: "Line density" });
   await expect(picker).toBeVisible();
@@ -303,6 +305,7 @@ test("the Settings picker sets the density, and the strip and the daemon both fo
   // ---- and back again, so neither direction is a one-way door ----
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
   const backPicker = page.getByRole("radiogroup", { name: "Line density" });
   await expect(backPicker.getByRole("radio", { name: /^Expanded/ })).toBeChecked();
   await backPicker.getByRole("radio", { name: /^Condensed/ }).check();
@@ -323,6 +326,7 @@ test("the Settings picker sets the density, and the strip and the daemon both fo
   await backLine.getByRole("button", { name: "Expand the Line" }).click();
   await expect(backLine).not.toHaveClass(/is-condensed/);
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
   await expect(
     page.getByRole("radiogroup", { name: "Line density" }).getByRole("radio", { name: /^Expanded/ }),
   ).toBeChecked();
@@ -343,6 +347,7 @@ test("Disabled removes the strip, survives a reload and Shift+L, and the preview
   await page.goto(`${daemon.baseURL}/#/settings/display`);
   await page.evaluate(() => window.localStorage.clear());
   await page.reload();
+  await openDisplaySection(page, "Top bar & Line");
 
   const picker = page.getByRole("radiogroup", { name: "Line density" });
   await expect(picker).toBeVisible();
@@ -408,6 +413,7 @@ test("Disabled removes the strip, survives a reload and Shift+L, and the preview
 
   // ---- Settings is the way back ----
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
   await page.getByRole("radiogroup", { name: "Line density" }).getByRole("radio", { name: /^Condensed/ }).check();
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expect(page.getByRole("navigation", { name: "The Line" })).toHaveClass(/is-condensed/);

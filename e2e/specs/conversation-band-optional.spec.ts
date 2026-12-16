@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -205,25 +206,21 @@ test("both band cells ship visible, switch off together, and give the conversati
   const before = await conversationShare(dashboard);
   await shoot(dashboard, detail, "01-band-shipped-visible");
 
-  // The checkboxes are in the same panel Phase 1 built, under their own heading - which is
-  // what tells them apart from the card's Branch and Worktree items sitting above them.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  const panel = dashboard.locator('[data-anchor="display/board-card"]');
+  await openDisplaySection(dashboard, "Conversation");
+  const panel = dashboard.locator('[data-anchor="display/conversation-header"]');
   await expect(panel.getByRole("heading", { name: "Conversation header" })).toBeVisible();
   const { path, branch } = bandBoxes(dashboard);
   await expect(path).toBeChecked();
   await expect(branch).toBeChecked();
-  // Independent switches, not a re-labelling of the card's pair: the card's own Branch stays
-  // checked while the console's goes off, which is the whole reason these are two more ids.
-  const cardBranch = dashboard.getByRole("checkbox", { name: "Branch", exact: true });
-  await expect(cardBranch).toBeChecked();
-  // No picture of the panel here. It is taller than this spec's viewport, and an element
-  // screenshot taken across a scroll is stitched rather than photographed - the seam reads
-  // as a missing row. `board-card-preview.spec.ts` sets a viewport tall enough for the whole
-  // checklist and owns that frame; this spec's subject is the pane, not the panel.
 
   await path.uncheck();
   await branch.uncheck();
+
+  // Independent switches, not a re-labelling of the card's pair: the card's own Branch stays
+  // checked while the console's goes off, which is the whole reason these are two more ids.
+  await openDisplaySection(dashboard, "Board cards");
+  const cardBranch = dashboard.getByRole("checkbox", { name: "Branch", exact: true });
   await expect(cardBranch).toBeChecked();
 
   // (2) Back to the console. The band is ABSENT, not emptied - a count, which an empty `<dl>`
@@ -251,6 +248,7 @@ test("both band cells ship visible, switch off together, and give the conversati
 
   // A preference, not a one-way trim: checking them back on restores both cells.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Conversation");
   const restored = bandBoxes(dashboard);
   await expect(restored.path).not.toBeChecked();
   await expect(restored.branch).not.toBeChecked();
@@ -281,6 +279,7 @@ test("hiding one cell leaves the band standing for the other", async ({ dashboar
   await expect(before.locator(".detail-sub .kv")).toHaveCount(2);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Conversation");
   await bandBoxes(dashboard).path.uncheck();
 
   const detail = await openConsoleDetail(dashboard, daemon, /Keep the Branch When the Path Goes/i);

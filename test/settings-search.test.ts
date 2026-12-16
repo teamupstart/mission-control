@@ -9,6 +9,8 @@ import { SETUP_FAMILY_IDS } from "../src/shared/setup-catalog.ts";
 import { StorageSettingsPanelView } from "../src/web/components/StorageSettingsPanel.tsx";
 import { STORAGE_TABS } from "../src/web/lib/storage-view.ts";
 import { VoiceSettingsPanel } from "../src/web/components/VoiceSettingsPanel.tsx";
+import { DisplaySettingsPanel } from "../src/web/components/DisplaySettingsPanel.tsx";
+import { DISPLAY_SETTINGS_SECTIONS } from "../src/web/components/DisplaySettingsPanel.tsx";
 import { NAMES_AND_ROUTING_SECTIONS, SPOKEN_REPLIES_SECTIONS, VOICE_SETTINGS_TABS } from "../src/web/lib/voice-settings-tabs.ts";
 import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
 import {
@@ -204,6 +206,23 @@ function renderedAnchors(): Set<string> {
     })));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
+  // Display opens on its overview card hub and renders one sub-panel at a time. A deep link
+  // opens the owning sub-panel during render, so visit every Display sub-panel here too.
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const html = renderToStaticMarkup(
+      createElement(
+        FeatureFlagsContext.Provider,
+        { value: FLAGS_ON },
+        createElement(DisplaySettingsPanel, {
+          layout: "console",
+          onLayoutChange: () => {},
+          jumpAnchor: section.anchors[0],
+          jumpRequestId: 1,
+        }),
+      ),
+    );
+    for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
+  }
   return anchors;
 }
 
@@ -277,7 +296,15 @@ test("the Conversation rendering picker is indexed under Display, anchored at th
   // Anchored at a control the DISPLAY panel renders, specifically. The sweep above proves
   // every anchor is rendered by some category; this proves the jump lands on the page the
   // row promises, which is the failure a union over all categories cannot see.
-  assert.match(renderCategory("display"), /data-anchor="display\/conversation-view"/);
+  const displayHtml = renderToStaticMarkup(
+    createElement(DisplaySettingsPanel, {
+      layout: "console",
+      onLayoutChange: () => {},
+      jumpAnchor: "display/conversation-view",
+      jumpRequestId: 1,
+    }),
+  );
+  assert.match(displayHtml, /data-anchor="display\/conversation-view"/);
 });
 
 test("the Conversation rendering picker jumps, because a picker has nothing to flip", () => {
@@ -341,7 +368,15 @@ test("the Skin picker is indexed under Display, jumps, and answers to theme, dar
   assert.equal(control.category, "display");
   assert.equal(control.anchor, "display/skin");
   assert.equal(control.kind, "jump", "a picker has nothing to flip from a search row");
-  assert.match(renderCategory("display"), /data-anchor="display\/skin"/);
+  const displayHtml = renderToStaticMarkup(
+    createElement(DisplaySettingsPanel, {
+      layout: "console",
+      onLayoutChange: () => {},
+      jumpAnchor: "display/skin",
+      jumpRequestId: 1,
+    }),
+  );
+  assert.match(displayHtml, /data-anchor="display\/skin"/);
   const searchable = [control.label, control.description, ...control.keywords].join(" ").toLowerCase();
   for (const term of ["skin", "theme", "dark", "light", "colour", "color", "appearance"]) {
     assert.ok(searchable.includes(term), `"${term}" does not reach the Skin picker`);

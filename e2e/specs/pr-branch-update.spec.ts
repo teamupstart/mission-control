@@ -7,6 +7,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { writeGhPullRequests, type FakePullRequest } from "../fixtures/fake-agents.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 
 test.use({ daemonEnv: { MISSION_PR_POLL_MS: "300" } });
 const PR_NUMBER = 1545;
@@ -129,6 +130,7 @@ test("a Working Board rail keeps the task title readable while its PR waits for 
   });
   expect(hook.status()).toBe(204);
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Theme & layout");
   await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Board/ }).check();
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 730, height: 850 });

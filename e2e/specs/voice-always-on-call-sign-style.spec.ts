@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { beListener, enableVoice, say } from "../fixtures/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -90,6 +91,7 @@ test("Always-on cards keep the title and show the call sign in the style picked 
 
     // Settings: one radio group, Subtitle line checked, and a preview card drawing it.
     await go(page, "#/settings/display");
+    await openDisplaySection(page, "Board cards");
     const panel = page.locator('[data-anchor="display/board-card"]');
     const picker = panel.getByRole("radiogroup", { name: "Board card: Call sign" });
     await picker.scrollIntoViewIfNeeded();
@@ -117,6 +119,7 @@ test("Always-on cards keep the title and show the call sign in the style picked 
       }
       await capture(page, `04-board-${style.value}`);
       await go(page, "#/settings/display");
+      await openDisplaySection(page, "Board cards");
       await picker.scrollIntoViewIfNeeded();
     }
     expect((await json<{ config: { callSignCardStyle: string } }>(daemon, "/api/ui/config")).config.callSignCardStyle).toBe("tab");

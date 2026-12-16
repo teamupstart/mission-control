@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -115,6 +116,7 @@ async function choosePlacement(
   shotBefore?: string,
 ): Promise<void> {
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Placement");
   const group = page.getByRole("radiogroup", { name: "Where blocked sessions appear" });
   await expect(group).toBeVisible();
   if (shotBefore) await shoot(group.locator("xpath=ancestor::section[1]"), shotBefore);

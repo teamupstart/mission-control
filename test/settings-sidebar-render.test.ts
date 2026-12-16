@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SettingsPageFixture } from "./helpers/settings-page.ts";
+import { DisplaySettingsPanel } from "../src/web/components/DisplaySettingsPanel.tsx";
+import { DISPLAY_SETTINGS_SECTIONS } from "../src/web/components/DisplaySettingsPanel.tsx";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "../src/shared/conductor-integration.ts";
 import {
   SETTINGS_CATEGORIES,
@@ -149,6 +151,7 @@ function status(over: Partial<SettingsStatus> = {}): SettingsStatus {
 const KEYBOARD_ONLY = /Anywhere/; // a keyboard action group label
 const SKILLS_ONLY = /Enable Mission Control skills/; // the skills master toggle
 const LAYOUT_ONLY = /Dashboard layout/; // the picker's radiogroup label
+const DISPLAY_HUB = /class="display-hub"/; // Display's overview card hub
 const HARNESSES_ONLY = /Auto mode on dispatch/; // the harnesses toggle label
 const APPEARANCE_ONLY = /Format messages/; // the rich-text toggle label
 const CONVERSATION_ONLY = /Conversation rendering/; // the view picker's radiogroup label
@@ -177,7 +180,7 @@ test("with its flag off, Task shaping is not drawn and naming it renders Display
   const html = render("task-shaping", { settingsStatus: status(), flags: FLAGS_OFF });
   assert.doesNotMatch(railMarkup(html), />Task shaping</, "no rail row");
   assert.doesNotMatch(html, /aria-label="Task shaping"/, "no panel");
-  assert.match(html, LAYOUT_ONLY, "the default panel instead");
+  assert.match(html, DISPLAY_HUB, "the default panel instead");
   assert.equal((railMarkup(html).match(/role="tab"/g) ?? []).length, visibleSettingsCategories(FLAGS_OFF).length);
   assert.ok(!visibleSettingsCategories(FLAGS_OFF).some((c) => c.id === "task-shaping"));
 });
@@ -222,7 +225,7 @@ test("while the integration is hidden, Conductor is not drawn and its category r
   const html = render("conductor", { settingsStatus: status() });
   assert.doesNotMatch(html, />Conductor</, "no rail row");
   assert.doesNotMatch(html, CONDUCTOR_ONLY, "no panel");
-  assert.match(html, LAYOUT_ONLY, "the default panel instead");
+  assert.match(html, DISPLAY_HUB, "the default panel instead");
   assert.equal((html.match(/settings-nav-item is-active/g) ?? []).length, 1);
   assert.equal(
     (html.match(/class="settings-nav-item/g) ?? []).length,
@@ -244,7 +247,7 @@ test("without an engine installed, Conductor remains a permanent destination", {
 test("routing to Conductor without an engine renders its setup destination", { skip: !CONDUCTOR_INTEGRATION_ENABLED && "the ai-conductor integration is temporarily hidden" }, () => {
   const html = render("conductor", { settingsStatus: status({ pipelines: { present: false, observing: 0 } }) });
   assert.match(html, CONDUCTOR_ONLY);
-  assert.doesNotMatch(html, LAYOUT_ONLY);
+  assert.doesNotMatch(html, DISPLAY_HUB);
   assert.equal((html.match(/settings-nav-item is-active/g) ?? []).length, 1);
 });
 
@@ -346,6 +349,16 @@ test("every control anchor is unique and names a real category", () => {
       seen.set(anchor, c.id);
     }
   }
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const html = renderDisplaySection(section.anchors[0]);
+    for (const match of html.matchAll(/data-anchor="([^"]+)"/g)) {
+      const anchor = match[1]!;
+      const prefix = anchor.split("/")[0]!;
+      assert.equal(prefix, "display", `anchor "${anchor}" rendered inside Display/${section.id}`);
+      assert.equal(seen.get(anchor), undefined, `anchor "${anchor}" is used twice`);
+      seen.set(anchor, "display");
+    }
+  }
   // Every category contributes at least one anchor, or its controls are unreachable from
   // search however good the index is.
   for (const c of VISIBLE_SETTINGS_CATEGORIES) {
@@ -353,34 +366,42 @@ test("every control anchor is unique and names a real category", () => {
   }
 });
 
-test("opens on Display by default: the layout picker shows, skills does not", () => {
+test("opens on Display by default: the Display hub shows, skills does not", () => {
   const html = render();
-  assert.match(html, LAYOUT_ONLY);
+  assert.match(html, DISPLAY_HUB);
   assert.doesNotMatch(html, SKILLS_ONLY);
   assert.match(html, /settings-nav-item is-active"[^>]*><span[^>]*>▦<\/span>Display/);
 });
 
-// Layout, Conversation and Appearance merged into one category: three settings about how
-// this browser draws the fleet, which sat as visual peers of the panel that merges pull
-// requests. Stacked outside in - the arrangement, then the reading, then the formatting.
-test("Display renders the layout picker, the conversation picker and the formatting toggle together", () => {
-  const html = render("display");
-  assert.match(html, LAYOUT_ONLY);
-  assert.match(html, CONVERSATION_ONLY);
-  assert.match(html, APPEARANCE_ONLY);
-  assert.doesNotMatch(html, KEYBOARD_ONLY);
-  // Outside in, in that order: a reader scanning the pane meets the arrangement before the
-  // reading before the type.
-  assert.ok(
-    html.indexOf("Dashboard layout") <
-      html.indexOf("Conversation rendering") &&
-      html.indexOf("Conversation rendering") < html.indexOf("Format messages"),
-    "the display panels are stacked out of order",
+function renderDisplaySection(jumpAnchor: string): string {
+  return renderToStaticMarkup(
+    createElement(DisplaySettingsPanel, {
+      layout: "console",
+      onLayoutChange: () => {},
+      jumpAnchor,
+      jumpRequestId: 1,
+    }),
   );
+}
+
+// Display opens on its six-card overview hub and drills into focused sub-panels for each
+// surface, so users do not scroll through one long page.
+test("Display opens on its overview card hub and drills into Theme & layout and Conversation", () => {
+  const hubHtml = render("display");
+  assert.doesNotMatch(hubHtml, KEYBOARD_ONLY);
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const escaped = section.label.replaceAll("&", "&amp;");
+    assert.ok(hubHtml.includes(escaped), `hub missing ${section.label}`);
+  }
+  const themeLayoutHtml = renderDisplaySection("display/layout");
+  assert.match(themeLayoutHtml, LAYOUT_ONLY);
+  const convoHtml = renderDisplaySection("display/conversation-view");
+  assert.match(convoHtml, CONVERSATION_ONLY);
+  assert.match(convoHtml, APPEARANCE_ONLY);
 });
 
 test("the conversation picker offers both renderings, with terminal the shipped default", () => {
-  const html = render("display");
+  const html = renderDisplaySection("display/conversation-view");
   const radios = (html.match(/<input[^>]*type="radio"[^>]*>/g) ?? []).filter((i) =>
     i.includes('name="conversation-view"'),
   );
@@ -417,10 +438,17 @@ test("every glyph in Settings declares its own size", () => {
       assert.match(svg, /\sheight="/, `unsized glyph in ${category.id}: ${svg}`);
     }
   }
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const svgs = renderDisplaySection(section.anchors[0]).match(/<svg[^>]*>/g) ?? [];
+    for (const svg of svgs) {
+      assert.match(svg, /\swidth="/, `unsized glyph in display/${section.id}: ${svg}`);
+      assert.match(svg, /\sheight="/, `unsized glyph in display/${section.id}: ${svg}`);
+    }
+  }
 });
 
 test("the layout picker offers only Console and Board", () => {
-  const html = render("display");
+  const html = renderDisplaySection("display/layout");
   assert.deepEqual(
     LAYOUTS.map((layout) => layout.label),
     ["Board", "Console"],
@@ -445,9 +473,9 @@ test("message formatting is on unless it has been turned off", () => {
   // holds the shipped defaults. What this pins is that default reaching the control: the
   // panel shows a checked box, not an unchecked one or no box at all. It says nothing
   // about what the daemon or the cache hold; those paths are ui-config-*.test.ts.
-  const html = render("display");
-  const toggle = (html.match(/<input[^>]*type="checkbox"[^>]*>/g) ?? [])[0];
-  assert.ok(toggle, "the display panel has a checkbox");
+  const html = renderDisplaySection("display/format-messages");
+  const toggle = (html.match(/<input[^>]*type="checkbox"[^>]*aria-label="Format messages"[^>]*>/g) ?? [])[0];
+  assert.ok(toggle, "the display panel has a Format messages checkbox");
   assert.match(toggle, /checked/);
 });
 

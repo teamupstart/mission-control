@@ -6,6 +6,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { api } from "../fixtures/final-bundle.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { postCachePlan, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
@@ -56,7 +57,8 @@ test("repeat jumps and Achievements taking over an active Settings lookup stay l
   const { listener, writes, submissions, say } = await start(page, daemon);
   await listener.activity("words", "Settings");
   await expect(lookup(page)).toContainText("Say the name");
-  const before = await format(page).isChecked();
+  const { config: beforeConfig } = await api<{ config: { richText: boolean } }>(daemon, "/api/ui/config");
+  const before = beforeConfig.richText;
   await say("Settings");
   await say("Format messages");
   const highlighted = flash(page, "display/format-messages");
@@ -77,6 +79,7 @@ test("repeat jumps and Achievements taking over an active Settings lookup stay l
   await expect(lookup(page)).toBeHidden();
   await capture(page, "achievements");
   await page.getByRole("button", { name: /^Settings\b/ }).click();
+  await openDisplaySection(page, "Conversation");
   await expect(format(page)).toBeVisible();
   await expect(lookup(page)).toBeHidden();
   expect(await format(page).isChecked()).toBe(before);

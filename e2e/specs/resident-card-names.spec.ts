@@ -6,6 +6,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { beListener, enableVoice } from "../fixtures/voice.ts";
 import { expect, test } from "../fixtures/test.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 
 const EVIDENCE = artifactsDir("resident-card-names");
@@ -53,6 +54,7 @@ function picker(page: Page): Locator {
 
 async function setStyle(page: Page, label: "Subtitle" | "Expanding chip", on: boolean): Promise<void> {
   await go(page, "#/settings/display");
+  await openDisplaySection(page, "Board cards");
   const group = picker(page);
   await group.scrollIntoViewIfNeeded();
   const box = group.getByRole("checkbox", { name: label, exact: true });
@@ -98,6 +100,7 @@ test("a resident's card keeps its call sign as the title and adds its profile na
     await expect(title).toHaveText(`"${CALL_SIGN}"`);
     await expect(tile.getByText(PROFILE, { exact: true })).toHaveCount(0);
     await go(page, "#/settings/display");
+    await openDisplaySection(page, "Board cards");
     await expect(displayPanel(page).getByRole("radiogroup", { name: "Board card: Background sub-agents" })).toBeVisible();
     await expect(picker(page)).toHaveCount(0);
 
@@ -169,6 +172,7 @@ test("a resident's card keeps its call sign as the title and adds its profile na
     const stored = await api<{ config: { residentCardNameStyles: string[] } }>(daemon, "/api/ui/config");
     expect(stored.config.residentCardNameStyles).toEqual(["subtitle", "chip"]);
     await go(page, "#/settings/display");
+    await openDisplaySection(page, "Board cards");
     await expect(displayPanel(page).getByRole("radiogroup", { name: "Board card: Background sub-agents" })).toBeVisible();
     await expect(picker(page)).toHaveCount(0);
   } finally {
@@ -333,6 +337,7 @@ test("the settings preview and the board agree: neither style adds a name while 
   const preview = displayPanel(page).locator(".board-card-preview-stage").first().locator(".tile").first();
   const note = displayPanel(page).getByRole("note").filter({ hasText: "Voice is not listening" });
   await go(page, "#/settings/display");
+  await openDisplaySection(page, "Board cards");
   await expect(picker(page)).toBeVisible();
   await expect(note).toHaveCount(0);
   await setStyle(page, "Subtitle", true);
@@ -361,6 +366,7 @@ test("the settings preview and the board agree: neither style adds a name while 
     await shoot(listening, "13-board-listening", true);
     await page.mouse.move(0, 0);
     await go(page, "#/settings/display");
+    await openDisplaySection(page, "Board cards");
     await expect(preview.locator(".tile-name")).toHaveText('"Scout"');
     await expect(preview.locator(".tile-name-sub")).toHaveText("Triage Bot");
     await expect(preview.locator(".resident-chip").getByText("Triage Bot")).toBeVisible();

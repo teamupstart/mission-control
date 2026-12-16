@@ -1,6 +1,28 @@
 import { openDb } from "../db.ts";
 
 /**
+ * A replacement commits its shutdown request with the task before releasing the live slot.
+ * Only the last launched run can still be awaiting its successor. Read the session from
+ * that completion's shutdown record, since the task's session binding can change later.
+ */
+export function pendingResidentShutdown(profileId: string): string | undefined {
+  const row = openDb().prepare(`
+    SELECT COALESCE(c.session_id, m.end_session_id) AS session_id
+    FROM (
+      SELECT task_id, ended_at FROM resident_runs
+      WHERE profile_id = ? AND launch_state = 'launched'
+      ORDER BY rowid DESC LIMIT 1
+    ) r
+    JOIN tasks t ON t.id = r.task_id AND t.kind = 'resident' AND t.status = 'done'
+    LEFT JOIN task_session_closures c ON c.task_id = t.id AND c.requested_at = t.completed_at
+    LEFT JOIN managed_episodes m ON m.task_id = t.id AND m.delivery_at = t.completed_at
+      AND m.state = 'ending' AND m.end_session_id = m.session_id
+    WHERE r.ended_at IS NOT NULL
+  `).get(profileId);
+  return typeof row?.session_id === "string" ? row.session_id : undefined;
+}
+
+/**
  * The supervisor's durable state per system resident (`system_resident_supervision`, schema 135).
  * Mechanism only: `CopilotSupervisor` is the one writer and decides what each field means.
  */

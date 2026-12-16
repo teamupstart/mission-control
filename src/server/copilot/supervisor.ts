@@ -24,7 +24,7 @@ import {
 import { COPILOT_DIGEST_HASH } from "./knowledge.generated.ts";
 import { SERVICE_VERSION } from "../version.ts";
 import { BUILTIN_PERSONAS, builtinPersonaId } from "../workflows/builtin-personas.ts";
-import { readSystemResidentSupervision, writeSystemResidentSupervision } from "./supervision-store.ts";
+import { pendingResidentShutdown, readSystemResidentSupervision, writeSystemResidentSupervision } from "./supervision-store.ts";
 
 /** Copilot's durable profile id (C1). Append-only, like every built-in id. */
 export const COPILOT_PROFILE_ID = builtinResidentProfileId("copilot");
@@ -185,6 +185,7 @@ export class CopilotSupervisor {
     const live = liveSystemResidentRunId(this.profileId);
     this.predecessor = undefined;
     if (live) this.bindPredecessor(live);
+    else this.closingSessionId ??= pendingResidentShutdown(this.profileId);
     const reconcile = () => { void this.reconcile("start"); };
     this.unsubscribes.push(this.deps.onFlagsChanged(reconcile));
     reconcile();

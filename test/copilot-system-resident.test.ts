@@ -1251,6 +1251,54 @@ test("a reservation during pause defers replacement and a rejected send needs no
 });
 
 for (const managed of [false, true]) {
+  test(`a fresh supervisor waits for committed ${managed ? "managed" : "legacy"} Copilot shutdown without repeating closure`, async t => {
+    const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+    overrideFeatureFlag(t, "managed-session-completion", managed);
+    const { h, s, task, session } = await restoredTurn("upgraded");
+    // Interrupt the daemon after the transaction and slot release, before the sweep settles.
+    t.mock.method(h.tasks, "sweepMissionSessionClosures", async () => {});
+    s.stopping.add(session.id);
+    h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+    await settle();
+    assert.deepEqual(s.closures, [session.id]);
+    assert.equal(recordedClosure(task.id), session.id);
+    assert.equal(!!getTaskSessionClosure(task.id), !managed);
+    assert.deepEqual(liveRuns(), []);
+    await s.supervisor.stop();
+    await h.residents.stop();
+
+    const probes: string[] = [];
+    let departed = false;
+    const fresh = harness();
+    const next = supervise(fresh, { runtimeStopped: async id => {
+      probes.push(id);
+      return departed;
+    } });
+    next.supervisor.start();
+    await settle();
+    assert.deepEqual(liveRuns(), [], "a free slot does not prove the previous runtime stopped");
+    assert.deepEqual(probes, [session.id]);
+    departed = true;
+    assert.equal(await next.fire(), COPILOT_RELAUNCH_DELAY_MS);
+    assert.deepEqual(probes, [session.id, session.id]);
+    assert.equal(liveRuns().length, 1);
+    assert.equal(runs().length, 2);
+    assert.deepEqual(next.completed, []);
+    assert.deepEqual(next.closures, []);
+    assert.equal(next.pending().length, 0);
+
+    // A later boot must not search past a newer run to an old, unswept record.
+    await next.supervisor.stop();
+    fresh.residents.endRun(liveRuns()[0]!.id);
+    assert.equal(recordedClosure(task.id), session.id);
+    const probe = t.mock.fn(async () => false);
+    const later = supervise(fresh, { runtimeStopped: probe });
+    later.supervisor.start();
+    await settle();
+    assert.equal(probe.mock.callCount(), 0);
+    assert.equal(liveRuns().length, 1);
+  });
+
   test(`a throwing task listener cannot bypass ${managed ? "managed" : "legacy"} Copilot shutdown after commit`, async t => {
     const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
     overrideFeatureFlag(t, "managed-session-completion", managed);

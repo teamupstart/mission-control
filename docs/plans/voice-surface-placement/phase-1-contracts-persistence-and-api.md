@@ -6,7 +6,7 @@ Establish the preview feature flag (`voice-surface-placement`, kept unavailable 
 
 ## 2. Entry Criteria and Direct Dependencies
 
-- **Governing revision**: **Revision 11** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 10 under Intent Version 3), consumed from the default branch once this planning PR merges.
+- **Governing revision**: **Revision 12** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 11 under Intent Version 3), consumed from the default branch once this planning PR merges.
 - **Direct prerequisites**: Planning session pull request merged to the default branch (publishes `docs/plans/voice-surface-placement/*`).
 - **Repository scope**: `mission-control` only.
 
@@ -131,3 +131,4 @@ Phases 2 and 3 may rely on and must not break:
 - **Initial audit (Rev 2)**: Confirmed `src/shared/feature-flag-registry.ts` is the real registry owner and `VoiceCardNoticeSchema` lives in `src/shared/voice-routing.ts`.
 - **Rev 3-10 audits**: Added pre-release operator gate, separated strict `VoiceSurfacePlacementsPatchSchema` from lenient persisted-read `VoiceSurfacePlacementsSchema`, and added minimal `kind !== "countdown"` compatibility guard in `src/main/voice-card-notification.ts`.
 - **Rev 11 audit (Repair Round 6)**: Aligned governing revision to Revision 11 under Intent Version 3.
+- **Rev 12 audit (Repair Round 7)**: Aligned governing revision to Revision 12 under Intent Version 3.

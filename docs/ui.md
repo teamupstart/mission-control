@@ -59,7 +59,8 @@ two is handed straight to the conversation pane below - about 11% more of the wi
 and each stage's sentence stays in its tooltip and in its accessible name.
 
 Fold it with the **caret at the right of the strip**, with <kbd>Shift+L</kbd> from the fleet,
-or from **Settings → Display → Top bar → The Line**. All three write one per-machine preference
+or from **Settings → Display → Top bar → The Line** (or **Settings → Display → Top bar & Line → The Line**
+when the **Display settings hub** preview flag is enabled). All three write one per-machine preference
 (`app_config.ui.lineDensity`), so it survives a reload and cannot disagree with itself.
 The settings section draws a live preview of the strip at the selected density above the
 choices, so you can see what each one changes before leaving the page.

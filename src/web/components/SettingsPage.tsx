@@ -21,6 +21,7 @@ const NO_TASKS: readonly Task[] = [];
 import type { ShapingSettings } from "../useShapingSettings.ts";
 import type { ShapingSignInView } from "@shared/shaping.ts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { PauseControlsPanel } from "./PauseControlsPanel.tsx";
 import { KeyboardPanel } from "./KeyboardPanel.tsx";
 import { SkillsPanel, skillsPanelScope } from "./SkillsPanel.tsx";
 import { useSkills } from "../useSkills.ts";
@@ -46,11 +47,18 @@ import { WorkflowSettingsPanel } from "./WorkflowSettingsPanel.tsx";
 import { TaskSettingsPanel } from "./TaskSettingsPanel.tsx";
 import { useWorkflowSettings } from "../useWorkflowSettings.ts";
 import type { WorkflowRunFilters } from "../workflows/useWorkflowRoute.ts";
+import { ResidentPlacementPanel } from "./ResidentPlacementPanel.tsx";
+import { BlockedPlacementPanel } from "./BlockedPlacementPanel.tsx";
+import { LayoutPanel } from "./LayoutPanel.tsx";
+import { ConversationViewPanel } from "./ConversationViewPanel.tsx";
+import { BoardCardPanel } from "./BoardCardPanel.tsx";
+import { TopbarPanel } from "./TopbarPanel.tsx";
+import { AppearancePanel } from "./AppearancePanel.tsx";
 import { DisplaySettingsPanel } from "./DisplaySettingsPanel.tsx";
 import { UpdateSettingsPanel } from "./UpdateSettingsPanel.tsx";
 import { BackgroundServicePanel } from "./BackgroundServicePanel.tsx";
 import { DispatchSettingsPanel } from "./DispatchSettingsPanel.tsx";
-import { SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { DISPLAY_SETTINGS_HUB_FLAG_ID, SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SetupTabs } from "./SetupTabs.tsx";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import { SetupPanel } from "./SetupPanel.tsx";
@@ -374,6 +382,7 @@ export function SettingsPage({
   // appears and disappears here the moment it changes in any window.
   const flags = useContext(FeatureFlagsContext);
   const setupTours = resolveFeatureFlag(SETUP_TOURS_FLAG_ID, flags);
+  const displaySettingsHub = resolveFeatureFlag(DISPLAY_SETTINGS_HUB_FLAG_ID, flags);
   // Only a practice detour can expose the two read-only rows with Voice off. Keep the
   // full settings panel and its live API readers behind the actual flag.
   const voiceActivation = onReturnToPractice && !resolveFeatureFlag(VOICE_FLAG, flags) ? featureFlagsSettings : undefined;
@@ -460,6 +469,16 @@ export function SettingsPage({
   useEffect(() => {
     if (jump) requestFlash(jump.anchor);
   }, [jump, requestFlash, previewingPreference]);
+  // Replay a Display deep link if the display-settings-hub preview flag hydrates while
+  // the operator is on Display after the initial stacked render already consumed it.
+  const prevDisplaySettingsHub = useRef(displaySettingsHub);
+  useEffect(() => {
+    const hydrated = !prevDisplaySettingsHub.current && displaySettingsHub;
+    prevDisplaySettingsHub.current = displaySettingsHub;
+    if (hydrated && shown === "display" && jump?.anchor.startsWith("display/")) {
+      requestFlash(jump.anchor);
+    }
+  }, [displaySettingsHub, shown, jump, requestFlash]);
   useEffect(() => {
     // Consumed once, tracked in a ref so recording it cannot re-render and cancel the run it
     // is recording.
@@ -635,13 +654,24 @@ export function SettingsPage({
   function renderCategory(id: SettingsCategoryId): React.JSX.Element {
     switch (id) {
       case "display":
-        return (
+        return displaySettingsHub ? (
           <DisplaySettingsPanel
             layout={layout}
             onLayoutChange={onLayoutChange}
             jumpAnchor={unhandledJump?.anchor ?? null}
             jumpRequestId={unhandledJump?.id ?? null}
           />
+        ) : (
+          <>
+            <LayoutPanel layout={layout} onLayoutChange={onLayoutChange} />
+            <ResidentPlacementPanel />
+            <BlockedPlacementPanel />
+            <ConversationViewPanel />
+            <AppearancePanel />
+            <BoardCardPanel />
+            <PauseControlsPanel />
+            <TopbarPanel />
+          </>
         );
       case "keyboard":
         return <KeyboardPanel />;

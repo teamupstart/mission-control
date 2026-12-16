@@ -8,7 +8,6 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { beListener, enableVoice } from "../fixtures/voice.ts";
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 
 /**
  * What an installation that never chose sees for these default-on flags,
@@ -121,7 +120,6 @@ test("a resident's saved name style shows on its Board card without switching th
     await expect(tile.locator(".tile-name-sub")).toHaveText("Release Captain");
 
     await page.evaluate(() => { window.location.hash = "#/settings/display"; });
-    await openDisplaySection(page, "Board cards");
     const picker = page.locator('[data-anchor="display/board-card"]')
       .getByRole("group", { name: "Board card: Resident name with call sign" });
     await picker.scrollIntoViewIfNeeded();

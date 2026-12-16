@@ -2,7 +2,6 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -175,7 +174,6 @@ test("the Board card shows the whole No-Mistakes pipeline by default and preserv
   await expect(peek.locator(".wf-tile-peek-rung")).toHaveCount(0);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Board cards");
   const setting = dashboard.getByRole("checkbox", { name: "Workflow progress bar" });
   await expect(setting).toBeChecked();
   await setting.uncheck();
@@ -205,7 +203,6 @@ test("the Board card shows the whole No-Mistakes pipeline by default and preserv
   }
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Board cards");
   await setting.check();
   await expect(preview.locator(".wf-repair-meter")).toBeVisible();
   await expect(preview.locator(".wf-tile-peek-round")).toHaveCount(0);

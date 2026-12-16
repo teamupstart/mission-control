@@ -5,7 +5,6 @@ import { execPath } from "node:process";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { dispatchedSdkHookIdentity } from "../fixtures/sdk-hook-identity.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -239,20 +238,8 @@ test("no empty column leaves a stash behind, and Settings offers no stash to tur
 
   // ---- and Settings has no toggle that could bring a stash back ----
   await page.goto(`${daemon.baseURL}/#/settings/display`);
-  for (const section of [
-    "Theme & layout",
-    "Placement",
-    "Board cards",
-    "Conversation",
-    "Pause controls",
-    "Top bar & Line",
-  ] as const) {
-    await openDisplaySection(page, section);
-    if (section === "Theme & layout") {
-      await expect(page.getByRole("checkbox", { name: "Group by repository" })).toBeVisible();
-    }
-    await expect(page.getByRole("checkbox", { name: /empty-column stash/i })).toHaveCount(0);
-  }
+  await expect(page.getByRole("checkbox", { name: "Group by repository" })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: /empty-column stash/i })).toHaveCount(0);
   observed("Settings, Display offers no empty-column stash toggle");
 });
 

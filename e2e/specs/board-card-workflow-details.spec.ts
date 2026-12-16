@@ -2,7 +2,6 @@ import { mkdirSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -180,7 +179,6 @@ test("a Board card states a run's progress by default and its reasons only when 
 
   // ---- Switched on, in the panel that owns it. ----
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Board cards");
   const setting = dashboard.getByRole("checkbox", { name: "Workflow details", exact: true });
   await expect(setting).not.toBeChecked();
   await setting.check();
@@ -229,7 +227,6 @@ test("a Board card states a run's progress by default and its reasons only when 
    */
   await expect(tile.getByRole("button", { name: "Collapse workflow" })).toBeVisible();
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Board cards");
   await setting.uncheck();
   await expect(previewCard.getByRole("button", { name: "Show full workflow" })).toHaveCount(0);
   await setting.check();
@@ -246,7 +243,6 @@ test("a Board card states a run's progress by default and its reasons only when 
 
   // ---- And back off, which is what makes it a preference rather than a one-way reveal. ----
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Board cards");
   await setting.uncheck();
   await expect(previewCard.getByRole("button", { name: "Show full workflow" })).toHaveCount(0);
 

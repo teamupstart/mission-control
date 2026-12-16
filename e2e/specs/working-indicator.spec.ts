@@ -4,7 +4,6 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -229,8 +228,7 @@ test("a working row carries a ticking clock, and with both unchecked it is the o
 }) => {
   // Unchecked through the real panel: both ship checked.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Conversation");
-  const panel = dashboard.locator('[data-anchor="display/working-indicator"]');
+  const panel = dashboard.locator('[data-anchor="display/board-card"]');
   await panel.getByRole("checkbox", { name: PIN, exact: true }).uncheck();
   await panel.getByRole("checkbox", { name: BAR, exact: true }).uncheck();
   await expect(panel.getByRole("checkbox", { name: BAR, exact: true })).not.toBeChecked();
@@ -266,24 +264,36 @@ async function gapBetween(above: Locator, below: Locator): Promise<number> {
   return Math.round(b.y - (a.y + a.height));
 }
 
-test("Display offers both marks checked with clear heading spacing, and the preview moves with each box", async ({
+test("Display offers both marks checked, spaced like the groups above, and the preview moves with each box", async ({
   dashboard,
   daemon,
 }) => {
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Conversation");
-  const panel = dashboard.locator(".display-subpanel");
+  const panel = dashboard.locator('[data-anchor="display/board-card"]');
   const heading = panel.getByRole("heading", { name: "Working indicator" });
   await expect(heading).toBeVisible();
 
-  const lastRowOf = (groupHeading: string) =>
+  // The heading clears the Git branch row above it by the same distance the Conversation
+  // header heading clears the last Board card row. It used to sit almost on the row's border:
+  // the group is a customizer of its own, so its heading was a first child with no margin.
+  // Each group is its own customizer, so the row above a heading is the LAST row of the group
+  // before it - taken by position rather than by name, so an item added to the end of a group
+  // moves the reference with it instead of measuring from a row in the middle.
+  const conversation = panel.getByRole("heading", { name: "Conversation header" });
+  // `has` is queried inside each customizer, so it is rooted at the page rather than the panel.
+  const lastRowOf = (heading: string) =>
     panel
       .locator(".board-card-customizer")
-      .filter({ has: dashboard.getByRole("heading", { name: groupHeading, exact: true }) })
+      .filter({ has: dashboard.getByRole("heading", { name: heading, exact: true }) })
       .locator("label.settings-toggle")
       .last();
+  const lastCardRow = lastRowOf("Board card");
   const gitBranchRow = lastRowOf("Conversation header");
-  expect(await gapBetween(gitBranchRow, heading), "the Working indicator heading is crowded").toBeGreaterThanOrEqual(20);
+  const reference = await gapBetween(lastCardRow, conversation);
+  expect(reference, "the reference gap should be a real separation").toBeGreaterThanOrEqual(20);
+  expect(await gapBetween(gitBranchRow, heading), "the Working indicator heading is crowded").toBe(
+    reference,
+  );
 
   const pin = panel.getByRole("checkbox", { name: PIN, exact: true });
   const bar = panel.getByRole("checkbox", { name: BAR, exact: true });
@@ -330,7 +340,6 @@ test("Display offers both marks checked with clear heading spacing, and the prev
 
   // The choice is the operator's and survives a reload.
   await dashboard.reload();
-  await openDisplaySection(dashboard, "Conversation");
   await expect(panel.getByRole("checkbox", { name: PIN, exact: true })).not.toBeChecked();
   await expect(panel.getByRole("checkbox", { name: BAR, exact: true })).not.toBeChecked();
 });

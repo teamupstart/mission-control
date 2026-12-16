@@ -3,11 +3,21 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { openDisplaySection } from "../fixtures/display-items.ts";
 
-/** Settings > Display overview hub, drill-in preview updates, saved summaries, navigation, and 720px layout. */
+/** Settings > Display preview flag gating, overview hub, drill-in preview updates, saved summaries, navigation, and 720px layout. */
 
 const EVIDENCE = artifactsDir("display-settings-hub");
+
+async function setDisplayHubFlag(daemon: DaemonHandle, enabled: boolean): Promise<void> {
+  const res = await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "display-settings-hub", enabled }),
+  });
+  expect(res.ok, `PUT /api/feature-flags answered ${res.status}`).toBe(true);
+}
 
 async function shoot(target: Page | Locator, name: string): Promise<void> {
   if (process.env.MC_E2E_EVIDENCE !== "1") return;
@@ -18,10 +28,58 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
   console.log(`CAPTURED e2e/.artifacts/display-settings-hub/${name}.png`);
 }
 
+test("Display keeps the stacked view by default and switches live when Display settings hub is toggled", async ({
+  page,
+  daemon,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto(`${daemon.baseURL}/#/settings/display`);
+
+  // Default (preview flag off): legacy stacked Display page with all sections mounted together.
+  await expect(page.getByRole("region", { name: "Display sections" })).toHaveCount(0);
+  await expect(page.locator('[data-anchor="display/layout"]')).toBeVisible();
+  await expect(page.locator('[data-anchor="display/board-card"]')).toBeVisible();
+  await expect(page.locator('[data-anchor="display/pause-controls"]')).toBeVisible();
+  await expect(page.locator('[data-anchor="display/topbar"]')).toBeVisible();
+
+  // Save a Display preference while on the stacked view.
+  await page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true }).check();
+  await expect(page.locator("html")).toHaveAttribute("data-skin", "daylight");
+
+  // Enable Display settings hub from Settings > Feature flags -> Display switches live without reload.
+  await page.getByRole("tab", { name: "Feature flags" }).click();
+  const flagToggle = page.getByRole("button", { name: "Display settings hub: off", exact: true });
+  await expect(flagToggle).toBeVisible();
+  await flagToggle.click();
+  await expect(page.getByRole("button", { name: "Display settings hub: on", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  await page.getByRole("tab", { name: "Display" }).click();
+  const hub = page.getByRole("region", { name: "Display sections" });
+  await expect(hub).toBeVisible();
+  await expect(hub.getByRole("button", { name: "Theme & layout", exact: true })).toContainText("Daylight");
+
+  // Switching the preview flag back off restores the stacked view live and keeps saved settings.
+  await page.getByRole("tab", { name: "Feature flags" }).click();
+  await page.getByRole("button", { name: "Display settings hub: on", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Display settings hub: off", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+
+  await page.getByRole("tab", { name: "Display" }).click();
+  await expect(hub).toHaveCount(0);
+  await expect(page.locator('[data-anchor="display/layout"]')).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true })).toBeChecked();
+});
+
 test("Display opens on a six-card overview hub, updates previews, and saves summaries", async ({
   page,
   daemon,
 }) => {
+  await setDisplayHubFlag(daemon, true);
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(`${daemon.baseURL}/#/settings/display`);
 
@@ -312,6 +370,7 @@ test("keyboard navigation walks and wraps the sibling tablist, and deep links ha
   page,
   daemon,
 }) => {
+  await setDisplayHubFlag(daemon, true);
   await page.setViewportSize({ width: 1280, height: 860 });
 
   // Direct URL anchor deep link jumps straight into Conversation and flashes Working indicator.
@@ -433,6 +492,7 @@ test("Display hub switches between one and two columns at its 720px breakpoint w
   page,
   daemon,
 }) => {
+  await setDisplayHubFlag(daemon, true);
   const measure = () =>
     page.evaluate(() => {
       const cards = Array.from(document.querySelectorAll(".display-hub-card"));

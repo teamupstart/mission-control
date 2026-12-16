@@ -3,7 +3,6 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -242,29 +241,26 @@ test("the Display settings switch both surfaces to another style, and off", asyn
   await live(daemon, SHIP);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Board cards");
-  const cardPanel = dashboard.locator('[data-anchor="display/board-card"]');
-  const cardStyle = cardPanel.getByRole("radiogroup", { name: "Board card: Task type" });
+  const panel = dashboard.locator('[data-anchor="display/board-card"]');
+  const cardStyle = panel.getByRole("radiogroup", { name: "Board card: Task type" });
+  const headerStyle = panel.getByRole("radiogroup", { name: "Conversation header: Task type" });
   await expect(cardStyle.getByRole("radio", { name: "Edge tab" })).toBeChecked();
+  await expect(headerStyle.getByRole("radio", { name: "Title badge" })).toBeChecked();
 
   // The preview beside the checklist is the real card, so it follows the choice live.
-  const preview = cardPanel.locator(".board-card-preview").first();
+  // The card's preview; the Working indicator group has a preview of its own below it.
+  const preview = panel.locator(".board-card-preview").first();
   await expect(preview.getByText("ship", { exact: true })).toBeVisible();
   await cardStyle.getByText("Top band", { exact: true }).click();
+  await headerStyle.getByText("Eyebrow", { exact: true }).click();
   await expect(cardStyle.getByRole("radio", { name: "Top band" })).toBeChecked();
   await expect(preview.getByText("deliver a change")).toBeVisible();
   await shot(
-    cardPanel.locator(".display-choice").first(),
+    panel.locator(".display-choice").first(),
     "settings-card-task-type",
     "the Board card section offers Edge tab, Name chip, Top band, Medallion and Off",
   );
   await shot(preview, "settings-preview-band", "the preview card redraws with the Top band");
-
-  await openDisplaySection(dashboard, "Conversation");
-  const headerPanel = dashboard.locator('[data-anchor="display/conversation-header"]');
-  const headerStyle = headerPanel.getByRole("radiogroup", { name: "Conversation header: Task type" });
-  await expect(headerStyle.getByRole("radio", { name: "Title badge" })).toBeChecked();
-  await headerStyle.getByText("Eyebrow", { exact: true }).click();
   // The radiogroup's own container: the label, description and all five segments.
   await expect(headerStyle.getByRole("radio")).toHaveCount(5);
   await shot(
@@ -293,12 +289,10 @@ test("the Display settings switch both surfaces to another style, and off", asyn
 
   // Off takes the mark away on both surfaces.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Board cards");
   await cardStyle.getByText("Off", { exact: true }).click();
-  await expect(preview.locator(".tk-mark")).toHaveCount(0);
-  await openDisplaySection(dashboard, "Conversation");
   await headerStyle.getByText("Off", { exact: true }).click();
   await expect(headerStyle.getByRole("radio", { name: "Off" })).toBeChecked();
+  await expect(preview.locator(".tk-mark")).toHaveCount(0);
 
   await useUi(dashboard, daemon, { layout: "board" });
   await expect(boardTile(dashboard, SHIP.title)).toBeVisible();

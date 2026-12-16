@@ -5,7 +5,6 @@ import { execPath } from "node:process";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "../../src/shared/conductor-integration.ts";
@@ -417,7 +416,6 @@ test.describe("the phase meter on a board card", () => {
     await expect(dashboard.locator("button.board-pipeline-head")).toHaveCount(1);
 
     await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-    await openDisplaySection(dashboard, "Board cards");
     const item = dashboard.getByRole("checkbox", { name: "Pipeline phases", exact: true });
     await expect(item).toBeChecked();
     // The preview draws it too, so the checkbox is visibly connected to something rather than
@@ -439,7 +437,6 @@ test.describe("the phase meter on a board card", () => {
 
     // And back, which is the half that proves this is a preference rather than a one-way trim.
     await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-    await openDisplaySection(dashboard, "Board cards");
     await dashboard.getByRole("checkbox", { name: "Pipeline phases", exact: true }).check();
     await dashboard.goto(`${daemon.baseURL}/#/fleet`);
     await expect(tile.locator(".tile-phase-meter")).toHaveCount(1);

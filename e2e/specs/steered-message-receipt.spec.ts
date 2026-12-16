@@ -1,7 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 
 // The held turn keeps Claude busy for the whole spec. The fake takes the deferred steer at
@@ -122,8 +121,7 @@ test("with the working row pinned, the steer's pill sits above it instead of on 
   test.setTimeout(120000);
   // Display > Working indicator > Pin the working row holds that row on the same bottom edge.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Conversation");
-  const display = dashboard.locator('[data-anchor="display/working-indicator"]');
+  const display = dashboard.locator('[data-anchor="display/board-card"]');
   await display.getByRole("checkbox", { name: "Pin the working row", exact: true }).check();
   await expect(display.getByRole("checkbox", { name: "Pin the working row", exact: true })).toBeChecked();
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);

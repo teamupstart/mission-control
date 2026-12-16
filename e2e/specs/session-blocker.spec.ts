@@ -3,7 +3,6 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { settled } from "../fixtures/settle.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -133,7 +132,6 @@ test("a reported blocker draws a red card in the Blocked lane, a detail band, su
 
   // Hide one card item: its fact leaves the card, the state does not.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Board cards");
   const waitingOn = dashboard.getByRole("checkbox", { name: "Waiting on", exact: true });
   await expect(waitingOn).toBeChecked();
   await waitingOn.uncheck();

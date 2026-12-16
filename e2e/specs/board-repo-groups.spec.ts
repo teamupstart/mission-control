@@ -1,7 +1,6 @@
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -262,7 +261,6 @@ test("unchecking Group by repository returns the column to one flat list", async
   await expect(board.locator(".board-repo")).toHaveCount(2);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(dashboard, "Theme & layout");
   const toggle = dashboard.getByRole("checkbox", { name: "Group by repository", exact: true });
   // Checked on a profile that has never touched it, which is the setting's half of the
   // shipped-on claim - the board's half is the test above.

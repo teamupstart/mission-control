@@ -2,7 +2,6 @@ import { mkdirSync } from "node:fs";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 
 /**
  * The panel answers its own question in place: the preview card redraws as items are
@@ -44,7 +43,6 @@ test("the preview redraws as items are toggled, and never navigates", async ({
   });
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(page, "Board cards");
   // The event stream carries this daemon's feature-flag choices. Until it is live the page draws
   // with the registry defaults, where Voice is on, so the preview briefly holds a second,
   // call-sign card that the fixture's Voice-off seed takes away. Count tiles only once live.
@@ -55,12 +53,24 @@ test("the preview redraws as items are toggled, and never navigates", async ({
   const card = panel.locator(".board-card-preview-stage .tile");
   await expect(card).toBeVisible();
 
-  // Every Board card registry item has a reachable checkbox: twenty-one card items plus the two
-  // resident name styles. Conversation header and Working indicator now live in Conversation.
-  await expect(panel.getByRole("checkbox")).toHaveCount(23);
+  // Every registry item has a reachable checkbox, and the LAST one is reachable too - the
+  // panel is the tallest thing in Display and its final row is the one a layout mistake
+  // would push off the end of the section rather than merely below the fold. Twenty-seven now:
+  // twenty-one card items - including both compact progress meters, the jump shortcut, the
+  // workflow-details switch, the resident marker and the five blocker items - the console
+  // band's two, the working indicator's two, and the two resident name styles.
+  await expect(panel.getByRole("checkbox")).toHaveCount(27);
   await expect(panel.getByRole("group", { name: "Board card: Resident name with call sign" })
     .getByRole("checkbox")).toHaveCount(2);
+  await expect(panel.getByRole("checkbox", { name: "Git branch", exact: true }))
+    .toBeVisible();
+  await expect(panel.getByRole("checkbox", { name: "Reply box progress bar", exact: true }))
+    .toBeVisible();
+  // Every section names itself, which is what tells the card's "Branch" apart from the
+  // console band's "Git branch" three rows below it.
   await expect(panel.getByRole("heading", { name: "Board card" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Conversation header" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Working indicator" })).toBeVisible();
   await expect(panel.getByRole("checkbox", { name: "Last seen", exact: true }))
     .toBeVisible();
 
@@ -79,6 +89,36 @@ test("the preview redraws as items are toggled, and never navigates", async ({
     await page.mouse.move(0, 0);
     await panel.screenshot({ path: `${EVIDENCE}01-defaults.png` });
     console.log("CAPTURED e2e/.artifacts/board-card-preview/01-defaults.png");
+
+    // And the conversation section on its own, large enough to read. The whole-panel frame
+    // above proves the two sections sit together; this one is where a reviewer can actually
+    // read the sentence that says the reclaimed height is CONDITIONAL, which is the claim
+    // the copy is carrying. Clipped from the section heading to the last row of the section
+    // rather than screenshotting an element, because the heading, the blurb and the two rows
+    // are siblings in the checklist rather than one container.
+    const heading = panel.getByRole("heading", { name: "Conversation header" });
+    const lastRow = panel.getByRole("checkbox", { name: "Git branch", exact: true });
+    // Scrolled to the top of its scroller BEFORE measuring: `boundingBox` is in viewport
+    // coordinates and `clip` must lie inside the viewport, so a section that panels above it
+    // push below the fold would otherwise be clipped from outside the image.
+    await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
+    const top = await heading.boundingBox();
+    const bottom = await lastRow.boundingBox();
+    // The first checklist, which holds this section: the Working indicator brings its own.
+    const column = await panel.locator(".board-card-checklist").first().boundingBox();
+    if (top && bottom && column) {
+      await page.screenshot({
+        path: `${EVIDENCE}03-conversation-header-section.png`,
+        clip: {
+          x: column.x - 4,
+          y: top.y - 10,
+          width: column.width + 8,
+          // Past the last checkbox's own row, so its wrapped description is in frame too.
+          height: bottom.y + 64 - top.y,
+        },
+      });
+      console.log("CAPTURED e2e/.artifacts/board-card-preview/03-conversation-header-section.png");
+    }
   }
 
   // In place: no navigation, no reload. The URL is checked after each toggle because the
@@ -129,7 +169,7 @@ test("the preview redraws as items are toggled, and never navigates", async ({
 
 test("the preview card cannot be clicked, tabbed into, or opened", async ({ page, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(page, "Board cards");
+  // The card's stage, by its tile: the Working indicator group mounts a second one.
   const stage = page.locator(".board-card-preview-stage").filter({ has: page.locator(".tile") });
   await expect(stage).toBeVisible();
 

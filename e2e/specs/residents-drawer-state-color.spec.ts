@@ -2,7 +2,6 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -169,7 +168,6 @@ test("a working resident's card is edged in the Working color, and one that need
   // Another skin brings its own colors, and the card follows them. The drawer is still open on
   // the way back to Fleet: open lasts the page load, not just the page.
   await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(page, "Theme & layout");
   await page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true }).check();
   await expect(page.locator("html")).toHaveAttribute("data-skin", "daylight");
   await page.getByRole("button", { name: /Fleet/ }).first().click();

@@ -138,9 +138,9 @@ const VOICE_STATE = {
   clock: { observe: () => {} },
 } as unknown as VoiceConfigState;
 
-function renderCategory(category: SettingsCategoryId): string {
+function renderCategory(category: SettingsCategoryId, flags = FLAGS_ON): string {
   return renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(SettingsPageFixture, {
+    createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(SettingsPageFixture, {
       category,
       shapingSettings: SHAPING,
       onNavigate: () => {},
@@ -252,6 +252,39 @@ test("every control's anchor is one the page actually renders", () => {
     assert.ok(
       anchors.has(c.anchor),
       `control "${c.id}" points at "${c.anchor}", which no panel renders - a jump to nothing`,
+    );
+  }
+});
+
+test("every Display control anchor is rendered both with the Display hub flag off and on", () => {
+  const stackedHtml = renderCategory("display", FLAGS_OFF);
+  const stackedAnchors = new Set(Array.from(stackedHtml.matchAll(/data-anchor="([^"]+)"/g), (m) => m[1]!));
+  const hubAnchors = new Set<string>();
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const html = renderToStaticMarkup(
+      createElement(
+        FeatureFlagsContext.Provider,
+        { value: FLAGS_ON },
+        createElement(DisplaySettingsPanel, {
+          layout: "console",
+          onLayoutChange: () => {},
+          jumpAnchor: section.anchors[0],
+          jumpRequestId: 1,
+        }),
+      ),
+    );
+    for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) hubAnchors.add(m[1]!);
+  }
+  const displayControls = SETTINGS_CONTROLS.filter((c) => c.category === "display");
+  assert.ok(displayControls.length > 0);
+  for (const c of displayControls) {
+    assert.ok(
+      stackedAnchors.has(c.anchor),
+      `control "${c.id}" anchor "${c.anchor}" missing when display-settings-hub is off`,
+    );
+    assert.ok(
+      hubAnchors.has(c.anchor),
+      `control "${c.id}" anchor "${c.anchor}" missing when display-settings-hub is on`,
     );
   }
 });

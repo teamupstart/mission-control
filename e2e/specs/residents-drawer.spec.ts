@@ -2,7 +2,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { beListener, enableVoice } from "../fixtures/voice.ts";
@@ -836,7 +835,6 @@ test("Board and Console placement restores the fleet placement and the dock, liv
   await expectOffFleet(page);
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(page, "Placement");
   const picker = page.getByRole("radiogroup", { name: "Where residents live" });
   await expect(picker.getByRole("radio", { name: "Drawer" })).toBeChecked();
   await picker.getByRole("radio", { name: "Board and Console" }).check();

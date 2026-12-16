@@ -1,4 +1,4 @@
-import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
+import { DISPLAY_SETTINGS_HUB_FLAG_ID, FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
@@ -180,7 +180,8 @@ test("with its flag off, Task shaping is not drawn and naming it renders Display
   const html = render("task-shaping", { settingsStatus: status(), flags: FLAGS_OFF });
   assert.doesNotMatch(railMarkup(html), />Task shaping</, "no rail row");
   assert.doesNotMatch(html, /aria-label="Task shaping"/, "no panel");
-  assert.match(html, DISPLAY_HUB, "the default panel instead");
+  assert.match(html, LAYOUT_ONLY, "the default stacked Display panel instead");
+  assert.doesNotMatch(html, DISPLAY_HUB, "preview Display hub stays off when previews are off");
   assert.equal((railMarkup(html).match(/role="tab"/g) ?? []).length, visibleSettingsCategories(FLAGS_OFF).length);
   assert.ok(!visibleSettingsCategories(FLAGS_OFF).some((c) => c.id === "task-shaping"));
 });
@@ -384,10 +385,23 @@ function renderDisplaySection(jumpAnchor: string): string {
   );
 }
 
-// Display opens on its six-card overview hub and drills into focused sub-panels for each
-// surface, so users do not scroll through one long page.
-test("Display opens on its overview card hub and drills into Theme & layout and Conversation", () => {
-  const hubHtml = render("display");
+// Display retains the stacked layout while its preview flag is off, and switches to the
+// six-card overview hub when the `display-settings-hub` preview flag is enabled.
+test("Display retains the stacked view by default and switches to the overview hub behind its preview flag", () => {
+  const offHtml = render("display", { flags: FLAGS_OFF });
+  assert.doesNotMatch(offHtml, DISPLAY_HUB);
+  assert.match(offHtml, LAYOUT_ONLY);
+  assert.match(offHtml, CONVERSATION_ONLY);
+  assert.match(offHtml, APPEARANCE_ONLY);
+  assert.doesNotMatch(offHtml, KEYBOARD_ONLY);
+
+  const onFlags: FeatureFlagsConfig = {
+    enableAll: false,
+    overrides: { [DISPLAY_SETTINGS_HUB_FLAG_ID]: true },
+  };
+  const hubHtml = render("display", { flags: onFlags });
+  assert.match(hubHtml, DISPLAY_HUB);
+  assert.doesNotMatch(hubHtml, LAYOUT_ONLY);
   assert.doesNotMatch(hubHtml, KEYBOARD_ONLY);
   for (const section of DISPLAY_SETTINGS_SECTIONS) {
     const escaped = section.label.replaceAll("&", "&amp;");

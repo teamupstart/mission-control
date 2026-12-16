@@ -6,7 +6,6 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { api } from "../fixtures/final-bundle.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { postCachePlan, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
@@ -57,8 +56,7 @@ test("repeat jumps and Achievements taking over an active Settings lookup stay l
   const { listener, writes, submissions, say } = await start(page, daemon);
   await listener.activity("words", "Settings");
   await expect(lookup(page)).toContainText("Say the name");
-  const { config: beforeConfig } = await api<{ config: { richText: boolean } }>(daemon, "/api/ui/config");
-  const before = beforeConfig.richText;
+  const before = await format(page).isChecked();
   await say("Settings");
   await say("Format messages");
   const highlighted = flash(page, "display/format-messages");
@@ -79,7 +77,6 @@ test("repeat jumps and Achievements taking over an active Settings lookup stay l
   await expect(lookup(page)).toBeHidden();
   await capture(page, "achievements");
   await page.getByRole("button", { name: /^Settings\b/ }).click();
-  await openDisplaySection(page, "Conversation");
   await expect(format(page)).toBeVisible();
   await expect(lookup(page)).toBeHidden();
   expect(await format(page).isChecked()).toBe(before);
@@ -107,7 +104,7 @@ test("Dispatch takes over an active Settings lookup and leaves the spoken draft 
   await dispatch.getByRole("button", { name: "Close", exact: true }).click();
   await expect(dispatch).toBeHidden();
   await expect(page).toHaveURL(settings);
-  await expect(page.getByRole("region", { name: "Display sections" })).toBeVisible();
+  await expect(format(page)).toBeVisible();
   await expect(lookup(page)).toBeHidden();
   await capture(page, "dispatch-return");
   expect(writes).toEqual([]);
@@ -392,7 +389,7 @@ test("the Achievements switch and flag both unregister the word", async ({ dashb
   await flag(daemon, "achievements", false);
   await removed;
   await expect(page.getByRole("tab", { name: "Achievements" })).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Display sections" })).toBeVisible();
+  await expect(format(page)).toBeVisible();
   await expectOrdinaryRouting();
   await say("Settings");
   await expect(lookup(page)).toBeVisible();

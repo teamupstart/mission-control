@@ -2,7 +2,6 @@ import { mkdirSync } from "node:fs";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 
 /**
  * The Conversation rendering picker, measured.
@@ -47,7 +46,6 @@ const PRE_FIX_SECTION = 1139;
 
 test("Display settings no longer offers the Cards layout", async ({ page, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(page, "Theme & layout");
 
   const picker = page.getByRole("radiogroup", { name: "Dashboard layout" });
   await expect(picker).toBeVisible();
@@ -77,7 +75,6 @@ test("the conversation picker draws sized thumbnails, not a full-width picture",
 }) => {
   await page.setViewportSize({ width: 1500, height: 900 });
   await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(page, "Conversation");
 
   const picker = page.getByRole("radiogroup", { name: "Conversation rendering" });
   await expect(picker).toBeVisible();
@@ -156,7 +153,6 @@ test("choosing a rendering in the picker reaches the daemon and survives a reloa
   // the thumbnail out of the label text, and a picture that stops being part of the label is
   // one click target smaller - the row must still select from anywhere on it.
   await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(page, "Conversation");
   const picker = page.getByRole("radiogroup", { name: "Conversation rendering" });
   const chat = picker.getByRole("radio", { name: /^Chat/ });
 
@@ -175,7 +171,6 @@ test("choosing a rendering in the picker reaches the daemon and survives a reloa
     })
     .toBe("chat");
   await page.reload();
-  await openDisplaySection(page, "Conversation");
   await expect(
     page
       .getByRole("radiogroup", { name: "Conversation rendering" })

@@ -4,7 +4,6 @@ import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { openDisplaySection } from "../fixtures/display-items.ts";
 
 /**
  * Picking a style in Settings > Display leaves the page where it was, on every picker.
@@ -39,36 +38,29 @@ async function scrollOffsets(page: Page): Promise<{ settings: number; document: 
  */
 const PICKERS = [
   {
-    section: "Board cards" as const,
-    anchor: "display/board-card",
     name: "Board card: Task type",
     styles: ["Medallion", "Name chip", "Top band", "Off", "Edge tab"],
     preview: ".board-card-preview-stage .tile",
   },
   {
-    section: "Board cards" as const,
-    anchor: "display/board-card",
     name: "Board card: Background sub-agents",
     styles: ["Chip and popover", "Nested sub-cards"],
     preview: ".board-card-preview-stage .tile",
   },
   {
-    section: "Conversation" as const,
-    anchor: "display/conversation-header",
     name: "Conversation header: Task type",
     styles: ["Eyebrow", "Kind tile", "Tab strip", "Off", "Title badge"],
     preview: ".conversation-header-preview",
   },
 ] as const;
 
-for (const { section, anchor, name, styles, preview } of PICKERS) {
+for (const { name, styles, preview } of PICKERS) {
   test(`picking a style in "${name}" keeps the picker and its preview in view`, async ({ page, daemon }) => {
     // Short enough that Display scrolls, which is the only condition the jump needs.
     await page.setViewportSize({ width: 1400, height: 800 });
     await page.goto(`${daemon.baseURL}/#/settings/display`);
-    await openDisplaySection(page, section);
 
-    const panel = page.locator(`[data-anchor="${anchor}"]`);
+    const panel = page.locator('[data-anchor="display/board-card"]');
     const picker = panel.getByRole("radiogroup", { name });
     const picture = panel.locator(preview);
     await picker.scrollIntoViewIfNeeded();
@@ -92,7 +84,6 @@ for (const { section, anchor, name, styles, preview } of PICKERS) {
 test("the board card style lands on the preview the operator stayed to look at", async ({ page, daemon }) => {
   await page.setViewportSize({ width: 1400, height: 800 });
   await page.goto(`${daemon.baseURL}/#/settings/display`);
-  await openDisplaySection(page, "Board cards");
   const panel = page.locator('[data-anchor="display/board-card"]');
   const picker = panel.getByRole("radiogroup", { name: "Board card: Task type" });
   const card = panel.locator(".board-card-preview-stage .tile");

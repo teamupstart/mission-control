@@ -367,13 +367,16 @@ for their search tool. A connector loaded either way is under the same rules as 
 
 If those always-load tools would not fit the model's context window, Copilot starts with Mission
 Control's tools only, for that launch, rather than answering "Prompt is too long" on every turn.
-Before its first turn Mission Control measures the request through Claude Code's own breakdown,
-and when it would not fit, Copilot's console shows a **Connectors off** banner and header chip, and
+Before its first turn Mission Control measures the request through Claude Code's own breakdown.
+On a Claude Code that cannot report one, it uses its documented estimate instead, and connectors
+whose tools that estimate cannot size, or that are still connecting, count as not fitting. When it
+would not fit, Copilot's console shows a **Connectors off** banner and header chip, and
 its Residents page section says **Running with Mission Control's tools only, for this run**, each
 naming the size, the largest connectors and the fix: pin a smaller set under **Residents → Copilot
 → MCP servers**, or turn off `alwaysLoad` in those servers' own configuration, then restart
-Copilot. The banner's **Open Copilot settings** opens that page. The next launch measures the full
-set again. The banner stays for the whole launch, whatever its turns do. A turn a provider still refuses as too long is explained in plain words on every
+Copilot. The banner's **Open Copilot settings** opens that page. A relaunch the same start makes,
+such as after a login recovery, keeps Mission Control's tools only; the next launch, a **Restart**,
+or a restore after Mission Control restarts measures the full set again. The banner stays for the whole launch, whatever its turns do. A turn a provider still refuses as too long is explained in plain words on every
 refusal, on the console beside the message box and in the inbox. Folded to **Peek**, which draws
 neither notice in full, the header carries a chip for each, so a refused turn is never hidden behind
 **Connectors off**. See

@@ -373,7 +373,9 @@ to be counted. Its message says the status was not reported and to launch again,
 When it would not fit:
 
 - **Copilot**, the system resident, starts again with Mission Control's tools only, for that start
-  and every resume of it: no native server, no claude.ai connector and no custom server. On Codex
+  and any relaunch the same start makes, such as after a login recovery: no native server, no
+  claude.ai connector and no custom server. A restore after Mission Control restarts is a new
+  start, measured with the full set again. On Codex
   and Gemini it starts that way from the outset, when the estimate says it fits that way. This is
   tried only when the connectors are what does not fit; a resumed conversation too large on its own
   is refused as it is. Its

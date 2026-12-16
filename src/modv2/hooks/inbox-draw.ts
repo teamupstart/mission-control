@@ -1,7 +1,7 @@
 import { drawNodes, textStyle, type PaneElements } from "../../mod/pane/draw.ts";
 import type { PaneSpan } from "../../mod/pane/roles.ts";
 import type { PaneInput, PaneNode } from "../../mod/pane/types.ts";
-import type { InboxCard } from "./inbox-card.ts";
+import { RUNNING_GLYPH, RUNNING_STILL, type InboxCard } from "./inbox-card.ts";
 import type { LaunchBody, LaunchCard } from "./inbox-launch.ts";
 import type { TranscriptBlock } from "./inbox-transcript.ts";
 import type { InboxNode } from "./inbox-view.ts";
@@ -28,7 +28,9 @@ function workingGlyph(ui: InboxElements, key: string, still: PaneSpan): unknown 
 
 /** A line of spans as one Text, each span its own nested Text in its role's style. */
 function line(ui: InboxElements, key: string, spans: readonly PaneSpan[], wrap: "wrap" | "truncate-end" = "truncate-end"): unknown {
-  return ui.Text({ key, wrap, children: spans.map((part, i) => ui.Text({ key: `${key}:${i}`, ...textStyle(part.role), children: part.text })) });
+  // A running stage's spinner is a still `●` where the surface cannot run a module.
+  const text = (part: PaneSpan): string => (ui.Client || part.text !== RUNNING_GLYPH ? part.text : RUNNING_STILL);
+  return ui.Text({ key, wrap, children: spans.map((part, i) => ui.Text({ key: `${key}:${i}`, ...textStyle(part.role), children: text(part) })) });
 }
 
 /**

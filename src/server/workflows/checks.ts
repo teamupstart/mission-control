@@ -74,6 +74,7 @@ export interface CheckInfrastructureFailure {
 export interface CheckActionRequiredFailure {
   localInspector?: LocalInspectorReview;
   kind: "action_required";
+  inspectorCondition?: "permission" | "allowance" | "snapshot";
   reason: string;
   setup?: boolean;
   review?: CodeRabbitReviewSummary;
@@ -81,6 +82,7 @@ export interface CheckActionRequiredFailure {
 }
 
 export type CheckResult =
+  | { kind: "inspector_wait_persisted" }
   // Internal authorization travels with the exact outcome, outside the serialized payload.
   | { kind: "outcome"; outcome: WorkflowCheckOutcome; canPublish?: () => boolean }
   | CheckInfrastructureFailure

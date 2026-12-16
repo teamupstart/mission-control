@@ -78,6 +78,7 @@ import {
   spentInspectorGateCondition,
   spentInspectorGateStatus,
   inspectorGateSentence,
+  inspectorProgressText,
   localReviewGate,
   submissionRoundLabel,
   submissionStatus,
@@ -2373,4 +2374,12 @@ test("a gate completed on a local review says so and points at the Local Inspect
   // The GitHub path carries no local record, and its sentence is unchanged.
   assert.equal(localReviewGate(base), null);
   assert.doesNotMatch(inspectorGateSentence(base), /Reviewed locally/);
+});
+
+test("Local Inspector distinguishes unavailable cost from free calls and shows the next wake", () => {
+  const progress = { total: 3, reviewed: 2, calls: 5, retries: 1, synthesis: 1, gaps: 1,
+    bytes: 3200, tokenBound: 4500, costUsd: null, retryAt: 30000, elapsedMs: 7500,
+    deadline: 99999, stop: null, complete: false };
+  assert.match(inspectorProgressText(progress), /2 of 3 units reviewed.*Cost unknown.*Next attempt/);
+  assert.match(inspectorProgressText({ ...progress, costUsd: 0 }), /\$0\.00 spent/);
 });

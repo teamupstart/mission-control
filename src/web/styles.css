@@ -2032,6 +2032,20 @@ button.wf-run-version:focus-visible {
    is `margin-right: auto` in a flex row and an uncapped paragraph pushes the action row it is
    explaining off to the far edge. No `margin` of its own: it is a `<p>`, so the rule above
    zeroes it and the identity grid's own 4px gap does the spacing. */
+.wf-inspector-progress {
+  display: grid;
+  gap: 4px;
+  max-width: 66ch;
+  padding-block: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.wf-inspector-progress strong { color: var(--fg); }
+.wf-inspector-progress progress { width: 100%; height: 6px; }
+
 .wf-run-why {
   color: var(--muted);
   font-size: 12px;

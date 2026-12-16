@@ -3,7 +3,7 @@ import { viewBuilder } from "./builder.ts";
 import { addChrome, rowBudget } from "./chrome.ts";
 import { capped, drawRepoGroups, moreLine, partitionByRepo, repoTag, thisRepoName } from "./groups.ts";
 import { nameSpans } from "./names.ts";
-import { stageRail } from "./rail.ts";
+import { stageLines } from "./stages.ts";
 import { span, STATE_GLYPH, type PaneSpan } from "./roles.ts";
 import { clip, formatAge, plain, wrap } from "./text.ts";
 import type { TabRenderer } from "./types.ts";
@@ -65,7 +65,7 @@ export const renderTasksTab: TabRenderer = (_host, props) => {
         const age = role === "running" && item.elapsedMs !== undefined ? formatAge(item.elapsedMs) : formatAge(now - item.changedAt);
         const meta = [other ? repoTag(item) : "", formatCost(item.costUsd), age].filter(Boolean).join(" · ");
         b.row([span(g.glyph, g.role), span(" "), ...nameSpans(item, cols - meta.length - 8)], [span(meta, "meta")]);
-        b.text([span("  "), ...stageRail(item)]);
+        for (const line of stageLines(item, cols)) b.text(line);
         if (item.shaping) b.text([span(`  Shaping (${plain(item.shaping.state)}): ${clip(plain(item.shaping.summary), cols - 20)}`, "meta")]);
         if (role === "ready") for (const line of wrap(resultOf(item), cols - 2)) b.text([span(`  ${line}`)]);
       }

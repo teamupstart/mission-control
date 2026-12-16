@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { TurnOrigin, WorkCycleSummary } from "@shared/types.ts";
+import { isRecoveryNoteText } from "@shared/workflow-recovery-moves.ts";
 
 /**
  * Who typed a given user turn - the one fact the transcript file cannot carry.
@@ -49,6 +50,28 @@ import type { TurnOrigin, WorkCycleSummary } from "@shared/types.ts";
 type InjectionEchoHook = { transcriptPath: string | null; ts?: number };
 type InjectionEchoObserver = (hook?: InjectionEchoHook) => void;
 
+/**
+ * Turn-level delivery evidence identifying the exact transcript occurrence written by a daemon
+ * delivery (used for workflow recovery notes so pre-window exclusion removes only the daemon's
+ * turn even in split >512 KiB windows or when an operator typed identical words before delivery).
+ */
+export interface InjectionTurnEvidence {
+  turnId?: string;
+  transcriptPath?: string;
+  fileId?: string;
+  offset?: number;
+  /** Zero-based index among matching user turns at/after `offset` (accounts for buffered earlier identical sends). */
+  matchIndex?: number;
+  minTs?: number;
+  /** Set when a queued delivery will supply its dispatch-time turn evidence via `recordRecoveryNoteEvidence`. */
+  deferred?: true;
+}
+
+export interface RecordedRecoveryNoteEvidence {
+  fingerprint: string;
+  evidence: InjectionTurnEvidence;
+}
+
 interface RememberedInjection {
   origin: TurnOrigin;
   /** Receipt for one unambiguous prompt echo; never retained after consumption. */
@@ -66,6 +89,14 @@ interface RememberedInjection {
    * retries verbatim - would erase the earlier turn's label and hand it back to the human.
    */
   delivered: boolean;
+  /** Number of confirmed deliveries per origin for this fingerprint (bounds recovery-note exclusion). */
+  deliveredByOrigin: Partial<Record<TurnOrigin, number>>;
+  /** True when this remembered entry is a daemon-authored workflow recovery note. */
+  isRecoveryNote?: boolean;
+  /** Turn-level delivery anchors for workflow recovery notes that identify exact transcript occurrences. */
+  recoveryEvidence?: InjectionTurnEvidence[];
+  /** Count of queued workflow recovery notes awaiting dispatch-time turn evidence. */
+  deferredRecoveryEvidenceCount?: number;
 }
 
 /** Fingerprint -> who typed it, per session. Collision-resistant hashes rather than the payloads themselves:
@@ -406,6 +437,10 @@ function remember(sessionId: string, text: string, origin: TurnOrigin, landed: b
   const key = injectionFingerprint(text);
   const prior = byText.get(key);
   byText.delete(key);
+  const deliveredByOrigin: Partial<Record<TurnOrigin, number>> = { ...prior?.deliveredByOrigin };
+  if (landed) {
+    deliveredByOrigin[origin] = (deliveredByOrigin[origin] ?? 0) + 1;
+  }
   byText.set(key, {
     // A landed delivery owns the label; a mere RESERVATION may not take it. Two senders can
     // put byte-identical text into one session, and a reservation that is later refused would
@@ -419,6 +454,10 @@ function remember(sessionId: string, text: string, origin: TurnOrigin, landed: b
     // Sticky: one confirmed delivery makes the label permanent for every later reservation
     // of the same text, which is what stops a refused retry from erasing it.
     delivered: (prior?.delivered ?? false) || landed,
+    deliveredByOrigin,
+    ...(prior?.isRecoveryNote || (origin === "workflow" && isRecoveryNoteText(text)) ? { isRecoveryNote: true } : {}),
+    ...(prior?.recoveryEvidence ? { recoveryEvidence: prior.recoveryEvidence } : {}),
+    ...(prior?.deferredRecoveryEvidenceCount ? { deferredRecoveryEvidenceCount: prior.deferredRecoveryEvidenceCount } : {}),
   });
   while (byText.size > PER_SESSION) {
     // Spend the ceiling on entries that have nothing left to answer for. An entry with an
@@ -523,9 +562,40 @@ function notifyObserver(sessionId: string, text: string, origin: TurnOrigin): vo
   }
 }
 
+function hasConcreteTurnEvidence(evidence: InjectionTurnEvidence | undefined): evidence is InjectionTurnEvidence {
+  return Boolean(
+    evidence
+    && !evidence.deferred
+    && (evidence.turnId || (evidence.fileId && evidence.offset !== undefined)),
+  );
+}
+
+function attachRecoveryEvidence(
+  entry: RememberedInjection | undefined,
+  origin: TurnOrigin,
+  text: string,
+  evidence?: InjectionTurnEvidence,
+): void {
+  if (!entry || origin !== "workflow" || !isRecoveryNoteText(text) || !evidence) return;
+  entry.isRecoveryNote = true;
+  if (evidence.deferred) {
+    entry.deferredRecoveryEvidenceCount = (entry.deferredRecoveryEvidenceCount ?? 0) + 1;
+    return;
+  }
+  if (!hasConcreteTurnEvidence(evidence)) return;
+  entry.recoveryEvidence ??= [];
+  entry.recoveryEvidence.push(evidence);
+}
+
 /** Remember that `origin` - not the human - typed `text` into this session. */
-export function recordInjection(sessionId: string, text: string, origin: TurnOrigin): void {
+export function recordInjection(
+  sessionId: string,
+  text: string,
+  origin: TurnOrigin,
+  evidence?: InjectionTurnEvidence,
+): void {
   remember(sessionId, text, origin, true);
+  attachRecoveryEvidence(seen.get(sessionId)?.get(injectionFingerprint(text)), origin, text, evidence);
   notifyObserver(sessionId, text, origin);
 }
 
@@ -543,12 +613,17 @@ export function confirmReservedInjection(
   sessionId: string,
   text: string,
   origin: TurnOrigin,
+  evidence?: InjectionTurnEvidence,
 ): void {
   // The one thing it changes about the entry: this send really happened, so the label is now
   // permanent and no later release may take it away. The echo count is deliberately untouched
   // - the reservation already counted it, and by now it may already have been spent.
   const prior = seen.get(sessionId)?.get(injectionFingerprint(text));
-  if (prior) prior.delivered = true;
+  if (prior) {
+    prior.delivered = true;
+    prior.deliveredByOrigin[origin] = (prior.deliveredByOrigin[origin] ?? 0) + 1;
+    attachRecoveryEvidence(prior, origin, text, evidence);
+  }
   // Its automated claim landed too, so no later release of the same text may withdraw it.
   if (AUTOMATED_ORIGINS.has(origin)) {
     const key = injectionFingerprint(text);
@@ -556,6 +631,37 @@ export function confirmReservedInjection(
     if (claim) claim.landed = true;
   }
   notifyObserver(sessionId, text, origin);
+}
+
+/** Record dispatch/acceptance-time turn evidence for a previously queued workflow recovery note. */
+export function recordRecoveryNoteEvidence(
+  sessionId: string,
+  text: string,
+  evidence: InjectionTurnEvidence,
+): void {
+  if (!isRecoveryNoteText(text) || !hasConcreteTurnEvidence(evidence)) return;
+  const entry = seen.get(sessionId)?.get(injectionFingerprint(text));
+  if (!entry) return;
+  entry.isRecoveryNote = true;
+  if (entry.deferredRecoveryEvidenceCount && entry.deferredRecoveryEvidenceCount > 0) {
+    entry.deferredRecoveryEvidenceCount -= 1;
+  }
+  entry.recoveryEvidence ??= [];
+  entry.recoveryEvidence.push(evidence);
+}
+
+/** Drop a queued workflow recovery note's deferred evidence count when rejected before acceptance. */
+export function cancelDeferredRecoveryNoteEvidence(sessionId: string, text: string): void {
+  if (!isRecoveryNoteText(text)) return;
+  const entry = seen.get(sessionId)?.get(injectionFingerprint(text));
+  if (!entry) return;
+  if (entry.deferredRecoveryEvidenceCount && entry.deferredRecoveryEvidenceCount > 0) {
+    entry.deferredRecoveryEvidenceCount -= 1;
+  }
+  const confirmed = entry.deliveredByOrigin.workflow ?? 0;
+  if (confirmed > 0) {
+    entry.deliveredByOrigin.workflow = confirmed - 1;
+  }
 }
 
 /**
@@ -587,6 +693,60 @@ export function claimInjectionEcho(sessionId: string, text: string, hook?: Injec
  *  see `claimInjectionEcho` for why the two readers cannot share one answer. */
 export function originOf(sessionId: string, text: string): TurnOrigin | undefined {
   return seen.get(sessionId)?.get(injectionFingerprint(text))?.origin;
+}
+
+/**
+ * How many times `origin` is known to have delivered (or currently holds an active unconfirmed
+ * reservation for) `text` in this session. Used so pre-window recovery-note exclusion drops only
+ * the delivered recovery note(s) and preserves any verbatim operator repeat of the same words.
+ */
+function deliveredOriginCount(sessionId: string, text: string, origin: TurnOrigin): number {
+  const entry = seen.get(sessionId)?.get(injectionFingerprint(text));
+  if (!entry) return 0;
+  const confirmed = entry.deliveredByOrigin[origin] ?? 0;
+  if (confirmed > 0) return confirmed;
+  return entry.origin === origin && entry.pending > 0 ? entry.pending : 0;
+}
+
+/** Return all turn-level delivery anchors recorded for workflow recovery notes in this session. */
+export function recoveryNoteEvidenceFor(sessionId: string): RecordedRecoveryNoteEvidence[] {
+  const byText = seen.get(sessionId);
+  if (!byText) return [];
+  const out: RecordedRecoveryNoteEvidence[] = [];
+  for (const [fingerprint, entry] of byText) {
+    if (!entry.isRecoveryNote || !entry.recoveryEvidence?.length) continue;
+    for (const evidence of entry.recoveryEvidence) {
+      out.push({ fingerprint, evidence });
+    }
+  }
+  return out;
+}
+
+/**
+ * Count of daemon-delivered workflow recovery notes for `text` that lack turn-level delivery
+ * evidence (legacy callers and non-Gemini harnesses without turn-level recovery provenance).
+ */
+export function unanchoredWorkflowRecoveryCount(sessionId: string, text: string): number {
+  const entry = seen.get(sessionId)?.get(injectionFingerprint(text));
+  if (!entry || !entry.isRecoveryNote) return 0;
+  const total = deliveredOriginCount(sessionId, text, "workflow");
+  const anchored = (entry.recoveryEvidence?.length ?? 0) + (entry.deferredRecoveryEvidenceCount ?? 0);
+  return Math.max(0, total - anchored);
+}
+
+/** Total number of unanchored daemon-delivered workflow recovery notes remembered for this session. */
+export function totalUnanchoredWorkflowRecoveryNotes(sessionId: string): number {
+  const byText = seen.get(sessionId);
+  if (!byText) return 0;
+  let total = 0;
+  for (const entry of byText.values()) {
+    if (!entry.isRecoveryNote) continue;
+    const confirmed = entry.deliveredByOrigin.workflow ?? 0;
+    const count = confirmed > 0 ? confirmed : (entry.origin === "workflow" && entry.pending > 0 ? entry.pending : 0);
+    const anchored = (entry.recoveryEvidence?.length ?? 0) + (entry.deferredRecoveryEvidenceCount ?? 0);
+    total += Math.max(0, count - anchored);
+  }
+  return total;
 }
 
 // ---- the human's own follow-ups, expected back from the prompt hook ----

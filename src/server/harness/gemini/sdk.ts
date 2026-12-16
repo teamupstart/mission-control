@@ -8,6 +8,7 @@ import { agyBilling, type AgyBilling } from "./pricing.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
 import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
 import { injectionFingerprint } from "../../injections.ts";
+import { transcriptSnapshot } from "../../transcript-boundary.ts";
 import { OPERATOR_INPUT_TOOLS } from "../../ask-channel-prompt.ts";
 import { AGY_UPDATE_COMMAND } from "../../agy/version.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
@@ -22,6 +23,7 @@ import type {
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
+  SdkTurnLifecycle,
   SdkUsage,
   SessionRequest,
   SessionRequestAnswer,
@@ -424,6 +426,8 @@ interface PendingAsk {
 interface ActiveTurn {
   sessionId: string;
   accepted: boolean;
+  /** True only once agy positively accepted or answered this turn (not a pre-accept failure). */
+  delivered: boolean;
   /** Set by `interrupt`: an ask still in transit for this turn is answered `cancelled`. */
   cancelling: boolean;
   accept(delivered?: boolean): void;
@@ -442,6 +446,14 @@ interface ActiveTurn {
   chunks?: string[];
   /** Called once when the turn ends, after its `turn_done`. */
   done?: (response: AcpPromptResponse | null, failure: GeminiFailure | null) => void;
+  /** Caller-provided boundary hooks for durable single-turn transcript attribution. */
+  lifecycle?: SdkTurnLifecycle;
+}
+
+interface QueuedGeminiTurn {
+  blocks: AcpContentBlock[];
+  fingerprint: string | null;
+  lifecycle?: SdkTurnLifecycle;
 }
 
 interface LaunchConfig {
@@ -579,7 +591,12 @@ class GeminiSdkSession implements SdkSessionHandle {
   private readonly out = new EventStream();
   private readonly pending = new Map<string, PendingAsk>();
   /** Turns accepted while another was running, oldest first. Each owes one `turn_done`. */
-  private readonly queue: AcpContentBlock[][] = [];
+  private readonly queue: QueuedGeminiTurn[] = [];
+  /** Per ACP session, FIFO dispatch count and initial transcript baseline per prompt fingerprint. */
+  private readonly dispatchedBySession = new Map<
+    string,
+    Map<string, { count: number; firstOffset: number | null; firstFileId: string | null }>
+  >();
   private readonly tools = new Map<string, {
     title: string;
     kind: AcpToolKind | undefined;
@@ -999,8 +1016,9 @@ class GeminiSdkSession implements SdkSessionHandle {
 
   /** Turn one, awaited to its acceptance so a refused intent fails the launch. */
   async seed(prompt: string): Promise<void> {
-    await this.startTurn([{ type: "text", text: prompt }], false);
-    this.acceptedPromptFingerprint = injectionFingerprint(prompt);
+    const fingerprint = injectionFingerprint(prompt);
+    await this.startTurn([{ type: "text", text: prompt }], false, undefined, undefined, fingerprint);
+    this.acceptedPromptFingerprint = fingerprint;
   }
 
   // ---- delivery ------------------------------------------------------------------------
@@ -1017,11 +1035,12 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.requireSession();
     const blocks = await this.blocks(turn);
     this.requireSession();
+    const fingerprint = turn.text ? injectionFingerprint(turn.text) : null;
     if (this.busyForTurn()) {
-      this.queue.push(blocks);
+      this.queue.push({ blocks, fingerprint, lifecycle: turn.turnLifecycle });
       return "queued";
     }
-    await this.startTurn(blocks, false);
+    await this.startTurn(blocks, false, undefined, turn.turnLifecycle, fingerprint);
     return "started";
   }
 
@@ -1031,7 +1050,8 @@ class GeminiSdkSession implements SdkSessionHandle {
     if (this.busyForTurn()) return null;
     const blocks = await this.blocks(turn);
     if (this.busyForTurn()) return null;
-    await this.startTurn(blocks, false);
+    const fingerprint = turn.text ? injectionFingerprint(turn.text) : null;
+    await this.startTurn(blocks, false, undefined, turn.turnLifecycle, fingerprint);
     return "started";
   }
 
@@ -1061,7 +1081,13 @@ class GeminiSdkSession implements SdkSessionHandle {
    * retry backstop takes it from there. A QUEUED turn was already acknowledged as `queued`, so
    * every way it can end is a `turn_done`.
    */
-  private startTurn(blocks: AcpContentBlock[], queued: boolean, read?: Pick<ActiveTurn, "chunks" | "done">): Promise<void> {
+  private startTurn(
+    blocks: AcpContentBlock[],
+    queued: boolean,
+    read?: Pick<ActiveTurn, "chunks" | "done">,
+    lifecycle?: SdkTurnLifecycle,
+    fingerprint: string | null = null,
+  ): Promise<void> {
     const sessionId = this.requireSession();
     let resolveAccepted!: () => void;
     let rejectAccepted!: (err: Error) => void;
@@ -1071,9 +1097,38 @@ class GeminiSdkSession implements SdkSessionHandle {
     });
     const standing = this.pendingStandingInstructions;
     const prompt: AcpContentBlock[] = standing ? [{ type: "text", text: standing }, ...blocks] : blocks;
+    const sessionCounts = this.dispatchedBySession.get(sessionId)
+      ?? new Map<string, { count: number; firstOffset: number | null; firstFileId: string | null }>();
+    if (!this.dispatchedBySession.has(sessionId)) this.dispatchedBySession.set(sessionId, sessionCounts);
+    const existing = fingerprint ? sessionCounts.get(fingerprint) : undefined;
+    let priorSameFingerprint = 0;
+    let priorStartOffset: number | null = null;
+    let priorStartFileId: string | null = null;
+    if (fingerprint) {
+      if (existing) {
+        priorSameFingerprint = existing.count;
+        priorStartOffset = existing.firstOffset;
+        priorStartFileId = existing.firstFileId;
+      } else {
+        const transcript = agyTranscriptPath(sessionId);
+        const snap = transcriptSnapshot(transcript);
+        priorStartOffset = snap ? snap.size : (existsSync(transcript) ? null : 0);
+        priorStartFileId = snap?.fileId ?? null;
+      }
+    }
+    const decrementCount = (): void => {
+      if (!counted || !fingerprint) return;
+      counted = false;
+      const entry = sessionCounts.get(fingerprint);
+      if (!entry) return;
+      if (entry.count > 1) entry.count -= 1;
+      else sessionCounts.delete(fingerprint);
+    };
+    let counted = false;
     const active: ActiveTurn = {
       sessionId,
       accepted: false,
+      delivered: false,
       cancelling: false,
       modelId: this.modelId,
       billing: this.config.billing,
@@ -1082,16 +1137,36 @@ class GeminiSdkSession implements SdkSessionHandle {
       asked: new Set(),
       autoApproved: [],
       ...read,
+      lifecycle,
       accept: (delivered = true) => {
         if (active.accepted) return;
         if (standing && delivered && this.sessionId === sessionId) this.pendingStandingInstructions = "";
         active.accepted = true;
+        active.delivered = delivered;
+        if (!delivered) decrementCount();
+        if (delivered) {
+          try {
+            lifecycle?.onSettled?.("accepted", true);
+          } catch {
+            // Best-effort turn attribution must never interfere with turn acceptance.
+          }
+        }
         resolveAccepted();
       },
     };
     this.turn = active;
     this.activity = null;
     this.publish("working");
+    if (fingerprint) {
+      if (existing) existing.count += 1;
+      else sessionCounts.set(fingerprint, { count: 1, firstOffset: priorStartOffset, firstFileId: priorStartFileId });
+      counted = true;
+    }
+    try {
+      lifecycle?.beforeStart?.({ priorSameFingerprint, priorStartOffset, priorStartFileId });
+    } catch {
+      // Best-effort boundary capture must never block prompt delivery.
+    }
     this.client
       .request<AcpPromptResponse>(ACP_METHODS.sessionPrompt, { sessionId, prompt })
       .then(
@@ -1105,6 +1180,7 @@ class GeminiSdkSession implements SdkSessionHandle {
           // card and the inbox on every refusal, rather than only failing the one send.
           const overflow = isPromptOverflow(failure.message);
           if (!active.accepted && !queued && failure.kind !== "capacity" && !overflow && this.turn === active) {
+            decrementCount();
             this.turn = null;
             rejectAccepted(new Error(failureSentence(failure), { cause: err }));
             // A message sent while this one was still unaccepted was acknowledged as `queued`;
@@ -1161,6 +1237,11 @@ class GeminiSdkSession implements SdkSessionHandle {
         ?? notice;
     }
     active.done?.(response, failure);
+    try {
+      active.lifecycle?.onSettled?.("finished", active.delivered);
+    } catch {
+      // Best-effort turn attribution must never block queue draining.
+    }
     this.drain();
   }
 
@@ -1188,7 +1269,7 @@ class GeminiSdkSession implements SdkSessionHandle {
       return;
     }
     // Acknowledged as `queued` already; its end is reported as a `turn_done` either way.
-    void this.startTurn(next, true).catch(() => {});
+    void this.startTurn(next.blocks, true, undefined, next.lifecycle, next.fingerprint).catch(() => {});
   }
 
   // ---- controls ------------------------------------------------------------------------
@@ -1987,6 +2068,7 @@ function failureSentence(failure: GeminiFailure): string {
 export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSpec {
   return {
     answersRequests: true,
+    confirmStartedTranscriptTurn: true,
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // A Resident's pinned set (`mcpSelection`, mechanism `agy-gemini-dir`). Only the pinned
       // form: there is no measured way to start a resident on all of agy's native sources.

@@ -66,14 +66,16 @@ import { featureEnabled } from "./feature-flags/index.ts";
 import { detachedResidentTurn, getResidentRun, recoverEndedResidentTurns, residentMove, residentTurnBinding, retainStaleResidentTurn, RESIDENT_OPENING_PREFIX, RESIDENT_REQUEST_PREFIX } from "./residents/store.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
 import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
-import { WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
+import { isRecoveryNoteText, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
 import {
+  cancelDeferredRecoveryNoteEvidence,
   confirmHumanEcho,
   expectHumanEcho,
   markHumanEchoCaptured,
   notePersonDelivery,
   confirmReservedInjection,
+  recordRecoveryNoteEvidence,
   releaseHumanEcho,
   releaseInjection,
   reserveInjection,
@@ -81,10 +83,12 @@ import {
   PersonAttributionError,
   withdrawPersonDelivery,
   type HumanEchoTicket,
+  type InjectionTurnEvidence,
   type PersonDelivery,
   injectionFingerprint,
 } from "./injections.ts";
 import { unref } from "./util/timers.ts";
+import { countMatchingUserTurnsBetween } from "./workflows/context.ts";
 
 const DEFAULT_IDLE_SETTLE_MS = 1_500;
 /** How long, and how many, recalled spoken rows can still be sent back as voice requests. */
@@ -1613,9 +1617,108 @@ export class PendingTurnManager {
       const send = steer ? this.sdk.send.bind(this.sdk) : this.sdk.sendWhenIdle.bind(this.sdk);
       let callerIdentity: string | null = null;
       const input: SdkTurn = { text: turn.text };
+      const sdkCaps = sdkFor(session.agent);
+      const trackGeminiRecoveryProvenance = author === "workflow"
+        && isRecoveryNoteText(turn.text)
+        && sdkCaps?.confirmStartedTranscriptTurn === true;
+      let recoveryDispatchEvidence: InjectionTurnEvidence | undefined;
+      let recoveryAcceptanceEvidence: InjectionTurnEvidence | undefined;
+      let recoveryDelivered = false;
+      let recoveryEvidenceRecorded = false;
+      let recoveryLifecycleArmed = false;
+      const snapshotRecoveryBoundary = (target: Session): InjectionTurnEvidence | undefined => {
+        try {
+          const located = this.deps.messagesFor(target);
+          const snap = located?.read.snapshot?.(located.path);
+          if (!located || !snap?.fileId) return undefined;
+          return {
+            transcriptPath: located.path,
+            fileId: snap.fileId,
+            offset: snap.size,
+            minTs: Math.floor(this.deps.now() / 1000) * 1000,
+          };
+        } catch {
+          return undefined;
+        }
+      };
       // Spoken handoffs reserve their own native message identity at the guarded write.
-      if (turn.operatorSessionId === session.id && turn.spokenWords === undefined && sdkFor(session.agent)?.clientMessageIds) {
+      if (turn.operatorSessionId === session.id && turn.spokenWords === undefined && sdkCaps?.clientMessageIds) {
         input.clientMessageId = turn.id;
+      } else if (trackGeminiRecoveryProvenance) {
+        recoveryLifecycleArmed = true;
+        input.turnLifecycle = {
+          beforeStart: (meta) => {
+            const live = this.registry.getSession(session.id);
+            if (!live) return;
+            const boundary = snapshotRecoveryBoundary(live);
+            if (!boundary || !boundary.fileId || boundary.offset === undefined) {
+              recoveryDispatchEvidence = undefined;
+              return;
+            }
+            const priorSameFingerprint = typeof meta?.priorSameFingerprint === "number" && meta.priorSameFingerprint > 0
+              ? meta.priorSameFingerprint
+              : 0;
+            if (priorSameFingerprint === 0) {
+              recoveryDispatchEvidence = { ...boundary, matchIndex: 0 };
+              return;
+            }
+            const located = this.deps.messagesFor(live);
+            const fp = injectionFingerprint(turn.text);
+            if (
+              located
+              && meta?.priorStartFileId === boundary.fileId
+              && typeof meta.priorStartOffset === "number"
+              && meta.priorStartOffset >= 0
+              && meta.priorStartOffset <= boundary.offset
+            ) {
+              const counted = countMatchingUserTurnsBetween(
+                located,
+                meta.priorStartOffset,
+                boundary.offset,
+                fp,
+                boundary.fileId,
+                { targetCount: priorSameFingerprint, maxPages: 2, maxBytes: 1024 * 1024 },
+              );
+              if (counted?.status === "complete") {
+                recoveryDispatchEvidence = {
+                  ...boundary,
+                  matchIndex: Math.max(0, priorSameFingerprint - counted.count),
+                };
+                return;
+              }
+              if (counted?.status === "budget_exceeded") {
+                recoveryDispatchEvidence = {
+                  ...boundary,
+                  offset: counted.endOffset,
+                  matchIndex: Math.max(0, priorSameFingerprint - counted.count),
+                };
+                return;
+              }
+              recoveryDispatchEvidence = {
+                ...boundary,
+                offset: meta.priorStartOffset,
+                matchIndex: priorSameFingerprint,
+              };
+              return;
+            }
+            recoveryDispatchEvidence = { ...boundary, matchIndex: priorSameFingerprint };
+          },
+          onSettled: (phase, delivered) => {
+            if (phase === "finished" && delivered === false) {
+              recoveryDispatchEvidence = undefined;
+              if (recoveryDelivered && !recoveryEvidenceRecorded) {
+                cancelDeferredRecoveryNoteEvidence(session.id, turn.text);
+                recoveryEvidenceRecorded = true;
+              }
+              return;
+            }
+            if (!recoveryDispatchEvidence || recoveryEvidenceRecorded) return;
+            if (recoveryDelivered) {
+              recordRecoveryNoteEvidence(session.id, turn.text, recoveryDispatchEvidence);
+              recoveryEvidenceRecorded = true;
+            }
+          },
+        };
       }
       const accepted = await send(session.id, input, () => {
         if (this.staleConversation(session.id, turn)) return spokenRefusal = CONVERSATION_ENDED;
@@ -1627,6 +1730,9 @@ export class PendingTurnManager {
           if (spokenRefusal) return spokenRefusal;
           callerIdentity = this.operatorCallerIdentity(current, turn);
           handoff.acceptanceBoundaryCrossed = true;
+          if (trackGeminiRecoveryProvenance) {
+            recoveryAcceptanceEvidence = snapshotRecoveryBoundary(current);
+          }
           // Registered at the acceptance guard, which runs inside the supervisor's serialized
           // boundary immediately before the driver is handed the turn. Earlier, the row could
           // wait behind another operation long enough for its turn stamp to be stale, and a
@@ -1706,7 +1812,26 @@ export class PendingTurnManager {
           });
         }
         const reservationId = outboxSend.kind === "spoken" ? outboxSend.reservationId : null;
-        const publish = this.deliveryConfirmation(session.id, turn, generation, transition);
+        let resolvedRecoveryEvidence: InjectionTurnEvidence | undefined;
+        if (trackGeminiRecoveryProvenance) {
+          if (recoveryDispatchEvidence) {
+            resolvedRecoveryEvidence = recoveryDispatchEvidence;
+            recoveryEvidenceRecorded = true;
+          } else if (recoveryLifecycleArmed && accepted === "steered") {
+            resolvedRecoveryEvidence = { deferred: true };
+          } else if (recoveryAcceptanceEvidence) {
+            resolvedRecoveryEvidence = recoveryAcceptanceEvidence;
+            recoveryEvidenceRecorded = true;
+          }
+        }
+        recoveryDelivered = true;
+        const publish = this.deliveryConfirmation(
+          session.id,
+          turn,
+          generation,
+          transition,
+          resolvedRecoveryEvidence,
+        );
         const retirement = this.retireDelivered(session.id, turn, reservationId, callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
         if (retirement === "stale" && reservationId !== null) return;
         // Accepted into the running turn is not read: the agent takes it at its next step
@@ -2144,7 +2269,12 @@ export class PendingTurnManager {
       activityObservedAt: candidate.pickupObservedAt,
     });
     this.pickup.delete(turn.noteKey);
-    const publish = this.deliveryConfirmation(sessionId, turn, candidate.generation, candidate.transition);
+    const publish = this.deliveryConfirmation(
+      sessionId,
+      turn,
+      candidate.generation,
+      candidate.transition,
+    );
     this.retireDelivered(sessionId, turn, candidate.spokenReservationId, candidate.callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
     if (turn.spokenWords === undefined) publish();
     this.registry.refreshPendingTurns(turn.noteKey);
@@ -2214,10 +2344,10 @@ export class PendingTurnManager {
   }
 
   private deliveryConfirmation(sessionId: string, turn: PendingTurn & { operatorWords?: string }, generation: number,
-    transition: ConversationTransition | undefined): () => void {
+    transition: ConversationTransition | undefined, recoveryEvidence?: InjectionTurnEvidence): () => void {
     return () => {
       if (transition && this.registry.getSession(sessionId)) this.conversation.delivered(transition);
-      this.journalDelivered(sessionId, turn, generation);
+      this.journalDelivered(sessionId, turn, generation, recoveryEvidence);
     };
   }
 
@@ -2244,7 +2374,12 @@ export class PendingTurnManager {
    * reason stated once on `prompt-journal.ts`, and the emit runs listeners that the
    * Registry's own contract already forbids from throwing.
    */
-  private journalDelivered(sessionId: string, turn: PendingTurn & { operatorWords?: string }, generation: number): void {
+  private journalDelivered(
+    sessionId: string,
+    turn: PendingTurn & { operatorWords?: string },
+    generation: number,
+    recoveryEvidence?: InjectionTurnEvidence,
+  ): void {
     const now = this.deps.now();
     // No try/catch: `journalScoutPrompt` cannot throw, and the reason is stated once on
     // `prompt-journal.ts` rather than re-argued at each of its callers. A local guard here
@@ -2255,7 +2390,7 @@ export class PendingTurnManager {
     // `announceTurn` reserved it before the send, so this confirms that one entry: recording it
     // again would owe a second echo for one delivery and swallow the operator's next identical turn.
     const author = daemonAuthorOf(turn);
-    if (author) confirmReservedInjection(sessionId, turn.text, author);
+    if (author) confirmReservedInjection(sessionId, turn.text, author, recoveryEvidence);
     else journalScoutPrompt(this.registry, sessionId, turn.operatorWords ?? turn.spokenWords ?? turn.text, "human", turn.id, now);
     this.registry.turnDelivered({
       sessionId, turnId: turn.id, deliveredAt: now,

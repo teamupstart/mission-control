@@ -88,7 +88,7 @@ export function verifiedPrefixDigest(fd: number, offset: number, identity: strin
 
 /** Keep only the requested page and a digest per block the parser actually read. */
 export async function readFrozenTranscriptPrefix<T>(
-  path: string, offset: number, expectedFile: string, parse: (view: TranscriptByteView) => T,
+  path: string, offset: number, expectedFile: string, parse: (view: TranscriptByteView) => T | Promise<T>,
 ) {
   let source: FileHandle;
   try { source = await open(path, sourceFlags); }
@@ -112,13 +112,13 @@ export async function readFrozenTranscriptPrefix<T>(
     const metadata = { size: offset, fileId: expectedFile, birthtimeMs: Number(stat.birthtimeNs) / 1e6 };
     if (first.length === offset) {
       return { proof: prefixHash(expectedFile, offset).update(first).digest("hex"),
-        value: parse({ ...metadata, read: (start, end) => first.subarray(start, end) }) };
+        value: await parse({ ...metadata, read: (start, end) => first.subarray(start, end) }) };
     }
 
     const scratch = Buffer.allocUnsafe(chunkBytes);
     const parsed = new Map<number, string>();
     let changed: string | undefined;
-    const value = parse({ ...metadata, read(start, end) {
+    const value = await parse({ ...metadata, read(start, end) {
       const limit = Math.min(end, offset);
       const result = Buffer.allocUnsafe(Math.max(0, limit - start));
       for (let at = start; at < limit;) {

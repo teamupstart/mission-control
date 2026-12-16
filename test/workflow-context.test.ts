@@ -1695,3 +1695,1587 @@ test("a committed .coderabbit.config.ts alone is captured as the committed CodeR
   assert.equal(snapshot.enabled, true);
   assert.equal(snapshot.committed, true);
 });
+
+test("boundedWorkflowTranscript drops empty tool-only turns and enforces the 100-turn schema cap", () => {
+  const toolOnly = Array.from({ length: 75 }, (_, i) => ({
+    id: `tool-${i}`,
+    role: "assistant" as const,
+    text: i % 2 === 0 ? "" : "   ",
+    tools: [{ name: "run_command" }],
+    ts: i + 1,
+  }));
+  const prose = Array.from({ length: 120 }, (_, i) => ({
+    id: `prose-${i}`,
+    role: (i === 0 ? "user" : "assistant") as "user" | "assistant",
+    text: `substantive-${i}`,
+    tools: [],
+    ts: 1000 + i,
+  }));
+  const bounded = boundedWorkflowTranscript([...toolOnly, ...prose]);
+  assert.equal(bounded.transcript.length, 100);
+  assert.equal(bounded.truncated, true);
+  assert.ok(bounded.omittedHeadBytes > 0);
+  assert.ok(bounded.transcript.every((turn) => turn.content.trim().length > 0));
+  assert.equal(bounded.transcript[0]?.content, "substantive-20");
+  assert.equal(bounded.transcript.at(-1)?.content, "substantive-119");
+
+  // When only tool-only turns are dropped and substantive turns all fit, transcript is not truncated.
+  const onlyToolsAndFewProse = boundedWorkflowTranscript([
+    ...toolOnly,
+    { id: "p0", role: "user", text: "goal", tools: [], ts: 1 },
+    { id: "p1", role: "assistant", text: "done", tools: [], ts: 2 },
+  ]);
+  assert.equal(onlyToolsAndFewProse.truncated, false);
+  assert.equal(onlyToolsAndFewProse.omittedHeadBytes, 0);
+  assert.deepEqual(onlyToolsAndFewProse.transcript.map((t) => t.content), ["goal", "done"]);
+});
+
+test("readWorkflowContextRaw stays within <=100 entries for <512 KiB >100-turn transcripts across all harnesses", async () => {
+  const makeGeminiStep = (step: number, role: "user" | "assistant", text: string, tool?: string) => JSON.stringify({
+    step_index: step,
+    type: role === "user" ? "USER_INPUT" : "PLANNER_RESPONSE",
+    status: "DONE",
+    created_at: new Date(1_700_000_000_000 + step * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"),
+    content: role === "user" ? `<USER_REQUEST>\n${text}\n</USER_REQUEST>` : text,
+    ...(tool ? { tool_calls: [{ name: tool, args: { path: JSON.stringify("src/app.ts") } }] } : {}),
+  });
+
+  // 1) Exact blocked Gemini shape: 109 steps (<512 KiB), 72 tool-only + 37 prose.
+  const geminiLines: string[] = [makeGeminiStep(0, "user", "Fix hibernated backlog search")];
+  for (let i = 1; i <= 108; i++) {
+    if (i % 3 === 0) geminiLines.push(makeGeminiStep(i, "assistant", `Gemini prose turn ${i}`));
+    else geminiLines.push(makeGeminiStep(i, "assistant", "", "run_command"));
+  }
+  const geminiPath = join(home, "blocked-gemini-109.jsonl");
+  const geminiBody = geminiLines.join("\n") + "\n";
+  assert.ok(Buffer.byteLength(geminiBody) < 512 * 1024);
+  writeFileSync(geminiPath, geminiBody);
+
+  // 2) Prose-heavy >100-turn <512 KiB fixtures across Claude, Codex, Pi, and Gemini.
+  const claudePath = join(home, "small-claude-115.jsonl");
+  writeFileSync(
+    claudePath,
+    Array.from({ length: 115 }, (_, i) => JSON.stringify({
+      type: i === 0 ? "user" : "assistant",
+      uuid: `c-${i}`,
+      timestamp: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+      message: {
+        role: i === 0 ? "user" : "assistant",
+        content: i % 5 === 1 ? [{ type: "tool_use", name: "Bash", input: { command: "ls" } }] : [{ type: "text", text: `claude-${i}` }],
+      },
+    })).join("\n") + "\n",
+  );
+
+  const codexPath = join(home, "small-codex-115.jsonl");
+  writeFileSync(
+    codexPath,
+    [
+      JSON.stringify({ timestamp: new Date(1_700_000_000_000).toISOString(), type: "session_meta", payload: { id: "codex-115", cwd: checkout } }),
+      ...Array.from({ length: 115 }, (_, i) => JSON.stringify({
+        timestamp: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+        type: "event_msg",
+        payload: { type: i === 0 ? "user_message" : "agent_message", message: `codex-${i}` },
+      })),
+    ].join("\n") + "\n",
+  );
+
+  const piPath = join(home, "small-pi-115.jsonl");
+  writeFileSync(
+    piPath,
+    [
+      JSON.stringify({ type: "session", id: "pi-115", cwd: checkout, timestamp: new Date(1_700_000_000_000).toISOString() }),
+      ...Array.from({ length: 115 }, (_, i) => JSON.stringify({
+        type: "message",
+        id: `p-${i}`,
+        parentId: i === 0 ? null : `p-${i - 1}`,
+        timestamp: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+        message: { role: i === 0 ? "user" : "assistant", content: [{ type: "text", text: `pi-${i}` }] },
+      })),
+    ].join("\n") + "\n",
+  );
+
+  const cases = [
+    { agent: "gemini" as const, id: "sdk:gem-109", agentSessionId: "gem-109", path: geminiPath, expectLen: 37, expectTruncated: false, expectMiddle: false, first: "Fix hibernated backlog search", last: "Gemini prose turn 108" },
+    { agent: "claude" as const, id: "sdk:claude-115", agentSessionId: "claude-115", path: claudePath, expectLen: 80, expectTruncated: true, expectMiddle: true, first: "claude-0", last: "claude-114" },
+    { agent: "codex" as const, id: "sdk:codex-115", agentSessionId: "codex-115", path: codexPath, expectLen: 80, expectTruncated: true, expectMiddle: true, first: "codex-0", last: "codex-114" },
+    { agent: "pi" as const, id: "sdk:pi-115", agentSessionId: "pi-115", path: piPath, expectLen: 80, expectTruncated: true, expectMiddle: true, first: "pi-0", last: "pi-114" },
+  ];
+
+  for (const c of cases) {
+    const registry = new Registry();
+    registry.registerSdkSession({
+      id: c.id,
+      agent: c.agent,
+      name: c.id,
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(c.id, {
+      kind: "bound",
+      agentSessionId: c.agentSessionId,
+      transcriptPath: c.path,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(c.id)!;
+    const binding = { id: `binding-${c.id}`, sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+    const captured = await readWorkflowContextRaw(registry, binding);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.equal(parsed.evidence.transcript.length, c.expectLen, `${c.agent} transcript length`);
+    assert.ok(parsed.evidence.transcript.every((turn) => turn.content.trim().length > 0), `${c.agent} must retain only substantive turns`);
+    assert.equal(parsed.evidence.transcriptTruncated, c.expectTruncated, `${c.agent} transcriptTruncated`);
+    assert.equal(parsed.evidence.transcriptMiddleOmitted, c.expectMiddle, `${c.agent} transcriptMiddleOmitted`);
+    assert.equal(parsed.evidence.transcript[0]?.content, c.first, `${c.agent} first turn`);
+    assert.equal(parsed.evidence.transcript.at(-1)?.content, c.last, `${c.agent} last turn`);
+  }
+});
+
+test("attributed workflow packets and recovery notes are excluded before counting 12 opening + 68 recent window slots in capture and live intent", async () => {
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections, recordInjection } = await import("../src/server/injections.ts");
+  const checkout = join(home, "window-wf-slot-repo");
+  seedGitRepo(checkout);
+  const transcriptPath = join(home, "window-wf-slot-gemini.jsonl");
+  const baseTs = 1_797_358_757_000;
+  const iso = (i: number) => new Date(baseTs + i * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const packet1 = "Workflow review failed round 1. Fix it.";
+  const packet2 = "Workflow review failed round 2. Fix it.";
+  const recoveryNote = recoveryNoteText(
+    { runId: "run-wf-slots", round: 8, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+  const operatorReply = "Keep this operator reply at recent slot 1";
+
+  const lines: string[] = [];
+  let step = 0;
+  // 12 opening turns (step-0..step-11)
+  lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: "<USER_REQUEST>\nOpening ask\n</USER_REQUEST>" }));
+  step += 1;
+  for (; step < 12; step++) {
+    lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Opening reply ${step}` }));
+  }
+  // 1 middle turn to be elided (step-12)
+  lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: "Elided middle turn" }));
+  step += 1;
+  // Genuine operator reply at slot 1 of the 68 recent non-workflow turns (step-13)
+  const replyStep = step;
+  lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: `<USER_REQUEST>\n${operatorReply}\n</USER_REQUEST>` }));
+  step += 1;
+  // 67 remaining non-workflow turns PLUS 2 attributed workflow packets AND 1 unreceipted recovery note interleaved among them.
+  let wfStep1 = -1;
+  let wfStep2 = -1;
+  for (let recentIdx = 0; recentIdx < 67; recentIdx++) {
+    if (recentIdx === 20) {
+      wfStep1 = step;
+      lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: `<USER_REQUEST>\n${packet1}\n</USER_REQUEST>` }));
+      step += 1;
+    }
+    if (recentIdx === 35) {
+      lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }));
+      step += 1;
+    }
+    if (recentIdx === 50) {
+      wfStep2 = step;
+      lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: `<USER_REQUEST>\n${packet2}\n</USER_REQUEST>` }));
+      step += 1;
+    }
+    lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Recent turn ${recentIdx}` }));
+    step += 1;
+  }
+  writeFileSync(transcriptPath, lines.join("\n") + "\n");
+
+  const registry = new Registry();
+  registry.registerSdkSession({
+    id: "sdk:gem-wf-slots",
+    agent: "gemini",
+    name: "gem-wf-slots",
+    cwd: checkout,
+    gitRoot: checkout,
+    repoRoot: checkout,
+  });
+  registry.applyDriverEvent("sdk:gem-wf-slots", {
+    kind: "bound",
+    agentSessionId: "gem-wf-slots",
+    transcriptPath,
+    modelId: null,
+    pid: null,
+  });
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const { readWorkflowIntentSnapshot } = await import("../src/server/workflows/context.ts");
+  const session = registry.getSession("sdk:gem-wf-slots")!;
+  const fileId = sessionMessages(session)!.read.snapshot!(transcriptPath)!.fileId;
+  const binding = { id: "binding-gem-wf-slots", sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+  const deliveries = [
+    {
+      payload: packet1,
+      transcriptAnchor: null,
+      transcriptPath,
+      turn: { id: `step-${wfStep1}`, ts: baseTs + wfStep1 * 1000, fileId },
+    },
+    {
+      payload: packet2,
+      transcriptAnchor: null,
+      transcriptPath,
+      turn: { id: `step-${wfStep2}`, ts: baseTs + wfStep2 * 1000, fileId },
+    },
+  ];
+  recordInjection(session.id, recoveryNote, "workflow");
+  try {
+    // Live intent windowing must exclude both workflow packets and the recovery note before counting 68 recent slots.
+    const intent = readWorkflowIntentSnapshot(registry, binding, deliveries)!;
+    assert.deepEqual(
+      intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-0", `step-${replyStep}`],
+      "live intent must keep the operator reply at recent slot 1 and exclude workflow packets and recovery notes",
+    );
+
+    // Frozen capture windowing must keep all 80 non-workflow slots (12 head + 68 tail) including the operator reply.
+    const captured = await readWorkflowContextRaw(registry, binding, [], deliveries);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.equal(parsed.evidence.transcript.length, 80, "12 opening + 68 recent non-workflow turns");
+    assert.equal(parsed.evidence.transcriptTruncated, true);
+    assert.equal(parsed.evidence.transcriptMiddleOmitted, true);
+    assert.ok(
+      parsed.evidence.transcript.some((t) => t.role === "user" && t.content === operatorReply),
+      "frozen capture must preserve the operator reply instead of letting workflow packets or recovery notes consume its slot",
+    );
+    assert.ok(
+      !parsed.evidence.transcript.some((t) => t.content === packet1 || t.content === packet2 || t.content === recoveryNote),
+      "frozen capture must exclude both attributed workflow packets and the delivered recovery note",
+    );
+  } finally {
+    forgetInjections(session.id);
+  }
+});
+
+test("coexisting delivered recovery note and verbatim operator repeat exclude only the delivered note in live intent and frozen capture", async () => {
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections, recordInjection } = await import("../src/server/injections.ts");
+  const { readWorkflowIntentSnapshot } = await import("../src/server/workflows/context.ts");
+  const checkout = join(home, "recovery-repeat-repo");
+  seedGitRepo(checkout);
+  const transcriptPath = join(home, "recovery-repeat-gemini.jsonl");
+  const baseTs = 1_797_358_757_000;
+  const iso = (i: number) => new Date(baseTs + i * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const recoveryNote = recoveryNoteText(
+    { runId: "run-recovery-repeat", round: 10, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+
+  // Opening ask (step-0), delivered recovery note (step-1), assistant response (step-2),
+  // and a genuine verbatim operator repeat of the exact recovery-note words (step-3).
+  writeFileSync(
+    transcriptPath,
+    [
+      JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", created_at: iso(0), content: "<USER_REQUEST>\nOpening ask\n</USER_REQUEST>" }),
+      JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE", created_at: iso(1), content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }),
+      JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(2), content: "Handled note" }),
+      JSON.stringify({ step_index: 3, type: "USER_INPUT", status: "DONE", created_at: iso(3), content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }),
+    ].join("\n") + "\n",
+  );
+
+  const registry = new Registry();
+  registry.registerSdkSession({
+    id: "sdk:gem-recovery-repeat",
+    agent: "gemini",
+    name: "gem-recovery-repeat",
+    cwd: checkout,
+    gitRoot: checkout,
+    repoRoot: checkout,
+  });
+  registry.applyDriverEvent("sdk:gem-recovery-repeat", {
+    kind: "bound",
+    agentSessionId: "gem-recovery-repeat",
+    transcriptPath,
+    modelId: null,
+    pid: null,
+  });
+  const session = registry.getSession("sdk:gem-recovery-repeat")!;
+  const binding = { id: "binding-gem-recovery-repeat", sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+
+  // Record exactly ONE daemon delivery of the recovery note.
+  recordInjection(session.id, recoveryNote, "workflow");
+  try {
+    const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+    assert.deepEqual(
+      intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-0", "step-3"],
+      "live intent must exclude the delivered recovery note (step-1) while preserving the verbatim operator repeat (step-3)",
+    );
+
+    const captured = await readWorkflowContextRaw(registry, binding, [], []);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.deepEqual(
+      parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+      [
+        { role: "user", content: "Opening ask" },
+        { role: "assistant", content: "Handled note" },
+        { role: "user", content: recoveryNote },
+      ],
+      "frozen capture must exclude the delivered recovery note and keep the operator's verbatim repeat",
+    );
+  } finally {
+    forgetInjections(session.id);
+  }
+});
+
+test("coexisting delivered recovery note in opening slice and verbatim operator repeat in recent slice preserve the repeat across >512 KiB split window", async () => {
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections, recordInjection } = await import("../src/server/injections.ts");
+  const { readWorkflowIntentSnapshot } = await import("../src/server/workflows/context.ts");
+  const checkout = join(home, "recovery-repeat-large-repo");
+  seedGitRepo(checkout);
+  const transcriptPath = join(home, "recovery-repeat-large-gemini.jsonl");
+  const baseTs = 1_797_358_757_000;
+  const iso = (i: number) => new Date(baseTs + i * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const recoveryNote = recoveryNoteText(
+    { runId: "run-recovery-repeat-large", round: 11, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+
+  const lines: string[] = [];
+  let step = 0;
+  // Opening slice: opening ask (step-0), delivered recovery note (step-1), and 11 more opening turns.
+  lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: "<USER_REQUEST>\nOpening ask\n</USER_REQUEST>" }));
+  step += 1;
+  lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }));
+  step += 1;
+  for (let h = 0; h < 11; h++) {
+    lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Opening turn ${h}` }));
+    step += 1;
+  }
+  // Bulky middle (>512 KiB) so window() reads head and tail as two separate slices.
+  const bulk = "m".repeat(12 * 1024);
+  for (let m = 0; m < 55; m++) {
+    lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Middle ${m}: ${bulk}` }));
+    step += 1;
+  }
+  // Recent slice: 67 assistant turns + 1 verbatim operator repeat of the recovery note.
+  let repeatStep = -1;
+  for (let r = 0; r < 67; r++) {
+    if (r === 40) {
+      repeatStep = step;
+      lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }));
+      step += 1;
+    }
+    lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Recent turn ${r}` }));
+    step += 1;
+  }
+  const body = lines.join("\n") + "\n";
+  assert.ok(Buffer.byteLength(body) > 512 * 1024, "fixture must exceed 512 KiB so head and tail are read separately");
+  writeFileSync(transcriptPath, body);
+
+  const registry = new Registry();
+  registry.registerSdkSession({
+    id: "sdk:gem-recovery-repeat-large",
+    agent: "gemini",
+    name: "gem-recovery-repeat-large",
+    cwd: checkout,
+    gitRoot: checkout,
+    repoRoot: checkout,
+  });
+  registry.applyDriverEvent("sdk:gem-recovery-repeat-large", {
+    kind: "bound",
+    agentSessionId: "gem-recovery-repeat-large",
+    transcriptPath,
+    modelId: null,
+    pid: null,
+  });
+  const session = registry.getSession("sdk:gem-recovery-repeat-large")!;
+  const binding = { id: "binding-gem-recovery-repeat-large", sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+
+  // Record ONE daemon delivery of the recovery note (the opening slice's step-1).
+  recordInjection(session.id, recoveryNote, "workflow");
+  try {
+    const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+    assert.deepEqual(
+      intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-0", `step-${repeatStep}`],
+      "live intent across >512 KiB split window must drop opening step-1 and keep recent verbatim repeat",
+    );
+
+    const captured = await readWorkflowContextRaw(registry, binding, [], []);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.equal(parsed.evidence.transcript.length, 80, "12 opening + 68 recent turns (including verbatim repeat)");
+    assert.equal(parsed.evidence.transcriptTruncated, true);
+    assert.equal(parsed.evidence.transcriptMiddleOmitted, true);
+    assert.equal(
+      parsed.evidence.transcript.filter((t) => t.role === "user" && t.content === recoveryNote).length,
+      1,
+      "frozen capture across >512 KiB split window must drop only the delivered opening note and keep the recent repeat",
+    );
+    assert.equal(parsed.evidence.transcript[0]?.content, "Opening ask");
+    assert.equal(parsed.evidence.transcript[1]?.content, "Opening turn 0", "opening step-1 recovery note must not occupy opening slot 2");
+  } finally {
+    forgetInjections(session.id);
+  }
+});
+
+test("delivered recovery note in omitted middle preserves verbatim operator repeat in recent slice across both <=512 KiB and >512 KiB windows", async () => {
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections, recordInjection } = await import("../src/server/injections.ts");
+  const { readWorkflowIntentSnapshot } = await import("../src/server/workflows/context.ts");
+
+  for (const variant of [
+    { name: "small-truncated", middleBulkBytes: 64, expectOver512KiB: false },
+    { name: "large-split-unread-middle", middleBulkBytes: 12 * 1024, expectOver512KiB: true },
+  ] as const) {
+    const checkout = join(home, `recovery-middle-${variant.name}-repo`);
+    seedGitRepo(checkout);
+    const transcriptPath = join(home, `recovery-middle-${variant.name}-gemini.jsonl`);
+    const baseTs = 1_797_358_757_000;
+    const iso = (i: number) => new Date(baseTs + i * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const recoveryNote = recoveryNoteText(
+      { runId: `run-recovery-middle-${variant.name}`, round: 13, choices: [{}] } as never,
+      "Bug Fix Review",
+    );
+
+    const lines: string[] = [];
+    let step = 0;
+    // Opening slice: 12 opening turns (no recovery note in opening slice).
+    lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: "<USER_REQUEST>\nOpening ask\n</USER_REQUEST>" }));
+    step += 1;
+    for (let h = 0; h < 11; h++) {
+      lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Opening turn ${h}` }));
+      step += 1;
+    }
+    // Omitted middle: 55 middle turns with the daemon-delivered recovery note placed in the middle.
+    const bulk = "m".repeat(variant.middleBulkBytes);
+    for (let m = 0; m < 55; m++) {
+      if (m === 25) {
+        lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }));
+        step += 1;
+      }
+      lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Middle ${m}: ${bulk}` }));
+      step += 1;
+    }
+    // Recent slice: 67 assistant turns + 1 genuine verbatim operator repeat of the recovery note.
+    let repeatStep = -1;
+    for (let r = 0; r < 67; r++) {
+      if (r === 40) {
+        repeatStep = step;
+        lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }));
+        step += 1;
+      }
+      lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Recent turn ${r}` }));
+      step += 1;
+    }
+    const body = lines.join("\n") + "\n";
+    if (variant.expectOver512KiB) {
+      assert.ok(Buffer.byteLength(body) > 512 * 1024, `${variant.name} must exceed 512 KiB so middle is unread`);
+    } else {
+      assert.ok(Buffer.byteLength(body) <= 512 * 1024, `${variant.name} must stay <=512 KiB`);
+    }
+    writeFileSync(transcriptPath, body);
+
+    const registry = new Registry();
+    const sessionId = `sdk:gem-recovery-middle-${variant.name}`;
+    registry.registerSdkSession({
+      id: sessionId,
+      agent: "gemini",
+      name: `gem-recovery-middle-${variant.name}`,
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId: `gem-recovery-middle-${variant.name}`,
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(sessionId)!;
+    const binding = { id: `binding-${variant.name}`, sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+
+    recordInjection(session.id, recoveryNote, "workflow");
+    try {
+      const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+      assert.deepEqual(
+        intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        ["step-0", `step-${repeatStep}`],
+        `${variant.name}: live intent must preserve the recent operator repeat step-${repeatStep} when the delivered note fell in the omitted middle`,
+      );
+
+      const captured = await readWorkflowContextRaw(registry, binding, [], []);
+      const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+      assert.equal(parsed.evidence.transcript.length, 80, `${variant.name}: 12 opening + 68 recent turns`);
+      assert.equal(parsed.evidence.transcriptTruncated, true);
+      assert.equal(parsed.evidence.transcriptMiddleOmitted, true);
+      assert.equal(
+        parsed.evidence.transcript.filter((t) => t.role === "user" && t.content === recoveryNote).length,
+        1,
+        `${variant.name}: frozen capture must retain the operator's verbatim repeat in the recent slice`,
+      );
+      assert.equal(
+        parsed.evidence.transcript.find((t) => t.role === "user" && t.content === recoveryNote)?.timestamp,
+        baseTs + repeatStep * 1000,
+        `${variant.name}: retained recovery-note turn must be the recent operator repeat at step-${repeatStep}`,
+      );
+    } finally {
+      forgetInjections(session.id);
+    }
+  }
+});
+
+test("turn-level recovery-note evidence excludes daemon delivery even when operator typed identical words before delivery", async () => {
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections, recordInjection } = await import("../src/server/injections.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const { readWorkflowIntentSnapshot, clearResolvedPendingTurnCache } = await import("../src/server/workflows/context.ts");
+  const checkout = join(home, "recovery-before-delivery-repo");
+  seedGitRepo(checkout);
+  const transcriptPath = join(home, "recovery-before-delivery-gemini.jsonl");
+  const baseTs = 1_797_358_757_000;
+  const iso = (i: number) => new Date(baseTs + i * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const recoveryNote = recoveryNoteText(
+    { runId: "run-recovery-before-delivery", round: 14, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+
+  // Operator types the exact recovery-note words FIRST (step-1), before the daemon delivers its
+  // own recovery note later at step-3.
+  const prefixLines = [
+    JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", created_at: iso(0), content: "<USER_REQUEST>\nOpening ask\n</USER_REQUEST>" }),
+    JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE", created_at: iso(1), content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }),
+    JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(2), content: "Acknowledged operator note" }),
+  ].join("\n") + "\n";
+  writeFileSync(transcriptPath, prefixLines);
+
+  const registry = new Registry();
+  const sessionId = "sdk:gem-recovery-before-delivery";
+  registry.registerSdkSession({
+    id: sessionId,
+    agent: "gemini",
+    name: "gem-recovery-before-delivery",
+    cwd: checkout,
+    gitRoot: checkout,
+    repoRoot: checkout,
+  });
+  registry.applyDriverEvent(sessionId, {
+    kind: "bound",
+    agentSessionId: "gem-recovery-before-delivery",
+    transcriptPath,
+    modelId: null,
+    pid: null,
+  });
+  const session = registry.getSession(sessionId)!;
+  const binding = { id: "binding-recovery-before-delivery", sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+  const beforeDeliverySnap = sessionMessages(session)!.read.snapshot!(transcriptPath)!;
+
+  // Daemon now delivers the recovery note at step-3 with its pre-delivery transcript boundary.
+  const daemonLine = JSON.stringify({
+    step_index: 3,
+    type: "USER_INPUT",
+    status: "DONE",
+    created_at: iso(5),
+    content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>`,
+  }) + "\n";
+  writeFileSync(transcriptPath, prefixLines + daemonLine);
+
+  clearResolvedPendingTurnCache();
+  recordInjection(session.id, recoveryNote, "workflow", {
+    transcriptPath,
+    fileId: beforeDeliverySnap.fileId,
+    offset: beforeDeliverySnap.size,
+    minTs: baseTs + 5 * 1000,
+  });
+  try {
+    const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+    assert.deepEqual(
+      intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-0", "step-1"],
+      "live intent must preserve the operator's earlier copy (step-1) and exclude the daemon's later delivery (step-3)",
+    );
+
+    const captured = await readWorkflowContextRaw(registry, binding, [], []);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.deepEqual(
+      parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content, timestamp: t.timestamp })),
+      [
+        { role: "user", content: "Opening ask", timestamp: baseTs },
+        { role: "user", content: recoveryNote, timestamp: baseTs + 1000 },
+        { role: "assistant", content: "Acknowledged operator note", timestamp: baseTs + 2000 },
+      ],
+      "frozen capture must preserve the operator's earlier copy (step-1) and exclude daemon delivery step-3",
+    );
+  } finally {
+    forgetInjections(session.id);
+    clearResolvedPendingTurnCache();
+  }
+});
+
+test("turn-level recovery-note evidence excludes a delivered recovery note in the recent slice of a >512 KiB split window before counting slots while preserving an identical operator reply", async () => {
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections } = await import("../src/server/injections.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const { readWorkflowIntentSnapshot, clearResolvedPendingTurnCache } = await import("../src/server/workflows/context.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const checkout = join(home, "recovery-split-recent-repo");
+  seedGitRepo(checkout);
+  const transcriptPath = join(home, "recovery-split-recent-gemini.jsonl");
+  const baseTs = Date.now() - 200_000;
+  const iso = (i: number) => new Date(Math.floor((baseTs + i * 1000) / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const recoveryNote = recoveryNoteText(
+    { runId: "run-recovery-split-recent", round: 14, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+  const slotOneReply = "Keep this operator reply at recent slot 1 across >512 KiB split window";
+
+  const lines: string[] = [];
+  let step = 0;
+  // 12 opening turns (step-0..step-11)
+  lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: "<USER_REQUEST>\nOpening ask\n</USER_REQUEST>" }));
+  step += 1;
+  for (let h = 0; h < 11; h++) {
+    lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Opening turn ${h}` }));
+    step += 1;
+  }
+  // Bulky unread middle (>512 KiB)
+  const bulk = "m".repeat(12 * 1024);
+  for (let m = 0; m < 55; m++) {
+    lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Middle ${m}: ${bulk}` }));
+    step += 1;
+  }
+  // Recent slice: slot 1 operator reply + 66 assistant turns + 1 daemon-delivered recovery note +
+  // 1 verbatim operator repeat of that exact recovery note (68 genuine recent turns total).
+  const replyStep = step;
+  lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: iso(step), content: `<USER_REQUEST>\n${slotOneReply}\n</USER_REQUEST>` }));
+  step += 1;
+  for (let r = 0; r < 40; r++) {
+    lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(step), content: `Recent turn ${r}` }));
+    step += 1;
+  }
+  const beforeDeliveryBody = lines.join("\n") + "\n";
+  writeFileSync(transcriptPath, beforeDeliveryBody);
+
+  const registry = new Registry();
+  const sessionId = "sdk:gem-recovery-split-recent";
+  registry.registerSdkSession({
+    id: sessionId,
+    agent: "gemini",
+    name: "gem-recovery-split-recent",
+    cwd: checkout,
+    gitRoot: checkout,
+    repoRoot: checkout,
+  });
+  registry.applyDriverEvent(sessionId, {
+    kind: "bound",
+    agentSessionId: "gem-recovery-split-recent",
+    transcriptPath,
+    modelId: null,
+    pid: null,
+  });
+  const session = registry.getSession(sessionId)!;
+  const binding = { id: "binding-recovery-split-recent", sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+
+  // Deliver the recovery note through the real PendingTurnManager.submitWorkflowRecoveryNote path
+  // (verifying production Gemini turnLifecycle captures the pre-delivery boundary automatically).
+  let deliveredNoteStep = -1;
+  let deliveredNoteTs = 0;
+  let capturedLifecycle: import("../src/server/harness/types.ts").SdkTurnLifecycle | undefined;
+  let drainDone!: () => void;
+  const drained = new Promise<void>((resolve) => {
+    drainDone = resolve;
+  });
+  const outbox = new PendingTurnManager(
+    registry,
+    {
+      sendWhenIdle: async (_id, turn, beforeSend) => {
+        assert.equal(beforeSend?.(), null);
+        capturedLifecycle = turn.turnLifecycle;
+        assert.ok(capturedLifecycle?.beforeStart && capturedLifecycle?.onSettled, "Gemini recovery note must arm turnLifecycle");
+        capturedLifecycle.beforeStart();
+        deliveredNoteStep = step;
+        deliveredNoteTs = Math.floor(Date.now() / 1000) * 1000;
+        const noteIso = new Date(deliveredNoteTs).toISOString().replace(/\.\d{3}Z$/, "Z");
+        lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: noteIso, content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }));
+        step += 1;
+        writeFileSync(transcriptPath, lines.join("\n") + "\n");
+        capturedLifecycle.onSettled("accepted", true);
+        capturedLifecycle.onSettled("finished", true);
+        setImmediate(drainDone);
+        return "started";
+      },
+      send: async () => "started",
+      interruptForDelivery: async () => {},
+    },
+    {
+      idleSettleMs: 0,
+      messagesFor: (s) => sessionMessages(s),
+    },
+  );
+  clearResolvedPendingTurnCache();
+  outbox.start();
+  registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+  try {
+    const queued = outbox.submitWorkflowRecoveryNote(session.id, recoveryNote);
+    assert.equal(queued.ok, true);
+    await drained;
+    // Wait one tick for deliveryConfirmation -> confirmReservedInjection to finish.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // Append verbatim operator repeat AFTER the daemon's note (with distinct timestamp), plus remaining 26 assistant turns.
+    const repeatStep = step;
+    const repeatTs = deliveredNoteTs + 2_000;
+    const repeatIso = new Date(repeatTs).toISOString().replace(/\.\d{3}Z$/, "Z");
+    lines.push(JSON.stringify({ step_index: step, type: "USER_INPUT", status: "DONE", created_at: repeatIso, content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }));
+    step += 1;
+    for (let r = 40; r < 66; r++) {
+      const turnIso = new Date(repeatTs + (r - 39) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      lines.push(JSON.stringify({ step_index: step, type: "PLANNER_RESPONSE", status: "DONE", created_at: turnIso, content: `Recent turn ${r}` }));
+      step += 1;
+    }
+    const fullBody = lines.join("\n") + "\n";
+    assert.ok(Buffer.byteLength(fullBody) > 512 * 1024, "fixture must exceed 512 KiB so head and tail are split across an unread middle");
+    writeFileSync(transcriptPath, fullBody);
+
+    const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+    assert.deepEqual(
+      intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-0", `step-${replyStep}`, `step-${repeatStep}`],
+      "live intent must exclude the delivered recovery note in the recent slice before counting slots, keeping slot-1 reply and the verbatim operator repeat",
+    );
+
+    const captured = await readWorkflowContextRaw(registry, binding, [], []);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.equal(parsed.evidence.transcript.length, 80, "12 opening + 68 recent non-workflow turns");
+    assert.equal(parsed.evidence.transcriptTruncated, true);
+    assert.equal(parsed.evidence.transcriptMiddleOmitted, true);
+    assert.ok(
+      parsed.evidence.transcript.some((t) => t.role === "user" && t.content === slotOneReply),
+      "frozen capture must keep the slot-1 operator reply instead of letting the recent recovery note displace it",
+    );
+    const matchingRecoveryTurns = parsed.evidence.transcript.filter((t) => t.role === "user" && t.content === recoveryNote);
+    assert.equal(matchingRecoveryTurns.length, 1, "frozen capture must drop only the daemon's delivered recovery note and keep the operator's identical reply");
+    assert.equal(
+      matchingRecoveryTurns[0]?.timestamp,
+      repeatTs,
+      `retained copy must be operator step-${repeatStep}, not daemon step-${deliveredNoteStep}`,
+    );
+  } finally {
+    outbox.stop();
+    forgetInjections(session.id);
+    clearResolvedPendingTurnCache();
+  }
+});
+
+test("PendingTurnManager Gemini recovery-note dispatch honors priorSameFingerprint when an earlier identical operator prompt flushes after dispatch in the same second", async () => {
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections } = await import("../src/server/injections.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const { readWorkflowIntentSnapshot, clearResolvedPendingTurnCache } = await import("../src/server/workflows/context.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const checkout = join(home, "recovery-late-operator-flush-repo");
+  seedGitRepo(checkout);
+  const transcriptPath = join(home, "recovery-late-operator-flush-gemini.jsonl");
+  const openingTs = Math.floor((Date.now() - 10_000) / 1000) * 1000;
+  const openingIso = new Date(openingTs).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const recoveryNote = recoveryNoteText(
+    { runId: "run-recovery-late-flush", round: 15, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+
+  const lines: string[] = [
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: openingIso,
+      content: "<USER_REQUEST>\nOpening ask\n</USER_REQUEST>",
+    }),
+  ];
+  writeFileSync(transcriptPath, lines.join("\n") + "\n");
+
+  const registry = new Registry();
+  const sessionId = "sdk:gem-recovery-late-flush";
+  registry.registerSdkSession({
+    id: sessionId,
+    agent: "gemini",
+    name: "gem-recovery-late-flush",
+    cwd: checkout,
+    gitRoot: checkout,
+    repoRoot: checkout,
+  });
+  registry.applyDriverEvent(sessionId, {
+    kind: "bound",
+    agentSessionId: "gem-recovery-late-flush",
+    transcriptPath,
+    modelId: null,
+    pid: null,
+  });
+  const session = registry.getSession(sessionId)!;
+  const binding = { id: "binding-recovery-late-flush", sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+  const baselineSnap = sessionMessages(session)!.read.snapshot!(transcriptPath)!;
+
+  let drainDone!: () => void;
+  const drained = new Promise<void>((resolve) => {
+    drainDone = resolve;
+  });
+  const outbox = new PendingTurnManager(
+    registry,
+    {
+      sendWhenIdle: async (_id, turn, beforeSend) => {
+        assert.equal(beforeSend?.(), null);
+        assert.ok(turn.turnLifecycle?.beforeStart && turn.turnLifecycle?.onSettled);
+        // Earlier identical operator prompt already ran in this ACP session and is STILL buffered
+        // when the daemon's recovery note dispatches (priorSameFingerprint: 1).
+        turn.turnLifecycle.beforeStart({
+          priorSameFingerprint: 1,
+          priorStartOffset: baselineSnap.size,
+          priorStartFileId: baselineSnap.fileId,
+        });
+        // Now BOTH records flush AFTER recovery-note dispatch in the SAME whole second:
+        // step-1 (earlier operator prompt), step-2 (assistant reply), step-3 (daemon recovery note), step-4 (assistant reply).
+        const sameSecTs = Math.floor(Date.now() / 1000) * 1000;
+        const sameSecIso = new Date(sameSecTs).toISOString().replace(/\.\d{3}Z$/, "Z");
+        lines.push(
+          JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE", created_at: sameSecIso, content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }),
+          JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", created_at: sameSecIso, content: "Handled operator note" }),
+          JSON.stringify({ step_index: 3, type: "USER_INPUT", status: "DONE", created_at: sameSecIso, content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }),
+          JSON.stringify({ step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", created_at: sameSecIso, content: "Handled daemon recovery note" }),
+        );
+        writeFileSync(transcriptPath, lines.join("\n") + "\n");
+        turn.turnLifecycle.onSettled("accepted", true);
+        turn.turnLifecycle.onSettled("finished", true);
+        setImmediate(drainDone);
+        return "started";
+      },
+      send: async () => "started",
+      interruptForDelivery: async () => {},
+    },
+    {
+      idleSettleMs: 0,
+      messagesFor: (s) => sessionMessages(s),
+    },
+  );
+  clearResolvedPendingTurnCache();
+  outbox.start();
+  registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+  try {
+    const queued = outbox.submitWorkflowRecoveryNote(session.id, recoveryNote);
+    assert.equal(queued.ok, true);
+    await drained;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+    assert.deepEqual(
+      intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-0", "step-1"],
+      "live intent must preserve the late-flushed earlier operator turn (step-1) and exclude the daemon recovery note (step-3)",
+    );
+
+    const captured = await readWorkflowContextRaw(registry, binding, [], []);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.deepEqual(
+      parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+      [
+        { role: "user", content: "Opening ask" },
+        { role: "user", content: recoveryNote },
+        { role: "assistant", content: "Handled operator note" },
+        { role: "assistant", content: "Handled daemon recovery note" },
+      ],
+      "frozen capture must preserve the operator turn before 'Handled operator note' and exclude the daemon note after it",
+    );
+  } finally {
+    outbox.stop();
+    forgetInjections(session.id);
+    clearResolvedPendingTurnCache();
+  }
+});
+
+test("non-Gemini recovery-note deliveries (Claude SDK, Pi SDK, terminal) record no new provenance anchors and retain existing attribution", async () => {
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections, recoveryNoteEvidenceFor } = await import("../src/server/injections.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const { readWorkflowIntentSnapshot, clearResolvedPendingTurnCache } = await import("../src/server/workflows/context.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const checkout = join(home, "non-gemini-recovery-repo");
+  seedGitRepo(checkout);
+  const baseTs = Date.now() - 120_000;
+  const iso = (i: number) => new Date(baseTs + i * 1000).toISOString();
+  const recoveryNote = recoveryNoteText(
+    { runId: "run-non-gemini-recovery", round: 17, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+
+  // 1) Claude SDK (clientMessageIds: true) on a >512 KiB transcript: must NOT assign
+  //    clientMessageId or turnLifecycle, must NOT record turn-level recovery evidence, and must
+  //    still exclude the delivered recovery note in live intent and frozen capture.
+  {
+    const transcriptPath = join(home, "non-gemini-recovery-claude-sdk.jsonl");
+    const lines: string[] = [
+      JSON.stringify({
+        type: "user",
+        uuid: "c-0",
+        timestamp: iso(0),
+        message: { role: "user", content: [{ type: "text", text: "Claude opening ask" }] },
+      }),
+    ];
+    let idx = 1;
+    // 11 small opening turns so opening slice fits comfortably in aggregate budget.
+    for (let h = 0; h < 11; h++) {
+      lines.push(JSON.stringify({
+        type: "assistant",
+        uuid: `c-${idx}`,
+        timestamp: iso(idx),
+        message: { role: "assistant", content: [{ type: "text", text: `Claude opening ${h}` }] },
+      }));
+      idx += 1;
+    }
+    // Bulky unread middle (>512 KiB) elided by the 12+68 split window.
+    const bulk = "c".repeat(12 * 1024);
+    for (let m = 0; m < 55; m++) {
+      lines.push(JSON.stringify({
+        type: "assistant",
+        uuid: `c-${idx}`,
+        timestamp: iso(idx),
+        message: { role: "assistant", content: [{ type: "text", text: `Claude middle ${m}: ${bulk}` }] },
+      }));
+      idx += 1;
+    }
+    // 67 small recent turns before the recovery note lands in the recent slice.
+    for (let r = 0; r < 67; r++) {
+      lines.push(JSON.stringify({
+        type: "assistant",
+        uuid: `c-${idx}`,
+        timestamp: iso(idx),
+        message: { role: "assistant", content: [{ type: "text", text: `Claude recent ${r}` }] },
+      }));
+      idx += 1;
+    }
+    writeFileSync(transcriptPath, lines.join("\n") + "\n");
+
+    const registry = new Registry();
+    const sessionId = "sdk:claude-non-gemini-recovery";
+    registry.registerSdkSession({
+      id: sessionId,
+      agent: "claude",
+      name: "claude-non-gemini-recovery",
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId: "claude-non-gemini-recovery",
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(sessionId)!;
+    const binding = { id: "binding-claude-non-gemini-recovery", sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+
+    let seenTurn: import("../src/server/harness/types.ts").SdkTurn | undefined;
+    let drainDone!: () => void;
+    const drained = new Promise<void>((resolve) => {
+      drainDone = resolve;
+    });
+    const outbox = new PendingTurnManager(
+      registry,
+      {
+        sendWhenIdle: async (_id, turn, beforeSend) => {
+          assert.equal(beforeSend?.(), null);
+          seenTurn = turn;
+          lines.push(
+            JSON.stringify({
+              type: "user",
+              uuid: "c-note",
+              timestamp: iso(idx),
+              message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
+            }),
+            JSON.stringify({
+              type: "assistant",
+              uuid: "c-after",
+              timestamp: iso(idx + 1),
+              message: { role: "assistant", content: [{ type: "text", text: "Claude handled recovery note" }] },
+            }),
+          );
+          const fullBody = lines.join("\n") + "\n";
+          assert.ok(Buffer.byteLength(fullBody) > 512 * 1024, "Claude fixture exercises >512 KiB split window too");
+          writeFileSync(transcriptPath, fullBody);
+          setImmediate(drainDone);
+          return "started";
+        },
+        send: async () => "started",
+        interruptForDelivery: async () => {},
+      },
+      { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s) },
+    );
+    clearResolvedPendingTurnCache();
+    outbox.start();
+    registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+    try {
+      assert.equal(outbox.submitWorkflowRecoveryNote(session.id, recoveryNote).ok, true);
+      await drained;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.equal(seenTurn?.clientMessageId, undefined, "Claude SDK recovery note must not be assigned a new clientMessageId");
+      assert.equal(seenTurn?.turnLifecycle, undefined, "Claude SDK recovery note must not arm Gemini turnLifecycle");
+      assert.deepEqual(recoveryNoteEvidenceFor(session.id), [], "Claude SDK recovery note must not record turn-level recovery evidence");
+
+      const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+      assert.deepEqual(
+        intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        ["c-0"],
+        "Claude SDK live intent must still exclude the delivered recovery note via existing attribution",
+      );
+      const captured = await readWorkflowContextRaw(registry, binding, [], []);
+      const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+      assert.equal(
+        parsed.evidence.transcript.some((t) => t.content === recoveryNote),
+        false,
+        "Claude SDK frozen capture must still exclude the delivered recovery note",
+      );
+      assert.equal(parsed.evidence.transcript[0]?.content, "Claude opening ask");
+      assert.equal(parsed.evidence.transcript.at(-1)?.content, "Claude handled recovery note");
+    } finally {
+      outbox.stop();
+      forgetInjections(session.id);
+      clearResolvedPendingTurnCache();
+    }
+  }
+
+  // 2) Pi SDK (no clientMessageIds, no confirmStartedTranscriptTurn): must NOT arm turnLifecycle
+  //    or record acceptance-time turn evidence, and retains existing text-keyed attribution.
+  {
+    const transcriptPath = join(home, "non-gemini-recovery-pi-sdk.jsonl");
+    const lines: string[] = [
+      JSON.stringify({ type: "session", id: "pi-non-gemini-recovery", cwd: checkout, timestamp: iso(0) }),
+      JSON.stringify({
+        type: "message",
+        id: "p-0",
+        parentId: null,
+        timestamp: iso(0),
+        message: { role: "user", content: [{ type: "text", text: "Pi opening ask" }] },
+      }),
+    ];
+    writeFileSync(transcriptPath, lines.join("\n") + "\n");
+
+    const registry = new Registry();
+    const sessionId = "sdk:pi-non-gemini-recovery";
+    registry.registerSdkSession({
+      id: sessionId,
+      agent: "pi",
+      name: "pi-non-gemini-recovery",
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId: "pi-non-gemini-recovery",
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(sessionId)!;
+    const binding = { id: "binding-pi-non-gemini-recovery", sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+
+    let seenTurn: import("../src/server/harness/types.ts").SdkTurn | undefined;
+    let drainDone!: () => void;
+    const drained = new Promise<void>((resolve) => {
+      drainDone = resolve;
+    });
+    const outbox = new PendingTurnManager(
+      registry,
+      {
+        sendWhenIdle: async (_id, turn, beforeSend) => {
+          assert.equal(beforeSend?.(), null);
+          seenTurn = turn;
+          lines.push(
+            JSON.stringify({
+              type: "message",
+              id: "p-note",
+              parentId: "p-0",
+              timestamp: iso(1),
+              message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
+            }),
+            JSON.stringify({
+              type: "message",
+              id: "p-after",
+              parentId: "p-note",
+              timestamp: iso(2),
+              message: { role: "assistant", content: [{ type: "text", text: "Pi handled recovery note" }] },
+            }),
+          );
+          writeFileSync(transcriptPath, lines.join("\n") + "\n");
+          setImmediate(drainDone);
+          return "started";
+        },
+        send: async () => "started",
+        interruptForDelivery: async () => {},
+      },
+      { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s) },
+    );
+    clearResolvedPendingTurnCache();
+    outbox.start();
+    registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+    try {
+      assert.equal(outbox.submitWorkflowRecoveryNote(session.id, recoveryNote).ok, true);
+      await drained;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.equal(seenTurn?.clientMessageId, undefined, "Pi SDK recovery note must not set clientMessageId");
+      assert.equal(seenTurn?.turnLifecycle, undefined, "Pi SDK recovery note must not arm Gemini turnLifecycle");
+      assert.deepEqual(recoveryNoteEvidenceFor(session.id), [], "Pi SDK recovery note must not record turn-level recovery evidence");
+
+      const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+      assert.deepEqual(
+        intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        ["p-0"],
+        "Pi SDK live intent must retain existing recovery-note attribution",
+      );
+      const captured = await readWorkflowContextRaw(registry, binding, [], []);
+      const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+      assert.deepEqual(
+        parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+        [
+          { role: "user", content: "Pi opening ask" },
+          { role: "assistant", content: "Pi handled recovery note" },
+        ],
+        "Pi SDK frozen capture must retain existing recovery-note attribution",
+      );
+    } finally {
+      outbox.stop();
+      forgetInjections(session.id);
+      clearResolvedPendingTurnCache();
+    }
+  }
+
+  // 3) Terminal session (non-Gemini): must NOT record a terminal transcript boundary anchor,
+  //    and retains existing text-keyed attribution.
+  {
+    const transcriptPath = join(home, "non-gemini-recovery-terminal.jsonl");
+    const lines: string[] = [
+      JSON.stringify({
+        type: "user",
+        uuid: "t-0",
+        timestamp: iso(0),
+        message: { role: "user", content: [{ type: "text", text: "Terminal opening ask" }] },
+      }),
+    ];
+    writeFileSync(transcriptPath, lines.join("\n") + "\n");
+
+    const registry = new Registry();
+    const syntheticId = "term-non-gemini-recovery";
+    registry.applyDiscovery([{
+      syntheticId,
+      agent: "claude",
+      name: "term-non-gemini-recovery",
+      nameSource: "process",
+      cwd: checkout,
+      gitRoot: checkout,
+      gitBranch: "main",
+      repoRoot: checkout,
+      pid: 42424,
+      tty: "ttys-non-gemini-recovery",
+      terminals: [{
+        kind: "multiplexer",
+        backend: "tmux",
+        session: "sess",
+        windowIndex: 0,
+        paneId: "%99",
+        sessionName: "sess",
+        windowName: "sess",
+      }],
+      startedAt: 1,
+      transcriptPath,
+    }]);
+
+    let drainDone!: () => void;
+    const drained = new Promise<void>((resolve) => {
+      drainDone = resolve;
+    });
+    const outbox = new PendingTurnManager(
+      registry,
+      {
+        sendWhenIdle: async () => "started",
+        send: async () => "started",
+        interruptForDelivery: async () => {},
+      },
+      {
+        idleSettleMs: 0,
+        messagesFor: (s) => sessionMessages(s),
+        inject: async (_s, _text, _opts, beforeWrite) => {
+          assert.equal(beforeWrite?.(), null);
+          lines.push(
+            JSON.stringify({
+              type: "user",
+              uuid: "t-note",
+              timestamp: iso(1),
+              message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
+            }),
+            JSON.stringify({
+              type: "assistant",
+              uuid: "t-after",
+              timestamp: iso(2),
+              message: { role: "assistant", content: [{ type: "text", text: "Terminal handled recovery note" }] },
+            }),
+          );
+          writeFileSync(transcriptPath, lines.join("\n") + "\n");
+          setImmediate(drainDone);
+          return { ok: true, pasted: true, submitVerified: true };
+        },
+      },
+    );
+    clearResolvedPendingTurnCache();
+    outbox.start();
+    registry.applyHook({
+      agent: "claude",
+      event: "Stop",
+      sessionId: syntheticId,
+      cwd: checkout,
+      transcriptPath,
+      env: { tmuxPane: "%99" },
+    });
+    const boundSession = registry.getSession(syntheticId)!;
+    const boundBinding = { id: "binding-term-non-gemini-recovery", sessionId: boundSession.id, noteKey: noteKeyFor(boundSession) } as WorkflowBinding;
+    try {
+      assert.equal(outbox.submitWorkflowRecoveryNote(boundSession.id, recoveryNote).ok, true);
+      await drained;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.deepEqual(
+        recoveryNoteEvidenceFor(boundSession.id),
+        [],
+        "terminal recovery-note delivery must not record a new transcript boundary anchor",
+      );
+
+      const intent = readWorkflowIntentSnapshot(registry, boundBinding, [])!;
+      assert.deepEqual(
+        intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        ["t-0"],
+        "terminal live intent must retain existing recovery-note attribution",
+      );
+      const captured = await readWorkflowContextRaw(registry, boundBinding, [], []);
+      const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+      assert.deepEqual(
+        parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+        [
+          { role: "user", content: "Terminal opening ask" },
+          { role: "assistant", content: "Terminal handled recovery note" },
+        ],
+        "terminal frozen capture must retain existing recovery-note attribution",
+      );
+    } finally {
+      outbox.stop();
+      forgetInjections(boundSession.id);
+      clearResolvedPendingTurnCache();
+    }
+  }
+});
+
+test("identical-text non-Gemini recovery-note pair (operator text before daemon delivery) matches previous attribution in live intent and frozen capture", async () => {
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections, recoveryNoteEvidenceFor } = await import("../src/server/injections.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const {
+    attributeWorkflowContextTranscript,
+    clearResolvedPendingTurnCache,
+    humanTranscriptDecisions,
+    readWorkflowIntentSnapshot,
+  } = await import("../src/server/workflows/context.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const checkout = join(home, "non-gemini-identical-pair-repo");
+  seedGitRepo(checkout);
+  const baseTs = Date.now() - 60_000;
+  const iso = (i: number) => new Date(baseTs + i * 1000).toISOString();
+  const recoveryNote = recoveryNoteText(
+    { runId: "run-non-gemini-identical-pair", round: 18, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+
+  for (const agent of ["claude", "pi"] as const) {
+    const transcriptPath = join(home, `non-gemini-identical-pair-${agent}.jsonl`);
+    const lines: string[] = agent === "claude"
+      ? [
+          JSON.stringify({
+            type: "user",
+            uuid: `${agent}-0`,
+            timestamp: iso(0),
+            message: { role: "user", content: [{ type: "text", text: `${agent} opening ask` }] },
+          }),
+          // Operator types the exact recovery-note words FIRST, before daemon delivery.
+          JSON.stringify({
+            type: "user",
+            uuid: `${agent}-op-note`,
+            timestamp: iso(1),
+            message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
+          }),
+          JSON.stringify({
+            type: "assistant",
+            uuid: `${agent}-ack-op`,
+            timestamp: iso(2),
+            message: { role: "assistant", content: [{ type: "text", text: `${agent} acked operator note` }] },
+          }),
+        ]
+      : [
+          JSON.stringify({ type: "session", id: `${agent}-identical-pair`, cwd: checkout, timestamp: iso(0) }),
+          JSON.stringify({
+            type: "message",
+            id: `${agent}-0`,
+            parentId: null,
+            timestamp: iso(0),
+            message: { role: "user", content: [{ type: "text", text: `${agent} opening ask` }] },
+          }),
+          JSON.stringify({
+            type: "message",
+            id: `${agent}-op-note`,
+            parentId: `${agent}-0`,
+            timestamp: iso(1),
+            message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
+          }),
+          JSON.stringify({
+            type: "message",
+            id: `${agent}-ack-op`,
+            parentId: `${agent}-op-note`,
+            timestamp: iso(2),
+            message: { role: "assistant", content: [{ type: "text", text: `${agent} acked operator note` }] },
+          }),
+        ];
+    writeFileSync(transcriptPath, lines.join("\n") + "\n");
+
+    const registry = new Registry();
+    const sessionId = `sdk:${agent}-identical-pair`;
+    registry.registerSdkSession({
+      id: sessionId,
+      agent,
+      name: `${agent}-identical-pair`,
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId: `${agent}-identical-pair`,
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(sessionId)!;
+    const binding = { id: `binding-${agent}-identical-pair`, sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+
+    let drainDone!: () => void;
+    const drained = new Promise<void>((resolve) => {
+      drainDone = resolve;
+    });
+    const outbox = new PendingTurnManager(
+      registry,
+      {
+        sendWhenIdle: async (_id, _turn, beforeSend) => {
+          assert.equal(beforeSend?.(), null);
+          if (agent === "claude") {
+            lines.push(
+              JSON.stringify({
+                type: "user",
+                uuid: `${agent}-daemon-note`,
+                timestamp: iso(3),
+                message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
+              }),
+              JSON.stringify({
+                type: "assistant",
+                uuid: `${agent}-ack-daemon`,
+                timestamp: iso(4),
+                message: { role: "assistant", content: [{ type: "text", text: `${agent} acked daemon note` }] },
+              }),
+            );
+          } else {
+            lines.push(
+              JSON.stringify({
+                type: "message",
+                id: `${agent}-daemon-note`,
+                parentId: `${agent}-ack-op`,
+                timestamp: iso(3),
+                message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
+              }),
+              JSON.stringify({
+                type: "message",
+                id: `${agent}-ack-daemon`,
+                parentId: `${agent}-daemon-note`,
+                timestamp: iso(4),
+                message: { role: "assistant", content: [{ type: "text", text: `${agent} acked daemon note` }] },
+              }),
+            );
+          }
+          writeFileSync(transcriptPath, lines.join("\n") + "\n");
+          setImmediate(drainDone);
+          return "started";
+        },
+        send: async () => "started",
+        interruptForDelivery: async () => {},
+      },
+      { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s) },
+    );
+    clearResolvedPendingTurnCache();
+    outbox.start();
+    registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+    try {
+      assert.equal(outbox.submitWorkflowRecoveryNote(session.id, recoveryNote).ok, true);
+      await drained;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      assert.deepEqual(recoveryNoteEvidenceFor(session.id), [], `${agent} must not record Gemini recovery provenance`);
+
+      // Previous text-keyed attribution baseline on the raw parsed messages:
+      const rawMessages = sessionMessages(session)!.read.window(transcriptPath, 12, 68).messages;
+      const previousAttributed = attributeWorkflowContextTranscript(session.id, rawMessages, []);
+      const previousDecisionIds = humanTranscriptDecisions(previousAttributed).map((d) => d.source.id);
+      const previousTranscript = previousAttributed
+        .filter((m) => m.origin !== "workflow")
+        .map((m) => ({ role: m.role, content: m.text }));
+      assert.deepEqual(previousDecisionIds, [`${agent}-0`], `${agent}: baseline excludes both identical-text turns`);
+
+      // Live intent and frozen capture must match the previous attribution behavior exactly
+      // (the daemon recovery note must NOT slip through as an operator decision).
+      const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+      assert.deepEqual(
+        intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        previousDecisionIds,
+        `${agent}: live intent must match previous attribution and never expose daemon recovery note as an operator decision`,
+      );
+
+      const captured = await readWorkflowContextRaw(registry, binding, [], []);
+      const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+      assert.deepEqual(
+        parsed.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+        previousDecisionIds,
+        `${agent}: frozen humanDecisions must match previous attribution`,
+      );
+      assert.deepEqual(
+        parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+        previousTranscript,
+        `${agent}: frozen evidence.transcript must match previous attribution`,
+      );
+    } finally {
+      outbox.stop();
+      forgetInjections(session.id);
+      clearResolvedPendingTurnCache();
+    }
+  }
+});
+
+test("boundedWorkflowTranscript enforces exact 99/100/101 turn limits", async () => {
+  const { boundedWorkflowTranscript } = await import("../src/server/workflows/context.ts");
+  for (const total of [99, 100, 101]) {
+    const messages = Array.from({ length: total }, (_, i) => ({
+      id: `m-${i}`,
+      role: (i === 0 ? "user" : "assistant") as "user" | "assistant",
+      text: `turn-${i}`,
+      tools: [],
+      ts: 1_700_000_000_000 + i * 1000,
+    }));
+    const bounded = boundedWorkflowTranscript(messages);
+    if (total <= 100) {
+      assert.equal(bounded.truncated, false, `${total} turns must not truncate`);
+      assert.equal(bounded.omittedHeadBytes, 0, `${total} turns must report 0 omittedHeadBytes`);
+      assert.deepEqual(
+        bounded.transcript.map((t) => t.content),
+        Array.from({ length: total }, (_, i) => `turn-${i}`),
+        `${total} turns must retain every entry`,
+      );
+    } else {
+      assert.equal(bounded.truncated, true, "101 turns must truncate");
+      assert.equal(bounded.omittedHeadBytes, Buffer.byteLength("turn-0"), "101 turns must report omitted bytes of turn-0");
+      assert.deepEqual(
+        bounded.transcript.map((t) => t.content),
+        Array.from({ length: 100 }, (_, i) => `turn-${i + 1}`),
+        "101 turns must drop turn-0 and retain turn-1..turn-100",
+      );
+    }
+  }
+});
+
+test("readWorkflowContextRaw clears transcriptMiddleOmitted when aggregate budget drops the final opening turn while preserving it when one opening turn survives", async () => {
+  const checkout = join(home, "head-drop-meta-repo");
+  seedGitRepo(checkout);
+  const baseTs = 1_797_358_757_000;
+  const iso = (i: number) => new Date(baseTs + i * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+  const runCase = async (label: string, lastHeadBytes: number) => {
+    const transcriptPath = join(home, `head-drop-${label}.jsonl`);
+    const lines: string[] = [];
+    let step = 0;
+    const headTexts: string[] = [];
+    // 12 opening turns (head-0..head-11). head-0..head-10 are 500 bytes each; head-11 varies.
+    for (let h = 0; h < 12; h++) {
+      const targetLen = h === 11 ? lastHeadBytes : 500;
+      const prefix = `head-${h}:`;
+      const text = prefix + "h".repeat(targetLen - prefix.length);
+      headTexts.push(text);
+      lines.push(JSON.stringify({
+        step_index: step,
+        type: h === 0 ? "USER_INPUT" : "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: iso(step),
+        content: h === 0 ? `<USER_REQUEST>\n${text}\n</USER_REQUEST>` : text,
+      }));
+      step += 1;
+    }
+    // 5 middle turns to be elided by the 12+68 split window.
+    for (let m = 0; m < 5; m++) {
+      lines.push(JSON.stringify({
+        step_index: step,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: iso(step),
+        content: `middle-${m}`,
+      }));
+      step += 1;
+    }
+    // 68 recent turns x 2,635 bytes = 179,180 bytes (leaving 820 bytes inside the 180,000-byte aggregate cap).
+    for (let t = 0; t < 68; t++) {
+      const prefix = `tail-${t}:`;
+      const text = prefix + "t".repeat(2635 - prefix.length);
+      lines.push(JSON.stringify({
+        step_index: step,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: iso(step),
+        content: text,
+      }));
+      step += 1;
+    }
+    writeFileSync(transcriptPath, lines.join("\n") + "\n");
+
+    const registry = new Registry();
+    const sessionId = `sdk:gem-head-drop-${label}`;
+    registry.registerSdkSession({
+      id: sessionId,
+      agent: "gemini",
+      name: `gem-head-drop-${label}`,
+      cwd: checkout,
+      gitRoot: checkout,
+      repoRoot: checkout,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId: `gem-head-drop-${label}`,
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const session = registry.getSession(sessionId)!;
+    const binding = { id: `binding-${label}`, sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+    const captured = await readWorkflowContextRaw(registry, binding, [], []);
+    return { parsed: WorkflowContextSnapshotSchema.parse(captured.context), headTexts };
+  };
+
+  // Case A: last opening turn (500 B) fits in remaining 880 B -> 1 opening turn survives -> middle omission stays true.
+  const oneSurvives = await runCase("one-survives", 500);
+  assert.equal(oneSurvives.parsed.evidence.transcript.length, 69);
+  assert.equal(oneSurvives.parsed.evidence.transcript[0]?.content, oneSurvives.headTexts[11]);
+  assert.equal(oneSurvives.parsed.evidence.transcript[1]?.content.startsWith("tail-0:"), true);
+  assert.equal(oneSurvives.parsed.evidence.transcriptOmittedHeadBytes, 11 * 500);
+  assert.equal(oneSurvives.parsed.evidence.transcriptTruncated, true);
+  assert.equal(oneSurvives.parsed.evidence.transcriptMiddleOmitted, true);
+
+  // Case B: last opening turn (900 B > 880 B) is also dropped -> all 12 opening turns dropped -> middle omission clears.
+  const allDropped = await runCase("all-dropped", 900);
+  assert.equal(allDropped.parsed.evidence.transcript.length, 68);
+  assert.equal(allDropped.parsed.evidence.transcript[0]?.content.startsWith("tail-0:"), true);
+  assert.equal(allDropped.parsed.evidence.transcriptOmittedHeadBytes, 11 * 500 + 900);
+  assert.equal(allDropped.parsed.evidence.transcriptTruncated, true);
+  assert.equal(allDropped.parsed.evidence.transcriptMiddleOmitted, false);
+});

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { CardIllustration } from "./card-illustration.ts";
 import { resolveFeatureFlag, type FeatureFlagId, type FeatureFlagsConfig } from "./feature-flags.ts";
 import { isSettingsCategory, settingsCategoryAvailable, type SettingsCategoryId } from "./settings-registry.ts";
@@ -15,6 +16,14 @@ export interface WhatsNewCard {
 export interface WhatsNewAcknowledgment {
   /** The registered shortcut destination at acknowledgment time, or null for dismissal only. */
   availableCategory: SettingsCategoryId | null;
+}
+
+export const WhatsNewAckAllSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(100),
+});
+
+export interface WhatsNewBulkAcknowledgment {
+  acknowledgedIds: string[];
 }
 
 export function cardEnabled(card: WhatsNewCard, flags: FeatureFlagsConfig): boolean {

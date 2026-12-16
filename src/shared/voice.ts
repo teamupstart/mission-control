@@ -624,11 +624,14 @@ export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPoli
 export const VOICE_HOLD_BLOCKS = ["grant", "speaker", "listener", "microphone"] as const;
 export type VoiceHoldBlock = (typeof VOICE_HOLD_BLOCKS)[number];
 
-/** What the indicator says during such a hold (`now`), and what Recently heard says after it (`notSent`). */
+/**
+ * What the indicator says during such a hold (`now`), and what Recently heard says after it
+ * (`notSent`). Both end in the same instruction, so the notice repeats what the indicator said.
+ */
 export const VOICE_HOLD_BLOCK_TEXT: Record<VoiceHoldBlock, { now: string; notSent: string }> = {
   grant: {
-    now: "Voice capture changed during this hold. Release and press again.",
-    notSent: "Not sent: voice capture changed during this hold, so it was not heard. Say it again.",
+    now: "Voice capture changed during this hold. Release, then say it again.",
+    notSent: "Not sent: voice capture changed during this hold. Say it again.",
   },
   speaker: {
     now: "Waiting for the spoken reply to stop.",
@@ -1075,6 +1078,11 @@ export const VOICE_SPEECH_START_HEADER = "x-voice-speech-start-host-us";
 export const VOICE_FOCUS_UNCONFIRMED_HEADER = "x-voice-focus-unconfirmed";
 export const VOICE_HELD_REVISION_HEADER = "x-voice-held-revision";
 export const VOICE_DRAINING_REVISIONS_HEADER = "x-voice-draining-revisions";
+/**
+ * Directive response header, `1` while the operator has muted or turned Voice off: the listener
+ * discards every released capture not in `x-voice-draining-revisions`, direct holds included.
+ */
+export const VOICE_STOP_LISTENING_HEADER = "x-voice-stop-listening";
 /** Directive request header: how many captures still hold dictation the daemon has not received. */
 export const VOICE_DICTATION_OPEN_HEADER = "x-voice-dictation-open";
 /** Directive request header: the sequence of that observation, so an older one never replaces a newer. */

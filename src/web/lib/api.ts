@@ -8,7 +8,7 @@ import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import type { WhatsNewAcknowledgment } from "@shared/whats-new.ts";
+import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
 import type {
   TrustGrantChanges,
   TrustGrantChangesResult,
@@ -3348,6 +3348,9 @@ export const api = {
   acknowledgeWhatsNew: (id: string) =>
     post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,
       undefined, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
+  acknowledgeAllWhatsNew: (ids: readonly string[]) =>
+    post<ActionResult & Partial<WhatsNewBulkAcknowledgment>>("/api/whats-new/ack",
+      { ids }, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
 
   // --- First-run setup reminder ---
   dismissSetupBanner: (snapshotToken: string, acknowledged: SetupRowId[]) =>

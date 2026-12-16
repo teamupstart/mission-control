@@ -44,6 +44,7 @@ import {
   VOICE_DICTATION_OPEN_HEADER,
   VOICE_DICTATION_SEQ_HEADER,
   VOICE_DRAINING_REVISIONS_HEADER,
+  VOICE_STOP_LISTENING_HEADER,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_FORM_CAPTURE_HEADER,
   VOICE_FORM_CAPTURE_VERSION,
@@ -613,8 +614,10 @@ export function registerVoiceRoutes(
       c.header("X-Mission-Caption-Timing", "1");
     }
     if (next.capture && state.mode === "push-to-talk") c.header(VOICE_HELD_REVISION_HEADER, next.revision);
-    const draining = store.drainingRevisions();
+    const draining = store.listenerDrainingRevisions();
     if (draining.length) c.header(VOICE_DRAINING_REVISIONS_HEADER, draining.join(","));
+    // Muted or off is a request to stop listening: nothing it has not been told to keep posts any more.
+    if (state.mode === "muted" || state.mode === "off") c.header(VOICE_STOP_LISTENING_HEADER, "1");
     // The poll may have missed capture-off between key-up and the following press.
     const release = store.releasedCapture(c.req.query("revision")) ?? store.releasedCapture();
     if (release) {
@@ -745,9 +748,21 @@ export function notSentDetail(reason: ListenerDropReason, captureSeconds?: numbe
     case "no-speech": return "Not sent: no speech was heard during this hold. Say it again.";
     case "queue-full": return "Not sent: too many holds were waiting to be transcribed. Say it again.";
     case "input-stopped": case "interrupted": return "Not sent: the microphone stopped during this hold. Say it again.";
+    // The same words the daemon uses for a hold whose grant it withdrew: one event, one sentence.
     case "directive-change": case "desktop-cancel": case "protocol-change":
-      return "Not sent: voice capture changed during this hold. Say it again.";
+      return VOICE_HOLD_BLOCK_TEXT.grant.notSent;
   }
+}
+
+/**
+ * The Recently heard sentence for a push-to-talk message the daemon refuses, given what withdrew its
+ * hold's grant or revision (`withdrawnHoldCause`), if anything did. A hold withdrawn while the key was
+ * down reads as the indicator said, or, when a spoken reply took the speaker, as the listener's own
+ * report of that would. One withdrawn after its release says capture changed before delivery.
+ */
+export function refusedHoldDetail(cause: { changed: string; whileHeld: boolean } | undefined): string {
+  if (!cause?.whileHeld) return NOT_SENT_DECLINED;
+  return cause.changed.split(",").includes("speaker") ? notSentDetail("speech-to-play") : VOICE_HOLD_BLOCK_TEXT.grant.notSent;
 }
 
 // The store is a singleton and a test registers these routes more than once: only the latest router reports.
@@ -1061,7 +1076,14 @@ export function registerVoiceUtteranceRoutes(
    */
   function declined(utterance: VoiceUtterance, releaseUs: number | undefined, revision: string | undefined, afterFocus = false,
     detail = NOT_SENT_DECLINED, stage = afterFocus ? "after-focus" : "classify") {
-    const pushToTalk = releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk";
+    // After a mute or with Voice off the operator asked to stop listening: a hold that posts anyway
+    // keeps no words.
+    const mode = voiceStateStore.state().mode;
+    if (mode === "muted" || mode === "off") return;
+    // A hold whose revision was withdrawn while the key was down is push-to-talk in any mode,
+    // including a hold during an Always-on call auto-mute.
+    const pushToTalk = releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk" ||
+      voiceStateStore.grantWithdrawnDuringHold(revision);
     // A direct hold always posts with its key-up: one without it was refused before key-up, by protocol.
     const grant = voiceStateStore.directive().localHold?.grant;
     const beforeKeyUp = releaseUs === undefined && !!grant && !!revision?.startsWith(grant + ":");
@@ -1086,7 +1108,8 @@ export function registerVoiceUtteranceRoutes(
     voiceStateStore.noteListenerOutcome(revision);
     voiceStateStore.invalidateFormCapture(revision);
     console.warn(`[voice] listener dropped dictation reason=${reason} released=${released} holdMs=${holdMs} ` +
-      `phrases=${phrases} revision=${logToken(revision)}`);
+      `phrases=${phrases} revision=${logToken(revision)}` +
+      (reason === "directive-change" ? voiceStateStore.grantChangeDetail(revision) : ""));
     if (!featureEnabled(VOICE_FLAG)) return c.json({ accepted: false });
     router.notSent(notSentDetail(reason, voiceStateStore.routingState().captureSeconds));
     return c.json({ accepted: true });
@@ -1139,7 +1162,9 @@ export function registerVoiceUtteranceRoutes(
           pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
       }
     }
-    if (disposition.kind === "rejected") declined(corrected(), releaseUs, submitted);
+    if (disposition.kind === "rejected") {
+      declined(corrected(), releaseUs, submitted, false, refusedHoldDetail(voiceStateStore.withdrawnHoldCause(submitted)));
+    }
     if (disposition.kind !== "current" && disposition.kind !== "released") return c.json({ accepted: false });
     admit(receivedUtterance.id);
     const release = disposition.kind === "released" ? disposition.release : undefined;

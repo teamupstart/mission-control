@@ -754,6 +754,85 @@ function headlessAnswer(prompt) {
   }
   if (prompt.includes("intent-change-untrusted")) {
     const { current, proposed } = untrustedJsonInput(prompt, "intent-change");
+    const englishRetry = prompt.includes("Your previous summary was not in English.");
+    if (proposed.includes("E2E_RETRY_RUSSIAN_SUMMARY")) {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Backlog search must **include hibernated tasks** in the board column and rail panel."
+          : "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи** в колонке доски и панели линии.",
+      });
+    }
+    if (proposed.includes("E2E_RETRY_FRENCH_SUMMARY")) {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Backlog search must **include hibernated tasks** in the board column."
+          : "Notifications désormais actives.",
+      });
+    }
+    if (current === "Block direct imports." && proposed === "Allow direct imports.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Allow **direct imports** instead of blocking them."
+          : "Import direct possible.",
+      });
+    }
+    if (current === "Keep daily alerts active." && proposed === "Keep daily alerts active with voting.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active **with voting**."
+          : "Keep daily alerts active: on vote.",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and allow collective action.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active and **allow collective action**."
+          : "Keep daily alerts active (action collective possible).",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and permit collective action.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active and **permit collective action**."
+          : "Keep daily alerts active [action collective possible].",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and enable collective action.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active and **enable collective action**."
+          : "Keep daily alerts active and **action collective possible**.",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and notify customer support.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active and **notify customer support**."
+          : "Keep daily alerts active and service client.",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep the daily alerts and add ongoing training.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep the daily alerts and **add ongoing training**."
+          : "Keep the daily alerts and formation continue.",
+      });
+    }
+    if (proposed === "Search active backlog tasks and include hibernated tasks") {
+      return JSON.stringify({
+        summary: "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи** в колонке доски и панели линии.",
+      });
+    }
+    if (proposed.includes("include hibernated tasks")) {
+      if (!/\bEnglish\b/.test(prompt) || /\buser's language\b/i.test(prompt)) {
+        return JSON.stringify({
+          summary: "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи** в колонке доски и панели линии.",
+        });
+      }
+      return JSON.stringify({
+        summary: "Backlog search must **include hibernated tasks** in the board column and rail panel.",
+      });
+    }
     if (proposed === "Publish the release guide with diagrams") {
       return JSON.stringify({ summary: "Add **diagrams** to [the guide](/guide) with ![overview](/overview.png) and <em>captions</em>." });
     }

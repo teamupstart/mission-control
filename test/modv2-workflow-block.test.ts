@@ -150,3 +150,16 @@ test("Five parallel reviewers: the detail line gives up its counts before it giv
   const rows = text(workflowBlock({ ...SLUG, stages: [stage("running", ...five)] }, 52, 56));
   assert.ok(rows.some((l) => l.includes("+2 more ⠹2")), "the overflow row counts the running members it hides");
 });
+
+test("A narrow column shortens the overflow wording before it drops the hidden counts", () => {
+  const five = [m("a", "running"), m("b", "running"), m("c", "running"), m("d", "running"), m("e", "failed")];
+  const lines = text(workflowBlock({ ...SLUG, stages: Array.from({ length: 5 }, () => stage("running", ...five)) }, 56, 60));
+  assert.ok(lines.some((l) => l.includes("+2 ⠹1 ✗1")), lines.join("\n"));
+});
+
+test("A failure keeps the running members' names, and a wide-character name is cut by cells", () => {
+  const stages = [stage("failed", m("a", "running"), m("b", "running"), m("c", "running"), m("d", "running"), m("e", "failed"))];
+  assert.equal(spansText(stageDetailLine(stages, 80)), "stage 1 · ╳ e · 0 of 5 reviewers in · waiting on a, b, c, d");
+  const wide = spansText(stageDetailLine([stage("running", m("界".repeat(40), "running"))], 30));
+  assert.ok(cellWidth(wide) <= 30, wide);
+});

@@ -235,7 +235,9 @@ function stackCells(stage: HomeDispatchStage, width: number): PaneSpan[][] {
   const count = (tone: HomeDispatchStage["tone"]): number => hidden.filter((m) => m.tone === tone).length;
   const running = count("running");
   const failed = count("failed");
-  const row = fitCells(`  +${more} more${running > 0 ? ` ${RUNNING_GLYPH}${running}` : ""}${failed > 0 ? ` ✗${failed}` : ""}`, width);
+  const status = `${running > 0 ? ` ${RUNNING_GLYPH}${running}` : ""}${failed > 0 ? ` ✗${failed}` : ""}`;
+  // The wording shortens before the counts go: `+2 more ⠹1 ✗1`, then `+2 ⠹1 ✗1`, then `+2⠹1✗1`.
+  const row = fitNames([`  +${more} more${status}`, `  +${more}${status}`, `+${more}${status.replaceAll(" ", "")}`], width);
   return [...shown.map((member) => memberCell(member, width)), ...(more > 0 ? [[span(row, "meta"), ...padTo(row, width)]] : [])];
 }
 
@@ -274,7 +276,7 @@ function kindCounts(members: Members): string {
  * counts go before the names do, so a stage with many running members still says who they are.
  */
 function fitNames(candidates: readonly string[], columns: number): string {
-  return candidates.find((text) => cellWidth(text) <= columns) ?? fit(candidates[candidates.length - 1]!, columns);
+  return candidates.find((text) => cellWidth(text) <= columns) ?? fitCells(candidates[candidates.length - 1]!, columns);
 }
 
 /**
@@ -292,7 +294,9 @@ export function stageDetailLine(stages: readonly HomeDispatchStage[], columns: n
   const counts = members.length > 0 ? kindCounts(members) : null;
   if (failed.length > 0 || stage.tone === "failed") {
     const who = failed.length > 0 ? `╳ ${failed.join(", ")}` : "╳ failed";
-    return [span(fitNames([dotted([`stage ${at + 1}`, who, counts]), dotted([`stage ${at + 1}`, who])], columns), "blocked")];
+    const still = running.length > 0 ? `waiting on ${running.join(", ")}` : null;
+    const head = `stage ${at + 1}`;
+    return [span(fitNames([dotted([head, who, counts, still]), dotted([head, who, still]), dotted([head, who])], columns), "blocked")];
   }
   const waiting = running.length > 0 ? `waiting on ${running.join(", ")}` : members.some((m) => m.tone === "waiting") ? "waiting to start" : null;
   return [span(fitNames([dotted([`stage ${at + 1}`, counts, waiting]), dotted([`stage ${at + 1}`, waiting])], columns), "meta")];

@@ -1062,7 +1062,9 @@ test("a holders message that reaches the daemon before the call-start report sti
   await flush();
   const ends = lines.filter(line => line.startsWith("[voice] call hold ended") || line.startsWith("[voice] call cleared"));
   assert.equal(ends.length, 2, lines.join("\n"));
-  assert.ok(ends.every(line => line.endsWith(" apps=com.example.dictation")), ends.join("\n"));
+  // A lapse is bounded by the call's last report. The message was sampled after it, and with the call's own end
+  // unknown it cannot be told from one the next call sent, so the lapse lines name the report's holder.
+  assert.ok(ends.every(line => line.endsWith(" apps=us.zoom.xos")), ends.join("\n"));
 });
 
 test("an early holders message names the holder of a call that begins with a report naming nobody, and a stale one is not inherited", async t => {
@@ -1263,5 +1265,93 @@ test("a call whose end report arrives after the previous report lapsed is cleare
   assert.match(ends[0]!, /reason=shell-report-lapsed apps=us\.zoom\.xos$/u, "the lapse line is bounded by the report that ends the call");
   assert.ok(ends.every(line => line.endsWith(" apps=us.zoom.xos")), ends.join("\n"));
   assert.deepEqual(lifecycle, ["started", "ended"], "the hold lifecycle is unchanged");
+});
+
+test("a lapse seen by a publication before either delayed report arrives does not name the next call's holder", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  let clock = 1_000;
+  const { voice } = rig(t, memoryCallHoldStore(), undefined, () => clock);
+  const lifecycle: string[] = [];
+  const queue = voice.callHolds;
+  const started = queue.callStarted.bind(queue);
+  const ended = queue.callEnded.bind(queue);
+  queue.callStarted = () => { lifecycle.push("started"); started(); };
+  queue.callEnded = () => { lifecycle.push("ended"); ended(); };
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs }));
+
+  report(true, ["us.zoom.xos"], base);
+  // Call B's holder reaches the daemon while call A's report is still fresh.
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.dictation"], reportedAtHostUs: base + 30_000 }));
+  // A's report lapses and a publication sees it, before either of the shell's delayed reports has arrived.
+  clock += VOICE_SHELL_REPORT_LAPSE_MS + 1;
+  voice.publish();
+  await flush();
+  const lapse = lines.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended"));
+  assert.equal(lapse.length, 2, lines.join("\n"));
+  assert.ok(lapse.every(line => line.endsWith(" apps=us.zoom.xos")), "both lapse lines name A's own holder:\n" + lapse.join("\n"));
+  assert.deepEqual(lifecycle, ["started", "ended"]);
+
+  // The delayed reports then arrive: A's end adds no second line, and B's start takes the early message.
+  report(false, [], base + 10_000);
+  report(true, [], base + 20_000);
+  await flush();
+  assert.equal(lines.filter(line => line.startsWith("[voice] call cleared")).length, 1, "A is cleared once");
+  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=com.example.dictation"));
+});
+
+test("an identified holder sampled before the call's start report still names it at its end when a later sample is empty", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs }));
+  const holder = (callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps, reportedAtHostUs }));
+
+  // The start report samples Zoom but is delayed. Before it arrives the shell names a dictation app, then can
+  // no longer identify the holder at all.
+  holder(["com.example.dictation"], base + 2_000);
+  holder([], base + 3_000);
+  report(true, ["us.zoom.xos"], base + 1_000);
+  await flush();
+  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=unknown"), "the current holder is unresolved");
+  assert.ok(lines.filter(line => line.startsWith("[voice] call hold started")).at(-1)!.endsWith(" apps=unknown"));
+
+  report(false, [], base + 10_000);
+  await flush();
+  const ends = lines.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended"));
+  assert.equal(ends.length, 2, lines.join("\n"));
+  assert.ok(ends.every(line => line.endsWith(" apps=com.example.dictation")),
+    "the end lines name the latest identified holder, not Zoom from the start report:\n" + ends.join("\n"));
+});
+
+test("the last-known label comes from the sample that supplied the names, not from an older failing report", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  setVoiceConfig({ spokenReplies: { holdDuringCalls: false } });
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const failing = { "call-detection": { available: false, reason: "Retrying microphone check. CoreAudio input query failed (1852797029)." } };
+  const hold = (on: boolean) => { setVoiceConfig({ spokenReplies: { holdDuringCalls: on } }); voice.publish(); };
+  voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true, callApps: ["us.zoom.xos"], reportedAtHostUs: base, capabilities: failing }));
+  await flush();
+
+  hold(true);
+  assert.match(lines.filter(line => line.startsWith("[voice] call hold started")).at(-1)!, / apps=last-known:us\.zoom\.xos$/u,
+    "the failing report is the latest sample: its names are the shell's kept reading");
+  // A successful scan identifies another app and its message arrives before the recovery report.
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.dictation"], reportedAtHostUs: base + 5_000 }));
+  hold(false);
+  assert.match(lines.filter(line => line.startsWith("[voice] call hold ended")).at(-1)!, / apps=com\.example\.dictation$/u,
+    "a holders message comes from a successful scan: it is confirmed, whatever the older report said");
+  hold(true);
+  assert.match(lines.filter(line => line.startsWith("[voice] call hold started")).at(-1)!, / apps=com\.example\.dictation$/u);
 });
 

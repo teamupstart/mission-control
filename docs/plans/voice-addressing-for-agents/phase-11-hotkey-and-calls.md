@@ -102,3 +102,35 @@ implementations behind the same shell-report fields.
   steps 1 and 2 change and V7's push-to-talk is deferred.
 - If S6 is no-go, `call-detection` reads unavailable on each macOS version and V7's auto-mute is
   deferred.
+
+## 11. Call diagnostics and their privacy limits
+
+Added after the Dec 16 2026 report of holds with no call and speech with no record. It changes no
+detection, auto-mute or hold behavior: it only makes them explainable from `daemon.log`. The lines and
+their fields are in [Reading a call from the log](../../voice.md#reading-a-call-from-the-log).
+
+- **Call and hold transitions.** The shell and the daemon each log a call detected and a call cleared. The
+  daemon also logs each time lines start or stop being held, with the condition that changed (the call, the
+  setting, the preview or Voice itself), the unread count and the microphone holders. The reason a call
+  ended is `shell-reported`, or `shell-report-lapsed` when the shell's reports stopped for 15 seconds.
+- **Mic-check failure and recovery.** A failing CoreAudio query keeps the last reading, so the shell logs
+  once when the query starts failing (with the reading it keeps) and once when it recovers. The daemon marks
+  names taken from a failing scan `last-known:` and says `detection=failing` on the call line.
+- **Who held the microphone.** A native `sample()` returns the reading and the holders from one scan. A holder
+  whose two name lookups fail is left out rather than given a stand-in name. A holder-only change travels in
+  its own `POST /voice/shell-holders` message, never as a shell report, so it renews nothing a report renews.
+- **Speech lifecycle.** Every spoken line, including routing questions, Settings samples and focus lines that
+  take no table row, logs `opened`, `handed`, `started` and `playback` under one random `job` id. The
+  playback line carries the outcome (`finished`, `stopped`, `failed`, `timed-out` or `dropped`), a stop
+  cause from a closed list, and whether the line was handed over and heard.
+- **Ordering.** A holder reading carries the shell's sample time. A call reads the samples inside it, from
+  the report that started it to the report that ended it, so a message that arrives late or early still
+  lands on the right call. A call that lapses with no end report is bounded by its last report.
+- **Privacy limit.** Only a bundle identifier or process name is logged, at most eight a reading, each cut
+  to letters, digits, `_`, `.`, `-` and space. Never audio, a window title, a spoken word, a call sign or a
+  transcript. The log is private to the account (mode 0600), and names are logged only when they change.
+- **What it cannot show.** A `handed` or `started` line records what the daemon offered and the listener
+  reported, not which words were audible. The mic API cannot tell a call from dictation or a recorder, so
+  the log names the app but does not narrow detection. Narrowing or configuring auto-mute was offered and
+  not chosen.
+

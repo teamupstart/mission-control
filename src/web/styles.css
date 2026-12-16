@@ -48617,8 +48617,8 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 
 .inbox-detail-option.is-selected {
-  border-color: var(--accent);
-  background: color-mix(in oklab, var(--accent) 8%, transparent);
+  border-color: var(--working);
+  background: color-mix(in oklab, var(--working) 8%, transparent);
 }
 
 .inbox-detail-option input {

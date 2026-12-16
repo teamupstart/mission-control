@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 import type { InboxCategory } from "@shared/inbox/categories.ts";
 import type { InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
-import { updateUiConfig, useUiConfig } from "./uiConfig.ts";
+import { uiConfig, updateUiConfig, useUiConfig } from "./uiConfig.ts";
 
 /**
  * Turn one inbox category on or off (`app_config.ui.inbox.categories`), under the
@@ -9,7 +9,7 @@ import { updateUiConfig, useUiConfig } from "./uiConfig.ts";
  * `inbox.writtenDetail` are preserved across concurrent edits.
  */
 export function setInboxCategory(category: InboxCategory, on: boolean): Promise<boolean> {
-  return updateUiConfig({ inbox: { categories: { [category]: on } } });
+  return updateUiConfig({ inbox: { categories: { ...uiConfig().inbox.categories, [category]: on } } });
 }
 
 /** The categories as this browser holds them, with the shared setter. */

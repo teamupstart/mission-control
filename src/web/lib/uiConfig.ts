@@ -129,7 +129,9 @@ export async function refreshUiPreferences(delay = 1_000): Promise<void> {
   }
   preferencesPending = false;
   const { skin: _skin, voice: _voice, ...preferences } = view.config;
-  confirmedInbox = { ...preferences.inbox, categories: { ...preferences.inbox.categories } };
+  if (preferences.inbox?.categories) {
+    confirmedInbox = { ...preferences.inbox, categories: { ...preferences.inbox.categories } };
+  }
   commit({ ...current, ...preferences });
 }
 
@@ -159,7 +161,7 @@ function applyHydratedConfig(
   // A stream invalidation or an optimistic write may already have superseded this read.
   if (!pendingSkinWrites && skinGenerationAtRead === skinReadGeneration) confirmedSkin = config.skin;
   else config = { ...config, skin: current.skin };
-  if (preferenceWritesPending === 0) {
+  if (preferenceWritesPending === 0 && config.inbox?.categories) {
     confirmedInbox = { ...config.inbox, categories: { ...config.inbox.categories } };
   }
   const voice = config.voice ?? current.voice;

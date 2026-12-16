@@ -231,16 +231,18 @@ export function InboxSettingsPanel({
             const descId = `${inputId}-desc`;
             return (
               <label key={option} htmlFor={inputId} className={`inbox-detail-option${selected ? " is-selected" : ""}`}>
-                <input
-                  id={inputId}
-                  type="radio"
-                  name="inbox-written-detail"
-                  value={option}
-                  checked={selected}
-                  aria-label={INBOX_WRITTEN_DETAIL_LABELS[option]}
-                  aria-describedby={descId}
-                  onChange={() => handleDetailChange(option)}
-                />
+                <Tooltip label={WRITTEN_DETAIL_DESCRIPTIONS[option]}>
+                  <input
+                    id={inputId}
+                    type="radio"
+                    name="inbox-written-detail"
+                    value={option}
+                    checked={selected}
+                    aria-label={INBOX_WRITTEN_DETAIL_LABELS[option]}
+                    aria-describedby={descId}
+                    onChange={() => handleDetailChange(option)}
+                  />
+                </Tooltip>
                 <span className="settings-toggle-text">
                   <span className="settings-toggle-label">{INBOX_WRITTEN_DETAIL_LABELS[option]}</span>
                   <span className="settings-toggle-desc" id={descId}>{WRITTEN_DETAIL_DESCRIPTIONS[option]}</span>
@@ -279,12 +281,14 @@ export function InboxSettingsPanel({
         ) : (
           <div className="inbox-legacy-visibility">
             <label className={`settings-toggle${alerts.reportsInInbox ? " is-on" : ""}`}>
-              <input
-                type="checkbox"
-                checked={alerts.reportsInInbox}
-                aria-label="Agent reports are listed in the inbox"
-                onChange={(event) => updateAlerts({ reportsInInbox: event.target.checked })}
-              />
+              <Tooltip label="Show or hide agent reports in the inbox. Off, reports stay in each conversation and are not marked read">
+                <input
+                  type="checkbox"
+                  checked={alerts.reportsInInbox}
+                  aria-label="Agent reports are listed in the inbox"
+                  onChange={(event) => updateAlerts({ reportsInInbox: event.target.checked })}
+                />
+              </Tooltip>
               <span className="settings-toggle-text">
                 <span className="settings-toggle-label">Agent reports are listed in the inbox</span>
                 <span className="settings-toggle-desc">
@@ -296,9 +300,11 @@ export function InboxSettingsPanel({
             {onNavigate && (
               <p className="settings-hint">
                 Inbox categories are unavailable while Inbox in the title bar is off.{" "}
-                <button type="button" className="settings-link" onClick={() => onNavigate("feature-flags")}>
-                  Open Feature flags
-                </button>
+                <Tooltip label="Open Settings > Feature flags to manage Inbox in the title bar">
+                  <button type="button" className="settings-link" onClick={() => onNavigate("feature-flags")}>
+                    Open Feature flags
+                  </button>
+                </Tooltip>
               </p>
             )}
           </div>
@@ -324,9 +330,11 @@ export function InboxSettingsPanel({
               </p>
               {onNavigate && (
                 <div className="si-actions">
-                  <button type="button" className="btn btn-ghost" onClick={() => onNavigate("feature-flags")}>
-                    Review in Feature flags
-                  </button>
+                  <Tooltip label="Open Settings > Feature flags to review Voice prerequisites">
+                    <button type="button" className="btn btn-ghost" onClick={() => onNavigate("feature-flags")}>
+                      Review in Feature flags
+                    </button>
+                  </Tooltip>
                 </div>
               )}
             </div>

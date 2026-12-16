@@ -150,9 +150,11 @@ function GuidanceEditor({ initial, onNavigate }: { initial: ReportGuidanceView |
               {onNavigate && (
                 <>
                   {" "}
-                  <button type="button" className="settings-link" onClick={() => onNavigate("inbox", "inbox/written-detail")}>
-                    Change in Inbox settings
-                  </button>
+                  <Tooltip label="Open Settings > Inbox to change Written detail">
+                    <button type="button" className="settings-link" onClick={() => onNavigate("inbox", "inbox/written-detail")}>
+                      Change in Inbox settings
+                    </button>
+                  </Tooltip>
                 </>
               )}
             </p>

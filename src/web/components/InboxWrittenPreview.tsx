@@ -6,6 +6,7 @@ import { useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { InboxActionButton } from "./AgentName.tsx";
 import { PlanView } from "./PlanView.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 /**
  * Shared safe preview for individual Reply and Report bodies under the `focused-inbox` preview.
@@ -84,7 +85,9 @@ export function InboxWrittenPreview({
                   {preview.references.map((ref) => (
                     <li key={`${ref.kind}:${ref.kind === "url" ? ref.href : ref.label}`}>
                       {ref.kind === "url" ? (
-                        <a href={ref.href} target="_blank" rel="noreferrer noopener">{ref.label}</a>
+                        <Tooltip label={`Open ${ref.href} in your browser`}>
+                          <a href={ref.href} target="_blank" rel="noreferrer noopener">{ref.label}</a>
+                        </Tooltip>
                       ) : (
                         <code>{ref.label}</code>
                       )}

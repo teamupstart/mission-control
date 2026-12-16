@@ -340,8 +340,12 @@ export function RepliesInInboxEditor({
           expires and deletes stored Replies older than {activeShorten} {activeShorten === 1 ? "day" : "days"}. This cannot be undone.
         </p>
         <div className="si-actions">
-          <button type="button" className="btn" onClick={confirmShorten}>Shorten retention</button>
-          <button type="button" className="btn btn-ghost" onClick={() => setPendingShorten(null)}>Cancel</button>
+          <Tooltip label="Confirm shortening reply retention and immediately expire older stored replies">
+            <button type="button" className="btn" onClick={confirmShorten}>Shorten retention</button>
+          </Tooltip>
+          <Tooltip label="Keep the current reply retention period">
+            <button type="button" className="btn btn-ghost" onClick={() => setPendingShorten(null)}>Cancel</button>
+          </Tooltip>
         </div>
       </div>
     )}

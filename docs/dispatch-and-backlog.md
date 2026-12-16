@@ -605,6 +605,21 @@ on screen, and a window that was disconnected at the time, which catches up when
 so no picker offers a repository from a directory you just removed. The field reads **indexing workspace…** only when the window holds
 no list and no scan has answered yet.
 
+When the index has answered and holds no repository - a new install with nothing cloned into an
+indexed directory - the field reads **0 repos found** and says **No repositories on this machine
+yet.** under it, with **Set up repositories**, which closes the form (the draft survives) and opens
+the Repositories family at its add-directory control. A GitHub repository typed or pasted where a
+checkout goes - `owner/name`, a `github.com` address (a copied `/tree/main/...` link included) or
+a `git@github.com:` clone address - is explained before submit, even while the picker lists checkouts it matches:
+**That is a GitHub repository. Mission Control dispatches into a checkout on this machine.**, with
+the same door. The one exception is text that is exactly an indexed checkout, surrounding spaces
+aside: that is a checkout, so it gets no note. Taking a checkout from the list ends the note the
+same way. Nothing changes on submit, so the daemon still refuses a path that is not a
+checkout. A disabled **Dispatch now** or **Add to backlog** says what it is waiting for on hover
+and focus: **Choose a repository first**, then **Describe the task first**. The empty fleet,
+while Setup reports no repository, offers **Dispatch your first agent** and **Set up
+repositories** under its usual sentences.
+
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,
 **Standing instructions**, and **Task sources**. **Settings → Trust** has its own list, with the

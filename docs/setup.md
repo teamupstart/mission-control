@@ -201,7 +201,9 @@ links to the provider's own Settings instead of offering a button that must fail
 only provider installer, ai-conductor's, is temporarily unavailable along with its row.
 
 Mission Control also puts a dismissible reminder above the dashboard on first launch, or when
-a required Setup row becomes missing or needs setup. **Open Setup** links directly to this panel.
+a required Setup row becomes missing or needs setup. **Open Setup** opens this panel at the first
+required row that needs attention, selecting its family and highlighting the row, or at the panel
+itself when no row does.
 Dismissal is stored on this machine. A repaired row retires its acknowledgement, so the reminder
 returns if that required capability later regresses. An inconclusive **Unknown** result does not
 raise the reminder. A dismissal is bound to the required rows in the checks result it came from;

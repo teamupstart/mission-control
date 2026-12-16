@@ -10016,6 +10016,17 @@ kbd {
   margin: 0 1px;
   vertical-align: 2px;
 }
+.empty-first-run {
+  margin-top: 18px;
+  color: var(--fg);
+}
+.empty-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
 .empty code {
   font-family: var(--mono);
   background: var(--panel);
@@ -14076,6 +14087,13 @@ button.dispatch-guided-rung .dispatch-guided-num {
 .dispatch-env-fix {
   display: inline-block;
   margin-top: 6px;
+  font-weight: 600;
+}
+/* Unlike `.dispatch-env-fix`, the door wraps with its sentence rather than taking a line. */
+.dispatch-repo-note {
+  line-height: 1.45;
+}
+.dispatch-repo-note .settings-link {
   font-weight: 600;
 }
 /* The doubled class outranks .btn-primary's hover !important by specificity, whatever

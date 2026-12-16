@@ -124,7 +124,8 @@ import { settingsGearDot } from "./lib/settings-dots.ts";
 import { WORKFLOW_LAUNCH_FIX_DOORS } from "./lib/workflow-fix.ts";
 import type { WorkflowLaunchFix } from "@shared/workflow.ts";
 import type { EnvironmentCheckId } from "@shared/environment-checks.ts";
-import { setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { SETUP_REPOSITORY_ANCHORS, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { setupReportsNoRepositories } from "@shared/setup-banner.ts";
 import { ShipLogPage } from "./components/ShipLogPage.tsx";
 import { ScoutsPage } from "./components/scouts/ScoutsPage.tsx";
 import { LineStageDock, LineStrip, type LineDockProps } from "./components/LineStrip.tsx";
@@ -137,6 +138,7 @@ import { LINE_STAGE_TARGETS } from "./lib/line-targets.ts";
 import { nextLineDrawer, type LineDrawerStage } from "./lib/line-drawer.ts";
 import type { LineStageId } from "@shared/line.ts";
 import { Tooltip } from "./components/Tooltip.tsx";
+import { FirstRunFleetActions } from "./components/FirstRunFleetActions.tsx";
 import { Topbar } from "./components/Topbar.tsx";
 import { ConsoleView } from "./components/layouts/ConsoleView.tsx";
 import { ManagedEpisodeHistory, useManagedEpisodeHistory } from "./components/ManagedEpisodeHistory.tsx";
@@ -1197,6 +1199,15 @@ export function App(): React.JSX.Element {
     },
     [openSettingsAnchor, refreshSetup],
   );
+  // Re-read for the same reason: the index may have changed since startup.
+  const openRepositorySetup = useCallback((): void => {
+    void refreshSetup();
+    openSettingsAnchor("setup", SETUP_REPOSITORY_ANCHORS.add);
+  }, [openSettingsAnchor, refreshSetup]);
+  // The empty fleet offers Dispatch and repository setup only while Setup's reading says
+  // nothing is indexed, so an install with repositories keeps the fleet it always had.
+  const noRepositories = setup.view ? setupReportsNoRepositories(setup.view.rows) : false;
+  const refreshSetupReading = useCallback((): void => { void refreshSetup(); }, [refreshSetup]);
   const [scoutsTabRequest, setScoutsTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [intentTabRequest, setIntentTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [workflowsTabRequest, setWorkflowsTabRequest] = useState<{
@@ -6426,6 +6437,13 @@ export function App(): React.JSX.Element {
                 Start a {agentList(visibleAgentTypes(resolveFeatureFlag(GEMINI_INTEGRATION_FLAG_ID, featureFlags)))} session in a terminal pane and it will appear
                 here.
               </p>
+              {noRepositories && (
+                <FirstRunFleetActions
+                  onDispatch={openDispatch}
+                  onSetUpRepositories={openRepositorySetup}
+                  onRepositoriesFound={refreshSetupReading}
+                />
+              )}
               {/* The stream can be reconnecting behind this screen, which looks identical to
                   "nothing is running" - so the way out of a stale view is printed here rather
                   than left for the operator to guess. */}
@@ -6805,6 +6823,10 @@ export function App(): React.JSX.Element {
           onOpenEnvironmentFix={check => {
             if (followUpRequest?.followUp) requestDispatch({ kind: "repair-follow-up", followUp: followUpRequest.followUp });
             openEnvironmentFix(check);
+          }}
+          onOpenRepositorySetup={() => {
+            if (followUpRequest?.followUp) requestDispatch({ kind: "repair-follow-up", followUp: followUpRequest.followUp });
+            openRepositorySetup();
           }}
           onEnsembleLaunched={openEnsembleRun}
           residentProfiles={residentProfiles}

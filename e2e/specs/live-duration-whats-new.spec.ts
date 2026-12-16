@@ -22,13 +22,15 @@ test("the timed live run announcement explains startup opt-in and dismissal surv
   await expect(card).toContainText("work waiting for your input can keep the run open");
   await expect(card).toContainText("leave the variable unset for an unbounded run");
   await expect(card.getByText("v2.7.0", { exact: true })).toBeVisible();
-  await expect(card.getByRole("button")).toHaveCount(1);
+  // The deck also offers Dismiss all when other cards are unread. Exercise this card's own dismissal.
+  const dismiss = card.getByRole("button", { name: "Dismiss", exact: true });
+  await expect(dismiss).toBeEnabled();
 
   const peer = await context.newPage();
   await peer.goto(daemon.baseURL + "/#/fleet");
   const peerCard = peer.getByRole("article", { name: "Run for a set time, then finish safely" });
   await expect(peerCard).toBeVisible();
-  await card.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await dismiss.click();
   await expect(card).toHaveCount(0);
   await expect(peerCard).toHaveCount(0);
   await expect.poll(async () => {

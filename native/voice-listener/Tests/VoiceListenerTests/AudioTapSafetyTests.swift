@@ -2,6 +2,22 @@ import AVFoundation
 import XCTest
 @testable import VoiceListener
 
+private final class TrackingNotificationCenter: NotificationCenter, @unchecked Sendable {
+    private(set) var addCount = 0
+    private(set) var removeCount = 0
+
+    override func addObserver(forName name: NSNotification.Name?, object obj: Any?, queue: OperationQueue?,
+                              using block: @escaping @Sendable (Notification) -> Void) -> any NSObjectProtocol {
+        addCount += 1
+        return super.addObserver(forName: name, object: obj, queue: queue, using: block)
+    }
+
+    override func removeObserver(_ observer: Any) {
+        removeCount += 1
+        super.removeObserver(observer)
+    }
+}
+
 final class AudioTapSafetyTests: XCTestCase {
     private func makeOfflineEngine(sampleRate: Double = 16_000, channels: AVAudioChannelCount = 1) throws -> (AVAudioEngine, AVAudioFormat) {
         let engine = AVAudioEngine()
@@ -171,11 +187,11 @@ final class AudioTapSafetyTests: XCTestCase {
         try engine.start()
         XCTAssertTrue(engine.isRunning)
         let privateSentinel = "JordanPrivateAirPods"
+        let center = TrackingNotificationCenter()
 
         var installAttempts = 0
         var removeCount = 0
         var logs: [String] = []
-        var stoppedCalled = false
 
         let tapControl = AudioTapControl(
             install: { node, bus, bufferSize, format, block in
@@ -199,9 +215,7 @@ final class AudioTapSafetyTests: XCTestCase {
         )
 
         XCTAssertThrowsError(
-            try Microphone(selection: "system-default", devices: [], engine: engine, tapControl: tapControl, onStopped: { _ in
-                stoppedCalled = true
-            })
+            try Microphone(selection: "system-default", devices: [], engine: engine, tapControl: tapControl, notificationCenter: center)
         ) { error in
             XCTAssertEqual(error as? CaptureError, .device)
         }
@@ -217,14 +231,18 @@ final class AudioTapSafetyTests: XCTestCase {
         XCTAssertFalse(logs[0].contains(privateSentinel))
         XCTAssertFalse(logs[0].contains("0xfeedface"))
 
-        // Verify no NotificationCenter observer was leaked by the failed Microphone.
-        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
-        XCTAssertFalse(stoppedCalled)
+        // Verify the failed open left zero configuration-change observer registrations.
+        XCTAssertEqual(center.addCount, 0)
+        XCTAssertEqual(center.removeCount, 0)
 
-        // Verify the same engine can be opened cleanly afterwards with no leaked tap.
-        let recovered = try Microphone(selection: "system-default", devices: [], engine: engine)
-        defer { recovered.stop() }
+        // Control case: reopening the same engine succeeds with no leaked tap, registers one observer,
+        // and stop() removes that observer cleanly.
+        let recovered = try Microphone(selection: "system-default", devices: [], engine: engine, notificationCenter: center)
         XCTAssertTrue(recovered.isRunning)
+        XCTAssertEqual(center.addCount, 1)
+        XCTAssertEqual(center.removeCount, 0)
+        recovered.stop()
+        XCTAssertEqual(center.removeCount, 1)
     }
 
     func testMicrophoneAbortsRetryAndResetsEngineWhenTapRemovalFails() throws {

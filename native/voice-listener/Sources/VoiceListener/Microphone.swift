@@ -730,6 +730,7 @@ final class Microphone {
     private let onSegmentDropped: SegmentDropped
     private let onQueueFull: () -> Void
     private let tapControl: AudioTapControl
+    private let notificationCenter: NotificationCenter
     private var queueFullReported = false
     private var cutoff: Int64?
     private var onBoundary: (@MainActor () -> Void)?
@@ -761,6 +762,7 @@ final class Microphone {
     init(selection: String, held: Bool = false, endOfSpeechMs: Int = Directive.defaultEndOfSpeechMs, limit: CaptureLimit = .oneMinute,
          conversation: ConversationDirective? = nil, devices: [Device] = Device.inputs(), engine: AVAudioEngine = AVAudioEngine(),
          tapControl: AudioTapControl = .live,
+         notificationCenter: NotificationCenter = .default,
          onSpeechStart: @escaping (Int64) -> Void = { _ in },
          onSegmentDropped: @escaping SegmentDropped = { _, _ in },
          onQueueFull: @escaping () -> Void = {
@@ -774,6 +776,7 @@ final class Microphone {
         self.onSegmentDropped = onSegmentDropped
         self.onQueueFull = onQueueFull
         self.tapControl = tapControl
+        self.notificationCenter = notificationCenter
         heldSpeech = held ? HeldSpeech(limit: max(120 * 16_000, limit.samples + 16_000 * 2)) : nil
         (segments, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(2))
         guard !Self.isEngineTainted(engine) else {
@@ -811,8 +814,8 @@ final class Microphone {
             self.consume(buffer, at: when)
         }
         try installInputTap(on: input, source: source, makeSegmenter: makeSegmenter, tapBlock: tapBlock)
-        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
-                                                                      object: engine, queue: nil) { [weak self] _ in
+        configurationObserver = notificationCenter.addObserver(forName: .AVAudioEngineConfigurationChange,
+                                                               object: engine, queue: nil) { [weak self] _ in
             Task { @MainActor in
                 if let self, conversation != nil || !self.isRunning { onStopped(self) }
             }
@@ -972,7 +975,7 @@ final class Microphone {
         releaseTimeout?.cancel()
         releaseTimeout = nil
         if let configurationObserver {
-            NotificationCenter.default.removeObserver(configurationObserver)
+            notificationCenter.removeObserver(configurationObserver)
             self.configurationObserver = nil
         }
         engine.stop()
@@ -989,7 +992,7 @@ final class Microphone {
         releaseTimeout?.cancel()
         releaseTimeout = nil
         if let configurationObserver {
-            NotificationCenter.default.removeObserver(configurationObserver)
+            notificationCenter.removeObserver(configurationObserver)
             self.configurationObserver = nil
         }
         engine.stop()

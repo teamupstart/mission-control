@@ -238,6 +238,9 @@ export function useVoiceComposerHint(sessionId: string): string | null {
   }
 }
 
+export const PAUSE_CHECK_DISCLOSURE =
+  "Pause checks may share partial text with a Voice provider or signed-in runner and use paid credits, even with recipient routing off.";
+
 export function useConversationChange(mutation: ConversationMutation | null) {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<{ request: ConversationMutation; message: string } | null>(null);
@@ -273,10 +276,11 @@ export function VoiceIndicator({ id }: { id: VoiceIndicatorId }): React.JSX.Elem
   if (id === "status-line" && call?.target) {
     const { sessionId, name } = call.target;
     const status = voice.state.pushToTalkBlocked ? "Not listening" : voice.state.mode === "push-to-talk" ? "Listening"
-      : voice.state.speech.job?.state === "speaking" ? "Speaking" : "Hold to talk";
+      : voice.state.speech.job?.state === "speaking" ? "Speaking" : call.mode === "always-on" ? "Listening" : "Hold to talk";
     return <div className="vi-status-line vi-conversation">
       <span role="status">Conversation with <strong>{name}</strong> · {status}</span>
       <EndConversation key={call.generation} sessionId={sessionId} name={name} generation={call.generation} />
+      {call.mode === "always-on" && <span className="vi-pause-disclosure">{PAUSE_CHECK_DISCLOSURE}</span>}
     </div>;
   }
   if (!ui.voice.indicators.includes(id)) return null;

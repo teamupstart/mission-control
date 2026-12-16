@@ -55,7 +55,7 @@ final class SpeechHandoffTests: XCTestCase {
         }
         var microphone: Microphone?
         let listener = Listener(daemon: daemon, microphonePermission: { "granted" }) {
-            _, held, delay, limit, start, drop, stop in
+            _, held, delay, limit, _, start, drop, stop in
             XCTAssertTrue(held)
             let engine = TapFixtureEngine()
             try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)

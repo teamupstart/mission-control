@@ -46402,6 +46402,8 @@ button.vi { cursor: pointer; }
 .app > .vi-status-line { margin-top: auto; width: 100%; container: voice-status / inline-size; }
 .vi-conversation { color: var(--fg); background: color-mix(in oklab, var(--idle) 9%, var(--panel)); }
 .vi-conversation strong { color: var(--idle); }
+.vi-conversation:has(.vi-pause-disclosure) { flex-wrap: wrap; height: auto; min-height: 26px; padding-block: 2px; }
+.vi-conversation .vi-pause-disclosure { margin-left: auto; white-space: normal; color: var(--muted); font-weight: 400; }
 .vi-conversation > span { overflow: hidden; text-overflow: ellipsis; }
 .vi-conversation .vi-action { margin-left: 8px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); font: inherit; color: var(--fg); cursor: pointer; }
 .vi-conversation .vi-action:hover { text-decoration: underline; }

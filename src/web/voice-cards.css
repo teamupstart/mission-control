@@ -54,6 +54,13 @@
   max-height: min(calc(100dvh - 24px), var(--voice-stack-max, 100dvh)); overflow-y: auto; scrollbar-width: thin;
   pointer-events: none; padding: 12px; margin: -12px;
 }
+/* Keep spoken-start notices above the disclosure, including when the call bar wraps. */
+.app > .vi-conversation:has(.vi-pause-disclosure) { anchor-name: --voice-call; }
+.app:has(> .vi-conversation .vi-pause-disclosure) .voice-card-stack {
+  bottom: 38px;
+  bottom: calc(anchor(--voice-call top, 26px) + 12px);
+  max-height: min(calc(100dvh - 24px - anchor-size(--voice-call height, 26px)), var(--voice-stack-max, 100dvh));
+}
 .voice-card, .vc-outcome { display: flex; flex-direction: column; gap: 7px; }
 .voice-card {
   pointer-events: auto; flex: none; width: min(300px, calc(100vw - 24px)); box-sizing: border-box;

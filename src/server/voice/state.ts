@@ -5,6 +5,7 @@ import { boundedSpokenLine, speakerCallSign, SPEAKER_OVERLAY_FLAGS, VOICE_SPOKEN
 import { VoiceSpeechManager, type AnnouncementJob, type VoiceSynthesizer } from "./speech.ts";
 import { CallHoldQueue, databaseCallHoldStore, memoryCallHoldStore, type CallHoldStore, type HeldLinePlayer } from "./call-holds.ts";
 import { VoiceConversationCoordinator, type ConversationPorts } from "./conversation.ts";
+import { ConversationCapture, speechCaptureKey } from "./conversation-capture.ts";
 import { listenerBlock } from "./conversation-listener.ts";
 import { VOICE_CONVERSATION_FLAG } from "@shared/voice.ts";
 import { speakerStore } from "./speakers.ts";
@@ -39,7 +40,7 @@ import {
   voiceCaptures,
   localHoldAllowed,
   awaitingVoiceHold,
-  type VoiceListenerDirective,
+  type VoiceListenerDirective, type ConversationFinish, type ConversationInterruption, type ConversationPlayback,
   voiceProtocolMajor,
   voiceStateOff,
   voiceUnavailableReasons,
@@ -193,7 +194,11 @@ export class VoiceStateStore {
    */
   private microphone: Partial<Record<VoiceMicrophoneReading["source"], { at: number; reading: VoiceMicrophoneReading }>> = {};
   private readonly listeners = new Set<(state: VoiceState) => void>();
-  private lastDirective?: { pushToTalkSession?: string; issuedAt?: number; issuedHostUs?: number; holderRevision: string; speechKey: string; directive: VoiceListenerDirective; recipients: string; mode: VoiceState["mode"]; granted: boolean; press: number | null };
+  private lastDirective?: {
+    pushToTalkSession?: string; issuedAt?: number; issuedHostUs?: number; holderRevision: string;
+    speechKey: string; directive: VoiceListenerDirective; recipients: string; mode: VoiceState["mode"]; granted: boolean; press: number | null;
+    leadIn?: { job: string; from: string; issuedUs: number; issuedAt: number };
+  };
   private cancelWindowOpen = false;
   private timingRevision = 0;
   private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; retryUtteranceId?: string }>();
@@ -264,10 +269,20 @@ export class VoiceStateStore {
   }
 
   conversation?: VoiceConversationCoordinator;
+  private automaticCall?: ConversationCapture;
+  private resumedGrant?: string;
+
+  private qualifiedRoute() {
+    const hello = this.liveHello()?.hello;
+    const capability = hello?.interruption;
+    return supportsConfiguredCapture(hello) && hello?.reportsSpeechOnset && capability?.method === "near-end-v1" &&
+      capability.inputDevice === this.deps.config().inputDevice ? capability.route : undefined;
+  }
 
   conversationListener() {
     const listener = this.liveHello();
-    return listener?.ownerId && listener.speechInstance ? JSON.stringify([listener.ownerId, listener.speechInstance]) : null;
+    const route = this.deps.config().listeningMode === "always-on" ? this.qualifiedRoute() : undefined;
+    return listener?.ownerId && listener.speechInstance ? JSON.stringify([listener.ownerId, listener.speechInstance, route]) : null;
   }
 
   connectConversation(ports: Pick<ConversationPorts, "registry" | "operatorName" | "submit" | "retract">) {
@@ -289,7 +304,7 @@ export class VoiceStateStore {
       claims: this.deps.announcementClaims,
       conversation: () => this.conversation?.current?.generation,
       // Holding the talk key defers an announcement; release (the next publish) starts it.
-      holdAnnouncements: () => this.state().mode === "push-to-talk",
+      holdAnnouncements: () => this.state().mode === "push-to-talk" || !!this.automaticCall?.open,
       // Any spoken line waits while the listener still holds dictation it has not posted, and in
       // Push-to-talk while a message counts down: playback would close the microphone and retire the
       // hold's grant, so a spoken Cancel could neither be heard nor proved absent.
@@ -520,6 +535,7 @@ export class VoiceStateStore {
   }
 
   formCaptureCapability(): "activity" | "final-only" | "unavailable" {
+    if (this.conversation?.current) return "unavailable";
     const listener = this.captureListener();
     return listener?.ownerId && listener.hello.microphone === "granted"
       ? listener.formActivity ? "activity" : "final-only" : "unavailable";
@@ -721,12 +737,20 @@ export class VoiceStateStore {
     const config = this.deps.config();
     const { inputDevice, endOfSpeechMs: configuredDelay, separatorWord } = config;
     const captureSeconds = supportsConfiguredCapture(hello) ? config.captureSeconds : undefined;
-    const automaticDelay = this.cancelWindowOpen ? 500 : configuredDelay;
+    const target = this.conversation?.current;
+    const generation = target?.mode === "always-on" && state.conversation?.unavailable === null ? target.generation : undefined;
+    const scope = JSON.stringify([recipients, inputDevice, captureSeconds]);
+    if (generation !== this.automaticCall?.generation || this.automaticCall && scope !== this.automaticCall.scope) {
+      this.automaticCall?.dispose();
+      this.resumedGrant = undefined;
+      this.automaticCall = generation && target ? new ConversationCapture(generation, target.listener, scope, () => this.publish()) : undefined;
+    }
+    const automaticDelay = generation ? 1000 : this.cancelWindowOpen ? 500 : configuredDelay;
     // An automatic timing edit must not interrupt a hold or revoke its pending key-up delivery.
     const endOfSpeechMs = state.mode === "push-to-talk" || awaitingVoiceHold(state.mode) ? 800 : automaticDelay;
     const press = state.mode === "push-to-talk" ? this.report?.keyChangedHostUs ?? null : null;
     const last = this.lastDirective;
-    const sameSession = last && last.pushToTalkSession === state.pushToTalkSession;
+    const sameSession = last && last.pushToTalkSession === state.pushToTalkSession && last.directive.conversation?.generation === generation;
     const sameInput = last && last.directive.captureSeconds === captureSeconds && last.directive.inputDevice === inputDevice;
     const previousLocal = sameSession && last.granted === granted && last.speechKey === speechKey &&
       sameInput && last.recipients === recipients ? last.directive.localHold : undefined;
@@ -749,7 +773,7 @@ export class VoiceStateStore {
     const canUpdateTiming = Number(hello?.version.split(".")[1] ?? 0) >= 1;
     // Only automatic capture ends at the separator. A hold ends on key release.
     const automatic = capture && state.mode === "listening";
-    const separator = automatic ? separatorWord : undefined;
+    const separator = automatic && !generation ? separatorWord : undefined;
     // The first-preview hold is Always-on only: a hold's preview shows as before.
     const firstPreviewVoicedMs = automatic && this.deps.enabled(VOICE_FIRST_PREVIEW_HOLD_FLAG) ? VOICE_FIRST_PREVIEW_VOICED_MS : undefined;
     const vocabulary = listenerVocabulary(hello, config.customWords, this.deps.enabled(VOICE_CUSTOM_WORDS_FLAG));
@@ -758,11 +782,23 @@ export class VoiceStateStore {
         JSON.stringify(last.directive.vocabulary) === JSON.stringify(vocabulary)))) return last.directive;
     // A timing, separator, preview-hold or vocabulary edit wakes pollers but keeps the same authorization for automatic audio already captured.
     const previousGrant = sameCapture ? last.directive.captureRevision : undefined;
-    const captureRevision = automatic ? previousGrant ?? randomUUID() : undefined;
+    const resume = automatic && generation ? this.resumedGrant : undefined;
+    const captureRevision = automatic ? previousGrant ?? resume ?? randomUUID() : undefined;
+    // The listener must still close and acknowledge the microphone pause. Bind
+    // only the immediately preceding served grant to the job that caused it.
+    let leadIn = sameCapture ? last.leadIn : undefined;
+    const from = last?.directive.captureRevision;
+    if (generation && !capture && from && last.issuedHostUs !== undefined && last.issuedAt !== undefined && sameSession && sameInput &&
+        last.recipients === recipients && this.automaticCall?.listener === this.conversationListener()) {
+      const job = this.manager?.live;
+      if (job && this.manager?.conversationPart(job.id, this.liveHello()?.speechInstance, generation) === 1) {
+        leadIn = { job: job.id, from, issuedUs: last.issuedHostUs, issuedAt: last.issuedAt };
+      }
+    }
     this.timingRevision = sameCapture ? this.timingRevision + 1 : 0;
     const localHold = armed ? previousLocal ?? { session: state.pushToTalkSession!, grant: randomUUID(),
       ...(state.holdLimitMs !== undefined && { holdLimitMs: state.holdLimitMs }) } : undefined;
-    const directive = { ...(localHold && { localHold }), capture, speak: null, inputDevice, ...(captureSeconds && { captureSeconds }), endOfSpeechMs, ...(separator && { separator }),
+    const directive = { ...(generation && { conversation: { generation } }), ...(localHold && { localHold }), capture, speak: null, inputDevice, ...(captureSeconds && { captureSeconds }), endOfSpeechMs, ...(separator && { separator }),
       ...(firstPreviewVoicedMs && { firstPreviewVoicedMs }), ...(vocabulary && { vocabulary }), roster: state.roster.map(entry => entry.name),
       pauseMs: null, revision: captureRevision ? `${captureRevision}:${this.timingRevision}` : localHold && press !== null ? `${localHold.grant}:${press}` : randomUUID(),
       ...(captureRevision && { captureRevision }) };
@@ -775,7 +811,7 @@ export class VoiceStateStore {
         last.recipients !== recipients) this.releases.clear();
     this.latestRelease = undefined;
     const retainIssue = automatic && sameCapture || localHold && previousLocal;
-    this.lastDirective = { pushToTalkSession: state.pushToTalkSession, holderRevision: randomUUID(), speechKey, directive, recipients, mode: state.mode, granted, press,
+    this.lastDirective = { pushToTalkSession: state.pushToTalkSession, holderRevision: randomUUID(), speechKey, directive, recipients, mode: state.mode, granted, press, leadIn,
       issuedAt: retainIssue ? last?.issuedAt : undefined, issuedHostUs: retainIssue ? last?.issuedHostUs : undefined };
     return directive;
   }
@@ -784,7 +820,30 @@ export class VoiceStateStore {
   directiveFor(instance?: string, state = this.state()): VoiceListenerDirective {
     const speak = this.manager?.speak(instance);
     const base = this.directive(state);
-    if (!speak || (!("stop" in speak) && this.capturePausePending)) return base;
+    const call = this.automaticCall;
+    const owner = this.liveHello()?.ownerId ?? undefined;
+    const waiting = call?.betweenParts();
+    // The speech manager can repeat the ended part until synthesis advances.
+    // Keep only its existing tap, never offer that audio again or hide a stop.
+    if (call && waiting && (!speak || (!("stop" in speak) && speak.id === waiting.job)) &&
+        this.manager?.conversationPart(waiting.job, instance, call.generation) === waiting.part &&
+        !this.playbackBlocked(waiting.job, instance, owner)) {
+      return { ...base, speak: null, conversation: { generation: call.generation, overlap: waiting },
+        revision: this.lastDirective!.holderRevision + ":" + waiting.grant + ":waiting" };
+    }
+    if (!speak) return base;
+    const part = call && this.manager?.conversationPart(speak.id, instance, call.generation);
+    const source = part === 1 && this.lastDirective?.leadIn?.job === speak.id ? this.lastDirective.leadIn : undefined;
+    const leadIn = source && { job: source.job, from: source.from };
+    if (!("stop" in speak) && this.playbackBlocked(speak.id, instance, owner)) {
+      return call && leadIn ? { ...base, conversation: { generation: call.generation, leadIn } } : base;
+    }
+    if (call && part && !("stop" in speak) && speak.kind === "audio") {
+      this.resumedGrant = undefined;
+      const overlap = call.offer(speak.id, part, this.hostNowUs(), source?.issuedUs);
+      return { ...base, speak, conversation: { generation: call.generation, overlap, ...(leadIn && { leadIn }) },
+        revision: this.lastDirective!.holderRevision + ":" + overlap.grant };
+    }
     // Wake the holder on a mid-part opt-in without changing the capture grant.
     const timing = state.speech.overlay?.current?.caption?.jobId === speak.id;
     return { ...base, speak, revision: this.lastDirective!.holderRevision + (timing ? ":timings" : "") };
@@ -848,6 +907,91 @@ export class VoiceStateStore {
     return this.captureGrants.entries.size > 0;
   }
 
+  /** The overlap receipt never clears another owner's pause, even after daemon recovery. */
+  playbackBlocked(job: string, instance: string | undefined, owner: string | undefined) {
+    if (!this.capturePausePending) return false;
+    const call = this.automaticCall;
+    return !owner || !this.ownsCapture(owner) || !call?.owns(job) || call.listener !== this.conversationListener() ||
+      !this.manager?.conversationPart(job, instance, call.generation) ||
+      this.captureGrants.entries.size !== 1 || this.captureGrants.entries.get(owner)?.instance !== instance;
+  }
+
+  conversationEvent(owner: string | undefined, instance: string | undefined, job: string,
+    receipt: { started?: ConversationPlayback; interruption?: ConversationInterruption; finished?: ConversationFinish; partFinish?: ConversationFinish } = {}) {
+    const { started, interruption, finished, partFinish } = receipt;
+    const call = this.automaticCall;
+    if (!owner || !call || !this.ownsCapture(owner) || !call.owns(job) || call.listener !== this.conversationListener() ||
+        this.captureGrants.entries.get(owner)?.instance !== instance || this.playbackBlocked(job, instance, owner)) return;
+    const part = this.manager?.conversationPart(job, instance, call.generation);
+    if (!part) return;
+    if (started) return { started: () => started.part === part && call.start(job, started, this.hostNowUs())
+      ? started.startedUs : undefined };
+    if (finished) return { finished: (pending: boolean) => {
+      if (call !== this.automaticCall || !call.finished(job, finished, this.hostNowUs(), pending)) return;
+      this.resumedGrant = finished.grant;
+      return { endedUs: finished.finishedUs, recoveredStartUs: pending ? finished.startedUs : undefined };
+    } };
+    return {
+      fetched: () => call.fetched(job, part, this.hostNowUs()),
+      partEnded: (pending: boolean) => {
+        if (call !== this.automaticCall || (pending && !partFinish)) return;
+        return call.partEnded(job, part, partFinish && { finished: partFinish, now: this.hostNowUs(), pending });
+      },
+      stopped: (pending: boolean) => {
+        // A stop between parts still belongs to the preceding acknowledged start.
+        const recover = pending && interruption?.part === part;
+        if (call !== this.automaticCall || !call.stopped(job, interruption, this.hostNowUs(), recover) || !interruption) return;
+        const { onsetUs, grant, stoppedUs } = interruption;
+        this.resumedGrant = grant;
+        this.conversation!.input.interrupt(onsetUs, job);
+        this.conversation!.input.onset(speechCaptureKey(owner, grant, onsetUs), this.state().roster, this.conversation!.identity);
+        return { endedUs: stoppedUs, recoveredStartUs: recover ? interruption.startedUs : undefined };
+      },
+    };
+  }
+
+  private callGrant(owner: string | undefined, revision: string | undefined) {
+    if (!owner || !revision || !this.ownsCapture(owner)) return;
+    const directive = this.directive();
+    const call = this.automaticCall;
+    const last = this.lastDirective;
+    const grant = this.captureGrants.entries.get(owner);
+    if (!call || !last || !grant || !directive.conversation || call.listener !== this.conversationListener()) return;
+    if (directive.capture && directive.captureRevision === revision && last.issuedAt !== undefined && last.issuedHostUs !== undefined) {
+      return { call, issuedUs: last.issuedHostUs, issuedAt: last.issuedAt };
+    }
+    // The listener can confirm speech between handoff and applying the pause.
+    // This right ends at the pause acknowledgment, before any overlap is issued.
+    const source = last.leadIn;
+    if (source?.from === revision && !call.owns(source.job) && grant.instance === this.liveHello()?.speechInstance &&
+        this.manager?.conversationPart(source.job, grant.instance, call.generation) === 1) {
+      return { call, issuedUs: source.issuedUs, issuedAt: source.issuedAt, pendingJob: source.job };
+    }
+  }
+
+  beginConversationSpeech(owner: string | undefined, revision: string | undefined, onsetUs: number) {
+    const grant = this.callGrant(owner, revision);
+    if (!grant || !revision || !grant.call.automatic(revision, onsetUs, grant.issuedUs, this.hostNowUs())) return false;
+    if (grant.pendingJob) {
+      this.manager?.waitForTurn(grant.pendingJob, () => grant.call === this.automaticCall && grant.call.open);
+    }
+    return true;
+  }
+
+  checkConversationSpeech(owner: string | undefined, revision: string | undefined, onsetUs: number, lastVoiceUs: number) {
+    const now = this.hostNowUs();
+    const deadlineUs = lastVoiceUs + 2_500_000;
+    if (now - lastVoiceUs < 900_000 || now >= deadlineUs) return;
+    const signal = this.callGrant(owner, revision)?.call.check(onsetUs, lastVoiceUs);
+    if (signal) return { signal, deadlineUs };
+  }
+
+  finishConversationSpeech(owner: string | undefined, revision: string | undefined, onsetUs: number) {
+    if (!this.callGrant(owner, revision)?.call.take(onsetUs)) return false;
+    this.publish();
+    return true;
+  }
+
   formerOwnerPause(owner: string | undefined): VoiceListenerDirective | undefined {
     const grant = owner && this.captureGrants.load() && this.captureGrants.entries.get(owner);
     if (!grant || this.ownsCapture(owner) || !this.manager?.held) return;
@@ -858,6 +1002,10 @@ export class VoiceStateStore {
   acknowledgeDirective(owner: string | undefined, revision: string | undefined) {
     if (owner && revision && this.captureGrants.load() && this.captureGrants.entries.get(owner)?.pauseRevision === revision) {
       if (!this.captureGrants.release(owner)) return false;
+      const source = this.lastDirective?.leadIn;
+      if (source && this.lastDirective?.directive.revision === revision && this.ownsCapture(owner)) {
+        this.manager?.capturePaused(source.job);
+      }
       if (this.manager?.held) this.publish();
     }
   }
@@ -876,7 +1024,8 @@ export class VoiceStateStore {
 
   directiveServed(owner: string | undefined, directive: VoiceListenerDirective, processHeader?: string) {
     if (!owner) return;
-    if (!directive.capture && !directive.localHold) {
+    if (directive.conversation?.overlap && !this.ownsCapture(owner)) return false;
+    if (!directive.capture && !directive.localHold && !directive.conversation?.overlap) {
       const grant = this.captureGrants.entries.get(owner);
       if (grant) grant.pauseRevision = directive.revision;
       return;
@@ -914,6 +1063,10 @@ export class VoiceStateStore {
         }
       } catch { watch?.close(); return false; }
     }
+    if (directive.conversation?.overlap) {
+      this.manager?.captureGranted((this.deps.wallNow ?? Date.now)());
+      return;
+    }
     const last = this.lastDirective;
     if (!last || (!last.directive.capture && !last.directive.localHold) || last.directive.revision !== directive.revision || last.issuedAt !== undefined) return;
     if (directive.localHold) {
@@ -927,7 +1080,7 @@ export class VoiceStateStore {
       if (listener?.hello.reconcilesDirectOnsets) this.servedOnsetGrants++;
     }
     last.issuedAt = (this.deps.wallNow ?? Date.now)();
-    if (this.formCaptures.active || listener?.formActivity) last.issuedHostUs = this.hostNowUs();
+    if (this.formCaptures.active || listener?.formActivity || directive.conversation) last.issuedHostUs = this.hostNowUs();
     this.manager?.captureGranted(last.issuedAt);
   }
 
@@ -996,7 +1149,7 @@ export class VoiceStateStore {
   }
 
   classifyUtterance(submitted: string | undefined, releaseUs: number | undefined, capturedAt: number,
-    bounds: { startUs?: number; onsetUs?: number; endMs: number }, utteranceId?: string): UtteranceDisposition {
+    bounds: { owner?: string; startUs?: number; onsetUs?: number; endMs: number }, utteranceId?: string): UtteranceDisposition {
     const state = this.state();
     const directive = this.directive(state);
     const revision = this.resolveCaptureRevision(submitted, directive);
@@ -1004,6 +1157,27 @@ export class VoiceStateStore {
       if (!this.confirmLocalRelease(directive, revision, releaseUs, utteranceId)) return { kind: "rejected" };
     } else if (directive.localHold && revision?.startsWith(directive.localHold.grant + ":")) {
       return { kind: "rejected" };
+    }
+    if (this.automaticCall) {
+      const { startUs, onsetUs, endMs } = bounds;
+      if (releaseUs !== undefined || onsetUs === undefined) return { kind: "rejected" };
+      const grant = this.callGrant(bounds.owner, submitted);
+      if (!grant) return { kind: "rejected" };
+      const phrase = grant.call.take(onsetUs);
+      if (!phrase) return { kind: "rejected" };
+      const now = this.hostNowUs();
+      const issued = phrase.startedUs ?? grant.issuedUs;
+      const conflict = this.speech.captureConflict(capturedAt, phrase.overlapJob ? undefined : grant.issuedAt,
+        phrase.overlapJob, grant.pendingJob);
+      if (startUs === undefined || !Number.isSafeInteger(startUs) || startUs < issued ||
+          startUs > onsetUs || onsetUs - startUs > 500_000 || !Number.isSafeInteger(endMs) ||
+          endMs * 1000 <= (phrase.stoppedUs ?? onsetUs) || endMs * 1000 > now + 1000 ||
+          endMs * 1000 - onsetUs > ((directive.captureSeconds ?? 60) + 3) * 1_000_000 ||
+          now - endMs * 1000 > 60_000_000 || conflict) {
+        this.publish();
+        return { kind: "rejected" };
+      }
+      return { kind: "current" };
     }
     const conflict = this.speech.captureConflict(capturedAt, this.captureGrantTime(revision));
     if (conflict) return { kind: conflict === "while-speaking" ? conflict : "rejected" };
@@ -1193,9 +1367,9 @@ export class VoiceStateStore {
     if (this.conversation && this.deps.enabled(VOICE_CONVERSATION_FLAG)) {
       const unavailable = !this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) ? "Turn on Spoken inbox announcements."
         : !config.speech.playback ? "Turn on Speak replies aloud."
-        : listenerBlock(state, this.conversationListener(), this.callDetected()) ??
+        : listenerBlock(state, this.conversationListener(), this.callDetected(), !!this.qualifiedRoute()) ??
           speechListenerBlock(hello, supervised, false)?.reason ?? null;
-      state.conversation = this.conversation.projection(unavailable);
+      state.conversation = this.conversation.projection(unavailable, config.listeningMode);
     }
     return state;
   }
@@ -1575,6 +1749,9 @@ export class VoiceStateStore {
   /** Drop every reading and timer. For a test's teardown and the daemon's shutdown. */
   reset(): void {
     this.formCaptures.reset();
+    this.automaticCall?.dispose();
+    this.automaticCall = undefined;
+    this.resumedGrant = undefined;
     this.conversation?.dispose();
     this.conversation = undefined;
     for (const check of this.onsetChecks.values()) check.finish(false);

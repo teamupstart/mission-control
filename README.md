@@ -71,6 +71,9 @@ With [voice enabled](docs/voice.md#answer-a-question-by-voice), look below the a
 Inbox question for spoken commands. Plan cards also require
 [**Plan forms by voice**](docs/voice.md#fill-a-plan-form-by-voice) to show these hints.
 
+The [conversation preview](docs/voice.md#always-on-listener-qualification) keeps one running
+session on the line. Use Push-to-talk until a listener qualifies for hands-free interruption.
+
 Prefer one page? The
 [Feature Guide](https://teamupstart.github.io/mission-control/artifacts/mission-control-feature-guide.html)
 is this same tour as a single self-contained document, with 25 screenshots from a running

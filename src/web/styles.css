@@ -24679,6 +24679,10 @@ button.wf-carried.is-link:focus-visible {
 .ri-add-hint {
   margin-top: 7px;
 }
+/* Where the add form sits for a saved index, at the form's own offset. */
+.ri-add-env {
+  margin-top: 12px;
+}
 .ri-actions {
   display: flex;
   align-items: center;

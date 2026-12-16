@@ -117,15 +117,12 @@ export function RepositoriesPanel({
         this list. Indexing offers a checkout; it grants nothing. Trust stays separate.
       </p>
 
-      {/* Carries the add control's anchor while the environment owns the index, because that
-          control is not drawn then: a door that asks to add a directory lands on how to. */}
       {environment && (
-        <div className="settings-warn" data-anchor={SETUP_REPOSITORY_ANCHORS.add}>
+        <div className="settings-warn">
           <strong>Set by the environment.</strong>{" "}
           This daemon was launched with <code>{view.environmentVariable}={view.environmentValue}</code>,
-          which takes precedence over anything saved here. To index another directory, add it to{" "}
-          <code>{view.environmentVariable}</code> and restart the daemon, or unset it and restart
-          the daemon to edit the saved list from this page.
+          which takes precedence over anything saved here. Unset it and restart the daemon to
+          edit the saved list from this page.
         </div>
       )}
 
@@ -180,27 +177,35 @@ export function RepositoriesPanel({
         </div>
       )}
 
-      {!environment && (
-        <form className="ri-add" onSubmit={(event) => void add(event)}>
-          <input
-            className="field-input"
-            type="text"
-            value={path}
-            placeholder="~/another-directory"
-            aria-label="Directory to index"
-            // Only once the index is known to be editable. Drawn while it loads too, and a jump
-            // landing then would flash a control the environment notice is about to replace.
-            data-anchor={editable ? SETUP_REPOSITORY_ANCHORS.add : undefined}
-            disabled={!editable || writing}
-            onChange={(event) => setPath(event.target.value)}
-          />
-          <Tooltip label="Add this directory to repository discovery">
-            <button className="btn btn-primary" type="submit" disabled={!editable || writing || !path.trim()}>
-              Add directory
-            </button>
-          </Tooltip>
-        </form>
-      )}
+      {/* The add slot holds the anchor itself, drawn from the first render and kept while the
+          index loads, so a jump that lands before the answer keeps its flash whichever way the
+          answer goes: the form for a saved index, how to add a directory for one the
+          environment owns. */}
+      <div className="ri-add-slot" data-anchor={SETUP_REPOSITORY_ANCHORS.add}>
+        {environment ? (
+          <p className="settings-warn ri-add-env">
+            To index another directory, add it to <code>{view.environmentVariable}</code> and
+            restart the daemon.
+          </p>
+        ) : (
+          <form className="ri-add" onSubmit={(event) => void add(event)}>
+            <input
+              className="field-input"
+              type="text"
+              value={path}
+              placeholder="~/another-directory"
+              aria-label="Directory to index"
+              disabled={!editable || writing}
+              onChange={(event) => setPath(event.target.value)}
+            />
+            <Tooltip label="Add this directory to repository discovery">
+              <button className="btn btn-primary" type="submit" disabled={!editable || writing || !path.trim()}>
+                Add directory
+              </button>
+            </Tooltip>
+          </form>
+        )}
+      </div>
 
       {!environment && (
         <p className="settings-hint ri-add-hint">

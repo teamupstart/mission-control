@@ -242,8 +242,8 @@ test.describe("on an install whose empty index is set by MISSION_WORKSPACE_DIRS"
       await expect(rail.getByRole("button", { name: /^Repositories(:|$)/ })).toHaveAttribute("aria-current", "true");
       // The add control is not drawn for an environment-owned index.
       await expect(dashboard.getByLabel("Directory to index")).toHaveCount(0);
-      await expect(notice).toContainText("Set by the environment.");
-      await expect(notice).toContainText("To index another directory, add it to MISSION_WORKSPACE_DIRS");
+      await expect(dashboard.getByText("Set by the environment.")).toBeVisible();
+      await expect(notice).toHaveText("To index another directory, add it to MISSION_WORKSPACE_DIRS and restart the daemon.");
       await expect(notice).toHaveClass(/settings-flash/);
     };
 

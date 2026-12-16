@@ -262,8 +262,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
+  // Factory registration adds its default fields to GET /api/harnesses/config and the explicit
+  // null advisor to GET /api/harnesses/advisor; no other route-oracle row changes.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "80c10a1e3a689f30ec34337ea42c404dee869b7b30db7a5756a4d8413022b9e7");
+    "7b43a79567d030d37afea91484d1a3949ee2f88f51e168642d9f020a9daa4a97");
 });
 
 function sourceFiles(dir: string): string[] {

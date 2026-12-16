@@ -201,7 +201,8 @@ function stackCells(stage: HomeDispatchStage, width: number, spinner: string): P
   const count = (tone: HomeDispatchStage["tone"]): number => hidden.filter((m) => m.tone === tone).length;
   const running = count("running");
   const failed = count("failed");
-  const status = `${running > 0 ? ` ${spinner}${running}` : ""}${failed > 0 ? ` ✗${failed}` : ""}`;
+  // The count is text, not a glyph a surface can turn, so it is always the still dot.
+  const status = `${running > 0 ? ` ${RUNNING_STILL}${running}` : ""}${failed > 0 ? ` ✗${failed}` : ""}`;
   // The wording shortens before the counts go: `+2 more ⠹1 ✗1`, then `+2 ⠹1 ✗1`, then `+2⠹1✗1`.
   const row = fitNames([`  +${more} more${status}`, `  +${more}${status}`, `+${more}${status.replaceAll(" ", "")}`], width);
   return [...shown.map((member) => memberCell(member, width, spinner)), ...(more > 0 ? [[span(row, "meta"), ...padTo(row, width)]] : [])];

@@ -249,7 +249,7 @@ The pane has four tabs, in this order, on keys 1 to 4:
 
   A stopped stage or member draws as skipped, since neither is a failure. A running one is never the hollow `○` a queued one wears, so the two differ by shape as well as colour.
 
-  **Four rows, then `+N more`.** A stage stacks at most 4 member rows. A longer list shows 3 of them and a fourth row, `+2 more`, with running and failed members chosen first so neither is ever the hidden one; the shown ones keep their own order, so a stack does not reshuffle as it grows. The overflow row also counts what it hides, as `+2 more ●1 ✗1` (one hidden running member, one hidden failed), and shortens its wording before it drops the counts: `+2 ●1 ✗1`, then `+2●1✗1`.
+  **Four rows, then `+N more`.** A stage stacks at most 4 member rows. A longer list shows 3 of them and a fourth row, `+2 more`, chosen with running and failed members first. Selection prioritises them but does not guarantee them: an overflowing stage names only three members, so when more than three are running or failed, some of those sit in the `+N more` row, where the counts still include them; the shown ones keep their own order, so a stack does not reshuffle as it grows. The overflow row also counts what it hides, as `+2 more ●1 ✗1` (one hidden running member, one hidden failed), and shortens its wording before it drops the counts: `+2 ●1 ✗1`, then `+2●1✗1`.
 
   **Narrow panes.** Under 60 columns, or when a stage column would be under 8 columns wide, the columns collapse to one numbered strip (`✓1 ●2 ○3`) and only the current stage's members are stacked beneath it, with the same 4-row cap. The name, bar and detail lines are unchanged.
 

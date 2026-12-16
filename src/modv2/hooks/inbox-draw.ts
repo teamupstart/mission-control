@@ -28,11 +28,11 @@ function workingGlyph(ui: InboxElements, key: string, still: PaneSpan): unknown 
 
 /** A line of spans as one Text, each span its own nested Text in its role's style. */
 function line(ui: InboxElements, key: string, spans: readonly PaneSpan[], wrap: "wrap" | "truncate-end" = "truncate-end"): unknown {
-  // A running glyph embedded in a longer span (`+2 more ●1`, a count) is always still: only a span
-  // that is the glyph alone can be swapped for a module.
-  const still = (part: PaneSpan): string => (part.text === RUNNING_GLYPH ? part.text : part.text.replaceAll(RUNNING_GLYPH, RUNNING_STILL));
-  const text = (part: PaneSpan): string => (ui.Client || part.text !== RUNNING_GLYPH ? still(part) : RUNNING_STILL);
-  if (!ui.Client || !spans.some((part) => part.text === RUNNING_GLYPH)) {
+  // Only a span the builder emits as a running glyph on its own (the glyph, in the running role) is
+  // swapped; any other text, even one containing the same character, is drawn exactly as given.
+  const isGlyph = (part: PaneSpan): boolean => part.text === RUNNING_GLYPH && part.role === "running";
+  const text = (part: PaneSpan): string => (!ui.Client && isGlyph(part) ? RUNNING_STILL : part.text);
+  if (!ui.Client || !spans.some(isGlyph)) {
     return ui.Text({ key, wrap, children: spans.map((part, i) => ui.Text({ key: `${key}:${i}`, ...textStyle(part.role), children: text(part) })) });
   }
   // A line with running glyphs is a row: each run of text beside a one-cell slot per glyph, so a glyph
@@ -43,11 +43,11 @@ function line(ui: InboxElements, key: string, spans: readonly PaneSpan[], wrap: 
   const flush = (): void => {
     if (run.length === 0) return;
     const at = parts.length;
-    parts.push(ui.Text({ key: `${key}:t${at}`, wrap: "truncate-end", children: run.map((part, i) => ui.Text({ key: `${key}:t${at}:${i}`, ...textStyle(part.role), children: still(part) })) }));
+    parts.push(ui.Text({ key: `${key}:t${at}`, wrap: "truncate-end", children: run.map((part, i) => ui.Text({ key: `${key}:t${at}:${i}`, ...textStyle(part.role), children: part.text })) }));
     run = [];
   };
   for (const part of spans) {
-    if (part.text !== RUNNING_GLYPH) {
+    if (!isGlyph(part)) {
       run.push(part);
       continue;
     }

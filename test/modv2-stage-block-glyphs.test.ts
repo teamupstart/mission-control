@@ -34,14 +34,24 @@ function walk(node: unknown): Drawn[] {
   return [drawn, ...walk(drawn.props.children)];
 }
 
-/** The text of a drawn row at one frame, each Client replaced by what the glyph module draws then. */
-function rowText(row: unknown, glyph: string): string {
-  const els = walk(row);
-  const leaf = (el: Drawn): string[] => {
-    if (el.type === "Client") return [glyph];
-    return typeof el.props.children === "string" ? [el.props.children] : [];
-  };
-  return els.flatMap(leaf).join("");
+/**
+ * A drawn row's width in cells at one frame: its text segments measured as drawn, plus, for each glyph
+ * slot, the width the layout reserves (the slot Box's own `width`), never the glyph's character. The
+ * frame is checked to fit that slot, so a glyph wider than its slot fails here instead of shifting a column.
+ */
+function rowWidth(row: Drawn, frame: string): number {
+  let total = 0;
+  for (const child of row.props.children as Drawn[]) {
+    if (walk(child).some((el) => el.type === "Client")) {
+      const slot = child.props.width as number;
+      assert.equal(child.props.flexShrink, 0, "a glyph slot never shrinks");
+      assert.ok(cellWidth(frame) <= slot, `frame ${frame} fits its ${slot}-cell slot`);
+      total += slot;
+    } else {
+      total += cellWidth(walk(child).flatMap((el) => (typeof el.props.children === "string" ? [el.props.children] : [])).join(""));
+    }
+  }
+  return total;
 }
 
 function surface() {
@@ -83,10 +93,14 @@ test("The stage block's running stage header and running members each turn, and 
     tick();
   }
   assert.ok(new Set(frames).size >= 6);
-  const widthsAt = (glyph: string): number[] => rows.map((row) => cellWidth(rowText(row, glyph)));
+  const widthsAt = (frame: string): number[] => rows.map((row) => rowWidth(row, frame));
   const baseline = widthsAt(RUNNING_STILL);
   for (const frame of frames) assert.deepEqual(widthsAt(frame), baseline, `row widths at frame ${frame}`);
-  // And the rows that carry a glyph are as wide as the pane's still rows.
+  // Every glyph slot is exactly one cell, as the still dot is, so the turning and static forms share columns.
+  const slotWidths = rows.flatMap((row) => (row.props.children as Drawn[]).filter((c) => walk(c).some((el) => el.type === "Client")).map((c) => c.props.width));
+  assert.equal(slotWidths.length, running);
+  assert.ok(slotWidths.every((w) => w === 1));
+  // And each glyph-carrying row is as wide as the pane's still row.
   for (const width of baseline) assert.ok(stillWidths.includes(width), `a drawn row of ${width} cells matches a still row`);
 });
 

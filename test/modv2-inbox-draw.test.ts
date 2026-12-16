@@ -146,3 +146,17 @@ test("A running glyph in a line is its own module where the surface runs one, an
   assert.ok(clients.every((el) => el.props.module === "./working-glyph.js"));
   assert.ok(!turning.some((el) => el.type === "Text" && el.props.children === "⠹"));
 });
+
+test("Text that merely contains the spinner character is drawn as given, never swapped or turned", () => {
+  const literal: InboxNode = {
+    kind: "card",
+    card: { key: "session:a", label: "a", heading: [span("● a", "strong")], lines: [[span("⠹", "meta"), span(" fix ⠹ in the title")]], attention: false, follow: { taskId: "a", title: "a" } },
+    press: null,
+  };
+  for (const ui of [UI, { ...UI, Client: record("Client") }]) {
+    const drawn = walk(drawInbox(ui, [literal]));
+    assert.ok(!drawn.some((el) => el.type === "Client"));
+    assert.ok(drawn.some((el) => el.props.children === " fix ⠹ in the title"));
+    assert.ok(drawn.some((el) => el.props.children === "⠹"), "a glyph-only span outside the running role is untouched");
+  }
+});

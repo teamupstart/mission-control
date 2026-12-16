@@ -946,8 +946,11 @@ When the workflow has a reviewed PR draft, the action also reads back the publis
 and any required comment from GitHub. The adopted attempt keeps waiting if GitHub has yet to return
 the tree of a moved head, a read temporarily fails, or a newer observation contradicts the response.
 A current mismatch blocks the attempt. If the head changes before read-back, the action can
-continue on the new head once GitHub confirms the reviewed tree and draft. When the run finishes,
-**Run this review again** captures the published state for a fresh full workflow run.
+continue on the new head once GitHub confirms the reviewed tree and draft, or - under an
+`inspector_only` completion policy - once fresh GitHub proof verifies an attributable post-review
+repair chain as described in [Completion and status](inspector-and-shipping.md#completion-and-status).
+When the run finishes, **Run this review again** captures the published state for a fresh full
+workflow run.
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older
 builds cannot read. Keep a build that supports this result when inspecting or resuming those

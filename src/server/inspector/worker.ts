@@ -821,6 +821,7 @@ async function processPr(
 
   const rows = existingByFingerprint(pr.key);
   recordFindingUrls(rows, snapshotLinkSources(s), login);
+  recordObservedThreadResolutions(rows, s.threads, login, now);
   const posture = inspectorPosture(cfg, pr.cwd, pr.repoRoot);
   const post = posture === "live";
   // A head whose tree a passed Local Inspector review already read. The workflow manager is
@@ -872,7 +873,7 @@ async function processPr(
           return key;
         }
         resolvedThreadIds.add(thread.threadId);
-        closeRow(rows, fingerprint, now);
+        closeRow(rows, fingerprint, now, !thread.isResolved ? now : null, now);
         acted = true;
         return null;
       });
@@ -1135,7 +1136,7 @@ async function answerFollowUp(
   ) {
     const resolved = await resolveThread(dir, w.thread.id);
     if (resolved.ok) {
-      closeRow(rows, w.row.fingerprint, now);
+      closeRow(rows, w.row.fingerprint, now, now, now);
       resolvedThreadIds.add(w.thread.id);
     } else {
       noteFailure(pr, resolved.error ?? "could not resolve the answered thread", tick);
@@ -1308,7 +1309,7 @@ async function reviewRound(
       }
     }
     resolvedThreadIds.add(r.threadId);
-    closeRow(rows, r.fingerprint, now);
+    closeRow(rows, r.fingerprint, now, post ? now : null, post ? now : null);
   }
   // Consent can change while GitHub resolves a thread. Keep accepted resolutions,
   // but stop before staging new findings or counting the recovered round.
@@ -1316,7 +1317,7 @@ async function reviewRound(
 
   // Findings with no thread to close - everything drafted in dry run, and anything
   // demoted into the review body. Nothing to ask GitHub for, so nothing can refuse.
-  for (const fp of plan.resolveLocal) closeRow(rows, fp, now);
+  for (const fp of plan.resolveLocal) closeRow(rows, fp, now, null, null);
 
   const comments = new Map(plan.inline.map((c) => [c.fingerprint, {
     path: c.path,
@@ -1636,6 +1637,59 @@ function recordFindingUrls(rows: Map<string, InspectorComment>, sources: LinkSou
 }
 
 /**
+ * Record observed GitHub review-thread state for owned findings in the monotonic ledger:
+ * - First observed resolution (`isResolved === true`) stamps `firstResolvedAt` so a later
+ *   reopen cannot erase that resolution.
+ * - An observed open thread (`isResolved === false`) on an open row with no prior
+ *   `firstResolvedAt` advances `openVerifiedUntil` so post-review repair attribution can
+ *   verify the finding was still open after a push even if a human resolves it later.
+ * Leaves `status` and `updatedAt` untouched because an external observation is not
+ * Inspector's own verdict.
+ */
+export function recordObservedThreadResolutions(
+  rows: Map<string, InspectorComment>,
+  threads: readonly ThreadSnapshot[],
+  login: string,
+  now: number,
+): void {
+  for (const thread of threads) {
+    const first = thread.comments[0];
+    if (!first || !isOurs(first, login)) continue;
+    const fp = parseMarker(first.body)?.fingerprint;
+    if (!fp) continue;
+    const row = rows.get(fp);
+    if (!row) continue;
+    // Never attach an older posting's thread to a newer posting of the same fingerprint.
+    if (first.url && row.githubUrl && first.url !== row.githubUrl) continue;
+    const witnessUrl = first.url ?? row.witnessCommentUrl ?? row.githubUrl ?? null;
+    if (thread.isResolved) {
+      if (row.firstResolvedAt != null && (!witnessUrl || row.witnessCommentUrl === witnessUrl)) continue;
+      const next: InspectorComment = {
+        ...row,
+        ...(first.url ? { githubUrl: first.url } : {}),
+        firstResolvedAt: now,
+        witnessCommentUrl: witnessUrl,
+      };
+      rows.set(fp, next);
+      upsertInspectorComment(next);
+    } else if (
+      row.status === "open"
+      && row.firstResolvedAt == null
+      && (row.openVerifiedUntil == null || now > row.openVerifiedUntil || (witnessUrl && row.witnessCommentUrl !== witnessUrl))
+    ) {
+      const next: InspectorComment = {
+        ...row,
+        ...(first.url ? { githubUrl: first.url } : {}),
+        openVerifiedUntil: row.openVerifiedUntil == null ? now : Math.max(row.openVerifiedUntil, now),
+        witnessCommentUrl: witnessUrl,
+      };
+      rows.set(fp, next);
+      upsertInspectorComment(next);
+    }
+  }
+}
+
+/**
  * Page loaders for the clean-review traversals that also take the links on every page.
  *
  * The traversals already read past the snapshot's first page, and each loader calls the
@@ -1679,10 +1733,29 @@ function linkCapturingLoaders(
 }
 
 /** Close one ledger row, in the map we are working from as well as in the DB. */
-function closeRow(rows: Map<string, InspectorComment>, fingerprint: string, now: number): void {
+function closeRow(
+  rows: Map<string, InspectorComment>,
+  fingerprint: string,
+  now: number,
+  openVerifiedUntil: number | null = null,
+  confirmedResolvedAt: number | null = null,
+): void {
   const row = rows.get(fingerprint);
   if (!row) return;
-  const next: InspectorComment = { ...row, status: "resolved", resolutionPending: false, updatedAt: now };
+  const firstResolvedAt = confirmedResolvedAt !== null
+    ? (row.firstResolvedAt ?? confirmedResolvedAt)
+    : (row.firstResolvedAt ?? null);
+  const hasWitness = firstResolvedAt !== null || openVerifiedUntil !== null;
+  const witnessUrl = hasWitness ? (row.witnessCommentUrl ?? row.githubUrl ?? null) : (row.witnessCommentUrl ?? null);
+  const next: InspectorComment = {
+    ...row,
+    status: "resolved",
+    resolutionPending: false,
+    ...(firstResolvedAt !== null ? { firstResolvedAt } : {}),
+    ...(openVerifiedUntil !== null ? { openVerifiedUntil } : {}),
+    ...(witnessUrl ? { witnessCommentUrl: witnessUrl } : {}),
+    updatedAt: now,
+  };
   rows.set(fingerprint, next);
   upsertInspectorComment(next);
 }

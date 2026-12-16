@@ -213,6 +213,8 @@ export interface HarnessOptions {
   requireSkill?: (session: Session, id: string) => { ok: true; command: string } | { ok: false; message: string };
   /** The GitHub re-read a Recheck makes of a closed or retired pull request. */
   reobservePullRequest?: WorkflowManagerOptions["reobservePullRequest"];
+  /** Fresh GitHub evidence reader for Option 2 post-review repair attribution. */
+  readPostReviewRepairEvidence?: WorkflowManagerOptions["readPostReviewRepairEvidence"];
   publicationReadbackTimeoutMs?: number;
   /** Runs inside every checkout HEAD read, so a test can change state during that await. */
   onReadRepositoryHead?: () => void;
@@ -263,6 +265,8 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     trackCiFailures: options.trackCiFailures,
     readIntentSnapshot: options.readIntentSnapshot,
     reobservePullRequest: options.reobservePullRequest,
+    readPostReviewRepairEvidence: options.readPostReviewRepairEvidence
+      ?? (options.realLedger ? undefined : async () => null),
     publicationReadbackTimeoutMs: options.publicationReadbackTimeoutMs,
     publicationCheckoutRevision: options.publicationCheckoutRevision ?? ((_cwd, _retained, _deadline, expectedHead) =>
       expectedHead && full(head.sha) !== expectedHead ? null : contentTree.oid),

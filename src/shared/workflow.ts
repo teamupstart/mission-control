@@ -1905,6 +1905,8 @@ export type SessionActionContinuationExpectation =
       acceptedContentTreeOid?: string | null;
       /** Historical merge satisfaction requires this tree at continuation capture too. */
       mergedContentTreeOid?: string | null;
+      /** Base commit OID pinned at publication handoff (for both unchanged and repaired heads) so the final gate can detect base drift. */
+      verifiedBaseSha?: string | null;
       /** When that observation was made, so provenance can say how fresh the proof was. */
       observedAt: number;
     };
@@ -2932,6 +2934,27 @@ export interface WorkflowInspectorGateState {
     headSha: string | null;
     treeOid: string;
     publishedTreeOid: string;
+  };
+  /**
+   * Present once attribution proof has verified that the first PR push matched the
+   * Persona-reviewed tree and every subsequent push up to `verifiedHeadSha` was an attributable
+   * CI or GitHub Inspector repair. Establishes repair attribution and preserves Persona review
+   * provenance strictly on `reviewedSubmissionId` / `reviewedTreeOid` (never claiming later edits
+   * received Persona review). This record can exist while `ciChecks` is `failing`, `pending`, or
+   * `none` and before GitHub Inspector is clean; see `docs/inspector-and-shipping.md` (Completion
+   * and status) for final gate completion requirements.
+   */
+  postReviewRepair?: {
+    reviewedSubmissionId: string;
+    reviewedHeadSha: string | null;
+    reviewedTreeOid: string;
+    initialPushHeadSha: string;
+    publishedTreeOid: string;
+    verifiedHeadSha: string;
+    verifiedBaseRef: string | null;
+    verifiedBaseSha?: string | null;
+    verifiedAt: number;
+    ciChecks: "passing" | "failing" | "pending" | "none";
   };
   prKey: string | null;
   prUrl: string | null;

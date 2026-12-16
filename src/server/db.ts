@@ -6477,6 +6477,14 @@ function migrate(d: DatabaseSync): void {
   // No index: nothing selects on either column.
   addColumn(d, "inspector_comments", "post_refusals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "inspector_comments", "last_post_error", "TEXT");
+  // Monotonic witnesses for post-review repair attribution, bound to `witness_comment_url`
+  // so a recurring fingerprint posted on a new GitHub comment never inherits witnesses from
+  // an earlier posting. `first_resolved_at` is written once per posting and never cleared or
+  // moved forward on reopen or later reconciliation; `open_verified_until` freezes once
+  // `first_resolved_at` is recorded for that posting.
+  addColumn(d, "inspector_comments", "first_resolved_at", "INTEGER");
+  addColumn(d, "inspector_comments", "open_verified_until", "INTEGER");
+  addColumn(d, "inspector_comments", "witness_comment_url", "TEXT");
   // The adopting session's agent id (its note key), written once at adoption like
   // `session_id`. The session id re-mints on every restart and the agent id does not, so
   // Foreman also matches adopted pull requests on this. NULL when the agent id was not yet
@@ -21908,6 +21916,9 @@ interface InspectorCommentRow {
   legacy_posted: string | null;
   post_refusals: number;
   last_post_error: string | null;
+  first_resolved_at: number | null;
+  open_verified_until: number | null;
+  witness_comment_url: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -21932,6 +21943,9 @@ function rowToInspectorComment(r: InspectorCommentRow): InspectorComment {
     legacyPosted: isInspectorLegacyPosted(r.legacy_posted) ? r.legacy_posted : null,
     postRefusals: r.post_refusals,
     lastPostError: r.last_post_error,
+    firstResolvedAt: r.first_resolved_at,
+    openVerifiedUntil: r.open_verified_until,
+    witnessCommentUrl: r.witness_comment_url,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -21956,13 +21970,18 @@ function rowToInspectorComment(r: InspectorCommentRow): InspectorComment {
  * writer that forgot to carry the refusal record cannot reset a draft's count toward the cap.
  */
 export function upsertInspectorComment(c: InspectorComment): void {
+  const firstResolvedAt = c.firstResolvedAt ?? null;
+  const openVerifiedUntil = c.openVerifiedUntil ?? null;
+  const witnessCommentUrl = c.witnessCommentUrl
+    ?? (firstResolvedAt !== null || openVerifiedUntil !== null ? (c.githubUrl ?? null) : null);
   openDb()
     .prepare(
       `INSERT INTO inspector_comments
          (id, pr_key, fingerprint, path, line, title, body, severity,
           round, status, replies, answered_comment_id, resolution_pending, posted_at, github_url,
-          created_at, updated_at, post_refusals, last_post_error)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?18, 0), ?19)
+          created_at, updated_at, post_refusals, last_post_error, first_resolved_at, open_verified_until,
+          witness_comment_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?18, 0), ?19, ?20, ?21, ?22)
        ON CONFLICT(pr_key, fingerprint) DO UPDATE SET
          path = excluded.path,
          line = excluded.line,
@@ -21978,6 +21997,30 @@ export function upsertInspectorComment(c: InspectorComment): void {
          github_url = COALESCE(excluded.github_url, inspector_comments.github_url),
          post_refusals = COALESCE(?18, inspector_comments.post_refusals),
          last_post_error = CASE WHEN ?18 IS NULL THEN inspector_comments.last_post_error ELSE ?19 END,
+         first_resolved_at = CASE
+           WHEN inspector_comments.witness_comment_url IS NOT NULL
+             AND excluded.github_url IS NOT NULL
+             AND excluded.github_url != inspector_comments.witness_comment_url
+           THEN excluded.first_resolved_at
+           ELSE COALESCE(inspector_comments.first_resolved_at, excluded.first_resolved_at)
+         END,
+         open_verified_until = CASE
+           WHEN inspector_comments.witness_comment_url IS NOT NULL
+             AND excluded.github_url IS NOT NULL
+             AND excluded.github_url != inspector_comments.witness_comment_url
+           THEN excluded.open_verified_until
+           WHEN inspector_comments.first_resolved_at IS NOT NULL THEN inspector_comments.open_verified_until
+           WHEN excluded.open_verified_until IS NULL THEN inspector_comments.open_verified_until
+           WHEN inspector_comments.open_verified_until IS NULL THEN excluded.open_verified_until
+           ELSE MAX(inspector_comments.open_verified_until, excluded.open_verified_until)
+         END,
+         witness_comment_url = CASE
+           WHEN inspector_comments.witness_comment_url IS NOT NULL
+             AND excluded.github_url IS NOT NULL
+             AND excluded.github_url != inspector_comments.witness_comment_url
+           THEN COALESCE(excluded.witness_comment_url, excluded.github_url)
+           ELSE COALESCE(inspector_comments.witness_comment_url, excluded.witness_comment_url, excluded.github_url)
+         END,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -22000,6 +22043,9 @@ export function upsertInspectorComment(c: InspectorComment): void {
       c.updatedAt,
       c.postRefusals ?? null,
       c.postRefusals === undefined ? null : (c.lastPostError ?? null),
+      firstResolvedAt,
+      openVerifiedUntil,
+      witnessCommentUrl,
     );
 }
 

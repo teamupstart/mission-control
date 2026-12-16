@@ -26,7 +26,8 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
@@ -6919,7 +6920,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           !registry.voiceRouter?.forms.take(parsed.data.voiceSubmitId, id, voiceClaim)) {
         return c.json({ error: "The voice submit request expired." }, 409);
       }
-      const complete = review.decisions?.every(d => {
+      const effectiveDecisions = restoreRequestInputText(
+        review.kind,
+        review.decisions ?? null,
+        featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
+      );
+      const complete = effectiveDecisions?.every(d => {
         const answer = parsed.data.selections?.find(s => s.decisionId === d.id);
         return answer && (answer.chat || (d.allowOther && answer.other?.trim()) || answer.selected.some(id => d.options.some(o => o.id === id)));
       });

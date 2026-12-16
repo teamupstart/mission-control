@@ -7,10 +7,11 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
-[Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
-[Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
-[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`) and
-[Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
+[Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`),
+[Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
+[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`),
+[Background service](background-service.md#the-preview-flag) (`background-service`) and
+**Direct decision answers** (`inbox-direct-answers`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
 [Achievements](achievements.md) (`achievements`), [Copilot](copilot.md) (`copilot`),
@@ -78,6 +79,16 @@ Upstart's, so it is not turned on for every installation.
 Enable all and Alpha updates leave it off. Only the operator can opt in to sending speech,
 the four eligible Dispatch fields and available choices to model providers. Turning off either
 flag stops active filling in every window and leaves the draft available for manual editing.
+
+**Direct decision answers** (`inbox-direct-answers`) starts off as a preview. Turn it on in
+**Settings > Feature flags** individually or through **Enable all feature flags** (and **Alpha
+updates**). While it is on, every `request_input` choice question and every individual plan
+decision (including final-bundle approval) offers one multiline answer/context textarea that can
+submit text directly without selecting an option or **Chat about it**, and free-text-only
+`request_input` cards stack a larger textarea above their action buttons. Selection-only
+confirmations (such as product-issue publication and Goal amendments) keep their selection
+requirement. Toggling the flag applies immediately in every open window and on daemon answer
+validation without restarting, preserving any draft text already typed.
 
 ## Push-to-talk conversations
 

@@ -201,13 +201,73 @@ export function resolveInputReviewQuestion(
   return { text: review.title, linkable: !review.title.endsWith("…") };
 }
 
-/** Older request_input cards used the same positional IDs before they tracked snoozability. */
-export function restoreRequestInputText(kind: ReviewKind, decisions: PlanDecision[] | null): PlanDecision[] | null {
-  const decision = decisions?.[0];
-  if (
-    kind !== "input" || decisions?.length !== 1 || decision?.id !== REQUEST_INPUT_DECISION_ID ||
-    decision.allowOther || !Array.isArray(decision.options) || !decision.options.length ||
-    !decision.options.every((option, index) => option?.id === requestInputOptionId(index))
-  ) return decisions;
-  return [{ ...decision, allowOther: true }];
+/**
+ * Restore direct free-form text answers on eligible reviews.
+ *
+ * Legacy `request_input` cards (single decision with `REQUEST_INPUT_DECISION_ID` and positional
+ * option ids) always restore `allowOther: true`. When the `inbox-direct-answers` preview flag
+ * (`directAnswers`) is enabled, every `request_input` decision owning `REQUEST_INPUT_DECISION_ID`
+ * and every individual `plan-decisions` decision also permits a direct free-form answer.
+ *
+ * Selection-only confirmations that share `kind: "input"` - such as product-issue publication,
+ * Goal amendments, and workflow command confirmations - carry their own decision ids and keep
+ * their explicit selection requirement untouched in both modes.
+ */
+export function restoreRequestInputText(
+  kind: ReviewKind,
+  decisions: PlanDecision[] | null,
+  directAnswers = false,
+): PlanDecision[] | null {
+  if (!Array.isArray(decisions) || !decisions.length) return decisions;
+  if (kind === "plan-decisions") {
+    if (!directAnswers) return decisions;
+    let changed = false;
+    const next = decisions.map((decision) => {
+      if (!decision || decision.allowOther) return decision;
+      changed = true;
+      return { ...decision, allowOther: true };
+    });
+    return changed ? next : decisions;
+  }
+  if (kind === "input") {
+    const decision = decisions[0];
+    if (
+      decisions.length !== 1 ||
+      decision?.id !== REQUEST_INPUT_DECISION_ID ||
+      decision.allowOther ||
+      !Array.isArray(decision.options) ||
+      !decision.options.length
+    ) {
+      return decisions;
+    }
+    if (
+      !directAnswers &&
+      !decision.options.every((option, index) => option?.id === requestInputOptionId(index))
+    ) {
+      return decisions;
+    }
+    return [{ ...decision, allowOther: true }];
+  }
+  return decisions;
+}
+
+/**
+ * Combine legacy `other` and `note` text fields into one unified answer/context string without
+ * dropping either value. Shared by the dashboard form, draft serialization, and voice form sync.
+ */
+export function mergeDecisionText(answer?: { other?: string; note?: string }): string {
+  if (!answer) return "";
+  if (answer.other && answer.note) return `${answer.other}\n${answer.note}`;
+  return answer.other || answer.note || "";
+}
+
+/**
+ * When the `inbox-direct-answers` preview is enabled on `plan-decisions`, text typed alongside a
+ * selected choice or "Chat about it" travels in `note` (keeping `approvesFinalBundle` valid when
+ * approving a bundle with context), while text typed alone answers the decision directly in
+ * `other`. Shared by the rendered form and voice submission authorization so both paths always
+ * serialize the same payload.
+ */
+export function preferDecisionNoteWithChoice(kind: ReviewKind, directAnswers = false): boolean {
+  return directAnswers && kind === "plan-decisions";
 }

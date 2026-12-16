@@ -4414,8 +4414,19 @@ The transcript never covers a corner toast. Where the two share the bottom of th
 bottom-right card always, the capsule and the bottom-left card in narrower windows), the
 transcript rises above the toast's cards and returns to its place when they close. In a window
 too short for both, the toast stack also gives up height and scrolls, so every countdown,
-Cancel and Send now stays reachable. The floating pill and the tray popover are separate
-desktop windows above the dashboard and do not move the transcript.
+Cancel and Send now stays reachable. When the Attention Inbox or a Review modal is open, the
+transcript stays visible above the modal backdrop in the bottom viewport gutter while the
+modal reserves matching bottom clearance so Submit, Send answer, Dismiss, and footer controls
+stay uncovered. If a short window cannot stack the transcript above overlapping confirmation
+cards without shrinking the confirmation scroll area below a reachable control row, the
+transcript moves beside the confirmation stack in that bottom gutter (compacting confirmation
+cards in narrow windows when needed), and the dialog reserves bottom clearance for both
+surfaces so Inbox actions, confirmation Cancel and Send now buttons, and transcript text stay
+clear and reachable by pointer and keyboard. If confirmation cards remain pending after live
+transcription ends (or appear while no transcript is active), the dialog keeps reserving bottom
+clearance and caps the confirmation stack within that gutter until the cards close. The floating
+pill and the tray popover are separate desktop windows above the dashboard and do not move the
+transcript.
 
 #### First-preview hold (preview)
 

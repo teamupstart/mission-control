@@ -4,7 +4,7 @@ import { applyReviewFields } from "../lib/voice-review-draft.ts";
 import { inboxDigest, inboxFields, inboxPin, standingControl, STANDING_LABEL } from "@shared/voice-form-inbox.ts";
 import { VoiceFormSubmission } from "./VoiceFormSubmission.tsx";
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
-import { useCallback, useContext, useEffect, useId, useRef, useState, type Ref } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
 import {
   dropsOperatorHandoffHold,
   INTENT_MISMATCH_KEEP_LABEL,
@@ -16,12 +16,14 @@ import {
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { VOICE_CARD_FILL_FLAG } from "@shared/voice.ts";
 import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
 import { DiffView } from "./DiffView.tsx";
 import { PlanView } from "./PlanView.tsx";
 import { ChatGlyph, DecisionForm, decisionChoiceKey, toDecisionAnswers, type PlanVoiceSubmission } from "./PlanDecisions.tsx";
 import { CHAT_ABOUT_IT, decisionLead, formatResponse } from "@shared/review-item.ts";
+import { preferDecisionNoteWithChoice, restoreRequestInputText } from "@shared/request-input.ts";
 import { approvesFinalBundle } from "@shared/managed-plans.ts";
 import { inputBody, reviewDecisions, showsBody } from "../lib/reviews.ts";
 import { AgentDot } from "./session-bits.tsx";
@@ -66,6 +68,8 @@ import { AgentName } from "./AgentName.tsx";
  * menu on a terminal nobody is watching, the agent calls `request_input` with its choices
  * and blocks here.
  */
+const useInitialFocusEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
+
 export function ReviewModal({
   session,
   reviews, focusQuestion, onQuestionFocused,
@@ -111,6 +115,20 @@ export function ReviewModal({
       }
     : undefined;
   const tourTargetRef = useTourTaskTargetRef<HTMLElement>("see-work:review-modal", session.task?.id);
+  const firstTitleRef = useRef<HTMLHeadingElement>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const attachSurfaceRef = useCallback((element: HTMLElement | null) => {
+    panelRef.current = element;
+    tourTargetRef(element);
+  }, [tourTargetRef]);
+  const initialVoiceFocus = useRef(Boolean(focusQuestion && selectedIsDrawn));
+  useInitialFocusEffect(() => {
+    // Land initial focus on the first review heading (same as AttentionInbox) or the dialog
+    // panel so Overlay's ariaModal focus guard does not fall back to Close (esc) and pop up
+    // its tooltip immediately on open.
+    if (initialVoiceFocus.current) return;
+    (firstTitleRef.current ?? panelRef.current)?.focus({ preventScroll: true });
+  }, []);
   const pending = reviews.length + (dialog ? 1 : 0);
   const name = useAgentName(session);
   // Close automatically once the session has nothing left pending: no review and no menu.
@@ -125,7 +143,9 @@ export function ReviewModal({
       className="modal review-modal"
       role="dialog"
       ariaLabel="Review request"
-      surfaceRef={tourTargetRef}
+      ariaModal
+      showVoiceTranscript
+      surfaceRef={attachSurfaceRef}
     >
       <header className="modal-head">
         <div>
@@ -141,10 +161,11 @@ export function ReviewModal({
       </header>
       <div className="modal-body">
         {dialog && <PaneDialogPrompt sessionId={session.id} dialog={dialog} note={session.note} />}
-        {reviews.map((r) => (
+        {reviews.map((r, index) => (
           <ReviewCard
             key={r.id}
             review={r}
+            titleRef={index === 0 ? firstTitleRef : undefined}
             session={session}
             note={session.note}
             onMovedToChat={onMovedToChat}
@@ -202,6 +223,7 @@ export function ReviewCard({
   namesAsker?: boolean;
 }): React.JSX.Element {
   const cardFill = useFeatureFlag(VOICE_CARD_FILL_FLAG);
+  const directAnswers = useFeatureFlag(INBOX_DIRECT_ANSWERS_FLAG_ID);
   // Everything typed or picked lives in the review-draft map, not in this mount, so closing
   // the modal, folding the inbox or reloading the page brings it back on the next open.
   const [draft, updateDraft] = useReviewDraft(review.id);
@@ -230,6 +252,8 @@ export function ReviewCard({
   const foremanTriggerRef = useRef<HTMLButtonElement>(null);
   const decisions = reviewDecisions(review);
   const goalAmendment = review.goalAmendment;
+  const formDecisions = restoreRequestInputText(review.kind, decisions, directAnswers);
+  const preferNoteWithChoice = preferDecisionNoteWithChoice(review.kind, directAnswers);
   const voiceAnswers = useContext(VoiceAnswersContext);
   const voicePlan = review.kind === "plan-decisions" && !!voiceAnswers && voiceAnswers.planFormsByVoice !== false;
   const drawnQuestion = question && voiceAnswers !== null && !snoozing;
@@ -289,7 +313,7 @@ export function ReviewCard({
   const voiceFill = useVoiceFormAdapter(client, {
     id: "inbox", review: client ? inboxPin(review) : undefined, identity: draft, resumed: false,
     ready: !snoozing && review.status === "pending",
-    fields: () => inboxFields(review, answer, draft.decisions),
+    fields: () => inboxFields(review, answer, draft.decisions, directAnswers),
     actions() {
       const button = card.current?.querySelector<HTMLButtonElement>("button[data-dialog-default]");
       return [{ id: "answer", label: button?.textContent?.trim() || (decisions ? "Submit" : "Send answer"),
@@ -297,7 +321,7 @@ export function ReviewCard({
     },
     apply(changes) {
       if (!busy && !pendingAnswer && visible()) {
-        updateDraft(current => applyReviewFields(review, current, changes));
+        updateDraft(current => applyReviewFields(review, current, changes, directAnswers));
         return [];
       }
       return Object.keys(changes);
@@ -319,8 +343,10 @@ export function ReviewCard({
     },
     async submit(_action, authorize) {
       if (busy || pendingAnswer || !visible() || readReviewDraft(review.id) !== draft) return;
-      const selections = decisions ? toDecisionAnswers(decisions, draft.decisions) : null;
-      const response = decisions && selections ? formatResponse(decisions, selections, decisionLead(review.kind)) : answer.trim();
+      const selections = formDecisions
+        ? toDecisionAnswers(formDecisions, draft.decisions, { preferNoteWithChoice, unifiedFreeform: directAnswers })
+        : null;
+      const response = formDecisions && selections ? formatResponse(formDecisions, selections, decisionLead(review.kind)) : answer.trim();
       const grant = finalBundle && approveFuture && approvesFinalBundle(selections);
       let submitId: string | undefined;
       const claim = await authorize({ target: "inbox", ...inboxPin(review),
@@ -560,18 +586,18 @@ export function ReviewCard({
       */}
       {snoozing && snoozable ? (
         <SnoozeSheet review={review} wait={wait} onBack={() => setSnoozing(false)} />
-      ) : decisions ? (
+      ) : formDecisions ? (
         <>
 
         <DecisionForm
-          decisions={decisions}
+          decisions={formDecisions}
           busy={busy}
           lead={decisionLead(review.kind)}
           hideQuestions={review.kind === "input"}
-          // Only `request_plan_decisions` returns the formatted answer to the agent for every
-          // form it draws. An option-carrying `input` also serves the product-issue
-          // confirmation, which acts on the selection alone and would drop a note.
-          allowNote={review.kind === "plan-decisions"}
+          allowNote={!directAnswers && review.kind === "plan-decisions"}
+          unifiedFreeform={directAnswers}
+          // Shared with the voice submission authorization path via `preferDecisionNoteWithChoice`.
+          preferNoteWithChoice={preferNoteWithChoice}
           allowChat={!goalAmendment}
           // Review ids are unique, and every pending review of a session - or, in the
           // attention inbox, of the WHOLE FLEET - is drawn into one document. Without
@@ -619,38 +645,87 @@ export function ReviewCard({
         />
         </>
       ) : review.kind === "plan-decisions" ? null : review.kind === "input" ? (
-        <div className="review-actions">
-          <textarea
-            className={preview ? "answer-box av-picked" : "answer-box"}
-            data-voice-unsure={voiceFill?.unsure.includes("answer") || undefined}
-            placeholder="Your answer…"
-            value={preview?.text ?? answer}
-            onChange={(e) => { client?.edited("answer"); setAnswer(e.target.value); cancelForManualEdit(); }}
-            rows={2}
-          />
-          {footer ?? <>
-          {dismissButton}
-          <Tooltip label="Skip answering for now: the agent explains this question in the conversation and waits for you">
-            <button className="btn btn-chat" disabled={busy} onClick={chatAboutQuestion}>
-              <ChatGlyph />
-              {CHAT_ABOUT_IT}
-            </button>
-          </Tooltip>
-          {laterButton}
-          <Tooltip
-            label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
-          >
-            <button
-              className="btn btn-send"
-              data-dialog-default
-              disabled={busy || !answer.trim()}
-              onClick={() => void resolve("answer", answer.trim())}
-            >
-              Send answer
-            </button>
-          </Tooltip>
-          </>}
-        </div>
+        directAnswers ? (
+          <div className="review-input-composer">
+            <div className="decision-freeform">
+              <div className="decision-freeform-head">
+                <label className="decision-freeform-label" htmlFor={`answer-${review.id}`}>
+                  Your answer
+                </label>
+              </div>
+              <textarea
+                id={`answer-${review.id}`}
+                className={preview ? "answer-box av-picked" : "answer-box"}
+                data-voice-unsure={voiceFill?.unsure.includes("answer") || undefined}
+                placeholder="Your answer…"
+                value={preview?.text ?? answer}
+                onChange={(e) => { client?.edited("answer"); setAnswer(e.target.value); cancelForManualEdit(); }}
+                rows={4}
+                disabled={busy}
+              />
+            </div>
+            {footer ?? (
+              <div className="decisions-actions review-input-actions">
+                {dismissButton}
+                <Tooltip label="Skip answering for now: the agent explains this question in the conversation and waits for you">
+                  <button className="btn btn-chat" disabled={busy} onClick={chatAboutQuestion}>
+                    <ChatGlyph />
+                    {CHAT_ABOUT_IT}
+                  </button>
+                </Tooltip>
+                {laterButton}
+                <Tooltip
+                  label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
+                >
+                  <button
+                    className="btn btn-send"
+                    data-dialog-default
+                    disabled={busy || !answer.trim()}
+                    onClick={() => void resolve("answer", answer.trim())}
+                  >
+                    Send answer
+                  </button>
+                </Tooltip>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="review-actions">
+            <textarea
+              className={preview ? "answer-box av-picked" : "answer-box"}
+              data-voice-unsure={voiceFill?.unsure.includes("answer") || undefined}
+              placeholder="Your answer…"
+              value={preview?.text ?? answer}
+              onChange={(e) => { client?.edited("answer"); setAnswer(e.target.value); cancelForManualEdit(); }}
+              rows={2}
+              disabled={busy}
+            />
+            {footer ?? (
+              <>
+                {dismissButton}
+                <Tooltip label="Skip answering for now: the agent explains this question in the conversation and waits for you">
+                  <button className="btn btn-chat" disabled={busy} onClick={chatAboutQuestion}>
+                    <ChatGlyph />
+                    {CHAT_ABOUT_IT}
+                  </button>
+                </Tooltip>
+                {laterButton}
+                <Tooltip
+                  label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
+                >
+                  <button
+                    className="btn btn-send"
+                    data-dialog-default
+                    disabled={busy || !answer.trim()}
+                    onClick={() => void resolve("answer", answer.trim())}
+                  >
+                    Send answer
+                  </button>
+                </Tooltip>
+              </>
+            )}
+          </div>
+        )
       ) : (
         <div className="review-actions">
           <input
@@ -683,8 +758,8 @@ export function ReviewCard({
         </div>
       )}
       {/* Practice always teaches its own phrase, even when unnamed card fill is enabled. */}
-      {voiceQuestion && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={decisions?.[0]}
-        mode={speaker?.practice ? "practice" : cardFill ? "unnamed" : "named"} />}
+      {voiceQuestion && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={directAnswers ? formDecisions?.[0] : decisions?.[0]}
+        mode={speaker?.practice ? "practice" : cardFill ? "unnamed" : "named"} directAnswers={directAnswers} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
       {err && (!sessionOnlyConfirmation || sendSessionOnly) && <p className="review-err" role="alert">{err}</p>}
       {sendSessionOnly && <Tooltip label="Send this answer to the session without recording a workflow decision">

@@ -662,7 +662,7 @@ server.registerTool(
             allowOther: z
               .boolean()
               .optional()
-              .describe("Adds a free-text 'Other' field for an answer outside the options"),
+              .describe("Adds a free-text 'Other' field for an answer outside the options (always enabled when the Direct decision answers preview is on)"),
           }),
         )
         .max(PLAN_DECISION_LIMITS.decisions)

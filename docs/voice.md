@@ -444,7 +444,8 @@ advertises that the listener can update the open capture in place. A 4.0 listene
 original directive throughout a capture, including when a countdown opens or expires, so its
 microphone keeps the buffered phrase. A listener can also submit a previously issued poll
 revision from the same automatic capture grant. Muting or changing the input or roster revokes
-all revisions of that grant. The Swift listener
+all revisions of that grant. A push-to-talk hold is not bound to the roster this way: see
+[A hold that captured nothing](#a-hold-that-captured-nothing). The Swift listener
 updates the open microphone's silence boundary in place. When a shorter delay closes a phrase
 immediately, up to 150 ms of quiet audio after the new boundary supplies the next phrase's lead-in.
 Sherpa reprocesses unfinished recording audio with the new delay. During silence it retains
@@ -483,7 +484,38 @@ the daemon checks the original key-down timestamp. It rejects a press that preda
 issuance even if the listener later opened the microphone. Daemon-directed capture for
 that hold depends on the daemon processing the shell's key-down report while the hold is active.
 If a grant is withdrawn during a direct hold, the microphone closes for the rest of that
-press. Release the shortcut and press it again to capture with the new input or mode.
+press. A listener that heard speech in the hold ends it at that moment instead of discarding it:
+it posts what it heard under the withdrawn grant's revision, with that moment as
+`x-voice-local-release-us`, and logs `event=hold-ended reason=directive-change`. The daemon refuses
+the revision and keeps the words in a **Not sent** row that the resend command can send. Release
+the shortcut and say the rest in a new hold, which captures with the new input or mode.
+
+A daemon-directed hold (Direct push-to-talk off, or a hold during an Always-on call auto-mute)
+whose revision the daemon replaces or withdraws while the key is down is kept the same way: the
+listener ends that capture at the change, posts what it heard under the old revision without a
+key-up header, and logs `event=hold-ended reason=directive-change`. The daemon refuses it and keeps
+the words in a **Not sent** row, in any listening mode. That includes the mode moving off Push-to-talk
+while the shell still reports the same key down, such as a call ending during a call auto-mute hold: the
+new directive carries no press, but the daemon records the old revision against the press still down
+(`changed=mode:listening`). The listener keeps at most eight ended holds decoding, whatever ended them: a
+ninth evicts the oldest, reported as not sent, or as unconfirmed when its upload was already in flight. When the new revision still captures, such
+as after an input change, the listener opens the microphone again under it, so the rest of the
+hold is heard and delivered at key-up as usual.
+
+A released hold the daemon can no longer deliver, because its release was withdrawn before its
+transcript posted (a spoken name passing to another agent, an input change, a lapsed shell lease),
+keeps its words too, direct or daemon-directed and in any listening mode. The daemon logs
+`push-to-talk released hold withdrawn`, keeps listing the revision in `x-voice-draining-revisions` so
+the listener finishes decoding and posts it, for as long as such a post could arrive (the hold limit
+plus the dictation wait), then refuses the post into a **Not sent** row: “Not sent:
+voice capture changed before this message could be delivered. Say it again.” A mute or turning Voice
+off is a request to stop listening: those still discard a released hold that has not posted, including
+one already withdrawn and still decoding, which leaves the draining list at once. Every withdrawal the
+daemon recorded goes with them, for holds still held as well as released ones, so a post that arrives
+after an unmute is an ordinary refusal that keeps no words. While muted or off,
+every directive carries `x-voice-stop-listening: 1`, so the listener discards a released direct hold not
+in `x-voice-draining-revisions` too, and a hold still open is discarded instead of being ended and
+posted; the daemon keeps no words from a post that arrives anyway.
 
 The listener can also submit live transcript samples under the served grant and press revision
 while the shell key-down report is pending. On release or cancellation it posts
@@ -541,7 +573,9 @@ last callback, the helper finishes that hold with the audio already buffered thr
 releases the tap and opens the next hold. Daemon-directed capture rechecks the directive after closure.
 A second key press can record while the helper
 finishes decoding previous holds in spoken order. The daemon lists up to eight authorized
-released revisions in `x-voice-draining-revisions`. A poll that missed an intervening key-up
+released revisions in `x-voice-draining-revisions`, plus withdrawn releases it will refuse into
+Recently heard; `x-voice-stop-listening: 1` (muted or off) tells the listener to discard every released
+capture not listed, direct holds included. A poll that missed an intervening key-up
 also receives the release time for its queried revision. An ordinary capture stop discards unfinished work.
 The native helper dates the samples from the input tap's audio timestamp on the shared host
 clock, so a delayed callback still includes speech recorded before key-up. A gap in
@@ -674,8 +708,9 @@ commands, picks and cancels. Comparisons involving Unix-only captures use wall t
 Recently heard displays the original Unix `capturedAt`. If a POST races key-up
 and extends past it, the daemon returns `accepted: false` and the release headers. The
 helper transcribes the clipped PCM again before retrying. Successive key presses during the
-same call preserve the release exception. Manual mute, a change of recipient, listener or input,
-or leaving the call revokes it. When the shell lease lapses, a new call cannot
+same call preserve the release exception. Manual mute, a spoken name passing to another agent, a
+change of listener or input, or leaving the call revokes it. Agents starting or finishing do not. A
+revoked release that has not posted yet keeps its words in Recently heard, unless a mute revoked it. When the shell lease lapses, a new call cannot
 restore an earlier call's released revisions.
 With the window off the daemon acknowledges the capture as soon as it claims delivery.
 The card reports the final outcome when the queue or interrupt handler finishes.
@@ -1259,7 +1294,8 @@ in a push-to-talk hold it shows “Not sent. No agent answers to “Orion”.”
 **Which message.** The source is the latest message in Recently heard heard at or before the
 command, in memory only. The heard log on disk is never read. A message is an entry the router
 treated as one: an addressed message or stop, an unaddressed utterance, a near miss, an unsure or
-recipient card, or the push-to-talk “Not sent” notice for a hold nobody could be offered.
+recipient card, the push-to-talk “Not sent” notice for a hold nobody could be offered, or a
+push-to-talk “Not sent” row that kept its words, such as a hold whose grant changed mid-hold.
 Commands, picks, answers, plan-form fills, inbox actions, notices and resend commands are passed
 over. That entry is then judged in this order, and the first rule that applies decides:
 
@@ -4697,9 +4733,43 @@ and went with other apps' input, which the desktop samples every 500 ms.
 
 Every hold that ends without a message now says so in Recently heard, with the reason:
 
-- **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, recipient
-  or speech-model change) or a reply held the speaker. The indicator switches to **Not listening**
-  while the key is down.
+- **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, capture
+  length, mode, microphone permission or speech-model change, or a spoken name passing to another
+  agent) or a reply held the speaker. The indicator switches to **Not listening** with “Voice capture
+  changed during this hold. Release, then say it again.” while the key is down. Words the listener
+  already heard are kept: the Recently heard row and its notice show them under “Not sent: voice
+  capture changed during this hold. Say it again.”, and “send that to Luna” sends them. There are
+  two exceptions. Losing microphone permission: the listener stops processing audio at once,
+  discards the hold, including a released one still being transcribed, and exits. The hold's row
+  says the microphone was not available, without words. And a mute or Voice turned off, which is
+  the operator asking to stop listening rather than a change they did not make: the listener
+  discards the open hold and any withdrawn one still decoding, and the daemon keeps no words from a
+  post that arrives anyway, even after an unmute. A mode change the operator did not ask for, such
+  as a call ending during a call auto-mute hold, keeps the words like any other change.
+- **Agents starting or finishing never end a hold.** A hold keeps its grant while tasks start,
+  finish or move to a new session elsewhere, before and after key-up, because the message is routed
+  against the roster it finds when it is delivered. The names a held listener primes with change at
+  key-up. Only a name that now reaches an agent it did not reach when the hold began withdraws the
+  grant (`changed=roster-rebound`), so words meant for one agent never follow its name to another. A
+  name that first appears during the hold is bound from then on, and a shared name losing one of its
+  entries (a finished task leaving while the running one stays) keeps the hold. A name binds to the
+  agents the router would reach with it, so for a shared name its running entries: the running entry
+  switching from one agent to another withdraws the hold even though the same entries remain. Each
+  roster step is also compared with the one just before it, so a shared name that narrows to one
+  agent and then switches to the other withdraws a hold spoken while only the first answered. The
+  binding holds for as long as a Direct push-to-talk grant is served, because the listener can be
+  recording a hold before the shell's key-down reaches the daemon; a name that left the roster is
+  unbound once it has been gone longer than any hold could still post (the hold limit plus the
+  dictation wait), even when its return under a new owner is the first change the daemon sees. A name
+  that comes back under its own owner ends that absence, so a later absence is timed afresh. A new
+  name that sounds like a bound one (Steven beside Steve) is a rebound too when it reaches a different
+  agent: the router prefers an exact name, so it could take an address that reached the bound agent by
+  sound. Steve's own task renamed Steven keeps the hold, since both spellings reach that one agent. None of this applies in a
+  connected Push-to-talk conversation: its holds go to the conversation, which binds a spoken switch to
+  the roster at onset and says “I couldn’t switch.” when the call sign moved. Before
+  this, any roster change withdrew a hold's grant, and the listener discarded the words already
+  said: 14 of 16 such losses on one Mac between December 11 and 16, 2026 fell within 2.5 seconds of
+  a session starting, a task completing or a workflow ending.
 - **The listener could not take the press.** A direct hold opens on the hold pipe edge, so a press
   the desktop could not write to that pipe (no listener process, or its pipe closed) is never
   captured, whatever the directive says. The desktop logs it and marks that press
@@ -4708,7 +4778,7 @@ Every hold that ends without a message now says so in Recently heard, with the r
   “Not sent: the voice listener was not ready during this hold. Say it again.” after the same grace. At key-up the daemon waits `VOICE_HOLD_NOT_SENT_GRACE_MS` (1.5 seconds,
   longer while the listener still reports open dictation) for the listener's own outcome. If none
   names that press, it records one **Not sent** row, for example “Not sent: voice capture changed
-  during this hold, so it was not heard. Say it again.”
+  during this hold. Say it again.” The listener's own report of such a hold uses the same sentence.
 - **The microphone heard nothing.** A released hold of 500 ms or longer with no speech onset and no
   phrase is reported as `no-speech`: “Not sent: no speech was heard during this hold. Say it again.”
   A shorter tap is logged only.
@@ -4736,7 +4806,11 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   counted. While any is open, no spoken line of any purpose is handed
   to the listener. It keeps its place and starts once the count reaches zero. The wait is bounded
   by the hold limit plus 30 seconds (`VOICE_DICTATION_HANDOFF_GRACE_MS`), so a listener that stops
-  reporting cannot silence replies. In Push-to-talk a line also waits while a message counts down in its
+  reporting cannot silence replies. A line handed over while a hold is still open anyway (once that
+  wait has expired, or by an older daemon) needs the speaker, so the microphone closes: a hold that
+  heard speech ends there and posts its words (`event=hold-ended reason=speech-to-play`), and the
+  daemon keeps them in a **Not sent** row that reads “Not sent: a spoken reply started during this
+  hold. Say it again.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message counts down in its
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
   it over would retire the hold's grant so the countdown could not prove Cancel was not said.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
@@ -4758,12 +4832,15 @@ can be traced afterwards from the log alone. None carries transcript text:
 
 | Line | Written by |
 |---|---|
-| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `hold-ended` (`reason=directive-change`: a withdrawn grant or replaced revision ended a direct or daemon-directed hold that heard speech, and its words are posted; `reason=speech-to-play` or `playback-busy`: a spoken reply took the speaker, likewise), `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
 | `Voice push-to-talk press not forwarded pressUs=… mode=… microphone=…` | The desktop, when a dedicated Push-to-talk press is not sent to the listener's pipe. |
 | `Voice push-to-talk press not delivered to the listener pressUs=… listener=…` | The desktop, when it forwarded a press but no running listener could read it. |
-| `[voice] push-to-talk hold has no capture reason=… pressUs=…` | The daemon, when a dedicated hold that is down loses capture, or never had it, with the `pushToTalkBlocked` reason. |
+| `[voice] push-to-talk grant withdrawn changed=… heldPressUs=… grant=… next=… revision=…` (or `replaced`) | The daemon, when a Direct push-to-talk grant it served stops covering the listener. `changed` lists what moved, comma-separated: `session`, `conversation`, `microphone`, `speaker`, `input`, `capture-length`, `mode:<mode>`, `roster-rebound`, `listener`, or `other`. `heldPressUs` is the press down at the time, or `none`; `next` is the grant that follows, or `none`, and `revision` the directive that carries it. |
+| `[voice] push-to-talk hold revision replaced changed=… heldPressUs=… grant=… next=none revision=…` (or `withdrawn`) | The daemon, when the revision a daemon-directed hold was captured under is replaced (the new directive still captures) or withdrawn while the same key is down. `grant` is the old revision and `revision` the new one; `changed` uses the list above, plus `custom-words`. |
+| `[voice] push-to-talk released hold withdrawn changed=… revision=… next=…` | The daemon, when a directive change takes the delivery right from a released hold that may still post (not after a mute or with Voice off). `revision` is the hold's, `next` the directive that withdrew it; `changed` uses the list above. Its post is then refused into a **Not sent** row with its words. |
+| `[voice] push-to-talk hold has no capture reason=… pressUs=… changed=…` | The daemon, when a dedicated hold that is down loses capture, or never had it, with the `pushToTalkBlocked` reason. For `reason=grant` it adds the withdrawal's `changed`, `grant`, `next` and `nextRevision`, or `changed=none` when no served grant of this press was withdrawn (the press came before the grant was served). A key-down the daemon hears only after it withdrew the grant the listener was already recording under names that withdrawal: the grant whose served interval covered the press, even when later grants were served and replaced before the report arrived. |
 | `[voice] push-to-talk hold not sent reason=… holdMs=… pressUs=…` | The daemon, when it records the **Not sent** row for such a hold. |
-| `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. |
+| `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. For `reason=directive-change` it adds what withdrew that hold's grant, as above, or `changed=none`. |
 | `[voice] declined a push-to-talk utterance stage=… local=… revision=…` | The daemon, when it refuses a push-to-talk message. `stage` is `classify`, `after-focus`, `while-speaking` or `focus-unconfirmed`. |
 | `[voice] speech handoff waited for dictation purpose=… waitedMs=… dictationOpen=… draining=…` | The daemon, when a spoken line was handed over after waiting for dictation, or with dictation still open once the wait expired (`waitExpired=true`). |
 | `[voice] talk key interrupted a spoken reply pressUs=…` | The daemon, when a press stopped a reply. |

@@ -1098,3 +1098,33 @@ test("a call whose report has no sample time forgets a stored holders message in
   assert.ok(detected().at(-1)!.endsWith(" apps=us.zoom.xos"), "a named call names its own holder: " + detected().join("\n"));
 });
 
+test("a holders message from the previous call that arrives after a new unnamed call began stays out of its end lines", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs }));
+  report(true, ["us.zoom.xos"], base);
+  report(false, [], base + 10_000);
+  // The next call names nobody, and only then does a message sampled during the first call arrive.
+  report(true, [], base + 20_000);
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.earlier"], reportedAtHostUs: base + 5_000 }));
+  await flush();
+  report(false, [], base + 30_000);
+  await flush();
+  const second = lines.slice(lines.findLastIndex(line => line.startsWith("[voice] call detected")));
+  const ends = second.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended"));
+  assert.equal(ends.length, 2, lines.join("\n"));
+  assert.ok(ends.every(line => line.endsWith(" apps=unknown")), "the first call's holder is not carried into the second:\n" + ends.join("\n"));
+  assert.ok(second[0]!.endsWith(" apps=unknown"));
+
+  // A message sampled during the second call still names its holder.
+  report(true, [], base + 40_000);
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.later"], reportedAtHostUs: base + 45_000 }));
+  report(false, [], base + 50_000);
+  await flush();
+  assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=com.example.later"));
+});
+

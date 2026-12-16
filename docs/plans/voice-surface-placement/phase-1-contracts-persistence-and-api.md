@@ -6,7 +6,7 @@ Establish the preview feature flag (`voice-surface-placement`, kept unavailable 
 
 ## 2. Entry Criteria and Direct Dependencies
 
-- **Governing revision**: **Revision 8** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 7 under Intent Version 2), consumed from the default branch once this planning PR merges.
+- **Governing revision**: **Revision 9** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 8), consumed from the default branch once this planning PR merges.
 - **Direct prerequisites**: Planning session pull request merged to the default branch (publishes `docs/plans/voice-surface-placement/*`).
 - **Repository scope**: `mission-control` only.
 
@@ -129,7 +129,5 @@ Phases 2 and 3 may rely on and must not break:
 ## 10. Cross-Phase Audit Record
 
 - **Initial audit (Rev 2)**: Confirmed `src/shared/feature-flag-registry.ts` is the real registry owner and `VoiceCardNoticeSchema` lives in `src/shared/voice-routing.ts`.
-- **Rev 3 audit**: No changes required in Phase 1 after moving Option B mock-up to `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
-- **Rev 4 audit**: Added `VOICE_SURFACE_PLACEMENT_RELEASED = false` + `optIn: true` + `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` pre-release operator gate.
-- **Rev 5-6 audits**: Confirmed Phase 1 is the sole owner of `VoiceCardNoticeSchema.kind`; specified `PUT /api/feature-flags` under `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` as the concrete producer Phase 2 Playwright E2E uses.
-- **Rev 7-8 audit (Repair Round 3)**: Separated strict `VoiceSurfacePlacementsPatchSchema` (plain `z.enum` + nonempty `.refine`, 400 on `{}` or invalid values without mutating saved state) from lenient persisted-read `VoiceSurfacePlacementsSchema`; added minimal `kind !== "countdown"` compatibility guard + tests in `src/main/voice-card-notification.ts` (`registerVoiceCardNotifications`) so widening `VoiceCardNoticeSchema` stays type-safe and behaviorally compatible between Phase 1 and Phase 3 merges; confirmed zero em dashes.
+- **Rev 3-8 audits**: Added pre-release operator gate, separated strict `VoiceSurfacePlacementsPatchSchema` from lenient persisted-read `VoiceSurfacePlacementsSchema`, and added minimal `kind !== "countdown"` compatibility guard in `src/main/voice-card-notification.ts`.
+- **Rev 9 audit (Repair Round 4)**: Aligned governing revision to Revision 9 across all phase entry criteria and handoffs.

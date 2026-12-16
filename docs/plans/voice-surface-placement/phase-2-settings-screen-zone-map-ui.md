@@ -6,7 +6,7 @@ Deliver the **Option B: Shared Screen-Zone Map + Native Setting Rows** controls 
 
 ## 2. Entry Criteria and Direct Dependencies
 
-- **Governing revision**: **Revision 8** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 7 under Intent Version 2), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
+- **Governing revision**: **Revision 9** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 8), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
 - **Direct prerequisites**: Phase 1 merged (`phase-1-contracts-persistence-and-api.md`).
 - **Repository scope**: `mission-control` only.
 
@@ -115,11 +115,10 @@ npx playwright test e2e/specs/voice-surface-placement.spec.ts
 Phase 3 may rely on and must not break:
 - The accessible labels on the 3 `<select>` controls (`Send countdown & receipts`, `Errors & small notices`, `Recipient picker & larger cards`), their browser/desktop `<optgroup>` labels and persisted `<option value>` values, the `Reset all to Top center` button, and the failed-save `role="alert"` **Retry** / **Dismiss** controls in `VoiceCardPlacement.tsx`.
 - `.vsm-*` CSS selectors in `src/web/voice-cards.css`.
-- `e2e/specs/voice-surface-placement.spec.ts` as the single E2E spec file to update on the Phase 3 branch (removing `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` and the `PUT /api/feature-flags` test workaround when Phase 3 removes the pre-release gate before final verification) and extend with runtime positioning, standalone mute-failure placement, browser Tray-popover fallback, same-edge/opposing-edge collision reflow, `Relaunch` host-move idempotency, and accessibility scenarios.
+- `e2e/specs/voice-surface-placement.spec.ts` as the single E2E spec file to update on the Phase 3 branch (removing `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` and the `PUT /api/feature-flags` test workaround when Phase 3 removes the pre-release gate before final verification) and extend with runtime positioning, standalone mute-failure placement, browser Tray-popover fallback, unified height-budgeted collision reflow, deterministic `Relaunch` host-move idempotency, and accessibility scenarios.
 
 ## 10. Cross-Phase Audit Record
 
 - **Initial audit (Rev 2)**: Confirmed Phase 2 relies exclusively on Phase 1's exported contracts and isolates its CSS to `.vsm-*` rules.
-- **Rev 3 audit**: Moved selected Option B visual reference to committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
-- **Rev 4-6 audits**: Aligned split scene, `aria-label`, away-alert eligibility copy, authenticated `PUT /api/feature-flags` test producer, and failed-save keyboard Retry/Dismiss recovery.
-- **Rev 7-8 audit (Repair Round 3)**: Aligned browser `<optgroup>` labels, option captions, scope badges, Screen-Zone Map chip placement (via `resolveEffectivePlacement`), and `role="img"` `aria-label` with effective browser placements (`top-center` in window, `tray-popover` -> `top-right` below `Speaker overlay`) while preserving exact saved `<option value>` selections; extended Phase 2 unit and Playwright checks to verify these browser locations and labels alongside Phase 3 Scenario B.
+- **Rev 3-8 audits**: Committed Option B visual reference, aligned away-alert copy, browser effective labels/map chips/accessible summary, authenticated `PUT /api/feature-flags` test producer, and failed-save keyboard Retry/Dismiss recovery.
+- **Rev 9 audit (Repair Round 4)**: Aligned governing revision to Revision 9 across entry criteria and handoffs.

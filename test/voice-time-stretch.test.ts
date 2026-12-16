@@ -237,6 +237,16 @@ test("preserves final tail samples when preceded by non-silent audio", () => {
     assert.ok(ratio >= 0.9,
       `final 2 ms tail burst after voiced audio lost energy at ${speed}x: retained ${(ratio * 100).toFixed(1)}% RMS`);
   }
+  // Short-clip fallback boundary: 1,000 Hz (hop = 8, winLen = 32) at 2x for both 7*hop+1
+  // (57-sample output -> linearResample) and 8*hop+1 (65-sample output -> WSOLA).
+  for (const outSamples of [7 * 8 + 1, 8 * 8 + 1]) {
+    const shortOnes = new Float32Array(outSamples * 2).fill(1);
+    shortOnes[shortOnes.length - 1] = 0;
+    const shortOut = timeStretchSpeech(shortOnes, 1000, 2);
+    assert.equal(shortOut.length, outSamples);
+    assert.ok(Math.abs(shortOut.at(-1)!) < 1e-4,
+      `final sample was skipped at 1000 Hz 2x (outLen=${outSamples}): got ${shortOut.at(-1)}`);
+  }
 });
 
 test("handles ultra-short clips shorter than one WSOLA window cleanly", () => {

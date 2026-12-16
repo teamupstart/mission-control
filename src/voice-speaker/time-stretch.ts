@@ -13,11 +13,16 @@ const COARSE_TARGET_HZ = 11_025;
 const MIN_ENERGY_PER_SAMPLE = 1e-8;
 const CORRELATION_EPS = 1e-12;
 
-function linearResample(input: Float32Array, outLen: number, speed: number): Float32Array {
+function linearResample(input: Float32Array, outLen: number): Float32Array {
   const n = input.length;
   const out = new Float32Array(outLen);
+  if (outLen === 1) {
+    out[0] = input[0]!;
+    return out;
+  }
+  const scale = (n - 1) / (outLen - 1);
   for (let i = 0; i < outLen; i++) {
-    const pos = Math.min(n - 1, i * speed);
+    const pos = Math.min(n - 1, i * scale);
     const lo = Math.floor(pos);
     const hi = Math.min(n - 1, lo + 1);
     const frac = pos - lo;
@@ -41,7 +46,7 @@ export function timeStretchSpeech(input: Float32Array, sampleRate: number, speed
   // speed, so short plosive bursts following silence never fall into a zero-gain window boundary.
   const hop = Math.max(8, Math.round((WINDOW_MS * 0.25 * sampleRate) / 1000));
   const winLen = hop * 4;
-  if (n < winLen || outLen < winLen) return linearResample(input, outLen, speed);
+  if (n < winLen * 2 || outLen < winLen * 2) return linearResample(input, outLen);
 
   // Periodic Hann window scaled for exact 75% constant overlap-add:
   // win[i] + win[i + hop] + win[i + 2 * hop] + win[i + 3 * hop] === 1.
@@ -71,9 +76,6 @@ export function timeStretchSpeech(input: Float32Array, sampleRate: number, speed
   const overlapLen = 3 * hop;
   const tailStart = outLen - winLen;
   const inTailStart = n - winLen;
-  const useFullTail = outLen >= winLen * 2 && n >= winLen * 2;
-  const lastOutPos = Math.floor((outLen - 1) / hop) * hop;
-  const lastMaxStart = n - (outLen - lastOutPos);
   let prevInPos = 0;
   for (let outPos = hop; outPos < outLen; outPos += hop) {
     const frameLen = Math.min(winLen, outLen - outPos);
@@ -81,10 +83,8 @@ export function timeStretchSpeech(input: Float32Array, sampleRate: number, speed
     // Anchor the frame schedule to both endpoints so trailing samples are never left unread:
     // full-size frames span [0, n - winLen], and closing frames pin directly to maxStart so the
     // correlation search cannot pull them earlier and skip final samples after non-silent audio.
-    const pinnedTail = useFullTail ? outPos >= tailStart : outPos === lastOutPos;
-    const rawNominal = useFullTail
-      ? (outPos >= tailStart ? maxStart : Math.round((outPos * inTailStart) / tailStart))
-      : Math.round((outPos * lastMaxStart) / lastOutPos);
+    const pinnedTail = outPos >= tailStart;
+    const rawNominal = pinnedTail ? maxStart : Math.round((outPos * inTailStart) / tailStart);
     const nominal = Math.min(maxStart, Math.max(0, rawNominal));
     const cmpLen = Math.min(overlapLen, frameLen);
     const nat = prevInPos + hop;

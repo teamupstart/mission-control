@@ -50,8 +50,7 @@ export interface DispatchInput {
   /**
    * `first-message` asks the Start page first: it is the launcher's entry, and the bare
    * `/mission-dispatch` command uses it too. `command` (a brief, or a kind and its text) skips Start;
-   * `conversation` is the wire value for a dispatch made in conversation (the `start_dispatch` tool
-   * drafts directly and never asks the options route).
+   * `conversation` is the wire value for a dispatch made in conversation.
    */
   entry: HomeDispatchOptionsRequest["entry"];
   kind?: TaskKind;

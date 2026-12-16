@@ -383,7 +383,7 @@ async function dispatchCommand($: EngineInterface, args: string, requireLauncher
   if (command.type === "inbox") return focusInboxCommand($);
   if (command.type === "pane") return toggleComponent($, "inbox");
   const refused = await summonLauncher($, command, { requireLauncherFlag });
-  // An opened launcher answers nothing: the menu or the chip above the prompt is the answer.
+  // An opened launcher answers nothing: the menu or the steps above the prompt are the answer.
   return refused === null ? {} : { text: refused, exitCode: 1 };
 }
 
@@ -440,7 +440,7 @@ export function register(on: On, options: PluginOptions): void {
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
     // The person's own message after Claude proposed a task is their reply, which its confirm needs.
     workflowFixPromptSubmitted(e);
-    // A task chip from the menu takes the prompt as the task's description; a slash command never is one.
+    // The steps take the prompt as the task's description; a slash command never is one.
     // Only the person's own message can become a task's description: a prompt from a notification, a
     // peer or a plugin is not them describing the task.
     const taken = isPersonReply(e) ? await launcherSubmit($, e.text) : null;
@@ -455,7 +455,7 @@ export function register(on: On, options: PluginOptions): void {
     return next(e);
   });
 
-  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the task chip.
+  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the steps.
   on("ui.key", { component: "Prompt" }, async ($, e, next) => {
     const taken = await launcherKey($, e);
     return taken ? {} : next(e);

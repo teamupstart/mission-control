@@ -585,7 +585,9 @@ export function registerVoiceRoutes(
     // Muted or off is a request to stop listening: nothing it has not been told to keep posts any more.
     if (state.mode === "muted" || state.mode === "off") c.header(VOICE_STOP_LISTENING_HEADER, "1");
     // The poll may have missed capture-off between key-up and the following press.
-    const release = store.releasedCapture(c.req.query("revision")) ?? store.releasedCapture();
+    // A release withdrawn before this poll still ends at its key-up, though its words will be refused.
+    const release = store.releasedCapture(c.req.query("revision")) ?? store.withdrawnReleaseBoundary(c.req.query("revision")) ??
+      store.releasedCapture();
     if (release) {
       c.header(VOICE_RELEASE_REVISION_HEADER, release.revision);
       c.header(VOICE_RELEASE_TIME_HEADER, String(release.at));

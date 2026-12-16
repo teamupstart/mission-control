@@ -524,16 +524,16 @@ export function registerVoiceRoutes(
     const instance = c.req.header(VOICE_INSTANCE_HEADER);
     const id = c.req.param("id");
     const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    const finished = event.type === "ended" && event.outcome === "finished" ? event.finished : undefined;
     const physical = store.conversationEvent(owner, instance, id, {
       started: event.type === "started" ? event.playback : undefined,
       interruption: event.type === "ended" && event.outcome === "stopped" ? event.interruption : undefined,
-      finished: event.type === "ended" && event.outcome === "finished" ? event.finished : undefined,
+      finished,
       partFinish: event.type === "part-ended" ? event.finished : undefined,
     });
     if (event.type === "part-ended" && event.finished && !physical?.partEnded) return c.json({ ok: false }, 409);
-    const part = event.type === "ended" && event.outcome === "finished" ? event.finished?.part : event.part;
     const result = store.speech.event(id, instance, event.type,
-      event.type === "ended" ? event.outcome : undefined, store.playbackBlocked(id, instance, owner), part, physical);
+      event.type === "ended" ? event.outcome : undefined, store.playbackBlocked(id, instance, owner), finished?.part ?? event.part, physical);
     if (result === "hold_unavailable") return c.json({ error: "speech_hold_unavailable" }, 503);
     if (result === "stopping") return c.json({ ok: false, speak: { id: c.req.param("id"), stop: true } }, 409);
     if (result === "capture_active") return c.json({ ok: false, error: "capture_active" }, 409);

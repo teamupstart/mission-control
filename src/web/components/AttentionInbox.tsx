@@ -100,6 +100,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   pipeline_commission: "Pipeline lifecycle",
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
+  session_context: "Did not fit",
   parked_finalization: "Stuck finalizations",
   launch_failure: "Did not start",
   voice_replies: "Replies",
@@ -468,8 +469,8 @@ export function AttentionInbox({
               you less than it has. */}
           <span className="dim">
             {replies
-              ? " · answers, decisions, halts, stuck sessions, stuck finalizations, replies and reports"
-              : " · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
+              ? " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations, replies and reports"
+              : " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
           {didNotStart > 0 && <span className="dim"> · {didNotStart} did not start</span>}
@@ -711,6 +712,7 @@ function inboxSubject(item: AttentionItem): string {
     case "session_dialog":
     case "session_blocked":
     case "session_stuck":
+    case "session_context":
       return item.session.name || "(unnamed)";
   }
 }
@@ -1018,6 +1020,28 @@ function InboxItem({
               : "Reported that it is waiting on you."}
             <span className="dim"> · Answered in the session, not here.</span>
           </p>
+        </section>
+      );
+    case "session_context":
+      return (
+        <section className="inbox-item inbox-overflow">
+          <InboxHead
+            subject={subject}
+            lead={<AgentDot agent={item.session.agent} />}
+            context={item.context}
+            facts={[kind]}
+            actions={
+              <>
+                <Tooltip label="Focus this session: its last turn was refused as too long for its model, and it needs a change before the next one fits">
+                  <button className="btn btn-ghost" onClick={() => onOpenSession(item.session.id)}>
+                    Open session
+                  </button>
+                </Tooltip>
+                {dismissButton}
+              </>
+            }
+          />
+          <p className="inbox-line">{item.notice.message}</p>
         </section>
       );
     case "parked_finalization":

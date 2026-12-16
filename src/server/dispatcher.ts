@@ -1,3 +1,4 @@
+import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
 import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy, operatorRequestsMarked } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
@@ -177,7 +178,6 @@ import type {
   PipelineEngineerLifecycle,
   PipelineEngineerRunSnapshot,
 } from "./pipelines/types.ts";
-import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
 import { pathAbsent, WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
@@ -3584,7 +3584,7 @@ export async function teardownWorktree(
     // collection before closing their shared home, then check again at each provider.
     for (const tree of trees) {
       if (!tree.worktreePath) continue;
-      const sweep = beforeReturn && tree.provider === "git" ? extensions.ignoredSweep?.(tree.worktreePath) : undefined;
+      const sweep = beforeReturn && tree.provider === "git" ? extensions.disposableIgnored?.(tree.worktreePath) : undefined;
       const blocked = await (sweep ? sweep.guard() : beforeReturn?.(tree.worktreePath));
       if (blocked) throw new Error(blocked);
     }
@@ -3637,8 +3637,8 @@ export async function teardownWorktree(
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
   /** Move the preflight's ignored entries to evidence before the strict removal guard. */
-  ignoredSweep?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
-  /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
+  disposableIgnored?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
+  /** The exact reset plan used to exclude locally preserved files from the archive. */
   retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
   /** Recheck retention ownership after a lease-owned reset changes the claimed Git state. */
   beforeLeaseCleanup?: (path: string) => Promise<string | null>;
@@ -3768,7 +3768,7 @@ async function teardownOneWorktree(
   if (!task.worktreePath) return;
   // Read once so every provider check and diagnostic names the same requested path.
   const worktreePath = task.worktreePath;
-  const sweep = beforeReturn && task.provider === "git" ? extensions.ignoredSweep?.(worktreePath) : undefined;
+  const sweep = beforeReturn && task.provider === "git" ? extensions.disposableIgnored?.(worktreePath) : undefined;
   const blocked = await (sweep ? sweep.guard() : beforeReturn?.(worktreePath));
   if (blocked) throw new Error(blocked);
   if (beforeReturn && extensions.unregistered && task.provider === "git" &&

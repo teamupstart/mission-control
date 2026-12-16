@@ -24,6 +24,7 @@ export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
  * it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
  */
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
 export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 
@@ -61,16 +62,6 @@ export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
  */
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
-export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
-/**
- * Lease-owned slot state is on by default. While it is on, a native pool slot
- * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
- * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
- * and it takes precedence over `pooled-ignored-sweep` for native slots.
- * See `docs/worktrees-and-checks.md#lease-owned-slot-state`.
- */
-export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
-
 /**
  * The one owner of the Leftover checkouts flag's id, on by default: Settings > Worktrees lists, and
  * previews removing, worktree directories, registrations and pool folders no owner holds.
@@ -286,22 +277,6 @@ export const FEATURE_FLAGS = [
     keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
   },
   {
-    id: POOLED_SWEEP_FLAG_ID,
-    label: "Sweep ignored worktree files",
-    description: "Preserve dependency roots and move other ignored files into pool evidence on return and before checks.",
-    stage: "default-on",
-    sessionSetting: "Moves files from pool slots unattended.",
-    keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
-  },
-  {
-    id: LEASE_OWNED_SLOT_STATE_FLAG_ID,
-    label: "Lease-owned slot state",
-    description: "Pool slots keep only their prepared dependency layer between leases; other ignored files are deleted when a lease returns.",
-    stage: "default-on",
-    sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
-    keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
-  },
-  {
     id: BACKGROUND_SERVICE_FLAG_ID,
     label: "Background service",
     description: "Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.",
@@ -351,6 +326,15 @@ export const FEATURE_FLAGS = [
     optIn: true,
     sessionSetting: "Controls whether the workflow can review the submitted checkout before publication.",
     keywords: ["workflow", "inspector", "review", "repository"],
+  },
+  {
+    id: INSPECTOR_RECOVERY_FLAG_ID,
+    label: "Automatic Local Inspector recovery",
+    description: "Review large changes in timed steps and retry missing evidence automatically. Requires Local Inspector. Extra provider calls may increase cost.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can authorize additional paid Local Inspector calls.",
+    keywords: ["workflow", "inspector", "review", "large", "recovery", "cost"],
   },
   {
     id: BUG_FIX_INSPECTOR_FLAG_ID,
@@ -641,4 +625,6 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "terminal-task-quarantine-cleanup",
   "modv2-launcher",
   "modv2-keys",
+  "lease-owned-slot-state",
+  "pooled-ignored-sweep",
 ] as const;

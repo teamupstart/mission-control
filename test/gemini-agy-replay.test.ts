@@ -311,7 +311,9 @@ test("the recorded quota refusal ends the turn with no usage and names the quota
   const sent = replay.pair("prompt-quota-refusal", "session/prompt");
   assert.deepEqual(sent.driver.params, sent.recorded.params);
   assert.equal(done.usage, null);
-  assert.equal(done.failure, undefined);
+  // Not capacity, which a retry could answer, but not a clean end either (`failed`).
+  assert.equal(done.failure?.kind, "failed");
+  assert.match(done.failure?.message ?? "", /^agy: .*Individual quota reached/);
   await until(() => /^agy: .*Individual quota reached/.test(settled(events) ?? ""), "the quota sentence");
   assert.deepEqual(replay.mismatches, []);
   await handle.stop();

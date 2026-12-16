@@ -1124,7 +1124,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     assert.doesNotMatch(html, /Separate context/);
   }
 
-  // Legacy pre-v155 open-ended review whose raw Markdown was clipped into `title` by old `titleLine(question)`
+  // Legacy pre-v156 open-ended review whose raw Markdown was clipped into `title` by old `titleLine(question)`
   // with no additional paragraphs remaining in `body`:
   // unambiguously recovers the complete descriptive link in both snoozed views.
   const legacyRawQuestion =
@@ -1149,7 +1149,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     );
   }
 
-  // Legacy pre-v155 open-ended review with enough first-paragraph prose to clip `title`, a
+  // Legacy pre-v156 open-ended review with enough first-paragraph prose to clip `title`, a
   // descriptive Markdown link in the second paragraph, and separate context in the third:
   // clipped-prefix equality with more paragraphs remaining is ambiguous, so both snoozed views
   // show the inert clipped preview (`…`) instead of pretending paragraph 1 is the whole question,
@@ -1180,7 +1180,7 @@ test("ReviewAnswerCard and AskedQuestionCard render inline links cleanly", () =>
     assert.match(html, />Answer now<\/button>/);
   }
 
-  // Legacy pre-v155 open-ended review with a short first paragraph, a second-paragraph Markdown
+  // Legacy pre-v156 open-ended review with a short first paragraph, a second-paragraph Markdown
   // link whose URL crosses the title clipping boundary, and separate context in the third:
   // clipped-prefix equality with more paragraphs remaining stays inert (no truncated `…` href),
   // keeps separate context hidden, and preserves Answer now.

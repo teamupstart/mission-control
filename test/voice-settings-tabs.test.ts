@@ -19,6 +19,8 @@ const ABOVE_TABS = new Set(["voice/mode"]);
 
 const VOICE_SOURCES = [
   "src/web/components/VoiceSettingsPanel.tsx",
+  "src/web/components/NamesAndRouting.tsx",
+  "src/web/components/VoiceCustomWords.tsx",
   "src/web/components/SpokenReplies.tsx",
   "src/web/components/VoiceCardPlacement.tsx",
   "src/web/components/VoiceIndicators.tsx",

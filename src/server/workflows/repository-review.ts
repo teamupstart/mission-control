@@ -16,7 +16,7 @@ import { checkBlockedReason } from "@shared/workflow.ts";
 import {
   PersonaWorkloadEventSchema, PersonaWorkloadRequestSchema, REPOSITORY_DEFAULT_BUDGETS, repositoryResultContract,
   REPOSITORY_EVIDENCE_CAPABILITY, REPOSITORY_OPERATION_IDS, INSPECTOR_UNIT_QUERY_BYTES, INSPECTOR_UNIT_CAPABILITY,
-  type PersonaWorkloadEvent, type PersonaWorkloadRequest,
+  type PersonaWorkloadEvent, type PersonaWorkloadRequest, type PersonaWorkloadResult,
 } from "@shared/repository-access.ts";
 import type { WorkflowStore } from "./store.ts";
 import { WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
@@ -44,6 +44,12 @@ async function binary(id: "git" | "claude" | "codex") {
   const resolved = await locateExecutable(id);
   if (!resolved) throw new Error(`Repository reviewer requires ${id}`);
   return resolved.path;
+}
+
+export class RepositoryWorkloadFailure extends Error {
+  constructor(readonly code: Extract<PersonaWorkloadResult, { status: "failed" }>["code"], message: string) {
+    super(message);
+  }
 }
 
 export interface LocalRepositoryExecutorDependencies {
@@ -80,7 +86,13 @@ export async function localRepositoryExecutor(
 }
 
 type ReviewInput = Pick<PersonaWorkloadRequest, "attemptId" | "submissionId" | "accounting" | "prompt" | "citationCorrectionOffset" | "images" | "deadline" | "execution" | "inspectorUnit">
-  & { commitUnit?: (raw: string) => void; persona?: import("@shared/workflow.ts").PersonaSnapshot; offDiffFindings?: ReadonlyMap<string, string> };
+  & {
+    authorized?: () => boolean;
+    commitUnit?: (raw: string) => void;
+    rejectUnit?: (error: unknown) => void;
+    persona?: import("@shared/workflow.ts").PersonaSnapshot;
+    offDiffFindings?: ReadonlyMap<string, string>;
+  };
 
 export class RepositoryReview {
   // Planning is a reader only. It must never mint a paid call or displace a
@@ -178,7 +190,10 @@ export class RepositoryReview {
     return recovery;
   }
 
+  private readonly grants = new Map<string, () => boolean>();
+
   private current(id: string) {
+    if (this.grants.get(id)?.() === false) return undefined;
     // The materializer calls this before opening the checkout and before returning its lease.
     const owner = this.store.currentRepositoryWorkload(id);
     if (!owner || !featureEnabled(repositoryReviewFlag(owner.purpose))) return undefined;
@@ -209,12 +224,13 @@ export class RepositoryReview {
     const id = input.accounting.callId;
     if (this.dispatching.has(id)) throw new Error("Repository workload is already dispatching");
     this.dispatching.add(id);
+    if (input.authorized) this.grants.set(id, input.authorized);
     try { return await this.dispatch(input, shutdown, credentials); }
-    finally { this.dispatching.delete(id); }
+    finally { this.dispatching.delete(id); this.grants.delete(id); }
   }
 
   private async dispatch(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentials): Promise<string> {
-    const { offDiffFindings, commitUnit, ...workload } = input;
+    const { offDiffFindings, commitUnit, rejectUnit, authorized, ...workload } = input;
     const service = WorkflowRepositoryArtifactService.forRoot(this.store);
     const snapshot = service.activeSnapshot(input.submissionId);
     if (!snapshot) throw new Error("The submitted repository artifact is unavailable");
@@ -241,6 +257,7 @@ export class RepositoryReview {
       const denied = this.inspectorCommandsDenial(request.accounting.runId);
       if (denied) throw new Error(`Local Inspector requires permission to read the submitted worktree. ${denied}`);
     }
+    if (authorized && !authorized()) throw new Error("Local Inspector authorization expired");
     this.store.startRepositoryWorkload(request, !this.injected);
     const cancel = new AbortController();
     const signal = AbortSignal.any([shutdown, cancel.signal, AbortSignal.timeout(Math.max(1, input.deadline - Date.now()))]);
@@ -268,7 +285,7 @@ export class RepositoryReview {
     };
     signal.addEventListener("abort", stop, { once: true });
     if (signal.aborted) stop();
-    let errorCode = "workload_interrupted";
+    let errorCode: RepositoryWorkloadFailure["code"] | "workload_interrupted" = "workload_interrupted";
     let verdictJson: string | undefined;
     let rejection: unknown;
     let terminal: Extract<PersonaWorkloadEvent, { type: "terminal" }> | undefined;
@@ -279,6 +296,7 @@ export class RepositoryReview {
     // and whether a provider return is among the recorded events.
     let recorded = cursor.fork();
     let returnRecorded = false;
+    let hasUnitAudit = false;
     let queriedRepository = false;
     let providerStarted = false;
     const inspectedPaths = new Set<string>();
@@ -308,13 +326,16 @@ export class RepositoryReview {
         if (event.type === "persona_started") providerStarted = true;
         if (event.type === "repository_query") {
           const { audit } = event;
+          if (request.inspectorUnit) {
+            // Consume the whole journal. Only the serial verifier can tell
+            // whether a later query discharged an earlier refusal.
+            if (audit.code === "audit_unavailable") throw new Error("Repository query failed: audit_unavailable");
+            hasUnitAudit = true;
+            continue;
+          }
           // The provider can issue a replacement on the same reader. Keep the
           // cancelled audit, but require usable proof from successful queries.
           if (request.accounting.purpose === "inspector_review" && audit.cancellationScope === "call") continue;
-          // The unit verifier reconciles retries and requires every requested
-          // base window to be available before accepting any receipt.
-          if (request.inspectorUnit && (audit.operation === "search" || audit.readLayer === "base") && audit.status === "failed" &&
-              audit.code !== "audit_unavailable") continue;
           if (["unavailable", "audit_unavailable", "budget_exhausted", "timeout", "cancelled"].includes(audit.code ?? ""))
             throw new Error(`Repository query failed: ${audit.code}`);
           if (audit.status !== "ok" || audit.items === 0) continue;
@@ -339,22 +360,22 @@ export class RepositoryReview {
           const reason = !providerStarted && diagnostic ? diagnostic : [repair, diagnostic].filter(Boolean).join(" ");
           throw new ProviderFailure(reason, null, providerFailure);
         }
-        if (providerFailure) throw new ProviderFailure(diagnostic ?? errorCode, null, providerFailure);
+        if (providerFailure) throw new ProviderFailure(diagnostic ?? errorCode, null, providerFailure, terminal.result.resetAt);
         const detail = diagnostic ?? capabilityReason;
-        throw new Error(`Repository workload failed: ${errorCode}${detail ? ": " + detail : ""}`);
+        throw new RepositoryWorkloadFailure(errorCode, `Repository workload failed: ${errorCode}${detail ? ": " + detail : ""}`);
       }
       const result = terminal.result.result;
       if (result.kind !== repositoryResultContract(request).kind) {
         errorCode = "invalid_verdict";
-        throw new Error("Unexpected repository verdict kind");
+        throw new RepositoryWorkloadFailure(errorCode, "Unexpected repository verdict kind");
       }
       if (result.kind === "inspector_unit_v1") {
-        if (!queriedRepository) throw new Error("Unverified Inspector unit");
+        if (!hasUnitAudit) throw new Error("Unverified Inspector unit");
         verdictJson = JSON.stringify(result.verdict);
       } else if (result.kind === "inspector_verdict") {
         if (!queriedRepository) {
           errorCode = "invalid_verdict";
-          throw new Error("Local Inspector did not complete a verified repository query");
+          throw new RepositoryWorkloadFailure(errorCode, "Local Inspector did not complete a verified repository query");
         }
         verdictJson = JSON.stringify({ ...result.verdict, resolved: result.verdict.resolved.filter(fingerprint => {
           const path = offDiffFindings?.get(fingerprint);
@@ -366,6 +387,9 @@ export class RepositoryReview {
         this.store.verifyRepositoryCitations(id, refs);
         verdictJson = JSON.stringify(verdict);
       }
+    } catch (error) {
+      rejection = error;
+      throw error;
     } finally {
       clearInterval(timer);
       // Iterator teardown may itself wait for the provider. Request cancellation before closing it.
@@ -384,18 +408,28 @@ export class RepositoryReview {
         const status = await untilAbort(executor.reconcile(id, 0), AbortSignal.timeout(cleanupTimeoutMs));
         this.requireTerminal(id, status);
       }
-      try {
-        const accepted = this.store.finishRepositoryWorkload(id, generation, errorCode, !this.injected, () => {
-          if (verdictJson === undefined || signal.aborted || Date.now() >= input.deadline || !this.current(id)) return false;
-          // A unit receipt and workload completion share the same transaction.
-          if (request.inspectorUnit) commitUnit!(verdictJson);
-          return true;
-        });
-        if (!accepted) verdictJson = undefined;
-      } catch (error) {
-        if (request.inspectorUnit) this.store.finishRepositoryWorkload(id, generation, "invalid_verdict", !this.injected, () => false);
-        rejection = error;
-        verdictJson = undefined;
+      // Roll back a rejected receipt before recording its failure. The first
+      // commit exposing a failed unit must also expose its retry or hold.
+      const reject = (code: string, error: unknown) => this.store.transact(() => {
+        this.store.finishRepositoryWorkload(id, generation, code, !this.injected, () => false);
+        rejectUnit?.(error);
+      });
+      if (request.inspectorUnit && rejection !== undefined) {
+        reject(errorCode, rejection);
+      } else {
+        try {
+          const accepted = this.store.finishRepositoryWorkload(id, generation, errorCode, !this.injected, () => {
+            if (verdictJson === undefined || signal.aborted || Date.now() >= input.deadline || !this.current(id)) return false;
+            // A unit receipt and workload completion share the same transaction.
+            if (request.inspectorUnit) commitUnit!(verdictJson);
+            return true;
+          });
+          if (!accepted) verdictJson = undefined;
+        } catch (error) {
+          if (request.inspectorUnit) reject("invalid_verdict", error);
+          rejection = error;
+          verdictJson = undefined;
+        }
       }
     }
     if (rejection) throw rejection;

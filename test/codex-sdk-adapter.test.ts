@@ -2480,7 +2480,34 @@ test("an image rides as a local path, and the text follows it", () => {
   ]);
 });
 
-test("a turn Codex failed at capacity reports the failure on turn_done; other endings do not", async () => {
+test("every turn Codex fails as larger than the context window ends with a plain context_overflow, on turn/completed or on its error frame alone", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { events } = await launch(server);
+  await settle();
+  const ranOut = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+  server.notify("turn/started", { threadId: THREAD.id, turn: { id: "turn-1" } });
+  server.notify("turn/completed", {
+    threadId: THREAD.id,
+    turn: { id: "turn-1", status: "failed", error: { message: ranOut, codexErrorInfo: "contextWindowExceeded", additionalDetails: null } },
+  });
+  // The second refusal arrives as an error frame on a turn that then closes without its own error.
+  server.notify("turn/started", { threadId: THREAD.id, turn: { id: "turn-2" } });
+  server.notify("error", {
+    threadId: THREAD.id, turnId: "turn-2", willRetry: false,
+    error: { message: ranOut, codexErrorInfo: "contextWindowExceeded", additionalDetails: null },
+  });
+  server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-2", status: "failed", error: null } });
+  await settle();
+  const done = events.filter((e) => e.kind === "turn_done");
+  assert.equal(done.length, 2);
+  for (const event of done) {
+    assert.ok(event.kind === "turn_done" && event.failure?.kind === "context_overflow", JSON.stringify(event));
+    assert.match(event.failure.message, /^This turn stopped: it is larger than .*context window\. Compact the conversation or start a new one\./);
+    assert.doesNotMatch(event.failure.message, /ran out of room/);
+  }
+});
+
+test("a turn Codex failed at capacity reports the failure on turn_done; another failure ends it as failed, never capacity", async () => {
   const server = new FakeServer(defaultReplies());
   const { handle, events, drained } = await launch(server);
   await settle();
@@ -2557,9 +2584,11 @@ test("a turn Codex failed at capacity reports the failure on turn_done; other en
       { kind: "capacity", message: capacity },
       null,
       { kind: "capacity", message: capacity },
-      null,
-      null,
-      null,
+      // Failed for another reason: unsuccessful, so a turn notice and an overflow pause stand,
+      // but nothing a capacity retry answers.
+      { kind: "failed", message: "Your access token could not be refreshed." },
+      { kind: "failed", message: "Bad request." },
+      { kind: "failed", message: "Codex ended the turn with an error." },
       { kind: "capacity", message: "Selected model is at capacity." },
       { kind: "capacity", message: capacity },
     ],

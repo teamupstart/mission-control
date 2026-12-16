@@ -57,10 +57,10 @@ import {
   type NativePoolStatus,
   type NativeSlotStatus,
 } from "./manager.ts";
-import { ignoredSweepMode, leaseOwnedSlotState } from "./native-lease-return.ts";
 import {
   countsTowardCapacity,
   depsCutOff,
+  pendingReturnCleanup,
   quarantineAutoRecoverable,
   rebuildOutlook,
   REBUILD_HISTORY_MS,
@@ -278,6 +278,10 @@ function orphanReturnable(pool: NativePoolStatus, slot: NativeSlotStatus): boole
   return provenOrphan(pool, slot) && slot.slot.state === "quarantined" &&
     slot.slot.activeLeaseId !== null && slot.slot.activeOwnerKind !== null && slot.slot.activeOwnerKey !== null &&
     slot.slot.activeOwnerKind !== "warm" && slot.ownerReferenced === true;
+}
+
+function legacyReturnAwaitingVerification(slot: WorktreeSlotRow): boolean {
+  return slot.state === "returning" && pendingReturnCleanup(slot) === "legacy";
 }
 
 /** Only a positive domain lookup can detach an orphan from task/check cleanup. */
@@ -604,15 +608,12 @@ export class WorktreeOperationsService {
       }
     }
     const running = new Map(this.manager.claims.list().map((claim) => [claim.slotId, claim]));
-    const leaseOwned = leaseOwnedSlotState();
     // A slot the rebuild would refuse for a mounted volume needs its operator, not a promise:
     // a maintenance rebuild, or a task slot's once its archive is captured, which refuses too.
-    const mountBlocked = leaseOwned
-      ? await this.manager.rebuildsBlockedByMounts(shown
+    const mountBlocked = await this.manager.rebuildsBlockedByMounts(shown
         .flatMap((pool) => pool.slots.slice(0, WORKTREE_INVENTORY_LIMITS.slotsPerRepository))
-        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)) !== "operator")
-        .map((entry) => entry.slot.path))
-      : new Set<string>();
+        .filter((entry) => entry.slot.state === "quarantined" && rebuildOutlook(entry.slot, taskOwnerGone(entry.slot), entry.dirty === true) !== "operator")
+        .map((entry) => entry.slot.path));
     const repositories: WorktreeRepositoryView[] = [];
     for (const pool of shown) {
       const slots = pool.slots
@@ -633,6 +634,9 @@ export class WorktreeOperationsService {
           if (entry.slot.state === "leased") {
             if (entry.slot.activeOwnerKind !== "warm") actions.push("return", "destroy");
           }
+          else if (exact && legacyReturnAwaitingVerification(entry.slot) && owner && owner.kind !== "warm") {
+            actions.push("return");
+          }
           else if ((entry.slot.state === "available" || entry.slot.state === "quarantined") && (exact || orphaned)) {
             if (orphanReturnable(pool, entry)) actions.push("return");
             actions.push("destroy");
@@ -640,7 +644,7 @@ export class WorktreeOperationsService {
           // Recovery re-proves the slot through Git, which an orphaned slot can never pass.
           if (entry.slot.state === "quarantined" && !orphaned && entry.slot.activeLeaseId === null &&
             entry.slot.activeOwnerKind === null && entry.slot.activeOwnerKey === null) actions.push("recover");
-          const preparedLayer = leaseOwned ? entry.slot.preparedLayer : null;
+          const preparedLayer = entry.slot.preparedLayer;
           if (preparedLayer?.length && entry.slot.state === "available" && entry.slot.activeLeaseId === null && exact) {
             actions.push("rebuildLayer");
           }
@@ -668,20 +672,19 @@ export class WorktreeOperationsService {
             // measures only the fixed paths it is about to show.
             diskBytes: null,
             quarantineReason: compact(entry.slot.quarantineReason),
-            ...(entry.slot.state === "returning" && entry.slot.returnCleanupIgnored !== null && { returnCleanupPending: true as const }),
             quarantinedAt: entry.slot.quarantinedAt,
             quarantineRecoverable: entry.slot.state === "quarantined"
-              ? !orphaned && quarantineAutoRecoverable(entry.slot, ignoredSweepMode() === "enforce")
+              ? !orphaned && quarantineAutoRecoverable(entry.slot)
               : null,
             diagnostic: compact(entry.slot.lastError),
             orphaned,
             actions,
             ...(preparedLayer && { preparedLayer }),
             // A deleted task has no archive left to wait for: its slot is rebuilt, never held.
-            ...(leaseOwned && entry.slot.state === "quarantined" && entry.slot.heldReason !== null && !taskOwnerGone(entry.slot) &&
+            ...(entry.slot.state === "quarantined" && entry.slot.heldReason !== null && !taskOwnerGone(entry.slot) &&
               { heldReason: compact(entry.slot.heldReason) ?? entry.slot.heldReason }),
-            ...(leaseOwned && entry.slot.state === "quarantined" && {
-              rebuildOutlook: mountBlocked.has(entry.slot.path) ? "operator" as const : rebuildOutlook(entry.slot, taskOwnerGone(entry.slot)),
+            ...(entry.slot.state === "quarantined" && {
+              rebuildOutlook: mountBlocked.has(entry.slot.path) ? "operator" as const : rebuildOutlook(entry.slot, taskOwnerGone(entry.slot), entry.dirty === true),
             }),
             dependencies: slotDependencies({
               hasClaim: Boolean(pool.policy.claim),
@@ -698,9 +701,9 @@ export class WorktreeOperationsService {
         available: pool.slots.filter((entry) => entry.slot.state === "available").length,
         quarantined: pool.slots.filter((entry) => entry.slot.state === "quarantined").length,
         overCapacity: Math.max(0,
-          pool.slots.filter((entry) => countsTowardCapacity(entry.slot, leaseOwned)).length - pool.policy.maxSlots),
+          pool.slots.filter((entry) => countsTowardCapacity(entry.slot)).length - pool.policy.maxSlots),
       };
-      const rebuildNotice = leaseOwned ? poolRebuildNotice(pool.pool, this.deps.now()) : null;
+      const rebuildNotice = poolRebuildNotice(pool.pool, this.deps.now());
       repositories.push({
         id: pool.pool.id,
         name: basename(pool.pool.mainCheckoutRoot),
@@ -1086,6 +1089,8 @@ export class WorktreeOperationsService {
     const { pool, slot } = target;
     const staleLease = action === "destroy" && staleQuarantineLease(slot);
     const owner = staleLease ? null : ownerView(slot, this.deps.tasks);
+    const legacyReturn = action === "return" && legacyReturnAwaitingVerification(slot.slot);
+    const dirty = removes ? slot.dirtyForRemoval : slot.dirty;
     if (staleLease) consequences.push(`Clears the stale lease for slot ${slot.slot.ordinal}, which no domain owner references, before removing the slot.`);
     affected.push({
       provider: "mission",
@@ -1100,11 +1105,12 @@ export class WorktreeOperationsService {
         ownerKey: slot.slot.activeOwnerKey,
         path: slot.slot.path,
         head: slot.observedHead,
-        dirty: slot.dirty,
+        dirty,
         mergedIntoDefault: slot.mergedIntoDefault,
         occupancy: slot.occupancy,
         orphaned: slot.orphaned,
         ownerReferenced: slot.ownerReferenced,
+        legacyReturn: legacyReturn ? slot.legacyReturnBlockers : null,
       }),
       diskBytes: null,
     });
@@ -1131,9 +1137,12 @@ export class WorktreeOperationsService {
           ? `Slot ${slot.slot.ordinal} cannot be reset because Git no longer recognizes it; its lease is released and it stays quarantined with its files until it is destroyed.`
           : `Slot ${slot.slot.ordinal} has nothing left on disk; its lease is released and its record stays quarantined until it is destroyed.`);
       }
+    } else if (legacyReturn) {
+      consequences.push("Finishes the interrupted return without resetting or deleting files once the checkout needs no cleanup.");
+      blockers.push(...slot.legacyReturnBlockers);
     } else {
-      if (slot.dirty === true) risks.push(risk("dirty", "Dirty or untracked work will be discarded", true));
-      else if (slot.dirty === null) blockers.push(`Git cleanliness is unknown for slot ${slot.slot.ordinal}.`);
+      if (dirty === true) risks.push(risk("dirty", "Dirty or untracked work will be discarded", true));
+      else if (dirty === null) blockers.push(`Git cleanliness is unknown for slot ${slot.slot.ordinal}.`);
       if (slot.mergedIntoDefault === false) {
         risks.push(risk("unlanded", "HEAD is not merged into the observed default branch", true));
       } else if (slot.mergedIntoDefault === null) {
@@ -1163,7 +1172,7 @@ export class WorktreeOperationsService {
       blockers.push(`Slot ${slot.slot.ordinal} already has a cleanup queued; wait for it to finish or leave it out of this action.`);
     }
     if (slot.slot.state === "quarantined") risks.push(risk("quarantined", "A target slot is quarantined", false));
-    if (action === "return" && slot.slot.state !== "leased" && !orphanReturnable(pool, slot)) {
+    if (action === "return" && slot.slot.state !== "leased" && !legacyReturn && !orphanReturnable(pool, slot)) {
       blockers.push(`Slot ${slot.slot.ordinal} is ${slot.slot.state}, not leased.`);
     }
     if (action === "destroy" && !["leased", "available", "quarantined"].includes(slot.slot.state)) {
@@ -1183,7 +1192,7 @@ export class WorktreeOperationsService {
         consequences.push("Uses check process-group recovery and the recorded provider before releasing the lease.");
       } else if (owner.kind === "warm") {
         blockers.push(`Worktree maintenance holds slot ${slot.slot.ordinal} and returns it when it ends.`);
-      } else {
+      } else if (!legacyReturn) {
         consequences.push("Returns the exact durable manual lease before any slot removal.");
       }
     } else if (slot.ownerReferenced !== false) {
@@ -1228,7 +1237,6 @@ export class WorktreeOperationsService {
       if (!target) throw new WorktreeOperationError(404, "native worktree target was not found", "not-found");
       const { slot, occupancy } = target.slot;
       const layer = slot.preparedLayer ?? [];
-      if (!leaseOwnedSlotState()) blockers.push("Lease-owned slot state is off.");
       if (slot.state !== "available" || slot.activeLeaseId !== null) blockers.push("Only an available slot holding no lease can rebuild its layer.");
       if (occupancy.status !== "known") blockers.push(`Slot processes are unknown: ${occupancy.reason}`);
       else if (occupancy.occupants.length > 0) blockers.push(`One or more processes occupy the slot: ${describeWorktreeOccupants(occupancy.occupants)}`);
@@ -1350,7 +1358,7 @@ export class WorktreeOperationsService {
         });
       }
       if (candidates.length === 0) blockers.push("No clean, merged, process-free, unreferenced slots are safe to prune.");
-      if (pool.slots.filter((entry) => countsTowardCapacity(entry.slot, leaseOwnedSlotState())).length > pool.policy.maxSlots) {
+      if (pool.slots.filter((entry) => countsTowardCapacity(entry.slot)).length > pool.policy.maxSlots) {
         risks.push(risk("over-capacity", "Pool is above its configured capacity", false));
       }
       consequences.push("Removes only the fixed safe candidate set shown here; leased or uncertain slots are preserved.");
@@ -1486,8 +1494,9 @@ export class WorktreeOperationsService {
       consequences.push(request.target.kind === "slot"
         ? "Removes this exact manager-owned Git worktree and its slot row after final revalidation."
         : "Removes only the fixed manager-owned slot set shown here after final revalidation.");
-    } else if ([...targets.values()].some((target) => !this.orphanedTarget(target))) {
-      consequences.push("Resets the slot to the fetched remote default and retains it as warm capacity.");
+    } else if ([...targets.values()].some((target) =>
+      !this.orphanedTarget(target) && !legacyReturnAwaitingVerification(target.slot.slot))) {
+      consequences.push("Resets native slots that need a fresh return to the fetched remote default and retains them as warm capacity.");
     }
     return this.finish(request, observed.inventory.revision, affected, risks, blockers, consequences);
   }
@@ -1767,7 +1776,7 @@ export class WorktreeOperationsService {
           slotId: target.id,
           expectedVersion: target.owner ? undefined : target.version ?? undefined,
           allowStaleLease: target.owner === null,
-          allowDirty: acknowledgements.has("dirty"),
+          allowDirty: acknowledgements.has("dirty") ? "including-preserved" : false,
           allowUnmerged: acknowledgements.has("unlanded"),
           allowUnverifiable: acknowledgements.has("unverifiable") && unverifiable.has(target.id),
         });

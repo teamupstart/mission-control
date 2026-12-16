@@ -235,7 +235,7 @@ test("questions, plan decisions, reports, replies and session-control requests r
   });
   expect(rRes.status, await rRes.clone().text()).toBe(200);
 
-  // 4. Pre-v155 legacy open-ended question (no `question` field or `decisions`) whose first
+  // 4. Pre-v156 legacy open-ended question (no `question` field or `decisions`) whose first
   // paragraph clips `title`, second paragraph holds a descriptive link, and third paragraph holds
   // separate context, parked in Snoozed so we can verify inert snoozed preview + Answer now recovery.
   const legacyPara1 =

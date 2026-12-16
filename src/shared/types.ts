@@ -577,6 +577,21 @@ export interface RestoringSession {
 export const SESSION_BLOCKER_KINDS = ["question", "dependency", "service", "other"] as const;
 export type SessionBlockerKind = (typeof SESSION_BLOCKER_KINDS)[number];
 
+/**
+ * A context-window notice on a session.
+ *
+ * - `connectors_dropped` (`Session.connectorsNotice`): a system resident started with Mission
+ *   Control's tools only, because its connectors would not fit. Lasts as long as that start,
+ *   whatever its turns do.
+ * - `turn_overflow` (`Session.contextNotice`): the provider refused the last turn as too long for
+ *   the model's window. Replaced on every refused turn and cleared by the next turn that fits.
+ */
+export interface SessionContextNotice {
+  kind: "connectors_dropped" | "turn_overflow";
+  message: string;
+  at: number;
+}
+
 /** Field limits a blocker is validated against, shared by the MCP tool and the daemon. */
 export const SESSION_BLOCKER_LIMITS = {
   reason: 200,
@@ -891,6 +906,19 @@ export interface Session {
   permissionMode: PermissionMode | null;
   /** Why the driver kept a stricter mode when it opened the conversation. */
   permissionModeNotice?: string;
+  /**
+   * Why its last turn did not fit its model's context window, in plain words (`turn_overflow`).
+   * Set by every turn the provider refused as too long and cleared by the next turn that fits.
+   * See `docs/residents.md#when-a-launch-would-not-fit`.
+   */
+  contextNotice?: SessionContextNotice;
+  /**
+   * Why this start runs without its connectors (`connectors_dropped`): the start preflight found
+   * they would not fit and started a system resident with Mission Control's tools only. Set once
+   * per start, by the driver or the supervisor, and never changed by a turn, so it stands beside
+   * any refused turn's notice for as long as the start lasts.
+   */
+  connectorsNotice?: SessionContextNotice;
   /**
    * Every terminal pane this session is reachable through, in naming-priority order and at
    * most one per backend. Empty for an unintegrated terminal or an SDK runtime.

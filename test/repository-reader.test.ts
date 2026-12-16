@@ -467,10 +467,10 @@ test("serial Inspector rejects a successful continued search audit even on the f
   assert.equal(audit.continued, true);
   const input = {
     unit, call: "workload", attempt: "attempt", snapshot: f.view.snapshotDigest, changed: new Set([path]), prior: [],
-    items: [{ id, anchor: { path, byte: 0 }, searches: [query.query] }],
+    items: [{ id, anchor: { path, byte: 0 }, ranges: [], searches: [query.query] }],
     raw: JSON.stringify({ version: 1, unitId: unit, summary: "Reviewed", saturated: false,
       items: [{ id, evidence: anchor.items[0]!.evidenceHandleId, assessment: "Checked", confirmed: [] }],
-      interactions: [{ source: id, consumer: last.items[0]!.evidenceHandleId, disposition: "compatible", reason: "Checked hit" }],
+      interactions: [{ source: id, edit: 0, consumer: last.items[0]!.evidenceHandleId, disposition: "compatible", reason: "Checked hit" }],
       findings: [], resolved: [], gaps: [] }),
   };
   // Isolate the final page. The first page would independently fail the truncation check.

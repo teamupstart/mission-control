@@ -52,6 +52,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   pipeline_halt: "Pipeline halt",
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
+  session_context: "Did not fit",
   parked_finalization: "Stuck finalization",
   launch_failure: "Did not start",
   voice_replies: "Reply",
@@ -143,6 +144,8 @@ function itemTitle(item: AttentionItem): string {
       return item.activity ?? "Reported that it is waiting on you";
     case "session_stuck":
       return STUCK_RULE_LABELS[item.stall.kind];
+    case "session_context":
+      return "Its last turn did not fit the model's context window";
     case "parked_finalization":
       return item.error;
     case "launch_failure":
@@ -156,6 +159,7 @@ function itemTitle(item: AttentionItem): string {
 
 function itemAt(item: AttentionItem): number | null {
   if (item.kind === "session_stuck") return item.stall.since ?? null;
+  if (item.kind === "session_context") return item.notice.at;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
   return null;
 }
@@ -401,6 +405,7 @@ const SESSION_ACTION_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "session_dialog",
   "session_blocked",
   "session_stuck",
+  "session_context",
 ]);
 
 /** Whether an entry is a listed row holding an action for `sessionId`. A report or a snoozed row never is. */

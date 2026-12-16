@@ -68,8 +68,9 @@ function lineFor(p: Awaited<ReturnType<typeof open>>["p"], board: WorkflowRunBoa
   const { helpers } = p;
   const at = stepIndex(board, nodeId);
   const round = board.rounds.at(-1)!;
-  const lines = helpers.pipelineLines(round.stages, round.current) as Array<{ stage: number; step: number | null }>;
-  return "line-board-" + lines.findIndex((line) => line.stage === at.stage && line.step === at.step);
+  const stage = (helpers.pipelineStages(round.stages, round.current) as Array<{ step: number | null }>)[at.stage]!;
+  // A stage that is its one step is that step's row; otherwise the step has a row of its own.
+  return "line-board-" + at.stage + (stage.step === at.step ? "" : "-" + at.step);
 }
 
 test("the board reads the run's view model with the token, then names its pane and records it under the run", async () => {

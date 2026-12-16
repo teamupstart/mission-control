@@ -187,19 +187,42 @@ function tabFromStorage(raw) {
 
 // ---- Pull requests
 
-// The icons beside this mod's code (SESSIONS_FILES), one per state. A state the daemon could not
-// tell (an older daemon's) draws the open mark in a dim colour.
+// The icons beside this mod's code (SESSIONS_FILES), one per state. A state nobody could tell
+// draws the open mark in a dim colour.
 const ICON_DIR = "mods/mission-control-sessions/";
 const PR_ICONS = { open: "pr-open.svg", merged: "pr-merged.svg", closed: "pr-closed.svg" };
-const prIconOf = (pr) => ICON_DIR + (PR_ICONS[pr.state] || PR_ICONS.open);
+const prIconOf = (state) => ICON_DIR + (PR_ICONS[state] || PR_ICONS.open);
 
 // GitHub's colours for the states: green open, purple merged, red closed.
 function prColor(t, state) {
-  if (state === "open") return t.ansi2 || t.done;
-  if (state === "merged") return t.ansi5 || t.accent;
-  if (state === "closed") return t.blocked;
-  return t.dim;
+  const g = githubColors(t);
+  return { open: g.green, merged: g.purple, closed: g.red }[state] || t.dim;
 }
+
+// ---- Pull request states from gh
+//
+// A daemon older than the tree's prs list names a pull request with no state. Then this panel asks
+// gh, once per pull request, and keeps the answer: merged and closed for good, open (or no answer)
+// until PR_RECHECK_MS has passed, when the recheck asks again if the window is shown.
+const PR_RECHECK_MS = 120000;
+
+// gh pr view --json state answers OPEN, MERGED or CLOSED; anything else is no answer.
+function ghPrState(stdout) {
+  let state = null;
+  try { state = JSON.parse(stdout).state; } catch (_e) { return null; }
+  const word = typeof state === "string" ? state.toLowerCase() : "";
+  return PR_ICONS[word] ? word : null;
+}
+
+// Whether a kept answer should be asked again: never once it is final.
+function prStateStale(known, now) {
+  if (!known) return true;
+  if (known.state === "merged" || known.state === "closed") return false;
+  return now - known.at >= PR_RECHECK_MS;
+}
+
+// The state a row draws: the daemon's, else gh's kept answer.
+const prStateOf = (pr, known) => pr.state || (known[pr.url] ? known[pr.url].state : null);
 
 const prLabel = (pr) => (pr.repo ? pr.repo + " " : "") + "#" + pr.number;
 
@@ -211,8 +234,8 @@ const PR_CHECKS = {
 };
 
 // The word at a pull request's end: its CI while it can still merge, else what became of it.
-function prTrailing(pr) {
-  if (pr.state === "merged" || pr.state === "closed") return { text: pr.state, tone: "waiting" };
+function prTrailing(pr, state) {
+  if (state === "merged" || state === "closed") return { text: state, tone: "waiting" };
   return PR_CHECKS[pr.checks] || null;
 }
 
@@ -295,11 +318,42 @@ export default class MissionControlSessions extends View {
     // The "launch a resident" list that New resident opens in place of the tab's rows.
     this.picking = false;
     this.folds = foldsFromStorage(localStorage.getItem("folds"));
+    // gh's answers for pull requests the daemon named with no state, by URL, and the ones being asked.
+    this.prStates = {};
+    this.asking = new Set();
+    this.stateless = [];
     if (checking()) return;
+    // The recheck pauses while the window is hidden; a first question is asked whenever a row needs it.
+    cx.timer.every(PR_RECHECK_MS, (cx) => {
+      const shown = window();
+      if (shown && shown.visible) this.lookUpPrStates(cx, this.stateless);
+    });
     cx.spawn(async (cx) => {
       this.daemon = await loadDaemon();
       cx.notify();
     });
+  }
+
+  // Asks gh about each pull request the daemon gave no state, unless an answer is kept and still
+  // fresh or a question is already out. No gh, or no answer from it, leaves the mark dim.
+  lookUpPrStates(cx, prs) {
+    if (checking()) return;
+    const now = Date.now();
+    for (const pr of prs) {
+      if (!isWebLink(pr.url) || this.asking.has(pr.url) || !prStateStale(this.prStates[pr.url], now)) continue;
+      this.asking.add(pr.url);
+      cx.spawn(async (cx) => {
+        let state = null;
+        try {
+          const r = await exec("gh", ["pr", "view", pr.url, "--json", "state"], { timeout: 15000 });
+          if (r.code === 0) state = ghPrState(r.stdout);
+        } catch (_e) { /* no gh here */ }
+        const before = this.prStates[pr.url];
+        this.prStates[pr.url] = { state: state, at: Date.now() };
+        this.asking.delete(pr.url);
+        if (!before || before.state !== state) cx.notify();
+      });
+    }
   }
 
   choose(cx, id) {
@@ -363,12 +417,13 @@ export default class MissionControlSessions extends View {
 
   // One pull request: its state's mark, its repository and number, and its CI or what became of it.
   prRow(t, task, pr, i) {
-    const trailing = prTrailing(pr);
+    const state = prStateOf(pr, this.prStates);
+    const trailing = prTrailing(pr, state);
     return h_flex().id("pr-" + task.id + "-" + i).h(22).px(4).gap(6).flex_none().items_center().rounded(6).cursor_pointer()
       .accessibility_label("Open pull request " + prLabel(pr) + " in the browser")
       .hover((s) => s.bg(t.hover))
       .on_click(() => this.openPr(pr))
-      .child(svg(prIconOf(pr)).size(13).flex_none().text_color(prColor(t, pr.state)))
+      .child(svg(prIconOf(state)).size(13).flex_none().text_color(prColor(t, state)))
       .child(div().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(prLabel(pr)))
       .when(Boolean(trailing), (el) => el.child(div().flex_none().text_size(11).text_color(toneColorOf(t, trailing.tone)).child(trailing.text)));
   }
@@ -574,6 +629,10 @@ export default class MissionControlSessions extends View {
     const residents = tree && Array.isArray(tree.residents) ? tree.residents : [];
     const counts = { running: buckets.running.length, backlog: buckets.backlog.length, residents: residents.length };
     const waiting = buckets.running.some((entry) => needsYouMark(entry.task));
+    this.stateless = buckets.running.concat(buckets.backlog)
+      .flatMap((entry) => (Array.isArray(entry.task.prs) ? entry.task.prs : []))
+      .filter((pr) => !pr.state);
+    this.lookUpPrStates(cx, this.stateless);
     let rows = [];
     if (this.picking) rows = this.picker(t, residents, tree);
     else if (this.tab === "residents") rows = this.residentRows(t, residents, tree);

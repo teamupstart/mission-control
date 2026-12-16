@@ -242,85 +242,157 @@ function treeProblem(t, daemon, state) {
   return note(t, "Reading Mission Control…");
 }
 
-// ---- A workflow run's pipeline, drawn as a tree (the Sessions row and the workflow pane)
+// ---- GitHub's status colours
 //
-//   ✓ Checks
-//   │ ├─ ✓ typecheck
-//   │ └─ ✓ unit tests
-//   ⠹ Review
-//   │ ├─ ⠹ Security reviewer
-//   │ └─ ✕ Test reviewer      Changes requested
-//   · Ship
-//
-// One line per stage and one per parallel step under it. The rail joins a stage to the next, so a
-// stage's steps hang off a spine that ends at the last stage. A stage that is its one step (a
-// single reviewer, a session action) is drawn once.
+// Fixed rather than themed, so a passed stage, a failed check and a merged pull request read as
+// they do on GitHub whatever the theme. A light background takes GitHub's light-mode shades and
+// anything else its dark-mode ones, so the colours keep their contrast on either.
 
-const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const TONE_GLYPHS = { passed: "✓", failed: "✕", stopped: "↺", waiting: "·", running: SPIN[0] };
+const GITHUB_DARK = { green: "#3fb950", red: "#f85149", amber: "#d29922", purple: "#a371f7", grey: "#8b949e", onAmber: "#1f2328" };
+const GITHUB_LIGHT = { green: "#1a7f37", red: "#cf222e", amber: "#9a6700", purple: "#8250df", grey: "#6e7781", onAmber: "#ffffff" };
+const INK_ON_FILL = "#ffffff";
 
-// A tone's glyph; a running one is turned natively by the frames it is drawn with.
-const toneGlyph = (tone) => TONE_GLYPHS[tone] || "·";
-
-// A stage or step tone in the theme's colours; waiting and carried are quiet.
-function toneColorOf(t, tone) {
-  return { passed: t.done, running: t.working, failed: t.blocked }[tone] || t.dim;
+// Whether a "#rrggbb" colour is light (Rec. 601 luma past the midpoint). Anything else is not.
+function isLightColor(color) {
+  const m = /^#([0-9a-f]{6})$/i.exec(color || "");
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  return ((n >> 16) & 255) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114 > 128;
 }
 
-// The words after a step: what went wrong or why it did not run. Running and passing say it by glyph.
+const githubColors = (t) => (isLightColor(t.background) ? GITHUB_LIGHT : GITHUB_DARK);
+
+// ---- A workflow run's pipeline, drawn as a vertical list (the Sessions row and the workflow pane)
+//
+//   (1) Checks
+//    |    • typecheck
+//    |    • unit tests
+//   (2) Review
+//    |    • Security reviewer
+//    |    • Test reviewer        Changes requested
+//   (3) Ship
+//
+// A numbered circle per stage, joined to the next by a line that turns green once the stage has
+// passed. The stage's parallel steps are listed under its name, each with a dot. Circle and dot
+// are coloured by tone. A stage that is its one step (a single reviewer, a session action) is drawn
+// once, with the step's note on the stage's line.
+
+const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+// A stage or step tone as a text colour; waiting and carried are quiet.
+function toneColorOf(t, tone) {
+  const g = githubColors(t);
+  return { passed: g.green, running: g.amber, failed: g.red }[tone] || t.dim;
+}
+
+// How a circle or dot draws a tone: its fill (null leaves it hollow), its ring, the number's
+// colour, and whether it is skipped (a dashed ring and a struck number). Carried work is "stopped".
+function toneMark(t, tone) {
+  const g = githubColors(t);
+  if (tone === "passed") return { fill: g.green, ring: g.green, ink: INK_ON_FILL, skipped: false };
+  if (tone === "failed") return { fill: g.red, ring: g.red, ink: INK_ON_FILL, skipped: false };
+  if (tone === "running") return { fill: g.amber, ring: g.amber, ink: g.onAmber, skipped: false };
+  if (tone === "stopped") return { fill: g.grey, ring: g.grey, ink: INK_ON_FILL, skipped: false };
+  if (tone === "skipped") return { fill: null, ring: g.grey, ink: g.grey, skipped: true };
+  return { fill: null, ring: t.border, ink: t.dim, skipped: false };
+}
+
+// The words after a step: what went wrong or why it did not run. Running and passing say it by colour.
 function stepNote(step) {
   if (step.errored) return "Error";
   return step.tone === "failed" || step.tone === "stopped" ? step.label || "" : "";
 }
 
-// The tree's lines, in order. A stage line carries its index, a step line its stage's and its own.
-function pipelineLines(stages, current) {
-  const lines = [];
-  stages.forEach((stage, i) => {
-    const lastStage = i === stages.length - 1;
-    lines.push({ kind: "stage", stage: i, step: null, rail: "", tone: stage.tone, name: stage.name, note: "", current: i === current });
+// The list's stages, in order, each with its steps. A stage and a step carry their indexes, which
+// the board's selection names as "stage:step"; a stage that is its one step is that step.
+function pipelineStages(stages, current) {
+  return stages.map((stage, i) => {
     const steps = Array.isArray(stage.steps) ? stage.steps : [];
-    if (steps.length === 1 && steps[0].name === stage.name) {
-      lines[lines.length - 1].note = stepNote(steps[0]);
-      lines[lines.length - 1].step = 0;
-      return;
-    }
-    steps.forEach((step, n) => {
-      const rail = (lastStage ? "   " : "│  ") + (n === steps.length - 1 ? "└─ " : "├─ ");
-      lines.push({ kind: "step", stage: i, step: n, rail: rail, tone: step.tone, name: step.name, note: stepNote(step), current: false });
-    });
+    const single = steps.length === 1 && steps[0].name === stage.name;
+    return {
+      kind: "stage", stage: i, step: single ? 0 : null, number: i + 1, last: i === stages.length - 1,
+      tone: stage.tone, name: stage.name, note: single ? stepNote(steps[0]) : "", current: i === current,
+      steps: single ? [] : steps.map((step, n) => ({ kind: "step", stage: i, step: n, tone: step.tone, name: step.name, note: stepNote(step) })),
+    };
   });
-  return lines;
 }
 
-// The person's terminal font, so the rails line up; a monospace one when they have none.
+// The person's terminal font, for the board's round labels and output; a monospace one when they have none.
 const monoFont = () => {
   const s = settings();
   return (s && s.font_family) || "JetBrains Mono";
 };
 
-// The tree. onLine, when given, makes each line a button: (line, cx) => ...; selected names a line
-// by "stage:step" to mark it.
+const STAGE_MARK = 18;
+const STEP_DOT = 7;
+const LIST_ROW = 20;
+const PULSE = { from: 0.45, to: 1, period: 1200 };
+
+// A circle or dot in its tone's colours; a running one pulses natively, never on a timer.
+function toneShape(t, id, tone, size) {
+  const mark = toneMark(t, tone);
+  return h_flex().id(id).size(size).flex_none().items_center().justify_center().rounded_full().border_1().border_color(mark.ring)
+    .when(Boolean(mark.fill), (el) => el.bg(mark.fill))
+    .when(mark.skipped, (el) => el.border_dashed())
+    .when(tone === "running", (el) => el.loop("opacity", PULSE));
+}
+
+function stageCircle(t, id, stage) {
+  const mark = toneMark(t, stage.tone);
+  return toneShape(t, id, stage.tone, STAGE_MARK)
+    .child(div().text_size(10).font_semibold().text_color(mark.ink)
+      .when(mark.skipped, (el) => el.line_through())
+      .child(String(stage.number)));
+}
+
+// One row of the list, a button when onLine is given; selected names a row by "stage:step".
+function listRow(t, id, line, onLine, selected) {
+  const at = line.stage + ":" + (line.step === null ? "" : line.step);
+  return h_flex().id(id).h(LIST_ROW).px(4).gap(6).flex_none().items_center().rounded(4)
+    .when(Boolean(onLine), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onLine(line, cx)))
+    .when(selected === at, (el) => el.bg(t.selected || t.raised))
+    .accessibility_label((line.kind === "stage" ? "Stage " + line.number + " " : "Step ") + line.name + ": " + (line.note || line.tone));
+}
+
+function lineName(line, color) {
+  return div().flex_1().min_w(0).truncate().text_color(color).child(line.name);
+}
+
+function lineNote(t, line) {
+  return div().flex_none().pl(8).text_color(toneColorOf(t, line.tone)).child(line.note);
+}
+
+function stageNameColor(t, stage) {
+  if (stage.current || stage.tone === "failed") return t.foreground;
+  return stage.tone === "waiting" || stage.tone === "skipped" ? t.dim : t.muted || t.foreground;
+}
+
+// A stage: its circle and the line down to the next, beside its name and its steps.
+function stageBlock(t, key, stage, onLine, selected) {
+  const id = "line-" + key + "-" + stage.stage;
+  const rail = v_flex().id(id + "-rail").w(STAGE_MARK + 4).flex_none().items_center()
+    .child(h_flex().h(LIST_ROW).items_center().child(stageCircle(t, id + "-mark", stage)))
+    .when(!stage.last, (el) => el.child(div().w(2).flex_1().min_h(6).rounded(1)
+      .bg(stage.tone === "passed" ? githubColors(t).green : t.border)));
+  const head = listRow(t, id, stage, onLine, selected).font_medium()
+    .child(lineName(stage, stageNameColor(t, stage)))
+    .when(Boolean(stage.note), (el) => el.child(lineNote(t, stage)));
+  const steps = stage.steps.map((step) => {
+    const stepId = id + "-" + step.step;
+    return listRow(t, stepId, step, onLine, selected)
+      .child(toneShape(t, stepId + "-mark", step.tone, STEP_DOT))
+      .child(lineName(step, step.tone === "waiting" || step.tone === "skipped" ? t.dim : t.muted || t.foreground))
+      .when(Boolean(step.note), (el) => el.child(lineNote(t, step)));
+  });
+  return h_flex().id(id + "-block").gap(4).flex_none().items_stretch()
+    .child(rail)
+    .child(v_flex().flex_1().min_w(0).pb(stage.last ? 0 : 6).child(head).children(steps));
+}
+
+// The list. onLine, when given, makes each stage and step a button: (line, cx) => ...
 function pipelineTree(t, key, stages, current, onLine, selected) {
-  return v_flex().id("tree-" + key).font_family(monoFont()).text_size(11.5)
-    .children(pipelineLines(stages, current).map((line, i) => {
-      const color = toneColorOf(t, line.tone);
-      const id = "line-" + key + "-" + i;
-      const at = line.stage + ":" + (line.step === null ? "" : line.step);
-      return h_flex().id(id).h(19).px(4).gap(0).flex_none().items_center().rounded(4)
-        .when(Boolean(onLine), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onLine(line, cx)))
-        .when(selected === at, (el) => el.bg(t.selected || t.raised))
-        .accessibility_label((line.kind === "stage" ? "Stage " : "Step ") + line.name + ": " + (line.note || line.tone))
-        .when(line.rail !== "", (el) => el.child(div().flex_none().text_color(t.border).child(line.rail)))
-        .child(div().id(id + "-glyph").w(16).flex_none().text_color(color)
-          .when(line.tone === "running", (g) => g.frames(SPIN, 90))
-          .child(toneGlyph(line.tone)))
-        .child(div().flex_1().min_w(0).truncate()
-          .text_color(line.kind === "stage" && (line.current || line.tone === "failed") ? t.foreground : line.tone === "waiting" ? t.dim : t.muted || t.foreground)
-          .when(line.kind === "stage", (el) => el.font_medium())
-          .child(line.name))
-        .when(Boolean(line.note), (el) => el.child(div().flex_none().pl(8).text_color(color).child(line.note)));
-    }));
+  return v_flex().id("tree-" + key).text_size(11.5)
+    .children(pipelineStages(stages, current).map((stage) => stageBlock(t, key, stage, onLine, selected)));
 }
 
 // "Round 2 of 5", or nothing before the first round.

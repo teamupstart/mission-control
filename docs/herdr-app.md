@@ -113,31 +113,39 @@ terminal forward (`POST /api/sessions/:id/focus`, the dashboard's own). A task w
 show, such as an Agent SDK session, opens the dashboard.
 
 Under that, the row lists every pull request the task opened, the primary repository's first, then
-each attached repository's. A line has the state's mark (open, merged or closed, GitHub's shapes and
+each attached repository's. A line has the state's mark (open, merged or closed, in GitHub's shapes and
 colours), `repo #number` and, while the pull request is open, its CI ("checks passing", "checks
 failing", "checks running"). A merged or closed pull request says so instead. A click opens it in the
 browser and leaves the terminal alone. The tree's `prs` come from the inbox item's `prs`, which the
 daemon reads from the task's per-repository records and the session's live state.
 
+A daemon older than `prs` names a pull request without its state. The Sessions panel then asks
+`gh pr view <url> --json state` once per pull request and keeps the answer. A merged or closed
+answer is final. An open one, or none, is asked again after two minutes while the window is shown.
+Without `gh`, or without an answer from it, the mark stays dim.
+
 A task with an after-work run then shows one folded line: the Workflow, "Round 2 of 3" and the
 stage it is on ("Review (2/4)"), with a **Board** button at its end. A click on the line unfolds a
-tree, drawn in the terminal's font, with a line per stage and a line under it for every parallel
-step (each reviewer, check or session action):
+vertical list with a numbered circle per stage, joined to the next stage's circle by a line. The
+stage's name sits beside its circle, and every parallel step (each reviewer, check or session
+action) is listed under the name with a dot:
 
 ```
-✓ Checks
-│  ├─ ✓ typecheck
-│  └─ ✓ unit tests
-⠹ Review
-│  ├─ ⠹ Security reviewer
-│  └─ ✕ Test reviewer          Changes requested
-· Ship
+(1) Checks
+ |    • typecheck
+ |    • unit tests
+(2) Review
+ |    • Security reviewer
+ |    • Test reviewer          Changes requested
+(3) Ship
 ```
 
-A step is ticked once it passed, crossed where it failed or asked for changes, marked `↺` with
-"Carried from round 1" when an earlier round's pass stands, and dotted while it waits. A running
-stage or step turns a braille spinner natively, never on a timer. An errored step says `Error`. A
-stage that is a single step is drawn once. The fold is kept per task, and a run that fails or waits
+Circles and dots are filled in GitHub's status colours, fixed rather than themed: green once passed,
+red where it failed or asked for changes, amber while it runs, and grey with "Carried from round 1"
+when an earlier round's pass stands. A skipped stage has a dashed grey ring and a struck number, and
+one not reached yet is a hollow ring. A light theme background takes GitHub's light-mode shades and
+any other its dark-mode ones. The line below a passed stage is green. Running work pulses natively,
+never on a timer. An errored step says `Error`. A stage that is a single step is drawn once. The fold is kept per task, and a run that fails or waits
 on you unfolds by itself even where it was folded while healthy. The stages and steps are the
 dashboard ladder's own (`walkWorkflowStages`), so the two name and colour them alike.
 
@@ -154,7 +162,7 @@ focuses it instead of opening a second one.
   one segment per parallel step, coloured by the step's tone, so where every round stopped reads at a
   glance. A round that ran no such stage, such as a GitHub Inspector-only round, shows a dash. A
   click on a column shows that round below; the latest is shown until you pick another.
-- **The round:** the same tree as the Sessions row, every line a button. A chosen step shows its
+- **The round:** the same list as the Sessions row, every stage and step a button. A chosen step shows its
   status, why it was skipped, its error, the reviewer's summary, and the last 40 lines of a check's
   retained output (stderr first) in the terminal font.
 - **Actions,** drawn only when the daemon's recovery projection offers them: **Retry run**, **Grant

@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { panelMods } from "../src/server/herdr-panels/mods.ts";
 import { PANEL_MODS, SHARED } from "../src/server/herdr-panels/names.ts";
-import { failed, json, loadPanel, settle, treeOf, treeState, type ExecHandler } from "./helpers/herdr-panels-harness.ts";
+import { failed, json, loadPanel, settle, treeOf, treeState, type ExecHandler, type LoadOptions, type Reply } from "./helpers/herdr-panels-harness.ts";
 
 const sessions = panelMods().find((m) => m.name === PANEL_MODS.sessions)!;
 
@@ -18,10 +18,10 @@ const group = (name: string, root: string | null, tasks: unknown[]) => ({ kind: 
 const resident = (id: string, over: Record<string, unknown> = {}) =>
   ({ id, name: `Resident ${id}`, agent: "codex", model: "GPT-5", status: "not-running", nextWakeAt: null, ...over });
 
-async function open(groups: unknown[], options: { exec?: ExecHandler; cwd?: string | null; shared?: Map<string, unknown>; residents?: unknown[] } = {}) {
+async function open(groups: unknown[], options: { exec?: ExecHandler; execCommand?: LoadOptions["execCommand"]; cwd?: string | null; shared?: Map<string, unknown>; residents?: unknown[]; visible?: boolean } = {}) {
   const shared = options.shared ?? new Map<string, unknown>();
   if (!shared.has(SHARED.tree)) shared.set(SHARED.tree, treeState(treeOf([], groups, options.residents ?? [])));
-  const p = loadPanel(sessions, { shared, cwd: options.cwd ?? null, exec: options.exec });
+  const p = loadPanel(sessions, { shared, cwd: options.cwd ?? null, exec: options.exec, execCommand: options.execCommand, visible: options.visible });
   await settle();
   p.render();
   return p;
@@ -413,6 +413,72 @@ test("a click on a pull request opens it in the browser and not the session; onl
   assert.deepEqual(p.ran, [], "the session's terminal is not focused");
 });
 
+/** Answers gh pr view for each URL from `states` (a missing URL fails as gh does), and nothing else. */
+function ghAnswers(states: Record<string, string>, asked: string[][]) {
+  return async (file: string, args: string[]): Promise<Reply> => {
+    if (file !== "gh") return { code: 7, stderr: "no daemon in this test" };
+    asked.push(args);
+    const state = states[args[2]!];
+    return state ? { code: 0, stdout: JSON.stringify({ state }) } : { code: 1, stderr: "not found" };
+  };
+}
+
+test("a pull request the daemon named with no state takes its state and colour from gh, asked once", async () => {
+  const asked: string[][] = [];
+  const url = "https://github.com/o/mc/pull/5";
+  const p = await open([group("mc", "/w/mc", [task("a1", "Running", "running", { prs: [pr(5, null), pr(6, "open")] })])], {
+    execCommand: ghAnswers({ [url]: "MERGED" }, asked),
+  });
+  assert.deepEqual(asked, [["pr", "view", url, "--json", "state"]], "only the pull request with no state is asked about");
+  await settle();
+  p.render();
+  const icons = p.trace.filter(([name, path]) => name === "svg" && String(path).startsWith(ICON_DIR + "pr-")).map(([, path]) => path);
+  assert.deepEqual(icons, [ICON_DIR + "pr-merged.svg", ICON_DIR + "pr-open.svg"]);
+  assert.ok(p.trace.some(([name, arg]) => name === "text_color" && arg === "#a371f7"), "merged is GitHub's purple");
+  assert.ok(p.trace.some(([name, arg]) => name === "text_color" && arg === "#3fb950"), "open is GitHub's green");
+  assert.ok(p.texts().includes("merged"));
+  p.render();
+  p.tick();
+  assert.equal(asked.length, 1, "a merged answer is final: neither a redraw nor the recheck asks again");
+});
+
+test("without an answer from gh the mark stays dim, and a hidden window's recheck asks nothing", async () => {
+  const asked: string[][] = [];
+  const p = await open([group("mc", "/w/mc", [task("a1", "Running", "running", { prs: [pr(5, null)] })])], { execCommand: ghAnswers({}, asked) });
+  await settle();
+  p.render();
+  assert.equal(asked.length, 1);
+  assert.ok(p.trace.some(([name, arg]) => name === "text_color" && arg === "#dim"));
+  assert.deepEqual(p.trace.filter(([name, path]) => name === "svg" && String(path).startsWith(ICON_DIR + "pr-")).map(([, path]) => path), [ICON_DIR + "pr-open.svg"]);
+
+  const realNow = Date.now;
+  Date.now = () => realNow() + 10 * 60_000;
+  try {
+    p.setVisible(false);
+    p.tick();
+    assert.equal(asked.length, 1, "a hidden window's recheck asks nothing");
+    p.setVisible(true);
+    p.tick();
+    assert.equal(asked.length, 2, "a shown window's recheck asks again once the answer is stale");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("gh's answer is read in the daemon's words, and only an open or missing answer is asked again", () => {
+  const { helpers } = loadPanel(sessions);
+  assert.equal(helpers.ghPrState(JSON.stringify({ state: "OPEN" })), "open");
+  assert.equal(helpers.ghPrState(JSON.stringify({ state: "CLOSED" })), "closed");
+  assert.equal(helpers.ghPrState(JSON.stringify({ state: "DRAFT" })), null);
+  assert.equal(helpers.ghPrState("not json"), null);
+  const wait = helpers.PR_RECHECK_MS as number;
+  assert.equal(helpers.prStateStale(undefined, 0), true);
+  assert.equal(helpers.prStateStale({ state: "merged", at: 0 }, wait * 10), false);
+  assert.equal(helpers.prStateStale({ state: "open", at: 0 }, wait - 1), false);
+  assert.equal(helpers.prStateStale({ state: "open", at: 0 }, wait), true);
+  assert.equal(helpers.prStateStale({ state: null, at: 0 }, wait), true);
+});
+
 test("a healthy run is one folded line; a click unfolds the tree, and the fold is remembered", async () => {
   const shared = new Map<string, unknown>();
   const p = await open([group("mc", "/w/mc", [runTask("a1")])], { shared });
@@ -450,47 +516,60 @@ test("the folded line counts rounds as the dashboard does", () => {
   assert.equal(helpers.pipelineSummary(task("x", "Running", "running", { stages: settled })), "1/2 passed");
 });
 
-test("the tree fans every stage out into its parallel steps, joined by a rail to the next stage", () => {
+test("the list numbers every stage and lists its parallel steps under it", () => {
   const { helpers } = loadPanel(sessions);
-  const lines = helpers.pipelineLines(STAGES, 1) as Array<{ kind: string; rail: string; name: string; tone: string; note: string; current: boolean }>;
-  assert.deepEqual(lines.map((line) => [line.kind, line.rail, helpers.toneGlyph(line.tone), line.name, line.note]), [
-    ["stage", "", "✓", "Lint", ""],
-    ["step", "│  └─ ", "✓", "npm run lint", ""],
-    ["stage", "", "⠋", "Review", ""],
-    ["step", "│  ├─ ", "⠋", "Security reviewer", ""],
-    ["step", "│  └─ ", "↺", "Design reviewer", "Carried from round 1"],
-    ["stage", "", "·", "Ship", ""],
+  const stages = helpers.pipelineStages(STAGES, 1) as Array<{ number: number; name: string; tone: string; current: boolean; last: boolean; steps: Array<{ name: string; tone: string; note: string }> }>;
+  assert.deepEqual(stages.map((stage) => [stage.number, stage.name, stage.tone, stage.steps.map((s) => [s.name, s.tone, s.note])]), [
+    [1, "Lint", "passed", [["npm run lint", "passed", ""]]],
+    [2, "Review", "running", [["Security reviewer", "running", ""], ["Design reviewer", "stopped", "Carried from round 1"]]],
+    [3, "Ship", "waiting", []],
   ]);
-  assert.deepEqual(lines.filter((line) => line.current).map((line) => line.name), ["Review"]);
-  const last = helpers.pipelineLines([{ name: "Ship", tone: "waiting", steps: [{ name: "Prepare PR", tone: "waiting" }, { name: "Open PR", tone: "waiting" }] }], null);
-  assert.deepEqual(last.map((line: { rail: string }) => line.rail), ["", "   ├─ ", "   └─ "], "the last stage's steps hang off no spine");
+  assert.deepEqual(stages.filter((stage) => stage.current).map((stage) => stage.name), ["Review"]);
+  assert.deepEqual(stages.map((stage) => stage.last), [false, false, true], "only the last stage has no line down to a next one");
 });
 
 test("a stage that is its one step is drawn once, with the step's note; an errored step says Error", () => {
   const { helpers } = loadPanel(sessions);
-  const lines = helpers.pipelineLines([
+  const stages = helpers.pipelineStages([
     { name: "Intent judge", tone: "failed", steps: [{ name: "Intent judge", tone: "failed", label: "Changes requested" }] },
     { name: "Checks", tone: "failed", steps: [{ name: "unit tests", tone: "failed", label: "Failed", errored: true }, { name: "lint", tone: "passed", label: "Passed" }] },
   ], 0);
-  assert.deepEqual(lines.map((line: { kind: string; name: string; note: string }) => [line.kind, line.name, line.note]), [
-    ["stage", "Intent judge", "Changes requested"],
-    ["stage", "Checks", ""],
-    ["step", "unit tests", "Error"],
-    ["step", "lint", ""],
+  assert.deepEqual(stages.map((stage: { name: string; note: string; step: number | null; steps: Array<{ name: string; note: string }> }) =>
+    [stage.name, stage.note, stage.step, stage.steps.map((s) => [s.name, s.note])]), [
+    ["Intent judge", "Changes requested", 0, []],
+    ["Checks", "", null, [["unit tests", "Error"], ["lint", ""]]],
   ]);
 });
 
-test("the unfolded tree is drawn in the terminal font, a running step's glyph turns natively, and tones use the theme", async () => {
+test("each tone fills its circle in GitHub's colours: passed, failed and running solid, skipped dashed, waiting hollow", () => {
+  const { helpers } = loadPanel(sessions);
+  const dark = { background: "#0d1117", border: "#border", dim: "#dim" };
+  const mark = (tone: string) => helpers.toneMark(dark, tone) as { fill: string | null; ring: string; skipped: boolean };
+  assert.equal(mark("passed").fill, "#3fb950");
+  assert.equal(mark("failed").fill, "#f85149");
+  assert.equal(mark("running").fill, "#d29922");
+  assert.equal(mark("stopped").fill, "#8b949e", "carried work is grey");
+  assert.deepEqual([mark("skipped").fill, mark("skipped").ring, mark("skipped").skipped], [null, "#8b949e", true]);
+  assert.deepEqual([mark("waiting").fill, mark("waiting").ring], [null, "#border"]);
+  assert.equal(helpers.toneMark({ background: "#ffffff" }, "passed").fill, "#1a7f37", "a light theme takes GitHub's light-mode shades");
+  assert.equal(helpers.isLightColor("#f6f8fa"), true);
+  assert.equal(helpers.isLightColor("#0d1117"), false);
+  assert.equal(helpers.isLightColor("not a colour"), false, "an unreadable background counts as dark");
+});
+
+test("the unfolded list draws a numbered circle per stage, a dot per step, and pulses running work natively", async () => {
   const p = await open([group("mc", "/w/mc", [runTask("a1", "Failed", "failed")])]);
-  assert.ok(p.trace.some(([name, arg]) => name === "font_family" && arg === "Mono Test"));
   const texts = p.texts();
-  for (const text of ["Lint", "npm run lint", "Review", "Security reviewer", "Design reviewer", "Carried from round 1", "Ship", "│  ├─ "]) {
+  for (const text of ["1", "2", "3", "Lint", "npm run lint", "Review", "Security reviewer", "Design reviewer", "Carried from round 1", "Ship"]) {
     assert.ok(texts.includes(text), text);
   }
-  const frames = p.trace.filter(([name]) => name === "frames");
-  assert.equal(frames.length, 2, "the running stage and the running step spin");
-  assert.equal((frames[0]![1] as string[]).length, 10);
-  assert.equal(p.intervals.length, 0, "no timer redraws the spinner");
+  assert.deepEqual(p.drawn.filter((id) => /^line-a1-\d+-mark$/.test(id)), ["line-a1-0-mark", "line-a1-1-mark", "line-a1-2-mark"]);
+  assert.deepEqual(p.drawn.filter((id) => /^line-a1-\d+-\d+-mark$/.test(id)), ["line-a1-0-0-mark", "line-a1-1-0-mark", "line-a1-1-1-mark"]);
+  assert.ok(p.trace.some(([name]) => name === "rounded_full"));
+  const pulses = p.trace.filter(([name]) => name === "loop");
+  assert.equal(pulses.length, 2, "the running stage's circle and the running step's dot pulse");
+  assert.equal(p.trace.some(([name, arg]) => name === "bg" && arg === "#3fb950"), true, "the passed stage is green");
+  assert.equal(p.intervals.length, 1, "the only timer is the pull request recheck; nothing redraws the pulse");
 });
 
 test("Board opens the run's board as a pane right of the worker's terminal, and a second click focuses it", async () => {

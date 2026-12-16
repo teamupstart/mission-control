@@ -173,6 +173,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "ui",
       // Voice settings, edited in Settings > Voice. `muted` is operational and never restored.
       "voice",
+      // Durable content-free voice Reply rollback epoch, held-completion, and toggle fences.
+      // `operational` with NO backup domain: it tracks this daemon's local database rows.
+      "voice.replyFence",
       "workflows",
       "worktrees",
       // Automatic worktree cleanup's run history, last-day totals, restored paths and notice

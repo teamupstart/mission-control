@@ -117,7 +117,7 @@ test("the request line asks for a spoken answer at Detailed and Extended, and ev
   assert.match(detailed, /spokenAnswer of up to five sentences and at most 90 words, written for listening/u);
   assert.match(detailed, /never say something succeeded unless it did/u);
   assert.match(requestLine("r-1", { explicit: false, level: "extended", covers: true }), /eight to ten sentences and at most 160 words/u);
-  assert.equal(REQUEST_CANDIDATES.length, 13, "none, and both explicit values across covers and three levels");
+  assert.equal(REQUEST_CANDIDATES.length, 19, "none, and both explicit values across covers (false, true, strict) and three levels");
   for (const candidate of REQUEST_CANDIDATES) {
     const delivered = withRequestLine("Finch, why did CI fail?", "r-9", candidate, true);
     assert.deepEqual(parseRequestLine(delivered)?.requestId, "r-9", JSON.stringify(candidate));

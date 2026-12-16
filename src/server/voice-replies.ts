@@ -711,6 +711,8 @@ export class ReplyManager {
       ).get(requestId) as { author_key: string } | undefined;
       if (!report) return false;
       const ui = getUiConfig(false);
+      // Under inbox-title-bar, report mutes silence notifications/announcements only and do not
+      // hide reports from the Inbox (matching src/web/App.tsx); only the Reports category hides them.
       if (featureEnabled(INBOX_TITLE_BAR_FLAG_ID)) return ui.inbox.categories.reports !== false;
       if (ui.alerts.reportsInInbox === false) return false;
       return !openDb().prepare("SELECT 1 FROM report_mutes WHERE author_key = ? LIMIT 1").get(report.author_key);

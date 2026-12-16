@@ -561,29 +561,33 @@ export function AttentionInbox({
                 </p>
                 <div className="inbox-delivery-failure-actions">
                   {canOpen && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() => {
-                        onClose();
-                        onOpenSession(failure.sessionId);
-                      }}
-                    >
-                      Open conversation
-                    </button>
+                    <Tooltip label="Open this conversation to read the reply">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => {
+                          onClose();
+                          onOpenSession(failure.sessionId);
+                        }}
+                      >
+                        Open conversation
+                      </button>
+                    </Tooltip>
                   )}
                   {onDismissReplyDeliveryFailure && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={async () => {
-                        setDismissFailureError(null);
-                        const err = await onDismissReplyDeliveryFailure(failure.id);
-                        if (err) setDismissFailureError(err);
-                      }}
-                    >
-                      Dismiss
-                    </button>
+                    <Tooltip label="Dismiss this delivery failure notice">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={async () => {
+                          setDismissFailureError(null);
+                          const err = await onDismissReplyDeliveryFailure(failure.id);
+                          if (err) setDismissFailureError(err);
+                        }}
+                      >
+                        Dismiss
+                      </button>
+                    </Tooltip>
                   )}
                 </div>
               </div>
@@ -618,24 +622,28 @@ export function AttentionInbox({
                 />
                 <div className="inbox-preserved-draft-actions">
                   {canOpen && (
+                    <Tooltip label="Open this conversation to send your saved draft there">
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => {
+                          onClose();
+                          onOpenSession(draft.sessionId);
+                        }}
+                      >
+                        Open conversation
+                      </button>
+                    </Tooltip>
+                  )}
+                  <Tooltip label="Discard this saved reply draft">
                     <button
                       type="button"
                       className="btn btn-ghost"
-                      onClick={() => {
-                        onClose();
-                        onOpenSession(draft.sessionId);
-                      }}
+                      onClick={() => dismissPreservedReplyDraft(draft.replyId)}
                     >
-                      Open conversation
+                      Dismiss draft
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    onClick={() => dismissPreservedReplyDraft(draft.replyId)}
-                  >
-                    Dismiss draft
-                  </button>
+                  </Tooltip>
                 </div>
               </div>
             );

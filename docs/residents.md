@@ -326,7 +326,9 @@ beside today's fixed part, so connectors or instructions added since are counted
 The recorded fixed part is a floor. Until a start's turn is answered, the transcript's last request
 may have been sent with that start's fixed part or with the one before, and nothing tells which, so
 before sending anything a start lowers the record to its own figure when that is smaller and never
-raises it. Once a turn it sent is answered, with usage, the record is set to the start's figure
+raises it. A record with no figure yet stays without one until a turn is answered: the last request
+may have been sent with a smaller fixed part than this start's, and a resume with no figure takes
+nothing off it. Once a turn it sent is answered, with usage, the record is set to the start's figure
 exactly. A turn that failed for any reason, its size, capacity or another error, or one that ended with no usage, sets nothing.
 Taking the smaller figure off the last request counts the conversation in full or more, never less:
 a restore that sends no turn, or a daemon that stops between sending a request and that turn ending,

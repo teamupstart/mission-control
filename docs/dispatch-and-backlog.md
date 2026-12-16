@@ -454,8 +454,9 @@ Choosing a kind in the dispatch form preselects that kind's row. Returning to **
 restores the selection a switch put aside, without waiting for the settings fetch. A manual
 after-work choice clears that restoration, so returning to ship does not overwrite it. Rows
 are defaults, not locks: choose **None** to opt out, or select another published
-workflow. Bugfix and Document behave like Ship for dispatch, backlog scheduling, implementation
-handoff, PR follow-through, and recovery; their default workflows are the difference.
+workflow. Bugfix and Document share Ship's dispatch, backlog scheduling, deferred PR
+handoff, PR follow-through, and recovery, while adding their own task guidance and default
+workflows.
 
 In a Recurring Mission, choosing **bugfix**, **document** or **plan** also preselects its row,
 while a saved mission retains its explicit workflow or None. Returning from a kind default
@@ -467,6 +468,13 @@ restoration. Ship keeps the mission's own choice, which starts on None (see
 
 The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
 other kinds change what the agent is told and what counts as finished.
+
+**bugfix** investigates and repairs a reported issue and produces a reviewable diff. It pauses
+for the operator's chosen fix path via `request_input` before implementing and verifying the
+fix; see [Task completion contract](agent-guides/architecture.md#task-completion-contract) for
+the full sequence and multi-turn handoff boundary. Its default
+[Bug Fix Review](workflows.md#built-in-workflows) workflow checks root cause, regression proof,
+and code risk before the pull request; explicit workflows and None still win.
 
 **document** writes or maintains repository documentation and produces a reviewable diff.
 It is available in Dispatch, backlog, Recurring Missions, and task sources, with per-kind

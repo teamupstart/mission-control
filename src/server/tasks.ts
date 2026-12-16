@@ -219,6 +219,7 @@ import { gitInfo } from "./util/git.ts";
 import {
   grillFirstMissionMcpTools,
   kindMissionMcpRequirement,
+  kindMissionMcpTools,
   missionMcpDescriptor,
   verifyMissionMcpToolsForRunningSession,
 } from "./mission-mcp.ts";
@@ -5974,7 +5975,8 @@ export class TaskManager {
     // with the checkout intact rather than after it was reset.
     const workflowEvidence = this.workflowEvidenceEnabledForTask(t);
     const grillsFirst = taskGrillsFirst(t);
-    const requiresSubmissionTool = t.kind === "scout" || workflowEvidence || !!t.planInputs?.length || grillsFirst;
+    const bugfixTools = t.kind === "bugfix" ? kindMissionMcpTools(t.kind) : [];
+    const requiresSubmissionTool = t.kind === "scout" || bugfixTools.length > 0 || workflowEvidence || !!t.planInputs?.length || grillsFirst;
     const mcpDescriptor = requiresSubmissionTool
       ? await (opts.missionMcpDescriptor ?? missionMcpDescriptor)(s.cwd ?? undefined)
       : null;
@@ -5988,6 +5990,10 @@ export class TaskManager {
           : grillsFirst && !workflowEvidence
             ? "this task starts with Grill me first, but Mission Control's MCP server is not built on this "
               + "machine, so the agent could not ask its questions"
+          : bugfixTools.length > 0
+            ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
+              + "and Mission Control's MCP server is not built on this machine, so the agent could not "
+              + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
           : "this workflow accepts image evidence, but Mission Control's MCP server is not built on this machine",
         scope: "task",
       };
@@ -6019,6 +6025,7 @@ export class TaskManager {
         )(
           [
             ...(t.kind === "scout" ? [SUBMIT_SCOUT_ARTIFACTS_TOOL] : []),
+            ...bugfixTools,
             ...(t.planInputs?.length ? ["read_plan" as const] : []),
             ...(workflowEvidence ? [SUBMIT_WORKFLOW_EVIDENCE_TOOL] : []),
             ...grillFirstMissionMcpTools(t),
@@ -6032,13 +6039,17 @@ export class TaskManager {
       if (!published.ok) {
         return {
           ok: false,
-          // Names what this assignment needed, so a scout that also carries a workflow does
-          // not report only half of why it was refused.
+          // Names what this assignment needed, so a scout or bugfix task that also carries a workflow
+          // does not report only half of why it was refused.
           error: t.kind === "scout"
             ? `this is a scout${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
               + `and ${published.reason}, so the agent could not hand over what the task needs to finish`
             : grillsFirst && !workflowEvidence
               ? `this task starts with Grill me first, and ${published.reason}`
+            : bugfixTools.length > 0
+              ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
+                + `and ${published.reason}, so the agent could not `
+                + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
               : `this workflow accepts image evidence, and ${published.reason}`,
           scope: "task",
         };

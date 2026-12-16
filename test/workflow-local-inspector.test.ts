@@ -60,6 +60,24 @@ test("Local Inspector skips when preview or review is off, even when Commands ar
   }
 });
 
+test("automatic Local Inspector holds before reserving when a live grant or captured consent is missing", async () => {
+  const input = preflight();
+  const local = { ...input.localInspector!, automatic: true, captured: true };
+  for (const [grant, policy] of [
+    [{ preview: false }, input.policy],
+    [{ enabled: false }, input.policy],
+    [{ localReview: false }, input.policy],
+    [{ captured: false }, input.policy],
+    [{}, { ...input.policy, checksEnabled: false }],
+    [{}, { ...input.policy, repoAllowlist: [] as string[] }],
+  ] as const) {
+    const result = await runCheck({ ...input, policy, localInspector: { ...local, ...grant } });
+    assert.equal(result.kind, "action_required");
+    assert.equal(result.inspectorCondition, "permission");
+    assert.equal(result.localInspector?.status, "blocked");
+  }
+});
+
 test("Local Inspector blocks on denied Commands before claiming an execution or reviewing", async () => {
   const input = preflight();
   for (const { policy, reason } of [
@@ -422,7 +440,8 @@ test("Local Inspector checks the compact aggregate one byte below, at and one by
       },
     });
     if (excess <= 0) {
-      assert.equal(result.kind === "outcome" ? result.outcome.status : result.reason, "passed");
+      assert.equal(result.kind, "outcome");
+      assert.equal(result.outcome.status, "passed");
       assert.equal(prompts.length, excess + 2);
       assert.ok(prompts.at(-1)!.includes(compact), "the provider receives both complete compact batches");
       assert.doesNotMatch(prompts.at(-1)!, /EXCLUDED_CONTENT/);
@@ -472,7 +491,8 @@ test("Local Inspector fits a deletion-heavy diff by removing only unchanged cont
     },
   });
   const result = await check("gpt-6.1-terra");
-  assert.equal(result.kind === "outcome" ? result.outcome.status : result.reason, "passed");
+  assert.equal(result.kind, "outcome");
+  assert.equal(result.outcome.status, "passed");
   const blocked = await check("gpt-6-luna");
   assert.match(blocked.kind === "action_required" ? blocked.reason : "", /400000.*bytes/);
   assert.equal(reviews, 1);

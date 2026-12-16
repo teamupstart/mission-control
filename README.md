@@ -436,6 +436,11 @@ Inspector completion gates require the matching reviewed PR commit and all findi
 In Live mode they also wait for the final clean review on GitHub. The session chip distinguishes
 that publication from workflow completion.
 
+[Automatic Local Inspector recovery](docs/workflows.md#automatic-local-inspector-recovery)
+is a separate opt-in for large changes. It checks missing evidence in timed steps,
+resumes interrupted reviews and holds the merge until verification completes.
+Additional provider calls may increase cost.
+
 Read more in [GitHub Inspector and shipping](docs/inspector-and-shipping.md).
 
 ## AI Conductor

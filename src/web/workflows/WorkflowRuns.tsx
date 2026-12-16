@@ -58,6 +58,7 @@ import { authorizeSessionControl, authorizeWorkflowDecision, canAuthorizeWorkflo
 import { RunPipeline } from "./RunPipeline.tsx";
 import { PersonaDirectiveEditor } from "./PersonaDirectiveEditor.tsx";
 import type { PipelineStatus } from "./pipeline-bits.tsx";
+import { inspectorProgressText } from "./run-model.ts";
 import type { SessionActionProgress } from "./run-model.ts";
 import {
   WorkflowConfirmModal,
@@ -4128,6 +4129,15 @@ export function WorkflowRunView({
           {/* Under the refusal: that one says what to fix, this one says the session has
               already done its half. */}
           {refusedClaimSentence && <p className="wf-run-refused-claim">{refusedClaimSentence}</p>}
+          {detail.inspectorProgress && (
+            <section aria-label="Local Inspector progress" className="wf-inspector-progress" aria-live="polite">
+              <strong>Local Inspector · {detail.inspectorProgress.complete ? "Review complete"
+                : detail.inspectorProgress.stop ? "Merge on hold" : detail.inspectorProgress.retryAt ? "Waiting to retry" : "Reviewing"}</strong>
+              <progress aria-label="Content reviewed" max={detail.inspectorProgress.total} value={detail.inspectorProgress.reviewed} />
+              <span>{inspectorProgressText(detail.inspectorProgress)}</span>
+              {detail.inspectorProgress.stop && <span>{detail.inspectorProgress.stop}</span>}
+            </section>
+          )}
           {detail.externalSource && <ExternalProvenance source={detail.externalSource} />}
           <small>Started {when(detail.run.startedAt)} · updated {relativeTime(detail.run.updatedAt)}</small>
         </div>

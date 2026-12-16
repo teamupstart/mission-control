@@ -2496,6 +2496,35 @@ test("automatic recovery corrects a JSON verdict missing findings once", async (
   assert.equal(match.kind, "passed", attempt.error ?? "");
 });
 
+for (const repeated of [false, true]) test("automatic recovery bounds verifier schema correction for " +
+  (repeated ? "two malformed replies" : "one malformed reply"), async t => {
+  // The executor normally rejects malformed provider output first. Exercise
+  // the verifier independently at the supervisor's receipt boundary.
+  const run = RepositoryReview.prototype.run;
+  t.mock.method(RepositoryReview.prototype, "run", function (this: InstanceType<typeof RepositoryReview>, ...args: Parameters<typeof run>) {
+    const commit = args[0].commitUnit!;
+    if (repeated || args[0].accounting.attempt === 1) {
+      args[0] = { ...args[0], commitUnit(raw) {
+        const { findings: _findings, ...incomplete } = JSON.parse(raw) as InspectorUnit;
+        commit(JSON.stringify(incomplete));
+      } };
+    }
+    return run.apply(this, args);
+  });
+  const { attempt, launches, calls, match, op, store, runId } = await exercise("auto-verifier-" + repeated);
+  assert.equal(launches.length, 2, attempt.error ?? "");
+  assert.match(launches[1]!.prompt, /Correction required/);
+  assert.deepEqual(calls.map(c => c.state), ["failed", repeated ? "failed" : "succeeded"]);
+  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+  assert.equal(op?.retries, 1);
+  assert.equal(match.kind, repeated ? "none" : "passed");
+  if (repeated) {
+    assert.equal(op?.aggregate_json, null);
+    assert.equal(store.getRun(runId)?.status, "blocked");
+    assert.match(attempt.error!, /Merge remains on hold/);
+  }
+});
+
 test("automatic recovery corrects an invalid verdict by rejection code after diagnostic wording changes", async t => {
   const run = RepositoryReview.prototype.run;
   const rejections: string[][] = [];

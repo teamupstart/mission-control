@@ -290,8 +290,10 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     let candidate: InspectorUnit | undefined;
     function accept(call: string, raw: string, replay?: string) {
       const audits = store.inspectorAudits(call);
-      if (runtime.automatic) candidate = JSON.parse(raw) as InspectorUnit;
-      const { reply, edges, resolutions } = verifyInspectorUnit({ unit, call, attempt: attemptId, snapshot, raw, items, audits, changed, prior: open });
+      const { reply, edges, resolutions } = verifyInspectorUnit({
+        unit, call, attempt: attemptId, snapshot, raw, items, audits, changed, prior: open,
+        onParsed: parsed => { candidate = parsed; },
+      });
       // Repeating the original assignment cannot discharge an unidentified gap.
       // This check also runs when replaying a receipt after interruption.
       if (proof?.kind === "clarify") throw new ReviewGap("unclarified", unit);

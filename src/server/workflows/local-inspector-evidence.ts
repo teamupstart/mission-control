@@ -1,4 +1,4 @@
-import { INSPECTOR_UNIT_SATURATION, InspectorUnitSchema, type LocalInspectorFinding } from "@shared/inspector-review.ts";
+import { INSPECTOR_UNIT_SATURATION, InspectorUnitSchema, type InspectorUnit, type LocalInspectorFinding } from "@shared/inspector-review.ts";
 import { INSPECTOR_UNIT_QUERY_BYTES, REPOSITORY_DEFAULT_BUDGETS, RepositoryOperationSchemas, type RepositoryQueryAuditMetadata as Audit } from "@shared/repository-access.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { holdsSecretShape } from "@shared/secret-shapes.ts";
@@ -108,11 +108,24 @@ export function assignedSources(items: readonly Source[]) {
 
 export function verifyInspectorUnit(input: QueryJournal & {
   items: Assignment[]; raw: string; changed: ReadonlySet<string>; prior: readonly LocalInspectorFinding[];
+  onParsed?: (reply: InspectorUnit) => void;
 }) {
   const { unit, items, changed } = input;
   // Scan decoded fields too. JSON escapes can hide a credential in the raw input.
-  const reply = InspectorUnitSchema.parse(JSON.parse(safeText(input.raw),
-    (_key, value: unknown) => typeof value === "string" ? safeText(value) : value));
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(safeText(input.raw),
+      (_key, value: unknown) => typeof value === "string" ? safeText(value) : value);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new ReviewGap("invalid_verdict", unit);
+    throw error;
+  }
+  const parsed = InspectorUnitSchema.safeParse(decoded);
+  if (!parsed.success) throw new ReviewGap("invalid_verdict", unit);
+  const reply = parsed.data;
+  // Recovery needs the original obligations even when assignment or evidence
+  // checks below fail. Never let a malformed payload supply those obligations.
+  input.onParsed?.(reply);
   if (reply.unitId !== unit || reply.items.length !== items.length ||
       new Set(reply.items.map(item => item.id)).size !== items.length) throw new ReviewGap("assignment", unit);
   if (reply.saturated || [reply.findings, reply.resolved, reply.interactions].some(list => list.length >= INSPECTOR_UNIT_SATURATION))

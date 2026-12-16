@@ -1048,6 +1048,8 @@ export function registerVoiceUtteranceRoutes(
     // keeps no words.
     const mode = voiceStateStore.state().mode;
     if (mode === "muted" || mode === "off") return;
+    // Nor does one spoken before such a stop that posts after listening resumed, direct key-up or not.
+    if (voiceStateStore.spokenBeforeListeningStopped(utterance.capturedAt)) return;
     // A hold whose revision was withdrawn while the key was down is push-to-talk in any mode,
     // including a hold during an Always-on call auto-mute.
     const pushToTalk = releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk" ||

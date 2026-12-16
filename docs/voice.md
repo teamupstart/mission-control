@@ -510,11 +510,15 @@ the listener finishes decoding and posts it, and keeps sending its key-up in `x-
 and `x-voice-release-host-ms` when the listener polls for it, so a release withdrawn before that poll
 still ends its capture at key-up and none of the audio after it reaches the words, for as long as such a post could arrive (the hold limit
 plus the dictation wait), then refuses the post into a **Not sent** row: “Not sent:
-voice capture changed before this message could be delivered. Say it again.” A mute or turning Voice
+voice capture changed before this message could be delivered. Say it again.” The same key-up reaches the
+listener for a daemon-directed revision an input change replaced while the key was down, when the key
+comes up before the listener polls again: that poll carries the key-up for the replaced revision too. A mute or turning Voice
 off is a request to stop listening: those still discard a released hold that has not posted, including
 one already withdrawn and still decoding, which leaves the draining list at once. Every withdrawal the
 daemon recorded goes with them, for holds still held as well as released ones, so a post that arrives
-after an unmute is an ordinary refusal that keeps no words. While muted or off,
+after an unmute is an ordinary refusal that keeps no words. The daemon also remembers when listening
+last stopped: any speech that began by then keeps no words when its post arrives after listening
+resumed, a direct hold with its key-up header included, so it is neither delivered nor kept. While muted or off,
 every directive carries `x-voice-stop-listening: 1`, so the listener discards a released direct hold not
 in `x-voice-draining-revisions` too, and a hold still open is discarded instead of being ended and
 posted; the daemon keeps no words from a post that arrives anyway.

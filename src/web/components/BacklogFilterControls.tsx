@@ -90,16 +90,19 @@ export function BacklogFilterButtons({
   const { filter, setFilter, setSearchOpen } = state;
   const [open, setOpen] = useState(false);
   const searchShown = searchFieldShown(state);
+  const searchButton = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState<{ top: number; left: number } | null>(null);
   const checked = backlogFacetCount(filter);
+  const canFilter = showFacets || checked > 0;
+  const menuOpen = open && canFilter;
 
   // Fixed to the viewport and portalled to the body: both hosts clip their own overflow, and
   // the Line drawer is only three rows tall, so a menu positioned inside either would be cut.
   const mounted = at !== null;
   useLayoutEffect(() => {
-    if (!open) {
+    if (!menuOpen) {
       setAt(null);
       return;
     }
@@ -127,12 +130,21 @@ export function BacklogFilterButtons({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [open, mounted]);
+  }, [menuOpen, mounted]);
+
+  // If the Filter trigger disappears while its menu is open (for example, clearing the last
+  // active facet on a hibernated-only backlog), close the menu and move focus to Search.
+  useEffect(() => {
+    if (!canFilter && open) {
+      setOpen(false);
+      searchButton.current?.focus();
+    }
+  }, [canFilter, open]);
 
   // Escape closes the menu and only the menu, taken in the capture phase for the reason
   // OpenInMenu gives: the board's drill-in and the Line drawer also listen for it.
   useEffect(() => {
-    if (!open) return;
+    if (!menuOpen) return;
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       event.stopImmediatePropagation();
@@ -150,12 +162,12 @@ export function BacklogFilterButtons({
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pointerdown", onDown, true);
     };
-  }, [open]);
+  }, [menuOpen]);
 
   // Once, when the menu appears: a later move (scroll, resize) must not pull focus back.
   useEffect(() => {
-    if (open && mounted) pop.current?.querySelector<HTMLButtonElement>("[role='menuitemcheckbox']")?.focus();
-  }, [open, mounted]);
+    if (menuOpen && mounted) pop.current?.querySelector<HTMLButtonElement>("[role='menuitemcheckbox']")?.focus();
+  }, [menuOpen, mounted]);
 
   const row = <T extends string>(
     value: T,
@@ -193,6 +205,7 @@ export function BacklogFilterButtons({
         }
       >
         <button
+          ref={searchButton}
           type="button"
           className={`bl-filter-btn${searchShown ? " is-on" : ""}`}
           aria-label="Search the backlog"
@@ -214,7 +227,7 @@ export function BacklogFilterButtons({
           </svg>
         </button>
       </Tooltip>
-      {(showFacets || checked > 0) && (
+      {canFilter && (
         <Tooltip label="Show only tasks that are ready or blocked, or that autopilot may or may not start">
           <button
             ref={trigger}
@@ -222,14 +235,14 @@ export function BacklogFilterButtons({
             className={`bl-filter-btn${checked > 0 ? " is-on" : ""}`}
             aria-label={checked > 0 ? `Filter the backlog, ${checked} active` : "Filter the backlog"}
             aria-haspopup="menu"
-            aria-expanded={open}
+            aria-expanded={menuOpen}
             onClick={() => setOpen((v) => !v)}
           >
             Filter{checked > 0 && <span className="bl-filter-badge">{checked}</span>}
           </button>
         </Tooltip>
       )}
-      {open &&
+      {menuOpen &&
         at &&
         createPortal(
           <div

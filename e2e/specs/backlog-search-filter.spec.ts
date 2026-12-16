@@ -620,6 +620,8 @@ test("searching the backlog filters hibernated tasks on both the Board and the L
   await expect(activeFilter).toBeVisible();
   await activeFilter.click();
   await menu.getByRole("menuitem", { name: "Clear filters" }).click();
+  await expect(menu).toBeHidden();
+  await expect(column.getByRole("button", { name: "Search the backlog" })).toBeFocused();
   await expect(hibCards).toHaveCount(2);
   await expect(column.getByRole("button", { name: /^Filter the backlog/ })).toHaveCount(0);
 

@@ -21,7 +21,7 @@ export interface LauncherElements {
 }
 
 export const MENU_TITLE = "Mission Control · What's next?";
-export const MENU_HINT = "↑↓ choose · ⏎ select · or just start typing";
+export const MENU_HINT = "↑↓ choose · ⏎ select · or hit esc or just start typing to dismiss";
 /** The progress line while a confirmed task is on its way to the daemon. */
 export const CHIP_FILING = "Sending to Mission Control…";
 /**

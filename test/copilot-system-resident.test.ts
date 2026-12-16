@@ -602,6 +602,47 @@ test("a reset stops the ended run's session, which completing its task leaves op
   assert.notEqual(liveRuns()[0]!.id, first.id);
 });
 
+test("Reset State continues in order when a listener throws after commit before ResidentManager", async t => {
+  const { setSdkSessionStatus } = await import("../src/server/sdk/store.ts");
+  const h = harness();
+  const steps: string[] = [];
+  const s = supervise(h, {
+    stopSession: async id => {
+      steps.push(`stop ${id}`);
+      setSdkSessionStatus(id, "exited");
+    },
+  });
+  s.supervisor.start();
+  await settle();
+  const first = liveRuns()[0]!;
+  const taskId = store.getResidentRun(first.id)!.run.taskId;
+  const sessionId = h.registry.getTask(taskId)!.sessionId!;
+  const reset = h.residents.resetState.bind(h.residents);
+  t.mock.method(h.residents, "resetState", async (id: string) => {
+    await reset(id);
+    steps.push("reset");
+  });
+  const listener = (event: import("../src/shared/types.ts").ServerEvent) => {
+    if (event.type === "task_upsert" && event.task.id === taskId && event.task.status === "done") {
+      steps.push("publish");
+      throw new Error("reset publication refused before ResidentManager");
+    }
+    if (event.type === "resident_run_remove" && event.id === first.id) steps.push("release");
+    if (event.type === "task_upsert" && event.task.id !== taskId && event.task.status === "running") steps.push("launch");
+  };
+  h.registry.prependListener("event", listener);
+  t.after(() => { h.registry.off("event", listener); });
+  const result = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "reset", { resetState: true });
+  await settle();
+  assert.equal(getDurableTask(taskId)?.outcome, "Restarted with its state reset.");
+  assert.equal(recordedClosure(taskId), undefined);
+  assert.deepEqual(steps, ["publish", "release", `stop ${sessionId}`, "reset", "launch"]);
+  assert.deepEqual(result, { ok: true });
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, first.id);
+  assert.equal(s.pending().length, 0);
+});
+
 test("a reset also stops the session an earlier ended run left open, such as one turning the flag off completed", async () => {
   const h = harness();
   const stopped: string[] = [];

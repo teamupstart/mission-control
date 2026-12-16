@@ -516,14 +516,18 @@ export class CopilotSupervisor {
       // backoff even for an ordinary flag-off completion with no predecessor.
       console.error("[copilot] could not complete the previous run:", error);
       if (target || !this.deps.enabled()) this.schedule(COPILOT_RELAUNCH_DELAY_MS);
-      // Ordinary flag-off leaves the session open, so it has no closure callback.
-      // Check the committed task if a listener prevented ResidentManager from
-      // seeing it. A completed flag-off owes no retry that could delay re-enable.
-      const disabledTask = !target && outcome === FLAG_OFF_OUTCOME ? getDurableTask(run.taskId) : undefined;
-      const flagOffCommitted = disabledTask?.status === "done" && disabledTask.outcome === outcome;
-      if (flagOffCommitted) this.cancelTimer();
-      if ((closureCommitted || flagOffCommitted) && liveSystemResidentRunId(this.profileId) === run.id) {
+      // Flag-off and Reset State both complete without a closure callback.
+      // A listener can throw after commit but before ResidentManager sees the task.
+      const task = target ? undefined : getDurableTask(run.taskId);
+      const taskCommitted = task?.status === "done" && task.outcome === outcome;
+      if ((closureCommitted || taskCommitted) && liveSystemResidentRunId(this.profileId) === run.id) {
         this.deps.residents.endRun(run.id);
+      }
+      if (taskCommitted && !liveSystemResidentRunId(this.profileId)) {
+        // Resume the caller's normal path. Reset State still has to stop the
+        // ended sessions before clearing state. Flag-off leaves them open.
+        this.cancelTimer();
+        return "ended";
       }
       return "failed";
     } finally {

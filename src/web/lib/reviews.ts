@@ -1,5 +1,5 @@
 import type { PlanDecision, PlanDecisionAnswer, ReviewItem } from "@shared/types.ts";
-import { inputReviewBodyText } from "@shared/decision-asks.ts";
+import { inputReviewDisplayBody } from "@shared/request-input.ts";
 
 // Which control a pending review is answered with, decided in one place.
 //
@@ -49,17 +49,16 @@ export function reviewDecisions(review: ReviewItem): PlanDecision[] | null {
  * `plan` and `diff` bodies ARE the content, and always render.
  */
 export function showsBody(review: ReviewItem): boolean {
-  return review.kind !== "input" || inputReviewBodyText(review.title, review.body) !== "";
+  return review.kind !== "input" || inputReviewDisplayBody(review) !== "";
 }
 
 /**
- * What an `input` review prints beneath its heading: the body without a leading paragraph
- * that only repeats the heading (`inputReviewBodyText`). A `request_input` call with
- * `context` files its question and then its context, so a short question shows the context
- * alone under it, while a question too long for the heading keeps its full text.
+ * What an `input` review prints beneath its heading: for structured `request_input` reviews,
+ * derived from `decisions[0].question` plus any separately carried context; for open-ended asks,
+ * the body without a leading paragraph that only repeats the heading (`inputReviewBodyText`).
  */
 export function inputBody(review: ReviewItem): string {
-  return inputReviewBodyText(review.title, review.body);
+  return inputReviewDisplayBody(review);
 }
 
 // ---- answering a decision form, and replaying it afterwards ----

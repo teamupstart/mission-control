@@ -76,6 +76,7 @@ import {
   readSessionScoutSubmissionCredential,
 } from "@shared/harness-runtime.mjs";
 import { TASK_REFERENCE_RULE } from "@shared/task-references.ts";
+import { EXTERNAL_LINK_RULE, WRITTEN_EXTERNAL_LINK_RULE } from "@shared/inbox-link-guidance.ts";
 import { taskShapingRead, type TaskShapingRead } from "@shared/shaping.ts";
 import { DECISION_CONTEXT_MAX_CHARS, DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
 import { REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, postReportGuidance } from "@shared/reports.ts";
@@ -205,6 +206,8 @@ async function postReview(input: {
   /** This child can hand back a receipt instead of long-polling. `request_input` and `request_plan_decisions` say so. */
   asyncCapable?: boolean;
   meanwhile?: string;
+  question?: string;
+  bodyIsContext?: boolean;
   /** The filed plan form this one revises (`request_plan_decisions`). */
   revises?: string;
 }): Promise<CreatedReview> {
@@ -221,6 +224,8 @@ async function postReview(input: {
     ...(input.workflowDecisionEligible !== undefined ? { workflowDecisionEligible: input.workflowDecisionEligible } : {}),
     ...(input.asyncCapable ? { asyncCapable: true, convertible: true } : {}),
     ...(input.meanwhile ? { meanwhile: input.meanwhile } : {}),
+    ...(input.question ? { question: input.question } : {}),
+    ...(input.bodyIsContext ? { bodyIsContext: true } : {}),
     ...(input.revises ? { revises: input.revises } : {}),
   });
   if (res.status === 409) {
@@ -381,11 +386,11 @@ async function responseResult(res: Response): Promise<{ status: number; body: un
 }
 
 // Server-level instructions reach every session this server is registered with, dispatched or
-// started by hand, on harnesses that read them. The task tools below repeat the same rule in
-// their own descriptions because tool descriptions reach every harness.
+// started by hand, on harnesses that read them. The task and Inbox tools below repeat the
+// relevant rules in their own descriptions because tool descriptions reach every harness.
 const server = new McpServer(
   { name: "mission-control", version: "0.1.0" },
-  { instructions: TASK_REFERENCE_RULE },
+  { instructions: `${TASK_REFERENCE_RULE}\n\n${EXTERNAL_LINK_RULE}` },
 );
 
 // Run every tool handler inside its call's tag, so `http` names the tool on each request it makes.
@@ -564,10 +569,11 @@ server.registerTool(
       "operator decides. Only the operator's own click on Accept in the Mission Control desktop app grants it: no " +
       "tool, answer, Foreman or other session can. Ask only when your task needs to read or steer other sessions, " +
       "and say which ones and why. Returns granted, declined, or why it ended without a decision. If this session " +
-      "already holds the grant, it returns at once. If declined, do not ask again unless the operator tells you to.",
+      "already holds the grant, it returns at once. If declined, do not ask again unless the operator tells you to. " +
+      EXTERNAL_LINK_RULE,
     inputSchema: {
       reason: z.string().trim().min(1).max(SESSION_CONTROL_REQUEST_REASON_MAX)
-        .describe("Why this session needs to control other sessions: which sessions, and what you will do. Shown to the operator verbatim."),
+        .describe(`Why this session needs to control other sessions: which sessions, and what you will do. Shown to the operator in the inbox. ${WRITTEN_EXTERNAL_LINK_RULE}`),
     },
   },
   async ({ reason }, extra) => {
@@ -624,10 +630,11 @@ server.registerTool(
       "filed a plan, file the revised plan with revises set to the earlier form's review id: " +
       "the operator then sees one card tagged as the revision. Use this " +
       "instead of asking open-ended questions whenever the plan's open choices can be " +
-      "expressed as options.",
+      "expressed as options. " +
+      EXTERNAL_LINK_RULE,
     inputSchema: {
       title: z.string().describe("Short title for the plan"),
-      plan: z.string().describe("The plan as GitHub-flavored markdown, shown above the decisions"),
+      plan: z.string().describe(`The plan as GitHub-flavored markdown, shown above the decisions. ${WRITTEN_EXTERNAL_LINK_RULE}`),
       managedPlan: PlanReviewInputSchema.optional().describe("Bind final-bundle approval to this exact saved plan and revision. The daemon appends an explicit approval decision; use again after any revision change."),
       decisions: z
         .array(
@@ -1267,7 +1274,8 @@ server.registerTool(
       "question, or different options, never withdraws an earlier one. " +
       "Pass `options` whenever the answer is a choice between discrete alternatives. Omit " +
       "`options` only for open-ended asks. " +
-      DECISION_CONTEXT_RULE,
+      DECISION_CONTEXT_RULE + " " +
+      EXTERNAL_LINK_RULE,
     inputSchema: {
       question: z.string().describe("The decision or question itself, in one or two sentences"),
       context: z
@@ -1276,7 +1284,7 @@ server.registerTool(
         .optional()
         .describe(
           "What the human needs to answer without your context: what is being decided, why it " +
-            "came up, what you found, and the tradeoffs. Shown beneath the question. Write context as markdown.",
+            `came up, what you found, and the tradeoffs. Shown beneath the question. Write context as markdown. ${WRITTEN_EXTERNAL_LINK_RULE}`,
         ),
       options: z
         .array(
@@ -1332,7 +1340,12 @@ server.registerTool(
       // `asyncCapable`: the daemon decides how this ask waits. Told `message`, the question is
       // filed and the receipt is the whole result - nothing long-polls, so nothing can time out.
       const created = await postReview({
-        kind: ask.kind, title: ask.title, body: ask.body, decisions: ask.decisions,
+        kind: ask.kind,
+        title: ask.title,
+        ...(ask.question ? { question: ask.question } : {}),
+        ...(ask.bodyIsContext ? { bodyIsContext: true } : {}),
+        body: ask.body,
+        decisions: ask.decisions,
         snoozable: true, workflowDecisionEligible: true, asyncCapable: true, ...(meanwhile?.trim() ? { meanwhile } : {}),
       });
       if (created.wait === "message") return textResult(created.receipt);
@@ -1404,7 +1417,9 @@ server.registerTool(
   "spoken_reply",
   {
     title: "Identify the final reply to a delivered operator message",
-    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
+    description:
+      "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one. " +
+      EXTERNAL_LINK_RULE,
     inputSchema: SpokenReplyInputSchema.shape,
   },
   async (input, call) => {
@@ -1447,12 +1462,13 @@ server.registerTool(
       POST_REPORT_GUIDANCE + " " +
       "Returns at once with the report's id; do not wait for a reply. To correct or update a report " +
       "you posted earlier, pass its id as `replaces`: the new report takes the earlier one's place " +
-      "in the inbox. Reports posted without `replaces` stack.",
+      "in the inbox. Reports posted without `replaces` stack. " +
+      EXTERNAL_LINK_RULE,
     inputSchema: {
       title: z.string().trim().min(1).max(REPORT_LIMITS.title)
         .describe("One line: what the operator reads as the heading, e.g. 'Build failure diagnosed'"),
       body: z.string().trim().min(1).max(REPORT_LIMITS.body)
-        .describe("Markdown: what you found or did, and what the operator should do with it"),
+        .describe(`Markdown: what you found or did, and what the operator should do with it. ${WRITTEN_EXTERNAL_LINK_RULE}`),
       file: z.string().trim().min(1).max(REPORT_LIMITS.path).optional()
         .describe("A checkout-relative .html or .md document to attach. Mission Control keeps a copy, with the files it links to in its own directory."),
       url: z.string().trim().url().max(REPORT_LIMITS.url)

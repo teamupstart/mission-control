@@ -3476,6 +3476,18 @@ export interface ReviewItem {
    */
   meanwhile?: string | null;
   /**
+   * Original unclipped Markdown question filed through `request_input`, preserved independently
+   * of the plain-text preview in `title` and any separately submitted `context` in `body`.
+   * Persisted (`reviews.question`); absent on older rows and non-`request_input` reviews.
+   */
+  question?: string | null;
+  /**
+   * True when a structured `request_input` review (`decisions[0].id === "q"`) stores only its
+   * separately submitted `context` in `body`, distinguishing new context-only rows from legacy
+   * rows whose `body` combined the question and context. Persisted (`reviews.body_is_context`).
+   */
+  bodyIsContext?: boolean;
+  /**
    * Why the daemon closed this question unanswered, when it recorded one. `"merged"`: the task's
    * pull request merged with the question still outstanding, which completes the task and settles
    * the question `orphaned`. Persisted (`reviews.closed_reason`); absent on every other row.

@@ -5,9 +5,10 @@
 // agent's behalf - a resident's proposed instruction changes - so the two can never render or
 // answer differently.
 
-import type { PlanDecision, ReviewKind } from "./types.ts";
+import type { PlanDecision, ReviewItem, ReviewKind } from "./types.ts";
 import { titleLine } from "./title.ts";
-import { inputReviewBody } from "./decision-asks.ts";
+import { inputReviewBody, inputReviewBodyText } from "./decision-asks.ts";
+import { plainLinkText } from "./inbox-links.ts";
 
 /** The id of a `request_input` ask's one decision. Persisted in answered review rows. */
 export const REQUEST_INPUT_DECISION_ID = "q";
@@ -32,6 +33,13 @@ export interface RequestInputAsk {
 export interface RequestInputReview {
   kind: "input";
   title: string;
+  /**
+   * Original unclipped Markdown question for open-ended asks (when `decisions` is undefined).
+   * Structured asks keep their single authoritative Markdown question in `decisions[0].question`.
+   */
+  question: string | undefined;
+  /** True on structured asks, marking `body` as submitted context only rather than combined `question\n\ncontext`. */
+  bodyIsContext: boolean | undefined;
   body: string;
   decisions: PlanDecision[] | undefined;
 }
@@ -39,12 +47,12 @@ export interface RequestInputReview {
 /**
  * The review a `request_input` ask is shown as.
  *
- * The title is a HEADING clipped from the question and the body is the whole question followed by
- * its context (`inputReviewBody`), so a long or multi-line ask is readable rather than folded into
- * a bold one-liner with its newlines collapsed. A question already short enough comes back as its
- * own title, which keeps the equal case equal, and the review modal then shows it once. With
- * options, the ask carries exactly one decision with a text field. Without options it is an
- * open-ended ask.
+ * The title is a HEADING clipped from the question. Structured asks (with `options`) keep their
+ * single authoritative Markdown question in `decisions[0].question` and carry any submitted
+ * `context` separately in `body` with `bodyIsContext: true`, so there is never a second copy of
+ * the question that can drift and submitted context that repeats the question is preserved intact.
+ * Open-ended asks (without `options`) store `question` directly and keep `inputReviewBody` in
+ * `body` so a long or multi-line ask is readable rather than folded into a bold one-liner.
  */
 export function requestInputReview(ask: RequestInputAsk): RequestInputReview {
   const decisions = ask.options?.length
@@ -56,7 +64,141 @@ export function requestInputReview(ask: RequestInputAsk): RequestInputReview {
       allowOther: true,
     }]
     : undefined;
-  return { kind: "input", title: titleLine(ask.question), body: inputReviewBody(ask.question, ask.context), decisions };
+  return {
+    kind: "input",
+    title: titleLine(plainLinkText(ask.question)),
+    question: decisions ? undefined : ask.question,
+    bodyIsContext: decisions ? true : undefined,
+    body: decisions ? (ask.context?.trim() ?? "") : inputReviewBody(ask.question, ask.context),
+    decisions,
+  };
+}
+
+function structuredDecisionQuestion(review: Pick<ReviewItem, "kind" | "decisions">): string {
+  return review.kind === "input" && review.decisions?.[0]?.id === REQUEST_INPUT_DECISION_ID
+    ? review.decisions[0].question
+    : "";
+}
+
+/**
+ * Submitted context for a structured `request_input` review (`decisions[0].id === "q"`).
+ *
+ * New structured rows (`bodyIsContext === true`) carry submitted context explicitly in `body` and
+ * return it verbatim without stripping a matching leading `decisions[0].question` prefix. Only
+ * legacy rows (`bodyIsContext !== true`), which filed `question` or `question\n\ncontext` in
+ * `body`, strip that matching prefix.
+ */
+export function structuredInputContext(
+  review: Pick<ReviewItem, "kind" | "body" | "decisions" | "bodyIsContext">,
+): string {
+  const decisionQuestion = structuredDecisionQuestion(review);
+  if (!decisionQuestion) return "";
+  if (review.bodyIsContext) return review.body.trim();
+  const body = review.body;
+  if (body === decisionQuestion) return "";
+  const lead = `${decisionQuestion}\n\n`;
+  if (body.startsWith(lead)) return body.slice(lead.length).trim();
+  return body.trim();
+}
+
+/**
+ * Full question + context prose for server consumers (such as Foreman prompts and grant checks),
+ * deriving the question from `decisions[0].question` for structured `request_input` reviews while
+ * preserving `review.body` for open-ended and non-structured reviews.
+ */
+export function inputReviewFullBody(
+  review: Pick<ReviewItem, "kind" | "body" | "decisions" | "bodyIsContext">,
+): string {
+  const decisionQuestion = structuredDecisionQuestion(review);
+  if (decisionQuestion) return inputReviewBody(decisionQuestion, structuredInputContext(review));
+  return review.body;
+}
+
+/**
+ * Body prose an `input` review renders beneath its heading.
+ *
+ * For structured `request_input` reviews, derives the displayed question from the single
+ * authoritative `decisions[0].question` plus any separately carried context (stripping a legacy
+ * duplicate `decisions[0].question` prefix only on legacy rows without `bodyIsContext`).
+ * Suppresses repeating the question when `decisions[0].question === review.title` (already
+ * rendered verbatim in the heading), and keeps `inputReviewBodyText` for open-ended asks.
+ */
+export function inputReviewDisplayBody(
+  review: Pick<ReviewItem, "kind" | "title" | "body" | "decisions" | "bodyIsContext">,
+): string {
+  if (review.kind !== "input") return review.body;
+  const decisionQuestion = structuredDecisionQuestion(review);
+  if (decisionQuestion) {
+    const context = structuredInputContext(review);
+    if (decisionQuestion === review.title) return context;
+    return inputReviewBody(decisionQuestion, context);
+  }
+  return inputReviewBodyText(review.title, review.body);
+}
+
+export interface ResolvedInputReviewQuestion {
+  text: string;
+  /**
+   * False when the original legacy question cannot be recovered unambiguously from `body` and
+   * `text` falls back to a clipped preview (`title` ends with `…`), either because no leading
+   * paragraph prefix matches `title` or because a matching clipped prefix still has remaining
+   * paragraphs that could belong to the question or to separate `context`. Keeping such previews
+   * inert avoids passing a truncated URL destination to `InlineLinks` while Answer now opens the
+   * full question.
+   */
+  linkable: boolean;
+}
+
+const MAX_LEGACY_TITLE_PARAGRAPHS = 64;
+
+/**
+ * Resolve the original question text (and whether it is safe to parse for inline links) for an
+ * Inbox or conversation surface that renders the question without showing the full review body.
+ *
+ * Structured `request_input` reviews keep their single authoritative Markdown question in
+ * `decisions[0].question`; open-ended reviews persist theirs in `review.question`, independent of
+ * the plain-text preview in `review.title` and any separately submitted `context` in `review.body`.
+ * For older persisted records without either source, falls back to the shortest leading paragraph
+ * prefix whose `titleLine` unambiguously matches `review.title` (an unclipped match, or the final
+ * paragraph of `body` with no more paragraphs remaining). Clipped-prefix equality when more
+ * paragraphs remain is ambiguous (later paragraphs may hold either more question text with links
+ * or separately submitted `context`), so it stays an inert clipped preview (`linkable: false`)
+ * while Answer now opens the full question.
+ */
+export function resolveInputReviewQuestion(
+  review: Pick<ReviewItem, "kind" | "title" | "body" | "decisions" | "question">,
+): ResolvedInputReviewQuestion {
+  if (review.kind !== "input") return { text: review.title, linkable: true };
+  const decisionQuestion = structuredDecisionQuestion(review);
+  if (decisionQuestion) return { text: decisionQuestion, linkable: true };
+  if (review.question) return { text: review.question, linkable: true };
+  const trimmedBody = review.body.trim();
+  if (trimmedBody) {
+    const paragraphs = trimmedBody
+      .split(/\r?\n\s*\r?\n/u)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const limit = Math.min(paragraphs.length, MAX_LEGACY_TITLE_PARAGRAPHS);
+    let prefix = "";
+    for (let i = 0; i < limit; i += 1) {
+      const part = paragraphs[i]!;
+      prefix = prefix ? `${prefix}\n\n${part}` : part;
+      const rawTitle = titleLine(prefix);
+      const plainTitle = titleLine(plainLinkText(prefix));
+      if (rawTitle === review.title || plainTitle === review.title) {
+        if (!review.title.endsWith("…") || i === paragraphs.length - 1) {
+          return { text: prefix, linkable: true };
+        }
+        // Clipped-prefix equality with more paragraphs remaining cannot distinguish another
+        // question paragraph from separately submitted context; keep the clipped title inert.
+        break;
+      }
+      if (rawTitle.endsWith("…") && plainTitle.endsWith("…") && !prefix.includes("]")) {
+        break;
+      }
+    }
+  }
+  return { text: review.title, linkable: !review.title.endsWith("…") };
 }
 
 /** Older request_input cards used the same positional IDs before they tracked snoozability. */

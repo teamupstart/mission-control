@@ -2644,7 +2644,7 @@ rl.on("line", (line) => {
       appendTurn("user", "I copied this request line from the terminal.\n\n" + prompt.split("\n").at(-1));
     }
     // The work-start probe needs the native parent chain through its written final.
-    const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe");
+    const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe") || prompt.startsWith("E2E_SPOKEN_REPLY:");
     const userRecord = frame.uuid ? { uuid: frame.uuid } : {};
     if (workProbe) userRecord.parentUuid = null;
     const userId = openTurn?.probeSteer ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
@@ -2660,6 +2660,23 @@ rl.on("line", (line) => {
         if (parallelChecks) finalRecord.parentUuid = appendParallelChecks(userId);
         return text;
       }), { stop_reason: "end_turn" }, finalRecord);
+      return;
+    }
+    if (prompt.startsWith("E2E_SPOKEN_REPLY:")) {
+      const requestId = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt)?.[1];
+      const payloadLine = prompt.slice("E2E_SPOKEN_REPLY:".length).split(/\r?\n/u, 1)[0]?.trim() ?? "{}";
+      const { writtenAnswer, takeaway } = JSON.parse(payloadLine);
+      beginHeldTurn(withMissionMcp(async (request) => {
+        if (!requestId) throw new Error("Missing mission-control request id on E2E_SPOKEN_REPLY prompt");
+        const called = await request("tools/call", {
+          name: "spoken_reply",
+          arguments: { requestId, kind: "work", final: true, writtenAnswer, takeaway, covers: false },
+        });
+        const text = called.result?.content?.[0]?.text ?? "";
+        if (called.result?.isError) throw new Error(text || "spoken_reply failed");
+        const receipt = text.match(/\[mission-control:final receipt=[0-9a-f-]+\]$/u)?.[0];
+        return receipt ? `${writtenAnswer}\n\n${receipt}` : writtenAnswer;
+      }), { stop_reason: "end_turn" }, { parentUuid: userId });
       return;
     }
     if (prompt.startsWith("Show the fixture receipt example")) {

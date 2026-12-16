@@ -1,5 +1,6 @@
 import { isIntentProposalReview } from "@shared/intent.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
+import { inputReviewFullBody } from "@shared/request-input.ts";
 import { activePaneDialog, dialogMarker } from "@shared/session.ts";
 import { canMessage } from "@shared/pane.ts";
 
@@ -98,7 +99,7 @@ export function withOfferedOptions(review: ReviewItem): string {
   if (!decision?.options.length) return review.body;
   const rows = decision.options.map((o) => `- ${o.label}${o.detail ? `: ${o.detail}` : ""}`);
   return [
-    review.body,
+    inputReviewFullBody(review),
     "",
     decision.multiSelect
       ? "The agent offered these options (it will accept more than one):"

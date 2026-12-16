@@ -508,7 +508,9 @@ let checkpointer: WalCheckpointer | undefined;
 //      column existed stay NULL, and no reason is ever inferred for them.
 // 153: remember the spoken answer level for held replies. Existing lines use the brief budget.
 // 154: attempt-scoped, internal serial Local Inspector operations and receipts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 154;
+// 155: preserve original open-ended request_input question (`reviews.question`) and mark
+//      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 155;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6039,6 +6041,8 @@ function migrate(d: DatabaseSync): void {
   // Existing rows may already have a legacy call. New reviews start without one in insertReview.
   addColumn(d, "reviews", "voice_conversion_blocked", "INTEGER NOT NULL DEFAULT 1");
   addColumn(d, "reviews", "meanwhile", "TEXT");
+  addColumn(d, "reviews", "question", "TEXT");
+  addColumn(d, "reviews", "body_is_context", "INTEGER");
   addColumn(d, "reviews", "closed_reason", "TEXT");
 
   // Revised plan forms (`request_plan_decisions` with `revises`). `revises_review_id` names the
@@ -7695,6 +7699,8 @@ interface ReviewRow {
   filed_by_voice_at?: number | null;
   wait_mode?: string | null;
   meanwhile?: string | null;
+  question?: string | null;
+  body_is_context?: number | null;
   closed_reason?: string | null;
   revises_review_id?: string | null;
   revision?: number | null;
@@ -7736,6 +7742,8 @@ function rowToReview(r: ReviewRow): ReviewItem {
     ...(r.filed_by_voice_at != null ? { filedByVoiceAt: r.filed_by_voice_at } : {}),
     ...(r.wait_mode === "message" ? { waitMode: "message" as const } : {}),
     ...(r.meanwhile ? { meanwhile: r.meanwhile } : {}),
+    ...(r.question ? { question: r.question } : {}),
+    ...(r.body_is_context === 1 ? { bodyIsContext: true } : {}),
     ...(closedReason ? { closedReason } : {}),
     // Spread only when both halves are stored, so a form that revises nothing decodes exactly as
     // it always did.
@@ -7797,8 +7805,8 @@ export function insertReview(r: ReviewItem): void {
   openDb()
     .prepare(
       `INSERT INTO reviews (id, session_id, kind, title, body, status, response, decisions, snoozable, workflow_decision_eligible, created_at, resolved_at,
-                            wait_mode, meanwhile, mcp_wait_detached_at, revises_review_id, revision, voice_conversion_blocked, task_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+                            wait_mode, meanwhile, question, body_is_context, mcp_wait_detached_at, revises_review_id, revision, voice_conversion_blocked, task_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
     )
     .run(
       r.id,
@@ -7815,6 +7823,8 @@ export function insertReview(r: ReviewItem): void {
       r.resolvedAt,
       message ? "message" : null,
       r.meanwhile ?? null,
+      r.question ?? null,
+      r.bodyIsContext === true ? 1 : null,
       message ? r.createdAt : null,
       r.revision?.previousId ?? null,
       r.revision?.number ?? null,

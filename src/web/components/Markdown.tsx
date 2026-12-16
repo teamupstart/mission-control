@@ -104,8 +104,12 @@ function WorkspaceAnchor({
         rel={external ? "noreferrer noopener" : undefined}
         onClick={(event) => {
           if (marked) event.preventDefault();
+          if (!href) {
+            event.preventDefault();
+            return;
+          }
           // A web link leaves in a new tab whatever the handler would say; it is never a file.
-          if (!href || external) return;
+          if (external) return;
           const probe = claimed || handler.current(href, true);
           if (probe === true) {
             if (handler.current(href) === true) event.preventDefault();
@@ -325,6 +329,9 @@ function MarkdownBody({
             href={href}
             target={isWebLink(href) ? "_blank" : undefined}
             rel={isWebLink(href) ? "noreferrer noopener" : undefined}
+            onClick={(event) => {
+              if (!href) event.preventDefault();
+            }}
           >
             {children}
           </a>

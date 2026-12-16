@@ -3,6 +3,8 @@ import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { selectedOptions } from "@shared/review-item.ts";
 import { ChatGlyph } from "./PlanDecisions.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { InlineLinks, ReviewTitleText } from "./InlineLinks.tsx";
+import { plainLinkText } from "@shared/inbox-links.ts";
 import { answeredDecisions, reviewAnswerVerb } from "../lib/reviews.ts";
 
 /**
@@ -50,7 +52,7 @@ export function ReviewAnswerCard({
       <div className="review-answer-head">
         <span className="review-answer-who">{reviewAnswerVerb(review)}</span>
         <span className="review-answer-title" id={titleId}>
-          {review.title}
+          <ReviewTitleText review={review} preferOriginalQuestion={answered.length === 0} />
         </span>
         <ConversationTimestamp at={review.resolvedAt ?? review.createdAt} className="turn-time" />
       </div>
@@ -219,7 +221,7 @@ function AnsweredDecision({
     <div className="review-answer-decision">
       {!labelledBy && (
         <p className="review-answer-q" id={questionId}>
-          {decision.question}
+          <InlineLinks text={decision.question} />
         </p>
       )}
       <ul className="review-answer-options" aria-labelledby={labelledBy ?? questionId}>
@@ -229,17 +231,17 @@ function AnsweredDecision({
             <li
               key={o.id}
               className={`review-answer-option${picked ? " is-picked" : ""}`}
-              aria-label={`${picked ? "Chosen" : "Not chosen"}: ${o.label}`}
+              aria-label={`${picked ? "Chosen" : "Not chosen"}: ${plainLinkText(o.label)}`}
             >
               <span className="review-answer-mark" aria-hidden="true">
                 {picked ? "●" : "○"}
               </span>
               <span className="review-answer-option-body">
                 <span className="review-answer-option-label">
-                  {o.label}
+                  <InlineLinks text={o.label} />
                   {o.recommended && <span className="decision-rec"> · recommended</span>}
                 </span>
-                {o.detail && <span className="decision-option-detail">{o.detail}</span>}
+                {o.detail && <span className="decision-option-detail"><InlineLinks text={o.detail} /></span>}
               </span>
             </li>
           );

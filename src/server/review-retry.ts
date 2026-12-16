@@ -1,4 +1,5 @@
 import type { ReviewItem } from "@shared/types.ts";
+import { REQUEST_INPUT_DECISION_ID, structuredInputContext } from "@shared/request-input.ts";
 
 /**
  * Is `newer` the same decision as `older`, asked again in different words?
@@ -450,8 +451,11 @@ function editedQuestion(older: ReviewItem, newer: ReviewItem): boolean {
   return editedInOnePlace(before, after) || onlySmallEdits(before, after);
 }
 
-/** The context beneath the question: the body after its leading paragraph (`inputReviewBody`). */
+/** The context beneath the question: separate context for structured asks, or the body after its leading paragraph. */
 function contextWords(review: ReviewItem): string[] {
+  if (review.kind === "input" && review.decisions?.[0]?.id === REQUEST_INPUT_DECISION_ID) {
+    return tokens(structuredInputContext(review));
+  }
   const body = review.body;
   const question = review.decisions?.[0]?.question;
   const context = question !== undefined && body.startsWith(question)

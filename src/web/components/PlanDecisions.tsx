@@ -11,6 +11,8 @@ import { CHAT_ABOUT_IT, formatResponse } from "@shared/review-item.ts";
 import { isAnswered } from "../lib/reviews.ts";
 import { ForemanPickMark } from "./ForemanRecommendation.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { InlineLinks } from "./InlineLinks.tsx";
+import { plainLinkText } from "@shared/inbox-links.ts";
 import { readReviewDraft, type DecisionAnswer as Answer, type DecisionAnswers as Answers } from "../lib/review-drafts.ts";
 
 export interface PlanVoiceSubmission { submitId: string; claim: string; work?: Promise<void> }
@@ -264,7 +266,7 @@ export function DecisionForm({
         <fieldset
           key={d.id}
           className={planAddress && marked && position === missing ? "decision pd-missing" : "decision"}
-          aria-label={hideQuestions ? d.question : undefined}
+          aria-label={hideQuestions ? plainLinkText(d.question) : undefined}
           data-voice-unsure={unsure?.some(id => id === decisionField(d) || id === decisionField(d, "other") || id === decisionField(d, "note")) || undefined}
         >
           {!hideQuestions && (
@@ -272,7 +274,7 @@ export function DecisionForm({
               {planAddress && <span className={`pd-ord${marked && position === missing ? " is-missing" : get(d.id).voice ? " is-voice" : ""}`}>
                 {get(d.id).voice && <VoiceIcon name="mic" />}{ordinal(position + 1)}
               </span>}
-              {d.question}
+              <InlineLinks text={d.question} />
             </legend>
           )}
           {d.options.map((o, index) => {
@@ -301,10 +303,10 @@ export function DecisionForm({
               {voiceLetters && <span className="av-key">{optionLetter(index)}</span>}
               <span className="decision-option-body">
                 <span className="decision-option-label">
-                  {o.label}
+                  <InlineLinks text={o.label} />
                   {o.recommended && <span className="decision-rec"> · recommended</span>}
                 </span>
-                {o.detail && <span className="decision-option-detail">{o.detail}</span>}
+                {o.detail && <span className="decision-option-detail"><InlineLinks text={o.detail} /></span>}
               </span>
               {foremanPick && <ForemanPickMark />}
             </label>
@@ -338,7 +340,7 @@ export function DecisionForm({
           {d.allowOther && (
             <input
               className={`decision-other${voicePending ? (get(d.id).other ? " av-picked" : " av-dim") : ""}`}
-              aria-label={`Other answer or context: ${d.question}`}
+              aria-label={`Other answer or context: ${plainLinkText(d.question)}`}
               placeholder="Other answer, or add context…"
               value={get(d.id).other}
               onChange={(e) => setText(d.id, "other", e.target.value)}
@@ -348,7 +350,7 @@ export function DecisionForm({
           {allowNote && (
             <textarea
               className="decision-note"
-              aria-label={`Note to the agent: ${d.question}`}
+              aria-label={`Note to the agent: ${plainLinkText(d.question)}`}
               placeholder="Optional note to the agent…"
               rows={3}
               value={get(d.id).note}

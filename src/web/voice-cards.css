@@ -433,7 +433,16 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
   right: var(--vt-beside-right);
   transform: none;
   max-width: var(--vt-beside-max-width);
-  padding: 8px 10px;
+  gap: 3px;
+  padding: 6px 10px;
+}
+[data-voice-transcript-host="true"] > .voice-transcript[data-vt-beside-stack="true"] strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-voice-transcript-host="true"] > .voice-transcript[data-vt-beside-stack="true"] strong::before {
+  margin-right: 5px;
 }
 /* A settled resend receipt: the words went out again, on a resend command. */
 .vc-tag { margin-left: 6px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); font: 500 10.5px var(--sans); letter-spacing: .02em; }

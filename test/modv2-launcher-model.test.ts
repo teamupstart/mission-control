@@ -11,7 +11,6 @@ import {
   takesPromptText,
   type LauncherEvent,
   type LauncherState,
-  type TaskProposal,
 } from "../src/modv2/hooks/launcher-model.ts";
 
 const ROWS = launcherMenuRows();
@@ -30,7 +29,6 @@ function run(state: LauncherState, ...events: LauncherEvent[]) {
 }
 
 const MENU: LauncherState = { phase: "menu", highlight: 0 };
-const PROPOSAL: TaskProposal = { kind: "bugfix", repo: null, afterWork: null, when: "now", title: "Fix flaky retry test", words: "the retry test flakes", context: "poller.ts" };
 
 test("the menu is awaited only on a fresh start, and shows only when the daemon offers it", () => {
   assert.deepEqual(initialState(false), HIDDEN);
@@ -60,11 +58,6 @@ test("the first highlighted row is the first kind; Just chat closes the menu, a 
   assert.deepEqual(run(MENU, { type: "pick", row: row("kind", "scout"), index: 3 }).state, {
     phase: "steps", flow: { kind: "scout", at: "loading", facts: null, filter: "", from: 3 },
   });
-});
-
-test("a tool filing's receipt goes to Claude (the tool answers it) and a toast, not the conversation", () => {
-  const done = run(HIDDEN, { type: "toolFiling", task: PROPOSAL }, { type: "filed", line: "Started" });
-  assert.deepEqual(done, { state: HIDDEN, effects: [{ type: "toast", text: "Started" }] });
 });
 
 test("/mission-dispatch opens the menu at any point in the session, not only on a fresh start", () => {
@@ -129,35 +122,11 @@ test("a launcher summoned past the preview flag carries that on its task, and a 
   assert.equal(next.phase === "steps" && next.flow.skipsLauncherFlag, undefined);
 });
 
-const TOOL_TASK: TaskProposal = { ...PROPOSAL };
-
-test("a confirmed tool call goes straight to filing, and the wiring files it", () => {
-  const { state } = run(MENU, { type: "toolFiling", task: TOOL_TASK });
-  assert.deepEqual(state, { phase: "filing", origin: "tool", task: TOOL_TASK, words: "the retry test flakes" });
-});
-
-test("filing reports progress, and a tool filing's receipt is only a toast", () => {
-  const filing = run(MENU, { type: "toolFiling", task: TOOL_TASK }).state;
-  assert.deepEqual(run(filing, { type: "progress", line: "Starting" }).state, { ...filing, progress: "Starting" });
-  const done = run(filing, { type: "filed", line: "Started: Fix" });
-  assert.deepEqual(done.state, HIDDEN);
-  assert.deepEqual(done.effects, [{ type: "toast", text: "Started: Fix" }]);
-});
-
-test("a tool filing's refusal leaves nothing behind and drops a kept draft", () => {
-  const filing = run(MENU, { type: "toolFiling", task: TOOL_TASK }).state;
-  const refused = run(filing, { type: "refused", line: "no", draftId: "d1" });
-  assert.deepEqual(refused.state, HIDDEN);
-  assert.deepEqual(refused.effects, [{ type: "dropDraft", draftId: "d1" }]);
-});
-
-test("a task being shaped or filed holds the keys, and a tool call or /mission-dispatch leaves it alone", () => {
-  const filing = run(MENU, { type: "toolFiling", task: TOOL_TASK }).state;
-  assert.equal(chipOwnsKeys(filing), true);
+test("a task being shaped or started holds the keys, and /mission-dispatch leaves it alone", () => {
+  const steps = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }).state;
+  assert.equal(chipOwnsKeys(steps), true);
   assert.equal(chipOwnsKeys(MENU), false);
-  assert.deepEqual(run(filing, { type: "toolFiling", task: TOOL_TASK }).state, filing);
-  assert.deepEqual(run(filing, { type: "summon" }).state, filing);
-  assert.deepEqual(decideKey(filing, { key: "return" }, ROWS), { event: null, take: true });
+  assert.deepEqual(run(steps, { type: "summon" }).state, steps);
 });
 
 test("arrow keys move the highlight, wrapping, and Esc on the menu is plain chat", () => {

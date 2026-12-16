@@ -99,7 +99,9 @@ test("a window whose repo reads all fail says the index is unavailable, not that
   try {
     const dialog = await openDispatch(dashboard);
     await expect(dialog.getByText("workspace index unavailable - type a path")).toBeVisible();
-    await expect(dialog.getByText(/repos? found - type to filter/)).toHaveCount(0);
+    await expect(dialog.getByText(/repos? found/)).toHaveCount(0);
+    // Nor the empty index's note: an index that could not be read is not one with nothing in it.
+    await expect(dialog.getByText("No repositories on this machine yet.")).toHaveCount(0);
     await expect(dialog.getByText("indexing workspace…")).toHaveCount(0);
     await shoot(dashboard, "reads-failed-index-unavailable");
   } finally {
@@ -255,7 +257,8 @@ test.describe("with the indexed directories editable in Settings", () => {
     await expect(dashboard.getByRole("option", { name: /demo-repo/ })).toHaveCount(0);
     await expect(list.getByRole("option", { name: /second-repo/ })).toHaveCount(0);
     // It asked again, and the index now holds nothing.
-    await expect(dialog.getByText("0 repos found - type to filter")).toBeVisible();
+    await expect(dialog.getByText("0 repos found", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("No repositories on this machine yet.")).toBeVisible();
     await shoot(dashboard, "open-form-dropped-removed-directory");
   });
 
@@ -368,7 +371,7 @@ test.describe("with the indexed directories editable in Settings", () => {
       await failed;
       await dashboard.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await expect(dialog.getByText("indexing workspace…")).toBeVisible();
-      await expect(dialog.getByText("0 repos found - type to filter")).toHaveCount(0);
+      await expect(dialog.getByText("0 repos found", { exact: true })).toHaveCount(0);
       await shoot(dashboard, "stale-read-keeps-indexing");
 
       holdAll = false;

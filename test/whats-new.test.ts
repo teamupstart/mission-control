@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { after, test } from "node:test";
 import { WHATS_NEW_CARDS } from "../src/server/whats-new-registry.ts";
 import { releasedCards } from "../src/server/whats-new-release.ts";
@@ -6,13 +8,17 @@ import { freshUiConfigSeed, readUiConfigSeed } from "../src/server/ui-config-see
 import { parseReleaseVersion } from "../src/shared/update.ts";
 import { FEATURE_FLAGS, TRUSTED_FOLDERS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
-import { availableCardCategory, cardEnabled, type WhatsNewCard } from "../src/shared/whats-new.ts";
+import { availableCardCategory, cardEnabled, WhatsNewAckAllSchema, type WhatsNewCard } from "../src/shared/whats-new.ts";
 import { VOICE_CONVERSATION_FLAG } from "../src/shared/voice.ts";
+import { withOverlayHost } from "./helpers/overlay-host.ts";
+import { WhatsNew } from "../src/web/components/WhatsNew.tsx";
 import { tempDir } from "./temp-root.mjs";
 
 process.env.MISSION_HOME = tempDir("mission-whats-new-");
 const { closeDb, setAppConfig } = await import("../src/server/db.ts");
 const { getUiConfig, setUiConfig, uiConfigView } = await import("../src/server/ui-config.ts");
+const { acknowledgeCards } = await import("../src/server/whats-new.ts");
+const { RELEASED_CARDS } = await import("../src/server/whats-new-release.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { UiConfigPatchSchema, UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
 after(closeDb);
@@ -121,4 +127,94 @@ test("malformed seed history keeps first-run defaults and preserves any valid se
     setUiConfig({ whatsNewSeen: ["new"] });
     assert.deepEqual(getUiConfig().whatsNewSeen, [...expected, "new"]);
   }
+});
+
+test("acknowledgeCards validates schema and marks only supplied released cards seen atomically", () => {
+  assert.equal(WhatsNewAckAllSchema.safeParse({}).success, false);
+  assert.equal(WhatsNewAckAllSchema.safeParse({ ids: [] }).success, false);
+  assert.equal(WhatsNewAckAllSchema.safeParse({ ids: [""] }).success, false);
+  assert.equal(WhatsNewAckAllSchema.safeParse({ ids: ["a", "b"] }).success, true);
+
+  assert.equal(acknowledgeCards([]), null);
+  assert.equal(acknowledgeCards(["nonexistent-card"]), null);
+
+  if (RELEASED_CARDS.length >= 2) {
+    const firstTwo = RELEASED_CARDS.slice(0, 2).map((card) => card.id);
+    const untouched = RELEASED_CARDS.slice(2).map((card) => card.id);
+    setAppConfig(APP_CONFIG_ENTRIES.ui, freshUiConfigSeed([]));
+    assert.deepEqual(acknowledgeCards([firstTwo[0]!, firstTwo[1]!, firstTwo[0]!]), firstTwo);
+    assert.deepEqual(getUiConfig(false).whatsNewSeen, firstTwo);
+    for (const id of untouched) {
+      assert.ok(!getUiConfig(false).whatsNewSeen?.includes(id), `${id} should remain unseen`);
+    }
+    // Rejecting an unknown id leaves seen history unchanged.
+    assert.equal(acknowledgeCards([firstTwo[0]!, "unknown-id"]), null);
+    assert.deepEqual(getUiConfig(false).whatsNewSeen, firstTwo);
+  }
+});
+
+test("WhatsNew renders a centered Tactile Deck modal showing only the top card and deck depth cues", () => {
+  const renderDeck = (cards: WhatsNewCard[]) => renderToStaticMarkup(
+    withOverlayHost(
+      createElement(WhatsNew, {
+        cards,
+        shortcutsReady: true,
+        canOpenShortcut: () => true,
+        onAcknowledged: () => {},
+        onAcknowledgedAll: () => {},
+      }),
+    ),
+  );
+
+  const sampleCards: WhatsNewCard[] = [
+    {
+      id: "first",
+      introducedIn: "2.6.0",
+      title: "First announcement",
+      body: "First card details.",
+      illustration: "review",
+      action: { label: "Open Setup", target: "settings/setup" },
+    },
+    {
+      id: "second",
+      introducedIn: "2.6.0",
+      title: "Second announcement",
+      body: "Second card details.",
+      illustration: "setup",
+    },
+    {
+      id: "third",
+      introducedIn: "2.6.0",
+      title: "Third announcement",
+      body: "Third card details.",
+    },
+  ];
+
+  // Three cards: top card only, two peeking deck layers, progress rail, and Dismiss all (3).
+  const threeHtml = renderDeck(sampleCards);
+  assert.ok(threeHtml.includes('role="dialog"'));
+  assert.ok(threeHtml.includes('aria-modal="true"'));
+  assert.ok(threeHtml.includes('aria-label="What&#x27;s new"'));
+  assert.ok(threeHtml.includes('aria-label="First announcement"'));
+  assert.ok(!threeHtml.includes("Second announcement"));
+  assert.ok(!threeHtml.includes("Third announcement"));
+  assert.ok(threeHtml.includes("whats-new-deck-layer depth-1"));
+  assert.ok(threeHtml.includes("whats-new-deck-layer depth-2"));
+  assert.ok(threeHtml.includes("1 of 3"));
+  assert.ok(threeHtml.includes("Dismiss all (3)"));
+  assert.ok(threeHtml.includes("Open Setup"));
+
+  // Two cards: only depth-1 peeking layer and Dismiss all (2).
+  const twoHtml = renderDeck(sampleCards.slice(0, 2));
+  assert.ok(twoHtml.includes("whats-new-deck-layer depth-1"));
+  assert.ok(!twoHtml.includes("whats-new-deck-layer depth-2"));
+  assert.ok(twoHtml.includes("1 of 2"));
+  assert.ok(twoHtml.includes("Dismiss all (2)"));
+
+  // Single card: no peeking layers, no progress rail, no Dismiss all.
+  const oneHtml = renderDeck(sampleCards.slice(0, 1));
+  assert.ok(!oneHtml.includes("whats-new-deck-layer"));
+  assert.ok(!oneHtml.includes("whats-new-progress-rail"));
+  assert.ok(!oneHtml.includes("Dismiss all"));
+  assert.ok(oneHtml.includes("First announcement"));
 });

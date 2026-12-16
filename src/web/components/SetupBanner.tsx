@@ -1,7 +1,22 @@
 import { useState } from "react";
-import type { SetupChecksView } from "@shared/setup-catalog.ts";
+import { setupRowAnchor, type SetupBannerView, type SetupChecksView } from "@shared/setup-catalog.ts";
 
+import { missionRouteHash } from "../workflows/useWorkflowRoute.ts";
 import { Tooltip } from "./Tooltip.tsx";
+
+/**
+ * Where **Open Setup** goes: straight to the first required row that needs attention, which the
+ * settings jump selects the family for, scrolls to and flashes; or to Setup itself when no
+ * row does (the first-launch reminder with nothing broken). Without the anchor, Setup opened
+ * on whichever family came first, and a first run with only its repository row missing
+ * landed beside that row rather than on it.
+ */
+export function setupBannerHref(banner: SetupBannerView): string {
+  const first = banner.attentionRowIds[0];
+  return missionRouteHash(first
+    ? { page: "settings", category: "setup", anchor: setupRowAnchor(first) }
+    : { page: "settings", category: "setup" });
+}
 
 export function SetupBanner({
   view,
@@ -50,8 +65,8 @@ function VisibleSetupBanner({
         {error && <p className="settings-error" role="alert">{error}</p>}
       </div>
       <div className="app-banner-actions">
-        <Tooltip label="Open the machine Setup panel">
-          <a className="btn btn-primary" href="#/settings/setup">Open Setup</a>
+        <Tooltip label={view.banner.attentionRowIds.length > 0 ? "Open the machine Setup panel at the first check that needs attention" : "Open the machine Setup panel"}>
+          <a className="btn btn-primary" href={setupBannerHref(view.banner)}>Open Setup</a>
         </Tooltip>
         <Tooltip label="Dismiss setup reminder">
           <button

@@ -38,11 +38,9 @@ test("postRun hands the host the guard that stops a run for a session that ended
   assert.equal("guard" in (sent[1]?.init ?? {}), false);
 });
 
-test("postRun defaults a malformed answer to an empty title and not shelved", async () => {
-  const r = await postRun(host({ status: 200, text: JSON.stringify({ task: { title: 7 }, shelved: "yes" }) }), body);
-  assert.deepEqual(r, { kind: "ok", value: { title: "", shelved: false, taskId: "" } });
-  const bare = await postRun(host({ status: 200, text: "{}" }), body);
-  assert.deepEqual(bare, { kind: "ok", value: { title: "", shelved: false, taskId: "" } });
+test("postRun defaults a malformed title and shelved flag, and keeps the task id it needs", async () => {
+  const r = await postRun(host({ status: 200, text: JSON.stringify({ task: { id: "t1", title: 7 }, shelved: "yes" }) }), body);
+  assert.deepEqual(r, { kind: "ok", value: { title: "", shelved: false, taskId: "t1" } });
 });
 
 test("postRun carries the daemon's sentence, code and fix on a refusal", async () => {
@@ -62,4 +60,11 @@ test("fetchRunProgress reads the launch with the shared decoder, and drops an ou
   assert.deepEqual(refused, { kind: "ok", value: { outcome: "refused", title: "T", reason: "no worktree" } }, "a call sign that is not text is ignored");
   const unknown = await fetchRunProgress(host({ status: 200, text: JSON.stringify({ outcome: "paused", task: {} }) }), "t1");
   assert.equal(unknown.kind, "error");
+});
+
+test("postRun rejects a receipt with no task id, so a launch is never announced for a task nobody can read", async () => {
+  for (const text of ["{}", JSON.stringify({ task: { title: "Fix it" } }), JSON.stringify({ task: { id: "", title: "Fix it" } })]) {
+    const r = await postRun(host({ status: 200, text }), body);
+    assert.notEqual(r.kind, "ok", text);
+  }
 });

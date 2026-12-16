@@ -1581,3 +1581,76 @@ test("a later registration saying the launcher is off does not close the Task ty
   expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
   await ui.unmount();
 });
+
+test("a second launch adds its own notice: the first launch's failure stays until it is dismissed", async ($, on) => {
+  const { clock, prompt } = world(on);
+  solo();
+  answers.status = { status: 200, body: { outcome: "refused", taskStatus: "failed", reason: "the worktree could not be created", task: { id: "t1", title: "Fix flaky retry test", callSign: "Nova" } } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  answers.status = { status: 200, body: { ...RUNNING, task: { id: "t2", title: "Second task", callSign: "Vega" } } };
+  await $.command.run(DISPATCH("bugfix another thing"));
+  await clock.settle();
+  await send($, prompt, "another description");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Nova did not start: the worktree could not be created/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Vega is running · Fix a bug · mission-control/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("Save to the backlog over a collapsed paste waits for the submission that expands it, and files nothing now", async ($, on) => {
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" });
+  solo();
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  prompt.text = "[Pasted text #1 +40 lines]";
+  await ui.press({ key: "step:backlog" });
+  await clock.settle();
+  expect(runPosts(seen)).toHaveLength(0);
+  expect(seen.toasts).toContain("The pasted text is saved to the backlog when you press Enter.");
+  await ui.unmount();
+});
+
+test("a run request the daemon never answered says the task may already exist, and a plain refusal does not", async ($, on) => {
+  const { clock, prompt } = world(on);
+  solo();
+  answers.run = { status: 502, body: { error: "bad gateway" } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /may already have been created: check the backlog or `mctl ls`/ })).toBeDefined();
+  answers.run = { status: 400, body: { error: "\"opus-9\" is not a Claude Code model", code: "invalid" } };
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /may already have been created/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a launch still starting when the wait ends is named in a notice, not left without a word", async ($, on) => {
+  const { clock, prompt } = world(on);
+  solo();
+  answers.status = { status: 200, body: { outcome: "starting", taskStatus: "dispatching", step: "launch", task: { id: "t1", title: "Fix flaky retry test" } } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  await clock.advance(125_000);
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Fix flaky retry test is still starting. Check it with `mctl ls`/ })).toBeDefined();
+  await ui.unmount();
+});

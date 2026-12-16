@@ -269,10 +269,11 @@ export function postRun(host: Fetcher, body: RunRequest, guard?: () => boolean):
   return call(host, "/dispatch/run", { method: "POST", body, ...(guard ? { guard } : {}) }, (v) => {
     if (v === null || typeof v !== "object") return null;
     const answer = v as { task?: { id?: unknown; title?: unknown; callSign?: unknown }; shelved?: unknown };
+    if (typeof answer.task?.id !== "string" || answer.task.id === "") return null;
     return {
-      title: typeof answer.task?.title === "string" ? answer.task.title : "",
+      title: typeof answer.task.title === "string" ? answer.task.title : "",
       shelved: answer.shelved === true,
-      taskId: typeof answer.task?.id === "string" ? answer.task.id : "",
+      taskId: answer.task.id,
       ...(typeof answer.task?.callSign === "string" && answer.task.callSign !== "" ? { callSign: answer.task.callSign } : {}),
     };
   });

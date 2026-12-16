@@ -6,7 +6,7 @@ import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
 import { fetchLauncherChoices, fetchLauncherRepos, fetchRunProgress, fetchWorkerLaunchContext, postLauncherTrust, postRun, type DaemonResult, type RunReceipt } from "../../mod/client.ts";
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
-import { NO_REPOS_LINE, failedNotice, liveFailedLine, runningNotice, savedLine, savingLine, startedLine, startingLine, trustedLine } from "@shared/launcher-wording.ts";
+import { NO_REPOS_LINE, MAY_HAVE_LANDED, failedNotice, liveFailedLine, runningNotice, savedLine, savingLine, startedLine, startingLine, stillStartingNotice, trustedLine } from "@shared/launcher-wording.ts";
 import { drawNotice, drawSteps } from "./launcher-steps-draw.ts";
 import { afterWorkNeedsLive, concernedStep, needsLiveAsk, repoChosen, runRequest, type StepFlow, type StepId } from "./launcher-steps.ts";
 import { readLaunchContextNow, recordWorkerSession } from "./launch-band.ts";
@@ -100,24 +100,24 @@ registerConfirmTarget("task", () => {
   pending = null;
 });
 let waitTimer: { cancel: () => void } | null = null;
-/** The status notice in the band: the session is running, or its launch failed. A click or Dismiss takes it off. */
-let notice: string | null = null;
-let noticeTimer: { cancel: () => void } | null = null;
+/** The status notices in the band: a session is running, or a launch failed. Each has its own timer; a click or Dismiss takes one off. */
+interface Notice { id: number; text: string; timer: { cancel: () => void } }
+let notices: Notice[] = [];
+let noticeId = 0;
 /** How long an unattended notice stays before it leaves by itself. */
 const NOTICE_MS = 30_000;
 
+/** A later launch adds its own notice: it never replaces one that has not been read or has not yet expired. */
 function showNotice($: EngineInterface, text: string): void {
-  noticeTimer?.cancel();
-  notice = text;
+  const id = ++noticeId;
   const mine = generation;
-  noticeTimer = $.clock.after(NOTICE_MS, () => { if (mine === generation) void dismissNotice($); });
+  notices.push({ id, text, timer: $.clock.after(NOTICE_MS, () => { if (mine === generation) void dismissNotice($, id); }) });
   void redraw($);
 }
 
-async function dismissNotice($: EngineInterface): Promise<void> {
-  noticeTimer?.cancel();
-  noticeTimer = null;
-  notice = null;
+async function dismissNotice($: EngineInterface, id: number): Promise<void> {
+  notices.find((n) => n.id === id)?.timer.cancel();
+  notices = notices.filter((n) => n.id !== id);
   await redraw($);
 }
 
@@ -152,9 +152,8 @@ export async function startLauncher($: EngineInterface, next: LauncherWiring, fr
 export async function stopLauncher($: EngineInterface): Promise<void> {
   if (wiring) await launcherEvent($, { type: "ended" });
   generation += 1;
-  noticeTimer?.cancel();
-  noticeTimer = null;
-  notice = null;
+  for (const n of notices) n.timer.cancel();
+  notices = [];
   waitTimer?.cancel();
   waitTimer = null;
   wiring = null;
@@ -314,7 +313,7 @@ async function runInBackground($: EngineInterface, flow: StepFlow, words: string
     return;
   }
   const { fetcher, session } = wiring;
-  const refuse = (line: string, step: StepId): Promise<void> => launcherEvent($, { type: "refused", line, step });
+  const refuse = (line: string, step: StepId): Promise<void> => launcherEvent($, { type: "refused", line, step, ...(step === "afterWork" ? { pinned: true as const } : {}) });
   const trust = (body: TrustBody): Promise<DaemonResult<{ liveEnabled: boolean }>> => postLauncherTrust(fetcher, body, () => mine === generation).catch(down);
 
   if (resume === "live") {
@@ -360,7 +359,9 @@ async function runInBackground($: EngineInterface, flow: StepFlow, words: string
     if (!answer.value.shelved && answer.value.taskId !== "") void announceRunning($, answer.value, title, flow.kind, repo.name, mine);
     return;
   }
-  const line = reasonOf(answer);
+  // No answer (or a server error) does not mean no task: the daemon may have created it and lost the reply.
+  const unanswered = answer.kind !== "error" || answer.status >= 500;
+  const line = unanswered ? `${reasonOf(answer)} ${MAY_HAVE_LANDED}` : reasonOf(answer);
   await launcherEvent($, { type: "refused", line, step: answer.kind === "error" ? concernedStep({ message: line, ...(answer.fix === undefined ? {} : { fix: answer.fix }) }) : "prompt" });
 }
 
@@ -385,6 +386,8 @@ async function announceRunning($: EngineInterface, receipt: RunReceipt, title: s
     }
     await pause($, RUNNING_POLL_MS);
   }
+  // Still starting after the wait: say so, rather than leave the launch with no word at all.
+  showNotice($, stillStartingNotice(receipt.callSign || title));
 }
 
 /**
@@ -443,6 +446,12 @@ async function saveToBacklog($: EngineInterface): Promise<void> {
   const box = await $.prompt.read().catch(() => null);
   const words = box?.text ?? "";
   if (hasImageChip(words)) return;
+  // A collapsed paste is only expanded by the submission, so this remembers the intent as ctrl+q does and the next Enter saves it.
+  if (!takesPromptText(words) && words.trim() !== prefilled && !isSlashCommand(words)) {
+    backlogIntent = true;
+    $.ui.toast(PASTE_BACKLOG);
+    return;
+  }
   await launcherEvent($, { type: "submitSteps", when: "backlog", words, composer: words });
 }
 
@@ -460,10 +469,11 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
   } else if (state.phase === "filing") {
     launcher = drawChip(ui, state, repoName) as RenderElement;
   }
-  if (notice === null) return launcher;
-  // The notice stays visible beside a launcher opened while the task was starting, so its 30 s are all seen.
-  const shown = drawNotice(ui, notice, () => void dismissNotice($)) as RenderElement;
-  return launcher === null ? shown : ui.Box({ key: "launcher:with-notice", flexDirection: "column", children: [shown, launcher] }) as RenderElement;
+  if (notices.length === 0) return launcher;
+  // Notices stay visible beside a launcher opened while a task was starting, so their 30 s are all seen.
+  const shown = notices.map((n, index) => drawNotice(ui, n.text, () => void dismissNotice($, n.id), index === 0 ? "launcher:notice" : `launcher:notice:${n.id}`) as RenderElement);
+  if (launcher === null && shown.length === 1) return shown[0] ?? null;
+  return ui.Box({ key: "launcher:with-notice", flexDirection: "column", children: launcher === null ? shown : [...shown, launcher] }) as RenderElement;
 }
 
 /** Whether the launcher takes a key pressed at the prompt. Answers within the engine's 50 ms. */

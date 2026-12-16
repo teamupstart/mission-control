@@ -209,12 +209,13 @@ export const NOTICE_DISMISS = "Dismiss";
  * A status notice in the band (the session is running, or its launch failed): the whole line is one
  * Dismiss button, so a click anywhere on it takes it off and Tab reaches it once.
  */
-export function drawNotice(ui: LauncherElements, text: string, onDismiss: () => void): unknown {
+/** `key` is the first notice's; a later one in the band is given its own so each keeps its own Dismiss. */
+export function drawNotice(ui: LauncherElements, text: string, onDismiss: () => void, key = "launcher:notice"): unknown {
   // One Button holds the whole line: a press anywhere on it dismisses, and it is the notice's only tab stop.
-  return ui.Box({ key: "launcher:notice", flexDirection: "row", flexWrap: "wrap", paddingX: 1, children: [
-    ui.Button({ key: "launcher:notice:dismiss", label: NOTICE_DISMISS, plain: true, onPress: onDismiss, children: [
-      ui.Text({ key: "launcher:notice:line", children: `● ${text}` }),
-      ui.Text({ key: "launcher:notice:dismiss:label", dimColor: true, children: `  [${NOTICE_DISMISS}]` }),
+  return ui.Box({ key, flexDirection: "row", flexWrap: "wrap", paddingX: 1, children: [
+    ui.Button({ key: `${key}:dismiss`, label: NOTICE_DISMISS, plain: true, onPress: onDismiss, children: [
+      ui.Text({ key: `${key}:line`, children: `● ${text}` }),
+      ui.Text({ key: `${key}:dismiss:label`, dimColor: true, children: `  [${NOTICE_DISMISS}]` }),
     ] }),
   ] });
 }

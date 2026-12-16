@@ -113,7 +113,7 @@ export type LauncherEvent =
    * The daemon refused; `line` is its sentence, shown as written. `draftId` is a draft it kept for the
    * retry. `repo` says the refusal is about the repository, which opens Task details on it.
    */
-  | { type: "refused"; line: string; draftId?: string; repo?: true; step?: StepId }
+  | { type: "refused"; line: string; draftId?: string; repo?: true; step?: StepId; /** Land on `step` even when it is skipped for a single choice: the line is about that choice (Live delivery that would not turn on). */ pinned?: true }
   /** A key or a daemon answer for the step launcher; `draft` is the box's text, which Esc past the first step leaves in place. */
   | { type: "flow"; event: StepEvent; draft?: string }
   /**
@@ -276,7 +276,7 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
     case "refused": {
       if (state.phase === "running") {
         // The daemon's sentence, on the step it concerns, with the prompt text back in the box.
-        const at = event.step === undefined ? "prompt" : landingStep(state.flow, event.step);
+        const at = event.step === undefined ? "prompt" : event.pinned ? event.step : landingStep(state.flow, event.step);
         return { state: { phase: "steps", flow: { ...state.flow, at, filter: "", error: event.line } }, effects: [{ type: "fillPrompt", text: state.words }] };
       }
       // Claude tells the person a tool filing's refusal, which the tool answers; a kept draft is dropped.

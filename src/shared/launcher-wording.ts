@@ -77,6 +77,9 @@ export const liveFailedLine = (reason: string): string => `Live delivery was not
 /** The final notice once the session is confirmed running. A call sign names it, else its title. */
 export const runningNotice = (name: string, kind: TaskKind, repo: string): string => `${name} is running · ${launcherKindLabel(kind)} · ${repo}`;
 /** The notice for a launch that failed after the task was created, with the daemon's reason as it gave it. */
+export const stillStartingNotice = (name: string): string => `${name} is still starting. Check it with \`mctl ls\`.`;
+/** Added to a refusal when the daemon never answered: the task may exist already, so Enter again could file it twice. */
+export const MAY_HAVE_LANDED = "The task may already have been created: check the backlog or `mctl ls` before pressing Enter again.";
 export const failedNotice = (name: string, reason: string): string => `${name} did not start: ${reason}`;
 
 /* ------------------------------------------------------------------ `mctl run`'s receipts, in the same voice */

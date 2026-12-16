@@ -527,3 +527,13 @@ test("going back from the Live question lands on After work even when it has one
   assert.equal(back.state.phase === "steps" && back.state.flow.at, "afterWork");
   assert.deepEqual(back.effects, [{ type: "fillPrompt", text: "go" }]);
 });
+
+test("a failed Live enablement lands on After work even when it has one choice", () => {
+  const single = loaded({ ...LIVE_CHOICES, afterWork: [LIVE_CHOICES.afterWork[0]!] });
+  assert.equal(visibleSteps(single).includes("afterWork"), false);
+  const running = run(STEPS(press(single, { type: "jump" })), { type: "submitSteps", when: "now", words: "go" }).state;
+  const refused = run(running, { type: "refused", line: "Live delivery was not turned on.", step: "afterWork", pinned: true });
+  assert.equal(refused.state.phase === "steps" && refused.state.flow.at, "afterWork");
+  assert.equal(refused.state.phase === "steps" && refused.state.flow.error, "Live delivery was not turned on.");
+  assert.deepEqual(refused.effects, [{ type: "fillPrompt", text: "go" }]);
+});

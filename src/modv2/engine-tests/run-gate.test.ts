@@ -427,3 +427,13 @@ test("a question about shipping in Mission Control does not open the gate", asyn
   expect(answered(await call($, RUN))).toMatch(REFUSED);
   expect(seen.commands).toEqual([]);
 });
+
+test("asking to hold off saving does not turn a backlog request into a start", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("add this to the mission control backlog: fix the flaky retry test"));
+  await turnEnds($, clock, "Which repository should it go in?");
+  await $.prompt.submit(typed("Backend, but don't save it yet."));
+  expect(answered(await call($, RUN))).toContain("--shelve");
+  expect(seen.commands).toEqual([]);
+});

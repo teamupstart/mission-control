@@ -38,7 +38,7 @@ const REFUSES_BEFORE = /\b(?:no need|need not|don'?t|do not|doesn'?t|not|never|n
 /** Words in the timing clause that put it off: "start it later", "not yet", or a save to the backlog. */
 const PUTS_OFF = /\b(?:later|yet|backlog|queue|queued|shelve|save)\b/i;
 /** A reply that asks outright to leave the backlog: "not the backlog", "instead of the backlog". */
-const LEAVES_BACKLOG = /\b(?:instead of (?:the )?backlog|not (?:in )?the backlog|(?:don'?t|do not) (?:queue|save|shelve))\b/i;
+const LEAVES_BACKLOG = /\b(?:instead of (?:the )?backlog|not (?:in )?the backlog)\b(?![^.!?]*\b(?:yet|later|wait|hold)\b)/i;
 /**
  * Whether a reply to a backlog question affirmatively asks to start now. Each clause is read alone and a
  * refusal counts only when it comes before the timing words, so "start it now without a review" asks and

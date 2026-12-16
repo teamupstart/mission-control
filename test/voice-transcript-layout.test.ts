@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   bindTranscriptLayout,
   bindVoiceStackDialogLayout,
+  computeSideBySidePlacement,
   TOAST_STACK_MIN_VISIBLE,
   type TranscriptLayoutView,
 } from "../src/web/lib/voice-transcript-layout.ts";
@@ -461,13 +462,21 @@ test("bindVoiceStackDialogLayout reserves dialog clearance without a transcript,
   assert.equal(backdropStyle.getPropertyValue("--vt-inbox-clearance"), "202px");
   assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "202px");
 
-  // At 240px viewport height with no transcript, it shrinks top inset to 8px and caps the stack
-  // to the 94px gutter budget so neither Inbox controls nor Cancel/Send now are obscured.
+  // At 250px viewport height with no transcript, reserving the stack minimum (56px scrollport +
+  // 24px padding = 80px) leaves 160px for the Inbox dialog and 10px top inset so both fit.
+  innerHeight = 250;
+  for (const listener of resizeListeners) listener();
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-top-inset"), "10px");
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-clearance"), "80px");
+  assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "80px");
+
+  // At 240px viewport height with no transcript, top inset hits the 8px floor while the stack
+  // keeps its 80px minimum cap (56px scrollport + 24px padding).
   innerHeight = 240;
   for (const listener of resizeListeners) listener();
   assert.equal(backdropStyle.getPropertyValue("--vt-inbox-top-inset"), "8px");
-  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-clearance"), "94px");
-  assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "94px");
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-clearance"), "80px");
+  assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "80px");
 
   // A single short confirmation at 460px reserves only its natural height without capping the stack.
   innerHeight = 460;
@@ -487,4 +496,36 @@ test("bindVoiceStackDialogLayout reserves dialog clearance without a transcript,
   assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "");
 
   cleanup();
+});
+
+test("computeSideBySidePlacement keeps natural card width when 120px fits beside the stack and compacts otherwise", () => {
+  // Exact boundary: stackLeft = 140, edge = 12, gap = 8 -> availableBesideNatural = 120 (fits without compacting).
+  const naturalBoundary = computeSideBySidePlacement({
+    innerWidth: 460,
+    edge: 12,
+    cards: [{ left: 140, right: 448, width: 308 }],
+  });
+  assert.equal(naturalBoundary.compactCardMax, null);
+  assert.deepEqual(naturalBoundary.beside, { right: 328, maxWidth: 120 });
+
+  // 1px narrower: availableBesideNatural = 119 -> compacts both card stack and transcript within totalHorizontal.
+  const compactBoundary = computeSideBySidePlacement({
+    innerWidth: 459,
+    edge: 12,
+    cards: [{ left: 139, right: 447, width: 308 }],
+  });
+  assert.equal(compactBoundary.compactCardMax, 230);
+  assert.deepEqual(compactBoundary.beside, { right: 250, maxWidth: 197 });
+
+  // Ultra-narrow viewport (280px) with mixed-width cards uses the widest card and outermost edges.
+  const ultraNarrow = computeSideBySidePlacement({
+    innerWidth: 280,
+    edge: 12,
+    cards: [
+      { left: 20, right: 268, width: 248 },
+      { left: 40, right: 268, width: 228 },
+    ],
+  });
+  assert.equal(ultraNarrow.compactCardMax, 133);
+  assert.deepEqual(ultraNarrow.beside, { right: 153, maxWidth: 115 });
 });

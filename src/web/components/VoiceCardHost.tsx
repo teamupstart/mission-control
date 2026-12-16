@@ -10,8 +10,9 @@ import { api, type ActionResult } from "../lib/api.ts";
 import { playChime } from "../lib/chime.ts";
 import { newRequestId } from "../lib/request-id.ts";
 
-function Card({ card, actions, surface, hidden, fading, notify, sound, notifications, onActivate }: {
+function Card({ card, actions, surface, hidden, fading, notify, sound, notifications, announcedDeadlines, onActivate }: {
   card: DashboardVoiceCard; actions: VoiceCardActions; surface?: "pill" | "popover"; hidden: boolean; fading: boolean; notify: boolean; sound: boolean; notifications: boolean;
+  announcedDeadlines: React.MutableRefObject<Map<string, number>>;
   onActivate?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -50,12 +51,12 @@ function Card({ card, actions, surface, hidden, fading, notify, sound, notificat
   const { id: cardId, state, reason } = card;
   const deadline = voiceCardDeadline(card);
   const wireDeadline = card.deadline;
-  const announced = useRef<number | null>(null);
   useEffect(() => {
-    if (!notify || state !== "pending" || deadline === null || deadline <= performance.now() || announced.current === wireDeadline) return;
-    announced.current = wireDeadline;
+    if (!notify || state !== "pending" || deadline === null || deadline <= performance.now()) return;
+    if (wireDeadline !== null && announcedDeadlines.current.get(cardId) === wireDeadline) return;
+    if (wireDeadline !== null) announcedDeadlines.current.set(cardId, wireDeadline);
     if (sound) playChime("info");
-  }, [deadline, notify, sound, state, wireDeadline]);
+  }, [announcedDeadlines, cardId, deadline, notify, sound, state, wireDeadline]);
   const pendingNotice = useRef<{ wireDeadline: number; deadline: number } | null>(null);
   useLayoutEffect(() => {
     pendingNotice.current = state === "pending" && wireDeadline !== null && deadline !== null ? { wireDeadline, deadline } : null;
@@ -176,6 +177,14 @@ export function VoiceCardHost({ cards, fadingCards, actions, surface, sound, not
   const select = (id: string, fromStack = false) => setSelection({ id, openWindows: new Map(pending.map(card => [card.id, card.deadline])), fromStack });
   const transcriptHost = useVoiceTranscriptHost();
   const stackRef = useRef<HTMLDivElement>(null);
+  // Persisted on VoiceCardHost so moving cards into or out of a dialog portal never replays the
+  // confirmation chime for the same card ID and wire deadline.
+  const announcedDeadlines = useRef<Map<string, number>>(new Map());
+  useEffect(() => {
+    for (const id of announcedDeadlines.current.keys()) {
+      if (!cards.has(id)) announcedDeadlines.current.delete(id);
+    }
+  }, [cards]);
   const allCards = shown.concat(others);
   const hasVisibleCards = allCards.some(visible);
   const useStackLayoutEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
@@ -190,6 +199,7 @@ export function VoiceCardHost({ cards, fadingCards, actions, surface, sound, not
     </div>
     {allCards.map(card => <Card surface={surface} key={JSON.stringify([card.id, card.deadline])} card={card} actions={actions} hidden={!visible(card)}
       fading={fadingCards.has(card.id)} notify={!surface} sound={sound} notifications={notifications}
+      announcedDeadlines={announcedDeadlines}
       onActivate={stacked ? () => { if (selection?.id !== card.id || !selection.fromStack) select(card.id, true); } : undefined} />)}
     {!stacked && choices.length > 1 && selected && <label className="vc-switch">Voice message
       <Tooltip label="Choose which message to view and act on"><select value={selected.id} onChange={event => select(event.target.value)}>

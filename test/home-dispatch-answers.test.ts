@@ -941,9 +941,38 @@ test("text is refused for a decision that takes none, and an unknown decision is
       { decisionId: "memory-one", selected: ["add"], other: null },
       { decisionId: "memory-two", selected: [], other: "my own words" },
     ]);
+
+    // A single-decision request_input stored without allowOther also preserves text in formatted response.
+    const directQuestion = reviews.create(review.sessionId, "input", "Q", "Keep?", [QUESTION]);
+    const directRes = await answer(h, {
+      action: "answer",
+      taskId,
+      reviewId: directQuestion.id,
+      text: "Archive it instead",
+    });
+    assert.equal(directRes.status, 200);
+    assert.match(row(directQuestion.id).response ?? "", /Other: Archive it instead/);
+    assert.doesNotMatch(row(directQuestion.id).response ?? "", /\(no selection\)/);
   } finally {
     applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
   }
+
+  // With the preview flag off, a legacy positional request_input stored without allowOther
+  // also includes its restored free-form text in the formatted response.
+  const legacyQuestion = reviews.create(review.sessionId, "input", "Legacy Q", "Pick one", [{
+    id: "q",
+    question: "Pick one",
+    options: [{ id: "o0", label: "First" }, { id: "o1", label: "Second" }],
+  }]);
+  const legacyRes = await answer(h, {
+    action: "answer",
+    taskId,
+    reviewId: legacyQuestion.id,
+    text: "Use a third approach",
+  });
+  assert.equal(legacyRes.status, 200);
+  assert.match(row(legacyQuestion.id).response ?? "", /Other: Use a third approach/);
+  assert.doesNotMatch(row(legacyQuestion.id).response ?? "", /\(no selection\)/);
 });
 
 test("the form is offered at 60,000 characters of body and withheld at 60,001, which keeps the dashboard link", async () => {

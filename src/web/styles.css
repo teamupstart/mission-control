@@ -9030,6 +9030,11 @@ a.btn {
 .decision-note:focus {
   border-color: color-mix(in oklab, var(--attention) 55%, var(--border));
 }
+.decision-other:focus-visible,
+.decision-note:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
+}
 .decisions-actions {
   display: flex;
   flex-wrap: wrap;

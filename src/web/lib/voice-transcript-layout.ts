@@ -9,20 +9,64 @@ export const TOAST_STACK_MIN_VISIBLE = 56;
 const TRANSCRIPT_MIN_BESIDE_WIDTH = 120;
 const DIALOG_DEFAULT_TOP_INSET = 48;
 const DIALOG_MIN_TOP_INSET = 8;
-/** Default bottom-gutter edge margin when only the voice confirmation stack is active inside a dialog. */
-const DIALOG_DEFAULT_EDGE = 12;
+
+export interface SideBySidePlacement {
+  beside: { right: number; maxWidth: number };
+  compactCardMax: number | null;
+}
+
+/**
+ * Pure placement calculation when a short dialog cannot stack the live transcript above voice
+ * confirmations without crushing the confirmation scrollport. Places the transcript beside the
+ * natural confirmation stack when width permits, or compacts both within the shared horizontal span.
+ */
+export function computeSideBySidePlacement({
+  innerWidth,
+  edge,
+  cards,
+}: {
+  innerWidth: number;
+  edge: number;
+  cards: readonly Pick<DOMRect, "left" | "right" | "width">[];
+}): SideBySidePlacement {
+  const stackLeft = Math.min(...cards.map((card) => card.left));
+  const stackRight = Math.max(...cards.map((card) => card.right));
+  const stackRightEdge = Math.max(0, innerWidth - stackRight);
+  const naturalCardWidth = Math.max(...cards.map((card) => card.width));
+  const availableBesideNatural = Math.floor(stackLeft - edge - TRANSCRIPT_TOAST_GAP);
+  if (availableBesideNatural >= TRANSCRIPT_MIN_BESIDE_WIDTH) {
+    return {
+      beside: {
+        right: Math.ceil(innerWidth - stackLeft + TRANSCRIPT_TOAST_GAP),
+        maxWidth: availableBesideNatural,
+      },
+      compactCardMax: null,
+    };
+  }
+  const totalHorizontal = Math.max(0, innerWidth - edge - stackRightEdge - TRANSCRIPT_TOAST_GAP);
+  const compactCardWidth = Math.max(
+    1,
+    Math.min(Math.floor(naturalCardWidth), Math.floor(totalHorizontal * 0.54)),
+  );
+  const compactTranscriptMax = Math.max(1, Math.floor(totalHorizontal - compactCardWidth));
+  return {
+    beside: {
+      right: Math.ceil(stackRightEdge + compactCardWidth + TRANSCRIPT_TOAST_GAP),
+      maxWidth: compactTranscriptMax,
+    },
+    compactCardMax: compactCardWidth,
+  };
+}
 
 function computeDialogGutter(
   view: TranscriptLayoutView,
   transcriptHost: HTMLElement | null,
-  edge: number,
-  minContentHeight: number,
+  minGutter: number,
 ) {
   const hostedInDialog = transcriptHost !== null;
   const dialogMinHeight = transcriptHost
     ? Math.max(0, parseFloat(view.getComputedStyle(transcriptHost).getPropertyValue("--vt-dialog-min-height")) || 0)
     : 0;
-  const minGutter = minContentHeight + 2 * edge;
   const nextTopInset = hostedInDialog
     ? Math.max(
       DIALOG_MIN_TOP_INSET,
@@ -161,8 +205,7 @@ export function bindTranscriptLayout({
     const { nextTopInset, gutterBudget, gutterTop } = computeDialogGutter(
       view,
       transcriptHost,
-      edge,
-      minTranscriptHeight,
+      minTranscriptHeight + 2 * edge,
     );
     const ceilingTop = hostedInDialog
       ? Math.max(2 * TRANSCRIPT_TOAST_GAP, gutterTop + edge)
@@ -206,31 +249,15 @@ export function bindTranscriptLayout({
           // horizontal space is tight) so dialog clearance, transcript, and confirmation controls
           // all share one consistent allocation.
           if (hostedInDialog && squeeze - inset < TOAST_STACK_MIN_VISIBLE) {
-            const stackLeft = Math.min(...allCards.map((card) => card.left));
-            const stackRight = Math.max(...allCards.map((card) => card.right));
-            const stackRightEdge = Math.max(0, view.innerWidth - stackRight);
-            const naturalCardWidth = Math.max(...allCards.map((card) => card.width));
-            const availableBesideNatural = Math.floor(stackLeft - edge - TRANSCRIPT_TOAST_GAP);
             wanted = 0;
             squeeze = gutterStackCap;
-            if (availableBesideNatural >= TRANSCRIPT_MIN_BESIDE_WIDTH) {
-              nextBeside = {
-                right: Math.ceil(view.innerWidth - stackLeft + TRANSCRIPT_TOAST_GAP),
-                maxWidth: availableBesideNatural,
-              };
-            } else {
-              const totalHorizontal = Math.max(0, view.innerWidth - edge - stackRightEdge - TRANSCRIPT_TOAST_GAP);
-              const compactCardWidth = Math.max(
-                1,
-                Math.min(Math.floor(naturalCardWidth), Math.floor(totalHorizontal * 0.54)),
-              );
-              const compactTranscriptMax = Math.max(1, Math.floor(totalHorizontal - compactCardWidth));
-              nextCompactCardMax = compactCardWidth;
-              nextBeside = {
-                right: Math.ceil(stackRightEdge + compactCardWidth + TRANSCRIPT_TOAST_GAP),
-                maxWidth: compactTranscriptMax,
-              };
-            }
+            const placement = computeSideBySidePlacement({
+              innerWidth: view.innerWidth,
+              edge,
+              cards: allCards,
+            });
+            nextBeside = placement.beside;
+            nextCompactCardMax = placement.compactCardMax;
           }
         }
         if (hostedInDialog) {
@@ -413,17 +440,18 @@ export function bindVoiceStackDialogLayout({
       return;
     }
 
-    const { nextTopInset, gutterBudget, gutterTop } = computeDialogGutter(
-      view,
-      transcriptHost,
-      DIALOG_DEFAULT_EDGE,
-      DIALOG_TRANSCRIPT_MIN_HEIGHT,
-    );
     const area = stack.getBoundingClientRect();
     const style = view.getComputedStyle(stack);
     const paddingTop = parseFloat(style.paddingTop) || 0;
     const paddingBottom = parseFloat(style.paddingBottom) || 0;
     const inset = paddingTop + paddingBottom;
+    // Reserve the confirmation scrollport minimum plus stack padding rather than an absent
+    // transcript's minimum height, so short windows fit both the dialog and confirmation cards.
+    const { nextTopInset, gutterBudget, gutterTop } = computeDialogGutter(
+      view,
+      transcriptHost,
+      TOAST_STACK_MIN_VISIBLE + inset,
+    );
     const cardsBottom = area.bottom - paddingBottom;
     const naturalTop = cardsBottom - (stack.scrollHeight - inset);
     const naturalStackClearance = Math.ceil(Math.max(0, view.innerHeight - (naturalTop - paddingTop)));

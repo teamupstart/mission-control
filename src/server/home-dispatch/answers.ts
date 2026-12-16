@@ -123,7 +123,7 @@ function questionSettlement(
   const sent = option ? (text !== undefined ? `${option.label}: ${text}` : option.label) : text!;
   return {
     action: "answer",
-    response: formatResponse(review.decisions ?? [decision], [selection], decisionLead(review.kind)),
+    response: formatResponse([decision], [selection], decisionLead(review.kind)),
     selections: [selection],
     approving: false,
     sent,

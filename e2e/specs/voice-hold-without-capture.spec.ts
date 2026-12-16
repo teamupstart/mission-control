@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import type { HeardEntry } from "../../src/shared/voice-routing.ts";
 import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
-import { VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS } from "../../src/shared/voice.ts";
+import { VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_KEPT_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS } from "../../src/shared/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { runningAgent, setupCards } from "../fixtures/voice-cards.ts";
@@ -187,7 +187,7 @@ test("words said before an input change ends a hold are kept in Recently heard a
     const words = "Luna, check the build.";
     // It ends the capture at the change, while the key is still down.
     expect(await postDirectHold(daemon, grant, words, { press, release: voiceHostTimeUs() })).toEqual({ accepted: false });
-    const notice = page.getByRole("status").filter({ hasText: VOICE_HOLD_BLOCK_TEXT.grant.notSent });
+    const notice = page.getByRole("status").filter({ hasText: VOICE_HOLD_KEPT_TEXT.grant });
     await expect(notice).toContainText(words);
     await capture(notice, "input-change-words-kept");
     // The log names what changed and both revisions, never the words.
@@ -202,7 +202,7 @@ test("words said before an input change ends a hold are kept in Recently heard a
     await page.waitForTimeout(VOICE_HOLD_NOT_SENT_GRACE_MS + 500);
     const { entries } = await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json() as { entries: HeardEntry[] };
     expect(entries.filter(entry => entry.rule === "not-sent").map(entry => [entry.text, entry.detail])).toEqual(
-      [[words, VOICE_HOLD_BLOCK_TEXT.grant.notSent]]);
+      [[words, VOICE_HOLD_KEPT_TEXT.grant]]);
 
     // The kept words reach Luna with the ordinary resend command, said in the next hold.
     const next = (await listenerDirective(daemon)).localHold!.grant;

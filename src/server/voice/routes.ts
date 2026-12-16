@@ -50,6 +50,7 @@ import {
   VOICE_FORM_CAPTURE_VERSION,
   VOICE_FORM_ONSET_HEADER,
   VOICE_HOLD_BLOCK_TEXT,
+  VOICE_HOLD_KEPT_TEXT,
   VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_ID_HEADER,
   VOICE_RELEASE_REVISION_HEADER,
@@ -725,12 +726,12 @@ export function notSentDetail(reason: ListenerDropReason, captureSeconds?: numbe
 /**
  * The Recently heard sentence for a push-to-talk message the daemon refuses, given what withdrew its
  * hold's grant or revision (`withdrawnHoldCause`), if anything did. A hold withdrawn while the key was
- * down reads as the indicator said, or, when a spoken reply took the speaker, as the listener's own
- * report of that would. One withdrawn after its release says capture changed before delivery.
+ * down says what changed, a spoken reply or voice capture, and points to the resend command, since its
+ * words are kept. One withdrawn after its release says capture changed before delivery.
  */
 export function refusedHoldDetail(cause: { changed: string; whileHeld: boolean } | undefined): string {
   if (!cause?.whileHeld) return NOT_SENT_DECLINED;
-  return cause.changed.split(",").includes("speaker") ? notSentDetail("speech-to-play") : VOICE_HOLD_BLOCK_TEXT.grant.notSent;
+  return cause.changed.split(",").includes("speaker") ? VOICE_HOLD_KEPT_TEXT.speaker : VOICE_HOLD_KEPT_TEXT.grant;
 }
 
 // The store is a singleton and a test registers these routes more than once: only the latest router reports.

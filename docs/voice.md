@@ -4710,9 +4710,13 @@ Every hold that ends without a message now says so in Recently heard, with the r
 - **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, capture
   length, mode, microphone permission or speech-model change, or a spoken name passing to another
   agent) or a reply held the speaker. The indicator switches to **Not listening** with “Voice capture
-  changed during this hold. Release, then say it again.” while the key is down. Words the listener
+  changed during this hold. Release, then press and hold again.” while the key is down: after release a
+  dedicated hold waits for the key, so the next attempt starts with a new press. Words the listener
   already heard are kept: the Recently heard row and its notice show them under “Not sent: voice
-  capture changed during this hold. Say it again.”, and “send that to Luna” sends them. There are
+  capture changed during this hold. Say “send that to” and a name to resend it.”, and “send that to
+  Luna” sends them. When a spoken reply took the speaker it reads “Not sent: a spoken reply started
+  during this hold. Say “send that to” and a name to resend it.” A hold that kept nothing still ends
+  “Say it again.” (`VOICE_HOLD_KEPT_TEXT` and `VOICE_HOLD_BLOCK_TEXT` in `src/shared/voice.ts`). There are
   two exceptions. Losing microphone permission: the listener stops processing audio at once,
   discards the hold, including a released one still being transcribed, and exits. The hold's row
   says the microphone was not available, without words. And a mute or Voice turned off, which is

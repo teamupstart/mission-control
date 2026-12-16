@@ -1626,7 +1626,7 @@ test("a spoken reply that takes the speaker mid-hold withdraws the grant for tha
   assert.match(h.store.withdrawnHoldCause(`${grant}:${press}`)?.changed ?? "", /(^|,)speaker(,|$)/u);
   assert.equal(h.store.withdrawnHoldCause(`${grant}:${press}`)?.whileHeld, true);
   assert.equal(refusedHoldDetail(h.store.withdrawnHoldCause(`${grant}:${press}`)),
-    "Not sent: a spoken reply started during this hold. Say it again.", "the row says why, as the listener's report would");
+    "Not sent: a spoken reply started during this hold. Say “send that to” and a name to resend it.", "the row says why and how to resend the kept words");
   assert.ok(warnings.some(entry => entry.startsWith(`[voice] push-to-talk grant withdrawn changed=`) && entry.includes("speaker") &&
     entry.includes(`heldPressUs=${press} grant=${grant} next=none`)), warnings.join("\n"));
 

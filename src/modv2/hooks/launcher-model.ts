@@ -1,47 +1,18 @@
 import type { DispatchIntent } from "@shared/home-dispatch.ts";
 import { launcherMenuRows, type LauncherMenuRow } from "@shared/launcher-menu.ts";
 import { CHECKING_TRUST_LINE, LAUNCHER_BACKLOG_KEY, PROMPT_EMPTY_LINE, savingLine, startingLine } from "@shared/launcher-wording.ts";
-import type { AgentType, TaskKind } from "@shared/types.ts";
+import type { TaskKind } from "@shared/types.ts";
 import { advance, landingStep, openFlow, repoChosen, type StepEvent, type StepFlow, type StepId } from "./launcher-steps.ts";
 
 /**
- * The launcher's state machine: the first menu, the task chip, and the picker card, as plain data.
- * Pure: no engine, no daemon, no clock. `step` takes a state and an event and returns the next state
- * with the effects the wiring (`launcher.ts`) must carry out, so every rule is tested here without
- * either. See docs/plans/modv2-launcher/plan.md.
+ * The launcher's state machine: the first menu and the step launcher, as plain data. Pure: no engine,
+ * no daemon, no clock. `step` takes a state and an event and returns the next state with the effects
+ * the wiring (`launcher.ts`) must carry out, so every rule is tested here without either.
  *
- * A menu row or `/mission-dispatch {kind}` opens the chip (`origin: "menu"`, the prompt is the
- * description). `/mission-dispatch` alone opens the menu at any point in the session. Claude's
- * `start_dispatch` never opens a chip: the person confirmed in the conversation before its second
- * call, so that call goes straight to filing (`origin: "tool"`), and the chip only shows the filing's
- * progress. Free text only ever becomes the description; every other field is picked.
+ * A menu row or `/mission-dispatch {kind}` opens the steps, and the prompt is the description. `/mission-dispatch`
+ * alone opens the menu at any point in the session. Free text only ever becomes the description; every
+ * other field is picked.
  */
-
-/** What the task will be, as far as the person or Claude has chosen. */
-export interface TaskProposal {
-  kind: TaskKind;
-  /** A repository path or name; `null` lets the daemon resolve the session's own. */
-  repo: string | null;
-  /** An After work workflow id, `"none"`, or `null` for the kind's default. */
-  afterWork: string | null;
-  when: DispatchIntent;
-  /** The agent to run on; absent or `null` follows the kind's own, which the chip shows as the first choice. */
-  agent?: AgentType | null;
-  /** A model of that agent; absent or `null` is the agent's default. */
-  model?: string | null;
-  /** Claude's short title for the chip and the receipt (tool only). */
-  title?: string;
-  /** The person's words, unchanged (tool only; from the menu the prompt supplies them). */
-  words?: string;
-  /** What Claude added from the conversation, kept apart from the words (tool only). */
-  context?: string;
-  /**
-   * Opened by `/mission-control-dispatch`, which is behind Headless mode alone: filing skips the
-   * Headless mode check as opening did. Rides on the task through the menu, the chip, filing and a
-   * refusal, so it lives and dies with this launcher and no entry point has to clear it.
-   */
-  skipsLauncherFlag?: boolean;
-}
 
 /**
  * The one question Enter may ask: After work needs Live delivery and it is off. `highlight` 0 turns it
@@ -57,11 +28,11 @@ export type LauncherState =
   /** A fresh start whose registration has not answered yet. */
   | { phase: "waiting" }
   /**
-   * The first menu. `highlight` is the row Enter picks, from 0. `kept` is the task a chip held when
-   * Esc came back here from it, so picking a kind again keeps the choices already made. `draft` is the
-   * description the box still holds from that chip: it stays there, and the menu's keys work over it.
+   * The first menu. `highlight` is the row Enter picks, from 0. `keptFlow` holds the choices the steps
+   * had when Esc came back here from them, so picking a kind again keeps them. `draft` is the
+   * description the box still holds: it stays there, and the menu's keys work over it.
    */
-  | { phase: "menu"; highlight: number; kept?: TaskProposal; keptFlow?: StepFlow; draft?: string; skipsLauncherFlag?: boolean }
+  | { phase: "menu"; highlight: number; keptFlow?: StepFlow; draft?: string; skipsLauncherFlag?: boolean }
   /**
    * The step launcher after a kind was picked: After work, Model and Effort, Repo, then the Prompt (the
    * prompt box itself). `flow` holds the choices, so Esc back keeps them. The menu's Task type is step 1.
@@ -71,15 +42,7 @@ export type LauncherState =
    * The task is being created. `words` is the prompt sent; `progress` is the one line that updates in
    * place. A refusal returns to `steps` on the step it concerns, with the words back in the box.
    */
-  | { phase: "running"; flow: StepFlow; words: string; when: DispatchIntent; composer?: string; progress: string; liveAsk?: LiveAsk }
-  /**
-   * The draft is being created and confirmed; input waits. `words` is the description sent.
-   * `progress` is the step under way once the daemon has the draft (`Starting ...`); absent while
-   * the description is still on its way to it.
-   */
-  | { phase: "filing"; origin: Origin; task: TaskProposal; words: string; composer?: string; progress?: string; from?: number; draftId?: string };
-
-export type Origin = "menu" | "tool";
+  | { phase: "running"; flow: StepFlow; words: string; when: DispatchIntent; composer?: string; progress: string; liveAsk?: LiveAsk };
 
 export type LauncherEvent =
   /** The daemon answered registration; `offered` is its `offerLauncher`. */
@@ -93,27 +56,20 @@ export type LauncherEvent =
   /** A row was picked: by its digit, a click, or Enter on the highlight. `index` is its place in the menu. */
   | { type: "pick"; row: LauncherMenuRow; index?: number }
   /**
-   * Claude's confirmed `start_dispatch` call: the person approved it in the conversation, so it files
-   * at once. The wiring carries out the filing itself, inside the tool call, and reports `filed` or
-   * `refused`; a chip or a filing already under way refuses it before this is raised.
-   */
-  | { type: "toolFiling"; task: TaskProposal }
-  /**
-   * `/mission-dispatch`, at any point in the session: the menu, or with `kind` that kind's menu chip.
+   * `/mission-dispatch`, at any point in the session: the menu, or with `kind` that kind's steps.
    * `words` (with a kind) goes into the prompt as the description, for the person to send.
    */
   | { type: "summon"; kind?: TaskKind; words?: string; skipsLauncherFlag?: boolean }
   /** Esc on the menu: plain chat. */
   | { type: "cancel" }
-  /** The daemon has the draft and is confirming it; `line` says what it is doing now. */
+  /** The daemon is working on the task; `line` says what it is doing now. */
   | { type: "progress"; line: string }
-  /** The daemon filed the task; `line` is the receipt the person (and, for a tool filing, Claude) is told. */
+  /** The daemon created the task; `line` is the receipt shown to the person. */
   | { type: "filed"; line: string }
   /**
-   * The daemon refused; `line` is its sentence, shown as written. `draftId` is a draft it kept for the
-   * retry. `repo` says the refusal is about the repository, which opens Task details on it.
+   * The daemon refused; `line` is its sentence, shown as written. `step` is the step it concerns.
    */
-  | { type: "refused"; line: string; draftId?: string; repo?: true; step?: StepId; /** Land on `step` even when it is skipped for a single choice: the line is about that choice (Live delivery that would not turn on). */ pinned?: true }
+  | { type: "refused"; line: string; step?: StepId; /** Land on `step` even when it is skipped for a single choice: the line is about that choice (Live delivery that would not turn on). */ pinned?: true }
   /** A key or a daemon answer for the step launcher; `draft` is the box's text, which Esc past the first step leaves in place. */
   | { type: "flow"; event: StepEvent; draft?: string }
   /**
@@ -131,8 +87,6 @@ export type LauncherEvent =
   | { type: "ended" };
 
 export type LauncherEffect =
-  /** Drop a draft the daemon kept for a retry that will not come. Best effort; it expires anyway. */
-  | { type: "dropDraft"; draftId: string }
   /** Put the words back in the prompt, after a refusal took them. */
   | { type: "fillPrompt"; text: string }
   /**
@@ -154,8 +108,6 @@ export interface Step {
 }
 
 export const HIDDEN: LauncherState = { phase: "hidden" };
-/** Said to Claude when a confirmed call arrives while the person is already shaping or filing a task. */
-export const TOOL_BUSY = "The person is already choosing a Mission Control task above the prompt. Nothing was created. Tell them to finish or press Esc on it, then confirm again.";
 export const EMPTY_DESCRIPTION_HINT = "Type what the task should do, then press Enter.";
 
 /** The state a session starts in: the menu is awaited only on a fresh start. */
@@ -164,8 +116,6 @@ export function initialState(freshStart: boolean): LauncherState {
 }
 
 const stay = (state: LauncherState): Step => ({ state, effects: [] });
-
-const dropping = (draftId: string | undefined): LauncherEffect[] => (draftId === undefined ? [] : [{ type: "dropDraft", draftId }]);
 
 export function step(state: LauncherState, event: LauncherEvent): Step {
   switch (event.type) {
@@ -183,8 +133,8 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
     case "arrow": {
       if (state.phase !== "menu" || event.rowCount <= 0) return stay(state);
       const highlight = (state.highlight + event.delta + event.rowCount) % event.rowCount;
-      // Only the highlight moves: the choices a chip left on the menu stay.
-      return stay({ phase: "menu", highlight, ...(state.kept === undefined ? {} : { kept: state.kept }), ...(state.keptFlow === undefined ? {} : { keptFlow: state.keptFlow }), ...(state.draft === undefined ? {} : { draft: state.draft }), ...(state.skipsLauncherFlag ? { skipsLauncherFlag: true } : {}) });
+      // Only the highlight moves: the choices the steps left on the menu stay.
+      return stay({ phase: "menu", highlight, ...(state.keptFlow === undefined ? {} : { keptFlow: state.keptFlow }), ...(state.draft === undefined ? {} : { draft: state.draft }), ...(state.skipsLauncherFlag ? { skipsLauncherFlag: true } : {}) });
     }
 
     case "pick": {
@@ -194,13 +144,8 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       return stay({ phase: "steps", flow: openFlow(row.kind, { ...(event.index === undefined ? {} : { from: event.index }), ...(state.skipsLauncherFlag ? { skipsLauncherFlag: true } : {}), ...(state.keptFlow === undefined ? {} : { kept: state.keptFlow }) }) });
     }
 
-    case "toolFiling":
-      // One task at a time: a chip or a filing in progress keeps the keyboard (the wiring refuses first).
-      if (chipOwnsKeys(state)) return stay(state);
-      return stay({ phase: "filing", origin: "tool", task: event.task, words: event.task.words ?? "" });
-
     case "summon": {
-      // One task at a time: the wiring tells the person a chip or a filing already holds the keys.
+      // One task at a time: the wiring tells the person the steps or a start already hold the keys.
       if (chipOwnsKeys(state)) return stay(state);
       if (event.kind === undefined) return stay({ phase: "menu", highlight: 0, ...(event.skipsLauncherFlag ? { skipsLauncherFlag: true } : {}) });
       // The kind is chosen: the launcher opens at After work, and Esc goes back to Task type on the kind's row.
@@ -262,16 +207,13 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
     }
 
     case "progress":
-      if (state.phase === "running") return stay({ ...state, progress: event.line });
-      return state.phase === "filing" ? stay({ ...state, progress: event.line }) : stay(state);
+      return state.phase === "running" ? stay({ ...state, progress: event.line }) : stay(state);
 
     case "filed":
       if (state.phase === "running") {
         return { state: HIDDEN, effects: [{ type: "clearPrompt", text: state.composer ?? state.words }, { type: "log", text: event.line }, { type: "toast", text: event.line }] };
       }
-      if (state.phase !== "filing") return stay(state);
-      // Claude says a tool filing's receipt.
-      return { state: HIDDEN, effects: [{ type: "toast", text: event.line }] };
+      return stay(state);
 
     case "refused": {
       if (state.phase === "running") {
@@ -279,8 +221,7 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
         const at = event.step === undefined ? "prompt" : event.pinned ? event.step : landingStep(state.flow, event.step);
         return { state: { phase: "steps", flow: { ...state.flow, at, filter: "", error: event.line } }, effects: [{ type: "fillPrompt", text: state.words }] };
       }
-      // Claude tells the person a tool filing's refusal, which the tool answers; a kept draft is dropped.
-      return state.phase === "filing" ? { state: HIDDEN, effects: dropping(event.draftId) } : stay(state);
+      return stay(state);
     }
 
     case "ended":
@@ -316,7 +257,7 @@ export interface KeyDecision {
 const COLLAPSED_PASTE = /\[Pasted text #\d+/u;
 
 /**
- * Whether Enter on a menu chip may take the box's text as the description. A collapsed paste is only
+ * Whether Enter on the menu may take the box's text as the description. A collapsed paste is only
  * expanded on the way to `prompt.submit`, so that submission goes on to the hook there instead.
  */
 export function takesPromptText(text: string): boolean {
@@ -334,23 +275,6 @@ const IMAGE_CHIP = /\[Image #\d+\]/u;
 /** Whether the box holds an attached image, which a task description (text only) cannot carry. */
 export function hasImageChip(text: string): boolean {
   return IMAGE_CHIP.test(text);
-}
-
-/**
- * Whether the draft can be lifted out of the prompt box while Task details is open and written back
- * unchanged afterwards. Only plain text can: a collapsed paste or an attached image is a reference
- * the box holds, and writing the draft back would leave the reference's words without what it stood for.
- */
-export function canParkPrompt(text: string): boolean {
-  return text !== "" && takesPromptText(text) && !IMAGE_CHIP.test(text);
-}
-
-/**
- * Whether the box holds something Task details cannot take the keyboard over: the engine focuses a pane
- * only above an empty box, and a collapsed paste or an attached image cannot be lifted out and put back.
- */
-export function pickerBlockedByDraft(text: string): boolean {
-  return text !== "" && !canParkPrompt(text);
 }
 
 /** One character typed: a letter, a digit, a mark or a space. */
@@ -411,41 +335,11 @@ export function decideKey(state: LauncherState, e: PromptKey, rows: readonly Lau
     if (e.key === "return" || e.key === "tab") return e.key === "return" ? { event: { type: "liveAnswer", yes: state.liveAsk.highlight === 0 }, take: true } : { event: null, take: true };
     return null;
   }
-  if (state.phase === "filing" || state.phase === "running") return e.key === "return" || e.key === "tab" ? { event: null, take: true } : null;
+  if (state.phase === "running") return e.key === "return" || e.key === "tab" ? { event: null, take: true } : null;
   return null;
 }
 
-/** Whether a task being shaped or created holds the keys: the step launcher, or the chip's filing. */
+/** Whether a task being shaped or created holds the keys: the step launcher, or the start under way. */
 export function chipOwnsKeys(state: LauncherState): boolean {
-  return state.phase === "filing" || state.phase === "steps" || state.phase === "running";
-}
-
-/** What `openPickerPane` does around the engine's pane, so the order is tested without the engine. */
-export interface PickerPaneActions {
-  /** Lifts the typed description out of the prompt box, so the pane can take the keyboard. */
-  park: () => Promise<void>;
-  /** Asks the engine to place the pane; a rejection is a refusal. */
-  open: () => Promise<{ isPlaced: boolean }>;
-  /** Puts the lifted description back. */
-  unpark: () => Promise<void>;
-  /** Tells the chip the pane could not open. */
-  fail: () => Promise<void>;
-  /** The cause of a rejection, for the debug log. */
-  log: (cause: string) => void;
-}
-
-/**
- * Opens Task details. A pane the engine rejects or will not place is a failure, not a dismissal: the
- * description goes back in the prompt first, then the chip says so. Returns whether the pane is open.
- */
-export async function openPickerPane(actions: PickerPaneActions): Promise<boolean> {
-  await actions.park();
-  const opened = await actions.open().catch((error: unknown) => {
-    actions.log(error instanceof Error ? error.message : String(error));
-    return { isPlaced: false };
-  });
-  if (opened.isPlaced) return true;
-  await actions.unpark();
-  await actions.fail();
-  return false;
+  return state.phase === "steps" || state.phase === "running";
 }

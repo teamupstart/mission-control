@@ -177,25 +177,35 @@ export function RepositoriesPanel({
         </div>
       )}
 
-      {!environment && (
-        <form className="ri-add" onSubmit={(event) => void add(event)}>
-          <input
-            className="field-input"
-            type="text"
-            value={path}
-            placeholder="~/another-directory"
-            aria-label="Directory to index"
-            data-anchor={SETUP_REPOSITORY_ANCHORS.add}
-            disabled={!editable || writing}
-            onChange={(event) => setPath(event.target.value)}
-          />
-          <Tooltip label="Add this directory to repository discovery">
-            <button className="btn btn-primary" type="submit" disabled={!editable || writing || !path.trim()}>
-              Add directory
-            </button>
-          </Tooltip>
-        </form>
-      )}
+      {/* The add slot holds the anchor itself, drawn from the first render and kept while the
+          index loads, so a jump that lands before the answer keeps its flash whichever way the
+          answer goes: the form for a saved index, how to add a directory for one the
+          environment owns. */}
+      <div className="ri-add-slot" data-anchor={SETUP_REPOSITORY_ANCHORS.add}>
+        {environment ? (
+          <p className="settings-warn ri-add-env">
+            To index another directory, add it to <code>{view.environmentVariable}</code> and
+            restart the daemon.
+          </p>
+        ) : (
+          <form className="ri-add" onSubmit={(event) => void add(event)}>
+            <input
+              className="field-input"
+              type="text"
+              value={path}
+              placeholder="~/another-directory"
+              aria-label="Directory to index"
+              disabled={!editable || writing}
+              onChange={(event) => setPath(event.target.value)}
+            />
+            <Tooltip label="Add this directory to repository discovery">
+              <button className="btn btn-primary" type="submit" disabled={!editable || writing || !path.trim()}>
+                Add directory
+              </button>
+            </Tooltip>
+          </form>
+        )}
+      </div>
 
       {!environment && (
         <p className="settings-hint ri-add-hint">

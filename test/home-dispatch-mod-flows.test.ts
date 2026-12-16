@@ -1,12 +1,11 @@
-// Headless mode phase 11: the dispatch flows. The command, the quick-path tool, the launcher and
+// Headless mode phase 11: the dispatch flows. The command, the one-pass draft, the launcher and
 // the pane arguments run against the fake host and a fake daemon whose draft routes keep state,
 // so no engine and no model tokens are involved.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { register } from "../src/mod/register.ts";
-import { DISPATCH_TOOL_ID, LAUNCHER_ENABLED } from "../src/mod/constants.ts";
+import { LAUNCHER_ENABLED } from "../src/mod/constants.ts";
 import { runDispatchCommand, runLauncher } from "../src/mod/flows/command.ts";
-import { runDispatchFlow } from "../src/mod/flows/dispatch.ts";
+import { CANCELLED_LINE, completeDraft, createDraftAsking, fail, runDispatchFlow } from "../src/mod/flows/dispatch.ts";
 import { askPages } from "../src/mod/flows/dialogs.ts";
 import { PANE_WIDER_NOTICE } from "../src/mod/flows/command.ts";
 import { createFlowGate } from "../src/mod/flows/gate.ts";
@@ -20,7 +19,6 @@ import {
   filedButNotStarted,
   isRepoSelectorRefusal,
 } from "../src/mod/flows/dispatch.ts";
-import { START_DISPATCH_DESCRIPTION, intentNudge, runStartDispatchTool } from "../src/mod/flows/tool.ts";
 import type { ModAskAnswer, ModAskQuestion } from "../src/mod/host.ts";
 import {
   HomeDispatchDraftCreateSchema,
@@ -33,7 +31,6 @@ import {
   CANNED_INBOX,
   FAKE_REPO_ROOT,
   FAKE_SESSION_ID,
-  FAKE_TOKEN,
   createFakeDaemon,
   createFakeModHost,
   type FakeDaemon,
@@ -124,50 +121,27 @@ function world(options: { host?: Omit<FakeModHostOptions, "daemon">; refuseRepo?
 
 const createdDrafts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.pattern === "/dispatch/drafts");
 
-// The installed Claude kit has no tool.run. Exercise the actual registered hook
-// on a host that supplies that post-permission event and the approved arguments.
-test("only an allowed tool execution can create a dispatch draft and return the receipt", async () => {
-  type Hook = Parameters<Parameters<typeof register>[0]>[2];
-  const hooks = new Map<string, Hook>();
-  register((name, ...args: unknown[]) => { hooks.set(name, args.at(-1) as Hook); }, {});
-  const { daemon, filed } = world();
-  const noop = () => {};
-  const engine = {
-    env: { get: async name => name === "MISSION_API_TOKEN" ? FAKE_TOKEN : undefined },
-    fs: { read: async () => FAKE_TOKEN }, session: { id: async () => FAKE_SESSION_ID, turns: async () => 0 },
-    command: { register: async () => {} }, tool: { register: async () => {} },
-    http: { fetch: async (url, init) => daemon.handle(init?.method ?? "GET", url,
-      init?.body ? JSON.parse(init.body) : undefined, init?.headers) },
-    clock: { every: () => ({ cancel: noop }) },
-    ui: { invalidate: noop, log: noop, toast: noop, focus: async () => ({}), open: async () => ({ isPlaced: true }),
-      close: async () => {}, ask: async () => "Start now", resolve: () => { throw Error("unused"); } },
-    state: { set: async () => {}, get: async () => undefined }, prompt: { fill: async () => ({ isFilled: true }) },
-  } satisfies Parameters<Hook>[0];
-  const event = { cwd: FAKE_REPO_ROOT, isInteractive: true, tool: DISPATCH_TOOL_ID, brief: "original brief" };
-  const pass = Object.assign(noop, { event: "session.start" });
-  const tool = hooks.get("tool.*")!;
-  const run = Object.assign(() => assert.fail("tool.run fell through"), { event: "tool.run" });
-  assert.match(JSON.stringify(await tool(engine, event, run)), /not available in this session/);
-  await hooks.get("session.start")!(engine, event, pass);
-  await new Promise(resolve => setImmediate(resolve));
-  try {
-    assert.match(JSON.stringify(await tool(engine, { ...event, brief: " " }, run)), /needs a brief/);
-    const approved = { ...event, brief: "approved brief", context: "approved context" };
-    const pending = tool(engine, event, Object.assign(() => {
-      assert.equal(createdDrafts(daemon).length, 0);
-      return tool(engine, approved, run);
-    }, { event: "tool.call" }));
-    assert.match(JSON.stringify(await tool(engine, approved, run)), /already open/);
-    assert.match(JSON.stringify(await pending), /Started mc-new1/);
-    const drafts = createdDrafts(daemon);
-    assert.equal(drafts.length, 1);
-    assert.equal(HomeDispatchDraftCreateSchema.parse(drafts[0]!.body).words, approved.brief);
-    assert.equal(HomeDispatchDraftCreateSchema.parse(drafts[0]!.body).context, approved.context);
-    assert.deepEqual(filed.map(f => f.choice), ["start"]);
-  } finally {
-    await hooks.get("session.end")!(engine, event, pass);
-  }
-});
+/**
+ * The one-pass path the flows share: draft with the words as given, then confirm with the intent's choice
+ * first. It answers the receipt line, `cancelled`, or the refusal text, so the repository retry, the
+ * cancellation and the ended-session rules of `createDraftAsking` and `completeDraft` stay pinned.
+ */
+async function draftInOnePass(
+  host: Parameters<typeof createDraftAsking>[0],
+  session: Parameters<typeof createDraftAsking>[1],
+  input: { brief: string; context?: string; intent?: "now" | "backlog"; repo?: string },
+): Promise<string> {
+  const intent = input.intent === "backlog" ? "backlog" : "now";
+  const created = await createDraftAsking(host, session, {
+    kind: "ship",
+    words: input.brief,
+    ...(input.context === undefined ? {} : { context: input.context }),
+    intent,
+    ...(input.repo === undefined ? {} : { repo: input.repo }),
+  });
+  if (!created.ok) return created.kind === "cancelled" ? CANCELLED_LINE : fail(host, created).line;
+  return (await completeDraft(host, session, created.value, intent)).line;
+}
 
 test("the fast path: a kind and the description start the dialogs at After work, and Start now files and starts the task", async () => {
   const { daemon, fake, filed } = world();
@@ -289,10 +263,10 @@ test("a dispatch whose session ends under an open dialog files nothing", async (
   assert.ok(fake.notices.every((n) => !n.startsWith("Started")));
 });
 
-test("a session that ended before a draft is made creates none, and the tool answers cancelled", async () => {
+test("a session that ended before a draft is made creates none, and the one-pass draft answers cancelled", async () => {
   const { daemon, fake } = world();
   const gone = { ...SESSION, live: () => false };
-  assert.equal(await runStartDispatchTool(fake.host, gone, { brief: "add retries" }), "cancelled");
+  assert.equal(await draftInOnePass(fake.host, gone, { brief: "add retries" }), "cancelled");
   assert.equal(daemon.requests.length, 0);
 });
 
@@ -545,7 +519,7 @@ test("an expired draft reads as expired", async () => {
 test("no request the flows make names a runtime (Focus guard 1)", async () => {
   const { bodies, fake } = world();
   await runDispatchCommand(fake.host, SESSION, "ship add retries");
-  await runStartDispatchTool(fake.host, SESSION, { brief: "add a test", context: "see client.ts" });
+  await draftInOnePass(fake.host, SESSION, { brief: "add a test", context: "see client.ts" });
   for (const body of bodies()) assert.ok(!JSON.stringify(body ?? {}).includes("runtime"));
 });
 
@@ -578,58 +552,6 @@ test("a task id the inbox does not list is a brief, and a pane that cannot be pl
   assert.deepEqual(unplaced.fake.notices, [PANE_WIDER_NOTICE]);
 });
 
-test("the quick path: the tool sends the person's words as words and Claude's context as context, never joined", async () => {
-  const { daemon, fake, filed } = world();
-  const line = await runStartDispatchTool(fake.host, SESSION, {
-    brief: "add retries to the webhook client",
-    context: "client.ts line 40 throws on a 502",
-    intent: "now",
-  });
-  const [draft] = createdDrafts(daemon);
-  const body = draft!.body as { words: string; context: string; intent: string };
-  assert.equal(body.words, "add retries to the webhook client");
-  assert.equal(body.context, "client.ts line 40 throws on a 502");
-  assert.equal(body.intent, "now");
-  assert.ok(!body.words.includes("502"));
-  assert.deepEqual(fake.dialogs.map((d) => d.header), ["Confirm"]);
-  assert.deepEqual(filed.map((f) => f.choice), ["start"]);
-  // The tool answers the receipt line and nothing the person picked.
-  assert.match(line, /^Started mc-new1: /);
-  assert.deepEqual(fake.modelWrites, []);
-});
-
-test("the tool puts the intent's choice first, picks the kind from the words and context, and falls back to the default", async () => {
-  const backlog = world();
-  await runStartDispatchTool(backlog.fake.host, SESSION, { brief: "look into the failing build", intent: "backlog" });
-  assert.deepEqual(backlog.fake.dialogs[0]!.options.map((o) => o.label).slice(0, 2), ["Save to backlog", "Start now"]);
-
-  const recommended = world();
-  await runStartDispatchTool(recommended.fake.host, SESSION, { brief: "this is wrong", context: "a flaky crash and a regression" });
-  assert.equal((createdDrafts(recommended.daemon)[0]!.body as { kind: string }).kind, "bugfix");
-
-  const fallback = world();
-  await runStartDispatchTool(fallback.fake.host, SESSION, { brief: "hello there" });
-  assert.equal((createdDrafts(fallback.daemon)[0]!.body as { kind: string }).kind, "ship");
-
-  // A recommendation of chat counts as none.
-  const chat = world();
-  await runStartDispatchTool(chat.fake.host, SESSION, { brief: "brainstorm and talk through naming" });
-  assert.equal((createdDrafts(chat.daemon)[0]!.body as { kind: string }).kind, "ship");
-});
-
-test("the tool answers cancelled, or the refusal text, and a missing brief asks for one", async () => {
-  const cancelled = world({ host: { answers: () => ({ kind: "dismissed" }) } });
-  assert.equal(await runStartDispatchTool(cancelled.fake.host, SESSION, { brief: "x" }), "cancelled");
-
-  const refused = world();
-  refused.daemon.override("POST /dispatch/drafts", () => ({ status: 409, body: { error: "Workflow is unavailable" } }));
-  assert.equal(await runStartDispatchTool(refused.fake.host, SESSION, { brief: "x" }), "Workflow is unavailable");
-
-  const none = world();
-  assert.match(await runStartDispatchTool(none.fake.host, SESSION, { brief: "   " }), /needs a brief/);
-  assert.equal(none.daemon.requests.length, 0);
-});
-
 test("an unknown repository is asked about under Other and retried with what the person typed", async () => {
   const { daemon, fake } = world({
     refuseRepo: ["webhooks"],
@@ -637,7 +559,7 @@ test("an unknown repository is asked about under Other and retried with what the
       answers: (q) => q.header === "Repo" ? { kind: "other", text: "/fake/other" } : { kind: "pick", label: q.header === "Confirm" ? "Start now" : q.options[0]!.label },
     },
   });
-  const line = await runStartDispatchTool(fake.host, SESSION, { brief: "add retries", repo: "webhooks" });
+  const line = await draftInOnePass(fake.host, SESSION, { brief: "add retries", repo: "webhooks" });
   assert.equal(fake.dialogs[0]!.header, "Repo");
   assert.match(fake.dialogs[0]!.question, /^unknown repository webhooks\./);
   assert.deepEqual(createdDrafts(daemon).map((r) => (r.body as { repo: string }).repo), ["webhooks", "/fake/other"]);
@@ -650,7 +572,7 @@ test("a repository that stays unresolved is tried three times, then the refusal 
     refuseRepo: ["webhooks", "one", "two"],
     host: { answers: (q) => q.header === "Repo" ? { kind: "other", text: ["one", "two", "three"][typed++]! } : { kind: "pick", label: q.options[0]!.label } },
   });
-  const line = await runStartDispatchTool(fake.host, SESSION, { brief: "add retries", repo: "webhooks" });
+  const line = await draftInOnePass(fake.host, SESSION, { brief: "add retries", repo: "webhooks" });
   assert.deepEqual(createdDrafts(daemon).map((r) => (r.body as { repo: string }).repo), ["webhooks", "one", "two"]);
   // Asked after the first and second refusals only: the third is shown, not asked about.
   assert.equal(fake.dialogs.filter((d) => d.header === "Repo").length, 2);
@@ -723,7 +645,7 @@ test("every route the flows call is on the daemon's own list and every failure r
 
   const off = world();
   off.daemon.setFlag(false);
-  assert.equal(await runStartDispatchTool(off.fake.host, SESSION, { brief: "x" }), "Mission Control headless mode is turned off.");
+  assert.equal(await draftInOnePass(off.fake.host, SESSION, { brief: "x" }), "Mission Control headless mode is turned off.");
 });
 
 test("the launcher follows its gate: on by default (S11 met the merge gate), and it opens only when enabled and offered", async () => {
@@ -758,15 +680,6 @@ test("Check in on my tasks, at the end of the kind list inside Dispatch, opens t
   const result = await runDispatchCommand(fake.host, SESSION, "");
   assert.equal(result.outcome, "pane");
   assert.deepEqual(fake.paneOpens, [{ tab: "needs-you", focus: true }]);
-});
-
-test("the intent nudge is a hint Claude can ignore, and the tool description keeps its promises", () => {
-  assert.equal(intentNudge("now"), "This prompt may ask to run this now in Mission Control. Call start_dispatch with intent now only if it does. Ignore this line if Mission Control is only the subject of the work. Then return to the work.");
-  assert.equal(intentNudge("backlog"), "This prompt may ask to save this to the backlog in Mission Control. Call start_dispatch with intent backlog only if it does. Ignore this line if Mission Control is only the subject of the work. Then return to the work.");
-  assert.match(START_DISPATCH_DESCRIPTION, /Do not call it when Mission Control is only the subject of the work, such as designing, changing or discussing Mission Control itself\./);
-  for (const promise of ["unchanged as `brief`", "as `context`", "Never put secrets in `context`", "never change the session's files, branch or working folder"]) {
-    assert.ok(START_DISPATCH_DESCRIPTION.includes(promise), promise);
-  }
 });
 
 test("an exception from a flow is logged with its message and stack before the person sees the friendly line", () => {
@@ -1086,7 +999,7 @@ test("a confirm the daemon answered is reported as it happened, even when the se
   await runDispatchCommand(present.fake.host, { ...SESSION, live: () => true }, "ship add retries");
   assert.ok(present.fake.notices.some((n) => n.startsWith("Started mc-new1")));
   assert.equal(present.fake.toasts.length, 1);
-  // The tool gives the model the real receipt, not "cancelled".
+  // The one-pass draft gives the real receipt, not "cancelled".
   let ended = false;
   const tool = world();
   const realFetch = tool.fake.host.fetch;
@@ -1095,7 +1008,7 @@ test("a confirm the daemon answered is reported as it happened, even when the se
     if (path.endsWith("/confirm")) ended = true;
     return reply;
   };
-  const line = await runStartDispatchTool(tool.fake.host, { ...SESSION, live: () => !ended }, { brief: "add retries" });
+  const line = await draftInOnePass(tool.fake.host, { ...SESSION, live: () => !ended }, { brief: "add retries" });
   assert.match(line, /^Started mc-new1: /);
 });
 
@@ -1270,7 +1183,7 @@ test("only the daemon's own repository sentences start the repo retry; any other
   // End to end: an unrelated 400 is shown on the first try, with no Repo dialog and one draft attempt.
   const { daemon, fake } = world();
   daemon.override("POST /dispatch/drafts", () => ({ status: 400, body: { error: "branch name matches a protected pattern" } }));
-  const line = await runStartDispatchTool(fake.host, SESSION, { brief: "add retries" });
+  const line = await draftInOnePass(fake.host, SESSION, { brief: "add retries" });
   assert.equal(line, "branch name matches a protected pattern");
   assert.equal(fake.dialogs.some((d) => d.header === "Repo"), false);
   assert.equal(createdDrafts(daemon).length, 1);
@@ -1297,10 +1210,10 @@ test("a confirm refusal that arrives after the session ended is returned but not
   assert.equal(result.line, "the repository has a launch hold");
   assert.ok(fake.notices.every((n) => n !== "the repository has a launch hold"));
 
-  // The tool still gets the refusal text.
+  // The one-pass draft still gets the refusal text.
   const endedTool = { value: false };
   const tool = refuse(endedTool);
-  const line = await runStartDispatchTool(tool.fake.host, { ...SESSION, live: () => !endedTool.value }, { brief: "add retries" });
+  const line = await draftInOnePass(tool.fake.host, { ...SESSION, live: () => !endedTool.value }, { brief: "add retries" });
   assert.equal(line, "the repository has a launch hold");
   assert.ok(tool.fake.notices.every((n) => n !== "the repository has a launch hold"));
 

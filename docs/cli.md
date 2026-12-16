@@ -19,22 +19,35 @@
 ## mctl ls
 
 ```
-mctl ls [-w|--watch] [-o wide] [--json] [--all] [--here] [--repo <name|path>] [--state <state>] [--provider <provider>] [--no-color]
+mctl ls [-w|--watch] [-o wide] [--json] [--tasks] [--residents] [--copilot] [--all] [--here] [--repo <name|path>] [--state <state>] [--provider <provider>] [--no-color]
 ```
 
 List the live sessions Mission Control knows.
 
-Bare `mctl ls` lists every live session: sessions that work a task, residents, and ad-hoc sessions the daemon discovered. A queued, blocked or backlog task with no session is not a row. It reads `GET /dispatch/sessions`, which builds the rows and their order in the daemon.
+Bare `mctl ls` lists your tasks: running task sessions and backlog tasks that have no session yet. It reads `GET /dispatch/sessions`, which classifies, filters and orders the rows in the daemon.
+
+### Kinds
+
+Every row has a kind, and a kind flag selects which kinds are listed. Flags select and never add, so `--residents` lists only residents.
+
+| Kind | What it is | Listed by |
+| --- | --- | --- |
+| `task` | A Mission Control task: running (it has a session) or backlog (it has none yet) | bare `mctl ls`, or `--tasks` |
+| `resident` | A long-running agent on a schedule, yours or a shipped one such as Agent Shepherd | `--residents` |
+| `copilot` | A shipped, in-built helper: Copilot and Sidekick | `--copilot` |
+
+`--tasks --residents` lists both, and `--all` lists all three kinds. `--all` with a kind flag is a usage error (exit 2): `--all already lists every kind; drop --residents`. Sessions Mission Control discovered but did not start (ad-hoc sessions) and Foreman are never listed in any mode. Ended and recoverable sessions are never added by a kind flag or `--all`; name them with `--state ended` or `--state recoverable`.
 
 ### Columns
 
 | Column | What it shows |
 | --- | --- |
 | NAME | The call sign, else the session's name. |
-| STATE | `starting`, `idle`, `working`, `awaiting input`, `awaiting review` or `stopping`. With `--all`, also `ended` and `recoverable`. |
+| KIND | `task`, `resident` or `copilot`. Always shown, so a script that cuts columns sees one layout. |
+| STATE | `starting`, `idle`, `working`, `awaiting input`, `awaiting review`, `stopping` or, for a backlog task, `backlog`. With `--state ended` or `--state recoverable`, also `ended` and `recoverable`. |
 | PROVIDER | The harness display name: Claude Code, Codex, Pi or Gemini (Antigravity). |
 | MODEL | The model the session reports, or the configured model before a report arrives. When the daemon knows its ID, it uses the latest catalog label. `-` means the model is unknown. |
-| TASK | The task title; a resident's profile name; `-` for an ad-hoc session. |
+| TASK | The task title; a resident's or copilot's profile name. |
 | REPO@BRANCH | The repository's short name and the branch, or `-` when the session has no repository. |
 | ACTIVE | Time since the last activity, such as `2m ago`. |
 | ASK | `needs you` on a row that holds an open attention-inbox item, blank otherwise. |
@@ -49,6 +62,8 @@ Rows that need you come first, then working rows, then the rest. Each group is o
 
 ### Filters
 
+Filters combine as AND with the kind selection. `mctl ls --here` lists running and backlog tasks in the current repository, `mctl ls --here --all` lists every kind there (a resident with no repository is not "here"), and `mctl ls --residents --state working` lists working residents.
+
 Filters combine as AND. `--repo`, `--state` and `--provider` may be repeated, and repeated values of one filter are OR.
 
 | Flag | Meaning |
@@ -57,22 +72,25 @@ Filters combine as AND. `--repo`, `--state` and `--provider` may be repeated, an
 | `--repo <name\|path>` | Only that repository: its short name (any case) or a path inside it. A relative path is resolved against your working directory, not the daemon's. |
 | `--state <state>` | Only that state: `starting`, `idle`, `working`, `awaiting_input`, `awaiting_review`, `stopping`, `ended` or `recoverable`. |
 | `--provider <provider>` | Only that harness: `claude`, `codex`, `pi` or `gemini`, or its display name such as `Claude Code`. |
-| `--all` | Also list ended and recoverable sessions the daemon still holds. Without it they are absent. |
+| `--tasks` | List tasks. This is the default, so it matters only beside another kind flag. |
+| `--residents` | List residents. |
+| `--copilot` | List Copilot and Sidekick. |
+| `--all` | List every kind: tasks, residents and copilots. It adds no ended session, no ad-hoc session and no Foreman. |
 | `-w`, `--watch` | Keep the table on screen and redraw it as sessions change. See below. |
 
 ### Output
 
 - `-o wide` adds the columns above.
-- `--json` (or `-o json`) prints `{"sessions": [...]}` and nothing else on stdout. Every row carries `sessionId`, `taskId` (absent for an ad-hoc session), `kind` (`task`, `resident` or `ad-hoc`), `name`, `state`, `agent`, `provider`, `runtime`, `needsYou` and, when known, `callSign`, `model`, `task`, `repoRoot`, `repoName`, `branch`, `effort`, `costUsd`, `contextPct`, `startedAt` and `lastActivityAt`. The shape is `SessionListSchema` in `src/shared/home-dispatch-sessions.ts`; a later release only adds fields.
+- `--json` (or `-o json`) prints `{"sessions": [...]}` and nothing else on stdout. Every row carries `sessionId`, `taskId` (absent for an ad-hoc session), `kind` (`task`, `resident` or `copilot`; `ad-hoc` exists on the wire for other callers but `mctl ls` never asks for it), `name`, `state`, `agent`, `provider`, `needsYou` and, when known, `runtime`, `callSign`, `model`, `task`, `repoRoot`, `repoName`, `branch`, `effort`, `costUsd`, `contextPct`, `startedAt` and `lastActivityAt`. A backlog task has no session yet, so its row carries `state: "backlog"`, the task's id as both `sessionId` and `taskId`, and no `runtime`, `model`, `effort`, `costUsd`, `contextPct`, `startedAt` or `lastActivityAt`; a consumer recognizes it by `state` and acts on `taskId`. The shape is `SessionListSchema` in `src/shared/home-dispatch-sessions.ts`; a later release only adds fields.
 - `--no-color` forces plain output on a terminal.
 
-On a terminal, when a row needs you, a line on stderr says how many, names the first, and gives `mctl open '<session id>'` (the id, quoted, so a name with spaces or one that is shared still opens that row), because the inbox is answered in Mission Control. An empty result prints one line on stdout and exits 0. With no filters it reads `No live sessions. Start one with `mctl run`, or from Dispatch in Mission Control.` With filters it names them and suggests dropping one.
+On a terminal, when a row needs you, a line on stderr says how many, names the first, and gives `mctl open '<session id>'` (the id, quoted, so a name with spaces or one that is shared still opens that row), because the inbox is answered in Mission Control. An empty result prints one line on stdout and exits 0. With no filters it reads `No live sessions. Start one with `mctl run`, or from Dispatch in Mission Control.` With filters it names them and suggests dropping one, or using `--state ended` to include ended sessions.
 
 ### Watching
 
 `mctl ls --watch` (or `-w`) keeps the table on screen and redraws it in place until Ctrl-C. It does not poll: it reads `GET /dispatch/sessions/stream`, a server-sent-event route that sends the same rows, filters and order as the list, so `mctl` keeps no rule of its own. The route sits behind the headless-mode preview and the CLI token like every `/dispatch` route.
 
-- **Rows.** The first frame is a snapshot of the list. After it, a session upsert adds or updates one row, and a removal event removes it. Model labels update when discovery changes the catalog. A session whose state becomes `ended` stays listed, marked `ended`, until the daemon drops it. A row that stops matching your filters leaves the table; a session outside them never joins. Without `--all`, a session that is already ended when it first appears is not added.
+- **Rows.** The first frame is a snapshot of the list. After it, a session upsert adds or updates one row, and a removal event removes it. Model labels update when discovery changes the catalog. A session whose state becomes `ended` stays listed, marked `ended`, until the daemon drops it. A row that stops matching your filters leaves the table; a session outside them never joins. A session that is already ended when it first appears is not added unless `--state ended` or `--state recoverable` names it. The stream applies the same kind selection as the list, so `mctl ls --watch --copilot` adds and removes only copilot rows.
 - **Status line.** The first line reads `N sessions  filters: <filters or none>  <connection state>`. The connection state is `connected`, or `reconnecting (attempt N, retry in Ns)`.
 - **Dropped stream.** When the stream drops, or goes silent for three heartbeats, `mctl` retries after 1s, 2s, 4s and so on up to 30s. While it waits, a `STALE: not current` line sits above the table, with when it was last read, and the rows are dimmed on a terminal. A fresh snapshot on reconnect replaces the rows and clears the mark. A refusal (token, preview off) or a daemon that is not answering when the watch starts exits 1 instead of retrying.
 - **Time and size.** Relative times keep advancing between events. A terminal resize lays the table out again, the status, stale and overflow lines are cut to the width so none wraps, and a table taller than the terminal is cut with a `+N more` line. `-o wide` and every filter apply.

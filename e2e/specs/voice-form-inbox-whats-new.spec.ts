@@ -1,5 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+import { WHATS_NEW_CARDS } from "../../src/server/whats-new-registry.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { bundleWhatsNewReleaseDaemon } from "../fixtures/feature-flags-build.ts";
@@ -13,6 +14,7 @@ test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle } });
 for (const announcement of [
   {
     scenario: "the Inbox voice card stays hidden under Enable all and appears on individual opt-in",
+    id: "voice-inbox-forms-preview",
     individualOnly: true,
     flag: "Voice form fill",
     title: "Answer Inbox questions by voice",
@@ -21,6 +23,7 @@ for (const announcement of [
   },
   {
     scenario: "the Push-to-talk conversation card starts hidden and appears with Enable all alongside both spoken commands in Settings",
+    id: "voice-conversation-lets-talk",
     individualOnly: false,
     flag: "Push-to-talk conversations",
     title: "Start or switch conversations by name",
@@ -28,9 +31,11 @@ for (const announcement of [
     folder: "voice-conversation",
   },
 ]) test(`${announcement.scenario} and stays dismissed after upgrade`, async ({ context, daemon, dashboard }) => {
+  const otherCards = WHATS_NEW_CARDS.filter(c => c.id !== announcement.id).map(c => c.id);
   await daemon.shutdown();
-  withDaemonDb(daemon, db => db.exec(`UPDATE app_config
-    SET value = json_remove(value, '$.whatsNewSeen') WHERE key = 'ui'`));
+  withDaemonDb(daemon, db => db.prepare(
+    `UPDATE app_config SET value = json_set(value, '$.whatsNewSeen', json(?)) WHERE key = 'ui'`,
+  ).run(JSON.stringify(otherCards)));
   await daemon.restart();
   await dashboard.goto(daemon.baseURL + "/#/fleet");
   await expect(dashboard.getByText("No agent sessions detected")).toBeVisible();

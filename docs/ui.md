@@ -19,16 +19,22 @@ the rule for which buttons the shortcut can press, shared by the overlay and the
 
 # What's new cards
 
-After an upgrade, **What's new** stacks illustrated cards above the fleet. Each
-card shows the release version. On narrow screens the artwork moves above the text.
-A released card appears automatically. If a feature has a
-flag, its card waits until you enable it. Turning the flag off hides the card without
-dismissing it.
+After an upgrade, **What's new** presents eligible feature announcements as a centered
+layered card deck over the fleet, in the same space and modal style as the tour dialogs.
+When the tour picker or a guided tour is active (or another modal dialog owns the screen),
+the What's new deck stays parked behind it and surfaces automatically once that layer closes.
+Each card shows its release version, artwork, and position in the stack when multiple cards
+are unread. A released card appears automatically. If a feature has a flag, its card waits
+until you enable it. Turning the flag off hides the card without dismissing it.
 
-Choose **Dismiss** or use the card's shortcut to Settings to retire that card in every
-window. While Fleet reconnects, shortcuts are disabled until a fresh snapshot arrives.
-You can still choose **Dismiss**. Closing the app leaves unread cards for next time. A new installation skips all
-cards already released, even for features you enable later.
+Choose **Dismiss** (or press **Escape** or **Cmd+Enter** / **Ctrl+Enter**) to retire the top
+card in every window and reveal the next card in the deck, keeping keyboard focus on the
+newly revealed card. When more than one card remains, **Dismiss all** retires all currently
+eligible cards in the stack at once without touching hidden flagged cards. Using a card's
+shortcut to Settings dismisses that card and navigates there; while Fleet reconnects,
+shortcuts are disabled until a fresh snapshot arrives, while **Dismiss** and **Dismiss all**
+remain available. Closing the app leaves unread cards for next time. A new installation skips
+all cards already released, even for features you enable later.
 
 The [registry](../src/server/whats-new-registry.ts) sets display order. Use the release
 version for `introducedIn` and the feature's registered id for `featureFlag`.

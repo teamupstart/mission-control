@@ -138,6 +138,9 @@ test("a busy SDK reads one steer, speaks one milestone and one verified result a
     await expect.poll(() => speaker.capturing).toBe(true);
     const hold = await speaker.beginHold();
     expect(await hold.finish(words, await keys.set(false))).toBe(true);
+    const verdict = join(daemon.recordDir, "milestone-held");
+    await expect.poll(() => existsSync(verdict), { timeout: 25_000 }).toBe(true);
+    expect(readFileSync(verdict, "utf8")).toBe("duplicate refused");
     await hear(3, "The compiler checks passed.");
     const busy = await session();
     expect(busy.state).toBe("working");

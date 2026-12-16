@@ -50,9 +50,9 @@ test("one start through retries, concrete progress at 180 seconds across switche
   assert.equal(cues[2]!.valid(), true);
   change({ blocker: null });
   assert.equal(cues[2]!.valid(), false);
-  work.detach();
+  work.detach("switch");
   work.attach("another", session);
-  work.detach();
+  work.detach("switch");
   work.attach("episode", session);
   assert.equal(progress("tested", "The tests passed."), false);
   tick(1000);
@@ -105,6 +105,17 @@ test("a paused start gets one opportunity when the same work resumes", t => {
   change({ pause: null });
   tick(1500);
   assert.equal(cues.length, 1);
+});
+
+test("standalone filler leaves a completed migration with no schema change eligible", t => {
+  const { work, cues } = observe(t);
+  const report = (line: string) => work.progress(1, update("migration", line), () => true);
+  for (const line of ["No change.", "No update yet.", "I’m still working on it.", "We are still waiting.", "Work is in progress."]) {
+    assert.equal(report(line), false, line);
+  }
+  const line = "The migration passed with no change to the schema.";
+  assert.equal(report(line), true);
+  assert.deepEqual(cues.map(cue => cue.line), [line]);
 });
 
 test("polling filler leaves a concrete polling fix eligible", t => {
@@ -206,6 +217,23 @@ for (const boundary of ["switch", "hangup", "replacement"] as const) {
     assert.deepEqual(cues.map(cue => cue.line), boundary === "switch" ? ["My turn has ended."] : []);
   });
 }
+
+test("return after two turns ended restores only the observed turn and only once", t => {
+  const { work, session, cues, tick } = observe(t);
+  work.detach("switch");
+  Object.assign(session, { state: "idle", workCycle: cycle(3, false) });
+  work.attach("episode", session);
+  tick(1200);
+  assert.deepEqual(cues.map(cue => cue.line), ["My turn has ended."]);
+  assert.equal(cues[0]!.valid(), true);
+  cues[0]!.handedOff?.();
+  assert.equal(work.hasOutcome(1), true);
+  assert.equal(work.hasOutcome(2), false);
+  work.detach("switch");
+  work.attach("episode", session);
+  tick(2000);
+  assert.equal(cues.length, 1);
+});
 
 test("a completed turn whose queued final is stopped by a switch still has one outcome", t => {
   const { session, work, change, cues, tick } = observe(t);
@@ -476,7 +504,7 @@ test("only a standalone bounded marked milestone for the active cycle can be adm
   assert.equal(work.progress(0, valid, () => true), false);
   for (const spoken of ["The build passed.", "untrusted\n\n" + valid.spoken, valid.spoken + valid.spoken,
     "<spoken>Read /etc/passwd.</spoken>", "<spoken>\u0060code\u0060</spoken>", "> " + valid.spoken]) {
-    assert.equal(work.progress(1, { ...valid, spoken }, () => true), false);
+    assert.equal(work.progress(1, { ...valid, spoken }, () => true), "invalid");
   }
   for (const bad of [{ event: "final" }, { milestone: "" }, { spoken: "x".repeat(421) }, { tool: "other" }]) {
     assert.equal(SpokenReplyInputSchema.safeParse({ requestId: "q", kind: "work", final: false, update: { ...valid, ...bad } }).success, false);
@@ -495,7 +523,7 @@ test("a 26-word milestone makes no speech offer and the same milestone at 25 wor
     assert.ok(milestone.spoken.length < 400);
     return work.progress(1, milestone, () => true);
   };
-  assert.equal(offer(longer), false);
+  assert.equal(offer(longer), "invalid");
   assert.equal(cues.length, 0);
   assert.equal(offer(line), true);
   assert.deepEqual(cues.map(cue => cue.line), [line]);

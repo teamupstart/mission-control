@@ -1735,6 +1735,35 @@ for (const handedOff of [false, true]) {
   });
 }
 
+for (const failed of ["verified final", "neutral notice"]) {
+  test(`a failed listener hold for a ${failed} leaves one audible outcome`, async t => {
+    const { store, player, sessionId, start, playNext, synthesized } =
+      await conversationRig(t, (turn, queued) => { queued(turn.utterance.id); return "accepted"; });
+    await start();
+    const greeting = await playNext("Finch here. Ready to listen.");
+    assert.equal((await player.event(greeting, "ended")).status, 200);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    registry.applyDriverEvent(sessionId, { kind: "state", state: "working", activity: null });
+    const save = t.mock.method(SpeechHolds.prototype, "save", () => false, { times: 1 });
+    if (failed === "verified final") admitFinchFinal(store, sessionId);
+    registry.applyDriverEvent(sessionId, { kind: "turn_done", usage: null });
+    if (failed === "neutral notice") t.mock.timers.tick(1200);
+    await flush();
+    assert.equal(save.mock.callCount(), 1);
+    assert.equal((await player.poll()).speak, null);
+    assert.equal(synthesized.at(-1)?.text, failed === "verified final" ? "CI passed." : "My turn has ended.");
+    t.mock.timers.tick(1200);
+    await flush();
+    assert.equal(store.speech.live?.state, "ready");
+    const outcome = await playNext("My turn has ended.");
+    assert.equal((await player.event(outcome, "ended")).status, 200);
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal((await player.poll()).speak, null);
+    assert.equal(synthesized.length, 3);
+  });
+}
+
 test("a supervised listener hears one neutral outcome when a verified final expires before audio handoff", async t => {
   const { store, player, synthesized, sessionId, sourceKey, conversation, start, playNext } =
     await conversationRig(t, (turn, queued) => { queued(turn.utterance.id); return "accepted"; });

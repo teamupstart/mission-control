@@ -5358,6 +5358,25 @@ for (const seenAtCompletion of [true, false]) {
   });
 }
 
+test("a native match during SDK startup waits for the consuming work generation", () => {
+  const launch = { id: "sdk:startup-match", agent: "claude", name: "Finch", cwd: "/repo", agentSessionId: "startup-match" } as const;
+  const first = new Registry();
+  first.registerSdkSession(launch);
+  working(first, launch.id);
+  const accepted = first.getSession(launch.id)!.workCycle!.generation;
+  first.applyDriverEvent(launch.id, { kind: "turn_done", usage: null });
+  const registry = new Registry();
+  const starting = registry.registerSdkSession(launch);
+  assert.equal(starting.state, "starting");
+  assert.equal(registry.queuedSpokenRead(starting, accepted, true), "pending");
+  assert.equal(registry.queuedSpokenRead(starting, accepted, false), "unconfirmed");
+  assert.equal(registry.queuedSpokenRead({ ...starting, state: "exited" }, accepted, true), "unconfirmed");
+  working(registry, launch.id);
+  const active = registry.getSession(launch.id)!;
+  assert.ok(active.workCycle!.generation > accepted);
+  assert.equal(registry.queuedSpokenRead(active, accepted, true), active.workCycle!.generation);
+});
+
 test("two SDK-queued inputs read in the same observed cycle share that cycle regardless of queue position", async t => {
   const messages: TranscriptMessage[] = [];
   const f = await workingConversation(t, "queued-shared-cycle", { steerResult: "queued", messagesFor: () => fakeTranscript(messages) });

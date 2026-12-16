@@ -4377,9 +4377,11 @@ export class Registry extends EventEmitter {
    * idle is the gap before another start, not proof of consumption. */
   queuedSpokenRead(session: Session, acceptedGeneration: number, matched: boolean): number | "pending" | "unconfirmed" {
     const cycle = session.workCycle;
-    if (!cycle || session.state === "exited" || session.state === "stopping" || session.state === "starting") {
+    if (!cycle || session.state === "exited" || session.state === "stopping") {
       return "unconfirmed";
     }
+    // A restored cycle can precede the driver signal that identifies the consuming turn.
+    if (session.state === "starting") return matched ? "pending" : "unconfirmed";
     const completed = lastCompletedWorkGeneration(cycle);
     if (completed !== null && completed > acceptedGeneration) {
       // The completion scan can prove a read even during deferred idle.

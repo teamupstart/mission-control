@@ -844,7 +844,6 @@ export class VoiceSpeechManager {
       if (ready === false || (job.purpose === "announcement" && !this.deps.claims?.handOff(announcement.eventKey))) {
         return this.finish(item, "stopped");
       }
-      announcement.handedOff?.();
     }
     item.hold = { jobId: job.id, instance: current.instance, purpose: job.purpose };
     if (!this.save()) {
@@ -852,6 +851,8 @@ export class VoiceSpeechManager {
       return this.finish(item, "failed");
     }
     job.holder = current.instance;
+    // A failed hold cannot expose audio. Keep producer reservations recoverable until it is durable.
+    announcement?.handedOff?.();
     const dictation = this.deps.dictation?.();
     if (item.dictationWaitFrom !== undefined || dictation?.openCount) {
       // Never the words: only how long the line waited and what dictation was still open.

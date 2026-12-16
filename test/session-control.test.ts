@@ -1698,6 +1698,21 @@ for (const cue of ["work start", "milestone"]) {
   });
 }
 
+test("a malformed milestone requests a corrected block and leaves the same key available", async t => {
+  const { postWork, startWork, playback } = await authenticatedConversation(t);
+  await startWork();
+  const before = playback();
+  const update = { event: "progress", milestone: "build", spoken: "The build passed." };
+  for (const spoken of [update.spoken, "<spoken>Missing punctuation</spoken>", "<spoken>One.</spoken><spoken>Two.</spoken>"]) {
+    const response = await postWork({ update: { ...update, spoken } });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /<spoken>.*<\/spoken>/u);
+  }
+  assert.deepEqual(playback(), before);
+  assert.equal((await postWork({ update: { ...update, spoken: "<spoken>The build passed.</spoken>" } })).status, 200);
+  assert.deepEqual(playback(), [...before, "The build passed."]);
+});
+
 test("authenticated work update rejects mixed final fields (400), retries attribution (425), speaks once (200) and refuses duplicates (409)", async t => {
   const { postWork, startWork, append, userId, playback } = await authenticatedConversation(t);
   await startWork();
@@ -1719,14 +1734,21 @@ test("authenticated work update rejects mixed final fields (400), retries attrib
   assert.deepEqual(await pending.json(), { error: "Checking the active request." });
   assert.deepEqual(playback(), before);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
   const accepted = await postWork({ update });
   assert.equal(accepted.status, 200);
   assert.deepEqual(await accepted.json(), { instruction: "work-update", receipt: null });
   assert.deepEqual(playback(), [...before, "The build passed."]);
+  const next = { ...update, milestone: "tests", spoken: "<spoken>The tests passed.</spoken>" };
+  const wall = Date.now();
   t.mock.timers.tick(180_000);
+  elapsed = 1_000;
+  assert.equal((await postWork({ update: next })).status, 409, "a forward wall clock jump cannot release the throttle");
+  t.mock.timers.setTime(wall - 1_000);
+  elapsed = 180_000;
   assert.equal((await postWork({ update })).status, 409);
   assert.deepEqual(playback(), [...before, "The build passed."]);
-  const next = { ...update, milestone: "tests", spoken: "<spoken>The tests passed.</spoken>" };
   assert.equal((await postWork({ update: next })).status, 200);
   assert.deepEqual(playback(), [...before, "The build passed.", "The tests passed."]);
 });

@@ -2753,9 +2753,10 @@ rl.on("line", (line) => {
           const update = { event: "progress", milestone: "compiler-passed", spoken: "<spoken>The compiler checks passed.</spoken>" };
           if ((await send()).isError || (await send(update)).isError) throw new Error("Work start or milestone refused");
           const duplicate = await send(update);
-          if (!duplicate.isError || !duplicate.content[0].text.includes("No eligible new milestone")) {
-            throw new Error("Expected a duplicate milestone refusal");
-          }
+          const refused = duplicate.isError && duplicate.content[0].text.includes("No eligible new milestone");
+          // A held turn turns exceptions into assistant prose. Publish the actual verdict before release.
+          if (!milestoneOnly) writeFileSync(join(recordDir, "milestone-held"), refused ? "duplicate refused" : "unexpected response");
+          if (!refused) throw new Error("Expected a duplicate milestone refusal");
           if (milestoneOnly) return "duplicate refused";
           while (!existsSync(RELEASE_TURN_SIGNAL)) await new Promise(resolve => setTimeout(resolve, 50));
         }

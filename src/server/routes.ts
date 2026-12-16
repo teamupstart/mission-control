@@ -6358,6 +6358,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.update) {
       const { requestId, update } = parsed.data;
       const admitted = admitWorkUpdate(registry, caller, identity, requestId, update);
+      if (admitted === "invalid") return c.json({ error: "Use one standalone <spoken>What changed.</spoken> block with up to 25 plain words and ending punctuation." }, 400);
       if (admitted === "pending") return c.json({ error: "Checking the active request." }, 425);
       if (!admitted) return c.json({ error: "No eligible new milestone. Continue work without repeating this update." }, 409);
       return c.json({ instruction: "work-update", receipt: null });

@@ -112,8 +112,8 @@ export class ConversationWork {
       // Work observed before the switch may have finished while another
       // speaker had the floor. Never infer an outcome on a first visit.
       const completed = lastCompletedWorkGeneration(cycle);
-      if (completed !== null && previous.active?.logicalKey === cycle.logicalKey && previous.active.generation === completed) {
-        this.scheduleCompletion(completed, cycle.logicalKey);
+      if (completed !== null && previous.active?.logicalKey === cycle.logicalKey && previous.active.generation <= completed) {
+        this.scheduleCompletion(previous.active.generation, cycle.logicalKey);
       }
     }
     this.changed(session);
@@ -422,10 +422,14 @@ export class ConversationWork {
 
   progress(generation: number, update: SpokenWorkUpdate, ready: NonNullable<WorkCue["ready"]>) {
     const line = conversationBlock(update.spoken);
-    if (!this.identity || !this.running(generation) || !line || update.spoken !== "<spoken>" + line + "</spoken>") return false;
+    if (!line || update.spoken !== "<spoken>" + line + "</spoken>") return "invalid";
+    if (!this.identity || !this.running(generation)) return false;
     const words = line.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-    if (/\b(?:still working|working on it|in progress|no (?:change|update|news)|checking again|still waiting|just checking|making progress)\b/u.test(words)) return false;
-    if (/^(?:(?:i m|we re) )?(?:still )?polling(?: again)?$/u.test(words)) return false;
+    if (/^(?:there s |there is )?no (?:changes?|updates?|news)(?: yet| so far)?$/u.test(words)) return false;
+    const status = words.replace(/^(?:i m|i am|we re|we are) /u, "");
+    if (/^(?:still working(?: on (?:it|this))?|working on it|checking again|still waiting|just checking|making progress)$/u.test(status)) return false;
+    if (/^(?:(?:work is|it s) )?(?:still )?in progress$/u.test(words)) return false;
+    if (/^(?:still )?polling(?: again)?$/u.test(status)) return false;
     if (/^(?:it s been |about |another )?(?:\d+|one|two|three|four|five|ten) (?:seconds?|minutes?|hours?)(?: have)?(?: elapsed| passed| so far)?$/u.test(words)) return false;
     const evidence = digest(update.milestone);
     const wording = digest(words);

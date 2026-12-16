@@ -76,7 +76,7 @@ export class VoiceConversationCoordinator {
       correcting: generation => [...this.requests.values()].some(request =>
         request.deliveredCycle === generation && !!request.retry),
       refresh: () => ports.speech().revalidate?.(),
-      now: () => Date.now(),
+      now: () => performance.now(),
     });
   }
 

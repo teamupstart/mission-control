@@ -108,3 +108,4 @@ Phases 2 and 3 may rely on and must not break:
 ## 10. Cross-Phase Audit Record
 
 - **Initial audit (Rev 2)**: Confirmed `src/shared/feature-flag-registry.ts` is the real registry owner, `VoiceCardNoticeSchema` lives in `src/shared/voice-routing.ts`, and putting `updateVoicePlacements` + `VoiceCardNoticeSchema` extension in Phase 1 keeps Phases 2 and 3 cleanly decoupled from server/shared schema churn.
+- **Rev 3 audit**: No changes required in Phase 1 after moving Option B mock-up to `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.

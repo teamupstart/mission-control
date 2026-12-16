@@ -3,7 +3,7 @@
 ## Source Plan and Adopted Decisions
 
 - **Source plan**: [plan.md](plan.md) (managed plan `6c6ca77b-f357-4b49-beac-2d581c965cf0`, repository mode)
-- **Selected mock-up**: Option B - Shared Screen-Zone Map + Native Setting Rows (`docs/mockups/voice-surface-placement/unified-screen-map.html`)
+- **Selected mock-up (committed alongside plan)**: Option B - Shared Screen-Zone Map + Native Setting Rows ([mockup-unified-screen-map.html](mockup-unified-screen-map.html))
 - **Adopted human decisions**:
   - 3 independent groups: `countdown` (Send countdown & receipts), `notices` (Errors & small notices + mute-failure alerts), `picker` (Recipient picker & larger cards + Held cards).
   - 6 positions per group: `top-left`, `top-center`, `top-right`, `bottom-left`, `bottom-right`, `tray-popover`.
@@ -19,12 +19,13 @@
 
 ## Repository Findings and Discrepancies Resolved
 
-Deep inspection of the current codebase verified every seam and resolved two discrepancies from the initial draft:
+Deep inspection of the current codebase verified every seam and resolved two discrepancies from the initial draft plus the mock-up publication boundary:
 
 1. **Feature flag registry location**: Feature flag definitions live in `src/shared/feature-flag-registry.ts` (imported by `src/shared/feature-flags.ts`), not directly in `feature-flags.ts`. Phase 1 registers `VOICE_SURFACE_PLACEMENT_FLAG` in `src/shared/voice.ts` and appends its `FeatureFlagDefinition` to `FEATURE_FLAGS` in `src/shared/feature-flag-registry.ts`.
 2. **Preload partial-update guard**: `src/web/mission-desktop.d.ts` intentionally declares newer bridge methods optional (`?`) so an older preload beside a newer dashboard bundle never throws at mount. Phase 3 keeps any new desktop focus or notification bridge members optional (`?`).
 3. **Existing Electron window contract**: `src/main/window.ts` only allows `mission-voice-pill` and `mission-voice-popover` child windows on `darwin`; because all four corners stay in-window, no new Electron `BrowserWindow` types are needed, avoiding macOS window-management churn.
 4. **CSS ownership**: Both the Option B Settings Screen-Zone Map (Phase 2) and the 6-zone runtime containers/error pill styles (Phase 3) live in `src/web/voice-cards.css`, and Phase 3's end-to-end Playwright spec drives the Phase 2 Settings UI. Sequencing Phase 3 after Phase 2 eliminates CSS merge conflicts and avoids duplicate E2E scaffolding.
+5. **Committed visual reference (Rev 3 repair)**: The selected Option B mock-up was moved from git-ignored `docs/mockups/voice-surface-placement/unified-screen-map.html` to `docs/plans/voice-surface-placement/mockup-unified-screen-map.html` and committed alongside the plan so Phase 2 agents starting from the default branch can directly inspect it.
 
 ---
 

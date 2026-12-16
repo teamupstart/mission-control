@@ -12,7 +12,7 @@ Deliver the operator-facing **Option B: Shared Screen-Zone Map + Native Setting 
 ## 3. Scope and Non-Goals
 
 ### In scope
-- Implement Option B inside `src/web/components/VoiceCardPlacement.tsx` (matching `docs/mockups/voice-surface-placement/unified-screen-map.html`) when `useFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG)` is true; preserve the existing 3-radio `Confirmation card` picker verbatim when the flag is off.
+- Implement Option B inside `src/web/components/VoiceCardPlacement.tsx` (matching the committed visual reference [mockup-unified-screen-map.html](mockup-unified-screen-map.html) at `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`) when `useFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG)` is true; preserve the existing 3-radio `Confirmation card` picker verbatim when the flag is off.
 - Wire live `VoiceConfig` (`showTranscript`, `transcriptStyle`, `transcriptCorner`, `spokenReplies.speakerOverlay`) and `desktopFloating` capability (`window.missionDesktop?.isDesktop && voiceCapable(voice, "floating-windows")`) from `src/web/components/VoiceSettingsPanel.tsx` into `VoiceCardPlacement`.
 - Add dedicated `.vsm-*` styles in `src/web/voice-cards.css` supporting dark and light skins, responsive narrow settings panes, and high-contrast focus outlines.
 - Add static markup unit tests (`test/voice-card-placement-ui.test.ts`) and a Playwright E2E spec (`e2e/specs/voice-surface-placement.spec.ts`) covering Settings > Voice > On screen configuration, Screen-Zone Map updates, ghost landmarks, reset-to-Top-center, reload persistence, and keyboard accessibility.
@@ -26,6 +26,7 @@ Deliver the operator-facing **Option B: Shared Screen-Zone Map + Native Setting 
 
 - Inherits from Phase 1: `VOICE_SURFACE_PLACEMENT_FLAG`, `VOICE_SURFACE_CATEGORIES`, `VOICE_SURFACE_PLACEMENTS`, `resolvedVoicePlacements`, `resolveEffectivePlacement`, `useUiConfig().voice.placements`, and `updateVoicePlacements`.
 - `VoiceSettingsPanel.tsx` renders `<VoiceCardPlacement />` inside the `screen` (`On screen`) tab between the `voice/transcript` group and `<VoiceIndicatorSettings />`. `voice/confirmation` is already registered in `VOICE_SETTINGS_TABS` (`src/web/lib/voice-settings-tabs.ts`), so deep-link jumps from Settings search and `mission_settings` land on the section automatically.
+- Visual reference `docs/plans/voice-surface-placement/mockup-unified-screen-map.html` is committed beside this phase document on the default branch.
 - Per `AGENTS.md`: never add `data-testid` or `getByTestId`; select controls by accessible role and label in Playwright specs.
 
 ## 5. File- and Component-Level Implementation Steps
@@ -86,7 +87,7 @@ npx playwright test e2e/specs/voice-surface-placement.spec.ts
 ## 8. Merge and Exit Criteria
 
 - Static markup unit tests and Playwright Settings E2E spec pass cleanly with zero `data-testid` attributes.
-- Visual verification confirms Option B layout matches `docs/mockups/voice-surface-placement/unified-screen-map.html` cleanly in dark and light skins and at narrow widths.
+- Visual verification confirms Option B layout matches `docs/plans/voice-surface-placement/mockup-unified-screen-map.html` cleanly in dark and light skins and at narrow widths.
 - `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, and `npm run smoke` pass.
 - PR merges cleanly to release Phase 3.
 
@@ -100,3 +101,4 @@ Phase 3 may rely on and must not break:
 ## 10. Cross-Phase Audit Record
 
 - **Initial audit (Rev 2)**: Confirmed Phase 2 relies exclusively on Phase 1's exported contracts and isolates its CSS to `.vsm-*` rules so Phase 3 can add runtime zone rules cleanly without conflicts. Confirmed E2E coverage lands in the same phase that introduces the Settings UI per `AGENTS.md`.
+- **Rev 3 audit (Foreman handoff repair)**: Moved the selected Option B visual reference from git-ignored `docs/mockups/voice-surface-placement/unified-screen-map.html` to committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html` so Phase 2 agents checking out the default branch can inspect it directly.

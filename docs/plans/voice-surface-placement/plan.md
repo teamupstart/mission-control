@@ -8,7 +8,7 @@ Allow operators to independently configure on-screen placement for three distinc
 2. **Errors & small notices** - `Not sent`, `Failed to send`, capture-limit, focus/resend/question notices, stopped-agent offers (`Relaunch` / `Start a follow-up task`), and mute-toggle error alerts.
 3. **Recipient picker & larger cards** - ambiguous recipient prompts (`Who is this for?`, `Focus which?`, `Which question?`), `resolving`, and blocking-question `Held` cards.
 
-Each surface group can be placed at any of six positions: **Top left**, **Top center**, **Top right**, **Bottom left**, **Bottom right**, or **Tray popover**. On macOS Desktop, **Top center** and **Tray popover** float above other apps while the four corners stay inside the Mission Control window. The Settings experience uses **Option B: Shared Screen-Zone Map + Native Setting Rows** (selected mock-up: `docs/mockups/voice-surface-placement/unified-screen-map.html`; rejected exploratory variants: `docs/mockups/voice-surface-placement/visual-surface-cards.html` and `docs/mockups/voice-surface-placement/preset-and-custom-rows.html`).
+Each surface group can be placed at any of six positions: **Top left**, **Top center**, **Top right**, **Bottom left**, **Bottom right**, or **Tray popover**. On macOS Desktop, **Top center** and **Tray popover** float above other apps while the four corners stay inside the Mission Control window. The Settings experience uses **Option B: Shared Screen-Zone Map + Native Setting Rows** (committed visual reference: [mockup-unified-screen-map.html](mockup-unified-screen-map.html); rejected exploratory variants `visual-surface-cards.html` and `preset-and-custom-rows.html` were left uncommitted in git-ignored `docs/mockups/voice-surface-placement/`).
 
 Existing behavior and saved preferences are preserved: saved `ui.voice.confirmation` (`pill`, `toast`, `popover`) migrates across all three groups on upgrade, brand-new installs default uniformly to `Top center`, **Live transcript** remains in its own settings group with generalized collision lifting, and the feature ships behind a preview flag (`voice-surface-placement`).
 
@@ -31,7 +31,7 @@ Every design and scheduling decision below was explicitly settled by the operato
 | Grill Round 2 | Corner-placed Recipient picker when Mission Control is unfocused/minimized | **Stay inside Mission Control without stealing focus, plus a desktop notification / spoken prompt when away** |
 | Grill Round 2 | Visual shape for Errors & small notices at Top center | **Compact pill/bar style for short errors & notices at Top center, expanding to a card when needed** |
 | Grill Round 2 | Browser / non-floating fallback for Top center and Tray popover | **Render Top center inside the window (below the top bar), and fall back Tray popover to Top right** |
-| Mock-up Selection (`332d0a94-c94c-49cc-8e85-025f965a307b`) | Settings UI organization | **Option B: Shared Screen-Zone Map + Native Setting Rows** (`docs/mockups/voice-surface-placement/unified-screen-map.html`) |
+| Mock-up Selection (`332d0a94-c94c-49cc-8e85-025f965a307b`) | Settings UI organization | **Option B: Shared Screen-Zone Map + Native Setting Rows** ([mockup-unified-screen-map.html](mockup-unified-screen-map.html)) |
 | Root Plan Review (`ea8036d5-09c9-443e-9de1-d0f976366123`) | Implementation follow-up | **Create phased implementation plan**, scheduled as **Gemini 4 Neon (High effort)** (`agent: "gemini"`, `model: "gemini-4-neon-high"`, `effort: "high"`). Final bundle approved. |
 
 ---
@@ -122,7 +122,7 @@ Add browser-safe constants and schemas (no `node:` imports):
 
 ## Settings Panel Design (Option B: Shared Screen-Zone Map + Native Setting Rows)
 
-Implements the selected mock-up (`docs/mockups/voice-surface-placement/unified-screen-map.html`) inside `src/web/components/VoiceCardPlacement.tsx` on **Settings > Voice > On screen** between the unchanged **Live transcript** and **In the window** groups:
+Implements the selected mock-up ([mockup-unified-screen-map.html](mockup-unified-screen-map.html)) inside `src/web/components/VoiceCardPlacement.tsx` on **Settings > Voice > On screen** between the unchanged **Live transcript** and **In the window** groups:
 
 1. **Flag Gate**: renders the existing 3-radio `Confirmation card` fieldset when `voice-surface-placement` is off; renders **Voice surfaces placement** under `data-anchor="voice/confirmation"` when on.
 2. **Section Header**: heading **Voice surfaces placement**, concise subtitle, and a **Reset all to Top center** button (disabled when all three categories are already `top-center`).

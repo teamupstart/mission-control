@@ -110,3 +110,4 @@ Final implementation phase. After merge, the complete feature is live behind `vo
   - Phase 2: Option B Shared Screen-Zone Map + 3 native `.kb-row` selects + live ghost landmarks + contextual notes + Settings E2E.
   - Phase 3: multi-surface partitioning, lifted card state, Top-center compact/expanded errors, mute-failure routing, 6-zone CSS & collision avoidance, away-mode picker notifications, cross-window `⌘⌥V` focus priority, `docs/voice.md`, Electron + full E2E.
   - Confirmed zero circular dependencies, zero CSS selector collisions between `.vsm-*` (Phase 2) and runtime `.voice-card-stack[data-zone=...]` (Phase 3), and full backward compatibility when `voice-surface-placement` is off.
+- **Rev 3 audit**: Verified Option B visual reference is committed at `docs/plans/voice-surface-placement/mockup-unified-screen-map.html` and accessible from the pushed branch for Phase 2.

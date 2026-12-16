@@ -1531,3 +1531,76 @@ test("version 23 runs the Local Inspector last before the Pull Request action an
   assert.deepEqual(route("pass"), ["nmr-pull-request:activate"]);
   assert.deepEqual(route("fail"), ["nmr-session:return_for_changes"]);
 });
+
+test("every built-in workflow's current and historical Inspector findings policy is explicitly accounted for", () => {
+  const expectedCurrent = new Map([
+    [
+      builtinWorkflowId("no-mistakes-review"),
+      {
+        version: 24,
+        completionPolicy: { kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" },
+      },
+    ],
+    [builtinWorkflowId("general-review"), { version: 4, completionPolicy: { kind: "none" } }],
+    [builtinWorkflowId("bug-fix-review"), { version: 4, completionPolicy: { kind: "none" } }],
+    [builtinWorkflowId("plan-validation"), { version: 4, completionPolicy: { kind: "none" } }],
+    [builtinWorkflowId("local-plan-validation"), { version: 2, completionPolicy: { kind: "none" } }],
+    [builtinWorkflowId("documentation-review"), { version: 3, completionPolicy: { kind: "none" } }],
+  ]);
+
+  assert.deepEqual(
+    BUILTIN_WORKFLOWS.map((entry) => entry.definition.id).sort(),
+    [...expectedCurrent.keys()].sort(),
+    "inventory every built-in workflow explicitly so a new preset cannot ship restart_workflow unnoticed",
+  );
+
+  for (const builtin of BUILTIN_WORKFLOWS) {
+    const expected = expectedCurrent.get(builtin.definition.id)!;
+    const current = builtin.versions.at(-1)!;
+    assert.equal(current.version, expected.version, builtin.definition.id);
+    assert.deepEqual(current.completionPolicy, expected.completionPolicy, current.id);
+    assert.deepEqual(builtin.definition.completionPolicy, expected.completionPolicy, builtin.definition.id);
+    assert.equal(
+      current.completionPolicy.kind === "inspector" && current.completionPolicy.onFindings === "restart_workflow",
+      false,
+      `${current.id} must not publish restart_workflow on its current version`,
+    );
+
+    if (builtin.definition.id !== NO_MISTAKES_REVIEW_WORKFLOW_ID) {
+      for (const version of builtin.versions) {
+        assert.deepEqual(version.completionPolicy, { kind: "none" }, version.id);
+      }
+      continue;
+    }
+
+    for (const version of builtin.versions) {
+      if (version.version <= 3) {
+        assert.deepEqual(
+          version.completionPolicy,
+          { kind: "inspector", onFindings: "restart_workflow", missingPrAction: "offer_prepare_pr" },
+          `${version.id} stays immutable for historical pinned bindings`,
+        );
+      } else if (version.version === 4) {
+        assert.deepEqual(
+          version.completionPolicy,
+          { kind: "inspector", onFindings: "inspector_only", missingPrAction: "offer_prepare_pr" },
+          version.id,
+        );
+      } else if (version.version <= 7) {
+        assert.deepEqual(
+          version.completionPolicy,
+          { kind: "inspector", onFindings: "inspector_only", missingPrAction: "prepare_pr" },
+          version.id,
+        );
+      } else if (version.version === 8 || version.version >= 18) {
+        assert.deepEqual(
+          version.completionPolicy,
+          { kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" },
+          version.id,
+        );
+      } else {
+        assert.deepEqual(version.completionPolicy, { kind: "none" }, version.id);
+      }
+    }
+  }
+});

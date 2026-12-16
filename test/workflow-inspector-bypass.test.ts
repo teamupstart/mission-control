@@ -4,6 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { WorkflowInspectorGateState } from "../src/shared/workflow.ts";
+import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "../src/shared/builtin-workflow.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -25,7 +26,14 @@ assert.equal(
   "refusing to seed the Inspector bypass fixture outside its disposable home",
 );
 
-const { closeDb, adoptInspectorPr, openDb } = await import("../src/server/db.ts");
+const {
+  closeDb,
+  adoptInspectorPr,
+  getInspectorPr,
+  openDb,
+  updateInspectorPr,
+  upsertInspectorComment,
+} = await import("../src/server/db.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
@@ -468,4 +476,251 @@ test("PR switching blocks, and full restart requires confirmation before abandon
     true,
   );
   await manager.stop();
+});
+
+test("No-Mistakes Review v24 repairs ordinary Inspector findings Inspector-only without rerunning Personas", async () => {
+  const builtin = store.getWorkflow(NO_MISTAKES_REVIEW_WORKFLOW_ID);
+  assert.ok(builtin, "No-Mistakes Review built-in must resolve from WorkflowStore");
+  assert.equal(builtin.currentVersionId, "builtin-workflow:no-mistakes-review@24");
+  const version = store.getWorkflowVersionById(builtin.currentVersionId!);
+  assert.ok(version);
+  assert.equal(version.version, 24);
+  assert.deepEqual(version.completionPolicy, {
+    kind: "inspector",
+    onFindings: "inspector_only",
+    missingPrAction: "wait",
+  });
+
+  const failedHead = "a".repeat(40);
+  const cleanHead = "b".repeat(40);
+  const prKey = "owner/repo#240";
+  const prUrl = "https://github.com/owner/repo/pull/240";
+  adoptInspectorPr({
+    key: prKey,
+    url: prUrl,
+    owner: "owner",
+    repo: "repo",
+    number: 240,
+    repoRoot: "/repo",
+    cwd: "/repo",
+    sessionId: "session-nmr",
+    source: "hook",
+    state: "open",
+    headSha: failedHead,
+    reviewPosture: "live",
+    round: 1,
+    lastReviewedAt: 100,
+    lastError: null,
+    failCount: 0,
+    lastFailKind: null,
+    nextAttemptAt: null,
+    lastAttemptSha: failedHead,
+    mergedAt: null,
+    mergeBlock: null,
+    observedHeadSha: failedHead,
+    observedState: "OPEN",
+    observedAt: 100,
+    headRefName: "feature/nmr-v24",
+    title: "Built-in v24 Inspector-only test",
+    adoptedAt: 90,
+    updatedAt: 100,
+  });
+  upsertInspectorComment({
+    id: "nmr-v24-finding-1",
+    prKey,
+    fingerprint: "nmr-v24-fp-1",
+    path: "src/example.ts",
+    line: 12,
+    title: "Handle empty input",
+    body: "Guard against empty input before indexing.",
+    severity: "major",
+    round: 1,
+    status: "open",
+    replies: 0,
+    answeredCommentId: null,
+    createdAt: 100,
+    updatedAt: 100,
+    githubUrl: `${prUrl}#discussion_r240`,
+    postedAt: 100,
+  });
+
+  const nmrBinding = store.insertBinding({
+    id: "binding-nmr-v24",
+    workflowVersionId: version.id,
+    noteKey: "agent-nmr-v24",
+    sessionId: "session-nmr",
+    sessionAgent: "claude",
+    sessionName: "nmr-v24-work",
+    sessionCwd: "/repo",
+    sessionRepoRoot: "/repo",
+    triggerMode: "foreman_complete",
+    deliveryMode: "preview",
+    maxRepairRounds: 5,
+    now: 95,
+  });
+  const nmrContext = {
+    ...goldenWorkflowContext,
+    evidence: {
+      ...goldenWorkflowContext.evidence,
+      headSha: failedHead,
+      workingTreeDirty: false,
+    },
+  };
+  store.createInitialSubmission(
+    {
+      id: "run-nmr-v24",
+      binding: nmrBinding,
+      intent: FIXTURE_RUN_INTENT,
+      triggerSource: "foreman",
+      triggerKey: "foreman:nmr-v24:1",
+      now: 96,
+    },
+    {
+      id: "sub-nmr-v24-full",
+      triggerSource: "foreman",
+      triggerKey: "foreman:nmr-v24:1",
+      context: workflowJson(nmrContext),
+      evidence: workflowJson(nmrContext.evidence),
+      now: 96,
+    },
+  );
+  store.setSubmissionState("sub-nmr-v24-full", "completed", 97);
+  db.prepare(`UPDATE workflow_submissions SET pr_head_sha = ? WHERE id = 'sub-nmr-v24-full'`).run(failedHead);
+  const enteredGate: WorkflowInspectorGateState = {
+    prKey,
+    prUrl,
+    targetHeadSha: null,
+    failedHeadSha: null,
+    enteredAt: 98,
+    lastObservedAt: 100,
+    observedHeadSha: failedHead,
+    reviewPosture: "live",
+    waitReason: "review_pending",
+    findingFingerprints: [],
+  };
+  store.setRunState("run-nmr-v24", "waiting_for_inspector", "inspector_review", enteredGate as never, 98);
+
+  const registry = new Registry();
+  registry.applyDiscovery([{
+    syntheticId: "session-nmr",
+    agent: "claude",
+    name: "nmr-v24-work",
+    nameSource: "process",
+    cwd: "/repo",
+    gitBranch: "feature/nmr-v24",
+    gitRoot: "/repo",
+    repoRoot: "/repo",
+    pid: 240,
+    tty: "ttys240",
+    terminals: [mkMuxHandle({ paneId: "%240" })],
+    startedAt: 90,
+  } as DiscoveredSession]);
+  const manager = new WorkflowManager(registry, store, {
+    resolveCommit: async (_root, sha) => {
+      if (sha === failedHead || sha === cleanHead) return sha;
+      throw new Error(`unexpected commit ${sha}`);
+    },
+    resolveCommitTree: async (_root, sha) => (sha === failedHead ? "c".repeat(40) : "d".repeat(40)),
+  });
+  const evaluate = (observation: {
+    prKey: string;
+    observedHeadSha: string | null;
+    observedAt: number | null;
+    observedState: string | null;
+    ledger: NonNullable<ReturnType<typeof getInspectorPr>>;
+  }) => (manager as unknown as {
+    evaluateInspectorGate(id: string, obs: typeof observation): Promise<void>;
+  }).evaluateInspectorGate("run-nmr-v24", observation);
+
+  try {
+    // 1. Ordinary findings on the pinned head park in waiting_for_new_head under inspector_only.
+    await evaluate({
+      prKey,
+      observedHeadSha: failedHead,
+      observedAt: 100,
+      observedState: "OPEN",
+      ledger: getInspectorPr(prKey)!,
+    });
+    assert.equal(store.getRun("run-nmr-v24")?.status, "waiting_for_new_head");
+    assert.equal(store.getRun("run-nmr-v24")?.currentPhase, "inspector_findings");
+    const feedback = store.listDeliveries("run-nmr-v24").find((d) => d.kind === "inspector_feedback");
+    assert.ok(feedback);
+    assert.match(feedback.payload, /permits bypassing Personas only for this GitHub Inspector repair/);
+    assert.equal(store.listSubmissions("run-nmr-v24").length, 1);
+
+    // 2. Re-observing the failed head does not advance or rerun Personas.
+    updateInspectorPr(prKey, { observedAt: 101 }, 101);
+    await evaluate({
+      prKey,
+      observedHeadSha: failedHead,
+      observedAt: 101,
+      observedState: "OPEN",
+      ledger: getInspectorPr(prKey)!,
+    });
+    assert.equal(store.getRun("run-nmr-v24")?.status, "waiting_for_new_head");
+    assert.equal(store.listSubmissions("run-nmr-v24").length, 1);
+
+    // 3. Pushing a different head creates an attempt-free inspector_only submission and waits for Inspector.
+    updateInspectorPr(prKey, { observedHeadSha: cleanHead, observedState: "OPEN", observedAt: 102 }, 102);
+    await evaluate({
+      prKey,
+      observedHeadSha: cleanHead,
+      observedAt: 102,
+      observedState: "OPEN",
+      ledger: getInspectorPr(prKey)!,
+    });
+    const submissions = store.listSubmissions("run-nmr-v24");
+    assert.deepEqual(submissions.map((s) => s.mode), ["full_workflow", "inspector_only"]);
+    assert.equal(submissions[1]!.prHeadSha, cleanHead);
+    assert.equal(store.listAttempts(submissions[1]!.id).length, 0);
+    assert.equal(store.getRun("run-nmr-v24")?.status, "waiting_for_inspector");
+    assert.equal(store.getRun("run-nmr-v24")?.currentPhase, "inspector_review");
+
+    // 4. Only after Inspector resolves findings and posts a live clean review on cleanHead does the run complete.
+    upsertInspectorComment({
+      id: "nmr-v24-finding-1",
+      prKey,
+      fingerprint: "nmr-v24-fp-1",
+      path: "src/example.ts",
+      line: 12,
+      title: "Handle empty input",
+      body: "Guard against empty input before indexing.",
+      severity: "major",
+      round: 1,
+      status: "resolved",
+      replies: 0,
+      answeredCommentId: null,
+      createdAt: 100,
+      updatedAt: 103,
+      githubUrl: `${prUrl}#discussion_r240`,
+      postedAt: 100,
+    });
+    updateInspectorPr(
+      prKey,
+      {
+        headSha: cleanHead,
+        cleanReviewHeadSha: cleanHead,
+        observedHeadSha: cleanHead,
+        observedState: "OPEN",
+        observedAt: 103,
+        reviewPosture: "live",
+        round: 2,
+      },
+      103,
+    );
+    await evaluate({
+      prKey,
+      observedHeadSha: cleanHead,
+      observedAt: 103,
+      observedState: "OPEN",
+      ledger: getInspectorPr(prKey)!,
+    });
+    const completed = store.getRun("run-nmr-v24");
+    assert.equal(completed?.status, "completed");
+    assert.equal(completed?.currentPhase, "complete");
+    assert.equal(completed?.inspectorHeadSha, cleanHead);
+    assert.equal(store.listAttemptsForRun("run-nmr-v24").length, 0);
+  } finally {
+    await manager.stop();
+  }
 });

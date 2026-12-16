@@ -3,10 +3,11 @@
 # GitHub Inspector (automated PR review)
 
 GitHub Inspector is the remote reviewer. It is separate from the local Personas
-in [No-Mistakes Review](workflows.md#built-in-personas). No-Mistakes versions 9 through 17
-completed after verified PR publication; versions 18 and 19 include the final Inspector gate.
-A published workflow keeps its own completion policy. Installing that gate does not enable
-Inspector globally or grant posting permission.
+in [No-Mistakes Review](workflows.md#built-in-personas). Among the built-in workflows, only
+No-Mistakes Review includes the final Inspector gate; see
+[Implementation workflow versions](workflows.md#implementation-workflow-versions) for its
+version-by-version completion and findings policies. A published workflow keeps its own completion
+policy. Installing that gate does not enable Inspector globally or grant posting permission.
 
 Saving Inspector settings refreshes session summaries and wakes active workflow gates
 against the adopted PR ledger. Each gate keeps its pinned workflow version. A settings
@@ -501,7 +502,7 @@ session, and enabled reviews require a verified read-only workload on the submit
 Tune the blocking severity, timeout and allowance in **Library > Commands > Local Inspector**.
 
 With Local review on, a workflow that runs the Local Inspector last before its Pull Request
-action (No-Mistakes Review version 23) skips the GitHub review round only for a pushed head that
+action (No-Mistakes Review version 23 onward) skips the GitHub review round only for a pushed head that
 matches a passed Local Inspector attempt. A skipped or failed attempt and a head whose content or
 base differs still get the GitHub review:
 

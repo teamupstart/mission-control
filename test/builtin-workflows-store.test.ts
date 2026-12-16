@@ -520,4 +520,36 @@ test("the real shipped catalog resolves all of No-Mistakes Review's durable vers
     true,
   );
   assert.equal(v15.graph.nodes.filter((node) => node.kind === "persona").length, 8);
+
+  for (const version of [16, 17, 18, 19, 20, 21, 22, 23, 24]) {
+    const id = `builtin-workflow:no-mistakes-review@${version}`;
+    const resolved = store.getWorkflowVersionById(id);
+    assert.ok(resolved, `${id} does not resolve`);
+    assert.equal(resolved.version, version);
+    assert.deepEqual(
+      resolved.completionPolicy,
+      version >= 18
+        ? { kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" }
+        : { kind: "none" },
+      `${id} completion policy`,
+    );
+  }
+  assert.equal(
+    store.getWorkflow("builtin-workflow:no-mistakes-review")?.currentVersionId,
+    "builtin-workflow:no-mistakes-review@24",
+  );
+  for (const [slug, currentVersion] of [
+    ["general-review", 4],
+    ["bug-fix-review", 4],
+    ["plan-validation", 4],
+    ["local-plan-validation", 2],
+    ["documentation-review", 3],
+  ] as const) {
+    const workflow = store.getWorkflow(`builtin-workflow:${slug}`);
+    assert.ok(workflow, slug);
+    const currentId = `builtin-workflow:${slug}@${currentVersion}`;
+    assert.equal(workflow.currentVersionId, currentId);
+    assert.deepEqual(workflow.completionPolicy, { kind: "none" });
+    assert.deepEqual(store.getWorkflowVersionById(currentId)?.completionPolicy, { kind: "none" });
+  }
 });

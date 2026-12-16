@@ -312,7 +312,11 @@ These ready-made workflows ship already published in the Library:
 
 General suits ordinary changes. Bug Fix trades general quality review for causal and regression
 proof. High Rigor adds design and documentation review plus remote Inspector follow-through for
-complex work. The three implementation workflows begin with configured typecheck, test, and lint
+complex work. Only No-Mistakes Review includes a GitHub Inspector final gate; the other five
+built-in presets complete without an Inspector gate (`completionPolicy: none`). See
+[Implementation workflow versions](#implementation-workflow-versions) for No-Mistakes Review's
+version-by-version findings policy and rebinding rules. The three
+implementation workflows begin with configured typecheck, test, and lint
 Commands in parallel.
 Unconfigured slots skip and pass. All presets use Foreman complete, live repair delivery, and
 automatic resumption, subject to the existing trust and execution settings. See
@@ -457,18 +461,27 @@ means the authored graph succeeded; the separate Inspector completion policy ver
 published submission before the run can finish. Because the graph
 cannot reach End without one, version 8's missing-PR policy is **wait**: a gate that found no
 pull request has met a state its own preparation would not fix, and typing a second handoff
-would ask for one the run already has. Versions 9 through 19 preserve that action and completion-policy separation. Versions 10 through 19 place the Test Evidence Auditor and Documentation Steward stage
-immediately before the action, with Slop Filter joining it in versions 12 through 19.
+would ask for one the run already has. Versions 9 onward preserve that action and completion-policy
+separation. Versions 10 through 22 place the Test Evidence Auditor and Documentation Steward stage
+immediately before the action, with Slop Filter joining it in versions 12 through 22, and versions
+23 onward place Local Inspector immediately before the action.
 
 A passed review in versions 1 through 8 and versions 18 onward is then gated on the
 [GitHub Inspector final gate](#github-inspector-final-gate) finding nothing on the pull request.
-Versions 9 through 17 complete when their Pull Request action reaches End. Versions 18 onward wait
-for Inspector after that action. GitHub Inspector remains independently available for
-reviewing pushed heads on GitHub and remains the source of exact-head proof used by Shipping.
+Versions 9 through 17 complete when their Pull Request action reaches End with no final Inspector
+gate. Versions 18 onward wait for Inspector after that action. GitHub Inspector remains
+independently available for reviewing pushed heads on GitHub and remains the source of exact-head
+proof used by Shipping.
 
-In versions 4 through 8 and versions 18 onward, findings require the session to fix, verify, commit and push, then
-GitHub Inspector reviews the new head without rerunning the already-passed Personas. Versions 1
-through 3 retain their original whole-workflow restart behavior. Versions 5 through 7
+In versions 4 through 8 and versions 18 onward (including current v24), ordinary findings require
+the session to fix, verify, commit and push, then GitHub Inspector reviews the new head without
+rerunning the already-passed Personas (`inspector_only`). Versions 1 through 3 retain their
+original whole-workflow restart behavior (`restart_workflow`). Active runs always retain their
+pinned version: bindings already on version 24 (or versions 4 through 8 and 18 through 23) already
+use `inspector_only`, whereas bindings pinned to versions 1 through 3 must be explicitly rebound
+for future runs to adopt `inspector_only`, and bindings pinned to versions 9 through 17 must be
+explicitly rebound for future runs if you want the final Inspector gate with `inspector_only`
+repair. Versions 5 through 7
 automatically return a passed, PR-less review to the session to prepare the pull request;
 versions 1 through 4 offer **Prepare PR in session** instead. Every one of those paths
 explicitly invokes the bound harness's **Pull Request** skill; if the skill is disabled, its
@@ -3626,12 +3639,16 @@ replacement round must fit within the granted cap and requires the usual exact-h
 and resolution of open findings. A stranded submission already at the cap stays blocked. Retrying the same request returns the run idempotently.
 
 Findings produce one frozen, bounded, hashed `inspector_feedback` packet through the same Preview
-or safe Live delivery state machine as Persona repair. The published default,
-`restart_workflow`, requires fix, verify, commit, push, and a full resubmission that reruns every
-Persona. The narrower `inspector_only` policy waits for GitHub Inspector to observe a different pushed
-head, records an immutable attempt-free bypass submission, and reviews that head normally. It
-refuses the failed head, every prior repair head, PR switching, and the round cap. Run detail
-labels the Persona bypass and offers an explicit confirmed restart of the full workflow.
+or safe Live delivery state machine as Persona repair. Enabling the final gate on a custom workflow
+starts with `restart_workflow`, which requires fix, verify, commit, push, and a full resubmission
+that reruns every Persona. The narrower `inspector_only` policy (used by No-Mistakes Review; see
+[Implementation workflow versions](#implementation-workflow-versions) for version history and
+binding rules) waits for GitHub Inspector to observe a different pushed head, records an immutable
+attempt-free bypass submission, and reviews that head normally. It refuses the failed head, every
+prior repair head, PR switching, and the round cap. Run detail labels the Persona bypass and
+offers an explicit confirmed restart of the full workflow. A published-versus-reviewed tree
+mismatch (`reviewed_tree_changed`) is a separate publication-integrity safety path rather than
+the ordinary findings policy; see [Completion and status](inspector-and-shipping.md#completion-and-status).
 
 If a temporarily unavailable session blocked a packet before any write, session return,
 Inspector updates, and daemon startup reconcile that prepared packet against a fresh remote

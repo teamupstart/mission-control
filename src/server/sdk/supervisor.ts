@@ -2142,73 +2142,77 @@ export class SdkSupervisor {
       const restoreFixed = () => { if (estimated.fixedTokens !== undefined) restoreSdkSessionContextFixed(row.id, row.contextFixedTokens ?? null); };
       const restoredMcp = estimated.kind === "mission-only" ? estimated.residentMcp : snapshotMcp;
       const restoredNotice = estimated.kind === "mission-only" ? estimated.notice : undefined;
-      const handle = await spec.launch({
-        childOwner,
-        ...(contextPreflight ? { contextPreflight } : {}),
-        ...(scriptedAgent ? { scriptedAgent } : {}),
-        namedEnvironment,
-        cwd: row.cwd,
-        stateHome,
-        // No prompt: this is a continuation, and re-sending the original intent would make the
-        // agent start the task over on top of whatever it had already done.
-        prompt: "",
-        residentStateDir,
-        ...(await systemResidentLaunch(boundary, mcp?.serverName ?? null)),
-        deferResidentOpening: residentOpeningForTask(row.taskId, row.id, true),
-        residentWorkspace: await residentWorkspaceForTask(row.agent, row.taskId, row.permissionMode),
-        residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
-        model: row.model,
-        effort: row.effort,
-        // From the row, not the task: the relaunch renders the flag layer the first launch
-        // did, even if somebody has since edited the task's pin.
-        advisorModel: row.advisorModel,
-        permissionMode: row.permissionMode,
-        mcp: missionMcpForSession(mcp, row.id, systemResidentMissionCalls(boundary)),
-        // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
-        ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
-        ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
-        ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
-          ? { missionToolCaller: missionToolCaller(row.id) } : {}),
-        // A resident's MCP set comes from its run's snapshot, never from native configuration,
-        // so a restart resumes exactly the servers it launched with.
-        residentMcp: restoredMcp,
-        extraDirs,
-        // Rebuilt for the restored driver under the same session id: a restart may have swept
-        // the old folder, and the catalog or the enabled set may have moved since.
-        sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
-        // A restore has no required skills to enforce; a refused folder is only discarded.
-        sessionSkillsRefused: (reason) => void refusedSessionSkills(agent, row.id, reason, []),
-        // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
-        // ends the process that carried the operator's text, so a resume that omitted it
-        // would quietly drop a rule the session had been running under - but re-reading live
-        // configuration would be worse, because it would hand the session a rule it was
-        // never launched with. A session keeps the standing instructions it launched with.
-        //
-        // Read by note key rather than through the registry: `adopt` has not run yet, so
-        // this session has no card to ask.
-        standingInstructions: resumeStanding,
-        // The SAME text as prose, for a driver that finds its channel unusable on this path
-        // too. A resume has no turn one to compose the block into, but that is an argument
-        // about where it goes, not about whether it is sent: this session was launched under
-        // these rules, the restart is the daemon's doing and not the operator's, and coming
-        // back running under none of them is the one outcome the operator cannot see.
-        //
-        // The block ALONE, without the original intent, because the intent is already in the
-        // conversation being reopened - re-sending it would make the agent start the task
-        // over on top of work it had already done. And only ever the block a snapshot records
-        // as having ridden the durable channel: one that rode turn one is in the transcript
-        // this resume reopens, so `standingInstructionsForResume` already returns `""` for it
-        // and nothing is repeated.
-        standingInstructionsPrompt: resumeStanding,
-        resume: row.agentSessionId,
-        // The same session id derives the same parent, so the restored process continues the
-        // trace its first launch started rather than opening a second one.
-        traceContext: sessionTraceContext(row.id),
-        workUnitId,
-      }).catch((error: unknown) => {
+      // Its options are awaited inside the try, so a failure preparing them puts the figure back too.
+      let handle: SdkSessionHandle;
+      try {
+        handle = await spec.launch({
+          childOwner,
+          ...(contextPreflight ? { contextPreflight } : {}),
+          ...(scriptedAgent ? { scriptedAgent } : {}),
+          namedEnvironment,
+          cwd: row.cwd,
+          stateHome,
+          // No prompt: this is a continuation, and re-sending the original intent would make the
+          // agent start the task over on top of whatever it had already done.
+          prompt: "",
+          residentStateDir,
+          ...(await systemResidentLaunch(boundary, mcp?.serverName ?? null)),
+          deferResidentOpening: residentOpeningForTask(row.taskId, row.id, true),
+          residentWorkspace: await residentWorkspaceForTask(row.agent, row.taskId, row.permissionMode),
+          residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
+          model: row.model,
+          effort: row.effort,
+          // From the row, not the task: the relaunch renders the flag layer the first launch
+          // did, even if somebody has since edited the task's pin.
+          advisorModel: row.advisorModel,
+          permissionMode: row.permissionMode,
+          mcp: missionMcpForSession(mcp, row.id, systemResidentMissionCalls(boundary)),
+          // Decided again from the task, like the resume of a terminal launch (`resumeContext`).
+          ...(preapproved.length ? { preapprovedMissionTools: preapproved } : {}),
+          ...(requiresInstalledMissionTools(row.agent, row.taskId) ? { missionToolsRequired: true } : {}),
+          ...(capabilitiesFor(row.agent).missionTools?.mechanism === "installed-extension"
+            ? { missionToolCaller: missionToolCaller(row.id) } : {}),
+          // A resident's MCP set comes from its run's snapshot, never from native configuration,
+          // so a restart resumes exactly the servers it launched with.
+          residentMcp: restoredMcp,
+          extraDirs,
+          // Rebuilt for the restored driver under the same session id: a restart may have swept
+          // the old folder, and the catalog or the enabled set may have moved since.
+          sessionSkillsDir: prepareSessionSkills(row.agent, "sdk", { kind: "session", sessionId: row.id }).directory,
+          // A restore has no required skills to enforce; a refused folder is only discarded.
+          sessionSkillsRefused: (reason) => void refusedSessionSkills(agent, row.id, reason, []),
+          // Replayed from THIS session's launch snapshot, never re-resolved. A daemon restart
+          // ends the process that carried the operator's text, so a resume that omitted it
+          // would quietly drop a rule the session had been running under - but re-reading live
+          // configuration would be worse, because it would hand the session a rule it was
+          // never launched with. A session keeps the standing instructions it launched with.
+          //
+          // Read by note key rather than through the registry: `adopt` has not run yet, so
+          // this session has no card to ask.
+          standingInstructions: resumeStanding,
+          // The SAME text as prose, for a driver that finds its channel unusable on this path
+          // too. A resume has no turn one to compose the block into, but that is an argument
+          // about where it goes, not about whether it is sent: this session was launched under
+          // these rules, the restart is the daemon's doing and not the operator's, and coming
+          // back running under none of them is the one outcome the operator cannot see.
+          //
+          // The block ALONE, without the original intent, because the intent is already in the
+          // conversation being reopened - re-sending it would make the agent start the task
+          // over on top of work it had already done. And only ever the block a snapshot records
+          // as having ridden the durable channel: one that rode turn one is in the transcript
+          // this resume reopens, so `standingInstructionsForResume` already returns `""` for it
+          // and nothing is repeated.
+          standingInstructionsPrompt: resumeStanding,
+          resume: row.agentSessionId,
+          // The same session id derives the same parent, so the restored process continues the
+          // trace its first launch started rather than opening a second one.
+          traceContext: sessionTraceContext(row.id),
+          workUnitId,
+        });
+      } catch (error) {
         restoreFixed();
         throw error;
-      });
+      }
       launched = handle;
       // A signal can arrive while a provider handshake is in flight. The handle is now ours,
       // but no real Registry session has been published yet, so stop and clean it at this

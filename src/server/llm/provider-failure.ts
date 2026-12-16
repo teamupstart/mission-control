@@ -72,6 +72,9 @@ const USAGE_EXHAUSTION_MESSAGES = [
 export function isUsageExhaustion(message: string, code?: string | null): boolean {
   const normalized = code?.toLowerCase() ?? null;
   if (normalized && CONTEXT_EXHAUSTION_CODES.has(normalized)) return false;
+  // Context wording wins over usage wording in the same message, so every caller agrees that an
+  // overlong prompt is never the account's: a resident never moves to its fallback for one.
+  if (CONTEXT_EXHAUSTION_MESSAGES.some((pattern) => pattern.test(message))) return false;
   if (normalized && USAGE_EXHAUSTION_CODES.has(normalized)) return true;
   return USAGE_EXHAUSTION_MESSAGES.some((pattern) => pattern.test(message));
 }

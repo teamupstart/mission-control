@@ -346,6 +346,14 @@ test.describe("with connectors off and then a turn refused as too long", () => {
     await capture(console, "08-console-peek-both-chips");
     await console.getByRole("button", { name: "Half", exact: true }).click();
     await expect(turnNotice).toBeVisible();
+    // The memory pane draws neither notice either, so it keeps a chip for each too.
+    await console.getByRole("button", { name: "Copilot menu" }).click();
+    await page.getByRole("menu", { name: "Copilot" }).getByRole("menuitem", { name: "What Copilot knows about you" }).click();
+    await expect(console.getByRole("region", { name: "What Copilot knows about you" })).toBeVisible();
+    await expect(head.getByText("Connectors off", { exact: true })).toBeVisible();
+    await expect(head.getByText("Did not fit", { exact: true })).toBeVisible();
+    await console.getByRole("button", { name: "Back to the conversation" }).click();
+    await expect(turnNotice).toBeVisible();
 
     // Its Residents page section shows both too, the start's first.
     await page.goto(`${daemon.baseURL}/#/residents`);

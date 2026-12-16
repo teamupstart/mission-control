@@ -302,9 +302,11 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
   const connectorsNotice = session?.connectorsNotice ?? null;
   const turnNotice = session?.contextNotice ?? null;
   const consoleNotices = [connectorsNotice, firstRun ? turnNotice : null].filter((notice): notice is SessionContextNotice => !!notice);
-  // One chip in the larger sizes, which draw both notices in full below the header. Peek draws
-  // neither, so it shows a chip for each: a refused turn is never hidden behind Connectors off.
-  const chipNotices = (effective.size === "peek" ? [connectorsNotice, turnNotice] : [connectorsNotice ?? turnNotice])
+  // One chip where the conversation draws both notices in full below the header. Peek and the
+  // memory pane draw neither, so they show a chip for each: a refused turn is never hidden
+  // behind Connectors off.
+  const drawsNotices = effective.size !== "peek" && pane === "conversation";
+  const chipNotices = (drawsNotices ? [connectorsNotice ?? turnNotice] : [connectorsNotice, turnNotice])
     .filter((notice): notice is SessionContextNotice => !!notice);
   /** Put the caret in whichever box the body shows now; false while none is mounted. */
   const peek = effective.size === "peek";

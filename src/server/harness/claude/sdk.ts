@@ -510,6 +510,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private turnsGiven = 0;
   /** A measurement after a refused turn is already on its way. */
   private overflowMeasuring = false;
+  /** A refusal that ended while a measurement was out: measured once that one settles. */
+  private overflowMeasureAgain = false;
   /** Turns the CLI has closed, so a late measurement can tell whether a turn ended since. */
   private turnsEnded = 0;
   /**
@@ -1372,6 +1374,9 @@ class ClaudeSdkSession implements SdkSessionHandle {
         ?? claudeResultExhaustion(message, this.turnFailure) ?? capacity ?? claudeResultCapacityFailure(message)
         ?? claudeResultFailed(message);
       this.turnFailure = null;
+      // A turn that ended cleanly fit: the figures an earlier refusal spelled out describe a
+      // request that is gone, and a later bare refusal must not repeat them as its own.
+      if (!failure) this.overflowFigures = null;
       const cumulative = claudeTurnUsage(message, this.modelId);
       const usage = cumulative ? claudeUsageDelta(cumulative, this.cumulativeUsage) : null;
       // Advance only from a snapshot the ledger can actually accept. Otherwise a result
@@ -1435,21 +1440,33 @@ class ClaudeSdkSession implements SdkSessionHandle {
    */
   private measureAfterOverflow(): void {
     const query = this.query;
-    if (this.overflowMeasuring || !query?.getContextUsage) return;
+    if (!query?.getContextUsage) return;
+    // One at a time: a refusal that ends while one is out is measured once it settles.
+    if (this.overflowMeasuring) {
+      this.overflowMeasureAgain = true;
+      return;
+    }
     this.overflowMeasuring = true;
     const refusedTurn = this.turnsEnded;
+    const settle = () => {
+      this.overflowMeasuring = false;
+      if (!this.overflowMeasureAgain || this.stopped) return;
+      this.overflowMeasureAgain = false;
+      this.measureAfterOverflow();
+    };
     void claudeContextFit(query, { settleMs: 0, missionServer: this.missionServer, instructions: this.standingInstructions }).then((fit) => {
-      this.overflowMeasuring = false;
-      if (!fit || this.stopped || this.query !== query) return;
-      this.contextFit = fit;
       // A turn that ended while this was measured has already said how it went: one that fit
-      // cleared the notice, and a later refusal carries its own. Either way this one is stale.
-      if (this.turnsEnded !== refusedTurn) return;
-      const message = turnOverflowMessage({ fit, figures: this.overflowFigures, model: this.modelId, place: this.contextPlace });
-      this.out.emit({ kind: "context_notice", notice: { kind: "turn_overflow", message, at: Date.now() } });
+      // cleared the notice, and a later refusal is measured on its own. Either way this result
+      // is stale, for the notice and for the measurement later refusals read.
+      if (fit && !this.stopped && this.query === query && this.turnsEnded === refusedTurn) {
+        this.contextFit = fit;
+        const message = turnOverflowMessage({ fit, figures: this.overflowFigures, model: this.modelId, place: this.contextPlace });
+        this.out.emit({ kind: "context_notice", notice: { kind: "turn_overflow", message, at: Date.now() } });
+      }
+      settle();
     }).catch((error) => {
-      this.overflowMeasuring = false;
       console.warn("[claude-sdk] could not measure a refused turn's request:", error);
+      settle();
     });
   }
 

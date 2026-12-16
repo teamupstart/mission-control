@@ -906,8 +906,15 @@ test("a breakdown read that never answers is given up after its deadline, and th
     },
   });
   const began = Date.now();
-  await assert.rejects(spec.launch(launchOptions({ onOverflow: "refuse", place: SIDEKICK_PLACE })),
-    /^Error: Sidekick did not start\. Claude Code did not report the size of its first request, .*Linear, cannot be sized without it\./);
+  // The read never settles and the driver's deadline timer is unref'd: a referenced timer keeps
+  // the test process alive until the deadline path has decided.
+  const alive = setInterval(() => {}, 1_000);
+  try {
+    await assert.rejects(spec.launch(launchOptions({ onOverflow: "refuse", place: SIDEKICK_PLACE })),
+      /^Error: Sidekick did not start\. Claude Code did not report the size of its first request, .*Linear, cannot be sized without it\./);
+  } finally {
+    clearInterval(alive);
+  }
   assert.ok(Date.now() - began < 5_000, "the start was not held by the unanswered read");
   assert.equal(starts.length, 1);
 });
@@ -979,4 +986,69 @@ test("a bare refusal never puts an earlier measurement that fit on the refused r
   // A measurement past the window is this request's, and still names what is large.
   const refused = turnOverflowMessage({ fit: { ...start, fixedTokens: 1_100_000, connectors: [{ name: "Linear", tokens: 1_090_000 }] }, figures: null, model: "claude-sonnet-5-5" });
   assert.match(refused, /Linear is the largest/);
+});
+
+test("a refusal that ends while an earlier one is being measured is measured once that settles, and a stale result is never kept for later refusals", async () => {
+  const { spec, starts, release, reading, read } = heldMeasurement();
+  const handle = await spec.launch(launchOptions(undefined, { prompt: "go" }));
+  const query = starts[0]!;
+  const events: SdkEvent[] = [];
+  void (async () => { for await (const event of handle.events) events.push(event); })();
+  const refuse = (uuid: string) => query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", session_id: "conversation", result: "Prompt is too long", uuid });
+  refuse("first");
+  await reading;
+  // A second refusal while the first is still being measured: the first result is stale.
+  refuse("second");
+  await settled();
+  release();
+  await read;
+  await settled();
+  const notices = events.filter((event) => event.kind === "context_notice");
+  assert.equal(notices.length, 1, "the second refusal was measured after the first settled, and posted once");
+  assert.match(notices[0]!.kind === "context_notice" ? notices[0]!.notice?.message ?? "" : "", /claude\.ai Datadog, Vercel and claude\.ai Slack are the largest/);
+  await handle.stop();
+
+  // A stale result is not kept either: after a turn that fits, a bare refusal is not explained
+  // with the measurement the earlier refusal's read took.
+  const second = heldMeasurement();
+  const other = await second.spec.launch(launchOptions(undefined, { prompt: "go" }));
+  const q2 = second.starts[0]!;
+  const seen: SdkEvent[] = [];
+  void (async () => { for await (const event of other.events) seen.push(event); })();
+  q2.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", session_id: "conversation", result: "Prompt is too long", uuid: "a" });
+  await second.reading;
+  q2.emit({ type: "result", subtype: "success", is_error: false, session_id: "conversation", result: "Done.", uuid: "b" });
+  await settled();
+  second.release();
+  await second.read;
+  await settled();
+  q2.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", session_id: "conversation", result: "Prompt is too long", uuid: "c" });
+  await settled();
+  const last = seen.filter((event) => event.kind === "turn_done").at(-1);
+  assert.ok(last?.kind === "turn_done" && last.failure?.kind === "context_overflow");
+  assert.doesNotMatch(last.failure.message, /Datadog/, "the stale read's breakdown was not kept for this refusal");
+  await other.stop();
+});
+
+test("a turn that fits clears the figures an earlier refusal spelled out, so a later bare refusal never repeats them", async () => {
+  const { spec, starts } = harness({ native: ["Linear"], report: () => null });
+  const handle = await spec.launch(launchOptions(undefined, { prompt: "go" }));
+  const query = starts[0]!;
+  const events: SdkEvent[] = [];
+  void (async () => { for await (const event of handle.events) events.push(event); })();
+  const long = "Prompt is too long · the request is ~1080117 tokens (limit 1000000) but this conversation is only ~273 tokens";
+  query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", session_id: "conversation", result: long, uuid: "a" });
+  query.emit({ type: "result", subtype: "success", is_error: false, session_id: "conversation", result: "Done.", uuid: "b" });
+  query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", session_id: "conversation", result: "Prompt is too long", uuid: "c" });
+  await settled();
+  const done = events.filter((event) => event.kind === "turn_done");
+  assert.equal(done.length, 3);
+  assert.match(done[0]!.kind === "turn_done" ? done[0]!.failure?.message ?? "" : "", /1,080,117 tokens/);
+  assert.doesNotMatch(done[2]!.kind === "turn_done" ? done[2]!.failure?.message ?? "" : "", /1,080,117/, "the earlier request's figures are not this one's");
+  await handle.stop();
+});
+
+test("context wording in a provider's error is never taken for account usage exhaustion, whatever else it says", () => {
+  assert.equal(isUsageExhaustion("This model's maximum context length is 200000 tokens; daily limit reached"), false);
+  assert.equal(isUsageExhaustion("You've hit your weekly limit"), true, "usage wording alone still is");
 });

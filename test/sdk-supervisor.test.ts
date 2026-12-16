@@ -2100,6 +2100,7 @@ test("a follow-up is durably recoverable before the driver can accept it", async
     await waitFor(() => getSdkSession(session.id)?.turnInProgress === false);
 
     handle.send = async (turn) => {
+      assert.equal(supervisor.hasOutstandingTurn(session.id), true, "acceptance is still pending");
       handle.sent.push(turn);
       assert.equal(
         getSdkSession(session.id)?.turnInProgress,
@@ -2110,7 +2111,10 @@ test("a follow-up is durably recoverable before the driver can accept it", async
     };
 
     assert.equal(await supervisor.send(session.id, { text: "follow up" }), "started");
+    assert.equal(supervisor.hasOutstandingTurn(session.id), true, "accepted before the working event");
     assert.deepEqual(handle.sent, [{ text: "follow up" }]);
+    handle.push({ kind: "turn_done", usage: null });
+    await waitFor(() => !supervisor.hasOutstandingTurn(session.id));
   } finally {
     fake.restore();
   }
@@ -2322,6 +2326,7 @@ test("a rejected follow-up releases only its recovery reservation", async () => 
       false,
       "a rejected send with no older work does not leave a false recovery latch",
     );
+    assert.equal(supervisor.hasOutstandingTurn(session.id), false);
   } finally {
     fake.restore();
   }

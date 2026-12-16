@@ -121,6 +121,26 @@ test("a narrow window draws a full-width sheet with Peek and Tall only, chips in
   await capture(page, "05-narrow-sheet");
 });
 
+test("the menu's Restart explains why a busy Copilot cannot restart", async ({ dashboard: page, daemon }) => {
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+  await page.reload();
+  await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
+  const panel = copilotRegion(page);
+  const box = panel.getByRole("textbox", { name: "Message Copilot" });
+  await box.fill("E2E_HOLD_TURN_UNTIL_RELEASED");
+  await box.press("Enter");
+  const current = async () => (await daemonApi<Array<{ id: string; state: string }>>(daemon, "/api/sessions"))
+    .find(session => session.id === live.sessionId);
+  await expect.poll(async () => (await current())?.state).toBe("working");
+  await panel.getByRole("button", { name: "Copilot menu" }).click();
+  await page.getByRole("menu", { name: "Copilot" }).getByRole("menuitem", { name: "Restart" }).click();
+  await expect(panel.getByText(/Wait for Copilot to finish its current turn before restarting/)).toBeVisible();
+  expect((await current())?.state).toBe("working");
+  expect((await daemonApi<{ runId: string }>(daemon, "/api/copilot/status")).runId).toBe(live.runId);
+  await capture(panel, "busy-restart");
+});
+
 test("the menu's Restart restarts Copilot through the supervisor and shows it starting again", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1400, height: 900 });

@@ -59,7 +59,7 @@ import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { confirmPreviousDaemonRuntimeClosures } from "./managed-episodes.ts";
+import { confirmPreviousDaemonRuntimeClosures, runtimeDeparted } from "./managed-episodes.ts";
 import { RecoveryDiffWorker } from "./recovery/worker.ts";
 import { ManagedReturnCoordinator } from "./recovery/return.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
@@ -816,6 +816,11 @@ const copilot = new CopilotSupervisor({
   registry,
   residents,
   loop: residentLoop,
+  hasOutstandingTurn: id => sdkSessions.hasOutstandingTurn(id),
+  runtimeStopped: async sessionId => {
+    const owned = () => sdkSessions.handleFor(sessionId) || sdkSessions.reopening(sessionId);
+    return !owned() && await runtimeDeparted({ sessionId, source: { runtime: "sdk" } }) && !owned();
+  },
   completeTask: (taskId, outcome, sessionId) => sessionId
     ? tasks.completeReplacedResident(taskId, outcome, sessionId)
     : tasks.complete(taskId, outcome),

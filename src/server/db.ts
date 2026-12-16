@@ -8604,6 +8604,17 @@ export function hasDeliveredSpokenHold(logicalKey: string): boolean {
   return !!openDb().prepare("SELECT 1 FROM session_work_cycles WHERE logical_key = ? AND spoken_hold = 1").get(logicalKey);
 }
 
+/** Read both keys without merging their histories during startup recovery. */
+export function workCyclesSettledBy(sessionId: string, nativeId: string, completedAt: number): boolean {
+  if (hasDeliveredSpokenHold(sessionId) || hasDeliveredSpokenHold(nativeId)) return false;
+  const sdk = workCycleFor(sessionId);
+  const native = workCycleFor(nativeId);
+  if (native?.active || (native?.completedAt ?? 0) > completedAt || (sdk?.completedAt ?? 0) > completedAt) return false;
+  // The first prompt can arm the SDK id before the native id binds. Only a
+  // later completion on that bound conversation can settle this launch marker.
+  return !sdk?.active || (sdk.generation === 0 && workStartPredatesCompletion(native, sdk.updatedAt));
+}
+
 /** A first native binding names the same receiving turn. A later /clear uses its own cycle. */
 export function workCycleForBoundSession(sessionId: string, logicalKey: string): WorkCycleSummary | null {
   if (sessionId === logicalKey) return workCycleFor(logicalKey);

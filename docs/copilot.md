@@ -141,7 +141,9 @@ with its conversation where you left it. It is a region named **Copilot** with:
 - **A body:** Copilot's live conversation and its message box. While no run is live it shows what
   Mission Control is doing instead: **Starting**, **Restarting**, or why it stopped, with
   **Try again**. **Restart** and **Try again** both call `POST /api/copilot/restart`, the
-  supervisor's operator restart, which only a dashboard window may call.
+  supervisor's operator restart, which only a dashboard window may call. During a turn,
+  **Restart** asks you to wait and leaves Copilot working. Choose **Restart** again when
+  the turn finishes. The console does not queue the request.
 
 **Sizes.** Docked at the bottom, the console is **Peek** (a 44px bar with the first line of
 Copilot's latest reply and a message box, which the page makes room for), **Half** (40% of the
@@ -551,8 +553,9 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
   digest, version and Persona each run launched with.
 - **Restarting Mission Control** starts a fresh Copilot conversation even when those inputs
   are unchanged. Mission Control waits for the previous conversation to become idle, then
-  completes its task and closes its session. It also closes idle sessions left behind
-  by earlier Copilot restarts, provided they have no newer or pending work.
+  completes its task and closes its session. The replacement waits for the previous
+  runtime to stop. Startup also closes idle sessions left behind by earlier Copilot
+  restarts when the same episode still owns the session and has no newer or pending work.
 - **Flag off.** Turning `copilot` off stops relaunching and ends the live run when it is next idle.
   Nothing is shown while it is off.
 

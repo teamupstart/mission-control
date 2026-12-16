@@ -306,9 +306,21 @@ export function authorizeEpisodeSubmission(id: string, receipt: string): boolean
 export function joinEpisodeLauncher(id: string, receipt: string): void {
   openDb().prepare("UPDATE managed_episodes SET launcher_joined=1 WHERE id=? AND receipt=? AND launcher=?").run(id, receipt, launcherIncarnation);
 }
+function managedRestoreOwner(sessionId: string) {
+  return openDb().prepare("SELECT id, state FROM managed_episodes WHERE session_id=? AND refusal IS NULL AND state<>'superseded' ORDER BY rowid DESC LIMIT 1").get(sessionId);
+}
 export function managedRestoreState(sessionId: string): string | undefined {
-  const row = openDb().prepare("SELECT state FROM managed_episodes WHERE session_id=? AND refusal IS NULL AND state<>'superseded' ORDER BY rowid DESC LIMIT 1").get(sessionId);
-  return row ? String(row.state) : undefined;
+  const owner = managedRestoreOwner(sessionId);
+  return owner && String(owner.state);
+}
+
+/** A delivered episode may still be the task's binding after another episode took over the session. */
+export function ownsDeliveredEpisode(sessionId: string, taskId: string, episodeId: string, state: "live" | "recoverable"): boolean {
+  const owner = managedRestoreOwner(sessionId);
+  if (owner?.id !== episodeId || owner.state !== state) return false;
+  const episode = managedEpisode(episodeId);
+  return !!episode && episode.taskId === taskId && !!episode.deliveryOutcome
+    && !episode.receipt && !episode.claimState && !episode.disposition;
 }
 
 export const RECENT_CLOSED_EPISODE_LIMIT = 50;

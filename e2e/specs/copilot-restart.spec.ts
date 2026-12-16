@@ -76,19 +76,25 @@ test("an upgrade and an unchanged restart each replace Copilot exactly once", as
   expect(afterUpgrade[0]).toMatchObject({ status: "done", sdk_status: "exited", ended_at: expect.any(Number) });
 });
 
-for (const stop of ["shutdown", "crash"] as const) {
+for (const stop of ["shutdown", "crash", "prior crash recovery"] as const) {
   test(`restart retires an idle Copilot left by an older build after ${stop} without completing the task twice`, async ({ daemon }) => {
     const old = await startCopilot(daemon);
     await waitForCopilotIdle(daemon, old.sessionId);
-    await daemon[stop]();
-    // Leave the SDK status exactly as the previous daemon persisted it.
+    await daemon[stop === "shutdown" ? "shutdown" : "crash"]();
     const completed = Date.now();
     const outcome = "Restarted on Copilot's new settings or knowledge.";
     withDaemonDb(daemon, db => {
       const previous = db.prepare("SELECT status, turn_in_progress FROM sdk_sessions WHERE id = ?").get(old.sessionId);
-      expect(previous).toMatchObject({ status: stop === "crash" ? "running" : "suspended", turn_in_progress: 0 });
+      expect(previous).toMatchObject({ status: stop === "shutdown" ? "suspended" : "running", turn_in_progress: 0 });
+      if (stop === "prior crash recovery") {
+        // An older daemon already ran prepareRestore and managedDeparture.
+        db.prepare("UPDATE sdk_sessions SET status = 'exited' WHERE id = ?").run(old.sessionId);
+        db.prepare("UPDATE managed_episodes SET state = 'recoverable' WHERE session_id = ?").run(old.sessionId);
+      }
       // oxlint-disable-next-line no-console
-      if (process.env.MC_E2E_EVIDENCE) console.log("Before restart", stop, old.sessionId, previous);
+      if (process.env.MC_E2E_EVIDENCE) console.log("Before restart", stop, old.sessionId, db.prepare(
+        "SELECT s.status, s.turn_in_progress, m.state FROM sdk_sessions s JOIN managed_episodes m ON m.session_id=s.id WHERE s.id=?",
+      ).get(old.sessionId));
       db.prepare(`UPDATE resident_runs SET ended_at = ?, loop_state = 'ended', system_live_slot = NULL,
         pause_reason = ? WHERE id = ?`).run(completed, RESIDENT_RESTART_PAUSE_REASON, old.runId);
       db.prepare("UPDATE tasks SET status = 'done', completed_at = ?, outcome = ? WHERE id = ?")

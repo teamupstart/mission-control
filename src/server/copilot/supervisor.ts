@@ -28,6 +28,14 @@ import { readSystemResidentSupervision, writeSystemResidentSupervision } from ".
 /** Copilot's durable profile id (C1). Append-only, like every built-in id. */
 export const COPILOT_PROFILE_ID = builtinResidentProfileId("copilot");
 
+// Older builds also paused flag-off runs with RESIDENT_RESTART_PAUSE_REASON.
+// Only these task outcomes identify a conversation that was replaced.
+export const COPILOT_RESTART_OUTCOMES = {
+  manual: "Restarted by Mission Control.",
+  startup: "Restarted with Mission Control.",
+  changed: "Restarted on Copilot's new settings or knowledge.",
+} as const;
+
 /** How long after a run ends Copilot is launched again. */
 export const COPILOT_RELAUNCH_DELAY_MS = 60_000;
 /** The waits before the second and third attempts after consecutive failures. */
@@ -47,21 +55,18 @@ export type CopilotLaunchReason = "start" | "relaunch" | "restart" | "reset";
 
 type Predecessor = { runId: string; sessionId: string | null };
 /** Both flag states must retire the exact session selected for replacement. */
-type IdleAction = "complete" | ({ target: Predecessor } & (
-  | { kind: "complete" }
-  | { kind: "restart"; stale: boolean }
-));
-
-function idleActionKind(action: IdleAction | null) {
-  return action && typeof action === "object" ? action.kind : action;
-}
+type IdleAction =
+  | { kind: "complete"; target?: Predecessor }
+  | { kind: "restart"; target: Predecessor; stale: boolean };
 
 export interface CopilotSupervisorDeps {
   registry: Pick<Registry, "subscribe" | "getTask" | "getSession">;
   residents: Pick<ResidentManager, "launch" | "resetState">;
   loop: Pick<ResidentLoop, "pause">;
   /** A replacement owes durable closure of its exact idle session alongside completion. */
-  completeTask(taskId: string, outcome: string, closeSessionId?: string): Promise<Task | null>;
+  completeTask(taskId: string, outcome: string, closeSessionId: string | undefined): Promise<Task | null>;
+  hasOutstandingTurn(sessionId: string): boolean;
+  runtimeStopped(sessionId: string): Promise<boolean>;
   /** Whether the `copilot` flag is on right now. */
   enabled(): boolean;
   /**
@@ -80,8 +85,8 @@ export interface CopilotSupervisorDeps {
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
-  /** How long a state reset waits for the ended run's runtime to stop. */
-  resetWait?: { attempts: number; intervalMs: number };
+  /** How long a restart or state reset waits for the ended run's runtime to stop. */
+  shutdownWait?: { attempts: number; intervalMs: number };
   /**
    * Stop a session's runtime. Completing a task leaves its session open, and a state reset is
    * refused while any run's session is, so a reset stops the ended run's session first.
@@ -147,6 +152,7 @@ export class CopilotSupervisor {
   private nextAttemptAt: number | null = null;
   private queue: Promise<void> = Promise.resolve();
   private predecessor?: Predecessor;
+  private closingSessionId?: string;
   private waitingForIdle: IdleAction | null = null;
   private acting = false;
   /** Set while the supervisor itself ends a run, so that end does not schedule a relaunch. */
@@ -217,7 +223,7 @@ export class CopilotSupervisor {
       stoppedReason: stored?.stoppedReason ?? null,
       stoppedAt: stored?.stoppedAt ?? null,
       nextAttemptAt: this.nextAttemptAt,
-      waitingForIdle: idleActionKind(this.waitingForIdle),
+      waitingForIdle: this.waitingForIdle?.kind ?? null,
       unavailableReason: this.deps.enabled() ? this.unavailableReason : null,
     };
   }
@@ -272,7 +278,7 @@ export class CopilotSupervisor {
       const endingSession = ending ? this.deps.registry.getTask(ending.taskId)?.sessionId ?? null : null;
       if (live) {
         const target = options.resetState ? undefined : this.bindPredecessor(live);
-        const outcome = reason === "reset" ? "Restarted with its state reset." : "Restarted by Mission Control.";
+        const outcome = reason === "reset" ? "Restarted with its state reset." : COPILOT_RESTART_OUTCOMES.manual;
         if (await this.endLiveRun(outcome, target) !== "ended") {
           return { ok: false as const, error: "Copilot could not safely finish the previous conversation." };
         }
@@ -354,11 +360,11 @@ export class CopilotSupervisor {
       const predecessor = this.predecessor?.runId === live ? this.predecessor : undefined;
       if (!this.deps.enabled()) {
         this.cancelTimer();
-        this.waitingForIdle = predecessor ? { target: predecessor, kind: "complete" } : live ? "complete" : null;
+        this.waitingForIdle = live ? { kind: "complete", target: predecessor } : null;
         if (live) this.tryIdleAction();
         return;
       }
-      if (idleActionKind(this.waitingForIdle) === "complete") this.waitingForIdle = null;
+      if (this.waitingForIdle?.kind === "complete") this.waitingForIdle = null;
       if (live) {
         const stale = this.stale(live);
         // Stale inputs change the outcome, never the identity of a pending replacement.
@@ -400,7 +406,7 @@ export class CopilotSupervisor {
     const action = this.waitingForIdle;
     if (this.stopped || !action || this.acting) return;
     const live = liveSystemResidentRunId(this.profileId);
-    const target = typeof action === "object" ? action.target : undefined;
+    const { target } = action;
     if (!live || (target && target.runId !== live)) {
       this.waitingForIdle = null;
       return;
@@ -408,7 +414,14 @@ export class CopilotSupervisor {
     // The task binding can precede SDK registration. Pin the first binding
     // even if its session is not visible yet, then wait for that exact SDK.
     if (target && !target.sessionId) target.sessionId = this.runBinding(live).task?.sessionId ?? null;
-    if (!this.liveRunIdle(live, target)) return;
+    if (!this.liveRunIdle(live, target)) {
+      // A driver refusal releases its reservation without a Registry event.
+      const { session } = this.runBinding(live);
+      if (!this.timer && session && sessionIdle(session) && this.deps.hasOutstandingTurn(session.id)) {
+        this.schedule(COPILOT_RELAUNCH_DELAY_MS);
+      }
+      return;
+    }
     this.acting = true;
     this.waitingForIdle = null;
     const work = this.serial(async () => {
@@ -416,16 +429,16 @@ export class CopilotSupervisor {
       // session start a turn, the flag change back, or another run replace this one. A daemon
       // that stopped supervising meanwhile leaves the run as it is.
       if (this.stopped) return;
-      const completing = idleActionKind(action) === "complete";
+      const completing = action.kind === "complete";
       if (completing ? this.deps.enabled() : !this.deps.enabled()) return;
       if (liveSystemResidentRunId(this.profileId) !== live) return;
       if (!this.liveRunIdle(live, target)) {
         this.waitingForIdle = action;
         return;
       }
-      const restartOutcome = typeof action === "object" && action.kind === "restart" && !action.stale
-        ? "Restarted with Mission Control."
-        : "Restarted on Copilot's new settings or knowledge.";
+      const restartOutcome = !completing && !action.stale
+        ? COPILOT_RESTART_OUTCOMES.startup
+        : COPILOT_RESTART_OUTCOMES.changed;
       const result = await this.endLiveRun(completing ? "Copilot was turned off." : restartOutcome, target);
       if (result === "waiting") this.waitingForIdle = action;
       if (result === "ended" && !completing) await this.launchNow("restart");
@@ -461,7 +474,7 @@ export class CopilotSupervisor {
     const { task, session } = this.runBinding(runId);
     if (target && (!target.sessionId || target.runId !== runId || session?.id !== target.sessionId
       || task?.status !== "running" || session.runtime !== "sdk" || session.task?.id !== task.id)) return false;
-    return sessionIdle(session);
+    return sessionIdle(session) && (!session || !this.deps.hasOutstandingTurn(session.id));
   }
 
   // ---- actions ----
@@ -489,6 +502,7 @@ export class CopilotSupervisor {
       if (!completed || completed.status !== "done" || liveSystemResidentRunId(this.profileId) === run.id) {
         throw new Error("Copilot's previous run did not complete.");
       }
+      if (closeSessionId) this.closingSessionId = closeSessionId;
       return "ended";
     } catch (error) {
       // A failed transaction leaves the live slot occupied. Reconcile after
@@ -518,7 +532,7 @@ export class CopilotSupervisor {
 
   /** Reset the resident's state once the ended run's runtime has stopped; the refusal, or null. */
   private async resetState(): Promise<string | null> {
-    const { attempts, intervalMs } = this.deps.resetWait ?? { attempts: 20, intervalMs: 500 };
+    const { attempts, intervalMs } = this.deps.shutdownWait ?? { attempts: 20, intervalMs: 500 };
     let last = "";
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
@@ -532,6 +546,22 @@ export class CopilotSupervisor {
     return last || "the state could not be reset";
   }
 
+  /** Task completion requests shutdown. The closure sweep owns the stop and all its retries. */
+  private async awaitShutdown(sessionId: string): Promise<boolean> {
+    const { attempts, intervalMs } = this.deps.shutdownWait ?? { attempts: 20, intervalMs: 500 };
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (this.stopped || !this.deps.enabled()) return false;
+      try {
+        if (await this.deps.runtimeStopped(sessionId)) return true;
+      } catch (error) {
+        console.warn("[copilot] could not verify SDK runtime departure:", error);
+        return false;
+      }
+      if (attempt + 1 < attempts) await new Promise(resolve => setTimeout(resolve, intervalMs));
+    }
+    return false;
+  }
+
   /**
    * One launch attempt. Its request id is stored before the launch, so a daemon that dies
    * mid-launch replays the same id and finds the run it already reserved. Answers why the
@@ -541,6 +571,13 @@ export class CopilotSupervisor {
     if (this.stopped) return "Mission Control is shutting down.";
     if (!this.deps.enabled()) return "Copilot is turned off";
     this.cancelTimer();
+    if (this.closingSessionId) {
+      if (!await this.awaitShutdown(this.closingSessionId)) {
+        if (this.deps.enabled()) this.schedule(COPILOT_RELAUNCH_DELAY_MS);
+        return "Copilot is waiting for the previous session to stop.";
+      }
+      this.closingSessionId = undefined;
+    }
     const unavailable = await this.harnessProblem();
     // The check can take seconds: shutdown or a flag change may have landed while it ran.
     if (this.stopped) return "Mission Control is shutting down.";

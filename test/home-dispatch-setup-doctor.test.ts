@@ -187,7 +187,7 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
     assert.match(result.out, /ok {4}mod: installed the mod mission-controller@mission-control 2\.2\.0 at user scope/);
     assert.match(result.out, /- agents: step not available in this build/);
     assert.match(result.out, /- codex: step not available in this build/);
-    assert.match(result.out, /ok {4}doctor: all 17 checks passed/);
+    assert.match(result.out, /ok {4}doctor: all 18 checks passed/);
     assert.deepEqual(readdirSync(r.state), ["mod"]);
   } finally {
     await r.cleanup();
@@ -504,7 +504,7 @@ test("doctor fails the token check when the daemon refuses the token the mod wou
     const refused = await r.run("doctor");
     assert.equal(refused.code, 1);
     assert.match(refused.out, /FAIL {2}token: the daemon refused the token in MISSION_API_TOKEN\n {8}fix: Unset MISSION_API_TOKEN, or set it to the token the running Mission Control uses/);
-    assert.match(refused.err, /1 of 17 checks failed/);
+    assert.match(refused.err, /1 of 18 checks failed/);
 
     // No token anywhere: named by the file the mod would read.
     delete r.env.MISSION_API_TOKEN;
@@ -1233,7 +1233,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const fresh = await r.run("doctor");
     assert.ok(lines(fresh.out).every(Boolean), fresh.out);
     assert.match(fresh.out, /FAIL {2}mod-current: cannot be checked: the mod is not installed/);
-    assert.match(fresh.err, /of 17 checks failed/);
+    assert.match(fresh.err, /of 18 checks failed/);
 
     // An unreadable listing.
     r.claude.update({ failures: { list: { exitCode: 1, stderr: "boom", times: 5 } } });
@@ -1246,7 +1246,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const none = await r.run("doctor");
     assert.ok(lines(none.out).every(Boolean), none.out);
     assert.match(none.out, /FAIL {2}mod-current: cannot be checked without claude/);
-    assert.match(none.err, /of 17 checks failed/);
+    assert.match(none.err, /of 18 checks failed/);
   } finally {
     await r.cleanup();
   }
@@ -1276,7 +1276,7 @@ test("an installed mod whose staged copy is missing or unreadable fails mod-curr
     }
     assert.match(missing.out, /ok {4}mod-enabled: /);
     assert.match(missing.out, /FAIL {2}mod-current: no staged mod at /);
-    assert.match(missing.err, /2 of 17 checks failed/, "mod-current and mod-calls both fail");
+    assert.match(missing.err, /2 of 18 checks failed/, "mod-current and mod-calls both fail");
   } finally {
     await r.cleanup();
   }

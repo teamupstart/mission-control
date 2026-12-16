@@ -12,8 +12,8 @@ export { EMPTY_BAND_STATE, withContext, withToggledBand, withWorker, type BandSt
 /**
  * The "Added by Mission Control" band under a dispatched worker's task row in the home session. This
  * file holds the plugin state and the `ToolUse` hook's logic; `launch-band-draw.ts` is the pure
- * drawing. The worker's session id is learned in one place: the confirm result, recorded by the tool
- * run under its `tool_use_id` (`recordWorkerSession`). A row with no record (a task that did not
+ * drawing. The worker's session id is recorded under the call's `tool_use_id` by `recordWorkerSession`;
+ * nothing calls it since `start_dispatch` was retired, so a task started with `mctl run` has no record yet. A row with no record (a task that did not
  * start, an older daemon, a resumed transcript) draws as Claude Code draws it, and so does a row
  * whose read failed.
  */

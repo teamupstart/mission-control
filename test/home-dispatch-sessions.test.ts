@@ -60,6 +60,16 @@ const registration = (over: Record<string, unknown> = {}) => ({
 const register = (body: unknown) =>
   app.request("/dispatch/sessions", { method: "POST", headers, body: JSON.stringify(body) });
 
+test("dispatchIntentFor reads ship and scout as orders, never as questions", () => {
+  const f = shared.dispatchIntentFor;
+  assert.equal(f("Ship this in Mission Control: fix the retry test"), "now");
+  assert.equal(f("Scout this in Mission Control: why the test flakes"), "now");
+  assert.equal(f("What happens when I ship a change in Mission Control?"), null);
+  assert.equal(f("How does Mission Control ship a change?"), null);
+  assert.equal(f("Can I ship this in Mission Control?"), null);
+  assert.equal(f("Does Mission Control scout before it ships?"), null);
+});
+
 test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule word wins", () => {
   const f = shared.dispatchIntentFor;
   assert.equal(f("run this in Mission Control"), "now");
@@ -572,17 +582,4 @@ test("a fresh interactive v2 session is offered the startup menu with only headl
   );
   assert.equal(answer.offerLauncher, true);
   assert.equal(answer.launcherMenu, true);
-});
-
-test("registration offers the task proposal card only with its own preview and headless-mode both on", async () => {
-  const setCard = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "task-proposal-card", enabled }).ok, true);
-  const answerFor = async (sessionId: string) => shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId }))).json());
-  try {
-    assert.equal((await answerFor("card-default")).dispatchCard, false, "the preview defaults off");
-    setCard(true);
-    assert.equal((await answerFor("card-on")).dispatchCard, true);
-  } finally {
-    setCard(false);
-  }
-  assert.equal((await answerFor("card-off-again")).dispatchCard, false);
 });

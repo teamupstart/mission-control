@@ -3,7 +3,8 @@ import test from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { harnessAvailable, plainInteractiveDispatch, resolveSessionRuntime } from "../src/shared/harness-capabilities.ts";
-import { HarnessesConfigPatchSchema } from "../src/shared/protocol.ts";
+import { HarnessesConfigPatchSchema, HarnessModelChoiceSchema } from "../src/shared/protocol.ts";
+import { THINKING_LEVELS } from "../src/shared/types.ts";
 import { setAppConfig } from "../src/server/db.ts";
 import { factoryDispatchReleaseVerified } from "../src/server/harness/factory-release.ts";
 import { resolveDispatchRuntime } from "../src/server/harnesses.ts";
@@ -18,6 +19,13 @@ test("a release decision never substitutes for the independent preview flag or i
   assert.equal(harnessAvailable("factory", factoryOnly, factoryDispatchReleaseVerified()), false, "not released");
   assert.equal(harnessAvailable("factory", factoryOnly, true), true, "both gates plus a supported surface");
   assert.equal(plainInteractiveDispatch({ kind: "chat", repoRoot: "/repo", extraCount: 0, requiresLaunchOptions: false }), false);
+});
+
+test("account catalog effort lists are bounded by the reasoning vocabulary", () => {
+  const choice = { id: "custom:fixture", label: "Custom fixture", hint: null, provider: null,
+    contextWindow: null, reasoning: true, inputModes: ["text"], launchEfforts: [...THINKING_LEVELS] };
+  assert.equal(HarnessModelChoiceSchema.safeParse(choice).success, true);
+  assert.equal(HarnessModelChoiceSchema.safeParse({ ...choice, launchEfforts: [...choice.launchEfforts, "high"] }).success, false);
 });
 
 test("Factory cannot be pinned through settings intended for reusable model and effort defaults", () => {

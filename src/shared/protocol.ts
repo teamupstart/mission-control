@@ -1534,7 +1534,7 @@ export const HarnessModelChoiceSchema = z
       .max(HARNESS_MODEL_CATALOG_LIMITS.contextWindow)
       .nullable(),
     reasoning: z.boolean().nullable(),
-    launchEfforts: z.array(z.enum(THINKING_LEVELS)).optional(),
+    launchEfforts: z.array(z.enum(THINKING_LEVELS)).max(THINKING_LEVELS.length).optional(),
     inputModes: z
       .array(z.enum(HARNESS_MODEL_INPUT_MODES))
       .max(HARNESS_MODEL_CATALOG_LIMITS.inputModes),

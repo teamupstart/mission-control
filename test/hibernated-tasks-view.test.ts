@@ -134,4 +134,20 @@ test("a backlog with only hibernated tasks still shows Search and omits queued-o
   }));
   assert.match(drawerHtml, /aria-label="Search the backlog"/);
   assert.doesNotMatch(drawerHtml, /aria-label="Filter the backlog/);
+  assert.match(drawerHtml, /line-drawer-count">1 hibernated</);
+  assert.doesNotMatch(drawerHtml, /nothing queued/);
+
+  const mixedDrawerHtml = renderToStaticMarkup(createElement(BacklogDrawer, {
+    tasks: [sleeping, mkTask({ id: "q", title: "Queued work", status: "backlog" })],
+    backlogPlan: null,
+    now: Date.now(),
+    autoBacklog: false,
+    autopilot: null,
+    autopilotGate: "launches",
+    onClose: () => {},
+    onEditTask: () => {},
+    onOpenSitrep: () => {},
+    onSetAutoBacklog: async () => true,
+  }));
+  assert.match(mixedDrawerHtml, /line-drawer-count">1 hibernated · 1 ready</);
 });

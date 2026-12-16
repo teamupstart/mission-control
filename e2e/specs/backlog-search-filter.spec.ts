@@ -577,6 +577,7 @@ test("searching the backlog filters hibernated tasks on both the Board and the L
   const drawerCount = drawer.locator(".line-drawer-count");
   await expect(drawerHib.locator(".bl-hib-card")).toHaveCount(2);
   await expect(drawer.locator(".line-bl-title")).toHaveCount(2);
+  await expect(drawerCount).toHaveText("2 hibernated · 2 ready");
 
   await drawer.getByRole("button", { name: "Search the backlog" }).click();
   const drawerSearch = drawer.getByRole("textbox", { name: "Search backlog tasks" });
@@ -638,6 +639,7 @@ test("searching the backlog filters hibernated tasks on both the Board and the L
     .getByRole("button", { name: /^Backlog,/ })
     .click();
   await expect(drawerHib.locator(".bl-hib-card")).toHaveCount(2);
+  await expect(drawerCount).toHaveText("2 hibernated");
   await expect(drawer.getByRole("button", { name: "Search the backlog" })).toBeVisible();
   await expect(drawer.getByRole("button", { name: /^Filter the backlog/ })).toHaveCount(0);
   await drawer.getByRole("button", { name: "Search the backlog" }).click();

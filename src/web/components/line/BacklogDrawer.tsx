@@ -145,15 +145,16 @@ function partition(tasks: Task[], plan: BacklogPlan | null, index: BacklogIndex,
 }
 
 /**
- * The header's mono line: `4 ready · 1 blocked · 1 parked`, minus whatever is zero.
+ * The header's mono line: `1 hibernated · 4 ready · 1 blocked · 1 parked`, minus whatever is zero.
  *
  * Zero segments are dropped rather than printed, because this line is read at a glance and
  * `0 blocked · 0 parked` is two facts spent saying nothing. The one zero that DOES need
  * saying - nothing is ready - is said in the amber half instead, where the strip already
  * says it.
  */
-function bandCount(rows: Row[]): string {
-  const counts: Array<[Band, number]> = [
+function bandCount(rows: Row[], hibernatedCount = 0): string {
+  const counts: Array<[Band | "hibernated", number]> = [
+    ["hibernated", hibernatedCount],
     ["ready", rows.filter((r) => r.band === "ready").length],
     ["blocked", rows.filter((r) => r.band === "blocked").length],
     ["parked", rows.filter((r) => r.band === "parked").length],
@@ -529,7 +530,7 @@ export function BacklogDrawer({
   return (
     <LineDrawer
       stage="backlog"
-      count={filtering.active ? `${shownCount} of ${totalCount} shown` : bandCount(rows)}
+      count={filtering.active ? `${shownCount} of ${totalCount} shown` : bandCount(rows, sleeping.length)}
       // The strip's own amber rule, to the word: a backlog with items in it and none of them
       // ready is a queue that capacity will never clear, which is the one backlog state that
       // needs a person.

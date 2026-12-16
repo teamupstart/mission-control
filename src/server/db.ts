@@ -49,6 +49,7 @@ import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } fr
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
+import { actionPullRequestKey, hasRejection, rejectedOperation } from "./workflows/lookup-queries.ts";
 import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
 import { assertTestStateIsolation } from "./state/isolation.ts";
@@ -520,7 +521,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      closures during backlog task deletion.
 // 157: preserve original open-ended request_input question (`reviews.question`) and mark
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 157;
+// 158: index image paths, retained command keys, Persona rejections, PR actions and open workflow owners.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 158;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -5232,6 +5234,9 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_runs", "ended_reason", "TEXT");
   addColumn(d, "workflow_delivery_turns", "discarded_at", "INTEGER");
   d.exec("CREATE INDEX IF NOT EXISTS idx_workflow_discarded_turns ON workflow_delivery_turns(discarded_at) WHERE discarded_at IS NOT NULL");
+  // Both retention and the receipt triggers need the next live turn even
+  // when thousands of earlier turns for this delivery were discarded.
+  d.exec("CREATE INDEX IF NOT EXISTS idx_workflow_pending_turns ON workflow_delivery_turns(delivery_id) WHERE discarded_at IS NULL");
   addColumn(d, "workflow_deliveries", "payload_pruned_at", "INTEGER");
   addColumn(d, "workflow_deliveries", "has_transcript_receipt", "INTEGER NOT NULL DEFAULT 0");
   if (databaseSchemaVersion(d) < 58) {
@@ -5239,6 +5244,8 @@ function migrate(d: DatabaseSync): void {
       WHERE id IN (SELECT delivery_id FROM workflow_delivery_turns WHERE discarded_at IS NULL)`);
   }
   d.exec(`
+    CREATE INDEX IF NOT EXISTS idx_workflow_pruned_receipts
+      ON workflow_deliveries(run_id, id) WHERE has_transcript_receipt = 1 AND payload_pruned_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_workflow_receipt_window
       ON workflow_deliveries(note_key, session_id, delivered_at DESC, id DESC)
       WHERE has_transcript_receipt = 1 AND payload_pruned_at IS NULL;
@@ -5433,6 +5440,21 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, table, "origin_round", "INTEGER");
     addColumn(d, table, "origin_repository_fingerprint", "TEXT");
   }
+  d.exec(`CREATE INDEX IF NOT EXISTS idx_workflow_images_path
+    ON workflow_submission_images(storage_relative_path, availability, submission_id);
+    CREATE INDEX IF NOT EXISTS idx_workflow_retained_command_key
+    ON workflow_command_artifacts(storage_key) WHERE availability = 'retained';
+    CREATE INDEX IF NOT EXISTS idx_workflow_events_run_ts
+    ON workflow_events(run_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_workflow_retention_newest
+    ON workflow_runs(completed_at DESC, id DESC)
+    WHERE status IN ('completed', 'cancelled') AND completed_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_workflow_retention_delivery
+    ON workflow_deliveries(run_id, state, payload_pruned_at);
+    CREATE INDEX IF NOT EXISTS idx_workflow_retention_attempt
+    ON workflow_node_attempts(submission_id, state, node_id);
+    CREATE INDEX IF NOT EXISTS idx_workflow_retention_workload
+    ON workflow_repository_workloads(attempt_id)`);
   migrateTextArtifactCitations(d);
   // Coverage carries the same provenance for a different reason. A carried claim is retained
   // in full, and this column is what lets readiness tell a claim the author declared HERE from
@@ -5528,6 +5550,17 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "local_inspector_comparison_json", "TEXT");
   addColumn(d, "workflow_submissions", "coderabbit_json", "TEXT");
   addColumn(d, "workflow_node_attempts", "review_rejections_json", "TEXT");
+  // Historical payloads can be malformed. Never evaluate json_extract on
+  // those rows while building an index or updating an unrelated attempt.
+  d.exec(`CREATE INDEX IF NOT EXISTS idx_workflow_rejected_operation
+    ON workflow_node_attempts(${rejectedOperation}, attempt DESC, created_at DESC, id DESC)
+    WHERE ${hasRejection};
+    CREATE INDEX IF NOT EXISTS idx_workflow_action_pr
+    ON workflow_node_attempts(${actionPullRequestKey}, submission_id);
+    CREATE INDEX IF NOT EXISTS idx_workflow_active_binding_page
+    ON workflow_bindings(state) WHERE state = 'active';
+    CREATE INDEX IF NOT EXISTS idx_workflow_open_binding
+    ON workflow_runs(binding_id, started_at DESC) WHERE status NOT IN ('completed', 'cancelled', 'failed');`);
 
   // Where an imported Persona was read from, so an upstream edit can be SEEN rather than
   // silently adopted. Nullable with no default because a Persona authored in the editor

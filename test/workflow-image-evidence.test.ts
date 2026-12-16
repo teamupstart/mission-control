@@ -179,6 +179,29 @@ function context(images: WorkflowContextSnapshot["evidence"]["images"] = []): Wo
   };
 }
 
+test("orphan counting crosses filesystem batches, honors the limit and preserves the files", async t => {
+  const db = openDb();
+  const store = new WorkflowStore(db);
+  const directory = resolveEvidenceStoragePath("retained/count-batches");
+  mkdirSync(directory, { recursive: true });
+  t.after(() => {
+    db.exec("DELETE FROM workflow_submission_images WHERE submission_id='count-batches'");
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const insert = db.prepare(`INSERT INTO workflow_submission_images (id, submission_id, staging_id, ordinal,
+    display_name, caption, repository_scope, mime_type, bytes, sha256, storage_relative_path, availability, created_at)
+    VALUES (?, 'count-batches', ?, ?, 'image', 'caption', 'repo-01', 'image/png', 1, 'sha', ?, 'retained', 1)`);
+  for (let i = 0; i < 225; i++) {
+    const name = `image-${i}.png`;
+    writeFileSync(join(directory, name), PNG);
+    if (i % 3 === 0) insert.run(name, name, i, `retained/count-batches/${name}`);
+  }
+  assert.equal(await workflowEvidenceOrphanCount(store), 150);
+  assert.equal(await workflowEvidenceOrphanCount(store, 117), 117);
+  assert.ok(existsSync(join(directory, "image-224.png")));
+  assert.ok(existsSync(join(directory, "image-0.png")));
+});
+
 /*
  * `inspectReservedSource` and `inspectReservedTextSource` both wrap a whole reserved row and
  * can nest, so an outer frame must not relabel a refusal the inner one already attributed.
@@ -1352,12 +1375,12 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
     // share one body. Pruning the lead run must not queue it while the sibling run's retained
     // rows still read it, which is why nothing is pending here.
     assert.equal(store.workflowStatusCounts().pendingEvidenceImageCleanup, 0);
-    assert.equal(workflowEvidenceOrphanCount(store), 0, "a shared body is referenced, not orphaned");
+    assert.equal(await workflowEvidenceOrphanCount(store), 0, "a shared body is referenced, not orphaned");
     const retainedPath = inputs[0]!.path;
-    reconcileWorkflowEvidenceFiles(store);
+    await reconcileWorkflowEvidenceFiles(store);
     assert.equal(existsSync(retainedPath), true, "the sibling run still reads these bytes");
     assert.equal(store.workflowStatusCounts().pendingEvidenceImageCleanup, 0);
-    assert.equal(workflowEvidenceOrphanCount(store), 0);
+    assert.equal(await workflowEvidenceOrphanCount(store), 0);
     // The lead's own rows are pruned regardless: availability is per row, and a Persona of
     // this run can no longer read bodies this run gave up.
     assert.equal(
@@ -1388,7 +1411,7 @@ test("reservation freezes immutable bytes, supports all-scope fan-out, and prune
       now: 12,
     });
     assert.equal(store.workflowStatusCounts().pendingEvidenceImageCleanup, 1);
-    reconcileWorkflowEvidenceFiles(store);
+    await reconcileWorkflowEvidenceFiles(store);
     assert.equal(existsSync(retainedPath), false, "the last reference released deletes it once");
     assert.equal(store.workflowStatusCounts().pendingEvidenceImageCleanup, 0);
   } finally {

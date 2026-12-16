@@ -96,11 +96,19 @@ export function registerWorkflowMcpRoutes(
     const cursor = parsed.data.cursor ? decodeWorkflowRunCursor(parsed.data.cursor) : null;
     if (parsed.data.cursor && !cursor) return c.json({ error: "cursor is invalid" }, 400);
     const caller = current.caller!;
-    return c.json(manager.runPage({ ...parsed.data, limit: parsed.data.limit ?? 50, cursor,
-      // The owner predicate is applied in SQL before LIMIT/cursor selection, not after it.
-      owner: registry.sessionControlEnabled(caller, "read") ? undefined
-        : { sessionId: caller, noteKey: noteKeyFor(registry.getSession(caller)!) },
-    }));
+    const owner = registry.sessionControlEnabled(caller, "read") ? undefined
+      : { sessionId: caller, noteKey: noteKeyFor(registry.getSession(caller)!) };
+    // Apply ownership in SQL before LIMIT/cursor selection. Recheck the
+    // signed caller and current access after the worker releases its snapshot.
+    const page = await manager.runPage({ ...parsed.data, limit: parsed.data.limit ?? 50, cursor, owner });
+    const stillCurrent = callerFor(c, registry);
+    if (stillCurrent.response) return stillCurrent.response;
+    if (!registry.sessionControlEnabled(caller, "read")
+      && (!owner || owner.noteKey !== noteKeyFor(registry.getSession(caller)!)
+        || page.items.some(item => !ownsBinding(registry, caller, manager.store.getBinding(item.bindingId))))) {
+      return denied(c);
+    }
+    return c.json(page);
   });
 
   app.post("/mcp/workflows/read", async (c) => {

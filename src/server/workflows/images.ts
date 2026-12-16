@@ -1,3 +1,5 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -9,7 +11,6 @@ import {
   openSync,
   readFileSync,
   readSync,
-  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -1195,62 +1196,46 @@ export function readSubmissionImageBody(store: WorkflowStore, runId: string, ima
   return { image: record, data: inspected.data };
 }
 
-/** Startup-only temp cleanup. Referenced and orphaned retained bodies are left untouched. */
-export function reconcileWorkflowEvidenceFiles(store: WorkflowStore): void {
+/** Walk asynchronously. Keep the retained-reference check and move to
+ * trash in one turn so a newly shared digest cannot lose its body. */
+export async function reconcileWorkflowEvidenceFiles(store: WorkflowStore): Promise<void> {
   try {
-    mkdirSync(RETAINED_DIR, { recursive: true });
-    mkdirSync(TEMP_DIR, { recursive: true });
-    mkdirSync(TRASH_DIR, { recursive: true });
+    for (const dir of [RETAINED_DIR, TEMP_DIR, TRASH_DIR]) await mkdir(dir, { recursive: true });
   } catch {
     return;
   }
-  for (const name of safeDirectoryNames(TEMP_DIR)) {
-    rmSync(join(TEMP_DIR, name), { force: true, recursive: true });
+  for (const name of await readdir(TEMP_DIR).catch(() => [])) {
+    await rm(join(TEMP_DIR, name), { force: true, recursive: true });
   }
-  store.processWorkflowImageCleanup((storageRelativePath, trashRelativePath) => {
+  await store.processWorkflowImageCleanup((storageRelativePath, trashRelativePath) => {
     const retained = resolveEvidenceStoragePath(storageRelativePath);
     const trash = resolveEvidenceStoragePath(trashRelativePath);
     mkdirSync(dirname(trash), { recursive: true });
     if (existsSync(retained) && !existsSync(trash)) renameSync(retained, trash);
-    rmSync(trash, { force: true });
+    return rm(trash, { force: true });
   });
 }
 
-/** Count, but never delete, retained files no durable retained row references. */
-export function workflowEvidenceOrphanCount(store: WorkflowStore, limit = 1_000): number {
-  const referenced = new Set(store.trackedImageStoragePaths().map((path) => path.split(sep).join("/")));
+/** Count, but never delete, retained files no durable row references. */
+export async function workflowEvidenceOrphanCount(store: WorkflowStore, limit = 1_000): Promise<number> {
   let count = 0;
-  const walk = (directory: string): void => {
-    if (count >= limit) return;
-    let entries;
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
+  const directories = [RETAINED_DIR];
+  while (directories.length && count < limit) {
+    const directory = directories.pop()!;
+    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+    const paths: string[] = [];
     for (const entry of entries) {
-      if (count >= limit) break;
       if (entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        walk(path);
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      const storage = relative(WORKFLOW_EVIDENCE_DIR, path).split(sep).join("/");
-      if (!referenced.has(storage)) count++;
+      if (entry.isDirectory()) directories.push(path);
+      if (entry.isFile()) paths.push(relative(WORKFLOW_EVIDENCE_DIR, path).split(sep).join("/"));
     }
-  };
-  walk(RETAINED_DIR);
-  return count;
-}
-
-function safeDirectoryNames(path: string): string[] {
-  try {
-    return readdirSync(path);
-  } catch {
-    return [];
+    for (let i = 0; i < paths.length && count < limit; i += 100) {
+      if (i) await yieldToEventLoop();
+      count += store.untrackedImageCount(paths.slice(i, i + 100));
+    }
   }
+  return Math.min(count, limit);
 }
 
 export function workflowEvidenceRelativePath(path: string): string {

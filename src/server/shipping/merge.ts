@@ -59,6 +59,8 @@ function recordBlock(pr: InspectorPr, block: string | null, now: number): void {
   updateInspectorPr(pr.key, { mergeBlock: block }, now);
 }
 
+export type WorkflowGateReader = (prKey: string) => WorkflowGateStanding | Promise<WorkflowGateStanding>;
+
 /**
  * Merge this pull request if every gate says so. Returns true when it merged.
  *
@@ -77,7 +79,7 @@ export async function maybeMerge(
   s: PrSnapshot,
   rows: Map<string, InspectorComment>,
   now: number,
-  workflowGate: (prKey: string) => WorkflowGateStanding = () => "none",
+  workflowGate: WorkflowGateReader = () => "none",
   /**
    * The workflow manager's answer, asked this sweep, to "does this head match a passed local
    * review". Read only for a head recorded with the `local` posture; null is no match.
@@ -91,6 +93,15 @@ export async function maybeMerge(
    */
   rematchLocal: () => Promise<{ headSha: string } | null> = async () => null,
 ): Promise<boolean> {
+  let standing: WorkflowGateStanding;
+  try {
+    standing = await workflowGate(pr.key);
+  } catch (error) {
+    // An unavailable veto cannot authorize a merge or abort the remaining
+    // PRs in this Inspector sweep. The next sweep asks again.
+    console.error("[shipping] workflow gate read failed:", pr.key, error);
+    standing = "pending";
+  }
   const cfg = getShippingConfig();
   const input: MergeInput = {
     cfg,
@@ -123,7 +134,7 @@ export async function maybeMerge(
     localReview: { enabled: inspector.localReview, matchedHeadSha: localMatch?.headSha ?? null },
     rounds: pr.round,
     openFindings: openFindings(rows),
-    workflowGate: workflowGate(pr.key),
+    workflowGate: standing,
     now,
   };
   const verdict = mergeVerdict(input);

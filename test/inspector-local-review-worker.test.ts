@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Registry } from "../src/server/registry.ts";
+import type { WorkflowGateReader } from "../src/server/shipping/merge.ts";
 import type { WorkflowLocalReviewMatch } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -144,12 +145,12 @@ const localReview = async (prKey: string, head: { headSha: string; baseRefName: 
   return null;
 };
 
-async function runOneSweep(): Promise<void> {
+async function runOneSweep(workflowGate?: WorkflowGateReader): Promise<void> {
   let stop = () => {};
   const finished = new Promise<void>((resolve) => {
     stopAtSweepEnd = () => { stop(); stopAtSweepEnd = null; resolve(); };
   });
-  stop = startInspector(registryStub(), { localReview });
+  stop = startInspector(registryStub(), { localReview, workflowGate });
   await finished;
 }
 
@@ -417,6 +418,33 @@ test("a later commit with the same tree merges only after the worker has recorde
   await runOneSweep();
   assert.deepEqual(github().merges, ["head-2"]);
   assert.equal(modelCalls(), 0);
+});
+
+test("Shipping awaits a cold workflow veto, blocks a rejected read and merges after recovery", async () => {
+  live();
+  yolo();
+  const key = adopt(916);
+  writeGithubState();
+  matching = new Set(["head-1"]);
+  await runOneSweep();
+  assert.equal(getInspectorPr(key)?.reviewPosture, "local");
+  await runOneSweep(async prKey => {
+    assert.equal(prKey, key);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    return "pending" as const;
+  });
+  assert.deepEqual(github().merges, []);
+  assert.equal(getInspectorPr(key)?.mergeBlock, "workflow-gate-pending");
+  let failedReads = 0;
+  await runOneSweep(async () => {
+    failedReads++;
+    throw new Error("workflow reader exited");
+  });
+  assert.equal(failedReads, 1);
+  assert.deepEqual(github().merges, [], "a rejected gate read cannot authorize a merge");
+  assert.equal(getInspectorPr(key)?.mergeBlock, "workflow-gate-pending");
+  await runOneSweep(async () => "none" as const);
+  assert.deepEqual(github().merges, ["head-1"]);
 });
 
 test("a recorded local head the manager no longer matches is held, then reviewed on GitHub", async () => {

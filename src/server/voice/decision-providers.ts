@@ -79,7 +79,7 @@ export class DecisionProviderError extends Error {
 const MAX_DECISION_REPLY_BYTES = 256 * 1024;
 const NOT_SURE_DESCRIPTION = "The words do not settle it.";
 
-function routingQuestions(questions: readonly VoiceQuestion[]): DecisionChoiceQuestion[] {
+export function routingQuestions(questions: readonly VoiceQuestion[]): DecisionChoiceQuestion[] {
   return questions.map(question => ({
     instructions: `${VOICE_INPUT_RULE}\n${voiceQuestionInstructions(question)}`,
     choices: voiceChoiceValues(question).map(choice => ({

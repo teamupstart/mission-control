@@ -370,10 +370,15 @@ export function recordSdkSessionContextFixed(id: string, tokens: number): void {
  * with either the earlier start's fixed part or this one's, so the row keeps the smaller. A resume
  * that takes the smaller off counts more conversation, never less, so it cannot admit a request
  * past the window on a stale figure.
+ *
+ * An unknown figure (NULL, as on a session from before it was kept, or one never answered) stays
+ * unknown: the transcript's last request may have been sent with a smaller fixed part than this
+ * start's, and a resume with no figure takes nothing off it. Only an answered turn sets one
+ * (`recordSdkSessionContextFixed`).
  */
 export function lowerSdkSessionContextFixed(id: string, tokens: number): void {
   if (!Number.isSafeInteger(tokens) || tokens < 0) return;
-  openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = MIN(COALESCE(context_fixed_tokens, ?), ?) WHERE id = ?").run(tokens, tokens, id);
+  openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = MIN(context_fixed_tokens, ?) WHERE id = ? AND context_fixed_tokens IS NOT NULL").run(tokens, id);
 }
 
 /**

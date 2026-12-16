@@ -10,6 +10,7 @@ import test from "node:test";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const {
+  "POST /voice/listener/endpoint": pauseCheck,
   "POST /voice/listener/form-activity": formActivity,
   "POST /voice/listener/form-coverage": formCoverage,
   "POST /api/voice/forms": formExchange,
@@ -52,6 +53,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
+  assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
   assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
   assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
   assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
@@ -240,8 +242,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Automatic worktree cleanup adds GET /api/worktrees/automatic-cleanup/held, which answers 404
   // with `automatic-worktree-cleanup` off, and POST /api/worktrees/automatic-cleanup/{run,held/:id/restore},
   // which refuse a request that is not a trusted loopback JSON request with 403.
+  // Backlog delete source closure adds GET /api/tasks/:id/source-close,
+  // POST /api/tasks/:id/delete-with-source-close, and DELETE /api/tasks/:id/source-close, which
+  // answer 404 with `backlog-delete-close-source` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 615);
+  assert.equal(others.length, 618);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -256,7 +261,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "34b6a3a5a40487c40e41f9f9ae3530d1cb59254c54f9d75c9ae5e07607aa6e55");
+    "e1234111f2987b9c271d5f5646a0a9c769a7e2d2ef80ff27bcd0ccd825c75aa6");
 });
 
 function sourceFiles(dir: string): string[] {

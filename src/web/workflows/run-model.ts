@@ -3339,3 +3339,16 @@ export function runRemedy(
 
   return null;
 }
+
+export function inspectorProgressText(p: NonNullable<WorkflowRunDetail["inspectorProgress"]>) {
+  return [
+    `${p.reviewed} of ${p.total} unit${p.total === 1 ? "" : "s"} reviewed`,
+    `${p.synthesis} synthesis step${p.synthesis === 1 ? "" : "s"}`,
+    `${p.calls} call${p.calls === 1 ? "" : "s"}`, `${p.retries} ${p.retries === 1 ? "retry" : "retries"}`,
+    `${p.gaps} open gap${p.gaps === 1 ? "" : "s"}`,
+    `${p.bytes.toLocaleString()} patch bytes`, `up to ${p.tokenBound.toLocaleString()} input tokens before follow-ups`,
+    p.costUsd === null ? "Cost unknown" : `$${p.costUsd.toFixed(2)} spent`,
+    `${Math.round(p.elapsedMs / 1000)}s elapsed`,
+    ...(p.retryAt ? ["Next attempt " + new Date(p.retryAt).toLocaleString()] : []),
+  ].join(" · ");
+}

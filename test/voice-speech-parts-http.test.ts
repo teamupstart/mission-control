@@ -118,6 +118,34 @@ test("a long answer keeps one speed and one paused capture across its parts", as
   assert.equal(speeds.at(-1), 2, "the next job uses the new speed");
 });
 
+test("a stale legacy completion keeps the final part playing under the same speaker hold", async t => {
+  enable(t);
+  const { store, player } = rig(t, true);
+  await player.start();
+  const outcomes: AnnouncementOutcome[] = [];
+  const job = store.speech.open("announcement", "", null, {
+    ...answer(outcomes), render: () => "Finch fixed the flaky test. CI is green.",
+  });
+  assert.ok(job);
+  await flush();
+  assert.equal((await player.audio(job.id, "1")).status, 200);
+  assert.equal((await player.event(job.id, { type: "started", part: 1 })).status, 200);
+  assert.equal((await player.event(job.id, { type: "part-ended", part: 1 })).status, 200);
+  await flush();
+  assert.equal((await player.audio(job.id, "2")).status, 200);
+  assert.equal((await player.event(job.id, { type: "started", part: 2 })).status, 200);
+
+  const finish = (part: number) => player.event(job.id, { type: "ended", outcome: "finished", part });
+  assert.equal((await finish(1)).status, 409);
+  assert.equal(store.speech.held, true);
+  assert.equal(store.speech.live?.state, "speaking");
+  assert.deepEqual((await player.poll()).speak, { id: job.id, kind: "audio", durationMs: 40, part: 2, last: true });
+  assert.deepEqual(outcomes, []);
+  assert.equal((await finish(2)).status, 200);
+  assert.equal(store.speech.held, false);
+  assert.deepEqual(outcomes, ["finished"]);
+});
+
 test("a neural audition with saved 0% explicitly passes 1x to synthesis", async t => {
   enable(t);
   setVoiceConfig({ speech: { speedIncrease: 0 } });

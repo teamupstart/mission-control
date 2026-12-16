@@ -2032,6 +2032,20 @@ button.wf-run-version:focus-visible {
    is `margin-right: auto` in a flex row and an uncapped paragraph pushes the action row it is
    explaining off to the far edge. No `margin` of its own: it is a `<p>`, so the rule above
    zeroes it and the identity grid's own 4px gap does the spacing. */
+.wf-inspector-progress {
+  display: grid;
+  gap: 4px;
+  max-width: 66ch;
+  padding-block: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.wf-inspector-progress strong { color: var(--fg); }
+.wf-inspector-progress progress { width: 100%; height: 6px; }
+
 .wf-run-why {
   color: var(--muted);
   font-size: 12px;
@@ -7963,6 +7977,7 @@ a.btn {
    close action remain reachable. The generic `.modal-body` limit is not sufficient here:
    its 74vh plus the header can exceed a short viewport. */
 .review-modal {
+  --vt-dialog-min-height: 120px;
   display: flex;
   flex-direction: column;
   max-height: calc(100dvh - 96px);
@@ -8093,6 +8108,21 @@ a.btn {
   gap: 9px;
   flex-wrap: wrap;
 }
+/* Free-text-only request_input: give the answer textarea full width and vertical room,
+   with Dismiss, Chat about it, Remind me later, and Send answer cleanly below it. */
+.review-input-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.review-input-composer .answer-box {
+  flex: none;
+  width: 100%;
+  min-width: 0;
+  min-height: 98px;
+  line-height: 1.48;
+  box-sizing: border-box;
+}
 .note-input,
 .answer-box {
   flex: 1;
@@ -8156,6 +8186,7 @@ a.btn {
 .inbox-file-preview img { display: block; max-width: 100%; margin: auto; }
 .inbox-file-preview article { max-width: 90ch; margin: auto; }
 .attention-inbox {
+  --vt-dialog-min-height: 160px;
   display: flex;
   flex-direction: column;
   max-height: calc(100dvh - 96px);
@@ -8547,6 +8578,44 @@ a.btn {
   width: min(1080px, 100%);
   height: calc(100dvh - 96px);
 }
+/* Reserve bottom clearance while live voice transcription or visible voice confirmation cards
+   are hosted inside a participating dialog (`Overlay` with `showVoiceTranscript`), so the
+   centered capsule, corner card, and confirmation stack sit in the bottom gutter below the dialog
+   and never cover Submit, Send answer, Dismiss, or Up next. */
+.modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript, > [data-voice-transcript-host="true"] > .voice-card-stack .voice-card:not([hidden])) {
+  --vt-inbox-top: var(--vt-inbox-top-inset, 48px);
+  --vt-inbox-bottom: max(48px, var(--vt-inbox-clearance, 96px));
+  padding-top: var(--vt-inbox-top);
+  padding-bottom: var(--vt-inbox-bottom);
+}
+[data-voice-transcript-host="true"]:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) {
+  max-height: calc(100dvh - var(--vt-inbox-top, 48px) - var(--vt-inbox-bottom, 48px));
+}
+[data-voice-transcript-host="true"].is-split:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) {
+  height: calc(100dvh - var(--vt-inbox-top, 48px) - var(--vt-inbox-bottom, 48px));
+}
+@media (max-height: 300px) {
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .modal-head {
+    padding-block: 6px;
+  }
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .inbox-split-tabs {
+    padding-top: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .inbox-split-tab {
+    flex: none;
+    padding: 4px 8px;
+  }
+}
+@media (max-width: 480px) and (max-height: 300px) {
+  .modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript, > [data-voice-transcript-host="true"] > .voice-card-stack .voice-card:not([hidden])) {
+    padding-inline: 8px;
+  }
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .modal-head .dim {
+    display: none;
+  }
+}
 .inbox-split-notice {
   flex: 0 0 auto;
   display: flex;
@@ -8843,6 +8912,10 @@ a.btn {
   border-radius: 8px;
   cursor: pointer;
 }
+.decision-option.is-picked {
+  border-color: color-mix(in oklab, var(--attention) 55%, var(--border));
+  background: color-mix(in oklab, var(--attention) 8%, var(--bg-2));
+}
 .decision-option.decision-foreman-pick {
   border-color: color-mix(in oklab, var(--foreman) 45%, var(--border));
   background: color-mix(in oklab, var(--foreman) 7%, var(--bg-2));
@@ -8876,26 +8949,105 @@ a.btn {
   color: var(--muted);
   line-height: 1.4;
 }
+.decision-freeform {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+.decision-freeform-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.decision-freeform-label {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--fg);
+  cursor: pointer;
+}
+.decision-freeform-role {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--panel);
+}
+.decision-freeform-role.is-direct {
+  color: var(--attention);
+  border-color: color-mix(in oklab, var(--attention) 50%, var(--border));
+  background: color-mix(in oklab, var(--attention) 11%, var(--bg-2));
+}
+.decision-freeform-role.is-context {
+  color: var(--idle);
+  border-color: color-mix(in oklab, var(--idle) 45%, var(--border));
+  background: color-mix(in oklab, var(--idle) 10%, var(--bg-2));
+}
+.decision-freeform-role.is-chat {
+  color: var(--working);
+  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
+  background: color-mix(in oklab, var(--working) 10%, var(--bg-2));
+}
+.decision-freeform-clear {
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.decision-freeform-clear:hover:not(:disabled) {
+  color: var(--fg);
+}
+.decision-freeform-clear:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.decision-freeform-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+/* Several lines tall and resizable: carries either a direct free-form answer or context beside choices. */
 .decision-other,
 .decision-note {
+  width: 100%;
+  box-sizing: border-box;
   font: inherit;
   font-size: 13px;
+  min-height: 72px;
+  resize: vertical;
+  line-height: 1.48;
   color: var(--fg);
-  background: var(--bg-2);
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 7px 10px;
+  padding: 8px 11px;
   outline: none;
 }
-/* Several lines tall and resizable: a note carries instructions, not a one-word answer. */
-.decision-note {
-  min-height: 64px;
-  resize: vertical;
-  line-height: 1.45;
+.decision-other.is-answering {
+  border-color: color-mix(in oklab, var(--attention) 60%, var(--border));
+  background: color-mix(in oklab, var(--attention) 4%, var(--bg));
 }
 .decision-other:focus,
 .decision-note:focus {
-  border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
+  border-color: color-mix(in oklab, var(--attention) 55%, var(--border));
+}
+.decision-other:focus-visible,
+.decision-note:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
 }
 .decisions-actions {
   display: flex;
@@ -15459,6 +15611,10 @@ select:not([multiple]) option:focus-visible {
   white-space: normal;
 }
 .report-task-notice.is-trust {
+  color: var(--attention);
+  white-space: normal;
+}
+.report-task-notice.is-source-close {
   color: var(--attention);
   white-space: normal;
 }
@@ -30850,6 +31006,9 @@ button.sc-row:focus-visible {
 .line-bl-notice.is-trust {
   color: var(--attention);
 }
+.line-bl-notice.is-source-close {
+  color: var(--attention);
+}
 .line-bl-notice .backlog-task-notice-copy {
   flex: 1;
   min-width: 0;
@@ -40167,6 +40326,7 @@ body.foreman-sidecar-open .modal-backdrop {
   margin: 0;
   font: 13px/1.45 var(--sans);
   color: var(--fg);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 /* A note is instructions, so its line breaks are kept as typed. */
@@ -46694,6 +46854,8 @@ button.vi { cursor: pointer; }
 .app > .vi-status-line { margin-top: auto; width: 100%; container: voice-status / inline-size; }
 .vi-conversation { color: var(--fg); background: color-mix(in oklab, var(--idle) 9%, var(--panel)); }
 .vi-conversation strong { color: var(--idle); }
+.vi-conversation:has(.vi-pause-disclosure) { flex-wrap: wrap; height: auto; min-height: 26px; padding-block: 2px; }
+.vi-conversation .vi-pause-disclosure { margin-left: auto; white-space: normal; color: var(--muted); font-weight: 400; }
 .vi-conversation > span { overflow: hidden; text-overflow: ellipsis; }
 .vi-conversation .vi-action { margin-left: 8px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); font: inherit; color: var(--fg); cursor: pointer; }
 .vi-conversation .vi-action:hover { text-decoration: underline; }
@@ -48333,3 +48495,158 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .wt-sweep-ask p { color: var(--muted); font-size: 12px; margin: 0; }
 .wt-sweep-ask p strong { color: var(--fg); }
 .wt-sweep-ask-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+/* Backlog delete confirmation + optional upstream source closure / recovery modal.
+   Horizontal inset stays owned by `.modal` / `.modal-head` / `.modal-body` / `.modal-foot`. */
+.backlog-delete-modal {
+  width: min(560px, calc(100vw - 32px));
+}
+.backlog-delete-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.backlog-delete-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-2);
+  font-size: 12.5px;
+}
+.backlog-delete-meta dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+.backlog-delete-meta dd {
+  margin: 0;
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backlog-delete-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.backlog-delete-callout > strong,
+.backlog-delete-callout > p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.backlog-delete-callout-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.backlog-delete-callout.is-error {
+  border-color: color-mix(in oklab, var(--danger) 42%, var(--border));
+  background: color-mix(in oklab, var(--danger) 8%, var(--panel));
+  color: var(--fg);
+}
+.backlog-delete-callout.is-error strong {
+  color: var(--danger-bright);
+}
+.backlog-delete-callout.is-warn {
+  border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
+  background: color-mix(in oklab, var(--attention) 9%, var(--panel));
+  color: var(--fg);
+}
+.backlog-delete-callout.is-warn strong {
+  color: var(--attention);
+}
+.backlog-delete-callout.is-info {
+  border-color: color-mix(in oklab, var(--working) 35%, var(--border));
+  background: color-mix(in oklab, var(--working) 7%, var(--panel));
+  color: var(--fg);
+}
+.backlog-delete-steps {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-2);
+  font-size: 12px;
+}
+.backlog-delete-steps > div {
+  display: contents;
+}
+.backlog-delete-steps dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+.backlog-delete-steps dd {
+  margin: 0;
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.backlog-delete-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2);
+}
+.backlog-delete-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  cursor: pointer;
+}
+.backlog-delete-checkbox input[type="checkbox"] {
+  margin-top: 2px;
+  flex: none;
+}
+.backlog-delete-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.backlog-delete-reason {
+  min-height: 68px;
+  resize: vertical;
+  font-family: var(--sans);
+}
+.backlog-delete-consequence {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.backlog-delete-consequence strong {
+  color: var(--fg);
+}
+.backlog-delete-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

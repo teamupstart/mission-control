@@ -135,6 +135,61 @@ test("keyboard selection, local multi-select correction, Other and typed notes s
   expect(posts).toHaveLength(1);
 });
 
+test("a manual edit to the unified textarea wins over a delayed voice update to the same field", async ({ dashboard: page, daemon }) => {
+  const flagRes = await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "inbox-direct-answers", enabled: true }),
+  });
+  expect(flagRes.ok, await flagRes.text()).toBe(true);
+  const session = await runningAgent(page, daemon, "Luna");
+  const id = await ask(daemon, session, "Storage plan", { kind: "plan-decisions", decisions: [
+    { id: "db", question: "Which storage?", allowOther: true, options: [{ id: "cloud", label: "Cloud" }] },
+    { id: "tools", question: "Which tools?", multiSelect: true, options: ["Build", "Test", "Ship"].map(label => ({ id: label, label })) },
+  ] });
+  const { dialog, say, posts, status, submission } = await start(page, daemon);
+  await say("Inbox second one B C");
+  await expectContentClearsBorder(dialog);
+  await expect(status).toContainText("Local shortcut");
+  await expect(dialog.getByRole("checkbox", { name: /Test/ })).toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: /Ship/ })).toBeChecked();
+
+  // With one decision selected and the other holding only whitespace, spoken Submit must be
+  // refused and leave the review pending with zero resolve requests.
+  const storageBox = dialog.getByRole("textbox", { name: /Your answer: Which storage/ });
+  const whitespaceEdit = page.waitForResponse(r => r.url().endsWith("/api/voice/forms") &&
+    r.request().postDataJSON()?.kind === "edit");
+  await storageBox.fill("   \n\t  ");
+  await whitespaceEdit;
+  await dialog.getByRole("checkbox", { name: /Test/ }).focus();
+  await say("submit");
+  await expect(submission).toContainText("Voice submission could not be verified");
+  expect(posts).toHaveLength(0);
+  expect((await review(daemon, id)).status).toBe("pending");
+
+  // Start a slow voice update targeting `other.db` ("Local disk"), then manually edit the same
+  // storage textarea before releasing the delayed update.
+  await say("slow other answer");
+  await expect.poll(() => formTurns(daemon).length).toBe(1);
+  await storageBox.fill("Manual local NVMe");
+  await expect(status).not.toContainText("fixture-haiku");
+  releaseTurn(daemon);
+
+  // Wait until the open form processes the delayed provider response (status switches from
+  // "Local shortcut" to the provider model) before asserting the manual text survived.
+  await expect(status).toContainText("fixture-haiku");
+  await expect(storageBox).toHaveValue("Manual local NVMe");
+  const sent = resolved(page, id);
+  await say("submit");
+  const response = await sent;
+  expect(response.ok(), await response.text()).toBe(true);
+  expect((await review(daemon, id)).selections).toEqual([
+    { decisionId: "db", selected: [], other: "Manual local NVMe" },
+    { decisionId: "tools", selected: ["Test", "Ship"], other: null },
+  ]);
+  expect(posts).toHaveLength(1);
+});
+
 test("spoken select commands apply locally to the Inbox checkbox draft", async ({ dashboard: page, daemon }) => {
   const session = await runningAgent(page, daemon, "Luna");
   const title = "Which checks should run?";

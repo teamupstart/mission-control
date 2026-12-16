@@ -32,10 +32,8 @@ import { isPersonReply } from "./launcher-tool.ts";
 import { WORKFLOW_FIX_TOOL_ID, startWorkflowFix, stopWorkflowFix, workflowFixPromptSubmitted, workflowFixRegistered, workflowFixTool } from "./workflow-fix.ts";
 import {
   LAUNCHER_TOOL_ID,
-  PICKER_PANE_ID,
   cycleChipSlot,
   launcherKey,
-  launcherPickerClosed,
   launcherPromptSubmitted,
   launcherRegistered,
   launcherSubmit,
@@ -43,7 +41,6 @@ import {
   launcherToolReady,
   renderToolCard,
   renderLauncherBand,
-  renderLauncherPicker,
   startLauncher,
   stopLauncher,
   headlessRefusal,
@@ -463,16 +460,6 @@ export function register(on: On, options: PluginOptions): void {
     return taken ? {} : next(e);
   });
 
-  on("ui.render", { component: "Pane", requestId: PICKER_PANE_ID }, async ($, e, next) => {
-    const drawn = await renderLauncherPicker($, $.ui.resolve(e) as unknown as LauncherElements);
-    return drawn ?? next(e);
-  });
-
-  on("ui.close", { id: PICKER_PANE_ID }, async ($, e, next) => {
-    await launcherPickerClosed($);
-    return next(e);
-  });
-
   // The run comes after the person's permission: a first call proposes, a confirm files.
   on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
 
@@ -543,7 +530,7 @@ export function register(on: On, options: PluginOptions): void {
     if (e.props.hasSurvey) return next(e);
     const [visibility, status] = await Promise.all([read($, visibilityAtom), read($, statusAtom)]);
     const els = $.ui.resolve(e);
-    const launcher = await renderLauncherBand($, els as unknown as LauncherElements);
+    const launcher = await renderLauncherBand($, els as unknown as LauncherElements, e.props.bodyColumns);
     const model = visibility?.banner ? bannerModel(status, e.props.bodyColumns, e.props.maxRows) : null;
     const banner = model && bannerTree(model, {
       Box: els.Box,

@@ -14,8 +14,13 @@ import {
   TASK_SOURCES,
   annotateWith,
   canAnnotateTo,
+  canCloseOnDelete,
   canPushTo,
   canResolveTo,
+  closeDeleteItemWith,
+  commentDeleteCloseWith,
+  deleteCloseOrderOf,
+  inspectDeleteCloseWith,
   pushToSource,
   resolveWith,
   taskSourceKinds,
@@ -362,4 +367,51 @@ test("auto-resolve without the completion trigger is refused, not stored", () =>
     writeback: { onCompleted: true, resolve: true },
   });
   assert.equal(good.success, true);
+});
+
+// ---- backlog delete source close ----
+
+test("every kind declaring deleteCloseOrder implements inspect, comment, and close on delete", () => {
+  for (const kind of TASK_SOURCE_KINDS) {
+    const order = TASK_SOURCE_KIND_INFO[kind].deleteCloseOrder;
+    const expected = order !== null;
+    assert.equal(canCloseOnDelete(instanceOf(kind)), expected, `${kind} canCloseOnDelete mismatch`);
+    assert.equal(deleteCloseOrderOf(instanceOf(kind)), order);
+    assert.equal(TASK_SOURCES[kind].inspectDeleteClose !== null, expected);
+    assert.equal(TASK_SOURCES[kind].commentDeleteClose !== null, expected);
+    assert.equal(TASK_SOURCES[kind].closeDeleteItem !== null, expected);
+  }
+});
+
+test("delete-close against a kind with empty slots refuses cleanly without silent success", async () => {
+  const ctx = { sourceId: "s1", repoRoot: "/repo", signal: new AbortController().signal };
+  const entry = TASK_SOURCES["jira"];
+  const slots = {
+    inspectDeleteClose: entry.inspectDeleteClose,
+    commentDeleteClose: entry.commentDeleteClose,
+    closeDeleteItem: entry.closeDeleteItem,
+  };
+  entry.inspectDeleteClose = null;
+  entry.commentDeleteClose = null;
+  entry.closeDeleteItem = null;
+  try {
+    const ref = { sourceId: "s1", externalId: "MC-7", url: null };
+    const inspected = await inspectDeleteCloseWith(instanceOf("jira"), ref, ctx);
+    assert.equal(inspected.supported, false);
+    assert.equal(inspected.reasonCode, "unsupported_provider");
+
+    const commented = await commentDeleteCloseWith(
+      instanceOf("jira"),
+      { ref, reason: "no longer needed" },
+      ctx,
+    );
+    assert.match(commented.error!, /cannot post a closing comment/);
+    assert.equal(commented.outcomeUnknown, false);
+
+    const closed = await closeDeleteItemWith(instanceOf("jira"), { ref }, ctx);
+    assert.match(closed.error!, /cannot close its items/);
+    assert.equal(closed.outcomeUnknown, false);
+  } finally {
+    Object.assign(entry, slots);
+  }
 });

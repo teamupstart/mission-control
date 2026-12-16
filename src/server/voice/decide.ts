@@ -21,8 +21,9 @@ import { llmJobRunner } from "../llm/config.ts";
 import { runJobStructured } from "../llm/jobs.ts";
 import { createLimiter, parseModelReply } from "../llm/structured.ts";
 import { decisionKeyAvailability, decisionKeyFor, savedDecisionKeys } from "./decision-key.ts";
-import { buildVoiceRoutingPrompt, parseVoiceRoutingReply, VOICE_ROUTING_SYSTEM_PROMPT, voiceRoutingSchema } from "./decide-prompt.ts";
-import { DECISION_PROVIDERS, type DecisionProviderAdapter, type RawVoiceAnswers } from "./decision-providers.ts";
+import { buildVoiceRoutingPrompt, decisionInput, voiceQuestionInstructions, parseVoiceRoutingReply, VOICE_ROUTING_SYSTEM_PROMPT, voiceRoutingSchema } from "./decide-prompt.ts";
+import { DECISION_PROVIDERS, routingQuestions, type DecisionProviderAdapter, type RawVoiceAnswers } from "./decision-providers.ts";
+import { voiceChoiceProviders, type VoiceChoiceProviders } from "./choice-providers.ts";
 import { getVoiceConfig } from "./config.ts";
 
 // The model step (contract E): `VoiceDecider.ask(questions)` answers who, split and option
@@ -273,4 +274,26 @@ export function defaultVoiceDecider(): VoiceDecider {
     job: runVoiceRoutingJob,
     jobRunner: () => llmJobRunner("voice-routing").id,
   });
+}
+
+/** The listener owns the hard deadline. No roster, dialogue history or recipient decision. */
+export async function turnComplete(text: string, signal: AbortSignal, remainingMs: number,
+  providers: Pick<VoiceChoiceProviders, "resolveChoices"> = voiceChoiceProviders,
+  consent = () => voiceModelRoutingAllowed() && getVoiceConfig().decisionProvider !== "off"): Promise<boolean> {
+  if (signal.aborted || remainingMs <= 0 || !consent()) return false;
+  const question: VoiceQuestion = { kind: "endpoint", text: Array.from(text).slice(-120).join("") };
+  const questions = [question];
+  const deadline = Date.now() + Math.min(1200, remainingMs);
+  try {
+    const reply = await providers.resolveChoices({
+      context: decisionInput(questions),
+      batch: { questions: routingQuestions(questions), read: answers => answers[0] ?? null },
+      schema: () => voiceRoutingSchema(questions),
+      systemPrompt: VOICE_ROUTING_SYSTEM_PROMPT + "\nq1: " + voiceQuestionInstructions(question),
+      parse: raw => parseVoiceRoutingReply(raw, questions)?.[0] ?? null,
+      allowed: runner => consent() && (!runner || VOICE_ROUTING_JOB_RUNGS[runner].enabled),
+    }, signal, deadline);
+    return !signal.aborted && Date.now() < deadline && consent() &&
+      acceptVoiceAnswer(question, reply?.value, VOICE_CONFIDENCE_FLOOR).choice === "complete";
+  } catch { return false; }
 }

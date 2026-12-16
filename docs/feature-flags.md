@@ -7,10 +7,12 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
-[Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
-[Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
+[Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`),
+[Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`),
-[Background service](background-service.md#the-preview-flag) (`background-service`) and
+[Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
+[Background service](background-service.md#the-preview-flag) (`background-service`),
+**Direct decision answers** (`inbox-direct-answers`) and
 [Display settings hub](ui.md#layout-console-or-board-in-settings) (`display-settings-hub`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
@@ -57,6 +59,13 @@ controls and skips the stage when a saved workflow reaches it. It is an
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
+**Automatic Local Inspector recovery** (`local-inspector-recovery`) is a separate
+operator opt-in. Enable all and Alpha updates leave it off. Its searchable key
+`featureFlags.local-inspector-recovery` is protected because multiple timed calls
+may add provider cost. It also requires Local Inspector, Local review and the
+repository's Commands grant. Turning it off prevents new automatic reviews and
+holds any unfinished automatic review. See [Automatic recovery](workflows.md#automatic-local-inspector-recovery).
+
 **Pull request writing instructions** (`pull-request-writing`) is opt-in. It enables the scoped
 writing reader and the [Markdown editor in Settings → Skills](skills-and-settings.md#edit-the-pull-request-skill).
 Turning it off returns new drafts to the shipped instructions and keeps the saved personal copy
@@ -73,6 +82,16 @@ Enable all and Alpha updates leave it off. Only the operator can opt in to sendi
 the four eligible Dispatch fields and available choices to model providers. Turning off either
 flag stops active filling in every window and leaves the draft available for manual editing.
 
+**Direct decision answers** (`inbox-direct-answers`) starts off as a preview. Turn it on in
+**Settings > Feature flags** individually or through **Enable all feature flags** (and **Alpha
+updates**). While it is on, every `request_input` choice question and every individual plan
+decision (including final-bundle approval) offers one multiline answer/context textarea that can
+submit text directly without selecting an option or **Chat about it**, and free-text-only
+`request_input` cards stack a larger textarea above their action buttons. Selection-only
+confirmations (such as product-issue publication and Goal amendments) keep their selection
+requirement. Toggling the flag applies immediately in every open window and on daemon answer
+validation without restarting, preserving any draft text already typed.
+
 ## Push-to-talk conversations
 
 The `voice-conversation` preview starts off. Turn it on in **Settings > Feature flags**
@@ -81,8 +100,9 @@ updates** also switches on **Enable all**. An individual Off choice takes preced
 Both “talk to Sidekick” and “Sidekick, let’s talk” use this preview. The 2.6.0 What's new
 card is eligible only while the preview is on. Dismissing it keeps it hidden.
 
-The preview needs Voice addressing, Spoken inbox
-announcements, playback, an available speaker and a connected Push-to-talk listener.
+The preview needs Voice addressing, Spoken inbox announcements, playback, an available
+speaker and a connected listener. Push-to-talk works with the current desktop listener.
+[Always-on](voice.md#always-on-listener-qualification) requires a separately qualified audio route.
 While connected, holds bypass dictation and the send countdown. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
 the written transcript and inbox items in place. Turning it on again requires a new start.

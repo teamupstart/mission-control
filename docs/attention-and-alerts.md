@@ -41,8 +41,9 @@ obligation:
    already accounts for. It deep-links to the session detail, because the answer goes to the agent.
 8. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
    the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
-9. **Did not fit** - a session whose last turn the model's provider refused because the request
-   was larger than the model's context window. The row carries Mission Control's own explanation:
+9. **Did not fit** - a session whose latest refusal, a turn the model's provider refused because the
+   request was larger than the model's context window, has not yet been followed by a turn that
+   ended cleanly. A turn that failed for another reason in between does not end it. The row carries Mission Control's own explanation:
    how large the request was, what part of it is large (the conversation, or which MCP servers'
    tool definitions) and what to change. Every refused turn replaces it, so it never falls back to
    the provider's bare "Prompt is too long". A turn that ends cleanly removes it; one that fails for

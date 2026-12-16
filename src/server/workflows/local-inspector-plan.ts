@@ -65,8 +65,8 @@ function framing(input: Options) {
       // the search itself with another source. A full list is already saturated.
       // A split never narrows the reader's search to the current unit.
       let interactions = 0;
-      for (const item of items) for (const query of item.searches) {
-        interactions += store.searchHits(query);
+      for (const item of items) for (const [i, query] of item.searches.entries()) {
+        interactions += store.searchHits(query) * (item.searchEdits?.[i]?.length || 1);
         if (interactions >= INSPECTOR_UNIT_SATURATION) return;
       }
     }
@@ -82,6 +82,11 @@ function framing(input: Options) {
 type Frame = ReturnType<typeof framing>;
 type Packed = NonNullable<ReturnType<Frame["unit"]>>;
 export type ReviewUnit = Packed & { root: string };
+
+export function canSplitInspectorUnit(unit: ReviewUnit) {
+  const range = unit.ranges[0];
+  return unit.ids.length > 1 || unit.ranges.length > 1 || Boolean(range && range.end - range.start >= 256);
+}
 
 function* pages(store: Inventory) {
   let page: Entry[] = [], size = 0;
@@ -287,10 +292,11 @@ function ownership(store: Inventory) {
 }
 
 function planned(store: Inventory, root: string, count: number, gaps: number, unitCount: number,
-  assignmentFor: Frame["assignmentFor"], generate: () => AsyncGenerator<Packed>) {
+  assignmentFor: Frame["assignmentFor"], generate: () => AsyncGenerator<Packed>, bytes: number, tokenBound: number,
+  split: (unit: ReviewUnit, entries: Entry[]) => Promise<ReviewUnit[]>) {
   return {
     kind: gaps ? "incomplete" as const : "planned" as const,
-    version: 1 as const, root, count, gaps, unitCount, assignmentFor, close: store.close,
+    version: 1 as const, root, count, gaps, unitCount, bytes, tokenBound, split, assignmentFor, close: store.close,
     pages: () => pages(store),
     async *units() {
       let seen = 0;
@@ -347,16 +353,57 @@ export async function planLocalInspector(input: Options) {
       }
     }
     const check = ownership(index);
-    let unitCount = 0;
+    let unitCount = 0, bytes = 0, tokenBound = 0;
     for await (const unit of generate(signal)) {
       if (++unitCount > 100_000) throw new InventoryGap("quota");
+      bytes += unit.sizing.patchBytes;
+      tokenBound += unit.sizing.tokenBound;
       check.accept(unit);
       hash.update(index.recordUnit(unit));
     }
     if (!gaps) check.finish();
     signal.throwIfAborted();
     return planned(index, hash.digest("hex"), source.count, gaps, unitCount, frame.assignmentFor,
-      () => generate(AbortSignal.any([input.signal, AbortSignal.timeout(600_000)])));
+      () => generate(input.serial ? input.signal : AbortSignal.any([input.signal, AbortSignal.timeout(600_000)])), bytes, tokenBound, async (unit, entries) => {
+        // One subdivision only, from the verified parent extents, never by
+        // cutting its rendered text. Preserve metadata and raw CRLF anchors.
+        const spans = entries.flatMap<{ entry: Entry; range: Core | null }>(entry => {
+          const ranges = unit.ranges.filter(r => r.entryId === entry.id);
+          return ranges.length ? ranges.map(range => ({ entry, range })) : [{ entry, range: null }];
+        });
+        if (spans.length === 1) {
+          const { entry, range } = spans[0]!;
+          if (!range || !canSplitInspectorUnit(unit)) throw new InventoryGap("unsplittable", entry.id);
+          const data = (await bodies(index, entry, input.signal))[range.side];
+          let mid = Math.floor((range.start + range.end) / 2);
+          while ((data[mid]! & 0xc0) === 0x80) mid--;
+          const left = { ...core(entry.id, range.side, data, range.start, mid, range.line), edit: range.edit };
+          const right = { ...core(entry.id, range.side, data, mid, range.end, range.line + left.lines), edit: range.edit };
+          spans.splice(0, 1, { entry, range: left }, { entry, range: right });
+        }
+        const mid = Math.ceil(spans.length / 2);
+        const parts: ReviewUnit[] = [];
+        for (const side of [spans.slice(0, mid), spans.slice(mid)]) {
+          const subset = [...new Set(side.map(s => s.entry))];
+          const ranges = side.flatMap(s => s.range ? [s.range] : []);
+          const anchors: Record<string, number> = {};
+          let diff = "";
+          for (const entry of subset) {
+            const projection = projections.get(entry.id);
+            if (projection) anchors[entry.id] = worktreeOffsets(await index.read("blob", projection.blob, input.signal),
+              projection.expected, entry.id)(ranges.find(r => r.entryId === entry.id && r.side === "new")?.start ?? 0);
+            const data = await bodies(index, entry, input.signal);
+            diff += "File " + JSON.stringify(entry.path) + " " + entry.status + " " + entry.oldMode + " -> " + entry.newMode + "\n";
+            for (const r of ranges.filter(r => r.entryId === entry.id))
+              diff += r.side + " line " + r.line + " bytes [" + r.start + "," + r.end + ")\n" +
+                data[r.side].toString("utf8", r.start, r.end) + "\n";
+          }
+          const child = frame.unit(index, unit.n, diff, subset, ranges, frame.cap, anchors);
+          if (!child || child.sizing.tokenBound >= unit.sizing.tokenBound) throw new InventoryGap("unsplittable");
+          parts.push({ ...child, root: unit.root });
+        }
+        return parts;
+      });
   } catch (error) {
     store?.close();
     const gap = signal.aborted ? new InventoryGap("deadline", error instanceof InventoryGap ? error.entryId : undefined) :

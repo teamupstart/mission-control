@@ -2815,11 +2815,11 @@ export class Dispatcher {
         acceptanceAbort?.abort();
         throw err;
       }
-      recordSubmission(sent.ok);
+      recordSubmission(sent.ok || (sent.pasted && !sent.submitRefused));
       if (!sent.ok) {
-        // Pasted text is not proof of Enter. Give an ambiguous write the existing bounded
-        // pickup window, then report the refusal through dispatch's retained-terminal path.
-        if (sent.pasted && liveRun.deadline !== null && await accepted) return;
+        // A known refusal gets the bounded pickup window, then reports failure with the
+        // terminal retained. An unacknowledged write may still be picked up after that window.
+        if (sent.submitRefused && liveRun.deadline !== null && await accepted) return;
         acceptanceAbort?.abort();
         throw new Error(`could not send the initial prompt: ${sent.error ?? "unknown"}`);
       }

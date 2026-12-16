@@ -385,12 +385,24 @@ async function sendKeys(
   describe?: DescribeMode,
   beforeWrite?: PromptWriteGuard,
 ): Promise<ActionResult> {
-  if (!pane.write) return { ok: false, error: cannotType(pane) };
+  const { outcomeUnknown: _outcomeUnknown, ...result } = await sendKeysWithOutcome(pane, keys, describe, beforeWrite);
+  return result;
+}
+
+/** Enter after a paste needs the write evidence, not just the ordinary action result. */
+async function sendKeysWithOutcome(
+  pane: BoundPane,
+  keys: readonly Key[],
+  describe?: DescribeMode,
+  beforeWrite?: PromptWriteGuard,
+): Promise<ActionResult & Pick<TerminalResult, "outcomeUnknown">> {
+  if (!pane.write) return { ok: false, error: cannotType(pane), outcomeUnknown: false };
   const blocked = await paneWriteBlock(pane, describe);
-  if (blocked) return blocked;
+  if (blocked) return { ...blocked, outcomeUnknown: false };
   const refused = beforeWrite?.();
-  if (refused) return { ok: false, error: refused };
-  return fromTerminal(await pane.write.keys(keys));
+  if (refused) return { ok: false, error: refused, outcomeUnknown: false };
+  const result = await pane.write.keys(keys);
+  return { ...fromTerminal(result), outcomeUnknown: result.outcomeUnknown };
 }
 
 /**
@@ -815,6 +827,8 @@ async function sendTextLocked(
 export interface InjectResult extends ActionResult {
   pasted: boolean;
   code?: typeof LIVE_RUN_DRAINING_CODE;
+  /** The Enter was refused or the composer stayed pending. Not set for a lost write acknowledgement. */
+  submitRefused?: true;
   /**
    * True ONLY when the collapsed-paste placeholder was seen PENDING before the Enter and
    * seen GONE after it. Verification is that transition, never a single reading, because
@@ -951,11 +965,16 @@ async function pasteIsCollapsed(
  */
 async function awaitPasteSubmitted(
   session: Session,
-  pressEnter: () => Promise<ActionResult>,
+  pressEnter: () => Promise<ActionResult & Pick<TerminalResult, "outcomeUnknown">>,
   placeholder: RegExp | null,
   pasteWasPending: boolean,
   deps: InjectDeps,
-): Promise<ActionResult & { submitVerified: boolean }> {
+): Promise<ActionResult & Pick<InjectResult, "submitVerified" | "submitRefused">> {
+  const unverified = ({ outcomeUnknown, ...result }: Awaited<ReturnType<typeof pressEnter>>) => ({
+    ...result,
+    submitVerified: false,
+    ...(!result.ok && !outcomeUnknown ? { submitRefused: true as const } : {}),
+  });
   // No placeholder means this harness renders nothing that could ever show a pending
   // paste, so every poll would read "clear" from a blank screen and every retry would be
   // gated on evidence that cannot appear. Spend ONE Enter and say plainly that the
@@ -967,14 +986,13 @@ async function awaitPasteSubmitted(
   // `reload.ts` warns about - the one that answers a foreground dialog on the operator's
   // behalf.
   if (!placeholder) {
-    const entered = await pressEnter();
-    return { ...entered, submitVerified: false };
+    return unverified(await pressEnter());
   }
 
   let unreadable = 0;
   for (let attempt = 1; attempt <= MAX_SUBMIT_ENTERS; attempt++) {
     const entered = await pressEnter();
-    if (!entered.ok) return { ...entered, submitVerified: false };
+    if (!entered.ok) return unverified(entered);
 
     // Re-armed per Enter, because the next one is only safe while THIS wait is still
     // looking at a pending paste. Evidence from a wait ago is stale by a second and more.
@@ -995,7 +1013,7 @@ async function awaitPasteSubmitted(
     }
     if (!pendingThisWait) return { ok: true, submitVerified: false };
   }
-  return { ok: false, error: PASTE_NOT_SUBMITTED, submitVerified: false };
+  return { ok: false, error: PASTE_NOT_SUBMITTED, submitVerified: false, submitRefused: true };
 }
 
 /**
@@ -1172,14 +1190,14 @@ async function injectPromptLocked(
   const wasPending = await pasteIsCollapsed(session, text, control, deps);
   // Re-probed per Enter rather than trusting the pre-paste check: the settle window and
   // the submit polls are ~1.6s of wall clock during which a human can start scrolling,
-  // and this Enter is an ordinary keystroke like any other. Routing it through `sendKeys`
-  // is what makes that guard's invariant true instead of nearly true - and it upgrades
+  // and this Enter is an ordinary keystroke like any other. Using the same guarded write
+  // as `sendKeys` keeps the check current, and it upgrades
   // the failure a caller sees from the generic "the agent never took the Enter", reached
   // only after three swallowed presses and ~3.6s of pane captures, to one that names the
   // mode a person can actually clear.
   const submitted = await awaitPasteSubmitted(
     session,
-    () => sendKeys(
+    () => sendKeysWithOutcome(
       pane,
       ["enter"],
       inModeAfterPasteError,

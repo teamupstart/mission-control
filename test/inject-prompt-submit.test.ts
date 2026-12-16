@@ -239,6 +239,22 @@ test("the ordinary success reports verified, and reports it the same way every r
   }
 });
 
+for (const outcomeUnknown of [false, true]) {
+  test(`a pasted prompt distinguishes a refused Enter from an unknown write (${outcomeUnknown})`, async () => {
+    const { deps } = harness(1, exec => async (bin, args, options) => {
+      if (/send-keys .* -- Enter$/.test(args.join(" "))) {
+        return { ...stubRun({ stdout: "", stderr: "Enter failed", code: 1 }), outcomeUnknown };
+      }
+      return exec(bin, args, options);
+    });
+    const result = await injectPrompt(tmuxSession(), "a\nb", deps);
+    assert.equal(result.ok, false);
+    assert.equal(result.pasted, true);
+    assert.equal(result.submitVerified, false);
+    assert.equal(result.submitRefused, outcomeUnknown ? undefined : true);
+  });
+}
+
 // ---- recovery: press Enter again, never paste again ----
 
 test("a paste still in the composer gets another Enter - and never a second paste", async () => {

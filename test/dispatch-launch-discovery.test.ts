@@ -585,7 +585,7 @@ test("a timed dispatch reports an Enter refusal without waiting indefinitely for
     },
     inject: async () => {
       deliveries++;
-      return { ok: false, pasted: true, submitVerified: false, error: "Enter refused" };
+      return { ok: false, pasted: true, submitVerified: false, submitRefused: true, error: "Enter refused" };
     },
   });
   await dispatcher.dispatch(task.id);

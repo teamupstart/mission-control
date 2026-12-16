@@ -410,8 +410,9 @@ function workflowWords(run: NonNullable<HomeDispatchInboxItem["run"]>, columns: 
 /**
  * The workflow's lines. A live run whose stages carry members is the block; a finished run, or one
  * without members (an older daemon), keeps the old bar; with no stages at all it is the words.
+ * The Workflows and Tasks tabs of the pane draw these same lines, so both surfaces agree.
  */
-function workflowLines(item: HomeDispatchInboxItem, columns: number, paneColumns: number): PaneSpan[][] {
+export function workflowLines(item: HomeDispatchInboxItem, columns: number, paneColumns: number): PaneSpan[][] {
   const run = item.run;
   if (run) {
     if (!run.stages || run.stages.length === 0) return [workflowWords(run, columns)];

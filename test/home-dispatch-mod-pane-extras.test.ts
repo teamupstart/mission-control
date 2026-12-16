@@ -6,6 +6,9 @@ import test from "node:test";
 import { CHAT_POLL_MS, createPaneController } from "../src/mod/pane/controller.ts";
 import type { HomeDispatchResident } from "../src/shared/home-dispatch.ts";
 import { FAKE_SESSION_ID } from "./helpers/home-dispatch-fakes.ts";
+import { workflowLines } from "../src/modv2/hooks/inbox-card.ts";
+import { spansText } from "../src/mod/pane/roles.ts";
+import type { HomeDispatchInboxItem, HomeDispatchStage } from "../src/shared/home-dispatch.ts";
 import { BLOCKED, NOW, PLAN, QUESTION, RUNNING, all, rig } from "./helpers/pane-rig.ts";
 
 const resident = (partial: Partial<HomeDispatchResident> = {}): HomeDispatchResident => ({
@@ -16,7 +19,7 @@ const resident = (partial: Partial<HomeDispatchResident> = {}): HomeDispatchResi
 
 const message = (id: string, role: "user" | "assistant", text: string) => ({ id, role, text, tools: [], ts: NOW });
 
-test("Workflows: each run's name, stage rail, checks, reviewers and blocked reason, from the inbox", async () => {
+test("Workflows: each run's name and where it is, checks, reviewers and blocked reason, from the inbox", async () => {
   const r = await rig([BLOCKED, RUNNING]);
   r.draw();
   await r.fake.press("w Workflows");
@@ -25,7 +28,9 @@ test("Workflows: each run's name, stage rail, checks, reviewers and blocked reas
   const t = all(view);
   assert.match(t, /Workflows · 1/);
   assert.match(t, /ship v1 +migration run +blocked/);
-  assert.match(t, /start ✓ > work ✓ > review ✗ > pr ◌ > merge ◌/);
+  // A run with no stages falls back to the card's words line: the workflow and why it is stuck.
+  assert.match(t, /ship · A reviewer is signed out\./);
+  assert.doesNotMatch(t, /start|merge ◌/);
   assert.match(t, /lint ✓ +tests ✗/);
   assert.match(t, /✗ codex-review · gpt-5 +failed · 11m/);
   assert.match(t, /Run codex login\./);
@@ -36,6 +41,47 @@ test("Workflows: each run's name, stage rail, checks, reviewers and blocked reas
   assert.equal(roles.get("ship v1"), "workflow");
   assert.equal(roles.get("  ✗ A reviewer is signed out."), "blocked");
   assert.doesNotMatch(t, /mc-b/);
+});
+
+const stage = (name: string, tone: HomeDispatchStage["tone"], ...members: [string, HomeDispatchStage["tone"], "check" | "reviewer" | "action"][]): HomeDispatchStage => ({
+  name,
+  tone,
+  members: members.map(([n, t, kind]) => ({ name: n, tone: t, kind })),
+});
+const NO_MISTAKES: HomeDispatchInboxItem = {
+  ...RUNNING,
+  taskId: "mc-nm",
+  title: "no mistakes task",
+  run: {
+    workflowId: "w2", slug: "no-mistakes-review", version: 3, status: "running", phase: "review", step: null, of: null,
+    stages: [
+      stage("Checks", "passed", ["typecheck", "passed", "check"], ["lint", "passed", "check"]),
+      stage("Intent", "passed", ["intent", "passed", "reviewer"]),
+      stage("Review", "running", ["risk", "passed", "reviewer"], ["design", "running", "reviewer"]),
+      stage("Evidence", "waiting", ["evidence", "waiting", "reviewer"]),
+      stage("Pull request", "waiting", ["pull request", "waiting", "action"]),
+    ],
+    stageIndex: 2, checks: [], blockedReason: null, reviewers: [],
+  },
+};
+
+test("Workflows and Tasks draw a No-Mistakes Review run's real stages, as the inbox card does", async () => {
+  const r = await rig([NO_MISTAKES]);
+  r.draw();
+  await r.fake.press("w Workflows");
+  const workflows = all(r.draw("dock", 100));
+  assert.match(workflows, /no-mistakes-review/);
+  assert.match(workflows, /✓ typecheck/);
+  assert.match(workflows, /● design/, "the card's spinner is its still glyph in static text");
+  assert.match(workflows, /stage 3 · 1 of 2 reviewers in · waiting on design/);
+  assert.doesNotMatch(workflows, /start|merge ◌| > /);
+  // The same lines the card draws, one for one.
+  for (const line of workflowLines(NO_MISTAKES, 96, 100)) {
+    const expected = spansText(line).replaceAll("⠹", "●").trimEnd();
+    assert.ok(workflows.includes(expected), `missing card line: ${expected}`);
+  }
+  await r.fake.press("t Tasks");
+  assert.match(all(r.draw("dock", 100)), /stage 3 · 1 of 2 reviewers in · waiting on design/);
 });
 
 test("Workflows with no run says so", async () => {

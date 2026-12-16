@@ -254,7 +254,11 @@ export function planReview(input: PlanInput): ReviewPlan {
     if (raised.has(fp)) continue; // it also raised this - the raise wins
     const thread = threads.get(fp);
     if (thread && !thread.isResolved) {
-      resolve.push({ fingerprint: fp, threadId: thread.threadId, rootCommentUrl: thread.rootCommentUrl ?? null });
+      resolve.push({
+        fingerprint: fp,
+        threadId: thread.threadId,
+        ...(thread.rootCommentUrl ? { rootCommentUrl: thread.rootCommentUrl } : {}),
+      });
       continue;
     }
     // No thread to close, or one already closed. Closing the LEDGER row is still the

@@ -1395,7 +1395,7 @@ export function ourThreads(snapshot: PrSnapshot, login: string | null): Map<stri
       fingerprint: marker.fingerprint,
       threadId: t.id,
       isResolved: t.isResolved,
-      rootCommentUrl: first.url ?? null,
+      ...(first.url ? { rootCommentUrl: first.url } : {}),
     });
   }
   return out;

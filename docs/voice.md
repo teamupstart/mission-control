@@ -4706,10 +4706,14 @@ Every hold that ends without a message now says so in Recently heard, with the r
   agent) or a reply held the speaker. The indicator switches to **Not listening** with “Voice capture
   changed during this hold. Release, then say it again.” while the key is down. Words the listener
   already heard are kept: the Recently heard row and its notice show them under “Not sent: voice
-  capture changed during this hold. Say it again.”, and “send that to Luna” sends them. Losing
-  microphone permission is the exception: the listener stops processing audio at once, discards
-  the hold, including a released one still being transcribed, and exits. The hold's row says the
-  microphone was not available, without words.
+  capture changed during this hold. Say it again.”, and “send that to Luna” sends them. There are
+  two exceptions. Losing microphone permission: the listener stops processing audio at once,
+  discards the hold, including a released one still being transcribed, and exits. The hold's row
+  says the microphone was not available, without words. And a mute or Voice turned off, which is
+  the operator asking to stop listening rather than a change they did not make: the listener
+  discards the open hold and any withdrawn one still decoding, and the daemon keeps no words from a
+  post that arrives anyway, even after an unmute. A mode change the operator did not ask for, such
+  as a call ending during a call auto-mute hold, keeps the words like any other change.
 - **Agents starting or finishing never end a hold.** A hold keeps its grant while tasks start,
   finish or move to a new session elsewhere, before and after key-up, because the message is routed
   against the roster it finds when it is delivered. The names a held listener primes with change at

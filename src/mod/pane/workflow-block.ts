@@ -194,6 +194,16 @@ function memberCell(member: HomeDispatchStageMember, width: number, spinner: str
   return cell(member.tone, [span(fitCells(shortFailureName(plain(member.name)), Math.max(1, width - 2)), role)], width, spinner);
 }
 
+/**
+ * The overflow row as spans, its running mark a span of its own in the running role, so a surface can
+ * turn it and a still draw is the same cell. Only the mark the builder put there is split out.
+ */
+function overflowSpans(row: string, spinner: string): PaneSpan[] {
+  const at = row.indexOf(spinner);
+  if (at < 0 || spinner.length === 0) return [span(row, "meta")];
+  return [...(at > 0 ? [span(row.slice(0, at), "meta")] : []), span(spinner, "running"), span(row.slice(at + spinner.length), "meta")];
+}
+
 /** A stage's stacked rows, as unpadded-to-the-line cells: members, then `+N more` when some are hidden. */
 function stackCells(stage: HomeDispatchStage, width: number, spinner: string): PaneSpan[][] {
   const { shown, more, hidden } = visibleMembers(stage.members ?? []);
@@ -201,11 +211,10 @@ function stackCells(stage: HomeDispatchStage, width: number, spinner: string): P
   const count = (tone: HomeDispatchStage["tone"]): number => hidden.filter((m) => m.tone === tone).length;
   const running = count("running");
   const failed = count("failed");
-  // The count is text, not a glyph a surface can turn, so it is always the still dot.
-  const status = `${running > 0 ? ` ${RUNNING_STILL}${running}` : ""}${failed > 0 ? ` ✗${failed}` : ""}`;
+  const status = `${running > 0 ? ` ${spinner}${running}` : ""}${failed > 0 ? ` ✗${failed}` : ""}`;
   // The wording shortens before the counts go: `+2 more ⠹1 ✗1`, then `+2 ⠹1 ✗1`, then `+2⠹1✗1`.
   const row = fitNames([`  +${more} more${status}`, `  +${more}${status}`, `+${more}${status.replaceAll(" ", "")}`], width);
-  return [...shown.map((member) => memberCell(member, width, spinner)), ...(more > 0 ? [[span(row, "meta"), ...padTo(row, width)]] : [])];
+  return [...shown.map((member) => memberCell(member, width, spinner)), ...(more > 0 ? [[...overflowSpans(row, spinner), ...padTo(row, width)]] : [])];
 }
 
 /** `spans` less trailing blanks, so a padded last column never counts against the line. */

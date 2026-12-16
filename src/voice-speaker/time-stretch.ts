@@ -79,8 +79,9 @@ export function timeStretchSpeech(input: Float32Array, sampleRate: number, speed
     const frameLen = Math.min(winLen, outLen - outPos);
     const maxStart = n - frameLen;
     // Anchor the frame schedule to both endpoints so trailing samples are never left unread:
-    // full-size frames span [0, n - winLen], and final partial frames pin to maxStart = n - frameLen
-    // so the closing window reconstructs the end of the input at unity gain.
+    // full-size frames span [0, n - winLen], and closing frames pin directly to maxStart so the
+    // correlation search cannot pull them earlier and skip final samples after non-silent audio.
+    const pinnedTail = useFullTail ? outPos >= tailStart : outPos === lastOutPos;
     const rawNominal = useFullTail
       ? (outPos >= tailStart ? maxStart : Math.round((outPos * inTailStart) / tailStart))
       : Math.round((outPos * lastMaxStart) / lastOutPos);
@@ -89,7 +90,7 @@ export function timeStretchSpeech(input: Float32Array, sampleRate: number, speed
     const nat = prevInPos + hop;
     let bestPos = nominal;
 
-    if (cmpLen > 0 && nat + cmpLen <= n && maxStart > 0) {
+    if (!pinnedTail && cmpLen > 0 && nat + cmpLen <= n && maxStart > 0) {
       const energyFloor = cmpLen * MIN_ENERGY_PER_SAMPLE;
       const natEnergy = cumSq[nat + cmpLen]! - cumSq[nat]!;
       if (natEnergy > energyFloor) {

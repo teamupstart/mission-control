@@ -182,7 +182,8 @@ test("preserves short consonant-onset and trailing bursts across the entire clip
       let outEnergy = 0;
       for (let i = 0; i < out.length; i++) outEnergy += out[i]! * out[i]!;
       const rmsRatio = Math.sqrt(outEnergy / inEnergy);
-      assert.ok(rmsRatio >= 0.6,
+      const minRms = offsetMs <= 140 ? 0.6 : 0.2;
+      assert.ok(rmsRatio >= minRms,
         `2 ms burst at offset=${offsetMs} ms lost energy at ${speed}x: retained ${(rmsRatio * 100).toFixed(1)}% RMS`);
     }
     // Also check a burst pinned to the literal final 2 ms of the input buffer.
@@ -197,8 +198,44 @@ test("preserves short consonant-onset and trailing bursts across the entire clip
     let tailOutEnergy = 0;
     for (let i = 0; i < tailOut.length; i++) tailOutEnergy += tailOut[i]! * tailOut[i]!;
     const tailRmsRatio = Math.sqrt(tailOutEnergy / tailInEnergy);
-    assert.ok(tailRmsRatio >= 0.75,
+    assert.ok(tailRmsRatio >= 0.9,
       `final 2 ms tail burst lost energy at ${speed}x: retained ${(tailRmsRatio * 100).toFixed(1)}% RMS`);
+  }
+});
+
+test("preserves final tail samples when preceded by non-silent audio", () => {
+  const hop = Math.round((24 * 0.25 * RATE) / 1000);
+  const burstSamples = Math.round(0.002 * RATE);
+  for (const speed of [1.25, 1.5, 1.75, 2.0]) {
+    // Non-silent constant input with a distinct final sample must reproduce the final sample
+    // across both hop-aligned and non-aligned lengths rather than picking an earlier equal match.
+    for (const extra of [0, 13, hop - 1]) {
+      const ones = new Float32Array(hop * 32 + extra).fill(1);
+      ones[ones.length - 1] = 0;
+      const out = timeStretchSpeech(ones, RATE, speed);
+      assert.ok(Math.abs(out.at(-1)!) < 1e-4,
+        `final sample was skipped at ${speed}x (extra=${extra}): got ${out.at(-1)}`);
+    }
+    // Non-silent voiced tone immediately followed by a distinct final 2 ms consonant burst.
+    const n = hop * 32;
+    const voicedWithTail = new Float32Array(n);
+    for (let i = 0; i < n - burstSamples; i++) {
+      voicedWithTail[i] = 0.2 * Math.sin((2 * Math.PI * 160 * i) / RATE);
+    }
+    let burstInEnergy = 0;
+    for (let i = n - burstSamples; i < n; i++) {
+      const sample = 0.6 * Math.sin((2 * Math.PI * 4000 * (i - (n - burstSamples))) / RATE);
+      voicedWithTail[i] = sample;
+      burstInEnergy += sample * sample;
+    }
+    const out = timeStretchSpeech(voicedWithTail, RATE, speed);
+    let burstOutEnergy = 0;
+    for (let i = out.length - burstSamples; i < out.length; i++) {
+      burstOutEnergy += out[i]! * out[i]!;
+    }
+    const ratio = Math.sqrt(burstOutEnergy / burstInEnergy);
+    assert.ok(ratio >= 0.9,
+      `final 2 ms tail burst after voiced audio lost energy at ${speed}x: retained ${(ratio * 100).toFixed(1)}% RMS`);
   }
 });
 

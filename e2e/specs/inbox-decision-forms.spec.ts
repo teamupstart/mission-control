@@ -354,16 +354,15 @@ test("live voice transcription remains visible above the Inbox in center capsule
   });
 
   const listener = await beListener(daemon);
+  let transcriptOnset = 0;
+  const sendLiveWords = async (text: string) => {
+    transcriptOnset += 1;
+    expect(await transcriptSample(daemon, { phase: "words", onset: transcriptOnset, text })).toBe(true);
+  };
   try {
     // Start live transcription BEFORE opening the Inbox so opening the dialog verifies that
     // live transcription stays visible and transitions into the Inbox's bottom gutter.
-    expect(
-      await transcriptSample(daemon, {
-        phase: "words",
-        onset: 1,
-        text: "Use SQLite behind a SessionStore interface so Redis can drop in later",
-      }),
-    ).toBe(true);
+    await sendLiveWords("Use SQLite behind a SessionStore interface so Redis can drop in later");
 
     const transcript = dashboard.getByRole("complementary", { name: "Live voice transcript" });
     await expect(transcript).toBeVisible();
@@ -466,13 +465,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
         })
       ).ok(),
     ).toBe(true);
-    expect(
-      await transcriptSample(daemon, {
-        phase: "words",
-        onset: 1,
-        text: "Use SQLite behind a SessionStore interface so Redis can drop in later today",
-      }),
-    ).toBe(true);
+    await sendLiveWords("Use SQLite behind a SessionStore interface so Redis can drop in later today");
     await expect(transcript).toHaveClass(/vt-card/);
     await expect(transcript).toHaveClass(/vt-bottom-right/);
     await expect
@@ -493,13 +486,9 @@ test("live voice transcription remains visible above the Inbox in center capsule
     await sayAccepted(daemon, "Steve, check the build, bagel, Carol, inspect the release notes", { id: "lift-pair" });
     await sayAccepted(daemon, "Will, verify the staging rollout checklist", { id: "lift-third" });
     await expect(dashboard.locator(".voice-card-stack .voice-card")).toHaveCount(3);
-    expect(
-      await transcriptSample(daemon, {
-        phase: "words",
-        onset: 1,
-        text: "Use SQLite behind a SessionStore interface so Redis can drop in later without breaking active sessions or toast cards",
-      }),
-    ).toBe(true);
+    await sendLiveWords(
+      "Use SQLite behind a SessionStore interface so Redis can drop in later without breaking active sessions or toast cards",
+    );
 
     await expect(transcript).toBeVisible();
     await expect(transcript).toBeInViewport({ ratio: 1 });
@@ -556,13 +545,9 @@ test("live voice transcription remains visible above the Inbox in center capsule
       ).ok(),
     ).toBe(true);
     await dashboard.setViewportSize({ width: 900, height: 460 });
-    expect(
-      await transcriptSample(daemon, {
-        phase: "words",
-        onset: 1,
-        text: "Use SQLite behind a SessionStore interface so Redis can drop in later once multi-node workers arrive, and keep the migration path reversible with clear operational telemetry on every login",
-      }),
-    ).toBe(true);
+    const longWrappedWords =
+      "Use SQLite behind a SessionStore interface so Redis can drop in later once multi-node workers arrive, and keep the migration path reversible with clear operational telemetry on every login";
+    await sendLiveWords(longWrappedWords);
 
     await expect(transcript).toHaveClass(/vt-capsule/);
     await expect(transcript).toBeVisible();
@@ -705,9 +690,10 @@ test("live voice transcription remains visible above the Inbox in center capsule
     // Very short viewport (240px) with stacked voice confirmations still open:
     // the shared gutter budget shrinks top inset, slides the transcript beside the toast stack,
     // and keeps Inbox actions, live transcript text, and confirmation Cancel/Send now controls
-    // all unobstructed and reachable — including when the transcript is a short 1-line utterance
+    // all unobstructed and reachable - including when the transcript is a short 1-line utterance
     // and when the viewport is narrow enough to require compact confirmation cards.
     await dashboard.setViewportSize({ width: 900, height: 240 });
+    await sendLiveWords(longWrappedWords);
     const expectConfirmationControlsClickable = async (context: string) => {
       const firstConfirmation = dashboard.locator(".voice-card-stack .voice-card").first();
       for (const control of [
@@ -772,13 +758,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
 
     // Short 1-line transcript in side-by-side mode: backdrop clearance still reserves room for
     // the taller confirmation stack so the stack never extends into the Inbox on the right.
-    expect(
-      await transcriptSample(daemon, {
-        phase: "words",
-        onset: 1,
-        text: "Use SQLite behind a SessionStore interface so Redis can drop in later",
-      }),
-    ).toBe(true);
+    await sendLiveWords("Use SQLite behind a SessionStore interface so Redis can drop in later");
     await expect
       .poll(async () =>
         dashboard.evaluate(() => {
@@ -819,13 +799,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
 
     // Very short centered transcript at 900x240 exits side-by-side mode horizontally, yet the
     // confirmation stack still stays capped to the gutter so it never extends over the Inbox.
-    expect(
-      await transcriptSample(daemon, {
-        phase: "words",
-        onset: 1,
-        text: "Use SQLite",
-      }),
-    ).toBe(true);
+    await sendLiveWords("Use SQLite");
     await expect
       .poll(async () =>
         dashboard.evaluate(() => {
@@ -866,15 +840,11 @@ test("live voice transcription remains visible above the Inbox in center capsule
 
     // Narrow, short viewports (420x240 and 280x240): confirmation cards compact side-by-side
     // within the single gutter budget while keeping Inbox, transcript, and Cancel/Send now clear.
-    expect(
-      await transcriptSample(daemon, {
-        phase: "words",
-        onset: 1,
-        text: "Use SQLite behind a SessionStore interface so Redis can drop in later once multi-node workers arrive",
-      }),
-    ).toBe(true);
     for (const width of [420, 280]) {
       await dashboard.setViewportSize({ width, height: 240 });
+      await sendLiveWords(
+        "Use SQLite behind a SessionStore interface so Redis can drop in later once multi-node workers arrive",
+      );
       await expect
         .poll(async () => {
           const state = await readVisibleTranscriptLines();
@@ -982,13 +952,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
     // Restart live transcription while the Inbox is open, then close the Inbox without ending
     // transcription and verify the transcript stays visible and returns to its non-Inbox placement.
     await dashboard.setViewportSize({ width: 1280, height: 800 });
-    expect(
-      await transcriptSample(daemon, {
-        phase: "words",
-        onset: 2,
-        text: "Keep the transcript visible across closing the Inbox",
-      }),
-    ).toBe(true);
+    await sendLiveWords("Keep the transcript visible across closing the Inbox");
     await expect(transcript).toBeVisible();
     await expect(inbox.getByRole("complementary", { name: "Live voice transcript" })).toBeVisible();
     await expect
@@ -1028,13 +992,9 @@ test("live voice transcription remains visible above the Inbox in center capsule
     await expectContentClearsBorder(reviewModal);
 
     await dashboard.setViewportSize({ width: 900, height: 460 });
-    expect(
-      await transcriptSample(daemon, {
-        phase: "words",
-        onset: 3,
-        text: "Standalone review modal clearance keeps Submit clickable while a long wrapped transcript overflows and remains reachable by Tab from the open dialog without escaping behind the backdrop",
-      }),
-    ).toBe(true);
+    await sendLiveWords(
+      "Standalone review modal clearance keeps Submit clickable while a long wrapped transcript overflows and remains reachable by Tab from the open dialog without escaping behind the backdrop",
+    );
 
     await expect(transcript).toBeVisible();
     // Live transcript is hosted inside the standalone Review modal's accessibility boundary.

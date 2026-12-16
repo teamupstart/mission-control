@@ -12,6 +12,7 @@ import { inboxHandler } from "./inbox.ts";
 import { openAckStatusHandler } from "./open-acks.ts";
 import { openTargetsHandler } from "./open-targets.ts";
 import { intentAdoptHandler, intentEditHandler, intentReadHandler, intentStopAskingHandler } from "./intent.ts";
+import { launcherChoicesHandler, launcherReposHandler, launcherTrustHandler } from "./launcher-facts.ts";
 import { launchContextHandler, workerLaunchContextHandler } from "./launch-context.ts";
 import { dispatchOptionsHandler } from "./options.ts";
 import { readinessHandler } from "./readiness.ts";
@@ -62,6 +63,9 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/workflow-fixes", workflowFixHandler(deps, app));
   app.get("/dispatch/config", configHandler(deps));
   app.post("/dispatch/dispatch-options", dispatchOptionsHandler(deps));
+  app.post("/dispatch/launcher/repos", launcherReposHandler(deps));
+  app.post("/dispatch/launcher/choices", launcherChoicesHandler(deps));
+  app.post("/dispatch/launcher/trust", launcherTrustHandler(deps));
   app.post("/dispatch/drafts", createDraftHandler(deps));
   app.post("/dispatch/drafts/:id", updateDraftHandler(deps));
   app.post("/dispatch/drafts/:id/confirm", confirmDraftHandler(deps));

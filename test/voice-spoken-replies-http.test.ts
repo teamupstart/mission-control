@@ -1393,6 +1393,22 @@ test("the utterance route rejects an accepted ID on a new valid hold and accepts
   assert.deepEqual(conversation(), connected);
 });
 
+test("with only Hmm Sidekick on the roster, Hmm Sidekick, let’s talk switches from Finch without a spoken outbox turn", async t => {
+  const fixture = await routedConversation(t);
+  const { store, server, player, playNext, conversation, sessionId, submitted } = fixture;
+  const greeting = await playNext("Finch here. Ready to listen.");
+  assert.equal((await player.event(greeting, "ended")).status, 200);
+  const target = conversationSession("Hmm Sidekick");
+  store.useRoster(() => [target]);
+  store.publish();
+  assert.equal(conversation().target?.sessionId, sessionId);
+  const { result, utterance } = await releaseHold(t, store, server, fixture, "Hmm Sidekick, let’s talk.");
+  assert.deepEqual(result, { accepted: true });
+  assert.deepEqual(submitted, []);
+  assert.deepEqual(conversation().target, { sessionId: target.sessionId, name: target.name });
+  assert.equal(openDb().prepare("SELECT 1 FROM spoken_outbox_ids WHERE turn_id = ?").get(VOICE_TURN_PREFIX + utterance.id), undefined);
+});
+
 test("the speech and utterance routes reject a mid-hold call-sign reassignment and switch on a fresh hold", async t => {
   const fixture = await routedConversation(t);
   const { store, server, player, playNext, conversation, sessionId, submitted } = fixture;

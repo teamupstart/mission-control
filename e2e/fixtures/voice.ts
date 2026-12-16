@@ -232,7 +232,7 @@ export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text:
 }
 
 /** End detection and transcription may finish after the countdown on any card surface. */
-export async function startSpeech(daemon: VoiceDaemon) {
+export async function startSpeech(daemon: VoiceDaemon, backend = LISTENER_HELLO.backend) {
   const headers = { "content-type": "application/json", "x-harness-token": voiceToken(daemon), [VOICE_LISTENER_ID_HEADER]: listenerId };
   const directive = await fetch(daemon.baseURL + "/voice/listener/directive", { headers });
   const { revision } = await directive.json() as VoiceListenerDirective;
@@ -253,7 +253,7 @@ export async function startSpeech(daemon: VoiceDaemon) {
     finish: (text: string, id = crypto.randomUUID(), endHostMs = Math.ceil(voiceHostTimeUs() / 1000)) => fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
       headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
         "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(endHostMs) },
-      body: JSON.stringify({ id, text, capturedAt, backend: LISTENER_HELLO.backend }) }),
+      body: JSON.stringify({ id, text, capturedAt, backend }) }),
   };
 }
 
@@ -521,11 +521,12 @@ export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
 }
 
 /** A supervised player that follows the same long poll as a real listener. */
-export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean;
+export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceListenerHello["backend"]; delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean;
   holdRecordingTimings?: boolean; noRecognizer?: boolean;
   systemVoices?: NonNullable<VoiceListenerHello["speech"]>["systemVoices"];
   /** Advertise `audioParts` and play multi-part jobs as the macOS listener does: in order, one held job, `part-ended` between parts. */
   audioParts?: boolean } = {}) {
+  const backend = options.backend ?? LISTENER_HELLO.backend;
   const supervisor = fixtureVoiceSupervisor("dev");
   const { instance } = supervisor;
   const headers = { "content-type": "application/json", "x-harness-token": voiceToken(daemon),
@@ -543,8 +544,8 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   }));
   let interruption: VoiceListenerHello["interruption"];
   let activePermit: { generation: string; grant: string; part: number; startedUs: number } | undefined;
-  const hello = () => accepted(post("/voice/listener/hello", { ...LISTENER_HELLO,
-    ...(interruption && { backend: "fluidaudio", configurableCapture: true, reportsSpeechOnset: true, interruption }), speech: { audio: options.audio ?? true,
+  const hello = () => accepted(post("/voice/listener/hello", { ...LISTENER_HELLO, backend: interruption ? "fluidaudio" : backend,
+    ...(interruption && { configurableCapture: true, reportsSpeechOnset: true, interruption }), speech: { audio: options.audio ?? true,
     systemVoices: options.systemVoices ?? [{ id: "fixture", name: "Fixture", language: "en-US", quality: "enhanced" }],
     ...(options.audioParts && { audioParts: true }) } }, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])));
   try {
@@ -773,7 +774,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
           const response = await fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
             headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
               "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
-            body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend: LISTENER_HELLO.backend }) });
+            body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend }) });
           return (await response.json()).accepted;
         },
       };
@@ -781,7 +782,7 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
     async say(text: string) {
       const { revision } = await poll();
       return post("/voice/utterances?revision=" + encodeURIComponent(revision), {
-        id: crypto.randomUUID(), text, backend: LISTENER_HELLO.backend, capturedAt: Date.now(),
+        id: crypto.randomUUID(), text, backend, capturedAt: Date.now(),
       });
     },
     async exit() {

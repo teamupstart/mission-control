@@ -608,3 +608,53 @@ test("a blocked run's grant is counted, confirmed and run in place, through POST
   expect(await ui.find({ type: "Text", text: /Grant 2 more rounds/ })).toBeUndefined();
   await ui.unmount();
 });
+
+test("after a rebind the card names the new workflow, waits to start, and shows one history line", async ($, on) => {
+  const asked: string[] = [];
+  const opened: unknown[] = [];
+  const rebound = {
+    ...INBOX,
+    items: INBOX.items.map((row) =>
+      row.taskId === "fix"
+        ? {
+            ...row,
+            run: undefined,
+            workflow: { workflowId: "w2", slug: "general-review", version: 1, state: "waiting" },
+            history: { slug: "no-mistakes-review", version: 3, outcome: "replaced", round: 15, checks: [{ name: "lint", state: "passed" }] },
+          }
+        : row,
+    ),
+  };
+  const clock = world(on, asked, opened, (e) => (e.url.includes("/dispatch/inbox") ? rebound : answer(e.url)));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount(pane(surface));
+    expect(await ui.find({ type: "Text", text: /general-review/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /waiting to start/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Replaced .* after round 15 · 1 passed/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /no repairs left/ })).toBeUndefined();
+    await ui.unmount();
+  }
+});
+
+test("a spent run draws the daemon's round figures, as the dashboard counts them", async ($, on) => {
+  const asked: string[] = [];
+  const opened: unknown[] = [];
+  const spent = {
+    ...INBOX,
+    items: INBOX.items.map((row) =>
+      row.taskId === "fix" ? { ...row, run: { ...row.run, step: 15, of: 15, rounds: { used: 16, allowed: 15, left: 0, spent: true, actionable: false } } } : row,
+    ),
+  };
+  const clock = world(on, asked, opened, (e) => (e.url.includes("/dispatch/inbox") ? spent : answer(e.url)));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+  const ui = await $.ui.mount(pane("terminal"));
+  expect(await ui.find({ type: "Text", text: /R16\/15/ })).toBeDefined();
+  await ui.unmount();
+});

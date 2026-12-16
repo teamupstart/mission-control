@@ -41,6 +41,8 @@ const app = buildApp({
   registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
   workflows: {
     runs: () => fakeRuns,
+    bindingSummaries: () => [],
+    runEndedReason: () => null,
     run: (id: string) => (fakeDetails.has(id) ? { kind: "found", detail: fakeDetails.get(id) } : { kind: "missing" }),
     localPlanPublication: () => null,
   } as never,
@@ -558,6 +560,7 @@ test("an open run carries its stages and the one it is on; a finished run carrie
   const run = () => inboxFor(h).then((inbox) => inbox.items.find((i) => i.taskId === "t-stages")!.run!);
   const open = await run();
   assert.deepEqual(open.stages?.map((stage) => stage.tone), ["passed", "passed", "failed"]);
+  assert.ok(open.stages?.every((stage) => (stage.members?.length ?? 0) > 0), "each stage forwards its members");
   assert.equal(open.stageIndex, 2, "the stage that asked for changes");
   fakeRuns = [summary("completed")];
   const done = await run();
@@ -864,7 +867,7 @@ test("reviewer failure classes, and check rows from the run's non-reviewer nodes
 
 test("the global block counts a task with several pending requests as one waiting task", async () => {
   const h = await homeIn("global-many");
-  const deps = { registry, workflows: { runs: () => [] } as never };
+  const deps = { registry, workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null } as never };
   const globalNow = () => globalOf(buildInbox(deps, { caller: { surface: "cli", repoRoot: null }, sessionId: null, allRepos: true }));
   const waitingBefore = globalNow().waiting;
   const now = Date.now();

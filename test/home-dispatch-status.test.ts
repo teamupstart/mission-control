@@ -28,7 +28,7 @@ after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 const registry = new Registry();
 const app = buildApp({
   registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry), queues: new QueueManager(registry),
-  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
 });
 const token = ensureToken();
 const headers = { host: "127.0.0.1:7317", "x-harness-token": token, "content-type": "application/json" };

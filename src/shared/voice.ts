@@ -452,6 +452,11 @@ export function voiceCaptures(mode: VoiceMode): boolean {
   return mode === "listening" || mode === "push-to-talk";
 }
 
+/** Older snapshots omit the listener's permission. Only an explicit report can block speech here. */
+export function listenerMicrophoneBlocked(state: Pick<VoiceState, "listenerMicrophone"> | null): boolean {
+  return state?.listenerMicrophone !== undefined && state.listenerMicrophone !== "granted";
+}
+
 /**
  * Whether the shortcut may open the listener's microphone over the private pipe. Only dedicated
  * Push-to-talk publishes a policy, and a hold there captures during a call, as a daemon-directed
@@ -706,6 +711,8 @@ export interface VoiceState {
   modeVersion?: VoiceRevision;
   /** Every reason that holds, in `VOICE_UNAVAILABLE_REASONS` order. Empty unless `unavailable`. */
   reasons: VoiceUnavailableReason[];
+  /** Capture requires a grant from the listener itself, even if the shell has permission. */
+  listenerMicrophone?: VoiceMicrophonePermission;
   /** From the latest shell report, plus the daemon's own reading of `listener`. */
   capabilities: VoiceCapabilities;
   /** The persisted shortcut, observed in the same snapshot as the shell's registration. */
@@ -846,6 +853,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.pushToTalkBlocked,
     state.planFormsByVoice ?? true,
     state.reasons,
+    state.listenerMicrophone,
     capabilities,
     state.configuredHotkey,
     state.pendingHotkey,

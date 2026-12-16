@@ -5,9 +5,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { runCli } from "../src/cli/index.ts";
 import type { ResidentRunSummary } from "../src/shared/residents.ts";
 import type { Session } from "../src/shared/types.ts";
-import { mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { meta, mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -98,7 +99,7 @@ registry.reviewList = () => [{
   status: "pending", response: null, createdAt: 1000, resolvedAt: null,
 } as unknown as ReturnType<typeof registry.reviewList>[number]];
 
-async function listed(query: string): Promise<{ name: string; state: string; needsYou: boolean; task?: string | undefined }[]> {
+async function listed(query: string) {
   const res = await app.request("/dispatch/sessions" + query, { headers: authed });
   assert.equal(res.status, 200, query);
   return SessionListSchema.parse(await res.json()).sessions;
@@ -114,6 +115,49 @@ test("the real route lists seeded sessions in order, with names, resident profil
   assert.deepEqual(rows.map((r) => r.name), ["Granite", "asking-session", "resident-session"]);
   assert.deepEqual(rows.map((r) => r.needsYou), [true, true, false]);
   assert.equal(rows[2]!.task, "Dependency Watcher", "a resident's TASK is its profile name");
+});
+
+test("mctl ls --json shows launch effort on the first read, prefers reported effort, and omits missing effort", async (t) => {
+  setFlag(true);
+  const launched = mkSession({
+    id: "s-launch-effort", agent: "codex", state: "starting", repoRoot: repoA, meta: null,
+    task: mkTaskSummary({ id: "t-launch-effort", kind: "ship" }),
+  });
+  const withoutEffort = mkSession({ id: "s-no-effort", agent: "codex", repoRoot: repoA, meta: null });
+  registry.upsertTask(mkTask({
+    id: "t-launch-effort", agent: "codex", repoRoot: repoA, sessionId: launched.id, status: "running", effort: "low",
+  }));
+  const start = seeded.length;
+  seeded.push(launched, withoutEffort);
+  t.after(() => {
+    seeded.splice(start, 2);
+    registry.removeTask("t-launch-effort");
+  });
+
+  const listJson = async () => {
+    let stdout = "";
+    let stderr = "";
+    const exit = await runCli(["ls", "--json"], {
+      stdout: (chunk) => { stdout += chunk; },
+      stderr: (chunk) => { stderr += chunk; },
+      env: { MISSION_API_TOKEN: authed["x-harness-token"] },
+      cwd: repoA,
+      stdinIsTty: false,
+      fetch: async (url, init) => app.request(url, { ...init, headers: { ...init?.headers, host: authed.host } }),
+    });
+    assert.equal(exit, 0, stderr);
+    return SessionListSchema.parse(JSON.parse(stdout)).sessions;
+  };
+
+  const firstRead = await listJson();
+  assert.equal(firstRead.find((row) => row.sessionId === launched.id)?.effort, "low");
+  const missing = firstRead.find((row) => row.sessionId === withoutEffort.id);
+  assert.ok(missing);
+  assert.equal(Object.hasOwn(missing, "effort"), false);
+
+  launched.meta = meta({ thinkingLevel: null, nativeEffort: "high" });
+  const afterReport = await listJson();
+  assert.equal(afterReport.find((row) => row.sessionId === launched.id)?.effort, "high");
 });
 
 test("the real route filters by repo name, repo path, here, state and provider, combining as AND", async () => {
@@ -139,6 +183,26 @@ test("the real route hides ended and recoverable sessions until all=1, and label
   assert.equal(states["recoverable-session"], "recoverable");
   assert.deepEqual(await namesOf("?all=1&state=ended"), ["ended-session"]);
   assert.deepEqual(await namesOf("?state=ended"), [], "ended needs all, whatever the state filter says");
+});
+
+test("the real route exposes settlement only for sessionless terminal task rows", async (t) => {
+  setFlag(true);
+  t.mock.method(registry, "listTasks", () => [
+    mkTask({ id: "settled-task", status: "failed", completedAt: 300, updatedAt: 400 }),
+    mkTask({ id: "legacy-task", status: "cancelled", completedAt: null, updatedAt: 500 }),
+    mkTask({ id: "saved-task", status: "backlog" }),
+  ]);
+  const rows = await listed("?all=1&tasks=1");
+  const settled = rows.find((row) => row.taskId === "settled-task");
+  assert.equal(settled?.state, "ended");
+  assert.deepEqual(settled?.taskSettlement, { status: "failed", endedAt: 300 });
+  assert.deepEqual(rows.find((row) => row.taskId === "legacy-task")?.taskSettlement, { status: "cancelled", endedAt: 500 });
+  const saved = rows.find((row) => row.taskId === "saved-task");
+  assert.equal(saved?.state, "backlog");
+  assert.equal(saved?.taskSettlement, undefined);
+  const lingering = rows.find((row) => row.sessionId === "s-ended");
+  assert.equal(lingering?.state, "ended");
+  assert.equal(lingering?.taskSettlement, undefined);
 });
 
 test("the stream route is gated, needs the token, validates its query, and opens with a snapshot then sends upserts and removals", async () => {

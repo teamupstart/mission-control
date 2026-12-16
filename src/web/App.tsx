@@ -232,6 +232,7 @@ import { SessionActionLibrary } from "./workflows/SessionActionLibrary.tsx";
 import { CommandLibrary } from "./workflows/CommandLibrary.tsx";
 import { WorkflowLibrary } from "./workflows/WorkflowLibrary.tsx";
 import { AppPageShell } from "./components/AppPageShell.tsx";
+import { readPracticeReturn, savePracticeReturn, usePracticeClosure, type PracticeReturn } from "./lib/voice-practice-entry.ts";
 import { VoicePracticePage } from "./components/VoicePracticePage.tsx";
 import { isVoicePracticeTask } from "@shared/voice-practice.ts";
 import { ExecutionPage } from "./workflows/ExecutionPage.tsx";
@@ -488,8 +489,8 @@ export function App(): React.JSX.Element {
     latestSessionTransfer,
   } = useEventStream();
   // Copilot, the system resident, runs out of sight: its sessions and tasks, live or ended, are
-  // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox joins questions against
-  // `streamSessions`, which also feeds the Residents page and Copilot's console.
+  // left out of fleet surfaces and fleet-derived Inbox rows. The Inbox uses `streamSessions`
+  // to join questions and find live reply targets, including Copilot.
   // The mark is the task's own (`Task.systemResident`), so it outlives the run.
   const systemResidentTaskIds = useMemo(
     () => new Set(streamTasks.filter((task) => task.systemResident).map((task) => task.id)),
@@ -514,9 +515,8 @@ export function App(): React.JSX.Element {
   const repliesOn = announcementsOn && resolveFeatureFlag(VOICE_INBOX_REPLIES_FLAG, featureFlags);
   const speakerOverlayOn = spokenNames && SPEAKER_OVERLAY_FLAGS.every(id => resolveFeatureFlag(id, featureFlags));
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
-  // Voice practice rides the same flag: it exists only while voice does.
-  const disabledVoiceRoute = (requestedRoute.page === "voice-card" || requestedRoute.page === "voice-practice")
-    && hasSnapshot && !spokenNames;
+  // A practice deep link can still explain how to turn Voice back on.
+  const disabledVoiceRoute = requestedRoute.page === "voice-card" && hasSnapshot && !spokenNames;
   // The Achievements page exists only while its preview flag is on, decided live rather than by
   // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
   // instead of redirecting a kept link away.
@@ -562,7 +562,7 @@ export function App(): React.JSX.Element {
   );
   // Call signs and reference names are voice's names: they name an agent only while it is on.
   // Read while Settings > Voice or voice practice is open: practice shows the separator word and cancel window.
-  const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || route.page === "voice-practice"));
+  const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || (hasSnapshot && route.page === "voice-practice")));
   // Muted report authors: left out of the fold and its to read figure, and never notified.
   const mutedReportAuthors = useMemo(() => mutedAuthorKeys(reportMutes), [reportMutes]);
   // Muted Reply speakers: left out of the Replies section and the to read figure, never read.
@@ -802,7 +802,7 @@ export function App(): React.JSX.Element {
       return refused;
     };
     return {
-      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, sessions, residentRuns),
+      targetFor: (reply: VoiceReplyItem) => replyTarget(reply, streamSessions, residentRuns),
       onReply: async (reply: VoiceReplyItem, text: string) =>
         sent(reply, text, result(await api.replyToVoiceReply(reply.id, text), "Could not send the reply")),
       onFollowUp: async (reply: VoiceReplyItem, text: string) =>
@@ -819,7 +819,7 @@ export function App(): React.JSX.Element {
         return read.ok ? read.unavailable : null;
       },
     };
-  }, [playingReplyJob, voice, sessions, residentRuns]);
+  }, [playingReplyJob, voice, streamSessions, residentRuns]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
   // Publish as scout. The card's draft lives in its own store (`lib/reportDrafts.ts`), so typing
   // re-renders the card alone; a send that is accepted clears it here.
@@ -827,7 +827,7 @@ export function App(): React.JSX.Element {
     ...reportEntryControls,
     // Read from the live sessions and resident runs, so a card changes what it offers the moment
     // its agent exits or a resident is relaunched.
-    targetFor: (report) => replyTarget(report, sessions, residentRuns),
+    targetFor: (report) => replyTarget(report, streamSessions, residentRuns),
     onReply: async (report, text) => {
       const result = await api.replyToReport(report.id, text);
       if (!result.ok) return result.error ?? "Could not send the reply";
@@ -882,7 +882,7 @@ export function App(): React.JSX.Element {
       setInbox(null);
       navigate({ page: "scouts", archiveKey: report.publishedArchiveKey });
     },
-  }), [reportEntryControls, sessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
+  }), [reportEntryControls, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Which half of the Console holds the keyboard: the rail selector, or the open
   // conversation reader. Tab hands it right, Shift+Tab (and Escape) hands it back. It
@@ -1154,6 +1154,13 @@ export function App(): React.JSX.Element {
     child.addEventListener("keydown", escape);
     return () => { child.removeEventListener("blur", closeTrayHistory); child.removeEventListener("keydown", escape); };
   }, [historyOpen, popRoot, closeTrayHistory]);
+  // Remember a detour independently of the picker and of passed/skipped progress.
+  const [practiceReturn, setPracticeReturn] = useState<PracticeReturn | null>(readPracticeReturn);
+  const practiceClosure = usePracticeClosure();
+  useEffect(() => {
+    savePracticeReturn(route.page === "settings" ? practiceReturn : null);
+    if (route.page !== "settings" && route.page !== "voice-practice") setPracticeReturn(null);
+  }, [route.page, practiceReturn]);
   const openVoiceSetup = useCallback(() => openSettingsAnchor("setup", "setup/family-voice"), [openSettingsAnchor]);
   const openForemanTrust = useCallback(
     (): void => openSettingsAnchor("trust", "trust/matrix"),
@@ -6091,16 +6098,24 @@ export function App(): React.JSX.Element {
           achievements={route.page === "achievements" && achievementsFlag ? (
             <AchievementsPage {...(route.item ? { item: route.item } : {})} />
           ) : null}
-          voice-practice={route.page === "voice-practice" && spokenNames ? (
+          voice-practice={route.page === "voice-practice" ? (
             <VoicePracticePage
+              enabled={hasSnapshot ? spokenNames : null}
+              returnTo={practiceReturn}
+              practiceClosure={practiceClosure}
+              onStepChange={setPracticeReturn}
+              onOpenVoiceSetup={openVoiceSetup}
               voice={voice}
               voiceSettings={voiceConfig}
               tasks={tasks}
               questions={pendingReviews}
               onOpenQuestion={openInboxOn}
               onCloseQuestion={closeInboxOn}
-              onOpenVoiceSettings={() => navigate({ page: "settings", category: "voice" })}
-              onExit={() => navigate({ page: "fleet" })}
+              onOpenVoiceSettings={(anchor) => openSettingsAnchor("voice", anchor)}
+              onExit={() => {
+                setPracticeReturn(null);
+                navigate({ page: "fleet" });
+              }}
             />
           ) : null}
           shipped={
@@ -6113,6 +6128,7 @@ export function App(): React.JSX.Element {
           }
           settings={(
             <SettingsPage
+              onReturnToPractice={practiceReturn ? () => navigate({ page: "voice-practice" }) : undefined}
               voiceConfig={voiceConfig}
               featureFlagsSettings={featureFlagsSettings}
               shapingSettings={shapingSettings}

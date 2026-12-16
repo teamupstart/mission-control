@@ -37,6 +37,12 @@ export const RunRequestSchema = z.strictObject({
   personaId: z.string().min(1).optional(),
   /** The task's call sign, checked the way the dashboard checks one. */
   callSign: z.string().min(1).optional(),
+  /**
+   * The Claude Code home session that is asking. When present it must name a registered, live home
+   * session, and the task is attributed to it, so its banner, notices and finished cards return there.
+   * Absent keeps the task's origin as `mctl` with no session.
+   */
+  sessionId: z.string().min(1).optional(),
 });
 export type RunRequest = z.infer<typeof RunRequestSchema>;
 

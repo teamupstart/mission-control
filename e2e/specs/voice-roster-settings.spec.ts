@@ -5,7 +5,7 @@ import { test, expect } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { enableVoice } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openNamesAndRoutingSection } from "../fixtures/voice-settings.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 import type { VoiceState } from "../../src/shared/voice.ts";
 
@@ -76,15 +76,16 @@ test("the roster follows the routing settings, lists residents and running sessi
   await expect.poll(async () => (await roster(daemon)).find((entry) => entry.name === "Juniper")?.state, { timeout: 30_000 })
     .toBe("not-running");
 
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const routing = page.getByRole("tabpanel", { name: "Names & routing", exact: true });
 
-  // The routing settings sit above "Who you can address"; Custom words, on by default, follows it.
-  const groupLabels = routing.locator(".settings-group-label");
-  await expect(groupLabels).toHaveText(["When a sentence is unclear", "Who you can address", "Custom words"]);
-  const unclearBox = await routing.getByRole("group", { name: "When a sentence is unclear" }).boundingBox();
-  const rosterBox = await routing.locator('[data-anchor="voice/roster"]').boundingBox();
-  expect(unclearBox!.y + unclearBox!.height).toBeLessThanOrEqual(rosterBox!.y);
+  // Addressable names is its own section pill under Names & routing, separated from routing rules and keys.
+  const sectionTabs = routing.getByRole("tablist", { name: "Names & routing sections" });
+  const rosterTab = sectionTabs.getByRole("tab", { name: "Addressable names", exact: true });
+  const rosterBadge = rosterTab.locator(".voice-section-badge");
+  await expect(rosterTab).toHaveAttribute("aria-selected", "true");
+  await expect(routing.locator(".settings-group-label")).toHaveText(["Who you can address"]);
+  await expect(routing.getByRole("combobox", { name: "Decision model provider" })).toHaveCount(0);
 
   // Running session listed, stopped session left out, every resident listed.
   await expect(rowFor(page, "Granite").getByRole("cell")).toHaveText(["Keep the build green", "Session", "Granite", "Running", "Distinct"]);
@@ -93,6 +94,8 @@ test("the roster follows the routing settings, lists residents and running sessi
   const kinds = rosterTable(page).locator("tbody td.voice-roster-kind");
   await expect(kinds.filter({ hasText: "Resident" })).toHaveCount(residents.length);
   await expect(kinds.filter({ hasText: "Session" })).toHaveCount(1);
+  await expect(rosterBadge).toHaveText(String(residents.length + 1));
+  await expect(rosterBadge).not.toHaveClass(/is-warn/);
 
   // A short roster has no scroll bar.
   await expect(routing.getByRole("region", { name: "Who you can address" })).toHaveCount(0);
@@ -100,21 +103,48 @@ test("the roster follows the routing settings, lists residents and running sessi
   expect(await scroller.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
   await capture(routing, "01-short-roster");
 
-  // Enough residents for 25 rows: the table caps at twenty and scrolls.
+  // Fill to the exact 20-row boundary: twenty rows still fit without a scroll bar or region.
   const total = 25;
+  const toCap = VISIBLE_ROWS - residents.length - 1;
   const extra = total - residents.length - 1;
   expect(extra).toBeLessThanOrEqual(FILL_NAMES.length);
-  for (const name of FILL_NAMES.slice(0, extra)) {
+  for (const name of FILL_NAMES.slice(0, toCap)) {
     await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
       identity: { name, description: "Fills the roster" },
       persona: { personaId: PERSONA_ID },
     } });
   }
   const bodyRows = rosterTable(page).locator("tbody tr");
+  await expect(bodyRows).toHaveCount(VISIBLE_ROWS);
+  await expect(rosterBadge).toHaveText(String(VISIBLE_ROWS));
+  await expect(rosterBadge).not.toHaveClass(/is-warn/);
+  await expect(routing.getByRole("region", { name: "Who you can address" })).toHaveCount(0);
+  expect(await scroller.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
+
+  // Adding the 21st row crosses the cap: the scroll region appears with row 20 at the bottom edge.
+  await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
+    identity: { name: FILL_NAMES[toCap]!, description: "Fills the roster" },
+    persona: { personaId: PERSONA_ID },
+  } });
+  await expect(bodyRows).toHaveCount(VISIBLE_ROWS + 1);
+  await expect(rosterBadge).toHaveText(String(VISIBLE_ROWS + 1));
+  const region = routing.getByRole("region", { name: "Who you can address" });
+  await expect(region).toBeVisible();
+  await region.scrollIntoViewIfNeeded();
+  await expect.poll(() => region.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+  await expect.poll(() => capFit(region, bodyRows).then((fit) => fit.lastFits <= 1 && fit.nextBelow)).toBe(true);
+
+  // Fill through 25 rows and check scrolling to the end keeps the header sticky.
+  for (const name of FILL_NAMES.slice(toCap + 1, extra)) {
+    await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
+      identity: { name, description: "Fills the roster" },
+      persona: { personaId: PERSONA_ID },
+    } });
+  }
   await expect(bodyRows).toHaveCount(total);
+  await expect(rosterBadge).toHaveText(String(total));
   await expect(rowFor(page, "Juniper")).toHaveCount(0);
 
-  const region = routing.getByRole("region", { name: "Who you can address" });
   await expect(region).toBeVisible();
   await region.scrollIntoViewIfNeeded();
   await expect.poll(() => region.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
@@ -152,21 +182,34 @@ test("the capped roster measures its twenty rows again when the pane narrows and
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1400, height: 1500 });
   await enableVoice(daemon);
-  // A long profile name in the first twenty rows wraps once the pane narrows, so the rows grow.
-  const names = ["Alder of the Northern Release Train Steward", ...FILL_NAMES];
+  // Seed distinct residents first so the badge starts clean, then add a long sound-alike name live.
   const residents = (await roster(daemon)).filter((entry) => entry.kind === "resident").length;
   const total = VISIBLE_ROWS + 4;
-  for (const name of names.slice(0, total - residents)) {
+  for (const name of FILL_NAMES.slice(0, total - residents - 1)) {
     await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
       identity: { name, description: "Fills the roster" },
       persona: { personaId: PERSONA_ID },
     } });
   }
 
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const routing = page.getByRole("tabpanel", { name: "Names & routing", exact: true });
+  const rosterBadge = routing.getByRole("tablist", { name: "Names & routing sections" })
+    .getByRole("tab", { name: "Addressable names", exact: true })
+    .locator(".voice-section-badge");
   const rows = rosterTable(page).locator("tbody tr");
+  await expect(rows).toHaveCount(total - 1);
+  await expect(rosterBadge).toHaveText(String(total - 1));
+  await expect(rosterBadge).not.toHaveClass(/is-warn/);
+
+  // Adding a sound-alike long name updates the badge live with the warning count and wraps on narrow panes.
+  await api(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
+    identity: { name: "Alder of the Northern Release Train Steward", description: "Fills the roster" },
+    persona: { personaId: PERSONA_ID },
+  } });
   await expect(rows).toHaveCount(total);
+  await expect(rosterBadge).toHaveText(`${total} · 2 warn`);
+  await expect(rosterBadge).toHaveClass(/is-warn/);
   const region = routing.getByRole("region", { name: "Who you can address" });
   await region.scrollIntoViewIfNeeded();
   await expect.poll(() => capFit(region, rows).then((fit) => fit.lastFits <= 1 && fit.nextBelow)).toBe(true);

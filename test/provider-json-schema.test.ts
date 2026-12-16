@@ -56,9 +56,18 @@ const { ConsensusResultSchema } = await import("../src/shared/ensemble-strategie
 const { BestOfNComparisonResultSchema } = await import(
   "../src/shared/ensemble-strategies/best-of-n.ts"
 );
-const { InspectorWorkloadProviderResultSchema, PersonaWorkloadProviderResultSchema } =
+const { InspectorWorkloadProviderResultSchema, InspectorUnitProviderResultSchema, PersonaWorkloadProviderResultSchema, repositoryResultContract } =
   await import("../src/shared/repository-access.ts");
 const { PanelBallotSchema } = await import("../src/shared/ensemble-strategies/panel-vote.ts");
+
+// The repository adapters render one local variable, providerSchema. Exercise every
+// envelope the request contract can select, including any newly added result kind.
+type RepositoryKind = ReturnType<typeof repositoryResultContract>["kind"];
+const repositorySchemas = {
+  persona_verdict: PersonaWorkloadProviderResultSchema,
+  inspector_verdict: InspectorWorkloadProviderResultSchema,
+  inspector_unit_v1: InspectorUnitProviderResultSchema,
+} satisfies { [K in RepositoryKind]: z.ZodType<{ result: { kind: K } }> };
 
 /**
  * Every schema currently passed via `LlmRunOptions.schema`, named by the identifier its
@@ -72,8 +81,9 @@ const { PanelBallotSchema } = await import("../src/shared/ensemble-strategies/pa
  * thing a hand-maintained list quietly stops covering.
  */
 const SCHEMAS = [
-  { identifier: "PersonaWorkloadProviderResultSchema", schema: PersonaWorkloadProviderResultSchema },
-  { identifier: "InspectorWorkloadProviderResultSchema", schema: InspectorWorkloadProviderResultSchema },
+  ...Object.entries(repositorySchemas).map(([kind, schema]) => ({
+    identifier: `providerSchema (${kind})`, callSite: "providerSchema", schema,
+  })),
   { identifier: "InspectorVerdictSchema", schema: InspectorVerdictSchema },
   { identifier: "InspectorReplySchema", schema: InspectorReplySchema },
   { identifier: "BacklogReportSchema", schema: BacklogReportSchema },
@@ -461,7 +471,7 @@ test("nullAsAbsent maps null to the declared default without widening the output
 // ---------------------------------------------------------------------------
 
 test("every providerJsonSchema call site in src/ is covered by this file", () => {
-  const covered = new Set<string>(SCHEMAS.map((s) => s.identifier));
+  const covered = new Set<string>(SCHEMAS.map((s) => "callSite" in s ? s.callSite : s.identifier));
   const found = new Map<string, string>();
   for (const file of walkTs(join(import.meta.dirname, "..", "src"))) {
     const text = readFileSync(file, "utf8");

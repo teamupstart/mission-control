@@ -178,6 +178,15 @@ test(`the list keeps the newest ${CALL_HOLD_LIMIT}: read lines go first, then th
   assert.equal(store.snapshot().lines.length, CALL_HOLD_LIMIT, "the store keeps exactly what the list shows");
 });
 
+test("the database keeps the spoken answer budget with the held words across a restart", () => {
+  const first = new CallHoldQueue({ store: databaseCallHoldStore(), wallNow: () => 1_000, changed() {} });
+  first.callStarted();
+  first.hold({ ...line("Finch", "First. Second. Third."), level: "detailed" });
+  first.hold({ ...line("Atlas", "One. Two. Three. Four. Five. Six."), level: "extended" });
+  const restarted = new CallHoldQueue({ store: databaseCallHoldStore(), wallNow: () => 2_000, changed() {} });
+  assert.deepEqual(restarted.list().lines, first.list().lines);
+});
+
 test("the database keeps held lines, read marks and the dropped count across a restart", () => {
   const first = new CallHoldQueue({ store: databaseCallHoldStore(), wallNow: () => 1_000, changed() {} });
   first.callStarted();

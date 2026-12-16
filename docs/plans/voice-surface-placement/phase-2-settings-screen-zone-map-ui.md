@@ -6,7 +6,7 @@ Deliver the **Option B: Shared Screen-Zone Map + Native Setting Rows** controls 
 
 ## 2. Entry Criteria and Direct Dependencies
 
-- **Governing revision**: **Revision 17** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 16 under Intent Version 3), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
+- **Governing revision**: **Revision 18** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 17 under Intent Version 3), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
 - **Direct prerequisites**: Phase 1 merged (`phase-1-contracts-persistence-and-api.md`).
 - **Repository scope**: `mission-control` only.
 
@@ -16,7 +16,7 @@ Deliver the **Option B: Shared Screen-Zone Map + Native Setting Rows** controls 
 - Implement Option B inside `src/web/components/VoiceCardPlacement.tsx` (matching the committed visual reference [mockup-unified-screen-map.html](mockup-unified-screen-map.html) at `docs/plans/voice-surface-placement/mockup-unified-screen-map.html` on macOS Desktop, and communicating effective in-window placements in browsers while preserving saved values) when `useFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG)` is true; preserve the existing 3-radio `Confirmation card` picker verbatim when the flag is off.
 - Wire live `VoiceConfig` (`showTranscript`, `transcriptStyle`, `transcriptCorner`, `spokenReplies.speakerOverlay`) and `desktopFloating` capability (`window.missionDesktop?.isDesktop && voiceCapable(voice, "floating-windows")`) from `src/web/components/VoiceSettingsPanel.tsx` into `VoiceCardPlacement`.
 - Add dedicated `.vsm-*` styles in `src/web/voice-cards.css` supporting dark and light skins, responsive narrow settings panes, inline failed-save recovery alerts, and high-contrast focus outlines.
-- Add static markup unit tests (`test/voice-card-placement-ui.test.ts`) and a Playwright E2E spec (`e2e/specs/voice-surface-placement.spec.ts`) exercising Option B (enabling the preview on a `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` daemon via authenticated `PUT /api/feature-flags` before navigating to Voice Settings), asserting desktop vs. browser effective labels/map chips/accessible summary, asserting keyboard recovery from a failed Settings save, and asserting that a default daemon without that test env var keeps the preview unavailable to operators.
+- Add static markup unit tests (`test/voice-card-placement-ui.test.ts`) and a Playwright E2E spec (`e2e/specs/voice-surface-placement.spec.ts`, run via `npm run test:e2e -- e2e/specs/voice-surface-placement.spec.ts`) exercising Option B (enabling the preview on a `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` daemon via authenticated `PUT /api/feature-flags` before navigating to Voice Settings), asserting desktop vs. browser effective labels/map chips/accessible summary, asserting keyboard recovery from a failed Settings save, and asserting that a default daemon without that test env var keeps the preview unavailable to operators.
 
 ### Non-goals
 - Do not remove the Phase 1 pre-release gate (`VOICE_SURFACE_PLACEMENT_RELEASED = false` / `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1`); operators must not see or enable split placement controls until Phase 3 wires live runtime routing and merges.
@@ -29,7 +29,7 @@ Deliver the **Option B: Shared Screen-Zone Map + Native Setting Rows** controls 
 - Inherits from Phase 1: `VOICE_SURFACE_PLACEMENT_FLAG`, `VOICE_SURFACE_PLACEMENT_RELEASED`, `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` + `PUT /api/feature-flags` (`{ kind: "flag", id: "voice-surface-placement", enabled: true }`) test-only enablement producer, `VOICE_SURFACE_CATEGORIES`, `VOICE_SURFACE_PLACEMENTS`, `resolvedVoicePlacements`, `resolveEffectivePlacement`, `useUiConfig().voice.placements`, and `updateVoicePlacements`.
 - `VoiceSettingsPanel.tsx` renders `<VoiceCardPlacement />` inside the `screen` (`On screen`) tab between the `voice/transcript` group and `<VoiceIndicatorSettings />`. `voice/confirmation` is already registered in `VOICE_SETTINGS_TABS` (`src/web/lib/voice-settings-tabs.ts`), so deep-link jumps from Settings search and `mission_settings` land on the section automatically.
 - Visual reference `docs/plans/voice-surface-placement/mockup-unified-screen-map.html` is committed beside this phase document on the default branch. Its desktop split example places **Countdown & receipts** and **Errors & small notices** at **Top center** (showing active countdown, Settled receipt, and compact Error pill) and **Recipient picker** anchored at **Bottom right** with **Live transcript lifted above it**, and states the exact macOS away-notification eligibility conditions and browser fallback rules.
-- Per `AGENTS.md`: never add `data-testid` or `getByTestId`; select controls by accessible role and label in Playwright specs.
+- Per `AGENTS.md` and `e2e/README.md`: never add `data-testid` or `getByTestId`; select controls by accessible role and label; and run focused browser specs through `npm run test:e2e -- e2e/specs/<spec>.spec.ts` so `e2e/playwright.config.ts`, temp-dir sweeps, transform cache, and host lease apply.
 
 ## 5. File- and Component-Level Implementation Steps
 
@@ -100,12 +100,12 @@ npm run lint
 npm run konsistent
 npm run build
 npm run smoke
-npx playwright test e2e/specs/voice-surface-placement.spec.ts
+npm run test:e2e -- e2e/specs/voice-surface-placement.spec.ts
 ```
 
 ## 8. Merge and Exit Criteria
 
-- Static markup unit tests and Playwright Settings E2E spec pass cleanly with zero `data-testid` attributes, including verification that operators cannot enable the preview before Phase 3, that browser labels/map chips/accessible summary match `resolveEffectivePlacement` while preserving saved values, and that keyboard Retry recovers cleanly from a failed Settings save.
+- Static markup unit tests and Playwright Settings E2E spec pass cleanly via `npm run test:e2e -- e2e/specs/voice-surface-placement.spec.ts` with zero `data-testid` attributes, including verification that operators cannot enable the preview before Phase 3, that browser labels/map chips/accessible summary match `resolveEffectivePlacement` while preserving saved values, and that keyboard Retry recovers cleanly from a failed Settings save.
 - Visual verification confirms Option B layout, split example, accessible summary, and away-alert copy match `docs/plans/voice-surface-placement/mockup-unified-screen-map.html` cleanly in dark and light skins and at narrow widths.
 - `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, and `npm run smoke` pass.
 - PR merges cleanly to release Phase 3.
@@ -115,11 +115,11 @@ npx playwright test e2e/specs/voice-surface-placement.spec.ts
 Phase 3 may rely on and must not break:
 - The accessible labels on the 3 `<select>` controls (`Send countdown & receipts`, `Errors & small notices`, `Recipient picker & larger cards`), their browser/desktop `<optgroup>` labels and persisted `<option value>` values, the `Reset all to Top center` button, and the failed-save `role="alert"` **Retry** / **Dismiss** controls in `VoiceCardPlacement.tsx`.
 - `.vsm-*` CSS selectors in `src/web/voice-cards.css`.
-- `e2e/specs/voice-surface-placement.spec.ts` as the single E2E spec file to update on the Phase 3 branch (removing `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` and the `PUT /api/feature-flags` test workaround when Phase 3 removes the pre-release gate before final verification) and extend with runtime positioning, standalone mute-failure placement, browser Tray-popover fallback, overlay-aware height-budgeted collision reflow + operable viewport-clamped `.vi-floating`-preserving column-anchored compact lane (C1-C8), `Relaunch` host-move idempotency & isolated roster-driven auto-dismissal (D1-D3), and accessibility scenarios.
+- `e2e/specs/voice-surface-placement.spec.ts` as the single E2E spec file to update on the Phase 3 branch (removing `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` and the `PUT /api/feature-flags` test workaround when Phase 3 removes the pre-release gate before final verification) and extend with runtime positioning, standalone mute-failure placement, browser Tray-popover fallback, overlay-aware height-budgeted collision reflow (including top-only `.vi-floating` clearance) + stable undocked-baseline compact lane (C1-C8), `Relaunch` host-move idempotency & isolated roster-driven auto-dismissal (D1-D3), and accessibility scenarios.
 
 ## 10. Cross-Phase Audit Record
 
 - **Initial audit (Rev 2)**: Confirmed Phase 2 relies exclusively on Phase 1's exported contracts and isolates its CSS to `.vsm-*` rules.
 - **Rev 3-10 audits**: Committed Option B visual reference, aligned away-alert copy, browser effective labels/map chips/accessible summary, authenticated `PUT /api/feature-flags` test producer, and failed-save keyboard Retry/Dismiss recovery.
-- **Rev 11-16 audits (Repair Rounds 6-10)**: Aligned governing revision and Scenario C1-C8 handoff through Revision 16 under Intent Version 3.
-- **Rev 17 audit (Repair Round 11)**: Aligned governing revision to Revision 17 under Intent Version 3.
+- **Rev 11-17 audits (Repair Rounds 6-11)**: Aligned governing revision and Scenario C1-C8 handoff through Revision 17 under Intent Version 3.
+- **Rev 18 audit (Repair Round 12)**: Switched browser E2E verification command to the repository's documented entry point (`npm run test:e2e -- e2e/specs/voice-surface-placement.spec.ts`) and aligned governing revision to Revision 18 under Intent Version 3.

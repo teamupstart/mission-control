@@ -67,7 +67,8 @@ export interface CopilotSupervisorDeps {
   loop: Pick<ResidentLoop, "pause">;
   /** A replacement owes durable closure of its exact idle session alongside completion. */
   completeTask(
-    taskId: string, outcome: string, closeSessionId: string | undefined, onClosureCommitted: (id: string) => void,
+    taskId: string, outcome: string,
+    closure?: { sessionId: string; persist(): void; publish(): void; onClosureCommitted(id: string): void },
   ): Promise<Task | null>;
   hasOutstandingTurn(sessionId: string): boolean;
   runtimeStopped(sessionId: string): Promise<boolean>;
@@ -178,14 +179,20 @@ export class CopilotSupervisor {
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
-    writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
+    const stored = writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
     this.unsubscribes.push(this.deps.registry.subscribe((event) => this.observe(event)));
     // Keep the original binding across flag changes. Turning Copilot off can
     // temporarily replace the pending restart with a completion while busy.
     const live = liveSystemResidentRunId(this.profileId);
     this.predecessor = undefined;
     if (live) this.bindPredecessor(live);
-    else this.closingSessionId ??= pendingResidentShutdown(this.profileId);
+    else {
+      this.closingSessionId ??= stored.closingSessionId ?? pendingResidentShutdown(this.profileId);
+      // Carry a pre-upgrade closure through another reboot even if the sweep drops it.
+      if (this.closingSessionId && !stored.closingSessionId) {
+        writeSystemResidentSupervision(this.profileId, { closingSessionId: this.closingSessionId }, this.now());
+      }
+    }
     const reconcile = () => { void this.reconcile("start"); };
     this.unsubscribes.push(this.deps.onFlagsChanged(reconcile));
     reconcile();
@@ -504,10 +511,19 @@ export class CopilotSupervisor {
       // ResidentManager ends the run on the terminal task_upsert. By then the
       // task and the exact session's closure have committed together, so even
       // a synchronous run-removal listener cannot redirect the closure.
-      const completed = await this.deps.completeTask(run.taskId, outcome, closeSessionId, id => {
-        closureCommitted = true;
-        this.closingSessionId = id;
-      });
+      const completed = await this.deps.completeTask(run.taskId, outcome, closeSessionId ? {
+        sessionId: closeSessionId,
+        // A rebind can make the legacy sweep discard its stop request. Commit
+        // the supervisor's departure check with the closure, before publication.
+        persist: () => {
+          writeSystemResidentSupervision(this.profileId, { closingSessionId: closeSessionId }, this.now());
+        },
+        publish: () => {},
+        onClosureCommitted: id => {
+          closureCommitted = true;
+          this.closingSessionId = id;
+        },
+      } : undefined);
       if (!completed || completed.status !== "done" || liveSystemResidentRunId(this.profileId) === run.id) {
         throw new Error("Copilot's previous run did not complete.");
       }
@@ -620,7 +636,7 @@ export class CopilotSupervisor {
       if (known && (!run || run.endedAt !== null || run.launchState === "failed")) requestId = null;
     }
     requestId ??= `copilot:${reason}:${randomUUID()}`;
-    writeSystemResidentSupervision(this.profileId, { requestId, requestReason: reason }, this.now());
+    writeSystemResidentSupervision(this.profileId, { requestId, requestReason: reason, closingSessionId: null }, this.now());
     let outcome: Awaited<ReturnType<ResidentManager["launch"]>>;
     try {
       outcome = await this.deps.residents.launch(

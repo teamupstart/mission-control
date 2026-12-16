@@ -118,12 +118,12 @@ function supervise(h: ReturnType<typeof harness>, over: SupervisionOverrides = {
     loop,
     hasOutstandingTurn: id => reserved.has(id),
     runtimeStopped: over.runtimeStopped ?? (async id => !stopping.has(id)),
-    completeTask: async (taskId, outcome, closeSessionId, onClosureCommitted) => {
-      const task = closeSessionId
-        ? await h.tasks.completeReplacedResident(taskId, outcome, closeSessionId, undefined, onClosureCommitted)
+    completeTask: async (taskId, outcome, closure) => {
+      const task = closure
+        ? await h.tasks.completeReplacedResident(taskId, outcome, closure.sessionId, closure, closure.onClosureCommitted)
         : await h.tasks.complete(taskId, outcome);
       if (!task) return null;
-      if (closeSessionId) closures.push(closeSessionId);
+      if (closure) closures.push(closure.sessionId);
       completed.push(`${taskId}:${outcome}`);
       return task;
     },
@@ -1250,22 +1250,60 @@ test("a reservation during pause defers replacement and a rejected send needs no
   assert.notEqual(liveRuns()[0]!.id, run.id);
 });
 
-for (const managed of [false, true]) {
-  test(`a fresh supervisor waits for committed ${managed ? "managed" : "legacy"} Copilot shutdown without repeating closure`, async t => {
+function rebindOnRemoval(registry: Registry, runId: string, task: import("../src/shared/types.ts").Task) {
+  const recorded: (string | undefined)[] = [];
+  const unsubscribe = registry.subscribe(event => {
+    if (event.type !== "resident_run_remove" || event.id !== runId) return;
+    recorded.push(recordedClosure(task.id));
+    registry.registerSdkSession({
+      id: "sdk:late-rebind", taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+      agentSessionId: "late-rebind", initialState: "idle",
+    });
+    registry.upsertTask({ ...task, sessionId: "sdk:late-rebind" });
+  });
+  return { recorded, unsubscribe };
+}
+
+for (const [managed, scenario] of [
+  [false, "unchanged"], [true, "unchanged"],
+  [false, "rebound"], [true, "rebound"],
+  [false, "rebound before upgrade"], [true, "rebound before upgrade"],
+  [false, "rebound and swept"],
+] as const) {
+  test(`a fresh supervisor waits for committed ${managed ? "managed" : "legacy"} Copilot shutdown without repeating closure (task ${scenario})`, async t => {
     const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
     overrideFeatureFlag(t, "managed-session-completion", managed);
-    const { h, s, task, session } = await restoredTurn("upgraded");
+    const { h, s, run, task, session } = await restoredTurn("upgraded");
+    const rebind = scenario === "unchanged" ? null : rebindOnRemoval(h.registry, run.id, task);
     // Interrupt the daemon after the transaction and slot release, before the sweep settles.
-    t.mock.method(h.tasks, "sweepMissionSessionClosures", async () => {});
+    const sweep = t.mock.method(h.tasks, "sweepMissionSessionClosures", async () => {});
     s.stopping.add(session.id);
     h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
     await settle();
     assert.deepEqual(s.closures, [session.id]);
     assert.equal(recordedClosure(task.id), session.id);
     assert.equal(!!getTaskSessionClosure(task.id), !managed);
+    assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.closingSessionId, session.id);
     assert.deepEqual(liveRuns(), []);
+    if (rebind) {
+      rebind.unsubscribe();
+      assert.deepEqual(rebind.recorded, [session.id]);
+      assert.equal(getDurableTask(task.id)?.sessionId, "sdk:late-rebind");
+      assert.equal(getDurableTask(task.id)?.status, "running");
+    }
+    if (scenario === "rebound and swept") {
+      // The legacy sweep drops a closure it no longer owns without stopping the new owner.
+      h.registry.applyDiscovery([]);
+      sweep.mock.restore();
+      await h.tasks.sweepMissionSessionClosures();
+      assert.equal(getTaskSessionClosure(task.id), null);
+    }
     await s.supervisor.stop();
     await h.residents.stop();
+    if (scenario === "rebound before upgrade") {
+      // Before schema 158, only the run and closure record survive a rebind.
+      writeSystemResidentSupervision(COPILOT_PROFILE_ID, { closingSessionId: null }, clock);
+    }
 
     const probes: string[] = [];
     let departed = false;
@@ -1278,19 +1316,26 @@ for (const managed of [false, true]) {
     await settle();
     assert.deepEqual(liveRuns(), [], "a free slot does not prove the previous runtime stopped");
     assert.deepEqual(probes, [session.id]);
+    assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.closingSessionId, session.id);
     departed = true;
     assert.equal(await next.fire(), COPILOT_RELAUNCH_DELAY_MS);
     assert.deepEqual(probes, [session.id, session.id]);
+    assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.closingSessionId, null);
     assert.equal(liveRuns().length, 1);
     assert.equal(runs().length, 2);
     assert.deepEqual(next.completed, []);
     assert.deepEqual(next.closures, []);
     assert.equal(next.pending().length, 0);
+    if (rebind) {
+      assert.equal(getDurableTask(task.id)?.sessionId, "sdk:late-rebind");
+      assert.equal(getDurableTask(task.id)?.status, "running");
+      assert.equal(h.registry.getSession("sdk:late-rebind")?.state, "idle");
+    }
 
     // A later boot must not search past a newer run to an old, unswept record.
     await next.supervisor.stop();
     fresh.residents.endRun(liveRuns()[0]!.id);
-    assert.equal(recordedClosure(task.id), session.id);
+    assert.equal(recordedClosure(task.id), scenario === "rebound and swept" ? undefined : session.id);
     const probe = t.mock.fn(async () => false);
     const later = supervise(fresh, { runtimeStopped: probe });
     later.supervisor.start();
@@ -1298,7 +1343,9 @@ for (const managed of [false, true]) {
     assert.equal(probe.mock.callCount(), 0);
     assert.equal(liveRuns().length, 1);
   });
+}
 
+for (const managed of [false, true]) {
   test(`a throwing task listener cannot bypass ${managed ? "managed" : "legacy"} Copilot shutdown after commit`, async t => {
     const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
     overrideFeatureFlag(t, "managed-session-completion", managed);
@@ -1350,16 +1397,7 @@ for (const path of ["upgrade", "manual restart"] as const) {
 
   test(`${path} records the original session closure before a run-removal listener rebinds the task`, async () => {
     const { h, s, run, task, session } = path === "upgrade" ? await restoredTurn("upgraded") : await idleCopilot();
-    const recorded: (string | undefined)[] = [];
-    const unsubscribe = h.registry.subscribe(event => {
-      if (event.type !== "resident_run_remove" || event.id !== run.id) return;
-      recorded.push(recordedClosure(task.id));
-      h.registry.registerSdkSession({
-        id: "sdk:late-rebind", taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
-        agentSessionId: "late-rebind", initialState: "idle",
-      });
-      h.registry.upsertTask({ ...task, sessionId: "sdk:late-rebind" });
-    });
+    const { recorded, unsubscribe } = rebindOnRemoval(h.registry, run.id, task);
     if (path === "upgrade") h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
     else assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart"), { ok: true });
     await settle();
@@ -1388,6 +1426,7 @@ for (const path of ["upgrade", "manual restart"] as const) {
       assert.equal(h.registry.getTask(task.id)?.status, "running");
       assert.equal(h.registry.getSession(session.id)?.state, "idle");
       assert.equal(recordedClosure(task.id), undefined);
+      assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.closingSessionId, null);
       assert.deepEqual(s.closures, []);
       assert.deepEqual(s.completed, []);
       assert.equal(s.pending().length, 1);

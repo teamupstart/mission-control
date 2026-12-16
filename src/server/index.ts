@@ -821,8 +821,8 @@ const copilot = new CopilotSupervisor({
     const owned = () => sdkSessions.handleFor(sessionId) || sdkSessions.reopening(sessionId);
     return !owned() && await runtimeDeparted({ sessionId, source: { runtime: "sdk" } }) && !owned();
   },
-  completeTask: (taskId, outcome, sessionId, onClosureCommitted) => sessionId
-    ? tasks.completeReplacedResident(taskId, outcome, sessionId, undefined, onClosureCommitted)
+  completeTask: (taskId, outcome, closure) => closure
+    ? tasks.completeReplacedResident(taskId, outcome, closure.sessionId, closure, closure.onClosureCommitted)
     : tasks.complete(taskId, outcome),
   enabled: () => featureEnabled(COPILOT_FLAG_ID),
   onFlagsChanged: (listener) => onFeatureFlagsChanged(() => listener()),

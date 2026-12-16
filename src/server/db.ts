@@ -520,7 +520,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      closures during backlog task deletion.
 // 157: preserve original open-ended request_input question (`reviews.question`) and mark
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 157;
+// 158: keep the exact system resident SDK shutdown target across task rebinds and daemon restarts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 158;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7259,12 +7260,13 @@ function migrateIntentProposals(d: DatabaseSync): void {
  * - `system_resident_supervision`: the supervisor's durable state per system resident - the
  *   request id of the launch attempt in flight (reused by a retry after a crash), the consecutive
  *   failures, why relaunching stopped, and the hash of the launch inputs (knowledge digest,
- *   version and Persona guidance) the live run launched with.
+ *   version and Persona guidance) the live run launched with. Schema 158 adds the SDK session
+ *   whose departure the supervisor must confirm before it can launch a replacement.
  *
- * Additive: an upgraded database gains two empty tables and a NULL column, in one transaction.
+ * All additions are made in one transaction. Existing rows have no recorded shutdown target.
  */
 function migrateSystemResidents(d: DatabaseSync): void {
-  // One transaction, so a fresh database pays one commit for all four statements, not four.
+  // One transaction so a fresh database pays one commit for the whole migration.
   d.exec("BEGIN IMMEDIATE;");
   try {
     d.exec(`
@@ -7286,6 +7288,7 @@ function migrateSystemResidents(d: DatabaseSync): void {
         updated_at      INTEGER NOT NULL
       );
     `);
+    addColumn(d, "system_resident_supervision", "closing_session_id", "TEXT");
     addColumn(d, "resident_runs", "system_live_slot", "TEXT");
     d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
       ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);

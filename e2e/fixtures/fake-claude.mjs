@@ -1098,7 +1098,7 @@ function runHeadlessSdk() {
       const settings = form.formId === "settings";
       const set = settings ? last.includes("uncertain") ? {} : { destination: "format-messages" }
         : inbox ? last.includes("approve this bundle") ? { "choice.approve-final-bundle": "approve" }
-        : last.includes("other answer") ? { "other.db": "Local disk", "note.db": "Keep the index" }
+        : last.includes("other answer") ? (form.fields.some((f) => f.id === "note.db") ? { "other.db": "Local disk", "note.db": "Keep the index" } : { "other.db": "Local disk" })
         : last.includes("uncertain") ? {} : { answer: last.replace(/ and send it$/, "") }
         : crew ?? (last.startsWith("submission fixture ")
         ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }
@@ -2707,10 +2707,13 @@ rl.on("line", (line) => {
       appendTurn("user", "I copied this request line from the terminal.\n\n" + prompt.split("\n").at(-1));
     }
     // The work-start probe needs the native parent chain through its written final.
-    const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe");
+    const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe") || prompt.startsWith("E2E_SPOKEN_REPLY:");
     const userRecord = frame.uuid ? { uuid: frame.uuid } : {};
     if (workProbe) userRecord.parentUuid = null;
-    const userId = openTurn?.probeSteer ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
+    const liveBuild = openTurn && prompt.includes("live fixture build status") && prompt.includes("Push-to-talk conversation.");
+    const milestoneOnly = liveBuild && prompt.includes("milestone only");
+    if (liveBuild && !milestoneOnly) clearInterval(openTurn.timer);
+    const userId = openTurn?.probeSteer || liveBuild ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
     if (prompt.startsWith("Wait for the probe steer")) {
       openTurn = { prompts: [], probeSteer: true };
       return;
@@ -2725,6 +2728,23 @@ rl.on("line", (line) => {
       }), { stop_reason: "end_turn" }, finalRecord);
       return;
     }
+    if (prompt.startsWith("E2E_SPOKEN_REPLY:")) {
+      const requestId = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt)?.[1];
+      const payloadLine = prompt.slice("E2E_SPOKEN_REPLY:".length).split(/\r?\n/u, 1)[0]?.trim() ?? "{}";
+      const { writtenAnswer, takeaway } = JSON.parse(payloadLine);
+      beginHeldTurn(withMissionMcp(async (request) => {
+        if (!requestId) throw new Error("Missing mission-control request id on E2E_SPOKEN_REPLY prompt");
+        const called = await request("tools/call", {
+          name: "spoken_reply",
+          arguments: { requestId, kind: "work", final: true, writtenAnswer, takeaway, covers: false },
+        });
+        const text = called.result?.content?.[0]?.text ?? "";
+        if (called.result?.isError) throw new Error(text || "spoken_reply failed");
+        const receipt = text.match(/\[mission-control:final receipt=[0-9a-f-]+\]$/u)?.[0];
+        return receipt ? `${writtenAnswer}\n\n${receipt}` : writtenAnswer;
+      }), { stop_reason: "end_turn" }, { parentUuid: userId });
+      return;
+    }
     if (prompt.startsWith("Show the fixture receipt example")) {
       beginHeldTurn(Promise.resolve("An exported receipt looks like this.\n\n[mission-control:final receipt=11111111-2222-4333-8444-555555555555]"),
         { stop_reason: "end_turn" });
@@ -2732,11 +2752,33 @@ rl.on("line", (line) => {
     }
     const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
     if (spokenRequest && prompt.includes("Push-to-talk conversation.") && prompt.includes("fixture build status")) {
-      beginHeldTurn(withMissionMcp(async request => {
+      const report = withMissionMcp(async request => {
+        // Let the listener finish the work-start cue before proposing a held answer.
+        if (recordDir) {
+          const hold = join(recordDir, "hold-conversation-build-reply");
+          while (existsSync(hold)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const line = prompt.includes("second fixture") ? "The second build passed." : "The build passed.";
+        if (liveBuild) {
+          const send = async update => {
+            const response = await request("tools/call", { name: "spoken_reply", arguments: {
+              requestId: spokenRequest[1], kind: "work", final: false, update,
+            } });
+            if (response.error || !response.result?.content?.length) throw new Error("Spoken reply RPC failed");
+            return response.result;
+          };
+          const update = { event: "progress", milestone: "compiler-passed", spoken: "<spoken>The compiler checks passed.</spoken>" };
+          if ((await send()).isError || (await send(update)).isError) throw new Error("Work start or milestone refused");
+          const duplicate = await send(update);
+          if (!duplicate.isError || !duplicate.content[0].text.includes("No eligible new milestone")) {
+            throw new Error("Expected a duplicate milestone refusal");
+          }
+          if (milestoneOnly) return "duplicate refused";
+          while (!existsSync(RELEASE_TURN_SIGNAL)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
         const written = "The fixture finished all four checks. The deployment log remains in the written report.";
         const propose = async writtenAnswer => (await request("tools/call", { name: "spoken_reply", arguments: {
-          requestId: spokenRequest[1], kind: "information", final: true, takeaway: line, writtenAnswer,
+          requestId: spokenRequest[1], kind: liveBuild ? "work" : "information", final: true, takeaway: line, writtenAnswer,
         } })).result;
         if (prompt.includes("retry fixture")) {
           const first = await propose(written);
@@ -2747,7 +2789,14 @@ rl.on("line", (line) => {
         if (result?.isError) throw new Error("Conversation proposal failed");
         const marker = result.content[0].text.match(/\[mission-control:final receipt=[^\]]+\]$/u)?.[0];
         return marker ? final + "\n\n" + marker : final;
-      }), { stop_reason: "end_turn" });
+      });
+      // A hook can end this work without an assistant final. Keep the fixture
+      // available for a second steer while the spec drives the native hooks.
+      if (milestoneOnly) {
+        const order = prompt.startsWith("First ") ? "First" : "Second";
+        const verdict = join(recordDir, "milestone-" + order);
+        scoutTurn = report.then(result => writeFileSync(verdict, result), error => writeFileSync(verdict, String(error)));
+      } else beginHeldTurn(report, { stop_reason: "end_turn" });
       return;
     }
     if (spokenRequest && prompt.includes("fixture build status")) {

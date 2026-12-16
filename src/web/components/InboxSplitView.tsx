@@ -4,6 +4,7 @@ import { InboxFormContext, type InboxFill } from "../lib/voice-inbox.ts";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import type { ReportItem } from "@shared/reports.ts";
+import { plainLinkText } from "@shared/inbox-links.ts";
 import { relativeTime } from "../lib/format.ts";
 import { dialogSubmitButton } from "../lib/dialog-default.ts";
 import {
@@ -469,7 +470,7 @@ export function InboxSplitView({
                 <Tooltip key={entry.key} label="Open this item in the pane">
                   <button type="button" className="inbox-split-upnext-row" onClick={() => select(entry.key)}>
                     <span className="inbox-split-kind">{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}</span>
-                    <span className="inbox-split-upnext-title">{entry.title}</span>
+                    <span className="inbox-split-upnext-title">{plainLinkText(entry.title)}</span>
                   </button>
                 </Tooltip>
               ))}
@@ -548,7 +549,7 @@ function SplitRow({
       <span className="inbox-split-row-age">{relativeTime(entry.at)}</span>
       {/* Only the item is cut short: its kind, position and ↗ always stay whole after it. */}
       <span className="inbox-split-row-title">
-        <span className="inbox-split-row-item">{entry.title}</span>
+        <span className="inbox-split-row-item">{plainLinkText(entry.title)}</span>
         <span className="inbox-split-row-kind dim">
           {" · "}{INBOX_SPLIT_KIND_LABELS[entry.type === "item" ? entry.item.kind : entry.type]}
           {entry.type === "item" && entry.position && ` · ${entry.position}`}

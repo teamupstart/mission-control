@@ -41,3 +41,17 @@ test("The working glyph rests on ✻ when the window is unfocused or the person 
     assert.equal(draw(s).children, "✻");
   }
 });
+
+test("Every frame of the working glyph is one cell wide, so a column holding it never changes width", async () => {
+  const { cellWidth } = await import("../src/mod/pane/workflow-block.ts");
+  const { s, tick } = surface(true, false);
+  const frames = new Set<string>();
+  for (let i = 0; i < 25; i++) {
+    frames.add(draw(s).children);
+    tick();
+  }
+  assert.ok(frames.size >= 6, "the whole turn was seen");
+  for (const frame of frames) assert.equal(cellWidth(frame), 1, `frame ${frame} is one cell`);
+  assert.equal(cellWidth("●"), 1, "the still glyph is one cell, so the static form keeps the same columns");
+  assert.equal(cellWidth("✻"), 1);
+});

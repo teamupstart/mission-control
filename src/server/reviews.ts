@@ -420,6 +420,10 @@ export class ReviewManager {
       waitMode?: "message";
       /** The agent's one line on what it does while a message-mode question is open. */
       meanwhile?: string | null;
+      /** Original unclipped `request_input` question text, independent of the preview `title`. */
+      question?: string | null;
+      /** True when a structured `request_input` review stores only submitted context in `body`. */
+      bodyIsContext?: boolean;
       /**
        * The asker will long-poll for the answer whatever it is told: an MCP child from an older
        * build, which never says `asyncCapable` and cannot read a receipt.
@@ -485,6 +489,8 @@ export class ReviewManager {
       // tell the operator the agent is carrying on.
       ...(options.meanwhile && options.waitMode === "message" && options.snoozable === true && kind === "input"
         ? { meanwhile: options.meanwhile } : {}),
+      ...(options.question && kind === "input" && !decisions?.length ? { question: options.question } : {}),
+      ...(options.bodyIsContext === true && kind === "input" && decisions?.[0]?.id === "q" ? { bodyIsContext: true } : {}),
       ...(revision ? { revision: revision.link } : {}),
       createdAt: options.now ?? Date.now(),
       resolvedAt: null,

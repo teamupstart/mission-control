@@ -13,6 +13,7 @@ export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
 export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
+export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; a build that substitutes the registry keeps the export.
@@ -34,6 +35,7 @@ export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const COPILOT_FLAG_ID = "copilot" as const;
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
+export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

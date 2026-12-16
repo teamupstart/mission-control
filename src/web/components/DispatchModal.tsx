@@ -33,7 +33,11 @@ import {
   pickableAgentTypes,
   visibleAgentTypes,
 } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID,
+  GEMINI_INTEGRATION_FLAG_ID,
+  TRUSTED_FOLDERS_FLAG_ID,
+} from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
 import {
@@ -123,6 +127,7 @@ import {
   type PendingAttachment,
 } from "./ImageDrop.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
+import { BacklogDeleteModal } from "./BacklogDeleteModal.tsx";
 import { DeleteButton } from "./DeleteButton.tsx";
 import { LabelChips, ScheduleSwitch } from "./session-bits.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -1685,6 +1690,11 @@ function DispatchModal({
   // The Dispatch trust card (`DispatchTrustCard`): missing trust fixed in place rather than by a
   // trip to Settings. Off, the Live-delivery refusal keeps its Grant it in Trust door.
   const trustedFoldersOn = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
+  const closeSourceOnDelete = useFeatureFlag(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  useEffect(() => {
+    setDeleteConfirmOpen(false);
+  }, [editing?.id]);
   // The repositories that would keep this draft from being taken by backlog autopilot, asked
   // before submit so the card can offer the grant while the operator is still here. Never a
   // reason to disable a control: "Add to backlog" still files the task, held, as it always did.
@@ -2925,6 +2935,10 @@ function DispatchModal({
    */
   async function remove(): Promise<void> {
     if (!editing || busy) return;
+    if ((closeSourceOnDelete || editing.sourceClose) && editing.status === "backlog" && taskLink !== null) {
+      setDeleteConfirmOpen(true);
+      return;
+    }
     setPending("delete");
     setError(null);
     const r = await api.deleteTask(editing.id);
@@ -3487,6 +3501,7 @@ function DispatchModal({
     );
 
   return (
+    <>
     <Overlay
       id={OVERLAY_IDS.dispatch}
       onClose={onClose}
@@ -3646,6 +3661,40 @@ function DispatchModal({
             error={push?.error ?? null}
             outcomeUnknown={push?.outcomeUnknown ?? false}
           />
+        )}
+        {editing && editing.status === "backlog" && editing.sourceClose && (
+          <div
+            className={`backlog-delete-callout ${editing.sourceClose.status === "failed" ? "is-error" : "is-warn"}`}
+            role="status"
+          >
+            <div className="backlog-delete-callout-body">
+              <strong>
+                {editing.sourceClose.status === "in_progress"
+                  ? "Closing upstream source item…"
+                  : editing.sourceClose.status === "unknown"
+                    ? "Source close outcome unknown"
+                    : "Source close did not finish"}
+              </strong>
+              <span>
+                {editing.sourceClose.status === "in_progress"
+                  ? `Waiting for ${editing.sourceClose.externalId} to settle before deleting this task.`
+                  : (editing.sourceClose.lastError ??
+                    editing.sourceClose.lastDetail ??
+                    `Could not finish closing ${editing.sourceClose.externalId}.`)}
+              </span>
+            </div>
+            {editing.sourceClose.status !== "in_progress" && (
+              <Tooltip label="Open recovery options to retry, finish deleting locally, or keep the task">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setDeleteConfirmOpen(true)}
+                >
+                  Finish or retry…
+                </button>
+              </Tooltip>
+            )}
+          </div>
         )}
         {/* The brief leads: repo and task are the dispatch, everything below them is a
             default you occasionally override. */}
@@ -4512,6 +4561,17 @@ function DispatchModal({
         )}
       </footer>
     </Overlay>
+    {deleteConfirmOpen && editing && taskLink && (
+      <BacklogDeleteModal
+        task={editing.source ? editing : { ...editing, source: taskLink }}
+        onDeleted={() => {
+          setDeleteConfirmOpen(false);
+          (onDeleted ?? onClose)();
+        }}
+        onClose={() => setDeleteConfirmOpen(false)}
+      />
+    )}
+    </>
   );
 }
 

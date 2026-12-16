@@ -37,6 +37,7 @@ import {
   canRefreshSourceTask, localSourceContent, sameSourceContent, sourceBlockerOf, sourceBlockers, type SourceBlocker, type SourceContent,
 } from "@shared/task-source-sync.ts";
 import { saveSourceSync } from "./task-sources/sync-store.ts";
+import { isTaskSourceCloseInFlight } from "./task-sources/delete-close.ts";
 import { blockerDependencies } from "./task-sources/relations.ts";
 import { inTransaction } from "./db.ts";
 import { TaskKillReceipts } from "./task-kill-receipts.ts";
@@ -4448,6 +4449,13 @@ export class TaskManager {
       if (refusedAsDisabled(t, options.overrideDisabled)) {
         return { ok: false, error: DISABLED_REFUSAL, task: t };
       }
+      if (t.sourceClose || isTaskSourceCloseInFlight(id)) {
+        return {
+          ok: false,
+          error: "task has an unfinished upstream source close - finish or dismiss recovery before dispatching",
+          task: t,
+        };
+      }
       // The operator's launch hold (Pause all, or a priority session), by the same inversion
       // and with its own claim: only a launch that claims `overridePauseHold` gets through it.
       const held = options.overridePauseHold === true ? null : this.launchHold();
@@ -4512,6 +4520,13 @@ export class TaskManager {
           const current = this.registry.getTask(id);
           if (!current || current.status !== t.status || this.dependencyBlockers(current).length > 0) {
             return { ok: false, error: "task changed while it was being dispatched", task: current ?? t };
+          }
+          if (current.sourceClose || isTaskSourceCloseInFlight(id)) {
+            return {
+              ok: false,
+              error: "task has an unfinished upstream source close - finish or dismiss recovery before dispatching",
+              task: current,
+            };
           }
           // The plan was made on the task as it stood before GitHub answered. An edit meanwhile
           // can remove or replace the stacked dependency - or stamp one - and still leave the
@@ -5477,6 +5492,14 @@ export class TaskManager {
           failed: [],
         };
       }
+      if (isTaskSourceCloseInFlight(id)) {
+        return {
+          ok: false,
+          error: `"${t.title}" has an upstream source close in progress - wait for it to finish`,
+          removed: [],
+          failed: [],
+        };
+      }
     }
     const removed: string[] = [];
     const failed: Array<{ taskId: string; error: string }> = [];
@@ -5761,6 +5784,13 @@ export class TaskManager {
     // on one path only is the drift this whole feature is built to avoid.
     if (refusedAsDisabled(t, opts.overrideDisabled)) {
       return { ok: false, error: DISABLED_REFUSAL, scope: "task" };
+    }
+    if (t.sourceClose || isTaskSourceCloseInFlight(id)) {
+      return {
+        ok: false,
+        error: "task has an unfinished upstream source close - finish or dismiss recovery before assigning",
+        scope: "task",
+      };
     }
     const held = opts.overridePauseHold === true ? null : this.launchHold();
     if (held) return { ok: false, error: held, scope: "task" };
@@ -6128,6 +6158,21 @@ export class TaskManager {
         scope: "session",
       };
     }
+    const taskBeforeReset = this.registry.getTask(t.id);
+    if (!taskBeforeReset || taskBeforeReset.status !== "backlog") {
+      return {
+        ok: false,
+        error: taskBeforeReset ? `task is ${taskBeforeReset.status}, not in the backlog` : "no such task",
+        scope: "task",
+      };
+    }
+    if (taskBeforeReset.sourceClose || isTaskSourceCloseInFlight(t.id)) {
+      return {
+        ok: false,
+        error: "task has an unfinished upstream source close - finish or dismiss recovery before assigning",
+        scope: "task",
+      };
+    }
 
     const done = await reset(s);
     if (!done.ok) {
@@ -6168,6 +6213,13 @@ export class TaskManager {
       return {
         ok: false,
         error: ready ? `task is ${ready.status}, not in the backlog` : "no such task",
+        scope: "task",
+      };
+    }
+    if (ready.sourceClose || isTaskSourceCloseInFlight(t.id)) {
+      return {
+        ok: false,
+        error: "task has an unfinished upstream source close - finish or dismiss recovery before assigning",
         scope: "task",
       };
     }
@@ -6361,7 +6413,13 @@ export class TaskManager {
           this.registry.getSession(s.id) ?? s,
           withTaskContext(unshapedTurn, shaping.section),
           undefined,
-          () => taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
+          () => {
+            const liveTask = this.registry.getTask(t.id);
+            if (!liveTask || liveTask.status !== "backlog" || liveTask.sourceClose || isTaskSourceCloseInFlight(t.id)) {
+              return "task is no longer eligible for assignment";
+            }
+            return taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged();
+          },
         );
       } catch (err) {
         discardScoutPromptBoundary(boundary);
@@ -6579,6 +6637,9 @@ export class TaskManager {
   async cancel(id: string): Promise<Ok> {
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    if (isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     const engineerReservation = t.kind === "pipeline"
       ? this.registry.requestPipelineEngineerReservationCancellation(id)
       : null;
@@ -6605,6 +6666,9 @@ export class TaskManager {
 
   /** `cancel`'s body, once the cleanup reservation is held. */
   private async cancelReserved(id: string, t: Task): Promise<Ok> {
+    if (isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     const cancellationWarnings: string[] = [];
     const commission = this.registry.pipelineCommissionForTask(id);
     // Once Engineer handed off a specification, cancelling the Task applies to the later
@@ -6967,8 +7031,16 @@ export class TaskManager {
     if (this.reschedulingTasks.has(id)) {
       throw new TaskStatusConflictError("task is being rescheduled");
     }
+    if (isTaskSourceCloseInFlight(id)) {
+      throw new TaskStatusConflictError("a source close for this task is currently in progress - wait for it to finish");
+    }
     const t = this.registry.getTask(id);
     if (!t) return;
+    if (t.sourceClose) {
+      throw new TaskStatusConflictError(
+        "task has an unfinished upstream source close - finish or dismiss recovery before completing",
+      );
+    }
     if (t.kind === "pipeline" && t.pipelineCommissionId) {
       const commission = this.registry.pipelineCommission(t.pipelineCommissionId);
       const linkedKey = t.pipelineRun ? pipelineRunKeyOf(t.pipelineRun) : null;
@@ -7603,6 +7675,11 @@ export class TaskManager {
   /** Is some destructive path already holding this task? Read by the non-destructive guards. */
   taskCleanupIsReserved(id: string): boolean {
     return this.cleanupReservations.has(id);
+  }
+
+  /** Is an assignment currently holding this task? Read by interactive source-close admission. */
+  taskIsBeingAssigned(id: string): boolean {
+    return this.assigningTasks.has(id);
   }
 
   private cleanupPaths(task: Task): string[] {
@@ -8558,18 +8635,31 @@ export class TaskManager {
     return { ok: true };
   }
 
-  async remove(id: string): Promise<Ok> {
+  async remove(
+    id: string,
+    opts?: { allowInFlightSourceClose?: boolean; beforeCommit?: () => void },
+  ): Promise<Ok> {
+    if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
     return this.withCleanupReservation<Ok>(
       id,
       { ok: false, error: "this task's resources are being cleaned up - try again in a moment" },
-      () => this.removeReserved(id, t),
+      () => this.removeReserved(id, t, opts),
     );
   }
 
   /** `remove`'s body, once the cleanup reservation is held. */
-  private async removeReserved(id: string, t: Task): Promise<Ok> {
+  private async removeReserved(
+    id: string,
+    t: Task,
+    opts?: { allowInFlightSourceClose?: boolean; beforeCommit?: () => void },
+  ): Promise<Ok> {
+    if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
     if (isActiveTask(t.status)) {
       return { ok: false, error: "cancel the task before removing it" };
     }
@@ -8609,7 +8699,19 @@ export class TaskManager {
         };
       }
     }
-    this.registry.removeTask(id);
+    // Re-check after all async teardown awaits so a source close that entered inFlight
+    // cannot race with the final row deletion commit.
+    if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
+      return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
+    }
+    try {
+      this.registry.removeTask(id, opts?.beforeCommit ? { beforeCommit: opts.beforeCommit } : undefined);
+    } catch (error) {
+      return {
+        ok: false,
+        error: `could not delete the task: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
     return { ok: true };
   }
 

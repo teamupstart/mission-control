@@ -700,7 +700,7 @@ export class VoiceRouter {
     const entry: HeardEntry = { id: utterance.id, time: utterance.capturedAt, text: utterance.text, outcome: "queued",
       matchedName: target?.name ?? null, rule: "conversation", pauseMs: null, detail: "Conversation" };
     this.rememberUtterance(utterance.id);
-    this.heard.record(entry, "push-to-talk");
+    this.heard.record(entry, this.state().mode === "listening" ? "always-on" : "push-to-talk");
     const delivery: CardDelivery = { card, entry: new WeakRef(entry), results: [{ outcome: "queued" }], ready: true, routingDetail: "" };
     this.outbox.set(turnId, { delivery, index: 0 });
   }

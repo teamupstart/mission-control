@@ -41,7 +41,9 @@ One call per round, carrying the whole frontier:
 
 - `title`: what is being decided, and the round number (`Round 2: export format`).
 - `plan`: a short markdown summary of what is settled so far and what this round decides.
-  The human reads it above the questions, so it is where the context for them lives.
+  The human reads it above the questions, so it is where the context for them lives. Follow the
+  external-link guidance in the `request_plan_decisions` tool description when referencing
+  external resources.
 - `decisions`: one entry per frontier question.
   - `id`: a stable kebab-case id for the question.
   - `question`: the question itself, with enough context to answer it without scrolling.

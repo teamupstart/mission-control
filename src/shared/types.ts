@@ -47,7 +47,7 @@ import type {
 import type { ForemanInstructionsSource, HtmlBlockPathStep } from "./protocol.ts";
 import type { SkillEnforcement } from "./skills.ts";
 import type { GrillFirstTaskKind } from "./task.ts";
-import type { TaskSourceRef } from "./task-source.ts";
+import type { TaskSourceCloseSummary, TaskSourceRef } from "./task-source.ts";
 import type { TelemetrySettingsSummary } from "./telemetry.ts";
 import type { TerminalBackendId, TerminalHandle } from "./terminal.ts";
 import type {
@@ -2840,6 +2840,11 @@ export interface Task {
    */
   sourceParent: TaskSourceRef | null;
   /**
+   * Active recoverable failure/unknown status from a delete-with-source-close attempt on this
+   * backlog task. Absent when no recovery is pending; never carries free-text reason content.
+   */
+  sourceClose?: TaskSourceCloseSummary | null;
+  /**
    * The provider run this pipeline dispatch owns.
    *
    * New dispatches persist it before their host starts. Older terminal tasks may still learn
@@ -3445,7 +3450,12 @@ export interface ReviewItem {
   sessionId: string;
   kind: ReviewKind;
   title: string;
-  /** Markdown for `plan`/`plan-decisions`, a unified diff for `diff`, a question for `input`. */
+  /**
+   * Markdown for `plan`/`plan-decisions`, a unified diff for `diff`, or the question/context prose
+   * for `input`. When `bodyIsContext` is `true` on a structured `request_input` review, `body`
+   * holds only submitted `context` and `decisions[0].question` holds the authoritative question;
+   * legacy structured rows without `bodyIsContext` may store combined `question` + `context` here.
+   */
   body: string;
   status: ReviewStatus;
   /**
@@ -3503,6 +3513,18 @@ export interface ReviewItem {
    * (`reviews.meanwhile`); absent when the agent gave none.
    */
   meanwhile?: string | null;
+  /**
+   * Original unclipped Markdown question filed through `request_input`, preserved independently
+   * of the plain-text preview in `title` and any separately submitted `context` in `body`.
+   * Persisted (`reviews.question`); absent on older rows and non-`request_input` reviews.
+   */
+  question?: string | null;
+  /**
+   * True when a structured `request_input` review (`decisions[0].id === "q"`) stores only its
+   * separately submitted `context` in `body`, distinguishing new context-only rows from legacy
+   * rows whose `body` combined the question and context. Persisted (`reviews.body_is_context`).
+   */
+  bodyIsContext?: boolean;
   /**
    * Why the daemon closed this question unanswered, when it recorded one. `"merged"`: the task's
    * pull request merged with the question still outstanding, which completes the task and settles

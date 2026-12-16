@@ -26,6 +26,8 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/api/tasks/:id/update", "task.edit", "tasks"],
   ["POST", "/api/tasks/bulk-update", "task.bulk_edit", "tasks"],
   ["POST", "/api/tasks/bulk-delete", "task.bulk_delete", "tasks"],
+  ["POST", "/api/tasks/:id/delete-with-source-close", "task.delete_with_source_close", "tasks"],
+  ["DELETE", "/api/tasks/:id/source-close", "task.source_close_dismiss", "tasks"],
   ["POST", "/api/tasks/:id/push", "task.publish", "tasks"],
   ["POST", "/api/tasks/:id/reorder", "task.reorder", "tasks"],
   ["POST", "/api/tasks/:id/reschedule", "task.reschedule", "tasks"],

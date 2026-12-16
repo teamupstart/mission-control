@@ -2145,7 +2145,16 @@ export class SdkSupervisor {
       // Before the driver can send anything on the resumed conversation. Put back if the launch
       // fails, which sends nothing: the earlier figure still describes the last request.
       if (estimated.fixedTokens !== undefined) lowerSdkSessionContextFixed(row.id, estimated.fixedTokens);
-      restoreFixed = () => { if (estimated.fixedTokens !== undefined) restoreSdkSessionContextFixed(row.id, row.contextFixedTokens ?? null); };
+      // Best effort, and never throws: it runs on exits whose own cleanup (stopping an unadopted
+      // driver, removing its state home) must still happen, often because the database failed.
+      restoreFixed = () => {
+        if (estimated.fixedTokens === undefined) return;
+        try {
+          restoreSdkSessionContextFixed(row.id, row.contextFixedTokens ?? null);
+        } catch (rollbackError) {
+          console.error(`[sdk] could not restore the context preflight's fixed part for ${row.id}:`, rollbackError);
+        }
+      };
       const restoredMcp = estimated.kind === "mission-only" ? estimated.residentMcp : snapshotMcp;
       const restoredNotice = estimated.kind === "mission-only" ? estimated.notice : undefined;
       // Its options are awaited inside the try, so a failure preparing them puts the figure back too.

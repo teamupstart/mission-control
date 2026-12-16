@@ -6,7 +6,7 @@ Deliver the **Option B: Shared Screen-Zone Map + Native Setting Rows** controls 
 
 ## 2. Entry Criteria and Direct Dependencies
 
-- **Governing revision**: **Revision 19** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 18 under Intent Version 3), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
+- **Governing revision**: **Revision 20** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 19 under Intent Version 3), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
 - **Direct prerequisites**: Phase 1 merged (`phase-1-contracts-persistence-and-api.md`).
 - **Repository scope**: `mission-control` only.
 
@@ -123,3 +123,4 @@ Phase 3 may rely on and must not break:
 - **Rev 3-10 audits**: Committed Option B visual reference, aligned away-alert copy, browser effective labels/map chips/accessible summary, authenticated `PUT /api/feature-flags` test producer, and failed-save keyboard Retry/Dismiss recovery.
 - **Rev 11-18 audits (Repair Rounds 6-12)**: Aligned governing revision, documented `npm run test:e2e -- e2e/specs/voice-surface-placement.spec.ts` entry point, and Scenario C1-C8 handoff through Revision 18 under Intent Version 3.
 - **Rev 19 audit (Repair Round 13)**: Aligned governing revision to Revision 19 under Intent Version 3.
+- **Rev 20 audit (Repair Round 14)**: Aligned governing revision to Revision 20 under Intent Version 3.

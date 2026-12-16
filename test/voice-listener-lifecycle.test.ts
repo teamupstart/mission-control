@@ -610,6 +610,25 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.equal(pending.writableEnded, false);
   });
 
+  // A released direct hold normally posts through any directive change, so its words reach Recently
+  // heard. A mute (or Voice off) is the operator asking to stop listening: the daemon says so, and the
+  // hold still decoding is discarded rather than posted.
+  it("a released direct hold still decoding is discarded, not posted, when the daemon says stop listening", async t => {
+    const peer = await armedPipe(t, "blocked-decoder");
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "hold to buffer speech");
+    peer.release(press);
+    await until(() => peer.events.includes("decode queued hold"), "released hold to enter the blocked decoder");
+    peer.armedPoll.setHeader("x-voice-stop-listening", "1");
+    peer.armedPoll.end(JSON.stringify({ revision: "muted", capture: false, inputDevice: "blocked-decoder", roster: [] }));
+    await peer.nextPoll("muted");
+    await until(() => peer.diagnostics.some(line => line.includes("event=decode-cancelled")), "the released hold to be discarded");
+    writeFileSync(join(dir, "decode-" + peer.child.pid), "");
+    await delay(500);
+    assert.deepEqual(peer.posted, [], "nothing posts after the operator stopped listening");
+    assert.ok(!peer.diagnostics.join("\n").includes("queued hold"), "no transcript text in the log");
+  });
+
   it("a spoken reply handed over while a released hold decodes still posts the hold", async t => {
     const peer = await armedPipe(t, "blocked-decoder", { speechInstance: crypto.randomUUID() });
     const press = peer.start();
@@ -635,19 +654,22 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.ok(!peer.diagnostics.some(line => line.includes("decode-cancelled")));
   });
 
-  it("a hold still open when a spoken reply arrives is logged and reported as not sent, without its words", async t => {
+  // A reply handed over while a hold is open (the daemon's dictation wait expired, or an older daemon)
+  // must take the speaker, so the microphone closes. The words already said are posted, not discarded.
+  it("a hold still open when a spoken reply arrives ends there and posts the words it heard", async t => {
     const peer = await armedPipe(t, "partial-hold", { speechInstance: crypto.randomUUID() });
     const press = peer.start();
     await until(() => peer.events.includes("holding audio"), "hold to hear speech");
     peer.armedPoll.end(JSON.stringify({ revision: "speaking", capture: false, inputDevice: "partial-hold", roster: [],
       speak: { id: crypto.randomUUID(), kind: "system", voiceId: "fixture", text: "Build finished." } }));
     await peer.nextPoll("speaking");
-    await until(() => peer.drops.length === 1, "discarded hold report");
-    assert.deepEqual({ ...peer.drops[0], holdMs: 0 }, { reason: "speech-to-play", released: false, holdMs: 0, phrases: 0,
-      revision: `${peer.grant}:${press}` });
-    await until(() => peer.diagnostics.some(entry => entry.includes("event=hold-cancelled")), "hold-cancelled line");
-    const line = peer.diagnostics.find(entry => entry.includes("event=hold-cancelled"));
-    assert.match(line ?? "", new RegExp(`^Voice listener dictation event=hold-cancelled reason=speech-to-play revision=${peer.grant}:${press} holdMs=\\d+ phrases=0 released=false$`, "u"));
+    await until(() => peer.posted.length === 1, "the hold's words to post");
+    assert.deepEqual(peer.posted, [{ revision: `${peer.grant}:${press}`, text: "completed hold final phrase" }]);
+    assert.deepEqual(peer.drops, [], "nothing is reported discarded");
+    await until(() => peer.diagnostics.some(entry => entry.includes("event=hold-ended")), "hold-ended line");
+    const line = peer.diagnostics.find(entry => entry.includes("event=hold-ended"));
+    assert.match(line ?? "", new RegExp(`^Voice listener dictation event=hold-ended reason=speech-to-play revision=${peer.grant}:${press} holdMs=\\d+ phrases=\\d+ released=false$`, "u"));
+    assert.ok(!peer.diagnostics.some(entry => entry.includes("event=hold-cancelled")));
     assert.ok(!peer.diagnostics.join("\n").includes("completed hold"), "no transcript text in the log");
   });
 
@@ -1213,6 +1235,22 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.deepEqual(speechReports.map(report => report.revision), ["same-capture", "same-capture"]);
     assert.deepEqual(posted.map(post => post.revision), ["same-capture", "same-capture"]);
     assert.deepEqual(captureBounds.map(bound => bound.onset), ["625", "1625"]);
+  });
+
+  // A daemon-directed hold that heard speech is ended and posted when its revision changes, so its words
+  // survive an input change. A mute is different: the daemon says stop listening, and the open hold is
+  // discarded rather than moved into decoding.
+  it("an open daemon-directed hold is discarded, not ended and posted, when the daemon says stop listening", async t => {
+    const { speechReports, posted, nextPoll, diagnostics } = await launch(t, { held: true, inputDevice: "partial-hold" });
+    await until(() => speechReports.length === 2, "the hold to hear speech");
+    const muted = await nextPoll("first");
+    muted.setHeader("x-voice-stop-listening", "1");
+    muted.end(JSON.stringify({ revision: "muted", capture: false, inputDevice: "partial-hold", roster: [] }));
+    await nextPoll("muted");
+    await until(() => diagnostics.some(line => line.includes("event=hold-cancelled reason=directive-change")), "the open hold to be discarded");
+    await delay(300);
+    assert.deepEqual(posted, [], "nothing posts after the operator stopped listening");
+    assert.ok(!diagnostics.some(line => line.includes("event=hold-ended")), "the hold was not moved into decoding");
   });
 
   it("key-up releases only the abandoned onset while the completed hold drains as one message", async t => {

@@ -217,6 +217,12 @@ export function postAsListener(daemon: VoiceDaemon, path: string, body: unknown)
  * `keys` dates it by a press and release the shortcut reported; without it the hold is its own.
  */
 export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text: string, keys?: { press: number; release: number }) {
+  if (!(await postDirectHold(daemon, grant, text, keys)).accepted) throw new Error("Direct hold refused");
+}
+
+/** `submitDirectHold` that resolves to the daemon's reply, for a hold a spec expects it to refuse. */
+export async function postDirectHold(daemon: VoiceDaemon, grant: string, text: string,
+  keys?: { press: number; release: number }): Promise<{ accepted: boolean }> {
   const capturedAt = Date.now();
   const press = keys?.press ?? voiceHostTimeUs();
   if (!keys) await delay(100);
@@ -228,7 +234,7 @@ export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text:
       "x-voice-local-release-us": String(release), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
     body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend: "fluidaudio", words: [] }),
   });
-  if (!(await response.json()).accepted) throw new Error("Direct hold refused");
+  return await response.json() as { accepted: boolean };
 }
 
 /** End detection and transcription may finish after the countdown on any card surface. */

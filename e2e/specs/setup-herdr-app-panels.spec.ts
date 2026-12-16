@@ -51,8 +51,8 @@ test("Setup adds the Mission Control panels to the Herdr app's home and the row 
   await expectRowStatus(page, ROW, "Ready");
   await expect(row).toContainText("Mission Control panels added");
 
-  // The four panel mods and the cloned tab bar.
-  for (const mod of ["inbox", "sessions", "status", "new-task"]) {
+  // The five panel mods and the cloned tab bar.
+  for (const mod of ["inbox", "sessions", "status", "new-task", "workflow"]) {
     expect(existsSync(path("mods", `mission-control-${mod}`, "main.js"))).toBe(true);
     expect(existsSync(path("mods", `mission-control-${mod}`, "mod.json"))).toBe(true);
   }

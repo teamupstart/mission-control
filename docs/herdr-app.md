@@ -49,7 +49,7 @@ Setup writes these files:
 |---|---|
 | `layouts/mission-control.json` | A copy of the shipped `main` layout with the Inbox and Sessions panels added |
 | `mods/mission-control-tabs` | A copy of the shipped `sheet-tabs` bar with Inbox, Sessions and New task buttons |
-| `mods/mission-control-inbox`, `-sessions`, `-new-task`, `-status` | The panels and the status bar |
+| `mods/mission-control-inbox`, `-sessions`, `-new-task`, `-status`, `-workflow` | The panels, the status bar and the workflow board |
 | `mods/mission-control-panels/daemon.json` | The daemon the panels call: its loopback address and the path of its token file |
 | `keys.json`, section `layout:mission-control` | Chords `cmd-alt-i` (Inbox), `cmd-alt-s` (Sessions) and `cmd-alt-n` (New task) |
 
@@ -88,7 +88,7 @@ tree from them (`src/server/herdr-panels/source-tree.ts`) and shares it. The pan
 through the app's `shared()` and `setShared()` under the keys `mission-control.tree`, `.health`,
 `.needs` and `.focus-request`.
 
-Setup reports the row as installed only when all five mods, the patched tab bar, the patched
+Setup reports the row as installed only when all six mods, the patched tab bar, the patched
 layout and a `daemon.json` naming this daemon are present.
 
 ### The Sessions panel
@@ -120,15 +120,59 @@ browser and leaves the terminal alone. The tree's `prs` come from the inbox item
 daemon reads from the task's per-repository records and the session's live state.
 
 A task with an after-work run then shows one folded line: the Workflow, "Round 2 of 3" and the
-stage it is on ("Review (2/4)"). A click unfolds it into the round meter (a pip per round the run may
-take: spent filled, current ringed, the rest hollow, counted as the dashboard's meter counts them)
-and a vertical pipeline: one circle per stage, joined by arrows, ticked once it passed, crossed where
-it failed, ringed while it runs, numbered ahead and marked `↺ carried` when an earlier round's pass
-stands. The fold is kept per task, and a run that fails or waits on you unfolds by itself even where
-it was folded while healthy. Resting the pointer on a stage peeks at its steps and a press pins
-them until a press outside or Escape. The overlay lists each reviewer, check or session action with
-its status, and the reason when it was skipped. Steps are the dashboard ladder's own members
-(`walkWorkflowStages`), so the two name and colour them alike.
+stage it is on ("Review (2/4)"), with a **Board** button at its end. A click on the line unfolds a
+tree, drawn in the terminal's font, with a line per stage and a line under it for every parallel
+step (each reviewer, check or session action):
+
+```
+✓ Checks
+│  ├─ ✓ typecheck
+│  └─ ✓ unit tests
+⠹ Review
+│  ├─ ⠹ Security reviewer
+│  └─ ✕ Test reviewer          Changes requested
+· Ship
+```
+
+A step is ticked once it passed, crossed where it failed or asked for changes, marked `↺` with
+"Carried from round 1" when an earlier round's pass stands, and dotted while it waits. A running
+stage or step turns a braille spinner natively, never on a timer. An errored step says `Error`. A
+stage that is a single step is drawn once. The fold is kept per task, and a run that fails or waits
+on you unfolds by itself even where it was folded while healthy. The stages and steps are the
+dashboard ladder's own (`walkWorkflowStages`), so the two name and colour them alike.
+
+### The workflow board
+
+**Board** opens the run's board as a pane split to the right of the worker's Herdr app terminal, or
+of the focused pane when the worker runs elsewhere. The pane is named "Workflow · <task title>" and
+records itself in shared state (`mission-control.boards`, by run id), so pressing Board again
+focuses it instead of opening a second one.
+
+- **The head:** the Workflow and its version, the status in words ("Blocked: infrastructure error",
+  worded by `blockedPhaseClause`), and "Round 2 of 5" with a meter cell per round the run may take.
+- **Rounds:** a grid with a column per round and a row per stage. Each cell is a segmented bar with
+  one segment per parallel step, coloured by the step's tone, so where every round stopped reads at a
+  glance. A round that ran no such stage, such as a GitHub Inspector-only round, shows a dash. A
+  click on a column shows that round below; the latest is shown until you pick another.
+- **The round:** the same tree as the Sessions row, every line a button. A chosen step shows its
+  status, why it was skipped, its error, the reviewer's summary, and the last 40 lines of a check's
+  retained output (stderr first) in the terminal font.
+- **Actions,** drawn only when the daemon's recovery projection offers them: **Retry run**, **Grant
+  N rounds** (when the run is out of rounds), **Open session** (the worker's terminal, or the
+  daemon's focus route) and **Cancel run**, which asks once more in place. An errored step of the
+  current round carries **Rerun step**.
+
+**Rerun step** is the daemon's existing retry aimed at that step's attempt
+(`POST /api/workflow-runs/:id/retry` with `nodeAttemptId`). It reruns the step in the same round, as
+attempt + 1, and spends no round. It is offered only for an infrastructure error (a crash, a timeout,
+a provider failure, a check that could not run), because that is the one failure the run rests on: a
+fail verdict is sent to the session at once and the repair round reruns every step anyway. Like any
+manual retry, it also re-queues another step whose latest attempt errored, since the round cannot
+advance past one.
+
+The board is the daemon's view model (`workflowRunBoard` in `src/shared/workflow-run-board.ts`), read
+every 2 seconds while the window shows and not while it is hidden. The pane decides nothing the
+daemon has not decided: every tone, label, current stage and offer comes from the board.
 
 The Residents tab lists the residents with a live run first (a `working`, `idle` or `paused` pill,
 the model and "next run in 12m"), then the ones available to run, each with a green **Run**. Run,
@@ -173,7 +217,10 @@ Model field.
 | `GET /api/reviews/:id` | no | Inbox | A request's decisions before it is answered, and its body for Read |
 | `POST /api/reviews/:id/resolve` | no | Inbox | Answer, approve or send back a request, with the dashboard's body |
 | `GET /api/plans/:id/:revision`, `.../files/:file` | no | Inbox | A managed plan's Markdown for Read |
-| `POST /api/sessions/:id/focus` | no | Sessions | Bring a session's terminal forward |
+| `POST /api/sessions/:id/focus` | no | Sessions, Workflow | Bring a session's terminal forward |
+| `GET /dispatch/workflow-runs/:id/board` | yes | Workflow | A run's rounds, stages, steps and offered actions |
+| `GET /dispatch/workflow-runs/:id/attempts/:attemptId/tail?artifact=&lines=` | yes | Workflow | The last lines of a step's retained command output |
+| `POST /api/workflow-runs/:id/retry`, `/grant-rounds`, `/cancel` | no | Workflow | Retry the run or one errored step, grant rounds, cancel |
 | `POST /api/residents/profiles/:id/launch` | no | Sessions | Launch a resident |
 | `GET /api/repos`, `/api/harnesses/config`, `/api/harnesses/models`, `/api/workflows`, `/api/workflows/config` | no | New task | The dialog's choices |
 | `POST /api/tasks` | no | New task | File the task, started or to the backlog |

@@ -161,6 +161,31 @@ test("preserves all spoken bursts plus leading and trailing silence proportional
   }
 });
 
+test("preserves short consonant-onset bursts across all frame boundaries up to 2x", () => {
+  // Sweep a 2 ms burst across every 1 ms offset over multiple window periods (including 24 ms,
+  // where 50%-overlap Hann frames at 2x had a zero-gain null that dropped ~97% of RMS amplitude).
+  const totalSamples = Math.round(0.2 * RATE);
+  const burstSamples = Math.round(0.002 * RATE);
+  for (const speed of [1.25, 1.5, 1.75, 2.0]) {
+    for (let offsetMs = 0; offsetMs <= 72; offsetMs++) {
+      const input = new Float32Array(totalSamples);
+      const s0 = Math.round((offsetMs / 1000) * RATE);
+      let inEnergy = 0;
+      for (let i = 0; i < burstSamples; i++) {
+        const sample = 0.5 * Math.sin(2 * Math.PI * 2500 * (i / RATE));
+        input[s0 + i] = sample;
+        inEnergy += sample * sample;
+      }
+      const out = timeStretchSpeech(input, RATE, speed);
+      let outEnergy = 0;
+      for (let i = 0; i < out.length; i++) outEnergy += out[i]! * out[i]!;
+      const rmsRatio = Math.sqrt(outEnergy / inEnergy);
+      assert.ok(rmsRatio >= 0.6,
+        `2 ms burst at offset=${offsetMs} ms lost energy at ${speed}x: retained ${(rmsRatio * 100).toFixed(1)}% RMS`);
+    }
+  }
+});
+
 test("handles ultra-short clips shorter than one WSOLA window cleanly", () => {
   const tiny = harmonicTone(200, 10, RATE, 0.4);
   const out = timeStretchSpeech(tiny, RATE, 2);

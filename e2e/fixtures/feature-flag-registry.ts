@@ -6,6 +6,7 @@ export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limit
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;

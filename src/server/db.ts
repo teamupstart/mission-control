@@ -520,7 +520,9 @@ let checkpointer: WalCheckpointer | undefined;
 //      closures during backlog task deletion.
 // 157: preserve original open-ended request_input question (`reviews.question`) and mark
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 157;
+// 158: monotonic post-review repair attribution witnesses on `inspector_comments`
+//      (`first_resolved_at`, `open_verified_until`, `witness_comment_url`), all nullable with no backfill.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 158;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -21998,16 +22000,20 @@ export function upsertInspectorComment(c: InspectorComment): void {
          post_refusals = COALESCE(?18, inspector_comments.post_refusals),
          last_post_error = CASE WHEN ?18 IS NULL THEN inspector_comments.last_post_error ELSE ?19 END,
          first_resolved_at = CASE
-           WHEN inspector_comments.witness_comment_url IS NOT NULL
-             AND excluded.github_url IS NOT NULL
-             AND excluded.github_url != inspector_comments.witness_comment_url
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
            THEN excluded.first_resolved_at
            ELSE COALESCE(inspector_comments.first_resolved_at, excluded.first_resolved_at)
          END,
          open_verified_until = CASE
-           WHEN inspector_comments.witness_comment_url IS NOT NULL
-             AND excluded.github_url IS NOT NULL
-             AND excluded.github_url != inspector_comments.witness_comment_url
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
            THEN excluded.open_verified_until
            WHEN inspector_comments.first_resolved_at IS NOT NULL THEN inspector_comments.open_verified_until
            WHEN excluded.open_verified_until IS NULL THEN inspector_comments.open_verified_until
@@ -22015,10 +22021,12 @@ export function upsertInspectorComment(c: InspectorComment): void {
            ELSE MAX(inspector_comments.open_verified_until, excluded.open_verified_until)
          END,
          witness_comment_url = CASE
-           WHEN inspector_comments.witness_comment_url IS NOT NULL
-             AND excluded.github_url IS NOT NULL
-             AND excluded.github_url != inspector_comments.witness_comment_url
-           THEN COALESCE(excluded.witness_comment_url, excluded.github_url)
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.witness_comment_url
            ELSE COALESCE(inspector_comments.witness_comment_url, excluded.witness_comment_url, excluded.github_url)
          END,
          updated_at = excluded.updated_at`,

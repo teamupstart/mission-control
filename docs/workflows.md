@@ -928,7 +928,9 @@ The general poller can also prompt a lookup. When multiple open PRs share that b
 continues only if exactly one targets the intended base. Before adopting a discovered PR or a PR the session
 supplies by URL during the publication handoff, the daemon verifies the repository, source branch,
 intended base, and reviewed content. If the published commit differs from the bound checkout's HEAD,
-GitHub's tree for the exact PR head must match the reviewed tree.
+GitHub's tree for the exact PR head must match the reviewed tree, or - under an `inspector_only`
+completion policy - fresh GitHub proof must verify an attributable post-review repair (see
+[Completion and status](inspector-and-shipping.md#completion-and-status)).
 Transient GitHub failures leave the action waiting for another observation.
 
 **Recheck pull request** appears in **Runs** while the Pull Request action is **Awaiting PR**

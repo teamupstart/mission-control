@@ -135,7 +135,13 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
     { fn: "inspectDeleteClose", argv: '["auth", "status", "--active", "--hostname", host]', how: "none", why: "active-account authentication probe for the linked issue's GitHub host during interactive delete-close opt-in" },
     { fn: "inspectDeleteClose", argv: '["auth", "status", "--hostname", host]', how: "none", why: "fallback host authentication probe when an older gh predates `--active`" },
     { fn: "commentDeleteClose", argv: "ghDeleteCommentArgs(ready.cfg, input.ref, input.reason)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`: the item's `owner/repo#n` id, else its URL, else the resolved Repository (`writebackConfig`)" },
-    { fn: "closeDeleteItem", argv: "ghDeleteCloseArgs(ready.cfg, input.ref, closeReason)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`, as the comment" },
+    { fn: "closeDeleteItem", argv: "ghDeleteCloseArgs(ready.cfg, input.ref, closeReason)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`: the item's `owner/repo#n` id, else its URL, else the resolved Repository (`writebackConfig`)" },
+  ],
+  "src/server/workflows/post-review-repair.ts": [
+    { fn: "readBranchRefActivity", argv: '["api", "--hostname", "github.com", "-H", "Cache-Control: no-cache", `repos/${repository}/activity?${query}`]', how: "explicit", why: "`repos/${repository}/activity` using the PR snapshot's head repository" },
+    { fn: "readCommitCheckContextPage", argv: '["api", "graphql", "-H", "Cache-Control: no-cache", "-f", `query=${CHECK_CONTEXT_PAGE_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${repo}`, "-F", `sha=${sha}`, "-F", `after=${after}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
+    { fn: "readWorkflowRunPullRequests", argv: '["api", "--hostname", "github.com", "-H", "Cache-Control: no-cache", `repos/${repository}/actions/runs/${runId}`]', how: "explicit", why: "`repos/${repository}/actions/runs/${runId}` using the verified pinned PR repository" },
+    { fn: "readCommitEvidenceBatch", argv: "args", how: "explicit", why: "GraphQL query with explicit `-F owner=${owner}` and `-F name=${repo}` parsed from the PR URL" },
   ],
   "scripts/distribution-input.mjs": [
     { fn: "read", argv: "['api', '--hostname', 'github.com', `repos/${BINARY_REPO}/${endpoint}`]", how: "explicit", why: "`BINARY_REPO`, the canonical repository distribution publishes from" },

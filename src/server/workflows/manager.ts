@@ -552,6 +552,8 @@ export interface WorkflowManagerOptions {
    * spawning `gh`.
    */
   readPostReviewRepairEvidence?: typeof readPostReviewRepairEvidence;
+  /** Resolve a checkout's GitHub origin repository (`owner/repo`). Injectable for workflow tests. */
+  resolveGitHubOrigin?: typeof checkoutGitHubOrigin;
   /** Bound on the completion claim's publication readback. See `PUBLICATION_READBACK_TIMEOUT_MS`. */
   publicationReadbackTimeoutMs?: number;
   reconcileContext?: WorkflowCompactionDeps["reconcile"];
@@ -7232,7 +7234,8 @@ export class WorkflowManager {
     const expectedBase = checkout?.target.base ?? null;
     if (expectedBase?.kind === "unknown") return { origin, verdict: null };
     const checkoutPath = binding.sessionCwd ?? binding.sessionRepoRoot ?? ledger.cwd ?? ledger.repoRoot ?? null;
-    const originRepo = checkoutPath ? await checkoutGitHubOrigin(checkoutPath).catch(() => null) : null;
+    const resolveOrigin = this.options.resolveGitHubOrigin ?? checkoutGitHubOrigin;
+    const originRepo = checkoutPath ? await resolveOrigin(checkoutPath).catch(() => null) : null;
     const publicationBaseSha = this.publicationVerifiedBaseSha(run.id, origin.publishedSubmission, state.prKey);
     const verdict = await this.verifyPostReviewRepairProofForRun({
       runId: run.id,
@@ -7709,6 +7712,7 @@ export class WorkflowManager {
         return;
       }
     }
+    let verifiedPostReviewRepair: Extract<PostReviewRepairVerdict, { kind: "accepted" }> | null = null;
     if (run.status === "waiting_for_new_head") {
       const newHead = state.observedHeadSha;
       if (recoveryHead && recoveryHead !== newHead) {
@@ -7749,10 +7753,80 @@ export class WorkflowManager {
       } else {
         if (priorHeads.has(newHead)) return;
         // Re-read: the Git reads above yield, so an intent applied meanwhile is not in `run`.
-        const current = this.store.getRun(run.id) ?? run;
+        let current = this.store.getRun(run.id) ?? run;
         if (this.adoptionAwaitsFullReview(current)) {
           await this.restartFullForAdoptedIntent(current, binding, submission, newHead, now);
           return;
+        }
+        let nextRepairProvenance = state.postReviewRepair;
+        if (
+          state.postReviewRepair
+          && version.completionPolicy.onFindings === "inspector_only"
+          && !workflowInspectorGateNeedsFreshReview(state)
+          && state.prKey && state.prUrl && newHead
+        ) {
+          let check: Awaited<ReturnType<WorkflowManager["verifyGatePostReviewRepair"]>>;
+          try {
+            check = await this.verifyGatePostReviewRepair({
+              run, binding, version, submission, state, ledger,
+              expectedHeadSha: newHead,
+              expectedPublishedTreeOid: null,
+            });
+          } catch (error) {
+            if (error instanceof ReviewedPullRequestBaseChanged) {
+              if (this.store.latestSubmissionIdentity(run.id)?.id === submission.id
+                && JSON.stringify(this.gateState(this.store.getRun(run.id) ?? run)) === JSON.stringify(state)) {
+                this.blockInspectorForBaseReview(run.id, submission.id, error, Date.now());
+              }
+              return;
+            }
+            check = null;
+          }
+          if (this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
+          current = this.store.getRun(run.id) ?? run;
+          if (this.adoptionAwaitsFullReview(current)) {
+            await this.restartFullForAdoptedIntent(current, binding, submission, newHead, now);
+            return;
+          }
+          if (!check?.verdict) {
+            waitForReadback(run, state, "Fresh proof of the repaired pull request head could not be verified.");
+            return;
+          }
+          if (check.verdict.kind === "rejected") {
+            if (check.verdict.reason === "unexplained_edit" || check.verdict.reason === "unproven_initial_match") {
+              const observedTree = (repositoryRoot
+                ? await (this.options.resolveCommitTree ?? resolveCommitTree)(repositoryRoot, newHead).catch(() => null)
+                : null) ?? state.postReviewRepair.publishedTreeOid;
+              await this.holdInspectorGateForReviewedTreeChange({
+                run, binding, version, submission, state, ledger,
+                findingsHeadSha: newHead,
+                now,
+                nextState: {
+                  ...state,
+                  targetHeadSha: newHead,
+                  reviewedContent: {
+                    submissionId: check.origin.reviewedSubmission.id,
+                    headSha: check.origin.reviewedHeadSha,
+                    treeOid: check.origin.reviewedTreeOid,
+                    publishedTreeOid: observedTree,
+                  },
+                },
+              });
+              return;
+            }
+            waitForReadback(run, state, check.verdict.detail);
+            return;
+          }
+          verifiedPostReviewRepair = check.verdict;
+          nextRepairProvenance = this.verifiedPostReviewRepairProvenance(
+            state.postReviewRepair,
+            {
+              reviewedSubmissionId: check.origin.reviewedSubmission.id,
+              reviewedHeadSha: check.origin.reviewedHeadSha,
+              reviewedTreeOid: check.origin.reviewedTreeOid,
+            },
+            check.verdict,
+          );
         }
         if (submission.round > run.maxRepairRounds) {
           this.transitionInspectorGate(
@@ -7772,6 +7846,7 @@ export class WorkflowManager {
           targetHeadSha: newHead,
           reviewPosture: ledger.reviewPosture,
           waitReason: "review_pending",
+          ...(nextRepairProvenance ? { postReviewRepair: nextRepairProvenance } : {}),
         };
         delete nextState.grantObservation;
         const created = this.store.createInspectorOnlySubmission({
@@ -7784,6 +7859,7 @@ export class WorkflowManager {
           bypassReason: "Published GitHub Inspector-only findings policy",
           expectedState: state,
           state: nextState,
+          expectedAdoptionSequence: current.intentAdoption?.sequence ?? null,
           now,
         });
         if (!created) return;
@@ -7840,7 +7916,6 @@ export class WorkflowManager {
     let submittedHead = remotePublication?.headOid ?? (submissionHead && repositoryRoot
       ? await (this.options.resolveCommit ?? resolveCapturedCommit)(repositoryRoot, submissionHead).catch(() => null)
       : null);
-    let verifiedPostReviewRepair: Extract<PostReviewRepairVerdict, { kind: "accepted" }> | null = null;
     if (submission.mode === "inspector_only" && state.prKey) {
       // A new round is already immutable here. If the PR moved during rev-parse,
       // its normal mismatch/closed guard must see that observation before any clean verdict.
@@ -7901,6 +7976,11 @@ export class WorkflowManager {
           check = null;
         }
         if (this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
+        const latestRun = this.store.getRun(run.id) ?? run;
+        if (this.adoptionAwaitsFullReview(latestRun)) {
+          await this.restartFullForAdoptedIntent(latestRun, binding, submission, observedHead, now);
+          return;
+        }
         if (check?.verdict?.kind === "accepted") {
           if (submission.round > run.maxRepairRounds) {
             this.transitionInspectorGate(
@@ -7946,6 +8026,7 @@ export class WorkflowManager {
             expectedState: state,
             state: nextState,
             allowedStatuses: ["waiting_for_inspector", "waiting_for_session", "waiting_for_new_head"],
+            expectedAdoptionSequence: latestRun.intentAdoption?.sequence ?? null,
             now,
           });
           if (!created) return;
@@ -7970,6 +8051,7 @@ export class WorkflowManager {
             now,
             nextState: {
               ...state,
+              targetHeadSha: observedHead,
               reviewedContent: {
                 submissionId: check.origin.reviewedSubmission.id,
                 headSha: check.origin.reviewedHeadSha,
@@ -7985,7 +8067,9 @@ export class WorkflowManager {
     if (state.observedHeadSha !== submittedHead) {
       if (workflowInspectorGateNeedsFreshReview(state)) {
         await this.holdInspectorGateForReviewedTreeChange({
-          run, binding, version, submission, state, nextState: state, ledger,
+          run, binding, version, submission, state,
+          nextState: observedHead ? { ...state, targetHeadSha: observedHead } : state,
+          ledger,
           findingsHeadSha: observedHead,
           now,
         });
@@ -9773,11 +9857,13 @@ export class WorkflowManager {
         const live = currentObservation();
         return live !== null && !questionPending(live.session);
       };
+      let adoptedPullRequestKey: string | null = null;
       let adoptedVerifiedBaseSha: string | null = null;
       if ((recheckPullRequest || automaticLookupDue) && stillWaiting()) {
         this.nextPullRequestLookupAt.set(attempt.id, now + WORKFLOW_RESUMPTION_INTERVAL_MS);
         const adopted = await this.pullRequestWriting.adoptBranchPullRequest(current.session, current.binding, delivery.id, stillWaiting);
         if (adopted) {
+          adoptedPullRequestKey = adopted.pullRequestKey;
           adoptedVerifiedBaseSha = adopted.verifiedBaseSha;
           adoptedPullRequests = await this.adoptedPullRequestsForAction(
             anchor.deliveredAt, repository, acceptedContentTreeOid !== null, now,
@@ -9787,7 +9873,13 @@ export class WorkflowManager {
         }
       }
       if (!stillWaiting()) return;
-      if (adoptedVerifiedBaseSha && decision.kind === "complete" && decision.continuationExpectation.kind === "pull_request") {
+      if (
+        adoptedVerifiedBaseSha
+        && adoptedPullRequestKey
+        && decision.kind === "complete"
+        && decision.continuationExpectation.kind === "pull_request"
+        && decision.continuationExpectation.pullRequestKey.toLowerCase() === adoptedPullRequestKey.toLowerCase()
+      ) {
         decision = {
           ...decision,
           continuationExpectation: {
@@ -9851,7 +9943,8 @@ export class WorkflowManager {
               } else {
                 const expectedRepairBaseSha = pinnedBaseSha ?? retriedBaseSha;
                 const checkout = this.pullRequestWriting.reviewedPublicationCheckout(binding, submission);
-                const originRepo = await checkoutGitHubOrigin(reviewed.draft.checkout).catch(() => null);
+                const resolveOrigin = this.options.resolveGitHubOrigin ?? checkoutGitHubOrigin;
+                const originRepo = await resolveOrigin(reviewed.draft.checkout).catch(() => null);
                 const branch = parentContext.success ? parentContext.data.session.branch : null;
                 const verdict = branch ? await this.verifyPostReviewRepairProofForRun({
                   runId: run.id,

@@ -17,6 +17,10 @@ import { publicationBaseMatches, publicationBranchMatches } from "./pull-request
 const GH_TIMEOUT_MS = 30_000;
 const ACTIVITY_PAGE_SIZE = 100;
 const MAX_REPAIR_CHAIN_COMMITS = 30;
+const MAX_CHECK_CONTEXT_PAGES = 10;
+const MAX_WORKFLOW_RUN_LOOKUPS = 20;
+const MAX_REVIEW_THREAD_PAGES = 10;
+const REPOSITORY_NAME = /^[\w.-]+\/[\w.-]+$/;
 
 /**
  * CheckRun conclusions that represent a real CI failure capable of attributing a follow-up
@@ -89,7 +93,13 @@ export interface PostReviewRepairCiFailure {
   pushRepository?: string | null;
   /** Workflow trigger event (`checkSuite.workflowRun.event`, e.g. `pull_request`, `push`). */
   event?: string | null;
-  /** Associated PR numbers (`checkSuite.matchingPullRequests.nodes[].number`). */
+  /** GitHub Actions workflow run database ID (`checkSuite.workflowRun.databaseId`). */
+  workflowRunId?: number | null;
+  /** Originating PR numbers verified from `GET /repos/{owner}/{repo}/actions/runs/{id}`. */
+  workflowRunPullRequestNumbers?: readonly number[] | null;
+  /** True when originating workflow-run PR verification could not be completed. */
+  workflowRunUnverified?: boolean;
+  /** Associated PR numbers (`checkSuite.matchingPullRequests.nodes[].number`, across OPEN/CLOSED/MERGED). */
   pullRequestNumbers?: readonly number[] | null;
   /** True when `matchingPullRequests` was truncated (`hasNextPage: true`). */
   pullRequestsTruncated?: boolean;
@@ -103,6 +113,8 @@ export interface PostReviewRepairCommitEvidence {
   treeOid: string | null;
   /** Real CI failures (excluding cancelled/stale runs) observed on this commit. */
   ciFailures: readonly PostReviewRepairCiFailure[];
+  /** True when `statusCheckRollup.contexts` pagination failed or hit its cap. */
+  ciFailuresTruncated?: boolean;
 }
 
 export interface PostReviewRepairRemoteThread {
@@ -279,7 +291,7 @@ export function extractAttributableCiFailures(rollup: unknown): PostReviewRepair
           const suite = entry.checkSuite as {
             branch?: { name?: unknown } | null;
             repository?: { nameWithOwner?: unknown } | null;
-            workflowRun?: { event?: unknown } | null;
+            workflowRun?: { databaseId?: unknown; event?: unknown } | null;
             matchingPullRequests?: {
               pageInfo?: { hasNextPage?: unknown } | null;
               nodes?: unknown;
@@ -302,6 +314,11 @@ export function extractAttributableCiFailures(rollup: unknown): PostReviewRepair
           const event = typeof suite?.workflowRun?.event === "string" && suite.workflowRun.event
             ? suite.workflowRun.event.toLowerCase()
             : null;
+          const workflowRunId = typeof suite?.workflowRun?.databaseId === "number"
+            && Number.isSafeInteger(suite.workflowRun.databaseId)
+            && suite.workflowRun.databaseId > 0
+            ? suite.workflowRun.databaseId
+            : null;
           const rawPrNodes = suite?.matchingPullRequests?.nodes;
           const pullRequestNumbers = Array.isArray(rawPrNodes)
             ? rawPrNodes
@@ -322,6 +339,7 @@ export function extractAttributableCiFailures(rollup: unknown): PostReviewRepair
             ...(suiteRepo !== null ? { repository: suiteRepo } : {}),
             ...(pushRepo !== null ? { pushRepository: pushRepo } : {}),
             ...(event !== null ? { event } : {}),
+            ...(workflowRunId !== null ? { workflowRunId } : {}),
             ...(pullRequestNumbers !== null ? { pullRequestNumbers } : {}),
             ...(pullRequestsTruncated ? { pullRequestsTruncated: true } : {}),
             ...(pushBeforeSha !== null ? { pushBeforeSha } : {}),
@@ -505,7 +523,9 @@ function walkContiguousPushChain(
   prCreatedAt: number,
   isNewPr: boolean,
   truncated: boolean,
-): { ok: true; chain: PostReviewRepairPushUpdate[] } | { ok: false; detail: string } {
+):
+  | { ok: true; chain: PostReviewRepairPushUpdate[] }
+  | { ok: false; reason: "stale_or_missing_proof" | "unproven_initial_match"; detail: string } {
   const reversed: PostReviewRepairPushUpdate[] = [];
   const seen = new Set<number>();
   let expectedAfter = expectedHeadSha;
@@ -516,18 +536,32 @@ function walkContiguousPushChain(
     const update = updates[idx]!;
     if (update.ref !== expectedRef) continue;
     if (update.after !== expectedAfter) {
+      if (reversed.length === 0) {
+        return {
+          ok: false,
+          reason: "stale_or_missing_proof",
+          detail: "Branch push history has not caught up with the observed pull request head yet.",
+        };
+      }
       return {
         ok: false,
-        detail: reversed.length === 0
-          ? "Branch push history does not end at the observed pull request head."
-          : "Branch push history is discontinuous before the initial review boundary.",
+        reason: "unproven_initial_match",
+        detail: "Branch push history is discontinuous before the initial review boundary.",
       };
     }
     if (update.changedAt > newestTime || seen.has(update.id) || ZERO_OID.test(update.after)) {
-      return { ok: false, detail: "Branch push history is non-monotonic or ambiguous." };
+      return {
+        ok: false,
+        reason: "unproven_initial_match",
+        detail: "Branch push history is non-monotonic or ambiguous.",
+      };
     }
     if (update.activityType === "branch_deletion") {
-      return { ok: false, detail: "Branch deletion interrupted the pull request push history." };
+      return {
+        ok: false,
+        reason: "unproven_initial_match",
+        detail: "Branch deletion interrupted the pull request push history.",
+      };
     }
     seen.add(update.id);
     reversed.push(update);
@@ -544,6 +578,7 @@ function walkContiguousPushChain(
       if (recreatedAfterBoundary) {
         return {
           ok: false,
+          reason: "unproven_initial_match",
           detail: "Branch creation after the pull request or publication boundary cannot prove the initial push.",
         };
       }
@@ -554,11 +589,16 @@ function walkContiguousPushChain(
           const earlier = updates[j]!;
           if (earlier.ref !== expectedRef) continue;
           if (earlier.changedAt > priorTime || seen.has(earlier.id)) {
-            return { ok: false, detail: "Branch push history is non-monotonic or ambiguous." };
+            return {
+              ok: false,
+              reason: "unproven_initial_match",
+              detail: "Branch push history is non-monotonic or ambiguous.",
+            };
           }
           if (earlier.changedAt >= deliverySec) {
             return {
               ok: false,
+              reason: "unproven_initial_match",
               detail: "Branch recreation after publication delivery leaves the first pull request push unproven.",
             };
           }
@@ -568,6 +608,7 @@ function walkContiguousPushChain(
         if (truncated && !sawEarlierBeforeDelivery) {
           return {
             ok: false,
+            reason: "unproven_initial_match",
             detail: "Branch push history was truncated before the initial review boundary.",
           };
         }
@@ -585,11 +626,16 @@ function walkContiguousPushChain(
   }
 
   if (reversed.length === 0) {
-    return { ok: false, detail: "No branch push history was found for the observed pull request head." };
+    return {
+      ok: false,
+      reason: "stale_or_missing_proof",
+      detail: "No branch push history was found for the observed pull request head yet.",
+    };
   }
   if (!reachedOrigin) {
     return {
       ok: false,
+      reason: "unproven_initial_match",
       detail: truncated
         ? "Branch push history was truncated before the initial review boundary."
         : "Branch push history did not reach the initial review boundary.",
@@ -651,15 +697,14 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
   if (pr.state !== "OPEN") {
     return reject("pr_not_open", `Pull request ${pr.key} is ${pr.state}, not OPEN.`);
   }
-  if (input.expectedRepository !== null) {
-    if (!publicationBranchMatches({ branch: input.expectedBranch, repository: input.expectedRepository.toLowerCase() }, {
-      headRefName: pr.headRefName,
-      headRepository: pr.headRepository,
-    })) {
-      return reject("wrong_pr", "Pull request repository or source branch does not match the reviewed publication.");
-    }
-  } else if (pr.headRefName !== input.expectedBranch) {
-    return reject("wrong_pr", "Pull request source branch does not match the reviewed publication.");
+  if (!input.expectedRepository) {
+    return reject("stale_or_missing_proof", "Pull request source repository could not be verified for the reviewed publication.");
+  }
+  if (!publicationBranchMatches({ branch: input.expectedBranch, repository: input.expectedRepository.toLowerCase() }, {
+    headRefName: pr.headRefName,
+    headRepository: pr.headRepository,
+  })) {
+    return reject("wrong_pr", "Pull request repository or source branch does not match the reviewed publication.");
   }
   if (!FULL_SHA.test(pr.headSha) || pr.headSha !== input.expectedHeadSha) {
     return reject("head_changed", "Pull request head changed during post-review repair verification.");
@@ -705,7 +750,7 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
     Boolean(input.refUpdatesTruncated),
   );
   if (!walked.ok) {
-    return reject("unproven_initial_match", walked.detail);
+    return reject(walked.reason, walked.detail);
   }
   const { chain } = walked;
   const startIdx = selectInitialPushIndex(chain, pr.createdAt, input.actionDeliveredAt);
@@ -755,6 +800,7 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
     // prevPushCeil, strictly past the superseded push's 1-second truncated timestamp, and
     // completed strictly before pushAt) AND to the pinned PR (for PR-scoped checks) or the
     // exact source repository, branch, and ref update (for branch-triggered CI).
+    let hasUnverifiedCiAttribution = false;
     const hasCiFailure = prevCommit?.ciFailures.some((failure) => {
       if (!(failure.completedAt > prevPushAt)
         || !(failure.completedAt < pushAt)
@@ -763,6 +809,9 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
       }
       const uniquePrNumbers = Array.isArray(failure.pullRequestNumbers)
         ? [...new Set(failure.pullRequestNumbers)]
+        : null;
+      const uniqueWorkflowRunPrNumbers = Array.isArray(failure.workflowRunPullRequestNumbers)
+        ? [...new Set(failure.workflowRunPullRequestNumbers)]
         : null;
       const suiteRepo = failure.repository?.toLowerCase() ?? null;
       const pushRepo = failure.pushRepository?.toLowerCase() ?? null;
@@ -782,13 +831,24 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
         if (!suiteRepo || !expectedPrRepo || suiteRepo !== expectedPrRepo) return false;
         return true;
       };
+      const matchesOriginatingWorkflowRunPr = (): boolean => {
+        if (!matchesUnambiguousPr()) return false;
+        if (failure.workflowRunUnverified) {
+          hasUnverifiedCiAttribution = true;
+          return false;
+        }
+        if (expectedPrNumber === null || !uniqueWorkflowRunPrNumbers || uniqueWorkflowRunPrNumbers.length !== 1) {
+          return false;
+        }
+        return uniqueWorkflowRunPrNumbers[0] === expectedPrNumber;
+      };
       // Select the attribution proof rule by workflow event first so neither a push check with a
       // matching PR list nor an ambiguous multi-PR pull_request check can bypass its own rule.
       if (failureEvent === "push") {
         return matchesExactBranchPush();
       }
       if (failureEvent !== null && PR_SCOPED_CI_EVENTS.has(failureEvent)) {
-        return matchesUnambiguousPr();
+        return matchesOriginatingWorkflowRunPr();
       }
       if (failureEvent !== null) {
         return false;
@@ -866,6 +926,18 @@ export function verifyPostReviewRepairProof(input: PostReviewRepairProofInput): 
       }
     }
     if (!hasCiFailure && !hasInspectorFinding) {
+      if (!prevCommit || prevCommit.ciFailuresTruncated) {
+        return reject(
+          "stale_or_missing_proof",
+          `GitHub CI check contexts for commit ${prevHead.slice(0, 12)} were incomplete while verifying push ${nextHead.slice(0, 12)}.`,
+        );
+      }
+      if (hasUnverifiedCiAttribution) {
+        return reject(
+          "stale_or_missing_proof",
+          `GitHub workflow run pull request identity for commit ${prevHead.slice(0, 12)} could not be verified for push ${nextHead.slice(0, 12)}.`,
+        );
+      }
       if (input.remoteThreads === null) {
         return reject(
           "stale_or_missing_proof",
@@ -931,6 +1003,131 @@ async function readBranchRefActivity(
   }
 }
 
+const CHECK_CONTEXT_FIELDS = `
+  pageInfo { hasNextPage endCursor }
+  nodes {
+    __typename
+    ... on CheckRun { name status conclusion startedAt completedAt checkSuite { branch { name } repository { nameWithOwner } workflowRun { databaseId event } matchingPullRequests(first:10,states:[OPEN,CLOSED,MERGED]) { pageInfo { hasNextPage } nodes { number } } push { previousSha nextSha repository { nameWithOwner } } } }
+  }
+`;
+
+const CHECK_CONTEXT_PAGE_QUERY = `query($owner:String!,$name:String!,$sha:GitObjectID!,$after:String!){
+  repository(owner:$owner,name:$name){
+    object(oid:$sha){
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first:100,after:$after){
+            ${CHECK_CONTEXT_FIELDS}
+          }
+        }
+      }
+    }
+  }
+}`;
+
+interface RollupPageInfo {
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
+function readRollupPageInfo(rollup: unknown): RollupPageInfo {
+  if (!rollup || typeof rollup !== "object") return { hasNextPage: false, endCursor: null };
+  const pageInfo = (rollup as { contexts?: { pageInfo?: { hasNextPage?: unknown; endCursor?: unknown } | null } | null })
+    .contexts?.pageInfo;
+  return {
+    hasNextPage: pageInfo?.hasNextPage === true,
+    endCursor: typeof pageInfo?.endCursor === "string" && pageInfo.endCursor ? pageInfo.endCursor : null,
+  };
+}
+
+async function readCommitCheckContextPage(
+  cwd: string | null,
+  owner: string,
+  repo: string,
+  sha: string,
+  after: string,
+): Promise<{ failures: PostReviewRepairCiFailure[]; pageInfo: RollupPageInfo } | null> {
+  const res = await run(
+    ghBin(),
+    [
+      "api",
+      "graphql",
+      "-H",
+      "Cache-Control: no-cache",
+      "-f",
+      `query=${CHECK_CONTEXT_PAGE_QUERY}`,
+      "-F",
+      `owner=${owner}`,
+      "-F",
+      `name=${repo}`,
+      "-F",
+      `sha=${sha}`,
+      "-F",
+      `after=${after}`,
+    ],
+    { cwd: cwd ?? undefined, timeoutMs: GH_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
+  );
+  if (res.code !== 0 || res.overflowed || res.outcomeUnknown) return null;
+  try {
+    const json = JSON.parse(res.stdout) as {
+      data?: {
+        repository?: {
+          object?: {
+            oid?: unknown;
+            statusCheckRollup?: unknown;
+          } | null;
+        } | null;
+      };
+      errors?: { message?: string }[];
+    };
+    if (json.errors?.length) return null;
+    const node = json.data?.repository?.object;
+    if (!node || node.oid !== sha) return null;
+    return {
+      failures: extractAttributableCiFailures(node.statusCheckRollup),
+      pageInfo: readRollupPageInfo(node.statusCheckRollup),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const WorkflowRunSchema = z.object({
+  id: z.number().int().positive(),
+  event: z.string(),
+  head_sha: z.string().regex(FULL_SHA),
+  repository: z.object({ full_name: z.string() }).optional(),
+  pull_requests: z.array(z.object({ number: z.number().int().positive() })).optional(),
+});
+
+async function readWorkflowRunPullRequests(
+  cwd: string | null,
+  repository: string,
+  runId: number,
+  expectedHeadSha: string,
+  expectedEvent: string,
+): Promise<number[] | null> {
+  if (!REPOSITORY_NAME.test(repository) || !Number.isSafeInteger(runId) || runId <= 0) return null;
+  const res = await run(
+    ghBin(),
+    ["api", "--hostname", "github.com", "-H", "Cache-Control: no-cache", `repos/${repository}/actions/runs/${runId}`],
+    { cwd: cwd ?? undefined, timeoutMs: GH_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 },
+  );
+  if (res.code !== 0 || res.overflowed || res.outcomeUnknown) return null;
+  try {
+    const parsed = WorkflowRunSchema.safeParse(JSON.parse(res.stdout));
+    if (!parsed.success) return null;
+    const runData = parsed.data;
+    if (runData.id !== runId || runData.head_sha !== expectedHeadSha) return null;
+    if (runData.event.toLowerCase() !== expectedEvent.toLowerCase()) return null;
+    if (runData.repository && runData.repository.full_name.toLowerCase() !== repository.toLowerCase()) return null;
+    return [...new Set((runData.pull_requests ?? []).map((prItem) => prItem.number))];
+  } catch {
+    return null;
+  }
+}
+
 async function readCommitEvidenceBatch(
   cwd: string | null,
   owner: string,
@@ -964,11 +1161,7 @@ async function readCommitEvidenceBatch(
       statusCheckRollup {
         state
         contexts(first:100){
-          pageInfo { hasNextPage }
-          nodes {
-            __typename
-            ... on CheckRun { name status conclusion startedAt completedAt checkSuite { branch { name } repository { nameWithOwner } workflowRun { event } matchingPullRequests(first:10) { pageInfo { hasNextPage } nodes { number } } push { previousSha nextSha repository { nameWithOwner } } } }
-          }
+          ${CHECK_CONTEXT_FIELDS}
         }
       }
     }
@@ -1021,6 +1214,7 @@ async function readCommitEvidenceBatch(
     };
     if (json.errors?.length || !json.data?.repository) return null;
     const commits = new Map<string, PostReviewRepairCommitEvidence>();
+    const pendingPages: Array<{ sha: string; pageInfo: RollupPageInfo; failures: PostReviewRepairCiFailure[] }> = [];
     for (let index = 0; index < unique.length; index++) {
       const expected = unique[index]!;
       const node = json.data.repository[`c${index}`] as {
@@ -1032,11 +1226,40 @@ async function readCommitEvidenceBatch(
       const treeOid = typeof node.tree?.oid === "string" && FULL_SHA.test(node.tree.oid)
         ? node.tree.oid
         : null;
+      const failures = extractAttributableCiFailures(node.statusCheckRollup);
+      const pageInfo = readRollupPageInfo(node.statusCheckRollup);
       commits.set(expected, {
         oid: expected,
         treeOid,
-        ciFailures: extractAttributableCiFailures(node.statusCheckRollup),
+        ciFailures: failures,
       });
+      if (pageInfo.hasNextPage) {
+        pendingPages.push({ sha: expected, pageInfo, failures });
+      }
+    }
+    for (const pending of pendingPages) {
+      let pageInfo = pending.pageInfo;
+      let truncated = false;
+      const cursors = new Set<string>();
+      for (let page = 0; page < MAX_CHECK_CONTEXT_PAGES && pageInfo.hasNextPage; page++) {
+        if (!pageInfo.endCursor || cursors.has(pageInfo.endCursor)) {
+          truncated = true;
+          break;
+        }
+        cursors.add(pageInfo.endCursor);
+        const next = await readCommitCheckContextPage(cwd, owner, repo, pending.sha, pageInfo.endCursor);
+        if (!next) {
+          truncated = true;
+          break;
+        }
+        pending.failures.push(...next.failures);
+        pageInfo = next.pageInfo;
+      }
+      if (pageInfo.hasNextPage) truncated = true;
+      if (truncated) {
+        const entry = commits.get(pending.sha);
+        if (entry) commits.set(pending.sha, { ...entry, ciFailuresTruncated: true });
+      }
     }
     const viewerLogin = typeof json.data.viewer?.login === "string" && json.data.viewer.login
       ? json.data.viewer.login
@@ -1075,6 +1298,105 @@ function toRemotePr(key: string, snapshot: NonNullable<Awaited<ReturnType<typeof
     createdAt: snapshot.createdAt,
     checks: snapshot.checks,
   };
+}
+
+async function readAllReviewThreads(
+  cwd: string | null,
+  owner: string,
+  repo: string,
+  number: number,
+  snapshot: NonNullable<Awaited<ReturnType<typeof fetchPr>>["value"]>,
+): Promise<{ threads: ThreadSnapshot[]; paginated: boolean } | null> {
+  if (snapshot.threadError) return null;
+  const allThreads = [...snapshot.threads];
+  let pageInfo = snapshot.threadsPageInfo;
+  let paginated = false;
+  const cursors = new Set<string>();
+  for (let page = 0; page < MAX_REVIEW_THREAD_PAGES && pageInfo?.hasNextPage; page++) {
+    if (!pageInfo.endCursor || cursors.has(pageInfo.endCursor)) return null;
+    cursors.add(pageInfo.endCursor);
+    const next = await fetchThreadPage(cwd, owner, repo, number, pageInfo.endCursor);
+    if (!next.ok || !next.value || next.value.error) return null;
+    paginated = true;
+    allThreads.push(...next.value.threads);
+    pageInfo = next.value.pageInfo;
+  }
+  if (pageInfo?.hasNextPage) return null;
+  return { threads: allThreads, paginated };
+}
+
+function sameRemotePrIdentity(
+  first: PostReviewRepairRemoteEvidence["pr"],
+  second: PostReviewRepairRemoteEvidence["pr"],
+): { changed: boolean; baseShaChanged: boolean } {
+  const baseShaChanged = !first.baseSha || !FULL_SHA.test(first.baseSha)
+    || !second.baseSha || !FULL_SHA.test(second.baseSha)
+    || second.baseSha !== first.baseSha;
+  const changed = second.state !== "OPEN"
+    || second.headSha !== first.headSha
+    || second.headRefName !== first.headRefName
+    || (second.headRepository?.toLowerCase() ?? null) !== (first.headRepository?.toLowerCase() ?? null)
+    || second.baseRefName !== first.baseRefName
+    || baseShaChanged
+    || second.defaultBranch !== first.defaultBranch
+    || (first.headTreeOid !== null && second.headTreeOid !== null && second.headTreeOid !== first.headTreeOid);
+  return { changed, baseShaChanged };
+}
+
+async function hydrateOriginatingWorkflowRunPrs(
+  cwd: string | null,
+  prRepo: string,
+  prNumber: number,
+  supersededShas: readonly string[],
+  commits: Map<string, PostReviewRepairCommitEvidence>,
+): Promise<void> {
+  const cache = new Map<string, number[] | null>();
+  let lookups = 0;
+  for (const sha of supersededShas) {
+    const commit = commits.get(sha);
+    if (!commit || commit.ciFailures.length === 0) continue;
+    let updated = false;
+    const nextFailures: PostReviewRepairCiFailure[] = [];
+    for (const failure of commit.ciFailures) {
+      const event = failure.event?.toLowerCase() ?? null;
+      const suiteRepo = failure.repository?.toLowerCase() ?? null;
+      const uniquePrs = Array.isArray(failure.pullRequestNumbers)
+        ? [...new Set(failure.pullRequestNumbers)]
+        : null;
+      if (
+        event !== null
+        && PR_SCOPED_CI_EVENTS.has(event)
+        && failure.workflowRunId != null
+        && !failure.pullRequestsTruncated
+        && suiteRepo === prRepo.toLowerCase()
+        && uniquePrs?.length === 1
+        && uniquePrs[0] === prNumber
+      ) {
+        const key = `${suiteRepo}#${failure.workflowRunId}:${sha}:${event}`;
+        let prNumbers: number[] | null;
+        if (cache.has(key)) {
+          prNumbers = cache.get(key) ?? null;
+        } else if (lookups < MAX_WORKFLOW_RUN_LOOKUPS) {
+          lookups++;
+          prNumbers = await readWorkflowRunPullRequests(cwd, suiteRepo, failure.workflowRunId, sha, event);
+          cache.set(key, prNumbers);
+        } else {
+          prNumbers = null;
+        }
+        updated = true;
+        nextFailures.push(
+          prNumbers !== null
+            ? { ...failure, workflowRunPullRequestNumbers: prNumbers }
+            : { ...failure, workflowRunUnverified: true },
+        );
+      } else {
+        nextFailures.push(failure);
+      }
+    }
+    if (updated) {
+      commits.set(sha, { ...commit, ciFailures: nextFailures });
+    }
+  }
 }
 
 /**
@@ -1125,37 +1447,50 @@ export async function readPostReviewRepairEvidence(
   const shas = walked.chain.map((update) => update.after);
   const batch = await readCommitEvidenceBatch(input.cwd, owner, repo, number, shas);
   if (!batch) return null;
+  await hydrateOriginatingWorkflowRunPrs(input.cwd, `${owner}/${repo}`, number, shas.slice(0, -1), batch.commits);
 
   // Confirm live PR state, head, base, and CI checks after the activity and commit reads finish.
   const freshResult = await fetchPr(input.cwd, owner, repo, number);
-  const observedAt = Date.now();
+  let observedAt = Date.now();
   if (!freshResult.ok || !freshResult.value) return null;
-  const freshPr = toRemotePr(parsed.key, freshResult.value);
-  const baseShaChanged = !pr.baseSha || !FULL_SHA.test(pr.baseSha)
-    || !freshPr.baseSha || !FULL_SHA.test(freshPr.baseSha)
-    || freshPr.baseSha !== pr.baseSha;
-  const prChangedDuringReads = freshPr.state !== "OPEN"
-    || freshPr.headSha !== pr.headSha
-    || freshPr.headRefName !== pr.headRefName
-    || (freshPr.headRepository?.toLowerCase() ?? null) !== (pr.headRepository?.toLowerCase() ?? null)
-    || freshPr.baseRefName !== pr.baseRefName
-    || baseShaChanged
-    || freshPr.defaultBranch !== pr.defaultBranch
-    || (pr.headTreeOid !== null && freshPr.headTreeOid !== null && freshPr.headTreeOid !== pr.headTreeOid);
-  if (prChangedDuringReads) {
+  let freshPr = toRemotePr(parsed.key, freshResult.value);
+  const firstDrift = sameRemotePrIdentity(pr, freshPr);
+  if (firstDrift.changed) {
     return {
       observedAt,
       pr: freshPr,
-      ...(baseShaChanged ? { baseShaChangedDuringRead: true } : {}),
+      ...(firstDrift.baseShaChanged ? { baseShaChangedDuringRead: true } : {}),
       refUpdates: [],
       commits: new Map(),
     };
   }
-  const threadsVerified = !freshResult.value.threadError
-    && !freshResult.value.threadsPageInfo?.hasNextPage
-    && batch.viewerLogin !== null;
+  const threadRead = batch.viewerLogin !== null
+    ? await readAllReviewThreads(input.cwd, owner, repo, number, freshResult.value)
+    : null;
+  let cleanReviewsSource = freshResult.value.reviews;
+  if (threadRead?.paginated) {
+    // Re-confirm live PR identity and checks after reading additional thread pages.
+    const postPagination = await fetchPr(input.cwd, owner, repo, number);
+    observedAt = Date.now();
+    if (!postPagination.ok || !postPagination.value) return null;
+    const latestPr = toRemotePr(parsed.key, postPagination.value);
+    const secondDrift = sameRemotePrIdentity(pr, latestPr);
+    if (secondDrift.changed) {
+      return {
+        observedAt,
+        pr: latestPr,
+        ...(secondDrift.baseShaChanged ? { baseShaChangedDuringRead: true } : {}),
+        refUpdates: [],
+        commits: new Map(),
+      };
+    }
+    freshPr = latestPr;
+    cleanReviewsSource = postPagination.value.reviews;
+  }
+  const threadsVerified = threadRead !== null && batch.viewerLogin !== null;
+  const allThreads = threadRead?.threads ?? [];
   const remoteThreads = threadsVerified
-    ? extractRemoteThreads(batch.viewerLogin, freshResult.value.threads, batch.commentCommits)
+    ? extractRemoteThreads(batch.viewerLogin, allThreads, batch.commentCommits)
     : null;
   const threadByCommentId = new Map<string, PostReviewRepairRemoteThread>();
   const threadByCommentUrl = new Map<string, PostReviewRepairRemoteThread>();
@@ -1185,14 +1520,14 @@ export async function readPostReviewRepairEvidence(
   let openThreadCount: number | null = null;
   if (threadsVerified && batch.viewerLogin) {
     openThreadCount = 0;
-    for (const thread of freshResult.value.threads) {
+    for (const thread of allThreads) {
       const first = thread.comments[0];
       if (!first || !isOurs(first, batch.viewerLogin)) continue;
       if (!thread.isResolved) openThreadCount++;
     }
   }
   const cleanReviewOnHead = batch.viewerLogin !== null
-    && freshResult.value.reviews.some((review) => isCleanReview(review, batch.viewerLogin, freshPr.headSha));
+    && cleanReviewsSource.some((review) => isCleanReview(review, batch.viewerLogin, freshPr.headSha));
   return {
     observedAt,
     pr: freshPr,
@@ -1235,22 +1570,14 @@ export async function readFreshInspectorThreadResolutions(input: {
   ]);
   if (!prResult.ok || !prResult.value || !login) return null;
   const snapshot = prResult.value;
-  if (snapshot.state !== "OPEN" || snapshot.headSha !== input.expectedHeadSha || snapshot.threadError) {
+  if (snapshot.state !== "OPEN" || snapshot.headSha !== input.expectedHeadSha) {
     return null;
   }
-  const allThreads = [...snapshot.threads];
-  let pageInfo = snapshot.threadsPageInfo;
-  for (let page = 0; page < 10 && pageInfo?.hasNextPage; page++) {
-    if (!pageInfo.endCursor) return null;
-    const next = await fetchThreadPage(input.cwd, parsed.owner, parsed.repo, parsed.number, pageInfo.endCursor);
-    if (!next.ok || !next.value) return null;
-    allThreads.push(...next.value.threads);
-    pageInfo = next.value.pageInfo;
-  }
-  if (pageInfo?.hasNextPage) return null;
+  const threadRead = await readAllReviewThreads(input.cwd, parsed.owner, parsed.repo, parsed.number, snapshot);
+  if (!threadRead) return null;
   const threads: RemoteInspectorThreadResolution[] = [];
   let openThreadCount = 0;
-  for (const thread of allThreads) {
+  for (const thread of threadRead.threads) {
     const first = thread.comments[0];
     if (!first || !isOurs(first, login)) continue;
     const fp = parseMarker(first.body)?.fingerprint;

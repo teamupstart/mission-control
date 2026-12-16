@@ -698,6 +698,8 @@ async function processPr(
   localReview: LocalReviewMatcher = noLocalReview,
 ): Promise<boolean> {
   const tick: TickState = { failed: false };
+  const sweepRealStart = Date.now();
+  const clock = (): number => now + Math.max(0, Date.now() - sweepRealStart);
   const backedOff = pr.nextAttemptAt !== null && now < pr.nextAttemptAt;
 
   const dir = inspectorCheckout(pr);
@@ -713,6 +715,7 @@ async function processPr(
   // and it is the only way a parked PR can notice that its input changed. A failure of
   // this probe does not extend the wait, or the cheap check would inflate a penalty it
   // was not the cause of.
+  const fetchStartedAt = clock();
   const snap = await fetchPr(dir, pr.owner, pr.repo, pr.number, codeRabbitEnabled());
   if (!snap.ok || !snap.value) {
     if (codeRabbitEnabled()) failCodeRabbit(pr.key, snap.error ?? "Could not read PR", now);
@@ -820,8 +823,47 @@ async function processPr(
   }
 
   const rows = existingByFingerprint(pr.key);
-  recordFindingUrls(rows, snapshotLinkSources(s), login);
-  recordObservedThreadResolutions(rows, s.threads, login, now);
+  const seenSources = snapshotLinkSources(s);
+  recordFindingUrls(rows, seenSources, login);
+  recordObservedThreadResolutions(rows, s.threads, login, fetchStartedAt);
+  if (!s.threadError && s.threadsPageInfo?.hasNextPage) {
+    const seenUrls = new Set<string>();
+    const seenFingerprints = new Set<string>();
+    for (const thread of s.threads) {
+      const first = thread.comments[0];
+      if (!first || !isOurs(first, login)) continue;
+      if (first.url) seenUrls.add(first.url);
+      const fp = parseMarker(first.body)?.fingerprint;
+      if (fp) seenFingerprints.add(fp);
+    }
+    const needsMoreThreadPages = () => [...rows.values()].some((row) =>
+      row.status === "open"
+      && row.line !== null
+      && (row.githubUrl ? !seenUrls.has(row.githubUrl) : !seenFingerprints.has(row.fingerprint)));
+    if (needsMoreThreadPages()) {
+      let pageInfo = s.threadsPageInfo;
+      const cursors = new Set<string>();
+      for (let page = 0; page < 10 && pageInfo?.hasNextPage && needsMoreThreadPages(); page++) {
+        if (!pageInfo.endCursor || cursors.has(pageInfo.endCursor)) break;
+        cursors.add(pageInfo.endCursor);
+        const pageStartedAt = clock();
+        const nextPage = await fetchThreadPage(dir, pr.owner, pr.repo, pr.number, pageInfo.endCursor);
+        if (!nextPage.ok || !nextPage.value || nextPage.value.error) break;
+        seenSources.threads = [...seenSources.threads, ...nextPage.value.threads];
+        if (!nextPage.value.pageInfo.hasNextPage) seenSources.threadsComplete = true;
+        for (const thread of nextPage.value.threads) {
+          const first = thread.comments[0];
+          if (!first || !isOurs(first, login)) continue;
+          if (first.url) seenUrls.add(first.url);
+          const fp = parseMarker(first.body)?.fingerprint;
+          if (fp) seenFingerprints.add(fp);
+        }
+        recordFindingUrls(rows, seenSources, login);
+        recordObservedThreadResolutions(rows, nextPage.value.threads, login, pageStartedAt);
+        pageInfo = nextPage.value.pageInfo;
+      }
+    }
+  }
   const posture = inspectorPosture(cfg, pr.cwd, pr.repoRoot);
   const post = posture === "live";
   // A head whose tree a passed Local Inspector review already read. The workflow manager is
@@ -851,7 +893,7 @@ async function processPr(
         const replied = await answerFollowUp(
           cfg, pr, dir, { ...w, row: rows.get(w.row.fingerprint) ?? w.row }, rows,
           diff.value?.diff ?? "", diff.value?.truncated ?? false,
-          post, login, now, tick, resolvedThreadIds,
+          post, login, now, fetchStartedAt, clock, tick, resolvedThreadIds,
         );
         if (replied) acted = true;
         if (!tick.failed) return null;
@@ -872,8 +914,16 @@ async function processPr(
           noteFailure(pr, "could not resolve the answered thread", tick);
           return key;
         }
+        const resolvedAt = thread.isResolved ? fetchStartedAt : clock();
         resolvedThreadIds.add(thread.threadId);
-        closeRow(rows, fingerprint, now, !thread.isResolved ? now : null, now);
+        closeRow(
+          rows,
+          fingerprint,
+          resolvedAt,
+          !thread.isResolved ? fetchStartedAt : null,
+          resolvedAt,
+          thread.rootCommentUrl ?? null,
+        );
         acted = true;
         return null;
       });
@@ -979,7 +1029,7 @@ async function processPr(
     // are resolved, review again on this head; only complete provenance can be reused.
     && (!post || pr.reviewComplete === true || [...rows.values()].some((row) => row.status !== "resolved"))
   ) {
-    const published = await publishCleanReview(pr, dir, s, rows, post, login, now, tick, resolvedThreadIds);
+    const published = await publishCleanReview(pr, dir, s, rows, post, login, now, clock, tick, resolvedThreadIds);
     if (!tick.failed) {
       const current = getInspectorPr(pr.key);
       if (current && (current.lastError || current.failCount > 0)) {
@@ -998,7 +1048,7 @@ async function processPr(
     if (pr.round >= limit) return noteFailure(pr, inspectorReviewLimitError(limit), tick);
     if (!post || !inspectorRecoveryConsent(pr)) return acted;
   }
-  const reviewed = await reviewRound(cfg, pr, dir, s, rows, post, login, now, tick, readDiff, resolvedThreadIds);
+  const reviewed = await reviewRound(cfg, pr, dir, s, rows, post, login, now, fetchStartedAt, clock, tick, readDiff, resolvedThreadIds);
   return acted || reviewed;
 }
 
@@ -1055,6 +1105,8 @@ async function answerFollowUp(
   post: boolean,
   login: string,
   now: number,
+  snapshotObservedAt: number,
+  clock: () => number,
   tick: TickState,
   resolvedThreadIds: Set<string>,
 ): Promise<boolean> {
@@ -1136,7 +1188,15 @@ async function answerFollowUp(
   ) {
     const resolved = await resolveThread(dir, w.thread.id);
     if (resolved.ok) {
-      closeRow(rows, w.row.fingerprint, now, now, now);
+      const resolvedAt = clock();
+      closeRow(
+        rows,
+        w.row.fingerprint,
+        resolvedAt,
+        snapshotObservedAt,
+        resolvedAt,
+        w.thread.comments[0]?.url ?? null,
+      );
       resolvedThreadIds.add(w.thread.id);
     } else {
       noteFailure(pr, resolved.error ?? "could not resolve the answered thread", tick);
@@ -1154,6 +1214,7 @@ async function publishCleanReview(
   post: boolean,
   login: string,
   now: number,
+  clock: () => number,
   tick: TickState,
   resolvedThreadIds: Set<string>,
 ): Promise<boolean> {
@@ -1163,12 +1224,13 @@ async function publishCleanReview(
   const consent = getInspectorConfig();
   if (!consent.enabled || inspectorPosture(consent, pr.cwd, pr.repoRoot) !== "live") return false;
 
+  const freshStartedAt = clock();
   const fresh = await fetchPr(dir, pr.owner, pr.repo, pr.number);
   if (!fresh.ok || !fresh.value) return noteFailure(pr, fresh.error ?? "could not confirm current PR head", tick);
   if (fresh.value.state !== "OPEN" || fresh.value.headSha !== snapshot.headSha) return false;
   const input = { cwd: dir, owner: pr.owner, repo: pr.repo, number: pr.number, snapshot: fresh.value, login,
     headSha: snapshot.headSha, resolvedThreadIds };
-  const pages = linkCapturingLoaders(dir, pr, fresh.value, rows, login);
+  const pages = linkCapturingLoaders(dir, pr, fresh.value, rows, login, freshStartedAt, clock);
   const threads = await ownedThreadsResolved(input, pages.threads);
   if (!threads.ok) return noteFailure(pr, threads.error ?? "could not inspect review threads", tick);
   if (!threads.value) return false;
@@ -1196,6 +1258,8 @@ async function reviewRound(
   post: boolean,
   login: string,
   now: number,
+  snapshotObservedAt: number,
+  clock: () => number,
   tick: TickState,
   readDiff: TickDiff,
   resolvedThreadIds: Set<string>,
@@ -1308,8 +1372,16 @@ async function reviewRound(
         continue;
       }
     }
+    const resolvedAt = post ? clock() : now;
     resolvedThreadIds.add(r.threadId);
-    closeRow(rows, r.fingerprint, now, post ? now : null, post ? now : null);
+    closeRow(
+      rows,
+      r.fingerprint,
+      resolvedAt,
+      post ? snapshotObservedAt : null,
+      post ? resolvedAt : null,
+      r.rootCommentUrl ?? null,
+    );
   }
   // Consent can change while GitHub resolves a thread. Keep accepted resolutions,
   // but stop before staging new findings or counting the recovered round.
@@ -1421,7 +1493,7 @@ async function reviewRound(
   });
   if (resolutionError) return noteFailure(pr, resolutionError, tick);
   await publishCleanReview(getInspectorPr(pr.key)!, dir, s, existingByFingerprint(pr.key),
-    post, login, now, tick, resolvedThreadIds);
+    post, login, now, clock, tick, resolvedThreadIds);
   return true;
 }
 
@@ -1630,7 +1702,14 @@ function writeRows(p: RoundPublication, rows: InspectorComment[], patch: Partial
  */
 function recordFindingUrls(rows: Map<string, InspectorComment>, sources: LinkSources, login: string): void {
   for (const [fp, url] of findingUrls(sources, login, rows.values())) {
-    const next: InspectorComment = { ...rows.get(fp)!, githubUrl: url };
+    const row = rows.get(fp)!;
+    const postingChanged = (row.witnessCommentUrl != null && url !== row.witnessCommentUrl)
+      || (row.githubUrl != null && url !== row.githubUrl);
+    const next: InspectorComment = {
+      ...row,
+      githubUrl: url,
+      ...(postingChanged ? { firstResolvedAt: null, openVerifiedUntil: null, witnessCommentUrl: null } : {}),
+    };
     rows.set(fp, next);
     upsertInspectorComment(next);
   }
@@ -1704,19 +1783,24 @@ function linkCapturingLoaders(
   fresh: PrSnapshot,
   rows: Map<string, InspectorComment>,
   login: string,
+  freshStartedAt: number,
+  clock: () => number,
 ): {
   threads: (after: string) => ReturnType<typeof fetchThreadPage>;
   reviews: (before: string) => ReturnType<typeof fetchReviewPage>;
 } {
   const seen = snapshotLinkSources(fresh);
   recordFindingUrls(rows, seen, login);
+  if (!fresh.threadError) recordObservedThreadResolutions(rows, fresh.threads, login, freshStartedAt);
   return {
     threads: async (after) => {
+      const pageStartedAt = clock();
       const page = await fetchThreadPage(dir, pr.owner, pr.repo, pr.number, after);
       if (page.ok && page.value) {
         seen.threads = [...seen.threads, ...page.value.threads];
         if (!page.value.pageInfo.hasNextPage) seen.threadsComplete = true;
         recordFindingUrls(rows, seen, login);
+        if (!page.value.error) recordObservedThreadResolutions(rows, page.value.threads, login, pageStartedAt);
       }
       return page;
     },
@@ -1739,14 +1823,19 @@ function closeRow(
   now: number,
   openVerifiedUntil: number | null = null,
   confirmedResolvedAt: number | null = null,
+  resolvedCommentUrl: string | null = null,
 ): void {
   const row = rows.get(fingerprint);
   if (!row) return;
+  // Never let resolving an older thread close or stamp witnesses onto a newer posting.
+  if (resolvedCommentUrl && row.githubUrl && resolvedCommentUrl !== row.githubUrl) return;
   const firstResolvedAt = confirmedResolvedAt !== null
     ? (row.firstResolvedAt ?? confirmedResolvedAt)
     : (row.firstResolvedAt ?? null);
   const hasWitness = firstResolvedAt !== null || openVerifiedUntil !== null;
-  const witnessUrl = hasWitness ? (row.witnessCommentUrl ?? row.githubUrl ?? null) : (row.witnessCommentUrl ?? null);
+  const witnessUrl = hasWitness
+    ? (resolvedCommentUrl ?? row.witnessCommentUrl ?? row.githubUrl ?? null)
+    : (row.witnessCommentUrl ?? null);
   const next: InspectorComment = {
     ...row,
     status: "resolved",

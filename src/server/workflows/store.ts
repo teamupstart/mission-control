@@ -9813,6 +9813,7 @@ export class WorkflowStore {
     expectedState: WorkflowInspectorGateState;
     state: WorkflowInspectorGateState;
     allowedStatuses?: readonly WorkflowRun["status"][];
+    expectedAdoptionSequence?: number | null;
     now: number;
   }): { run: WorkflowRun; submission: WorkflowSubmission; idempotent: boolean } | null {
     return transaction(this.db, () => {
@@ -9829,6 +9830,8 @@ export class WorkflowStore {
         || !allowedStatuses.includes(run.status)
         || latest.round > run.maxRepairRounds
         || input.newHeadSha === input.failedHeadSha
+        || (input.expectedAdoptionSequence !== undefined
+          && (run.intentAdoption?.sequence ?? null) !== input.expectedAdoptionSequence)
         || this.listSubmissions(run.id).some((item) => item.prHeadSha === input.newHeadSha)
       ) return null;
       const currentGate = inspectorGateState(run);

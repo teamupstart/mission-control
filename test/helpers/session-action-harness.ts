@@ -215,6 +215,8 @@ export interface HarnessOptions {
   reobservePullRequest?: WorkflowManagerOptions["reobservePullRequest"];
   /** Fresh GitHub evidence reader for Option 2 post-review repair attribution. */
   readPostReviewRepairEvidence?: WorkflowManagerOptions["readPostReviewRepairEvidence"];
+  /** Resolve a checkout's GitHub origin repository (`owner/repo`). */
+  resolveGitHubOrigin?: WorkflowManagerOptions["resolveGitHubOrigin"];
   publicationReadbackTimeoutMs?: number;
   /** Runs inside every checkout HEAD read, so a test can change state during that await. */
   onReadRepositoryHead?: () => void;
@@ -267,6 +269,9 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     reobservePullRequest: options.reobservePullRequest,
     readPostReviewRepairEvidence: options.readPostReviewRepairEvidence
       ?? (options.realLedger ? undefined : async () => null),
+    ...(options.resolveGitHubOrigin
+      ? { resolveGitHubOrigin: options.resolveGitHubOrigin }
+      : (!options.checkout && !options.inspectedCheckout ? { resolveGitHubOrigin: async () => "owner/repo" } : {})),
     publicationReadbackTimeoutMs: options.publicationReadbackTimeoutMs,
     publicationCheckoutRevision: options.publicationCheckoutRevision ?? ((_cwd, _retained, _deadline, expectedHead) =>
       expectedHead && full(head.sha) !== expectedHead ? null : contentTree.oid),

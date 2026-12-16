@@ -23,6 +23,7 @@ import {
   extractRemoteCommentCommits,
   extractRemoteInspectorTriggers,
   extractRemoteThreads,
+  readFreshInspectorThreadResolutions,
   readPostReviewRepairEvidence,
   verifyPostReviewRepairProof,
   type PostReviewRepairCommitEvidence,
@@ -72,9 +73,9 @@ function pr2369ProofInput(overrides: Partial<PostReviewRepairProofInput> = {}): 
   ];
   const commits = new Map<string, PostReviewRepairCommitEvidence>([
     [R21_HEAD, { oid: R21_HEAD, treeOid: TREE_R21, ciFailures: [] }],
-    [A96_HEAD, { oid: A96_HEAD, treeOid: TREE_R22, ciFailures: [{ startedAt: deliveryAt + 10_000, completedAt: deliveryAt + 20_000, branchName: BRANCH, event: "pull_request", repository: "teamupstart/mission-control", pullRequestNumbers: [2369] }] }],
-    [FIX1_HEAD, { oid: FIX1_HEAD, treeOid: TREE_FIX1, ciFailures: [{ startedAt: deliveryAt + 40_000, completedAt: deliveryAt + 50_000, branchName: BRANCH, event: "pull_request", repository: "teamupstart/mission-control", pullRequestNumbers: [2369] }] }],
-    [FIX2_HEAD, { oid: FIX2_HEAD, treeOid: TREE_FIX2, ciFailures: [{ startedAt: deliveryAt + 70_000, completedAt: deliveryAt + 80_000, branchName: BRANCH, event: "pull_request", repository: "teamupstart/mission-control", pullRequestNumbers: [2369] }] }],
+    [A96_HEAD, { oid: A96_HEAD, treeOid: TREE_R22, ciFailures: [{ startedAt: deliveryAt + 10_000, completedAt: deliveryAt + 20_000, branchName: BRANCH, event: "pull_request", repository: "teamupstart/mission-control", pullRequestNumbers: [2369], workflowRunPullRequestNumbers: [2369] }] }],
+    [FIX1_HEAD, { oid: FIX1_HEAD, treeOid: TREE_FIX1, ciFailures: [{ startedAt: deliveryAt + 40_000, completedAt: deliveryAt + 50_000, branchName: BRANCH, event: "pull_request", repository: "teamupstart/mission-control", pullRequestNumbers: [2369], workflowRunPullRequestNumbers: [2369] }] }],
+    [FIX2_HEAD, { oid: FIX2_HEAD, treeOid: TREE_FIX2, ciFailures: [{ startedAt: deliveryAt + 70_000, completedAt: deliveryAt + 80_000, branchName: BRANCH, event: "pull_request", repository: "teamupstart/mission-control", pullRequestNumbers: [2369], workflowRunPullRequestNumbers: [2369] }] }],
     [FIX3_HEAD, { oid: FIX3_HEAD, treeOid: TREE_FIX3, ciFailures: [] }],
   ]);
   return {
@@ -773,6 +774,7 @@ test("verifyPostReviewRepairProof rejects unproven initial match, unexplained ed
       repository: "teamupstart/mission-control",
       event: "pull_request",
       pullRequestNumbers: [2369],
+      workflowRunPullRequestNumbers: [2369],
     },
   ]) {
     const validCommits = new Map(base.commits);
@@ -1064,9 +1066,28 @@ if (activityArg) {
   process.stdout.write(${JSON.stringify(JSON.stringify(activityPayload))});
   process.exit(0);
 }
+const workflowRunArg = args.find((a) => /\\/actions\\/runs\\/(\\d+)$/.test(a));
+if (workflowRunArg) {
+  const runId = Number(/\\/actions\\/runs\\/(\\d+)$/.exec(workflowRunArg)[1]);
+  const map = ${JSON.stringify(commitsBySha)};
+  const byRunId = { 1001: map[${JSON.stringify(A96_HEAD)}], 1002: map[${JSON.stringify(FIX1_HEAD)}], 1003: map[${JSON.stringify(FIX2_HEAD)}], 1004: map[${JSON.stringify(FIX3_HEAD)}] };
+  const entry = byRunId[runId];
+  if (!entry) process.exit(1);
+  if (mode === "workflow-run-error" && runId === 1001) process.exit(1);
+  const prNums = mode === "workflow-run-other-pr" && runId === 1001 ? [9999] : [2369];
+  process.stdout.write(JSON.stringify({
+    id: runId,
+    event: "pull_request",
+    head_sha: entry.oid,
+    repository: { full_name: "teamupstart/mission-control" },
+    pull_requests: prNums.map((n) => ({ number: n })),
+  }));
+  process.exit(0);
+}
 const queryArg = args.find((a) => a.startsWith("query=")) || "";
 if (queryArg.includes("object(oid:$sha0)")) {
   const map = ${JSON.stringify(commitsBySha)};
+  const runIdForSha = { [${JSON.stringify(A96_HEAD)}]: 1001, [${JSON.stringify(FIX1_HEAD)}]: 1002, [${JSON.stringify(FIX2_HEAD)}]: 1003, [${JSON.stringify(FIX3_HEAD)}]: 1004 };
   const repo = {};
   for (const arg of args) {
     const m = /^sha(\\d+)=(.+)$/.exec(arg);
@@ -1082,13 +1103,13 @@ if (queryArg.includes("object(oid:$sha0)")) {
       ? {
           branch: { name: branchName },
           repository: { nameWithOwner: "teamupstart/mission-control" },
-          workflowRun: { event: "push" },
+          workflowRun: { databaseId: runIdForSha[entry.oid], event: "push" },
           push: { previousSha: ${JSON.stringify(R21_HEAD)}, nextSha: entry.oid, repository: { nameWithOwner: "teamupstart/mission-control" } },
         }
       : {
           branch: { name: branchName },
           repository: { nameWithOwner: "teamupstart/mission-control" },
-          workflowRun: { event: "pull_request" },
+          workflowRun: { databaseId: runIdForSha[entry.oid], event: "pull_request" },
           matchingPullRequests: { pageInfo: { hasNextPage: false }, nodes: [{ number: isOtherPr ? 9999 : 2369 }] },
         };
     repo["c" + m[1]] = {
@@ -1097,7 +1118,7 @@ if (queryArg.includes("object(oid:$sha0)")) {
       statusCheckRollup: {
         state: conclusion === "SUCCESS" ? "SUCCESS" : "FAILURE",
         contexts: {
-          pageInfo: { hasNextPage: false },
+          pageInfo: { hasNextPage: false, endCursor: null },
           nodes: [{ __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion, ...(startedAt ? { startedAt } : {}), completedAt: entry.completedAt, checkSuite }],
         },
       },
@@ -1602,6 +1623,14 @@ if (args[0] === "api" && args.some((a) => a.startsWith("repos/owner/repo/activit
   process.stdout.write(JSON.stringify(st.activity));
   process.exit(0);
 }
+const runArg = args.find((a) => /^repos\\/owner\\/repo\\/actions\\/runs\\/(\\d+)$/.test(a));
+if (args[0] === "api" && runArg) {
+  const runId = Number(/\\/actions\\/runs\\/(\\d+)$/.exec(runArg)[1]);
+  const info = st.workflowRuns && st.workflowRuns[String(runId)];
+  if (!info) process.exit(1);
+  process.stdout.write(JSON.stringify(info));
+  process.exit(0);
+}
 if (args[0] === "api" && args[1] === "graphql") {
   const queryArg = args.find((a) => a.startsWith("query=")) || "";
   if (queryArg.includes("c0: object(oid:")) {
@@ -1739,7 +1768,7 @@ process.exit(1);
     const marker2 = formatMarker({ id: "thread-2", fingerprint: "fp-thread-2", round: 1 });
     const url1 = `${url}#discussion_r1`;
     const url2 = `${url}#discussion_r2`;
-    const ciFailRun = (startedMs: number, completedMs: number) => ({
+    const ciFailRun = (runId: number, startedMs: number, completedMs: number) => ({
       __typename: "CheckRun",
       name: "ci",
       status: "COMPLETED",
@@ -1749,11 +1778,11 @@ process.exit(1);
       checkSuite: {
         branch: { name: BRANCH },
         repository: { nameWithOwner: "owner/repo" },
-        workflowRun: { event: "pull_request" },
+        workflowRun: { databaseId: runId, event: "pull_request" },
         matchingPullRequests: { pageInfo: { hasNextPage: false }, nodes: [{ number }] },
       },
     });
-    const ciPassRun = (startedMs: number, completedMs: number) => ({
+    const ciPassRun = (runId: number, startedMs: number, completedMs: number) => ({
       __typename: "CheckRun",
       name: "ci",
       status: "COMPLETED",
@@ -1763,7 +1792,7 @@ process.exit(1);
       checkSuite: {
         branch: { name: BRANCH },
         repository: { nameWithOwner: "owner/repo" },
-        workflowRun: { event: "pull_request" },
+        workflowRun: { databaseId: runId, event: "pull_request" },
         matchingPullRequests: { pageInfo: { hasNextPage: false }, nodes: [{ number }] },
       },
     });
@@ -1776,10 +1805,16 @@ process.exit(1);
       threadsResolved: boolean;
     }) => {
       const commits: Record<string, { treeOid: string; rollupState: string; contexts: unknown[] }> = {
-        [a96Head]: { treeOid: a96Tree, rollupState: "FAILURE", contexts: [ciFailRun(deliveryTime + 10_000, deliveryTime + 20_000)] },
-        [fix1Head]: { treeOid: fix1Tree, rollupState: "FAILURE", contexts: [ciFailRun(deliveryTime + 40_000, deliveryTime + 50_000)] },
-        [fix2Head]: { treeOid: fix2Tree, rollupState: "FAILURE", contexts: [ciFailRun(deliveryTime + 70_000, deliveryTime + 80_000)] },
-        [fix3Head]: { treeOid: fix3Tree, rollupState: "SUCCESS", contexts: [ciPassRun(deliveryTime + 95_000, deliveryTime + 100_000)] },
+        [a96Head]: { treeOid: a96Tree, rollupState: "FAILURE", contexts: [ciFailRun(2001, deliveryTime + 10_000, deliveryTime + 20_000)] },
+        [fix1Head]: { treeOid: fix1Tree, rollupState: "FAILURE", contexts: [ciFailRun(2002, deliveryTime + 40_000, deliveryTime + 50_000)] },
+        [fix2Head]: { treeOid: fix2Tree, rollupState: "FAILURE", contexts: [ciFailRun(2003, deliveryTime + 70_000, deliveryTime + 80_000)] },
+        [fix3Head]: { treeOid: fix3Tree, rollupState: "SUCCESS", contexts: [ciPassRun(2004, deliveryTime + 95_000, deliveryTime + 100_000)] },
+      };
+      const workflowRuns: Record<string, unknown> = {
+        "2001": { id: 2001, event: "pull_request", head_sha: a96Head, repository: { full_name: "owner/repo" }, pull_requests: [{ number }] },
+        "2002": { id: 2002, event: "pull_request", head_sha: fix1Head, repository: { full_name: "owner/repo" }, pull_requests: [{ number }] },
+        "2003": { id: 2003, event: "pull_request", head_sha: fix2Head, repository: { full_name: "owner/repo" }, pull_requests: [{ number }] },
+        "2004": { id: 2004, event: "pull_request", head_sha: fix3Head, repository: { full_name: "owner/repo" }, pull_requests: [{ number }] },
       };
       const activity = [
         ...(opts.inspFix ? [{
@@ -1796,8 +1831,12 @@ process.exit(1);
           treeOid: opts.inspFix.tree,
           rollupState: opts.checksState,
           contexts: [opts.checksState === "SUCCESS"
-            ? ciPassRun(deliveryTime + 125_000, deliveryTime + 135_000)
-            : ciFailRun(deliveryTime + 125_000, deliveryTime + 135_000)],
+            ? ciPassRun(2005, deliveryTime + 125_000, deliveryTime + 135_000)
+            : ciFailRun(2005, deliveryTime + 125_000, deliveryTime + 135_000)],
+        };
+        workflowRuns["2005"] = {
+          id: 2005, event: "pull_request", head_sha: opts.inspFix.head,
+          repository: { full_name: "owner/repo" }, pull_requests: [{ number }],
         };
       }
       const findingReview = {
@@ -1852,6 +1891,7 @@ process.exit(1);
         createdAt: new Date(tPrCreated).toISOString(),
         activity,
         commits,
+        workflowRuns,
         batchReviews: [
           ...(opts.includeFindings ? [findingReview] : []),
           ...(cleanReview ? [cleanReview] : []),
@@ -2628,7 +2668,7 @@ test("one open posted Inspector comment on a head cannot attribute a second unex
     assert.equal(run.currentPhase, "inspector_reviewed_tree_changed");
     const gate = WorkflowInspectorGateStateSchema.parse(run.gateState);
     assert.equal(gate.waitReason, "reviewed_tree_changed");
-    assert.equal(gate.targetHeadSha, FIX1_HEAD);
+    assert.equal(gate.targetHeadSha, EXTRA_EDIT_HEAD);
     assert.equal(gate.observedHeadSha, EXTRA_EDIT_HEAD);
     assert.equal(gate.postReviewRepair, undefined);
     assert.equal(gate.reviewedContent?.treeOid, TREE_R22);
@@ -2947,16 +2987,16 @@ test("publication readback retries a moved head and records it only when attribu
 
     const policyBefore = getWorkflowPolicy();
     setWorkflowPolicy({ repoAllowlist: [...policyBefore.repoAllowlist, checkout] });
-    t.after(() => { setWorkflowPolicy(policyBefore); });
-
-    const ghDir = tempDir("post-review-readback-gh-");
-    const fakeGh = join(ghDir, "gh");
-    const prFile = join(ghDir, "pr.json");
-    const callsFile = join(ghDir, "calls.txt");
-    writeFileSync(callsFile, "");
-    const number = allowAttribution ? 2421 : 2420;
-    const key = `owner/repo#${number}`;
-    writeFileSync(fakeGh, `#!${process.execPath}
+    const previousGh = process.env.MISSION_GH_BIN;
+    try {
+      const ghDir = tempDir("post-review-readback-gh-");
+      const fakeGh = join(ghDir, "gh");
+      const prFile = join(ghDir, "pr.json");
+      const callsFile = join(ghDir, "calls.txt");
+      writeFileSync(callsFile, "");
+      const number = allowAttribution ? 2421 : 2420;
+      const key = `owner/repo#${number}`;
+      writeFileSync(fakeGh, `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(callsFile)}, args.join(" ") + "\\n");
@@ -2966,20 +3006,15 @@ if (args[0] === "api" && args[1] === "graphql") {
 }
 process.exit(1);
 `);
-    chmodSync(fakeGh, 0o755);
-    const previousGh = process.env.MISSION_GH_BIN;
-    process.env.MISSION_GH_BIN = fakeGh;
-    t.after(() => {
-      if (previousGh === undefined) delete process.env.MISSION_GH_BIN;
-      else process.env.MISSION_GH_BIN = previousGh;
-    });
+      chmodSync(fakeGh, 0o755);
+      process.env.MISSION_GH_BIN = fakeGh;
 
-    let deliveryTime = 0;
-    let repairedHead = "";
-    let repairedTree = "";
-    const candidate = { title: "fix(workflow): verify moved publication readback", body: "## Summary\n\nCovers moved head readback." };
+      let deliveryTime = 0;
+      let repairedHead = "";
+      let repairedTree = "";
+      const candidate = { title: "fix(workflow): verify moved publication readback", body: "## Summary\n\nCovers moved head readback." };
 
-    const h = await harness(`readback-moved-head-${allowAttribution ? "ok" : "fail"}`, {
+      const h = await harness(`readback-moved-head-${allowAttribution ? "ok" : "fail"}`, {
       checkout,
       pullRequest: true,
       inspector: true,
@@ -3012,10 +3047,9 @@ process.exit(1);
           ]),
         };
       },
-    });
-    t.after(() => h.stop());
-
-    h.contentTree.oid = reviewedTree;
+      });
+      try {
+      h.contentTree.oid = reviewedTree;
     const session = h.registry.getSession(h.sessionId)!;
     const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: session.id });
     assert.ok(bound.ok);
@@ -3106,6 +3140,14 @@ process.exit(1);
       const completed = SessionActionCompletedOutputSchema.parse(actionAttempt?.output);
       assert.ok(completed.expectation?.kind === "pull_request");
       assert.equal(completed.expectation.expectedHeadOid, repairedHead);
+    }
+      } finally {
+        await h.stop();
+      }
+    } finally {
+      if (previousGh === undefined) delete process.env.MISSION_GH_BIN;
+      else process.env.MISSION_GH_BIN = previousGh;
+      setWorkflowPolicy(policyBefore);
     }
   }
 });
@@ -3585,7 +3627,7 @@ test("unexplained edit pushed after gate verifies an intermediate repair head re
     assert.equal(finalRun.currentPhase, "inspector_reviewed_tree_changed");
     const finalGate = WorkflowInspectorGateStateSchema.parse(finalRun.gateState);
     assert.equal(finalGate.waitReason, "reviewed_tree_changed");
-    assert.equal(finalGate.targetHeadSha, INSP_FIX_HEAD);
+    assert.equal(finalGate.targetHeadSha, EXTRA_EDIT_HEAD);
     assert.equal(finalGate.observedHeadSha, EXTRA_EDIT_HEAD);
     assert.equal(finalGate.postReviewRepair, undefined);
     assert.equal(finalGate.reviewedContent?.treeOid, TREE_R22);
@@ -5062,7 +5104,7 @@ test("upsertInspectorComment keeps monotonic witnesses per posting and isolates 
   const afterNewUrlOpen = loadInspectorComments(key).find((c) => c.fingerprint === "fp-w")!;
   assert.equal(afterNewUrlOpen.firstResolvedAt, null);
   assert.equal(afterNewUrlOpen.openVerifiedUntil, null);
-  assert.equal(afterNewUrlOpen.witnessCommentUrl, url2);
+  assert.equal(afterNewUrlOpen.witnessCommentUrl, null);
 
   // Resolving url2 from open stamps url2's own openVerifiedUntil and firstResolvedAt.
   upsertInspectorComment({
@@ -6340,7 +6382,7 @@ test("unchanged-head findings wait reconciles human-resolved GitHub threads indi
   }
 });
 
-test("moved-head publication holds when base commit changes between publication snapshot/readback and repair proof reads", async (t) => {
+test("moved-head publication holds when base commit changes between publication snapshot/readback and repair proof reads", async () => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { getInspectorPr, updateInspectorPr } = await import("../src/server/db.ts");
   const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
@@ -6351,35 +6393,35 @@ test("moved-head publication holds when base commit changes between publication 
   const BASE_B = "bb".repeat(20);
 
   for (const mode of ["adoption", "readback-retry", "first-readback-to-retry"] as const) {
-    if (mode !== "adoption") {
-      assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: true }));
-      t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: false }); });
-    }
-    const checkout = tempDir(`moved-head-base-drift-${mode}-`);
-    const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
-    const author = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"];
-    git("init", "--quiet", "--initial-branch=feature");
-    git("remote", "add", "origin", "https://github.com/owner/repo.git");
-    writeFileSync(join(checkout, "app.ts"), "export const v = 1;\n");
-    git("add", "app.ts");
-    git(...author, "commit", "--quiet", "-m", "Reviewed commit");
-    const reviewedHead = git("rev-parse", "HEAD");
-    const reviewedTree = git("rev-parse", "HEAD^{tree}");
-
     const policyBefore = getWorkflowPolicy();
-    setWorkflowPolicy({ repoAllowlist: [...policyBefore.repoAllowlist, checkout] });
-    t.after(() => { setWorkflowPolicy(policyBefore); });
+    const previousGh = process.env.MISSION_GH_BIN;
+    try {
+      if (mode !== "adoption") {
+        assert.ok(applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: true }));
+      }
+      const checkout = tempDir(`moved-head-base-drift-${mode}-`);
+      const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
+      const author = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"];
+      git("init", "--quiet", "--initial-branch=feature");
+      git("remote", "add", "origin", "https://github.com/owner/repo.git");
+      writeFileSync(join(checkout, "app.ts"), "export const v = 1;\n");
+      git("add", "app.ts");
+      git(...author, "commit", "--quiet", "-m", "Reviewed commit");
+      const reviewedHead = git("rev-parse", "HEAD");
+      const reviewedTree = git("rev-parse", "HEAD^{tree}");
 
-    const ghDir = tempDir(`moved-head-base-drift-gh-${mode}-`);
-    const fakeGh = join(ghDir, "gh");
-    const prFile = join(ghDir, "pr.json");
-    const prRetryFile = join(ghDir, "pr-retry.json");
-    const graphqlCountFile = join(ghDir, "graphql-count.txt");
-    writeFileSync(graphqlCountFile, "0");
-    const number = mode === "adoption" ? 2465 : mode === "readback-retry" ? 2466 : 2467;
-    const key = `owner/repo#${number}`;
-    const url = `https://github.com/owner/repo/pull/${number}`;
-    writeFileSync(fakeGh, `#!${process.execPath}
+      setWorkflowPolicy({ repoAllowlist: [...policyBefore.repoAllowlist, checkout] });
+
+      const ghDir = tempDir(`moved-head-base-drift-gh-${mode}-`);
+      const fakeGh = join(ghDir, "gh");
+      const prFile = join(ghDir, "pr.json");
+      const prRetryFile = join(ghDir, "pr-retry.json");
+      const graphqlCountFile = join(ghDir, "graphql-count.txt");
+      writeFileSync(graphqlCountFile, "0");
+      const number = mode === "adoption" ? 2465 : mode === "readback-retry" ? 2466 : 2467;
+      const key = `owner/repo#${number}`;
+      const url = `https://github.com/owner/repo/pull/${number}`;
+      writeFileSync(fakeGh, `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "pr" && args[1] === "list") {
@@ -6395,21 +6437,16 @@ if (args[0] === "api" && args[1] === "graphql") {
 }
 process.exit(1);
 `);
-    chmodSync(fakeGh, 0o755);
-    const previousGh = process.env.MISSION_GH_BIN;
-    process.env.MISSION_GH_BIN = fakeGh;
-    t.after(() => {
-      if (previousGh === undefined) delete process.env.MISSION_GH_BIN;
-      else process.env.MISSION_GH_BIN = previousGh;
-    });
+      chmodSync(fakeGh, 0o755);
+      process.env.MISSION_GH_BIN = fakeGh;
 
-    let deliveryTime = 0;
-    let repairedHead = "";
-    let repairedTree = "";
-    let repairProofReads = 0;
-    const candidate = { title: "fix(workflow): hold on base commit drift", body: "## Summary\n\nChecks base commit consistency." };
+      let deliveryTime = 0;
+      let repairedHead = "";
+      let repairedTree = "";
+      let repairProofReads = 0;
+      const candidate = { title: "fix(workflow): hold on base commit drift", body: "## Summary\n\nChecks base commit consistency." };
 
-    const h = await harness(`moved-head-base-drift-${mode}`, {
+      const h = await harness(`moved-head-base-drift-${mode}`, {
       checkout,
       pullRequest: true,
       inspector: true,
@@ -6440,10 +6477,9 @@ process.exit(1);
           remoteInspectorStatus: CLEAN_REMOTE_INSPECTOR_STATUS,
         };
       },
-    });
-    t.after(() => h.stop());
-
-    h.contentTree.oid = reviewedTree;
+      });
+      try {
+      h.contentTree.oid = reviewedTree;
     if (mode !== "adoption") {
       const session = h.registry.getSession(h.sessionId)!;
       const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: session.id });
@@ -6539,6 +6575,17 @@ process.exit(1);
       assert.equal(repairProofReads, 0, "base drift between first readback and retry must fail before accepting BASE_B");
       assert.equal(h.store.listEvents(runId).some((e) => e.kind === "pull_request_repair_verified"), false);
       assert.equal(h.store.listEvents(runId).some((e) => e.kind === "inspector_gate_entered"), false);
+    }
+      } finally {
+        await h.stop();
+      }
+    } finally {
+      if (previousGh === undefined) delete process.env.MISSION_GH_BIN;
+      else process.env.MISSION_GH_BIN = previousGh;
+      setWorkflowPolicy(policyBefore);
+      if (mode !== "adoption") {
+        applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: false });
+      }
     }
   }
 });
@@ -7101,6 +7148,443 @@ test("worker-to-gate regression: Inspector repair push polled before worker open
       1,
       "must not trigger another full Persona round",
     );
+  } finally {
+    await h.stop();
+  }
+});
+
+test("PR-scoped CI attribution requires originating workflow-run PR identity, lagging branch activity retries as missing proof, and unresolved origin holds", () => {
+  const deliveryAt = 1_700_000_100_000;
+  const base = pr2369ProofInput();
+
+  // 1. PR-scoped failure whose matchingPullRequests shows only [2369] (e.g. sibling PR closed)
+  //    but whose workflow run originated on PR #9999 must be rejected as unexplained_edit.
+  const wrongOriginCommits = new Map(base.commits);
+  wrongOriginCommits.set(A96_HEAD, {
+    oid: A96_HEAD,
+    treeOid: TREE_R22,
+    ciFailures: [{
+      startedAt: deliveryAt + 10_000,
+      completedAt: deliveryAt + 20_000,
+      branchName: BRANCH,
+      event: "pull_request",
+      repository: "teamupstart/mission-control",
+      pullRequestNumbers: [2369],
+      workflowRunId: 5001,
+      workflowRunPullRequestNumbers: [9999],
+    }],
+  });
+  const wrongOrigin = verifyPostReviewRepairProof({ ...base, commits: wrongOriginCommits });
+  assert.equal(wrongOrigin.kind, "rejected");
+  assert.equal(wrongOrigin.reason, "unexplained_edit");
+
+  // Missing originating workflow-run PR list on a PR-scoped run also fails closed.
+  const missingOriginCommits = new Map(base.commits);
+  missingOriginCommits.set(A96_HEAD, {
+    oid: A96_HEAD,
+    treeOid: TREE_R22,
+    ciFailures: [{
+      startedAt: deliveryAt + 10_000,
+      completedAt: deliveryAt + 20_000,
+      branchName: BRANCH,
+      event: "pull_request",
+      repository: "teamupstart/mission-control",
+      pullRequestNumbers: [2369],
+    }],
+  });
+  const missingOrigin = verifyPostReviewRepairProof({ ...base, commits: missingOriginCommits });
+  assert.equal(missingOrigin.kind, "rejected");
+  assert.equal(missingOrigin.reason, "unexplained_edit");
+
+  // Transient REST error reading workflow run PR identity holds as stale_or_missing_proof.
+  const unverifiedOriginCommits = new Map(base.commits);
+  unverifiedOriginCommits.set(A96_HEAD, {
+    oid: A96_HEAD,
+    treeOid: TREE_R22,
+    ciFailures: [{
+      startedAt: deliveryAt + 10_000,
+      completedAt: deliveryAt + 20_000,
+      branchName: BRANCH,
+      event: "pull_request",
+      repository: "teamupstart/mission-control",
+      pullRequestNumbers: [2369],
+      workflowRunId: 5001,
+      workflowRunUnverified: true,
+    }],
+  });
+  const unverifiedOrigin = verifyPostReviewRepairProof({ ...base, commits: unverifiedOriginCommits });
+  assert.equal(unverifiedOrigin.kind, "rejected");
+  assert.equal(unverifiedOrigin.reason, "stale_or_missing_proof");
+
+  // 2. Lagging branch activity (empty or not yet including expectedHeadSha) returns stale_or_missing_proof.
+  const laggingTip = verifyPostReviewRepairProof({
+    ...base,
+    refUpdates: base.refUpdates.slice(1), // newest update is FIX2_HEAD, lagging behind FIX3_HEAD
+  });
+  assert.equal(laggingTip.kind, "rejected");
+  assert.equal(laggingTip.reason, "stale_or_missing_proof");
+
+  const emptyActivity = verifyPostReviewRepairProof({ ...base, refUpdates: [] });
+  assert.equal(emptyActivity.kind, "rejected");
+  assert.equal(emptyActivity.reason, "stale_or_missing_proof");
+
+  // 3. Truncated CI check contexts on a superseded commit hold as stale_or_missing_proof.
+  const truncatedCiCommits = new Map(base.commits);
+  truncatedCiCommits.set(A96_HEAD, {
+    oid: A96_HEAD,
+    treeOid: TREE_R22,
+    ciFailures: [],
+    ciFailuresTruncated: true,
+  });
+  const truncatedCi = verifyPostReviewRepairProof({ ...base, commits: truncatedCiCommits });
+  assert.equal(truncatedCi.kind, "rejected");
+  assert.equal(truncatedCi.reason, "stale_or_missing_proof");
+
+  // 4. Unresolved expectedRepository fails closed as stale_or_missing_proof (no branch-only fallback).
+  const missingOriginRepo = verifyPostReviewRepairProof({ ...base, expectedRepository: null });
+  assert.equal(missingOriginRepo.kind, "rejected");
+  assert.equal(missingOriginRepo.reason, "stale_or_missing_proof");
+});
+
+test("readPostReviewRepairEvidence paginates check contexts and review threads, and readFreshInspectorThreadResolutions rejects partial later thread pages", async (t) => {
+  const dir = tempDir("post-review-pagination-");
+  const fakeGh = join(dir, "gh");
+  const modeFile = join(dir, "mode.txt");
+  const deliveryMs = Date.parse("2026-04-12T10:00:00Z");
+  const marker1 = formatMarker({ id: "pg-1", fingerprint: "fp-pg-1", round: 1 });
+  const marker2 = formatMarker({ id: "pg-2", fingerprint: "fp-pg-2", round: 1 });
+
+  writeFileSync(fakeGh, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const mode = fs.existsSync(${JSON.stringify(modeFile)}) ? fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim() : "ok";
+
+if (args[0] === "api" && args[1] === "user") {
+  process.stdout.write("Jordan7265\\n");
+  process.exit(0);
+}
+if (args.some((a) => a.includes("/activity?"))) {
+  process.stdout.write(JSON.stringify([
+    { id: 2, ref: ${JSON.stringify(REF)}, before: ${JSON.stringify(A96_HEAD)}, after: ${JSON.stringify(FIX1_HEAD)}, timestamp: "2026-04-12T10:02:00Z", activity_type: "push" },
+    { id: 1, ref: ${JSON.stringify(REF)}, before: ${JSON.stringify(ZERO_SHA)}, after: ${JSON.stringify(A96_HEAD)}, timestamp: "2026-04-12T10:00:05Z", activity_type: "branch_creation" },
+  ]));
+  process.exit(0);
+}
+if (args.some((a) => a.includes("/actions/runs/7001"))) {
+  process.stdout.write(JSON.stringify({
+    id: 7001,
+    event: "pull_request",
+    head_sha: ${JSON.stringify(A96_HEAD)},
+    repository: { full_name: "teamupstart/mission-control" },
+    pull_requests: [{ number: 2369 }],
+  }));
+  process.exit(0);
+}
+const queryArg = args.find((a) => a.startsWith("query=")) || "";
+const afterArg = (args.find((a) => a.startsWith("after=")) || "").slice("after=".length);
+
+// Paginated check-context query for a single commit
+if (queryArg.includes("object(oid:$sha)") && afterArg) {
+  if (mode === "ci-page-fail") process.exit(1);
+  process.stdout.write(JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          oid: ${JSON.stringify(A96_HEAD)},
+          statusCheckRollup: {
+            contexts: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{
+                __typename: "CheckRun",
+                name: "shard-105",
+                status: "COMPLETED",
+                conclusion: "FAILURE",
+                startedAt: "2026-04-12T10:00:20Z",
+                completedAt: "2026-04-12T10:01:00Z",
+                checkSuite: {
+                  branch: { name: ${JSON.stringify(BRANCH)} },
+                  repository: { nameWithOwner: "teamupstart/mission-control" },
+                  workflowRun: { databaseId: 7001, event: "pull_request" },
+                  matchingPullRequests: { pageInfo: { hasNextPage: false }, nodes: [{ number: 2369 }] },
+                },
+              }],
+            },
+          },
+        },
+      },
+    },
+  }));
+  process.exit(0);
+}
+
+// Paginated reviewThreads query (fetchThreadPage)
+if (queryArg.includes("reviewThreads(first:100,after:$after)") || (queryArg.includes("reviewThreads") && afterArg)) {
+  const page2Nodes = mode === "thread-page2-error"
+    ? [{ id: "thread-pg2-bad", isResolved: false, path: "src/b.ts", comments: { nodes: [] } }]
+    : [{
+        id: "thread-pg2",
+        isResolved: true,
+        path: "src/b.ts",
+        comments: {
+          nodes: [{
+            id: "c-pg2",
+            url: "https://github.com/teamupstart/mission-control/pull/2369#discussion_r2",
+            databaseId: 2,
+            body: ${JSON.stringify(`${marker2}\nPage 2 finding`)},
+            createdAt: "2026-04-12T10:01:00Z",
+            updatedAt: "2026-04-12T10:01:00Z",
+            author: { __typename: "User", login: "Jordan7265" },
+          }],
+        },
+      }];
+  process.stdout.write(JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          reviewThreads: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: page2Nodes,
+          },
+        },
+      },
+    },
+  }));
+  process.exit(0);
+}
+
+// Batch commit query
+if (queryArg.includes("object(oid:$sha0)")) {
+  const repo = { pullRequest: { reviews: { nodes: [] } } };
+  for (const arg of args) {
+    const m = /^sha(\\d+)=(.+)$/.exec(arg);
+    if (!m) continue;
+    const sha = m[2];
+    if (sha === ${JSON.stringify(A96_HEAD)}) {
+      repo["c" + m[1]] = {
+        oid: sha,
+        tree: { oid: ${JSON.stringify(TREE_R22)} },
+        statusCheckRollup: {
+          state: "FAILURE",
+          contexts: {
+            pageInfo: { hasNextPage: true, endCursor: "ci-cursor-1" },
+            nodes: [{
+              __typename: "CheckRun",
+              name: "shard-1",
+              status: "COMPLETED",
+              conclusion: "SUCCESS",
+              startedAt: "2026-04-12T10:00:20Z",
+              completedAt: "2026-04-12T10:00:40Z",
+              checkSuite: {
+                branch: { name: ${JSON.stringify(BRANCH)} },
+                repository: { nameWithOwner: "teamupstart/mission-control" },
+                workflowRun: { databaseId: 7001, event: "pull_request" },
+                matchingPullRequests: { pageInfo: { hasNextPage: false }, nodes: [{ number: 2369 }] },
+              },
+            }],
+          },
+        },
+      };
+    } else {
+      repo["c" + m[1]] = {
+        oid: sha,
+        tree: { oid: ${JSON.stringify(TREE_FIX1)} },
+        statusCheckRollup: { state: "SUCCESS", contexts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } },
+      };
+    }
+  }
+  process.stdout.write(JSON.stringify({ data: { viewer: { login: "Jordan7265" }, repository: repo } }));
+  process.exit(0);
+}
+
+// fetchPr query (2 thread pages)
+process.stdout.write(JSON.stringify({
+  data: {
+    repository: {
+      pullRequest: {
+        state: "OPEN",
+        headRefOid: ${JSON.stringify(FIX1_HEAD)},
+        headRefName: ${JSON.stringify(BRANCH)},
+        headRepository: { nameWithOwner: "teamupstart/mission-control" },
+        isDraft: false,
+        title: "Paginated test PR",
+        body: "Body",
+        createdAt: "2026-04-12T10:00:10Z",
+        mergeable: "MERGEABLE",
+        reviewDecision: null,
+        baseRefName: "main",
+        baseRefOid: ${JSON.stringify("77".repeat(20))},
+        mergeCommit: null,
+        mergedAt: null,
+        repository: { defaultBranchRef: { name: "main" } },
+        commits: {
+          nodes: [{
+            commit: {
+              oid: ${JSON.stringify(FIX1_HEAD)},
+              tree: { oid: ${JSON.stringify(TREE_FIX1)} },
+              statusCheckRollup: { state: "SUCCESS" },
+            },
+          }],
+        },
+        reviewThreads: {
+          pageInfo: { hasNextPage: true, endCursor: "thread-cursor-1" },
+          nodes: [{
+            id: "thread-pg1",
+            isResolved: true,
+            path: "src/a.ts",
+            comments: {
+              nodes: [{
+                id: "c-pg1",
+                url: "https://github.com/teamupstart/mission-control/pull/2369#discussion_r1",
+                databaseId: 1,
+                body: ${JSON.stringify(`${marker1}\nPage 1 finding`)},
+                createdAt: "2026-04-12T10:01:00Z",
+                updatedAt: "2026-04-12T10:01:00Z",
+                author: { __typename: "User", login: "Jordan7265" },
+              }],
+            },
+          }],
+        },
+        reviews: { nodes: [], pageInfo: { hasPreviousPage: false, startCursor: null } },
+        comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      },
+    },
+  },
+}));
+process.exit(0);
+`);
+  chmodSync(fakeGh, 0o755);
+  const previousGh = process.env.MISSION_GH_BIN;
+  process.env.MISSION_GH_BIN = fakeGh;
+  t.after(() => {
+    if (previousGh === undefined) delete process.env.MISSION_GH_BIN;
+    else process.env.MISSION_GH_BIN = previousGh;
+  });
+
+  // 1. Both check-context pagination and review-thread pagination succeed.
+  writeFileSync(modeFile, "ok");
+  const evidence = await readPostReviewRepairEvidence({
+    cwd: dir,
+    prUrl: "https://github.com/teamupstart/mission-control/pull/2369",
+    expectedHeadSha: FIX1_HEAD,
+    actionDeliveredAt: deliveryMs,
+  });
+  assert.ok(evidence);
+  assert.equal(evidence.commits.get(A96_HEAD)?.ciFailuresTruncated, undefined);
+  assert.equal(evidence.commits.get(A96_HEAD)?.ciFailures.length, 1);
+  assert.equal(evidence.remoteInspectorStatus?.threadsVerified, true);
+  assert.equal(evidence.remoteInspectorStatus?.openThreadCount, 0);
+  const verdict = verifyPostReviewRepairProof({
+    ...evidence,
+    expectedPrKey: PR_KEY,
+    expectedBranch: BRANCH,
+    expectedRepository: "teamupstart/mission-control",
+    expectedHeadSha: FIX1_HEAD,
+    expectedBase: { kind: "default" },
+    expectedBaseRefName: "main",
+    expectedPublishedTreeOid: TREE_FIX1,
+    reviewedTreeOid: TREE_R22,
+    actionDeliveredAt: deliveryMs,
+    minimumObservedAt: deliveryMs,
+    inspectorTriggers: [],
+  });
+  assert.equal(verdict.kind, "accepted");
+  assert.equal(verdict.repairChain[0]?.trigger, "ci");
+
+  // 2. Check-context page 2 failure marks ciFailuresTruncated and holds as stale_or_missing_proof.
+  writeFileSync(modeFile, "ci-page-fail");
+  const truncatedEvidence = await readPostReviewRepairEvidence({
+    cwd: dir,
+    prUrl: "https://github.com/teamupstart/mission-control/pull/2369",
+    expectedHeadSha: FIX1_HEAD,
+    actionDeliveredAt: deliveryMs,
+  });
+  assert.ok(truncatedEvidence);
+  assert.equal(truncatedEvidence.commits.get(A96_HEAD)?.ciFailuresTruncated, true);
+  const truncatedVerdict = verifyPostReviewRepairProof({
+    ...truncatedEvidence,
+    expectedPrKey: PR_KEY,
+    expectedBranch: BRANCH,
+    expectedRepository: "teamupstart/mission-control",
+    expectedHeadSha: FIX1_HEAD,
+    expectedBase: { kind: "default" },
+    expectedBaseRefName: "main",
+    expectedPublishedTreeOid: TREE_FIX1,
+    reviewedTreeOid: TREE_R22,
+    actionDeliveredAt: deliveryMs,
+    minimumObservedAt: deliveryMs,
+    inspectorTriggers: [],
+  });
+  assert.equal(truncatedVerdict.kind, "rejected");
+  assert.equal(truncatedVerdict.reason, "stale_or_missing_proof");
+
+  // 3. Page-level error on thread page 2 fails closed in both readers.
+  writeFileSync(modeFile, "thread-page2-error");
+  const badThreadEvidence = await readPostReviewRepairEvidence({
+    cwd: dir,
+    prUrl: "https://github.com/teamupstart/mission-control/pull/2369",
+    expectedHeadSha: FIX1_HEAD,
+    actionDeliveredAt: deliveryMs,
+  });
+  assert.ok(badThreadEvidence);
+  assert.equal(badThreadEvidence.remoteInspectorStatus?.threadsVerified, false);
+  assert.equal(badThreadEvidence.remoteThreads, null);
+
+  const freshThreads = await readFreshInspectorThreadResolutions({
+    cwd: dir,
+    prUrl: "https://github.com/teamupstart/mission-control/pull/2369",
+    expectedPrKey: PR_KEY,
+    expectedHeadSha: FIX1_HEAD,
+  });
+  assert.equal(freshThreads, null, "readFreshInspectorThreadResolutions must reject partial later thread pages");
+});
+
+test("schema version advances to 158 and expectedAdoptionSequence guards createInspectorOnlySubmission against concurrent intent adoption", async () => {
+  const { CURRENT_DATABASE_SCHEMA_VERSION, openDb } = await import("../src/server/db.ts");
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 158, "schema version must include migration 158");
+  assert.equal(
+    (openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+    CURRENT_DATABASE_SCHEMA_VERSION,
+  );
+
+  const h = await harness("concurrent-adoption-guard", {
+    pullRequest: true,
+    inspector: true,
+    inspectorFindingsPolicy: "inspector_only",
+    realLedger: true,
+    repositoryHeadOid: A96_HEAD,
+  });
+  try {
+    h.contentTree.oid = TREE_R22;
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).some((d) => d.state === "delivered"), "no PR action delivery");
+    const run = h.store.getRun(runId)!;
+    const gate = {
+      prKey: "owner/repo#2490",
+      prUrl: "https://github.com/owner/repo/pull/2490",
+      targetHeadSha: A96_HEAD,
+      failedHeadSha: A96_HEAD,
+      enteredAt: Date.now(),
+      lastObservedAt: Date.now(),
+      observedHeadSha: A96_HEAD,
+      reviewPosture: "live" as const,
+      waitReason: "findings" as const,
+      findingFingerprints: ["fp-1"],
+    };
+    h.store.setRunState(runId, "waiting_for_new_head", "inspector_findings", gate as never, Date.now());
+    const mismatched = h.store.createInspectorOnlySubmission({
+      id: "blocked-by-adoption-seq",
+      runId,
+      triggerKey: `inspector-head:${runId}:${FIX1_HEAD}`,
+      newHeadSha: FIX1_HEAD,
+      failedHeadSha: A96_HEAD,
+      priorFindingFingerprints: ["fp-1"],
+      bypassReason: "Attributable post-review CI or GitHub Inspector repair",
+      expectedState: gate,
+      state: { ...gate, targetHeadSha: FIX1_HEAD, waitReason: "review_pending" },
+      expectedAdoptionSequence: (run.intentAdoption?.sequence ?? 0) + 1,
+      now: Date.now(),
+    });
+    assert.equal(mismatched, null, "store must refuse inspector_only insert when intent adoption sequence changed");
   } finally {
     await h.stop();
   }

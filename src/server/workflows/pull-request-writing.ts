@@ -465,7 +465,7 @@ export class WorkflowPullRequestWriting {
 
   /** An externally opened PR can join the adoption ledger only after the handoff proves its target. */
   private async verifyExistingPullRequest(session: Session, handoff: PublicationHandoff,
-    policy: PublicationAdoptionPolicy): Promise<PublicationHandoff & { verifiedRepairBaseSha: string | null }> {
+    policy: PublicationAdoptionPolicy): Promise<PublicationHandoff & { adoptedPullRequestKey: string; verifiedRepairBaseSha: string | null }> {
     const refuse = () => new PullRequestDraftError("The existing pull request could not be verified on this handoff's reviewed branch, head, and intended base.");
     const { run, binding, submission, scope } = handoff;
     const repoSlot = scope.repoSlot;
@@ -555,18 +555,22 @@ export class WorkflowPullRequestWriting {
       sessionId: session.id, noteKey: binding.noteKey,
       cwd: binding.sessionCwd ?? scope.checkout, repoRoot: binding.sessionRepoRoot ?? scope.repoRoot,
     }, pr, observationStartedAt, lineage)) throw refuse();
-    return { ...current, verifiedRepairBaseSha };
+    return { ...current, adoptedPullRequestKey: target.key, verifiedRepairBaseSha };
   }
 
   /** Resolve a sole branch candidate, then verify the delivered publication contract. */
   async adoptBranchPullRequest(session: Session, binding: WorkflowBinding, deliveryId: string,
-    stillWaiting: () => boolean): Promise<{ adopted: true; verifiedBaseSha: string | null } | null> {
+    stillWaiting: () => boolean): Promise<{ adopted: true; pullRequestKey: string; verifiedBaseSha: string | null } | null> {
     try {
       const slot = this.repositorySlotForBinding(session, binding);
       const handoff = slot && this.currentPublicationHandoff(session, slot);
       if (!handoff || handoff.binding.id !== binding.id || handoff.deliveryId !== deliveryId) return null;
       const verified = await this.verifyExistingPullRequest(session, handoff, { kind: "branch_lookup", stillWaiting });
-      return { adopted: true, verifiedBaseSha: verified.verifiedRepairBaseSha };
+      return {
+        adopted: true,
+        pullRequestKey: verified.adoptedPullRequestKey,
+        verifiedBaseSha: verified.verifiedRepairBaseSha,
+      };
     } catch (error) {
       if (error instanceof PullRequestDraftError) return null;
       throw error;

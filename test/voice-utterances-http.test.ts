@@ -1,5 +1,5 @@
 import { deferred } from "./helpers/deferred.ts";
-import { VOICE_HELLO_LAPSE_MS, VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS, VOICE_SHELL_REPORT_LAPSE_MS,
+import { VOICE_HELLO_LAPSE_MS, VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_KEPT_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS, VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_LISTENER_PROTOCOL_VERSION } from "../src/shared/voice.ts";
 import type { HeardEntry, VoiceListenerUtterance } from "../src/shared/voice-routing.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
@@ -571,7 +571,7 @@ test("a daemon-directed hold whose revision an input change replaces mid-hold ke
     assert.deepEqual(await response.json(), { accepted: false });
     const rows = (await readHeard()).filter(entry => entry.id === "kept-after-change");
     assert.deepEqual(rows.map(row => [row.rule, row.text, row.detail]),
-      [["not-sent", "Steve check the build", VOICE_HOLD_BLOCK_TEXT.grant.notSent]], "its words appear once");
+      [["not-sent", "Steve check the build", VOICE_HOLD_KEPT_TEXT.grant]], "its words appear once");
     assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk hold revision replaced changed=input heldPressUs=") &&
       line.includes(`grant=${held.revision} next=none revision=${next.revision}`)), logged.join("\n"));
     assert.ok(!logged.join("\n").includes("check the build"), "the log has no words");
@@ -725,7 +725,7 @@ test("a daemon-directed hold whose mode moves off push-to-talk while the key is 
     assert.deepEqual(await response.json(), { accepted: false });
     const rows = (await readHeard()).filter(entry => entry.id === "mode-moved-mid-hold");
     assert.deepEqual(rows.map(row => [row.rule, row.text, row.detail]),
-      [["not-sent", "Steve check the build", VOICE_HOLD_BLOCK_TEXT.grant.notSent]], "its words appear once");
+      [["not-sent", "Steve check the build", VOICE_HOLD_KEPT_TEXT.grant]], "its words appear once");
     assert.deepEqual(queued("Steve").filter(text => text.includes("check the build")), [], "nobody receives them");
     assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk hold revision ") && line.includes("changed=mode:listening") &&
       line.includes(`grant=${held.revision} `)), logged.join("\n"));

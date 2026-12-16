@@ -337,6 +337,16 @@ test.describe("with connectors off and then a turn refused as too long", () => {
     expect(box2.width).toBeGreaterThanOrEqual(region.width / 2);
     await capture(console, "08-console-both-notices");
 
+    // Folded to Peek, which draws neither notice in full, the header carries a chip for each:
+    // the refused turn is never hidden behind Connectors off.
+    await console.getByRole("button", { name: "Peek", exact: true }).click();
+    const head = console.locator("header.copilot-head");
+    await expect(head.getByText("Connectors off", { exact: true })).toBeVisible();
+    await expect(head.getByText("Did not fit", { exact: true })).toBeVisible();
+    await capture(console, "08-console-peek-both-chips");
+    await console.getByRole("button", { name: "Half", exact: true }).click();
+    await expect(turnNotice).toBeVisible();
+
     // Its Residents page section shows both too, the start's first.
     await page.goto(`${daemon.baseURL}/#/residents`);
     await page.getByRole("complementary", { name: "Resident profiles" }).getByRole("button").filter({ hasText: "Copilot" }).filter({ hasText: "system" }).click();

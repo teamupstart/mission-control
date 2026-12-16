@@ -8199,7 +8199,7 @@ a.btn {
 }
 .inbox-parked,
 .inbox-launch-failure,
-.inbox-context {
+.inbox-overflow {
   border-left: 3px solid var(--danger);
 }
 /* A Did not start row's actions sit under its sentences, like the tile they come from. */

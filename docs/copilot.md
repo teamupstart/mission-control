@@ -374,7 +374,9 @@ naming the size, the largest connectors and the fix: pin a smaller set under **R
 → MCP servers**, or turn off `alwaysLoad` in those servers' own configuration, then restart
 Copilot. The banner's **Open Copilot settings** opens that page. The next launch measures the full
 set again. The banner stays for the whole launch, whatever its turns do. A turn a provider still refuses as too long is explained in plain words on every
-refusal, on the console beside the message box and in the inbox. See
+refusal, on the console beside the message box and in the inbox. Folded to **Peek**, which draws
+neither notice in full, the header carries a chip for each, so a refused turn is never hidden behind
+**Connectors off**. See
 [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
 
 Before its first call to a connector, Copilot asks you once through

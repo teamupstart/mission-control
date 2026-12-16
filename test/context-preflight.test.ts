@@ -12,6 +12,7 @@ import {
   connectorsDroppedMessage,
   contextFits,
   launchRefusedMessage,
+  preflightOutcome,
   providerOverflowFigures,
   turnOverflowMessage,
   type ContextFit,
@@ -328,9 +329,17 @@ test("an ordinary resident whose request would not fit does not start, and its r
 });
 
 test("a system resident that does not fit even with Mission Control's server alone does not start", async () => {
-  const { spec, starts } = harness({ report: () => usage({ connectorTokens: LARGE }) });
-  await assert.rejects(spec.launch(launchOptions({ onOverflow: "mission-only", place: COPILOT_PLACE })), /^Error: Copilot did not start/);
+  // The first start's connectors are what does not fit, so it starts again without them. The
+  // replacement no longer carries them, but is measured again on its own, and the conversation it
+  // resumes reads larger than the first breakdown said: it is refused, not started.
+  const { spec, starts } = harness({
+    native: Object.keys(LARGE),
+    report: (start) => start === 0 ? usage({ connectorTokens: LARGE, messages: 300_000 }) : usage({ messages: 999_500 }),
+  });
+  await assert.rejects(spec.launch(launchOptions({ onOverflow: "mission-only", place: COPILOT_PLACE }, { resume: "conversation-grew" })),
+    /^Error: Copilot did not start: .*The conversation itself is the largest part/);
   assert.equal(starts.length, 2);
+  assert.equal(starts[1]!.options.strictMcpConfig, true, "the replacement carried Mission Control's server alone");
 });
 
 test("a launch that fits starts once, whole, and one Claude Code cannot measure is estimated and starts when the estimate fits", async () => {
@@ -521,7 +530,11 @@ test("a resume is measured like a launch: it fits and resumes once, Copilot resu
   assert.equal(fits.starts[0]!.options.resume, "conversation-1");
   await resumed.stop();
 
-  const copilot = harness({ native: Object.keys(LARGE), report: (start) => start === 0 ? usage({ connectorTokens: LARGE }) : usage() });
+  // The same 400,000-token conversation in both breakdowns: only the connectors are gone.
+  const copilot = harness({
+    native: Object.keys(LARGE),
+    report: (start) => start === 0 ? usage({ connectorTokens: LARGE, messages: 400_000 }) : usage({ messages: 400_000 }),
+  });
   const handle = await copilot.spec.launch(launchOptions({ onOverflow: "mission-only", place: COPILOT_PLACE }, { resume: "conversation-2" }));
   assert.equal(copilot.starts.length, 2);
   assert.equal(copilot.starts[1]!.options.resume, "conversation-2", "the same conversation, resumed without its connectors");
@@ -574,42 +587,75 @@ test("claudeContextFit attributes each server's MCP instructions to that server,
   assert.deepEqual(fit?.connectors, [{ name: "claude.ai Datadog", tokens: 640_000 }, { name: "Runbooks", tokens: 25_000 }]);
 });
 
-test("a refused turn's late measurement does not bring back a notice a later turn that fit has cleared", async () => {
-  let releaseMeasure!: () => void;
-  const held = new Promise<void>((resolve) => { releaseMeasure = resolve; });
+/** An ordinary session whose post-refusal measurement waits for the test: started, then released. */
+function heldMeasurement() {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let started!: () => void;
+  const reading = new Promise<void>((resolve) => { started = resolve; });
+  let finished!: () => void;
+  const read = new Promise<void>((resolve) => { finished = resolve; });
+  // Mission Control's own server is in the request and in the status, and is never named.
+  const tokens = { ...LARGE, "mission-control": 900_000 };
   const starts: ScriptedQuery[] = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
     residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ prompt, options }) => {
-      const query = new ScriptedQuery(options as never, () => usage({ connectorTokens: LARGE }), () => Object.keys(LARGE).map((name) => ({ name, status: "connected" })));
-      // The measurement the adapter takes after a refused turn waits until the test lets it go.
+      const query = new ScriptedQuery(options as never, () => usage({ connectorTokens: tokens }), () => Object.keys(tokens).map((name) => ({ name, status: "connected" })));
       const measure = query.getContextUsage.bind(query);
-      query.getContextUsage = async () => { await held; return measure(); };
+      query.getContextUsage = async () => {
+        started();
+        await held;
+        try { return await measure(); } finally { finished(); }
+      };
       starts.push(query);
       void (async () => { for await (const turn of prompt as AsyncIterable<{ message: { content: unknown } }>) query.turns.push(turn.message.content); })();
       return query as never;
     },
   });
-  // No preflight: an ordinary session, measured only after its first refusal.
-  const handle = await spec.launch(launchOptions(undefined, { prompt: "go" }));
-  const query = starts[0]!;
-  const events: SdkEvent[] = [];
-  void (async () => { for await (const event of handle.events) events.push(event); })();
-  query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", session_id: "conversation", result: "Prompt is too long", uuid: "refused" });
-  await new Promise((resolve) => setImmediate(resolve));
-  // The next turn fits before the measurement comes back.
-  query.emit({ type: "result", subtype: "success", is_error: false, session_id: "conversation", result: "Done.", uuid: "fits" });
-  await new Promise((resolve) => setImmediate(resolve));
-  releaseMeasure();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  const done = events.filter((event) => event.kind === "turn_done");
-  assert.equal(done.length, 2);
-  assert.equal(done[0]!.kind === "turn_done" && done[0]!.failure?.kind, "context_overflow");
-  assert.equal(done[1]!.kind === "turn_done" && done[1]!.failure, undefined);
-  assert.deepEqual(events.filter((event) => event.kind === "context_notice"), [], "the stale measurement posted nothing");
-  await handle.stop();
+  return { spec, starts, release, reading, read };
+}
+
+const settled = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+
+test("a refused turn's late measurement does not bring back a notice a later turn that fit has cleared, and does publish when no turn ended since", async () => {
+  for (const laterTurnFits of [true, false]) {
+    const { spec, starts, release, reading, read } = heldMeasurement();
+    // No preflight: an ordinary session, measured after each refusal.
+    const handle = await spec.launch(launchOptions(undefined, { prompt: "go" }));
+    const query = starts[0]!;
+    const events: SdkEvent[] = [];
+    void (async () => { for await (const event of handle.events) events.push(event); })();
+    query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", session_id: "conversation", result: "Prompt is too long", uuid: "refused" });
+    // The measurement has really begun before anything else happens.
+    await reading;
+    if (laterTurnFits) {
+      // The next turn fits while the measurement is still out.
+      query.emit({ type: "result", subtype: "success", is_error: false, session_id: "conversation", result: "Done.", uuid: "fits" });
+      await settled();
+    }
+    release();
+    await read;
+    await settled();
+    const done = events.filter((event) => event.kind === "turn_done");
+    assert.equal(done.length, laterTurnFits ? 2 : 1);
+    assert.equal(done[0]!.kind === "turn_done" && done[0]!.failure?.kind, "context_overflow");
+    const notices = events.filter((event) => event.kind === "context_notice");
+    if (laterTurnFits) {
+      assert.equal(done[1]!.kind === "turn_done" && done[1]!.failure, undefined);
+      assert.deepEqual(notices, [], "the stale measurement posted nothing");
+    } else {
+      // The control: the same measurement, with no newer turn, names what is large.
+      assert.equal(notices.length, 1);
+      const notice = notices[0]!.kind === "context_notice" ? notices[0]!.notice : null;
+      assert.equal(notice?.kind, "turn_overflow");
+      assert.match(notice?.message ?? "", /claude\.ai Datadog, Vercel and claude\.ai Slack are the largest/);
+      assert.doesNotMatch(notice?.message ?? "", /mission-control/, "Mission Control's own server is never named as one to remove");
+    }
+    await handle.stop();
+  }
 });
 
 test("an estimating harness starts a system resident with Mission Control's server alone when its servers are what does not fit", () => {
@@ -661,9 +707,11 @@ test("MCP server instructions count toward the request: they can tip a start tha
 test("an estimating harness counts a resumed conversation: one that outgrew the window is refused, and dropping servers is not tried for it", () => {
   const preflight = (onOverflow: "mission-only" | "refuse") => ({ onOverflow, place: onOverflow === "mission-only" ? COPILOT_PLACE : SIDEKICK_PLACE });
   const residentMcp = { nativeSources: "all", names: ["linear"], forStart: () => [], prepareStart: () => ({ entries: [], issue() {}, revoke() {} }), preview: () => [], privateDir: "/runs/r/mcp" };
+  // The last request was sent with the same fixed part as today's start, as its start recorded.
+  const fixed = estimatedContextFit("codex", "gpt-6.1-terra", "x".repeat(3_000), ["mission-control", "linear"]).fixedTokens;
   const decide = (onOverflow: "mission-only" | "refuse", resumedRequestTokens: number | null) => estimatedContextDecision({
     agent: "codex", preflight: preflight(onOverflow), model: "gpt-6.1-terra", standingInstructions: "x".repeat(3_000),
-    missionServer: "mission-control", residentMcp: residentMcp as never, resumedRequestTokens,
+    missionServer: "mission-control", residentMcp: residentMcp as never, resumedRequestTokens, resumedFixedTokens: fixed,
   });
   const window = defaultWindowForModel("gpt-6.1-terra");
   assert.equal(decide("refuse", null).kind, "fits", "a fresh start carries no conversation");
@@ -672,9 +720,11 @@ test("an estimating harness counts a resumed conversation: one that outgrew the 
   assert.equal(refused.kind, "refuse");
   assert.match(refused.kind === "refuse" ? refused.message : "", /The conversation itself is the largest part.*Compact the conversation or start a new one\.$/);
   assert.equal(decide("mission-only", window + 50_000).kind, "refuse", "Mission Control's server alone would not shrink the conversation");
-  // The fit read from that last request: what it held beyond the fixed part is the conversation.
-  const fit = estimatedContextFit("codex", "gpt-6.1-terra", "x".repeat(3_000), ["mission-control"], 500_000);
-  assert.equal(fit.conversationTokens, 500_000 - fit.fixedTokens);
+  // The fit read from that last request: what it held beyond the fixed part it was sent with is
+  // the conversation. With no record of that part, nothing is taken off: it all counts.
+  const fit = estimatedContextFit("codex", "gpt-6.1-terra", "x".repeat(3_000), ["mission-control"], 500_000, "mission-control", 9_000);
+  assert.equal(fit.conversationTokens, 500_000 - 9_000);
+  assert.equal(estimatedContextFit("codex", "gpt-6.1-terra", "x".repeat(3_000), ["mission-control"], 500_000).conversationTokens, 500_000);
 });
 
 test("with no breakdown, connectors whose tools Claude Code cannot size are never taken to fit: Sidekick is refused and Copilot starts with Mission Control's tools only, whatever the guess would have said", async () => {
@@ -810,8 +860,11 @@ test("a resume takes the conversation off its last request by the fixed part tha
   assert.equal(refused.kind, "refuse");
   assert.match(refused.kind === "refuse" ? refused.message : "", /about 1,290,000 tokens against .*'s limit of 1,000,000/);
   assert.equal(window, 1_000_000);
-  // A start that recorded no fixed part takes today's off instead, as before: the conversation then reads as empty.
-  assert.equal(decide(null).kind, "fits");
+  // A start that recorded no fixed part, from before it was kept, takes nothing off: today's
+  // 800,000 must not erase a 490,000-token conversation. The whole request counts, and is refused.
+  const legacy = decide(null);
+  assert.equal(legacy.kind, "refuse");
+  assert.match(legacy.kind === "refuse" ? legacy.message : "", /about 1,300,000 tokens against /);
   // The fit the decision reports says what it counted before any conversation, to be recorded for the next resume.
   const fits = estimatedContextDecision({
     agent: "codex", preflight: { onOverflow: "refuse", place: SIDEKICK_PLACE }, model: "gpt-6.1-terra",
@@ -833,4 +886,97 @@ test("a breakdown read that fails once is read again before the estimate stands 
   assert.ok(event.kind === "context_notice");
   assert.equal(event.notice, null, "measured, and fits");
   await handle.stop();
+});
+
+test("a breakdown read that never answers is given up after its deadline, and the estimate decides", async () => {
+  const starts: ScriptedQuery[] = [];
+  const spec = claudeSdkSpec({
+    executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
+    contextPreflightSettleMs: 50,
+    contextUsageReadMs: 30,
+    env: () => ({ PATH: "/usr/bin" }),
+    query: async ({ prompt, options }) => {
+      const query = new ScriptedQuery(options as never, () => null, () => [{ name: "mission-control", status: "connected" }, { name: "Linear", status: "connected" }]);
+      // A live CLI that stopped answering this control: the read never settles.
+      query.getContextUsage = () => new Promise<never>(() => {});
+      starts.push(query);
+      void (async () => { for await (const turn of prompt as AsyncIterable<{ message: { content: unknown } }>) query.turns.push(turn.message.content); })();
+      return query as never;
+    },
+  });
+  const began = Date.now();
+  await assert.rejects(spec.launch(launchOptions({ onOverflow: "refuse", place: SIDEKICK_PLACE })),
+    /^Error: Sidekick did not start\. Claude Code did not report the size of its first request, .*Linear, cannot be sized without it\./);
+  assert.ok(Date.now() - began < 5_000, "the start was not held by the unanswered read");
+  assert.equal(starts.length, 1);
+});
+
+test("a turn Claude Code closes on blocking_limit with only its errors list is still a refused turn, explained", async () => {
+  const { spec, starts } = harness({ native: ["Linear"], report: () => usage({ connectorTokens: { Linear: 30_000 } }) });
+  const handle = await spec.launch(launchOptions(undefined, { prompt: "go" }));
+  const events: SdkEvent[] = [];
+  void (async () => { for await (const event of handle.events) events.push(event); })();
+  starts[0]!.emit({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "blocking_limit", errors: ["Prompt is too long"], session_id: "conversation", uuid: "refused" });
+  await new Promise((resolve) => setImmediate(resolve));
+  const done = events.find((event) => event.kind === "turn_done");
+  assert.ok(done?.kind === "turn_done" && done.failure?.kind === "context_overflow", JSON.stringify(done));
+  assert.match(done.failure.message, /^This turn stopped: /);
+  await handle.stop();
+});
+
+test("a start being replaced does not end the session when its stale process exits before the replacement is attached", async () => {
+  const starts: ScriptedQuery[] = [];
+  const spec = claudeSdkSpec({
+    executable: async () => "/fake/claude",
+    residentAuthOutcomeMs: 50,
+    contextPreflightSettleMs: 200,
+    env: () => ({ PATH: "/usr/bin" }),
+    query: async ({ prompt, options }) => {
+      const index = starts.length;
+      // The stale start's process exits while its replacement is still starting.
+      if (index === 1) {
+        starts[0]!.end();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      const query = new ScriptedQuery(options as never, () => index === 0 ? usage({ connectorTokens: LARGE }) : usage(), () => nativeStatuses(options as never, Object.keys(LARGE)));
+      starts.push(query);
+      void (async () => { for await (const turn of prompt as AsyncIterable<{ message: { content: unknown } }>) query.turns.push(turn.message.content); })();
+      return query as never;
+    },
+  });
+  const handle = await spec.launch(launchOptions({ onOverflow: "mission-only", place: COPILOT_PLACE }, { prompt: "Begin your standing task." }));
+  assert.equal(starts.length, 2);
+  const events: SdkEvent[] = [];
+  void (async () => { for await (const event of handle.events) events.push(event); })();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(!events.some((event) => event.kind === "exited"), JSON.stringify(events.map((event) => event.kind)));
+  assert.deepEqual(starts[1]!.turns, ["Begin your standing task."], "the replacement carries the opening");
+  await handle.stop();
+});
+
+test("a resume refused for its size whose conversation also could not be read says both, and how to move on", () => {
+  const fit: ContextFit = {
+    source: "estimate", model: "gpt-6.1-terra", window: 1_000_000, fixedTokens: 1_100_000, conversationTokens: 0,
+    connectors: [{ name: "Linear", tokens: 1_090_000 }], instructionsTokens: 1_000, pendingConnectors: [], conversationUnread: true,
+    harness: { name: "Codex", alwaysLoad: false },
+  };
+  const outcome = preflightOutcome(fit, { onOverflow: "mission-only", place: COPILOT_PLACE, canDropConnectors: true });
+  assert.equal(outcome.kind, "refuse", "dropping connectors would not settle a conversation of unknown size");
+  assert.match(outcome.kind === "refuse" ? outcome.message : "", /^Copilot did not start: its first request would not fit in the context window .* Its conversation's size is unknown too, since the harness's transcript of it could not be found or read, so a smaller request alone will not let it resume: end this run and restart Copilot to start a new conversation\.$/);
+  // A harness without alwaysLoad is never told to turn it off.
+  assert.doesNotMatch(outcome.kind === "refuse" ? outcome.message : "", /alwaysLoad/);
+});
+
+test("a bare refusal never puts an earlier measurement that fit on the refused request", () => {
+  const start: ContextFit = {
+    source: "harness", model: "claude-sonnet-5-5", window: 1_000_000, fixedTokens: 37_000, conversationTokens: 0,
+    connectors: [{ name: "Linear", tokens: 30_000 }], instructionsTokens: 1_000, pendingConnectors: [],
+  };
+  const message = turnOverflowMessage({ fit: start, figures: null, model: "claude-sonnet-5-5" });
+  assert.match(message, /^This turn stopped: it is larger than Sonnet 5\.5's context window\. Compact the conversation or start a new one\./);
+  assert.doesNotMatch(message, /37,000|Linear/, "the start's size and connectors are not this request's");
+  // A measurement past the window is this request's, and still names what is large.
+  const refused = turnOverflowMessage({ fit: { ...start, fixedTokens: 1_100_000, connectors: [{ name: "Linear", tokens: 1_090_000 }] }, figures: null, model: "claude-sonnet-5-5" });
+  assert.match(refused, /Linear is the largest/);
 });

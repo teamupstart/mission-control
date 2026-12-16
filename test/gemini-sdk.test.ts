@@ -28,7 +28,7 @@ const {
 const { HARNESSES } = await import("../src/server/harness/index.ts");
 const { EventStream } = await import("../src/server/sdk/event-stream.ts");
 const { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } = await import("../src/shared/gemini-pricing.ts");
-const { agyContextWindowSize } = await import("../src/server/harness/gemini/meta.ts");
+const { agyContextWindowSize, agyStep, computeAgyRuntimeMeta } = await import("../src/server/harness/gemini/meta.ts");
 const { agyTranscriptPath, parseAgyRecord } = await import("../src/server/harness/gemini/transcript.ts");
 const { AGY_GEMINI_DIR } = await import("../src/server/harness/gemini/agy-home.ts");
 const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilities.ts");
@@ -4318,4 +4318,12 @@ test("failed live effort restoration preserves queued work until model reselecti
   } finally {
     await handle.stop();
   }
+});
+
+test("agy's newest response reports its own output apart from what occupied the window, for a resume to count both", () => {
+  const step = agyStep({ type: "PLANNER_RESPONSE", step_index: 1, status: "DONE", model: "gemini-3.1-pro", input_tokens: 900_000, cache_read_tokens: 50_000, output_tokens: 30_000 });
+  assert.ok(step);
+  const meta = computeAgyRuntimeMeta([step]);
+  assert.equal(meta?.contextTokens, 950_000, "input and cache, as the window share reads it");
+  assert.equal(meta?.responseTokens, 30_000, "the response the next request carries");
 });

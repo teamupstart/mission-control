@@ -4,6 +4,7 @@ export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-u
 import { resolveTranscriptPath } from "./transcript.ts";
 import { ResidentWorkspaceError } from "../resident-workspace.ts";
 import { CompactionCompletion } from "../compaction.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { defaultWindowForModel } from "@shared/model.ts";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -494,6 +495,15 @@ class ClaudeSdkSession implements SdkSessionHandle {
   contextFit: ContextFit | null = null;
   /** Where the operator fixes an overflow, from the launch's preflight. */
   contextPlace: ContextFixPlace | null = null;
+  /**
+   * Mission Control's own server for this launch, left out of the connectors every measurement
+   * names (`claudeContextFit`): its tokens count, but it is never advice to remove.
+   */
+  missionServer: string | null = null;
+  /** The standing instructions this launch carries, so a measurement can name their share. */
+  standingInstructions: string | null = null;
+  /** Whether the launch's opening has been handed to the CLI, so a later check never adds it twice. */
+  openingSent = false;
   /** The figures the first refusal of this conversation spelled out, for the bare ones after it. */
   private overflowFigures: ProviderOverflowFigures | null = null;
   /** Turns handed to the CLI so far, the opening included. */
@@ -1002,6 +1012,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
   /** The first turn, queued before the query starts consuming - it is turn one by construction. */
   seed(prompt: string): void {
     this.turnsGiven += 1;
+    this.openingSent = true;
     this.turns.push({
       type: "user",
       message: { role: "user", content: prompt },
@@ -1408,22 +1419,27 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private resultOverflow(message: ClaudeSdkMessage, assistantFailure: SdkTurnFailure | null): SdkTurnFailure | null {
     if (message.is_error !== true) return null;
     const reason = typeof message.terminal_reason === "string" ? message.terminal_reason : null;
-    const text = typeof message.result === "string" ? message.result : "";
+    // The result's text, or its `errors` when it carries no result: Claude Code can close an
+    // over-limit turn on `blocking_limit` with `errors: ["Prompt is too long"]` alone.
+    const errors = Array.isArray(message.errors) ? message.errors.filter((value): value is string => typeof value === "string") : [];
+    const text = [typeof message.result === "string" ? message.result : "", ...errors].filter(Boolean).join("; ");
     if (reason === "prompt_too_long" || isPromptOverflow(text, reason)) return this.overflowFailure(text);
     return assistantFailure?.kind === "context_overflow" ? assistantFailure : null;
   }
 
   /**
-   * After a refused turn on a session no preflight measured, measure it now, so the card can name
-   * what is large rather than only the provider's figures. Once per session: what is sent before
-   * the conversation does not grow while it runs.
+   * After a refused turn, measure the request now, so the card names what is large in the request
+   * that was refused, not in an earlier one: a start's measurement describes the start, and a
+   * conversation that grew past the window since has a different largest part. On every refusal,
+   * one measurement at a time, with Mission Control's own server left out of the names.
    */
   private measureAfterOverflow(): void {
     const query = this.query;
-    if (this.contextFit || this.overflowMeasuring || !query?.getContextUsage) return;
+    if (this.overflowMeasuring || !query?.getContextUsage) return;
     this.overflowMeasuring = true;
     const refusedTurn = this.turnsEnded;
-    void claudeContextFit(query, { settleMs: 0, missionServer: null, instructions: null }).then((fit) => {
+    void claudeContextFit(query, { settleMs: 0, missionServer: this.missionServer, instructions: this.standingInstructions }).then((fit) => {
+      this.overflowMeasuring = false;
       if (!fit || this.stopped || this.query !== query) return;
       this.contextFit = fit;
       // A turn that ended while this was measured has already said how it went: one that fit
@@ -1432,6 +1448,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
       const message = turnOverflowMessage({ fit, figures: this.overflowFigures, model: this.modelId, place: this.contextPlace });
       this.out.emit({ kind: "context_notice", notice: { kind: "turn_overflow", message, at: Date.now() } });
     }).catch((error) => {
+      this.overflowMeasuring = false;
       console.warn("[claude-sdk] could not measure a refused turn's request:", error);
     });
   }
@@ -1454,6 +1471,16 @@ class ClaudeSdkSession implements SdkSessionHandle {
   async replaceUntouched(start: (prompt: AsyncIterable<ClaudeSdkUserMessage>) => Promise<ClaudeSdkQuery>): Promise<ClaudeSdkQuery> {
     if (!this.untouched) throw new Error("this session already has a turn, so its start cannot be replaced");
     const stale = this.query;
+    // Retired before its input closes, as authentication recovery retires one (`pump`): a stale
+    // process that exits while the replacement starts must not end the session. Its closure is
+    // kept, so `runtimeClosed` waits for it whether or not it drains in time.
+    if (stale) {
+      this.recoveringQuery = stale;
+      const staleClosure = stale.runtimeClosed;
+      this.priorQueryClosure = this.priorQueryClosure && staleClosure
+        ? Promise.all([this.priorQueryClosure, staleClosure]).then(() => {})
+        : undefined;
+    }
     this.turns.close();
     this.turns = new TurnStream();
     const fresh = await start(this.turns);
@@ -1883,6 +1910,7 @@ function claudeEstimatedFit(opts: SdkLaunchOptions, missionOnly: boolean, read: 
     resumedRequestTokens: opts.contextPreflight?.resumedRequestTokens ?? null,
     resumedFixedTokens: opts.contextPreflight?.resumedFixedTokens ?? null,
     resumedUnreadable: opts.contextPreflight?.resumedUnreadable === true,
+    harness: CLAUDE_CONTEXT_HARNESS,
     listedConnectors: others.filter((status) => status.tools)
       .map((status) => ({ name: status.name, tokens: report!.perServerTokens + toolNameTokens(status.tools!) })),
   });
@@ -1898,6 +1926,25 @@ function claudeEstimatedFit(opts: SdkLaunchOptions, missionOnly: boolean, read: 
     ...(unmeasured.length ? { unmeasured } : {}),
     ...(read === null && othersPossible(opts, missionOnly) ? { statusUnread: true as const } : {}),
   };
+}
+
+/**
+ * How long one context-breakdown read may take: Claude Code counts it locally, so a read that has
+ * not answered by then is a stalled control, retried and then estimated instead.
+ */
+const CONTEXT_USAGE_READ_MS = 15_000;
+
+/** `promise`, or a rejection with `message` once `ms` pass. */
+async function beforeDeadline<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+      timer.unref?.();
+    })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /** How many times the start check reads Claude Code's context breakdown before estimating instead. */
@@ -1950,6 +1997,8 @@ export async function claudeContextFit(
      * connecting would be missing from it.
      */
     othersPossible?: boolean;
+    /** How long one breakdown read may take (`CONTEXT_USAGE_READ_MS` unless given). */
+    readMs?: number;
   },
 ): Promise<ContextFit | null> {
   if (!query.getContextUsage) return null;
@@ -1961,7 +2010,7 @@ export async function claudeContextFit(
   // estimate, which refuses an ordinary resident with connectors it cannot size.
   for (let attempt = 1; !usage && attempt <= CONTEXT_USAGE_READS; attempt += 1) {
     try {
-      usage = await query.getContextUsage({ detail: "summary" });
+      usage = await beforeDeadline(query.getContextUsage({ detail: "summary" }), input.readMs ?? CONTEXT_USAGE_READ_MS, "Claude Code did not answer its context breakdown in time");
     } catch (error) {
       console.warn(`[claude-sdk] could not read the session's context breakdown (attempt ${attempt} of ${CONTEXT_USAGE_READS}):`, error);
       if (attempt < CONTEXT_USAGE_READS) await new Promise((resolve) => setTimeout(resolve, CONTEXT_USAGE_RETRY_MS));
@@ -2000,8 +2049,12 @@ export async function claudeContextFit(
     instructionsTokens: input.instructions ? estimateCopilotTokens(input.instructions) : null,
     pendingConnectors: statuses.filter((status) => status.status === "pending" && normalizedMcpName(status.name) !== mission).map((status) => status.name),
     ...(read === null && input.othersPossible ? { statusUnread: true as const } : {}),
+    harness: CLAUDE_CONTEXT_HARNESS,
   };
 }
+
+/** Claude Code, as a fit names it (`ContextFit.harness`). */
+const CLAUDE_CONTEXT_HARNESS = { name: AGENT_IDENTITY.claude.label, alwaysLoad: capabilitiesFor("claude").contextReport?.alwaysLoad ?? true };
 
 /** Whether a resident's start may carry MCP servers besides Mission Control's. */
 function othersPossible(opts: SdkLaunchOptions, missionOnly: boolean): boolean {
@@ -2474,6 +2527,8 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         return fresh;
       });
       if (preflight) session.contextPlace = preflight.place;
+      session.missionServer = opts.mcp?.serverName ?? null;
+      session.standingInstructions = opts.standingInstructions ?? null;
       if (opts.residentMcp || opts.residentWorkspace || preflight) {
         session.configureStartCheck(async (query, observed) => {
           const check = () => session.checkWorkspace(query, writeDirs, options);
@@ -2491,13 +2546,16 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
             missionServer: opts.mcp?.serverName ?? null,
             instructions: opts.standingInstructions ?? null,
             othersPossible: othersPossible(opts, session.missionOnly),
+            readMs: deps.contextUsageReadMs,
           });
           // Claude Code could not say, as an older CLI or a transport without the control cannot:
           // the documented estimate stands in (`estimateRequestFit`), from what this start names.
           // The first request also carries the opening this start holds until the check passes.
+          // Only while it is still waiting: a check run again after authentication recovery
+          // measures a conversation that already holds it.
           const fit = withOpening(
             measured ?? claudeEstimatedFit(opts, session.missionOnly, await settledMcpStatuses(query, preflightSettleMs)),
-            opts.resume ? null : opts.prompt,
+            opts.resume || session.openingSent ? null : opts.prompt,
           );
           session.contextFit = measured;
           // An estimate counts only what is known to be sent, so this never overstates the fixed

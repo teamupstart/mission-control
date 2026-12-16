@@ -424,6 +424,7 @@ export function estimatedContextFit(
     baseTokens: report?.baseTokens ?? 0,
     perServerTokens: report?.perServerTokens ?? 0,
     model, standingInstructions, servers, missionServer, resumedRequestTokens, resumedFixedTokens, resumedUnreadable,
+    harness: { name: AGENT_IDENTITY[agent].label, alwaysLoad: report?.alwaysLoad ?? false },
   });
 }
 

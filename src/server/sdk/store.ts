@@ -354,13 +354,6 @@ export function sdkRuntimeClosed(id: string): boolean {
 }
 
 /**
- * Write (or rewrite) a session's row.
- *
- * Upsert on the id rather than insert, because the id outlives the process: a resume after a
- * restart is the SAME session continuing, so it must land on the same row - two rows for one
- * conversation would give a second restart two things to resume.
- */
-/**
  * Record what a session's start measured or estimated as sent before any conversation, once a
  * request sent with it has ended: the next resume's preflight takes it off the transcript's last
  * request. Marks the conversation as having a recorded request too (`contextRequestRecorded`).
@@ -383,6 +376,23 @@ export function lowerSdkSessionContextFixed(id: string, tokens: number): void {
   openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = MIN(COALESCE(context_fixed_tokens, ?), ?) WHERE id = ?").run(tokens, tokens, id);
 }
 
+/**
+ * Put the recorded fixed part back to what it was before a start lowered it
+ * (`lowerSdkSessionContextFixed`), for a start that failed before it could send anything: the
+ * transcript's last request is then still the one the earlier figure was recorded for.
+ */
+export function restoreSdkSessionContextFixed(id: string, tokens: number | null): void {
+  if (tokens !== null && (!Number.isSafeInteger(tokens) || tokens < 0)) return;
+  openDb().prepare("UPDATE sdk_sessions SET context_fixed_tokens = ? WHERE id = ?").run(tokens, id);
+}
+
+/**
+ * Write (or rewrite) a session's row.
+ *
+ * Upsert on the id rather than insert, because the id outlives the process: a resume after a
+ * restart is the SAME session continuing, so it must land on the same row - two rows for one
+ * conversation would give a second restart two things to resume.
+ */
 export function upsertSdkSession(write: SdkSessionWrite, now = Date.now()): string {
   const instance = write.driverInstance ?? randomUUID();
   openDb()

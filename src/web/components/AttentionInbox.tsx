@@ -1024,7 +1024,7 @@ function InboxItem({
       );
     case "session_context":
       return (
-        <section className="inbox-item inbox-context">
+        <section className="inbox-item inbox-overflow">
           <InboxHead
             subject={subject}
             lead={<AgentDot agent={item.session.agent} />}

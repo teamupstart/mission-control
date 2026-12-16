@@ -331,15 +331,21 @@ exactly. A turn that failed for any reason, its size, capacity or another error,
 Taking the smaller figure off the last request counts the conversation in full or more, never less:
 a restore that sends no turn, or a daemon that stops between sending a request and that turn ending,
 can make a resume read high, never low enough to admit one past the window. A session whose start
-recorded no fixed part, as before this version, takes today's fixed part off instead.
+recorded no fixed part, as before this version, takes nothing off: today's fixed part may be
+larger than the one that request was sent with, so the whole request counts as conversation,
+which reads high rather than low. The size Mission Control reads is that request plus the
+response to it, which the next request carries too: Codex's reading includes it, and for agy and
+Claude Code the response's own output tokens are added.
 
 A conversation the transcript records no request for is empty only if it never had a turn
 answered. Mission Control marks a session the first time one of its turns is answered with usage.
 A resume of a marked session whose transcript cannot be found or read, or gives no size, has an
 unknown conversation, not an empty one, and does not resume: its message says so and says to end
 the run and launch it again, which starts a new conversation. Copilot is refused the same way,
-since dropping its connectors would not shrink the conversation. A session never answered, or one
-from before this version, still counts a missing record as empty.
+since dropping its connectors would not shrink the conversation. A refusal for size that also
+finds the conversation unreadable says both, since a smaller request alone would not let it
+resume. A session never answered, or one from before this version, still counts a missing record
+as empty.
 
 The three-bytes-a-token rate is the one Copilot's knowledge pack is budgeted in, measured at 3.02
 bytes a token against Claude's tokenizer on dense Markdown. A request fits when the whole of it,
@@ -410,7 +416,8 @@ names what is large and what to do each time. The explanation is drawn:
 
 - on the session's Board card, under a **Did not fit** label;
 - beside the conversation's message box;
-- in the inbox, as one [Did not fit](attention-and-alerts.md) row per session, replaced by each
+- in the inbox, as one [Did not fit](attention-and-alerts.md) row per session, Copilot's included
+  (its row opens the Copilot console), replaced by each
   refused turn and removed by the next turn that ends cleanly. A turn that fails for another
   reason, such as the provider being at capacity or any other provider error, shows nothing about
   the size and leaves it, on every harness.

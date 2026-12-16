@@ -302,7 +302,10 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
   const connectorsNotice = session?.connectorsNotice ?? null;
   const turnNotice = session?.contextNotice ?? null;
   const consoleNotices = [connectorsNotice, firstRun ? turnNotice : null].filter((notice): notice is SessionContextNotice => !!notice);
-  const chipNotice = connectorsNotice ?? turnNotice;
+  // One chip in the larger sizes, which draw both notices in full below the header. Peek draws
+  // neither, so it shows a chip for each: a refused turn is never hidden behind Connectors off.
+  const chipNotices = (effective.size === "peek" ? [connectorsNotice, turnNotice] : [connectorsNotice ?? turnNotice])
+    .filter((notice): notice is SessionContextNotice => !!notice);
   /** Put the caret in whichever box the body shows now; false while none is mounted. */
   const peek = effective.size === "peek";
   const lastReply = useLastReply(session?.id ?? null, completedAt, layout.open);
@@ -462,11 +465,11 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
             <span className={`copilot-chip${chip.fallback ? " copilot-chip-fallback" : ""}`}>{chip.text}</span>
           </Tooltip>
         )}
-        {chipNotice && (
-          <Tooltip label={chipNotice.message}>
-            <span className="copilot-chip copilot-chip-context">{CONTEXT_NOTICE_LABELS[chipNotice.kind]}</span>
+        {chipNotices.map((notice) => (
+          <Tooltip key={notice.kind} label={notice.message}>
+            <span className="copilot-chip copilot-chip-context">{CONTEXT_NOTICE_LABELS[notice.kind]}</span>
           </Tooltip>
-        )}
+        ))}
         {!effective.sheet && spend && (
           <Tooltip label="What Copilot has spent this run, of its cap"><span className="copilot-chip">{spend}</span></Tooltip>
         )}

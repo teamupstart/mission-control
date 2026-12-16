@@ -825,6 +825,43 @@ for (const harness of [
     assert.ok(errors.mock.calls.some((call) => call.arguments.some((arg) => /Sidekick did not start: its first request would not fit/.test(String(arg instanceof Error ? arg.message : arg)))),
       "the refusal names the same facts");
   });
+
+  test(`a ${harness.agent} restore whose launch fails puts the fixed part it lowered back, since it sent nothing`, async t => {
+    const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+    const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+    const base = capabilitiesFor(harness.agent).contextReport!.baseTokens;
+    const home = tempDir(`${harness.agent}-failed-restore-`);
+    const task = `${harness.agent}-failed-restore`;
+    const thread = `${harness.agent}-thread-failed`;
+    seedResidentRun(task, builtinResidentProfileId("sidekick"));
+    let failing = false;
+    const fake = harness.driver(async () => {
+      if (failing) throw new Error("the harness could not start");
+      return fakeHandle();
+    });
+    t.after(fake.restore);
+    t.mock.method(console, "error", () => {});
+    const registry = new Registry();
+    registry.upsertTask(mkTask({ id: task, kind: "resident", status: "running", agent: harness.agent }));
+    const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
+    await original.stopAll();
+    upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: thread, status: "suspended", turnInProgress: false });
+    // The last answered request was sent with a larger fixed part than this restore counts.
+    const earlier = base + 50_000;
+    recordSdkSessionContextFixed(session.id, earlier);
+    harness.record(home, thread, earlier + 1_000);
+    const previous = process.env[harness.env];
+    process.env[harness.env] = home;
+    t.after(() => { if (previous === undefined) delete process.env[harness.env]; else process.env[harness.env] = previous; });
+    failing = true;
+    const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+    t.after(() => restored.stopAll());
+    await restored.restore();
+    // Lowered before the launch, then put back when it failed: the transcript's last request is
+    // still the one the earlier figure was recorded for.
+    assert.equal(getSdkSession(session.id)?.contextFixedTokens, earlier);
+  });
 }
 
 test("a resident's measured native limit is persisted and replayed by a fresh supervisor", async t => {

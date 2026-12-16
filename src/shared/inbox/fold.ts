@@ -924,8 +924,9 @@ export function foldAttention(input: AttentionInput): AttentionFold {
 
   // (7b) Sessions whose last turn did not fit their model's context window. Before the backstop,
   // which would otherwise draw a resident paused for it as "Waiting on you" with no explanation.
-  // Newest refusal first; ties break on the session id.
-  for (const session of input.sessions
+  // Newest refusal first; ties break on the session id. From every live session, system residents
+  // included: a refused Copilot turn has a row too, which opens its console.
+  for (const session of reviewSessions
     .filter((s) => s.contextNotice?.kind === "turn_overflow" && !isSettling(s))
     .sort((a, b) => b.contextNotice!.at - a.contextNotice!.at || (a.id < b.id ? -1 : 1))) {
     const item: AttentionItem = {

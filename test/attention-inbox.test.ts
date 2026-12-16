@@ -486,6 +486,7 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
     "inbox-runbook",
     "inbox-parked",
     "inbox-launch-failure",
+    "inbox-overflow",
     "inbox-gate",
     "inbox-head",
     "inbox-spacer",

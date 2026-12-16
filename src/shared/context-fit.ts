@@ -75,6 +75,12 @@ export interface ContextFit {
    * read: its size is unknown, so `conversationTokens` (0) is not its size (`contextDecision`).
    */
   conversationUnread?: true;
+  /**
+   * The harness the request is for, by the name a message gives it, and whether its MCP
+   * configuration has `alwaysLoad` (`contextReport.alwaysLoad`). Absent on a fit built without
+   * one, whose messages speak of "the harness" and keep the `alwaysLoad` advice.
+   */
+  harness?: { name: string; alwaysLoad: boolean };
 }
 
 /** One MCP server whose tool definitions could not be sized, and how many tools it listed. */
@@ -213,11 +219,14 @@ export function estimateRequestFit(input: {
    * The fixed part that last request was sent with, as its start recorded it
    * (`SdkSessionRow.contextFixedTokens`): what to take off it for the conversation alone, since a
    * profile or native configuration may have changed what is sent before the conversation since.
-   * Absent for a start that recorded none, which takes this start's fixed part off instead.
+   * Absent for a start that recorded none: then nothing is taken off, and the whole last request
+   * counts as conversation.
    */
   resumedFixedTokens?: number | null;
   /** A resume whose conversation has answered turns but no readable record (`conversationUnread`). */
   resumedUnreadable?: boolean;
+  /** The harness the request is for (`ContextFit.harness`). */
+  harness?: { name: string; alwaysLoad: boolean };
   /**
    * Servers whose tools the harness listed, each with its known share (`toolNameTokens`):
    * these replace the per-server entry for that name, and a server not in `servers`, one the
@@ -237,12 +246,18 @@ export function estimateRequestFit(input: {
     window: defaultWindowForModel(input.model),
     fixedTokens,
     // That last request carried the fixed part too: what it held beyond it is the conversation.
-    conversationTokens: resumed === null ? 0 : Math.max(0, resumed - (input.resumedFixedTokens ?? fixedTokens)),
+    // With no record of the part it was sent with (a session from before it was kept), nothing is
+    // taken off: today's part may be larger than that request's, and taking it off would count a
+    // long conversation as none. The whole request then counts as conversation, which reads high.
+    conversationTokens: resumed === null ? 0
+      : input.resumedFixedTokens == null ? resumed
+        : Math.max(0, resumed - input.resumedFixedTokens),
     connectors: unique.filter((name) => name !== input.missionServer).map((name) => ({ name, tokens: shareOf(name) }))
       .sort((a, b) => b.tokens - a.tokens || a.name.localeCompare(b.name)),
     instructionsTokens,
     pendingConnectors: [],
     ...(input.resumedUnreadable && resumed === null ? { conversationUnread: true as const } : {}),
+    ...(input.harness ? { harness: input.harness } : {}),
   };
 }
 
@@ -324,13 +339,18 @@ function unmeasuredClause(fit: ContextFit, request: string): string {
     return `It resumes a conversation that has answered turns, but the harness's transcript of it could not be found or read, so Mission Control could not tell how large the conversation is, nor check that resuming it fits in ${window}.`;
   }
   if (fit.statusUnread) {
-    return `Claude Code did not report its MCP servers' status when it measured ${request}, so Mission Control could not tell whether any were still connecting, with their tools left out, and could not check that it fits in ${window}.`;
+    return `${harnessName(fit)} did not report its MCP servers' status when it measured ${request}, so Mission Control could not tell whether any were still connecting, with their tools left out, and could not check that it fits in ${window}.`;
   }
   if (onlyConnecting(fit)) {
     const servers = unresolvedConnectors(fit);
-    return `${unmeasuredServers(fit)} ${servers.length === 1 ? "was" : "were"} still connecting when Claude Code measured ${request}, so Mission Control could not check that it fits in ${window}: ${servers.length === 1 ? "its tools were" : "their tools were"} not counted.`;
+    return `${unmeasuredServers(fit)} ${servers.length === 1 ? "was" : "were"} still connecting when ${harnessName(fit)} measured ${request}, so Mission Control could not check that it fits in ${window}: ${servers.length === 1 ? "its tools were" : "their tools were"} not counted.`;
   }
-  return `Claude Code did not report the size of ${request}, so Mission Control could not check that it fits in ${window}: the tool definitions of its MCP servers besides Mission Control's, ${unmeasuredServers(fit)}, cannot be sized without it.`;
+  return `${harnessName(fit)} did not report the size of ${request}, so Mission Control could not check that it fits in ${window}: the tool definitions of its MCP servers besides Mission Control's, ${unmeasuredServers(fit)}, cannot be sized without it.`;
+}
+
+/** The harness a message names: the fit's, or "The harness" for a fit built without one. */
+function harnessName(fit: ContextFit): string {
+  return fit.harness?.name ?? "The harness";
 }
 
 /** The fix for an `unmeasured` start. */
@@ -339,7 +359,7 @@ function unmeasuredFix(fit: ContextFit, place: ContextFixPlace): string {
   if (fit.conversationUnread) return `End this run and ${place.relaunch} to start a new conversation.`;
   if (fit.statusUnread) return `${place.relaunch[0]!.toUpperCase()}${place.relaunch.slice(1)}, or ${pin}.`;
   if (onlyConnecting(fit)) return `${place.relaunch[0]!.toUpperCase()}${place.relaunch.slice(1)} once they have connected, or ${pin}.`;
-  return `Update Claude Code so it reports the size of its request, or ${pin}, then ${place.relaunch}.`;
+  return `Update ${fit.harness?.name ?? "the harness"} so it reports the size of its request, or ${pin}, then ${place.relaunch}.`;
 }
 
 /**
@@ -367,7 +387,9 @@ export function contextFixSentence(fit: ContextFit, where: ContextFixWhere, conn
     const pick = where.mcpCard
       ? `Under ${where.mcpCard}, choose Pinned at launch and select only the servers it needs`
       : "Remove the servers it does not need from its harness's MCP configuration";
-    return `${pick}, or turn off alwaysLoad in those servers' own configuration so their tools load on demand, then ${where.relaunch}.`;
+    // Only a harness whose configuration has the setting is told to change it.
+  const alwaysLoad = fit.harness?.alwaysLoad === false ? "" : ", or turn off alwaysLoad in those servers' own configuration so their tools load on demand";
+  return `${pick}${alwaysLoad}, then ${where.relaunch}.`;
   }
   if (fit.instructionsTokens !== null && fit.instructionsTokens * 2 >= fit.fixedTokens) {
     return `Shorten the profile or run instructions, then ${where.relaunch}.`;
@@ -421,7 +443,16 @@ export function connectorsDroppedMessage(fit: ContextFit, place: ContextFixPlace
 
 /** The reason an ordinary resident did not start, or a system resident that does not fit even alone. */
 export function launchRefusedMessage(fit: ContextFit, place: ContextFixPlace): string {
-  return `${place.name} did not start: its first request would not fit in the context window (${contextSizeClause(fit)}). ${contextCauseSentence(fit)}${pendingSentence(fit)} ${contextFixSentence(fit, place)}`;
+  return `${place.name} did not start: its first request would not fit in the context window (${contextSizeClause(fit)}). ${contextCauseSentence(fit)}${pendingSentence(fit)} ${contextFixSentence(fit, place)}${unreadConversationSentence(fit, place)}`;
+}
+
+/**
+ * For a refusal whose resumed conversation also could not be read: shrinking the request is not
+ * enough, since the conversation's size is unknown too, so the way past both is a new one.
+ */
+function unreadConversationSentence(fit: ContextFit, place: ContextFixPlace): string {
+  if (!fit.conversationUnread) return "";
+  return ` Its conversation's size is unknown too, since the harness's transcript of it could not be found or read, so a smaller request alone will not let it resume: end this run and ${place.relaunch} to start a new conversation.`;
 }
 
 /** What the provider said about a refused request, when its error carried figures. */
@@ -465,7 +496,10 @@ export function turnOverflowMessage(input: {
   /** Where the operator fixes it, when the session is a resident's. */
   place?: ContextFixWhere | null;
 }): string {
-  const { fit, figures } = input;
+  const { figures } = input;
+  // A measurement that said the request fit describes an earlier request than the one refused:
+  // without the provider's figures it would put the wrong size and the wrong cause on this one.
+  const fit = input.fit && !(contextFits(input.fit) && !figures) ? input.fit : null;
   const where = input.place ?? SESSION_FIX;
   const name = modelLabel(fit?.model ?? input.model) ?? "the model";
   const sizes = figures

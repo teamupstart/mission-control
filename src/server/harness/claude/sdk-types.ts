@@ -331,6 +331,8 @@ export interface ClaudeSdkDeps {
   residentMcpSettleMs?: number;
   /** How long the start preflight waits for servers still connecting before it measures. */
   contextPreflightSettleMs?: number;
+  /** How long one context-breakdown read may take before it is retried, then estimated. */
+  contextUsageReadMs?: number;
   /**
    * How long a resident start that is about to be refused waits for its process to report how its
    * start went, so a late authentication failure is named instead of a server. Production uses the

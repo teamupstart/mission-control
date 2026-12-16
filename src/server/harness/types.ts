@@ -53,6 +53,13 @@ export interface RuntimeMetaRead {
   modelId: string | null;
   /** Tokens occupying the context window (input + cache), excludes output. */
   contextTokens: number | null;
+  /**
+   * The newest response's own output tokens, which the conversation's next request carries
+   * beside `contextTokens`: a resume reckons from both (`resumedRequestSize`). Absent where the
+   * harness reports none, and where `contextTokens` already includes it (Codex's
+   * `last_token_usage.total_tokens`).
+   */
+  responseTokens?: number;
   contextWindow: number | null;
   /** 0-100, rounded; null when tokens/window couldn't be determined. */
   contextPct: number | null;

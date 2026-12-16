@@ -765,11 +765,14 @@ interface HarnessCapabilitiesBase {
    *   definitions before a tool is used: Codex lists each server's name, and agy reaches every MCP
    *   tool through its one `call_mcp_tool` tool.
    *
+   * `alwaysLoad`: whether the harness's MCP configuration has an `alwaysLoad` setting that sends a
+   * server's tools on every request, so the fix a message gives may say to turn it off.
+   *
    * Null for a harness that runs no resident.
    */
   contextReport:
-    | { source: "harness"; mechanism: "sdk-context-usage"; baseTokens: number; perServerTokens: number }
-    | { source: "estimate"; baseTokens: number; perServerTokens: number }
+    | { source: "harness"; mechanism: "sdk-context-usage"; baseTokens: number; perServerTokens: number; alwaysLoad: boolean }
+    | { source: "estimate"; baseTokens: number; perServerTokens: number; alwaysLoad: boolean }
     | null;
   /** Matches this entry's key in `HARNESS_CAPABILITIES`. */
   id: AgentType;
@@ -956,7 +959,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // Its fallback base: Claude Code 2.1.346's own breakdown of a resident's preset system prompt
     // with every built-in tool and its bundled skills, about 13,000 tokens (3,200 with tool search
     // alone, as Copilot launches).
-    contextReport: { source: "harness", mechanism: "sdk-context-usage", baseTokens: 13_000, perServerTokens: 100 },
+    contextReport: { source: "harness", mechanism: "sdk-context-usage", baseTokens: 13_000, perServerTokens: 100, alwaysLoad: true },
     mcp: { cli: "claude", scope: "user", envFlag: "-e", serverName: "mission-control", migration: { kind: "jsonc", homeFile: ".claude.json", key: "mcpServers" } },
     missionTools: { mechanism: "mcp-client", scope: "launch" },
     effort: {
@@ -1178,7 +1181,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // Codex sends each MCP server's name up front and loads a tool's definition when it is used.
     // Its base: the first-turn input of 15 local Codex rollouts, fitted against the size of their
     // messages, comes to about 8,000 tokens before any message.
-    contextReport: { source: "estimate", baseTokens: 8_000, perServerTokens: 100 },
+    contextReport: { source: "estimate", baseTokens: 8_000, perServerTokens: 100, alwaysLoad: false },
     // `codex mcp add <name> --env K=V -- <cmd>`: a different CLI and a different config
     // file from Claude's, which is what `cli` and `envFlag` carry. `scope: null` is the
     // real difference - Codex writes one registration and has no `-s user|project` to
@@ -1424,7 +1427,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     systemResidentSandbox: null,
     // agy reaches MCP tools through its own `call_mcp_tool` (spike answer 19). Its base: the first
     // turn of the recorded agy 1.5.28 probe, a one-line prompt, used about 17,500 input tokens.
-    contextReport: { source: "estimate", baseTokens: 17_500, perServerTokens: 100 },
+    contextReport: { source: "estimate", baseTokens: 17_500, perServerTokens: 100, alwaysLoad: false },
     // SDK only (D5, D12): `geminiSdk` (`HARNESSES.gemini.sdk`), the Agent Client Protocol over
     // stdio. A saved `terminal` runtime choice is read as `sdk` (`resolveSessionRuntime`).
     runtimes: ["sdk"],

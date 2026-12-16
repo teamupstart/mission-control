@@ -678,3 +678,15 @@ test("Did not start rows are listed while the inbox dismissals are unknown, and 
   const rules = foldWhileDismissalsUnknown(undefined, [], undefined, { inboxRules: true, launchFailureTasks: tasks });
   assert.deepEqual(rules.items.map((item) => item.kind), ["launch_failure"]);
 });
+
+test("a refused Copilot turn has its own Did not fit row, though the fleet rows leave system residents out", () => {
+  const copilot = mkSession({
+    id: "s-copilot", name: "Copilot", state: "idle",
+    contextNotice: { kind: "turn_overflow", message: "This turn stopped: the request was too long.", at: 4 },
+  });
+  // The App's fleet sessions omit system residents; its live lookup keeps them.
+  const fold = foldAttention(base({ sessions: [], reviewSessions: [copilot] }));
+  assert.deepEqual(fold.items.map((item) => item.kind), ["session_context"]);
+  assert.equal(fold.items[0]!.kind === "session_context" && fold.items[0]!.session.id, "s-copilot");
+  assert.equal(fold.total, 1);
+});

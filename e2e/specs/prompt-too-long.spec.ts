@@ -97,7 +97,7 @@ test("every turn refused as too long is explained in plain words on the card, in
   await expect(row).toHaveCount(1);
   await row.click();
   const pane = inbox.getByRole("region", { name: "Selected item" });
-  await expect(pane.locator(".inbox-context .inbox-line")).toHaveText(PLAIN);
+  await expect(pane.locator(".inbox-overflow .inbox-line")).toHaveText(PLAIN);
   await expect(pane.getByRole("button", { name: "Open session" })).toBeVisible();
   await capture(inbox, "03-inbox-row");
 });

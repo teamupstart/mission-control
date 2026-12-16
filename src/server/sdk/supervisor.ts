@@ -98,6 +98,7 @@ import {
   upsertSdkSession,
   recordSdkSessionContextFixed,
   lowerSdkSessionContextFixed,
+  restoreSdkSessionContextFixed,
   type SdkSessionRow,
   type SdkSessionStatus,
 } from "./store.ts";
@@ -191,7 +192,10 @@ function resumedRequestSize(row: SdkSessionRow): { tokens: number | null; unread
     const path = transcript?.locateByConversation?.({
       agent: row.agent, id: row.id, cwd: row.cwd, agentSessionId: row.agentSessionId, startedAt: row.createdAt, transcriptPath: null,
     });
-    return known(path ? transcript!.passiveRead(path).meta?.contextTokens ?? null : null);
+    const meta = path ? transcript!.passiveRead(path).meta : null;
+    // What that request held, and the response to it, which the next request carries too.
+    const held = meta?.contextTokens ?? null;
+    return known(held === null ? null : held + (meta?.responseTokens ?? 0));
   } catch (error) {
     console.warn(`[sdk] could not read the resumed conversation's size for ${row.id}:`, error);
     return known(null);
@@ -1788,15 +1792,6 @@ export class SdkSupervisor {
   }
 
   /**
-   * Best-effort durable mirror of the driver's turn lifecycle.
-   *
-   * A write failure after delivery cannot change an already-acknowledged turn into a
-   * rejection: the caller would reasonably retry text the harness already accepted.
-   * Pre-delivery reservation is deliberately stricter and writes directly in `send`, before
-   * the driver is invoked. Lifecycle events and rejected-send rollback use this best-effort
-   * mirror, preferring an extra recovery prompt over silently losing accepted work.
-   */
-  /**
    * Record the fixed part this start counted, exactly, once a turn it sent has been answered: from
    * then on the transcript's last request is one sent with it, which the next resume's preflight
    * takes off. Only a turn that ended cleanly with usage proves that; one refused for its size or
@@ -1809,10 +1804,25 @@ export class SdkSupervisor {
     if (!this.pendingContextFixed.has(id)) return;
     if (failure || usage === null || usage === undefined) return;
     const tokens = handle.contextFixedTokens ?? this.pendingContextFixed.get(id);
-    this.pendingContextFixed.delete(id);
-    if (tokens !== undefined) recordSdkSessionContextFixed(id, tokens);
+    // An auxiliary write: a failure is logged and left pending for the next clean turn, never
+    // allowed to end the event pump (and the session) before the registry hears this turn ended.
+    try {
+      if (tokens !== undefined) recordSdkSessionContextFixed(id, tokens);
+      this.pendingContextFixed.delete(id);
+    } catch (error) {
+      console.warn(`[sdk] could not record the context preflight's fixed part for ${id}:`, error);
+    }
   }
 
+  /**
+   * Best-effort durable mirror of the driver's turn lifecycle.
+   *
+   * A write failure after delivery cannot change an already-acknowledged turn into a
+   * rejection: the caller would reasonably retry text the harness already accepted.
+   * Pre-delivery reservation is deliberately stricter and writes directly in `send`, before
+   * the driver is invoked. Lifecycle events and rejected-send rollback use this best-effort
+   * mirror, preferring an extra recovery prompt over silently losing accepted work.
+   */
   private recordTurnInProgress(id: string, turnInProgress: boolean): void {
     try {
       setSdkSessionTurnInProgress(id, turnInProgress);
@@ -2126,8 +2136,10 @@ export class SdkSupervisor {
         resumedUnreadable: resumedSize.unreadable,
       });
       if (estimated.kind === "refuse") throw new Error(estimated.message);
-      // Before the driver can send anything on the resumed conversation.
+      // Before the driver can send anything on the resumed conversation. Put back if the launch
+      // fails, which sends nothing: the earlier figure still describes the last request.
       if (estimated.fixedTokens !== undefined) lowerSdkSessionContextFixed(row.id, estimated.fixedTokens);
+      const restoreFixed = () => { if (estimated.fixedTokens !== undefined) restoreSdkSessionContextFixed(row.id, row.contextFixedTokens ?? null); };
       const restoredMcp = estimated.kind === "mission-only" ? estimated.residentMcp : snapshotMcp;
       const restoredNotice = estimated.kind === "mission-only" ? estimated.notice : undefined;
       const handle = await spec.launch({
@@ -2193,6 +2205,9 @@ export class SdkSupervisor {
         // trace its first launch started rather than opening a second one.
         traceContext: sessionTraceContext(row.id),
         workUnitId,
+      }).catch((error: unknown) => {
+        restoreFixed();
+        throw error;
       });
       launched = handle;
       // A signal can arrive while a provider handshake is in flight. The handle is now ours,

@@ -6,7 +6,7 @@ Deliver the **Option B: Shared Screen-Zone Map + Native Setting Rows** controls 
 
 ## 2. Entry Criteria and Direct Dependencies
 
-- **Governing revision**: **Revision 16** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 15 under Intent Version 3), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
+- **Governing revision**: **Revision 17** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 16 under Intent Version 3), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
 - **Direct prerequisites**: Phase 1 merged (`phase-1-contracts-persistence-and-api.md`).
 - **Repository scope**: `mission-control` only.
 
@@ -121,5 +121,5 @@ Phase 3 may rely on and must not break:
 
 - **Initial audit (Rev 2)**: Confirmed Phase 2 relies exclusively on Phase 1's exported contracts and isolates its CSS to `.vsm-*` rules.
 - **Rev 3-10 audits**: Committed Option B visual reference, aligned away-alert copy, browser effective labels/map chips/accessible summary, authenticated `PUT /api/feature-flags` test producer, and failed-save keyboard Retry/Dismiss recovery.
-- **Rev 11-15 audits (Repair Rounds 6-10)**: Aligned governing revision and Scenario C1-C8 handoff through Revision 15 under Intent Version 3.
-- **Rev 16 audit (Repair Round 10 final polish)**: Aligned governing revision to Revision 16 under Intent Version 3.
+- **Rev 11-16 audits (Repair Rounds 6-10)**: Aligned governing revision and Scenario C1-C8 handoff through Revision 16 under Intent Version 3.
+- **Rev 17 audit (Repair Round 11)**: Aligned governing revision to Revision 17 under Intent Version 3.

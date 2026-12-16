@@ -12,6 +12,12 @@ import type { WhatsNewCard } from "@shared/whats-new.ts";
 // One entry per approved announcement, in display order. Never change or reuse an id.
 export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
   {
+    id: "daemon-timed-live-runs",
+    introducedIn: "2.7.0",
+    title: "Run for a set time, then finish safely",
+    body: "Set MISSION_LIVE_DURATION=1h30m when starting the daemon to limit how long it starts new work. At expiry, active work finishes before shutdown, queued work waits for the next startup, and work waiting for your input can keep the run open; leave the variable unset for an unbounded run.",
+  },
+  {
     id: "voice-conversation-lets-talk",
     introducedIn: "2.6.0",
     featureFlag: VOICE_CONVERSATION_FLAG,

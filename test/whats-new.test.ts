@@ -31,6 +31,20 @@ test("shipped cards have unique ids, valid release and flag references, and boun
   }
 });
 
+test("the timed live run card waits for its shipping release and needs no feature flag or Settings shortcut", () => {
+  const card = WHATS_NEW_CARDS.find(c => c.id === "daemon-timed-live-runs");
+  assert.ok(card);
+  assert.equal(card.introducedIn, "2.7.0");
+  assert.equal(card.featureFlag, undefined, "timed runs are opted into through the daemon environment");
+  assert.equal(card.action, undefined, "no dashboard setting configures the startup duration");
+  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), true);
+  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.6.0").includes(card));
+  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.6.1").includes(card));
+  assert.ok(releasedCards(WHATS_NEW_CARDS, "2.7.0").includes(card));
+  assert.match(card.body, /MISSION_LIVE_DURATION=1h30m/);
+  assert.match(card.body, /waiting for your input can keep the run open/);
+});
+
 test("the 2.6.0 let’s talk card follows the default-off conversation preview, Enable all and individual overrides", () => {
   const card = releasedCards(WHATS_NEW_CARDS, "2.6.0").find(c => c.id === "voice-conversation-lets-talk");
   assert.ok(card);

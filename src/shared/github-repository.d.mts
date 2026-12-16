@@ -25,10 +25,19 @@ export const REMOTE_CONFIG_ARGS: readonly string[];
 export function parseGitHubRemoteUrl(url: string): GitHubRepositoryIdentity | null;
 
 /**
- * The GitHub repository `text` names (`owner/name`, a GitHub URL or a clone address), or null
- * for anything else. See the module for the forms. The same shape `parseGitHubRemoteUrl` returns.
+ * A GitHub repository named by a person: `owner/name`, a GitHub URL or a clone address.
+ *
+ * `name`, not `GitHubRepositoryIdentity`'s `repo`: this is the shape the first-dispatch plan's
+ * cross-phase contract fixes for every surface that parses through it. Where it meets a
+ * configured remote, convert explicitly rather than spreading one into the other.
  */
-export function parseGitHubRepositoryReference(text: string): GitHubRepositoryIdentity | null;
+export interface GitHubRepositoryReference {
+  owner: string;
+  name: string;
+}
+
+/** The GitHub repository `text` names, or null for anything else. See the module for the forms. */
+export function parseGitHubRepositoryReference(text: string): GitHubRepositoryReference | null;
 
 export function parseRemoteConfig(stdout: string): CheckoutRemote[];
 

@@ -12,6 +12,7 @@ import {
   followInboxFocused,
   inboxAvailable,
   inboxJump,
+  inboxRetro,
   inboxToList,
   refreshInboxChords,
   renderInbox,
@@ -44,6 +45,7 @@ import {
   summonLauncher,
   toggleLauncher,
 } from "./launcher.ts";
+import { RETRO_COMMAND, RETRO_FLAG_OFF, RETRO_UNAVAILABLE } from "./retro-command.ts";
 import { noticeText, type Notice } from "./notices.ts";
 import { ADDED_COMMAND, resetBands, showDetails } from "./launch-band.ts";
 import { trustToasts } from "./trust-notice.ts";
@@ -371,6 +373,24 @@ async function saved(write: Promise<unknown>, text: string): Promise<{ text: str
   }
 }
 
+/**
+ * `/mission-retro`: the retro for the worker the pane follows, or a picker when none is followed. The
+ * flag is read fresh from a registration. A refusal says why in a toast and changes nothing, so the
+ * conversation gets no line from it either way; the result is a line on the task's row.
+ */
+async function retroCommand($: EngineInterface): Promise<{ text?: string; exitCode?: number }> {
+  const register = registerNow;
+  if (!register || !inboxAvailable()) return { text: RETRO_UNAVAILABLE, exitCode: 1 };
+  const answer = await register();
+  if (answer.kind !== "ok") return toastRefusal($, answer.kind === "off" ? RETRO_FLAG_OFF : registrationFailedLine(answer));
+  if (answer.value.keyboardShortcuts !== true) return toastRefusal($, RETRO_FLAG_OFF);
+  // The result is drawn on the pane, so it is shown first; the keyboard stays where it is for a followed worker.
+  await showInbox($);
+  const outcome = await inboxRetro($);
+  if (!outcome) return { text: RETRO_UNAVAILABLE, exitCode: 1 };
+  return outcome.kind === "refused" ? toastRefusal($, outcome.text) : {};
+}
+
 /** `/mission-dispatch`: the launcher at any point in the session (`launcher-command.ts`). */
 async function dispatchCommand($: EngineInterface, args: string, requireLauncherFlag = true): Promise<{ text?: string; exitCode?: number }> {
   const command = parseLauncherCommand(args);
@@ -402,6 +422,7 @@ export function register(on: On, options: PluginOptions): void {
     await $.command.register(LAUNCHER_COMMAND);
     await $.command.register(CONTROL_DISPATCH_COMMAND);
     await $.command.register(ADDED_COMMAND);
+    await $.command.register(RETRO_COMMAND);
     // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
     freshStart = true;
     resetRunGate();
@@ -477,6 +498,7 @@ export function register(on: On, options: PluginOptions): void {
 
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
   on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherLive() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
+  on("command.run", { command: RETRO_COMMAND.name }, async ($) => retroCommand($));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
 
   on("turn.complete", async ($, e, next) => {

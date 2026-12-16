@@ -245,9 +245,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Backlog delete source closure adds GET /api/tasks/:id/source-close,
   // POST /api/tasks/:id/delete-with-source-close, and DELETE /api/tasks/:id/source-close, which
   // answer 404 with `backlog-delete-close-source` off.
-  const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
+  // POST /api/whats-new/:id/ack refuses unknown cards; POST /api/whats-new/ack validates batch ids.
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
-  assert.equal(others.length, 619);
+  const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
+  assert.equal(others.length, 620);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -261,8 +262,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // instead of 404, beside the two offer routes it adds.
   // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
+  // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "65b46e84e696dcae7ecca7ba1183f40e1c2a248707ca70e2e338ffa578fd34b2");
+    "09c0f36367ad03efb066651cd7dbf77357e29dfa94149bbd808b278f8e901198");
 });
 
 function sourceFiles(dir: string): string[] {

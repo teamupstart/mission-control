@@ -42,6 +42,83 @@ export function parseGitHubRemoteUrl(url) {
   return { owner, repo };
 }
 
+// GitHub's naming rules, as far as a reference can be judged without asking GitHub. An owner
+// (user or organization) is letters, digits and hyphens, never starting or ending with a
+// hyphen, at most 39 characters; managed enterprise users add an `_<shortcode>` suffix, so an
+// underscore is allowed after the first character. A repository name is letters, digits, `.`,
+// `-` and `_`, at most 100 characters, and never `.` or `..` (a later phase turns it into a
+// folder name).
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9_])?$/;
+const NAME = /^[A-Za-z0-9._-]{1,100}$/;
+const GITHUB_HOSTS = new Set(["github.com", "www.github.com"]);
+
+/** `{ owner, name }` when both parts follow GitHub's rules, else null. */
+function repositoryReference(owner, rawName) {
+  const name = rawName.replace(/\.git$/i, "");
+  if (!OWNER.test(owner) || !NAME.test(name) || name === "." || name === "..") return null;
+  return { owner, name };
+}
+
+/**
+ * The GitHub repository a person typed or pasted, as `{ owner, name }`, or null.
+ *
+ * The one parser every surface that takes a repository by name goes through: the Dispatch Repo
+ * field's note now, and the clone service, the first-run card, the GitHub picker and
+ * `mctl clone` after it. Browser-safe and pure, so the note the form shows and the refusal the
+ * daemon gives cannot disagree about what counts.
+ *
+ * Accepts, after trimming:
+ * - `owner/name`, with an optional trailing `.git` or `/`;
+ * - `github.com/owner/name` and `https://github.com/owner/name` (also `http:`, `www.`), where
+ *   only the first two path segments count, so a copied `/tree/main/src` or `/pull/12` URL
+ *   names its repository; a query or fragment is ignored;
+ * - the clone forms `parseGitHubRemoteUrl` reads: `git@github.com:owner/name.git`,
+ *   `ssh://git@github.com/owner/name`, `git://github.com/owner/name`.
+ *
+ * Refuses, before anything could reach the network: any other host (GitLab, an Enterprise
+ * server), a URL carrying credentials (an `https` user or password, or an ssh user other than
+ * `git`), a local path (leading `/`, `~` or `.`), anything with whitespace or a backslash, and
+ * names outside GitHub's character rules. It never says whether the repository exists.
+ */
+export function parseGitHubRepositoryReference(text) {
+  if (typeof text !== "string") return null;
+  const value = text.trim();
+  if (!value || /[\s\\]/.test(value) || /^[/~.]/.test(value)) return null;
+
+  // `owner/name`: exactly two segments, no host, no scheme.
+  const bare = /^([^/:@]+)\/([^/:@]+?)\/?$/.exec(value);
+  if (bare) return repositoryReference(bare[1], bare[2]);
+
+  // scp-style clone address. Only gh's and GitHub's own `git@` user is allowed: anything else
+  // before the `@` is a credential.
+  const scp = /^(?:([^@/:]+)@)?github\.com:/i.exec(value);
+  if (scp) {
+    if (scp[1] !== undefined && scp[1] !== "git") return null;
+    const remote = parseGitHubRemoteUrl(value);
+    return remote ? repositoryReference(remote.owner, remote.repo) : null;
+  }
+
+  // A browser address without its scheme, as a copied link or a hand-typed one often is.
+  const withScheme = /^[a-z][\w+.-]*:\/\//i.test(value) ? value : `https://${value}`;
+  let url;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  if (!GITHUB_HOSTS.has(url.hostname.toLowerCase())) return null;
+  if (url.protocol === "https:" || url.protocol === "http:") {
+    if (url.username || url.password || url.port) return null;
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (parts.length < 2) return null;
+    return repositoryReference(parts[0], parts[1]);
+  }
+  if (url.password || (url.username && url.username !== "git")) return null;
+  if (url.hostname.toLowerCase() !== "github.com") return null;
+  const remote = parseGitHubRemoteUrl(value);
+  return remote ? repositoryReference(remote.owner, remote.repo) : null;
+}
+
 /** `url` after git's `insteadOf` rewriting: the longest matching prefix wins, as in git. */
 function rewriteUrl(url, rewrites) {
   let best = null;

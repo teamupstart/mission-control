@@ -84,8 +84,8 @@ seeded default included. **Restore defaults** adds back only seeded directories 
 and leaves your own rows alone. Each row reports a missing, non-directory, unreadable, or unsafe
 path instead of silently omitting it. **Rescan now** waits for a fresh scan so a newly cloned
 repository appears immediately; Dispatch keeps offering the previous list until that scan lands. Every accepted change re-reads the machine, so the row follows the edit
-without a separate **Re-check**. While `MISSION_WORKSPACE_DIRS` is set, the editor names the
-override and keeps the saved list read-only. Indexing offers a checkout to pickers; it grants
+without a separate **Re-check**. While `MISSION_WORKSPACE_DIRS` is set, the editor names the override and says to add a directory to it,
+and keeps the saved list read-only. Indexing offers a checkout to pickers; it grants
 nothing, and Trust stays separate.
 
 An install that existed before [Trusted folders](configuration.md#trusted-folders) became the
@@ -201,7 +201,9 @@ links to the provider's own Settings instead of offering a button that must fail
 only provider installer, ai-conductor's, is temporarily unavailable along with its row.
 
 Mission Control also puts a dismissible reminder above the dashboard on first launch, or when
-a required Setup row becomes missing or needs setup. **Open Setup** links directly to this panel.
+a required Setup row becomes missing or needs setup. **Open Setup** opens this panel at the first
+required row that needs attention, selecting its family and highlighting the row, or at the panel
+itself when no row does.
 Dismissal is stored on this machine. A repaired row retires its acknowledgement, so the reminder
 returns if that required capability later regresses. An inconclusive **Unknown** result does not
 raise the reminder. A dismissal is bound to the required rows in the checks result it came from;

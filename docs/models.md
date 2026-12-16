@@ -53,14 +53,15 @@ Codex instead. Turning the flag off keeps every saved Gemini choice: each one is
 the next rung down runs until the flag comes back on.
 
 **Factory Droid is not a background-job provider.** A tool-free boundary has not been established,
-so it is not offered in Settings > Models and no job launches it. A local isolation probe of Droid
-CLI 1.35.0 used a fresh private HOME and empty non-repository working directory with
-`--require-folder-trust`; model-specific tool discovery still reported `ToolSearch`, `Script`, and
-`Execute` as allowed. The CLI rejects an empty `--only-tools` list. This does not establish a zero-tool
-effective set or prove attempted invocation is refused. Do not register or enable this provider until
-a pinned real-CLI validation establishes those properties, including its hooks, skills, plugins,
-project configuration, MCP children, and credential boundary. The CLI probe was local, not on the
-named ec2-ssm environment; that host's verification remains outstanding. See [Factory Droid readiness](feature-flags.md#factory-droid-readiness-preview) and issue #2398.
+so it is not offered in Settings > Models and no job launches it. An EC2-SSM host probe of Droid CLI
+1.35.0 ran with a fresh private HOME and empty non-repository working directory on Ubuntu 22.04
+x86_64, using `--require-folder-trust`. The CLI reported that the untrusted folder's own hooks, MCP
+servers, skills, droids, and AGENTS.md were not loaded, but model-specific tool discovery still
+reported `ToolSearch`, `Script`, and `Execute` as allowed; the CLI also rejects an empty
+`--only-tools` list. No tool invocation was attempted, so the probe does not establish a zero-tool
+effective set or prove invocation refusal, nor does it test credential inheritance for tool or MCP
+children. Do not register or enable this provider until pinned real-CLI validation establishes those
+properties and the relevant project-configuration boundary. See [Factory Droid readiness](feature-flags.md#factory-droid-readiness-preview) and issue #2398.
 
 Every app-owned row starts on *Inherit*. Any job can leave that and choose for itself, so naming a
 task can run on Claude while compacting Workflow context runs on Codex. A job's own choice wins;

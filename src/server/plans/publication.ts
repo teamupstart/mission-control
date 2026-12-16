@@ -25,7 +25,7 @@ export const finalBundleDecision: PlanDecision = {
   id: PLAN_APPROVAL_DECISION,
   question: "Approve this complete, exact plan bundle for publication?",
   options: [{ id: PLAN_APPROVAL_OPTION, label: "Approve final bundle" }, { id: "revise", label: "Needs revision" }],
-  multiSelect: false, allowOther: false,
+  multiSelect: false, allowOther: true,
 };
 
 /** The task a final-bundle review belongs to, or a refusal when it cannot carry a standing approval. */

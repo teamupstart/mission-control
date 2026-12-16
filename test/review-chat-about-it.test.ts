@@ -164,7 +164,7 @@ test("Chat about it sits with the options, above the Other box rather than below
   const other = html.indexOf('class="decision-other"');
   assert.ok(lastOption > 0 && chat > lastOption, "Chat about it follows the agent's options");
   assert.ok(other > chat, "the text box comes after every choice in the group");
-  assert.match(html, /placeholder="Other answer, or add context…"/);
+  assert.match(html, /placeholder="Type your own answer directly, or pick an option above…"/);
 });
 
 test("text typed beside Chat about it reaches the agent as context, under the move", () => {

@@ -655,7 +655,7 @@ server.registerTool(
             allowOther: z
               .boolean()
               .optional()
-              .describe("Adds a free-text 'Other' field for an answer outside the options"),
+              .describe("Deprecated compatibility field. Every decision always permits a direct free-form answer."),
           }),
         )
         .max(PLAN_DECISION_LIMITS.decisions)

@@ -1,4 +1,4 @@
-import { InboxClaim, InboxPin, STANDING_LABEL } from "./voice-form-inbox.ts";
+import { InboxClaim, InboxPin, inboxFieldsReady, STANDING_LABEL } from "./voice-form-inbox.ts";
 import { z } from "zod";
 import { MAX_INBOX_FIELDS, VoiceFormSnapshotSchema, type VoiceFormPatch, type VoiceFormSnapshot } from "./voice-form-fill.ts";
 import { canonicalJson } from "./shaping.ts";
@@ -26,6 +26,7 @@ interface Target {
   keywords: readonly string[];
   fields: Record<string, { type: "enum" | "text" | "multi"; label: string; required: boolean }>;
   acceptsFields?(fields: VoiceFormSnapshot["fields"]): boolean;
+  fieldsReady?(fields: VoiceFormSnapshot["fields"]): boolean;
   actions: readonly string[];
   defaultActionId?: string;
   reservedActionLabels?: readonly string[];
@@ -75,7 +76,8 @@ export const inboxForm = {
   acceptsAction: (action: VoiceFormAction) => !action.operation &&
     (action.label === "Send answer" || /^Submit(?: & chat \(\d+\))?$/.test(action.label)),
   acceptsFields: fields => fields.every(f => f.type === "text"
-    ? f.id === "answer" || /^(other|note)\./.test(f.id) : f.id.startsWith("choice.")),
+    ? f.id === "answer" || f.id.startsWith("other.") : f.id.startsWith("choice.")),
+  fieldsReady: inboxFieldsReady,
   acceptsClaimBinding: binding => InboxClaim.safeParse(binding).success,
 } as const satisfies Target;
 
@@ -165,6 +167,12 @@ export function formRegistry(targets: readonly Target[]) {
       return !!target && !target.navigation && (binding === undefined || binding.target === target.id) &&
         (target.acceptsClaimBinding?.(binding) ?? binding === undefined);
     },
+    fieldsReady(snapshot: VoiceFormSnapshot) {
+      const target = forms.get(snapshot.formId);
+      if (target?.fieldsReady) return target.fieldsReady(snapshot.fields);
+      return snapshot.fields.every(field =>
+        !field.required || (typeof field.value === "string" ? !!field.value.trim() : !!field.value?.length));
+    },
   };
 }
 
@@ -227,8 +235,7 @@ export type FormExchange = z.infer<typeof VoiceFormExchange>;
 export type FormState = z.infer<z.ZodObject<typeof draftState>>;
 
 export function formReady(state: FormState) {
-  return !state.unsure?.length && state.snapshot.fields.every(field =>
-    !field.required || (typeof field.value === "string" ? !!field.value.trim() : !!field.value?.length));
+  return !state.unsure?.length && voiceForms.fieldsReady(state.snapshot);
 }
 
 export function formAction(state: FormState, pinned: Pick<VoiceFormAction, "id" | "label" | "operation">) {

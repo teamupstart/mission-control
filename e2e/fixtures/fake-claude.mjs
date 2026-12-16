@@ -1098,7 +1098,7 @@ function runHeadlessSdk() {
       const settings = form.formId === "settings";
       const set = settings ? last.includes("uncertain") ? {} : { destination: "format-messages" }
         : inbox ? last.includes("approve this bundle") ? { "choice.approve-final-bundle": "approve" }
-        : last.includes("other answer") ? { "other.db": "Local disk", "note.db": "Keep the index" }
+        : last.includes("other answer") ? { "other.db": "Local disk" }
         : last.includes("uncertain") ? {} : { answer: last.replace(/ and send it$/, "") }
         : crew ?? (last.startsWith("submission fixture ")
         ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }

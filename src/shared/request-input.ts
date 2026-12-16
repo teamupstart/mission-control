@@ -59,13 +59,57 @@ export function requestInputReview(ask: RequestInputAsk): RequestInputReview {
   return { kind: "input", title: titleLine(ask.question), body: inputReviewBody(ask.question, ask.context), decisions };
 }
 
-/** Older request_input cards used the same positional IDs before they tracked snoozability. */
+/**
+ * Every `request_input` decision (which owns `REQUEST_INPUT_DECISION_ID`) and every individual
+ * `plan-decisions` decision always permits a direct free-form answer.
+ *
+ * Selection-only confirmations that share `kind: "input"` - such as product-issue publication,
+ * Goal amendments, and workflow command confirmations - carry their own decision ids and keep
+ * their explicit selection requirement untouched.
+ */
 export function restoreRequestInputText(kind: ReviewKind, decisions: PlanDecision[] | null): PlanDecision[] | null {
-  const decision = decisions?.[0];
-  if (
-    kind !== "input" || decisions?.length !== 1 || decision?.id !== REQUEST_INPUT_DECISION_ID ||
-    decision.allowOther || !Array.isArray(decision.options) || !decision.options.length ||
-    !decision.options.every((option, index) => option?.id === requestInputOptionId(index))
-  ) return decisions;
-  return [{ ...decision, allowOther: true }];
+  if (!Array.isArray(decisions) || !decisions.length) return decisions;
+  if (kind === "plan-decisions") {
+    let changed = false;
+    const next = decisions.map((decision) => {
+      if (!decision || decision.allowOther) return decision;
+      changed = true;
+      return { ...decision, allowOther: true };
+    });
+    return changed ? next : decisions;
+  }
+  if (kind === "input") {
+    const decision = decisions[0];
+    if (
+      decisions.length !== 1 ||
+      decision?.id !== REQUEST_INPUT_DECISION_ID ||
+      decision.allowOther ||
+      !Array.isArray(decision.options) ||
+      !decision.options.length
+    ) {
+      return decisions;
+    }
+    return [{ ...decision, allowOther: true }];
+  }
+  return decisions;
+}
+
+/**
+ * Combine legacy `other` and `note` text fields into one unified answer/context string without
+ * dropping either value. Shared by the dashboard form, draft serialization, and voice form sync.
+ */
+export function mergeDecisionText(answer?: { other?: string; note?: string }): string {
+  if (!answer) return "";
+  if (answer.other && answer.note) return `${answer.other}\n${answer.note}`;
+  return answer.other || answer.note || "";
+}
+
+/**
+ * On `plan-decisions`, text typed alongside a selected choice or "Chat about it" travels in
+ * `note` (keeping `approvesFinalBundle` valid when approving a bundle with context), while text
+ * typed alone answers the decision directly in `other`. Shared by the rendered form and voice
+ * submission authorization so both paths always serialize the same payload.
+ */
+export function preferDecisionNoteWithChoice(kind: ReviewKind): boolean {
+  return kind === "plan-decisions";
 }

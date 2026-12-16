@@ -116,11 +116,11 @@ test("keyboard selection, local multi-select correction, Other and typed notes s
   expect(formTurns(daemon)).toHaveLength(0);
   await say("slow other answer");
   await expect.poll(() => formTurns(daemon).length).toBe(1);
-  const note = dialog.getByRole("textbox", { name: /Note to the agent: Which storage/ });
-  await note.fill("Typed correction");
+  const toolsNote = dialog.getByRole("textbox", { name: /Optional context: Which tools/ });
+  await toolsNote.fill("Typed correction");
   releaseTurn(daemon);
-  await expect(dialog.getByPlaceholder("Other answer, or add context…")).toHaveValue("Local disk");
-  await expect(note).toHaveValue("Typed correction");
+  await expect(dialog.getByRole("textbox", { name: /Your answer: Which storage/ })).toHaveValue("Local disk");
+  await expect(toolsNote).toHaveValue("Typed correction");
   await page.setViewportSize({ width: 560, height: 1050 });
   await capture(dialog, "narrow");
   const sent = resolved(page, id);
@@ -129,7 +129,56 @@ test("keyboard selection, local multi-select correction, Other and typed notes s
   expect(response.ok(), await response.text()).toBe(true);
   expect(response.request().postDataJSON().voiceSubmitId).toBeTruthy();
   expect((await review(daemon, id)).selections).toEqual([
-    { decisionId: "db", selected: [], other: "Local disk", note: "Typed correction" },
+    { decisionId: "db", selected: [], other: "Local disk" },
+    { decisionId: "tools", selected: ["Test", "Ship"], other: null, note: "Typed correction" },
+  ]);
+  expect(posts).toHaveLength(1);
+});
+
+test("a manual edit to the unified textarea wins over a delayed voice update to the same field", async ({ dashboard: page, daemon }) => {
+  const session = await runningAgent(page, daemon, "Luna");
+  const id = await ask(daemon, session, "Storage plan", { kind: "plan-decisions", decisions: [
+    { id: "db", question: "Which storage?", allowOther: true, options: [{ id: "cloud", label: "Cloud" }] },
+    { id: "tools", question: "Which tools?", multiSelect: true, options: ["Build", "Test", "Ship"].map(label => ({ id: label, label })) },
+  ] });
+  const { dialog, say, posts, status, submission } = await start(page, daemon);
+  await say("Inbox second one B C");
+  await expectContentClearsBorder(dialog);
+  await expect(status).toContainText("Local shortcut");
+  await expect(dialog.getByRole("checkbox", { name: /Test/ })).toBeChecked();
+  await expect(dialog.getByRole("checkbox", { name: /Ship/ })).toBeChecked();
+
+  // With one decision selected and the other holding only whitespace, spoken Submit must be
+  // refused and leave the review pending with zero resolve requests.
+  const storageBox = dialog.getByRole("textbox", { name: /Your answer: Which storage/ });
+  const whitespaceEdit = page.waitForResponse(r => r.url().endsWith("/api/voice/forms") &&
+    r.request().postDataJSON()?.kind === "edit");
+  await storageBox.fill("   \n\t  ");
+  await whitespaceEdit;
+  await dialog.getByRole("checkbox", { name: /Test/ }).focus();
+  await say("submit");
+  await expect(submission).toContainText("Voice submission could not be verified");
+  expect(posts).toHaveLength(0);
+  expect((await review(daemon, id)).status).toBe("pending");
+
+  // Start a slow voice update targeting `other.db` ("Local disk"), then manually edit the same
+  // storage textarea before releasing the delayed update.
+  await say("slow other answer");
+  await expect.poll(() => formTurns(daemon).length).toBe(1);
+  await storageBox.fill("Manual local NVMe");
+  await expect(status).not.toContainText("fixture-haiku");
+  releaseTurn(daemon);
+
+  // Wait until the open form processes the delayed provider response (status switches from
+  // "Local shortcut" to the provider model) before asserting the manual text survived.
+  await expect(status).toContainText("fixture-haiku");
+  await expect(storageBox).toHaveValue("Manual local NVMe");
+  const sent = resolved(page, id);
+  await say("submit");
+  const response = await sent;
+  expect(response.ok(), await response.text()).toBe(true);
+  expect((await review(daemon, id)).selections).toEqual([
+    { decisionId: "db", selected: [], other: "Manual local NVMe" },
     { decisionId: "tools", selected: ["Test", "Ship"], other: null },
   ]);
   expect(posts).toHaveLength(1);
@@ -152,7 +201,7 @@ test("spoken select commands apply locally to the Inbox checkbox draft", async (
   for (const label of options) {
     await expect(dialog.getByRole("checkbox", { name: new RegExp(label) })).toBeChecked({ checked: label === "Lint" || label === "Smoke" });
   }
-  await expect(dialog.getByRole("textbox", { name: /Other answer or context/ })).toHaveValue("");
+  await expect(dialog.getByRole("textbox", { name: /^Optional context:/ })).toHaveValue("");
   expect(formTurns(daemon)).toHaveLength(0);
   expect((await review(daemon, id)).status).toBe("pending");
   await capture(dialog, "checkbox-question-shortcut");
@@ -177,7 +226,7 @@ test("an unavailable badge in a spoken Inbox checkbox command leaves the draft u
   const lint = group.getByRole("checkbox", { name: /Lint/ });
   await expect(lint).toBeChecked();
   await expect(group.getByRole("checkbox", { name: /Smoke/ })).toBeChecked();
-  const other = group.getByRole("textbox", { name: /Other answer or context/ });
+  const other = group.getByRole("textbox", { name: /^Optional context:/ });
   await other.fill("Run on the release branch");
   await lint.focus();
 
@@ -207,7 +256,7 @@ test("an exact Inbox radio label can look like a checkbox command", async ({ das
   await expect(status).toContainText("Local shortcut");
   await expect(dialog.getByRole("radio", { name: /Select A B/ })).toBeChecked();
   await expect(dialog.getByRole("radio", { name: /Keep defaults/ })).not.toBeChecked();
-  await expect(dialog.getByRole("textbox", { name: /Other answer or context/ })).toHaveValue("");
+  await expect(dialog.getByRole("textbox", { name: /^Optional context:/ })).toHaveValue("");
   expect(formTurns(daemon)).toHaveLength(0);
   await capture(dialog, "radio-question-exact-label");
 
@@ -233,7 +282,7 @@ test("a local badge correction keeps the withdrawn preview out of the next provi
   await expect(status).toContainText("Local shortcut");
   releaseTurn(daemon);
   await say("other answer");
-  await expect(dialog.getByPlaceholder("Other answer, or add context…")).toHaveValue("Local disk");
+  await expect(dialog.getByRole("textbox", { name: /Your answer: Which storage/ })).toHaveValue("Local disk");
   expect(formTurns(daemon).map(turn => turn.speech)).toEqual([
     [{ sequence: 0, status: "new", text: "slow use the right layout" }],
     [{ sequence: 2, status: "new", text: "other answer" }],
@@ -246,7 +295,7 @@ test("a local badge correction keeps the withdrawn preview out of the next provi
   expect(response.ok(), await response.text()).toBe(true);
   expect(response.request().postDataJSON().selections).toEqual([
     { decisionId: "layout", selected: ["left"], other: null },
-    { decisionId: "db", selected: [], other: "Local disk", note: "Keep the index" },
+    { decisionId: "db", selected: [], other: "Local disk" },
   ]);
   expect(posts).toHaveLength(1);
 });
@@ -412,7 +461,7 @@ test("a withdrawn plan's pending send cannot submit its revision or carry the dr
   await expect(status).toBeHidden();
   await expect(dialog.getByText("Revision 2", { exact: true }).first()).toBeVisible();
   releaseTurn(daemon);
-  await expect(dialog.getByPlaceholder("Other answer, or add context…")).toHaveValue("");
+  await expect(dialog.getByRole("textbox")).toHaveValue("");
   expect((await review(daemon, replacement)).status).toBe("pending");
   expect(posts).toHaveLength(0);
 });

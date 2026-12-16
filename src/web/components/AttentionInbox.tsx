@@ -452,6 +452,7 @@ export function AttentionInbox({
       role="dialog"
       ariaLabel="Attention inbox"
       ariaModal
+      showVoiceTranscript
     >
       <header className="modal-head">
         <div>

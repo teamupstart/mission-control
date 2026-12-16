@@ -1,6 +1,8 @@
+import { createPortal } from "react-dom";
 import { spokenNameLabel } from "@shared/voice-names.ts";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { voiceCardDeadline, voiceCardRetryDelay, type DashboardVoiceCard } from "../lib/voice-card-clock.ts";
+import { useVoiceTranscriptHost } from "../lib/voice-transcript-host.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { CountdownAnnouncement, VoiceCardView, type VoiceCardActions } from "./VoiceCardView.tsx";
 import { api, type ActionResult } from "../lib/api.ts";
@@ -171,7 +173,8 @@ export function VoiceCardHost({ cards, fadingCards, actions, surface, sound, not
   const visible = (card: DashboardVoiceCard) => stacked ? shown.includes(card) : !selected || card === selected;
   // Acting on a pill makes it the selection a placement change carries to the popover.
   const select = (id: string, fromStack = false) => setSelection({ id, openWindows: new Map(pending.map(card => [card.id, card.deadline])), fromStack });
-  return <div className={surface ? "voice-card-surface" : "voice-card-stack"}>
+  const transcriptHost = useVoiceTranscriptHost();
+  const stack = <div className={surface ? "voice-card-surface" : "voice-card-stack"}>
     <div className="sr-only" role="region" aria-live="polite" aria-relevant="additions" aria-label="Voice countdown">
       {shown.filter(visible).map(card => <CountdownAnnouncement key={JSON.stringify([card.id, card.deadline])} card={card} deadline={voiceCardDeadline(card)!} />)}
     </div>
@@ -186,4 +189,8 @@ export function VoiceCardHost({ cards, fadingCards, actions, surface, sound, not
       </select></Tooltip>
     </label>}
   </div>;
+  // Portal the dashboard corner toast stack into the active participating dialog (`Overlay` with
+  // `showVoiceTranscript`) so pending voice confirmation Cancel / Send now actions stay inside
+  // the modal's keyboard Tab cycle and accessibility boundary while a review is open.
+  return !surface && transcriptHost ? createPortal(stack, transcriptHost) : stack;
 }

@@ -47,7 +47,7 @@ export function QuestionVoiceHint({ name, decision, mode }: {
   }
   if (!decision.options.length) return null;
   // Dictating into the focused field bypasses option matching.
-  const other = decision.allowOther && " Focus the Other field to dictate your answer.";
+  const other = decision.allowOther && " Focus the answer field to dictate your answer.";
   if (mode === "practice" && decision.options.length > 1) return <CardVoiceFoot>Say {say("option B")}.{other}</CardVoiceFoot>;
   const multi = supportsMultiple(decision) && checkboxExample(decision);
   // A named list needs the explicit answer opener to reach the question instead of the agent.

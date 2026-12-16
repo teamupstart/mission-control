@@ -89,7 +89,11 @@ test("a plan-decisions review round-trips create -> resolve -> wait over HTTP", 
   const pending = list.find((r) => r.id === id);
   assert.ok(pending, "the review is in the snapshot");
   assert.equal(pending.kind, "plan-decisions");
-  assert.deepEqual(pending.decisions, decisions, "the dashboard receives the decisions to render");
+  assert.deepEqual(
+    pending.decisions,
+    decisions.map((d) => ({ ...d, allowOther: true })),
+    "the dashboard receives the decisions with free-form answers enabled",
+  );
 
   // 3. The human submits their selections (what DecisionForm posts on Submit).
   const answer = "Plan decisions submitted:\n\n• Where should sessions live?\n  → Redis";

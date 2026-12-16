@@ -376,11 +376,13 @@ test("bad answers are refused with the reason and settle nothing", async () => {
   const send = (r: { id: string }, extra: Record<string, unknown>) => answer(h, { action: "answer", taskId: "t-bad", reviewId: r.id, ...extra });
 
   assert.equal((await send(options, { option: "Maybe" })).status, 400, "an option that is not a label");
-  assert.match(await errorOf(await send(options, { text: "keep it" })), /takes one of its options/, "text alone, no free-text field");
-  assert.equal((await send(options, { option: "Keep", text: "and more" })).status, 400, "text beside an option, no free-text field");
   assert.equal((await send(options, {})).status, 400, "nothing at all");
   assert.equal((await answer(h, { action: "approve_review", taskId: "t-bad", reviewId: options.id, revisionHash: "x" })).status, 400, "an action that does not fit");
   assert.equal(row(options.id).status, "pending");
+  // Every request_input decision now always permits text beside an option or text alone.
+  const withContext = await send(options, { option: "Keep", text: "and more" });
+  assert.equal(withContext.status, 200, "text beside an option is accepted even when allowOther was omitted");
+  assert.deepEqual(row(options.id).selections, [{ decisionId: "q", selected: ["keep"], other: "and more" }]);
 
   const free = reviews.create(worker, "input", "Free", "What now?", null);
   assert.match(await errorOf(await send(free, { option: "Keep" })), /text, not an option/, "a question with no options refuses an option");
@@ -905,17 +907,20 @@ test("a form already answered in the dashboard is refused, not answered a second
   assert.equal(row(review.id).response, "from the dashboard");
 });
 
-test("text is refused for a decision that takes none, and an unknown decision is refused; nothing settles", async () => {
+test("an unknown decision is refused without settling, and every plan decision permits free-form text", async () => {
   const { h, taskId, review, form } = await retroForm("form-notext", [MEMORY("memory-one"), { ...MEMORY("memory-two"), allowOther: false }]);
   assert.ok(form);
   const send = (answers: unknown[]) => answer(h, { action: "answer_decisions", taskId, reviewId: review.id, revisionHash: form.revisionHash, answers });
-  const text = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", text: "my own words" }]);
-  assert.equal(text.status, 400);
-  assert.match(await errorOf(text), /takes one of its options, not text/);
   const unknown = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "nope", option: "add" }]);
   assert.equal(unknown.status, 400);
   assert.match(await errorOf(unknown), /not one of this review's decisions/);
   assert.equal(row(review.id).status, "pending");
+  const text = await send([{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", text: "my own words" }]);
+  assert.equal(text.status, 200);
+  assert.deepEqual(row(review.id).selections, [
+    { decisionId: "memory-one", selected: ["add"], other: null },
+    { decisionId: "memory-two", selected: [], other: "my own words" },
+  ]);
 });
 
 test("the form is offered at 60,000 characters of body and withheld at 60,001, which keeps the dashboard link", async () => {

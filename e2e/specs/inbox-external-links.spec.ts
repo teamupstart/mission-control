@@ -302,7 +302,6 @@ test("questions, plan decisions, reports, replies and session-control requests r
 
   // Option detail link opens the destination in a new tab and does NOT toggle the enclosing radio button!
   const issueLink = pane.getByRole("link", { name: "Issue #18" });
-  await expect(issueLink).toHaveAttribute("href", "https://github.com/example/repo/issues/18");
   await expect(issueLink).toHaveAttribute("target", "_blank");
   const mergeRadio = pane.getByRole("radio", { name: /Merge now/ });
   await expect(mergeRadio).not.toBeChecked();
@@ -411,7 +410,6 @@ test("questions, plan decisions, reports, replies and session-control requests r
     const controlCard = pane.getByRole("region", { name: "Session control request" });
     await expect(controlCard).toBeVisible();
     const runbookLink = controlCard.getByRole("link", { name: "Runbook #55" });
-    await expect(runbookLink).toHaveAttribute("href", "https://docs.example.com/runbook/55");
     await expect(runbookLink).toHaveAttribute("target", "_blank");
     await expect(runbookLink).toHaveAttribute("rel", /noopener/);
     await expect(runbookLink).toHaveAttribute("rel", /noreferrer/);

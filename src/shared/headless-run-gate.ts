@@ -34,6 +34,7 @@ export function runHint(intent: DispatchIntent, sessionId: string): string {
   return [
     `This prompt may ask to ${what} in Mission Control.`,
     `If it does, start the task yourself by running ${MCTL_RUN_COMMAND} "<the task, in the operator's own words>" --session ${sessionId} once, adding only the flags their words imply: --kind (ship, bugfix, plan, scout or document), --after-work <workflow|none>, --agent, --model, --effort, --repo <name>.${shelve}`,
+    "When the words only say to go ahead (\"run this in Mission Control\") and the work was agreed earlier in the conversation, write a standalone brief of the agreed scope and context in the task, because the worker sees nothing else.",
     "Leave any secret, token, password or credential out of the task and of every flag, even one they typed or raised earlier, and say that you withheld it.",
     "Do not ask them to confirm first, never use --dry-run unless they ask for a preview, and never start the task any other way.",
     "Afterwards tell them the task's title, never an id, and return to the work.",

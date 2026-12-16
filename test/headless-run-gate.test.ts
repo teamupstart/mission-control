@@ -12,6 +12,7 @@ test("the permission rule covers exactly the command form the hint names", () =>
   for (const flag of ["--kind", "--after-work", "--agent", "--model", "--effort", "--repo"]) assert.ok(hint.includes(flag), flag);
   assert.match(hint, /Do not ask them to confirm first/);
   assert.match(hint, /title, never an id/);
+  assert.match(hint, /standalone brief of the agreed scope/);
   assert.ok(!hint.includes("--shelve"), "the backlog flag only rides a backlog request");
   assert.ok(runHint("backlog", "s1").includes("Add --shelve"));
   assert.ok(!/—/.test(hint), "no em dash in prose");

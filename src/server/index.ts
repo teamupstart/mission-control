@@ -390,7 +390,7 @@ const stopVoiceNames = wireVoiceNameEvents(voiceNames, (roster) => registry.emit
 // The voice state reaches open windows and the shell the same way, behind its flag.
 const stopVoiceState = wireVoiceStateEvents((state) => registry.emitVoiceState(state));
 const stopUiSkin = onUiSkinChanged(() => registry.emitUiSkinChanged());
-const stopVoiceIndicators = onVoiceIndicatorsChanged((indicators) => registry.emitVoiceIndicators(indicators));
+const stopVoiceIndicators = onVoiceIndicatorsChanged((indicators, writeId) => registry.emitVoiceIndicators(indicators, writeId));
 // The shapers folder is read at start, and again at every shaping run: never watched.
 if (featureEnabled("task-shaping")) void announceShaperFolder();
 // Full recovery points are separate from logical Settings snapshots. They capture the whole

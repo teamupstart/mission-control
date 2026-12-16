@@ -657,6 +657,7 @@
   "PUT /api/voice/decision-key": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "PUT /api/voice/indicators": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "PUT /api/voice/open-cards": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "PUT /api/voice/placements": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "PUT /api/voice/speakers/mute": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"sourceKey\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  },\\n  {\\n    \\\"expected\\\": \\\"boolean\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"muted\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected boolean, received undefined\\\"\\n  }\\n]\"}",
   "PUT /api/workflow-commands/:slot": "503 {\"error\":\"Command catalog unavailable\"}",
   "PUT /api/workflows/:id/round-limit": "503 {\"error\":\"Workflow manager unavailable\"}",

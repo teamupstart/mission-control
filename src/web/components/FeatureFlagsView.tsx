@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useState } from "react";
-import { explicitlyDisabledFeatureFlags, resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagIntent, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { explicitlyDisabledFeatureFlags, releasedFeatureFlags, resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagIntent, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { HeadlessSetupMenu } from "./HeadlessSetupMenu.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
@@ -18,17 +18,18 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
   const [advanced, setAdvanced] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const enableAllDescId = useId();
+  const visibleDefinitions = releasedFeatureFlags(definitions);
   const query = filter.trim().toLowerCase();
   const matches = (flag: FeatureFlagDefinition) => [flag.id, flag.label, flag.description, ...flag.keywords].some(value => value.toLowerCase().includes(query));
-  const previews = definitions.filter(flag => flag.stage === "preview");
-  const defaults = definitions.filter(flag => flag.stage === "default-on");
+  const previews = visibleDefinitions.filter(flag => flag.stage === "preview");
+  const defaults = visibleDefinitions.filter(flag => flag.stage === "default-on");
   const visiblePreviews = previews.filter(matches);
   const visibleDefaults = defaults.filter(matches);
-  const disabled = explicitlyDisabledFeatureFlags(config, definitions);
-  const disabledDefaults = defaults.filter(flag => !resolveFeatureFlag(flag.id, config, definitions)).length;
+  const disabled = explicitlyDisabledFeatureFlags(config, visibleDefinitions);
+  const disabledDefaults = defaults.filter(flag => !resolveFeatureFlag(flag.id, config, visibleDefinitions)).length;
   useEffect(() => {
-    if (definitions.some(flag => flag.stage === "default-on" && jumpAnchor === `feature-flags/${flag.id}`)) setAdvanced(true);
-  }, [jumpAnchor, definitions]);
+    if (visibleDefinitions.some(flag => flag.stage === "default-on" && jumpAnchor === `feature-flags/${flag.id}`)) setAdvanced(true);
+  }, [jumpAnchor, visibleDefinitions]);
   useEffect(() => {
     if (query && !visiblePreviews.length && visibleDefaults.length) setAdvanced(true);
   }, [query, visiblePreviews.length, visibleDefaults.length]);
@@ -42,7 +43,7 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
     onSet({ kind: "master", enabled: true, ...(enableDisabled ? { enableDisabled } : {}) });
   };
   const row = (flag: FeatureFlagDefinition) => {
-    const on = resolveFeatureFlag(flag.id, config, definitions);
+    const on = resolveFeatureFlag(flag.id, config, visibleDefinitions);
     return <Fragment key={flag.id}>
     <div className="feature-flag-row" data-anchor={`feature-flags/${flag.id}`}>
       <div className="feature-flag-copy"><strong>{flag.label}</strong><p>{flag.description}</p>
@@ -78,7 +79,7 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
     <div className="feature-flag-list">
       <div className="settings-pane-head">
         <div className="settings-pane-title-row"><h3 className="settings-pane-title">Preview features</h3><span className="settings-pane-count">{previews.length}</span></div>
-        {!!definitions.length && <input className="settings-search" aria-label="Filter feature flags" placeholder="Filter feature flags…" value={filter} onChange={event => setFilter(event.target.value)} />}
+        {!!visibleDefinitions.length && <input className="settings-search" aria-label="Filter feature flags" placeholder="Filter feature flags…" value={filter} onChange={event => setFilter(event.target.value)} />}
       </div>
       {!previews.length && !query && <p className="feature-flag-empty">No preview features right now. New ones appear here.</p>}
       {query && !visiblePreviews.length && !visibleDefaults.length && <p className="feature-flag-empty">No feature flags match your filter.</p>}

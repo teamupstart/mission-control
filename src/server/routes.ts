@@ -58,7 +58,7 @@ import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/route
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
-import { VOICE_FLAG } from "@shared/voice.ts";
+import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -668,7 +668,7 @@ import {
 } from "./foreman/pipeline-triage.ts";
 import { ingestConductorEvents, MAX_INGEST_BYTES } from "./pipelines/ingest.ts";
 import { shellCommand } from "./terminal/shell.ts";
-import { answerNamePrompt, getUiConfig, setUiConfig, uiConfigView } from "./ui-config.ts";
+import { answerNamePrompt, getUiConfig, setUiConfig, uiConfigView, voiceIndicatorVersion, voiceSurfacePlacementActive } from "./ui-config.ts";
 import { environmentCheckViews } from "./environment/index.ts";
 import type { EnvironmentChecksView } from "@shared/environment-checks.ts";
 import {
@@ -10124,11 +10124,54 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, UiConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
     // `ui.voice` is behind its flag like the voice routes: with it off a write is refused, and
-    // nothing in the patch is saved.
-    if (parsed.data.voice !== undefined && !featureEnabled(VOICE_FLAG)) {
-      return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
+    // nothing in the patch is saved. `ui.voice.placements` follows the same rule for its preview flag.
+    if (parsed.data.voice !== undefined) {
+      const voiceDisabled = disabledFeatureResponse(c, VOICE_FLAG);
+      if (voiceDisabled) return voiceDisabled;
     }
-    setUiConfig(parsed.data);
+    if (parsed.data.voice?.placements !== undefined) {
+      const placementDisabled = disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
+      if (placementDisabled) return placementDisabled;
+    }
+    let nextPatch = parsed.data;
+    if (parsed.data.voice !== undefined) {
+      const { expectedVersion: voiceExpectedVersion, ...voicePatch } = parsed.data.voice;
+      const currentVoice = getUiConfig().voice;
+      const currentVersion = voiceIndicatorVersion(currentVoice);
+      const versionMatches = voiceExpectedVersion !== undefined
+        && voiceExpectedVersion.source === currentVersion.source
+        && voiceExpectedVersion.revision === currentVersion.revision;
+      if (voiceExpectedVersion !== undefined && !versionMatches) {
+        return c.json(
+          {
+            error: "The voice selection changed before these preferences were saved.",
+            ...uiConfigView(),
+          },
+          409,
+        );
+      }
+      if (voicePatch.placements !== undefined) {
+        if (voiceExpectedVersion === undefined) {
+          return c.json(
+            {
+              error: "The voice selection changed before these placements were saved.",
+              ...uiConfigView(),
+            },
+            409,
+          );
+        }
+      } else if (voiceSurfacePlacementActive() && voicePatch.confirmation !== currentVoice.confirmation) {
+        return c.json(
+          {
+            error: "Use PUT /api/voice/confirmation with a current revision to change legacy placement while independent voice placements are active.",
+            ...uiConfigView(),
+          },
+          409,
+        );
+      }
+      nextPatch = { ...parsed.data, voice: voicePatch };
+    }
+    setUiConfig(nextPatch);
     if (parsed.data.operatorName !== undefined) registry.emitSettingsConfigChanged("ui");
     return c.json(uiConfigView());
   });

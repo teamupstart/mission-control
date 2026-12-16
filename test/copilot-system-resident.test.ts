@@ -115,9 +115,9 @@ function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; s
     loop,
     hasOutstandingTurn: id => reserved.has(id),
     runtimeStopped: async id => !stopping.has(id),
-    completeTask: async (taskId, outcome, closeSessionId) => {
+    completeTask: async (taskId, outcome, closeSessionId, onClosureCommitted) => {
       const task = closeSessionId
-        ? await h.tasks.completeReplacedResident(taskId, outcome, closeSessionId)
+        ? await h.tasks.completeReplacedResident(taskId, outcome, closeSessionId, undefined, onClosureCommitted)
         : await h.tasks.complete(taskId, outcome);
       if (!task) return null;
       if (closeSessionId) closures.push(closeSessionId);
@@ -1155,6 +1155,38 @@ test("a reservation during pause defers replacement and a rejected send needs no
   assert.equal(liveRuns().length, 1);
   assert.notEqual(liveRuns()[0]!.id, run.id);
 });
+
+for (const managed of [false, true]) {
+  test(`a throwing task listener cannot bypass ${managed ? "managed" : "legacy"} Copilot shutdown after commit`, async t => {
+    const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+    overrideFeatureFlag(t, "managed-session-completion", managed);
+    const { h, s, task, session } = await idleCopilot();
+    s.stopping.add(session.id);
+    const sweep = t.mock.method(h.tasks, "sweepMissionSessionClosures", async () => {});
+    const listener = (event: import("../src/shared/types.ts").ServerEvent) => {
+      if (event.type === "task_upsert" && event.task.id === task.id && event.task.status === "done") {
+        throw new Error("task publication refused");
+      }
+    };
+    // Exercise both sides of ResidentManager's synchronous slot release.
+    if (managed) h.registry.prependListener("event", listener);
+    else h.registry.subscribe(listener);
+    const result = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
+    h.registry.off("event", listener);
+    assert.equal(result.ok, false);
+    assert.equal(recordedClosure(task.id), session.id);
+    assert.equal(!!getTaskSessionClosure(task.id), !managed);
+    assert.deepEqual(liveRuns(), []);
+    await t.waitFor(() => assert.equal(sweep.mock.callCount(), 1));
+    await s.fire();
+    assert.deepEqual(liveRuns(), [], "the retry must still verify departure");
+    s.stopping.clear();
+    await s.fire();
+    assert.equal(liveRuns().length, 1);
+    assert.equal(sweep.mock.callCount(), 1);
+    assert.equal(s.pending().length, 0);
+  });
+}
 
 for (const path of ["upgrade", "manual restart"] as const) {
   test(`${path} waits for the previous SDK runtime to stop before launching a successor`, async () => {

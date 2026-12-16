@@ -61,10 +61,12 @@ type IdleAction =
 
 export interface CopilotSupervisorDeps {
   registry: Pick<Registry, "subscribe" | "getTask" | "getSession">;
-  residents: Pick<ResidentManager, "launch" | "resetState">;
+  residents: Pick<ResidentManager, "launch" | "resetState" | "endRun">;
   loop: Pick<ResidentLoop, "pause">;
   /** A replacement owes durable closure of its exact idle session alongside completion. */
-  completeTask(taskId: string, outcome: string, closeSessionId: string | undefined): Promise<Task | null>;
+  completeTask(
+    taskId: string, outcome: string, closeSessionId: string | undefined, onClosureCommitted: (id: string) => void,
+  ): Promise<Task | null>;
   hasOutstandingTurn(sessionId: string): boolean;
   runtimeStopped(sessionId: string): Promise<boolean>;
   /** Whether the `copilot` flag is on right now. */
@@ -484,6 +486,7 @@ export class CopilotSupervisor {
     const run = live ? getResidentRun(live)?.run : undefined;
     if (!run || (target && target.runId !== run.id)) return "failed";
     if (target && !this.liveRunIdle(run.id, target)) return "waiting";
+    let closureCommitted = false;
     this.endingOwnRun = true;
     try {
       this.deps.loop.pause(run.id, RESIDENT_RESTART_PAUSE_REASON);
@@ -498,17 +501,24 @@ export class CopilotSupervisor {
       // ResidentManager ends the run on the terminal task_upsert. By then the
       // task and the exact session's closure have committed together, so even
       // a synchronous run-removal listener cannot redirect the closure.
-      const completed = await this.deps.completeTask(run.taskId, outcome, closeSessionId);
+      const completed = await this.deps.completeTask(run.taskId, outcome, closeSessionId, id => {
+        closureCommitted = true;
+        this.closingSessionId = id;
+      });
       if (!completed || completed.status !== "done" || liveSystemResidentRunId(this.profileId) === run.id) {
         throw new Error("Copilot's previous run did not complete.");
       }
-      if (closeSessionId) this.closingSessionId = closeSessionId;
       return "ended";
     } catch (error) {
       // A failed transaction leaves the live slot occupied. Reconcile after
       // backoff even for an ordinary flag-off completion with no predecessor.
       console.error("[copilot] could not complete the previous run:", error);
       if (target || !this.deps.enabled()) this.schedule(COPILOT_RELAUNCH_DELAY_MS);
+      // A listener can throw after commit but before ResidentManager sees
+      // the terminal task. Release only that committed run's slot on its behalf.
+      if (closureCommitted && liveSystemResidentRunId(this.profileId) === run.id) {
+        this.deps.residents.endRun(run.id);
+      }
       return "failed";
     } finally {
       this.endingOwnRun = false;

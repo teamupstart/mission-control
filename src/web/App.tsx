@@ -4757,7 +4757,7 @@ export function App(): React.JSX.Element {
       if (
         route.page !== "voice-card" && chord === bindings.settingsSearch &&
         (!typing || chordHasCommandModifier(bindings.settingsSearch)) &&
-        overlaysRef.current.onlyOpen(OVERLAY_IDS.palette)
+        overlaysRef.current.openEntries.every((entry) => entry.id === OVERLAY_IDS.palette || entry.id === OVERLAY_IDS.whatsNew)
       ) {
         e.preventDefault();
         setPaletteOpen((open) => {

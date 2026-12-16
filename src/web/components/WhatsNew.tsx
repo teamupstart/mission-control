@@ -38,6 +38,7 @@ export function WhatsNew({
   const mountedRef = useRef(true);
   const dismissRef = useRef<HTMLButtonElement | null>(null);
   const prevCardIdRef = useRef<string | null>(null);
+  const activeTokenRef = useRef<symbol | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -53,12 +54,14 @@ export function WhatsNew({
 
   // When dismissing the top card reveals the next card, keep keyboard focus anchored on the
   // newly revealed card's primary Dismiss button and announce the transition for screen readers.
+  // If progress updates after SSE has already revealed the next card, refresh only the live status.
   useEffect(() => {
     const prev = prevCardIdRef.current;
     prevCardIdRef.current = cardId;
-    if (!card || !prev || prev === card.id) return;
+    if (!card || !prev) return;
+    const cardChanged = prev !== card.id;
     setLiveStatus(`Card ${current} of ${total}: ${card.title}`);
-    dismissRef.current?.focus({ preventScroll: true });
+    if (cardChanged) dismissRef.current?.focus({ preventScroll: true });
   }, [card, cardId, current, total]);
 
   const cardBusy = busy !== null && (
@@ -70,17 +73,20 @@ export function WhatsNew({
     // A disconnect can precede React's update of the disabled button.
     if (category && !canOpenShortcut(card, category)) return;
     const token = Symbol("whats-new-ack");
+    activeTokenRef.current = token;
     setBusy({ kind: "single", cardId: card.id, token });
     setFailed(null);
     const result = await api.acknowledgeWhatsNew(card.id);
     if (!result.ok) {
-      if (mountedRef.current) {
+      if (mountedRef.current && activeTokenRef.current === token) {
+        activeTokenRef.current = null;
         setBusy((prev) => (prev?.token === token ? null : prev));
         setFailed({ kind: "single", cardId: card.id });
       }
       return;
     }
     if (mountedRef.current) {
+      if (activeTokenRef.current === token) activeTokenRef.current = null;
       setBusy((prev) => (prev?.token === token ? null : prev));
       setDismissedCount((n) => n + 1);
     }
@@ -92,17 +98,20 @@ export function WhatsNew({
     if (cardBusy || cards.length <= 1) return;
     const ids = cards.map((entry) => entry.id);
     const token = Symbol("whats-new-ack-all");
+    activeTokenRef.current = token;
     setBusy({ kind: "all", token });
     setFailed(null);
     const result = await api.acknowledgeAllWhatsNew(ids);
     if (!result.ok) {
-      if (mountedRef.current) {
+      if (mountedRef.current && activeTokenRef.current === token) {
+        activeTokenRef.current = null;
         setBusy((prev) => (prev?.token === token ? null : prev));
         setFailed({ kind: "all" });
       }
       return;
     }
     if (mountedRef.current) {
+      if (activeTokenRef.current === token) activeTokenRef.current = null;
       setBusy((prev) => (prev?.token === token ? null : prev));
     }
     onAcknowledgedAll(result.acknowledgedIds ?? ids);

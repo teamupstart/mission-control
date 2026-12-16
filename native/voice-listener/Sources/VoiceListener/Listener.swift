@@ -1020,7 +1020,7 @@ protocol SegmentTranscriber {
     var mic: Microphone?
     var conversation: ConversationDirective?
     var reference: [Float]?
-    private var jobEnded = false
+    private(set) var jobEnded = false
     // Endpointing moves audio from the preview to the bounded segment stream. Keep
     // its starts until the grant returns, even if the decoder has already dequeued it.
     private var deferredOnsets: [Int64] = []
@@ -1580,6 +1580,13 @@ protocol SegmentTranscriber {
 
     @discardableResult func applyPlayback(_ next: Directive, current: Capture?, playback: Playback,
                        close: (DictationLoss) -> Void, open: (String) throws -> Microphone?) async throws -> Bool {
+        // The player is already silent and owns the terminal POST and its retries.
+        // Keep polling for revocation or resumption without discarding the waiting turn.
+        if case .stop(let job) = next.speak, let current, current.jobEnded,
+           let call = current.conversation, call.generation == next.conversation?.generation,
+           call.overlap?.job == job, call.overlap?.grant == current.revision {
+            return false
+        }
         // The ordinary tap must close before the daemon will offer audio. Only
         // the immediately following, matching first part can reclaim its opening.
         let previous = pausedOpening

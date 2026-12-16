@@ -531,8 +531,9 @@ export function registerVoiceRoutes(
       partFinish: event.type === "part-ended" ? event.finished : undefined,
     });
     if (event.type === "part-ended" && event.finished && !physical?.partEnded) return c.json({ ok: false }, 409);
+    const part = event.type === "ended" && event.outcome === "finished" ? event.finished?.part : event.part;
     const result = store.speech.event(id, instance, event.type,
-      event.type === "ended" ? event.outcome : undefined, store.playbackBlocked(id, instance, owner), event.part, physical);
+      event.type === "ended" ? event.outcome : undefined, store.playbackBlocked(id, instance, owner), part, physical);
     if (result === "hold_unavailable") return c.json({ error: "speech_hold_unavailable" }, 503);
     if (result === "stopping") return c.json({ ok: false, speak: { id: c.req.param("id"), stop: true } }, 409);
     if (result === "capture_active") return c.json({ ok: false, error: "capture_active" }, 409);

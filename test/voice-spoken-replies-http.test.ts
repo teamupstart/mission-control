@@ -774,7 +774,7 @@ for (const [reason, accepted] of [["same grant", true], ["before grant", false],
 for (const outcome of ["stopped", "finished"] as const) {
   for (const started of [true, false]) {
     test(`Always-on retries a ${outcome} receipt after hold release fails (start acknowledged: ${started})`, async t => {
-      const { job, player, report, playback, onsetUs, advance, upload, submitted, store, headers, server } = await automaticPlayback(t);
+      const { job, player, report, playback, onsetUs, advance, upload, submitted, store, headers, server, speechServer } = await automaticPlayback(t);
       assert.equal((await player.audio(job)).status, 200);
       if (started) assert.equal((await report({ type: "started", playback })).status, 200);
       const time = advance(180_000);
@@ -784,7 +784,14 @@ for (const outcome of ["stopped", "finished"] as const) {
       t.mock.method(SpeechHolds.prototype, "save", () => false, { times: 1 });
       assert.equal((await report(receipt)).status, 503);
       assert.equal(store.speech.live?.state, "stopping");
-      assert.deepEqual((await player.poll()).speak, { id: job, stop: true });
+      const stop = await player.poll();
+      assert.deepEqual(stop.speak, { id: job, stop: true });
+      // A poll can acknowledge the stop while the durable hold is still being retried.
+      // A different form stream returns the directive without waiting for a change.
+      const query = new URLSearchParams({ revision: stop.revision, formStream: "previous" });
+      const ack = await speechServer.request("/voice/listener/directive?" + query, { headers });
+      assert.equal(ack.status, 200);
+      assert.deepEqual((await ack.json()).speak, stop.speak);
       assert.equal((await player.audio(job)).status, 404);
       assert.equal((await report({ type: "started", playback })).status, 409);
       assert.equal((await report({ type: "part-ended", part: 1, finished: { ...playback, finishedUs: time } })).status, 409);
@@ -858,11 +865,15 @@ for (const timing of ["after start acknowledgment", "before start acknowledgment
     if (timing !== "before start acknowledgment") assert.equal((await report({ type: "started", playback })).status, 200);
     let last = playback;
     if (multipart) {
-      advance(80_000);
+      const first = { ...playback, finishedUs: advance(80_000) };
+      assert.equal((await report({ type: "ended", outcome: "finished", finished: first })).status, 409);
       assert.equal((await report({ type: "part-ended", part: 1 })).status, 200);
       assert.deepEqual((await player.poll()).conversation.overlap, { job, grant: playback.grant, part: 2 });
       assert.equal((await player.audio(job)).status, 200);
       last = { ...playback, part: 2, startedUs: advance(20_000) };
+      assert.equal((await report({ type: "ended", outcome: "finished", finished: first })).status, 409);
+      assert.equal(store.speech.held, true);
+      assert.deepEqual((await player.poll()).conversation.overlap, { job, grant: playback.grant, part: 2 });
     }
     const finished = { ...last, finishedUs: advance(80_000) };
     advance(250_000);

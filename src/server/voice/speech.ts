@@ -537,6 +537,8 @@ export class VoiceSpeechManager {
       ...(item.parts && { part: item.part!, last: item.part === item.parts.length }) };
   }
 
+  retryingEnd(id: string) { return !!this.jobs.get(id)?.retryEnd; }
+
   conversationPart(id: string, instance: string | undefined, generation: string, terminal?: "finished" | "stopped"): number | undefined {
     const item = this.jobs.get(id);
     if (!instance || !item?.hold || item.job.holder !== instance || item.announcement?.conversation !== generation) return;
@@ -1012,6 +1014,9 @@ export class VoiceSpeechManager {
     if (type === "ended") {
       // Finished means every part played: a multi-part job that ends early was not fully spoken.
       const early = outcome === "finished" && !!item.parts && item.part! < item.parts.length;
+      // A physical finish is proof only for the current final part. Older
+      // listeners can still end a job early without a receipt, as a stop.
+      if (outcome === "finished" && part !== undefined && (early || part !== (item.part ?? 1))) return "wrong_part";
       const terminal = item.onStop ?? (early ? "stopped" : outcome);
       const end = terminal === "finished" ? physical?.finished : terminal === "stopped" ? physical?.stopped : undefined;
       const pending = item.retryEnd?.pendingStart ??

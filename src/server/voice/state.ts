@@ -1033,6 +1033,11 @@ export class VoiceStateStore {
     if (directive.conversation?.overlap && !this.ownsCapture(owner)) return false;
     if (!directive.capture && !directive.localHold && !directive.conversation?.overlap) {
       const grant = this.captureGrants.entries.get(owner);
+      // A failed hold release repeats stop for an already silent job. Its receipt
+      // still needs this capture owner, even if a poll echoes the stop revision.
+      const speak = directive.speak;
+      if (speak && "stop" in speak && this.automaticCall?.owns(speak.id) &&
+          this.ownsCapture(owner) && this.manager?.retryingEnd(speak.id)) return;
       if (grant) grant.pauseRevision = directive.revision;
       return;
     }

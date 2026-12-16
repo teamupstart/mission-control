@@ -750,6 +750,14 @@ private final class ConversationTap {
             XCTAssertTrue(batch.overlapOnset(second, player: playback))
             XCTAssertEqual(daemon.pendingOnset(revision: grant), onset)
             XCTAssertEqual(reports, expectedStarts)
+            let stop = try JSONDecoder().decode(Directive.self, from: Data("""
+                {"revision":"retry","capture":false,"inputDevice":"system-default","roster":[],
+                 "conversation":{"generation":"\(generation)"},"speak":{"id":"line","stop":true}}
+                """.utf8))
+            let applied = try await Listener(daemon: daemon).applyPlayback(stop, current: batch, playback: playback,
+                close: { _ in XCTFail("Lost the pending turn") }, open: { _ in XCTFail("Reopened the tap"); return nil })
+            XCTAssertFalse(applied)
+            XCTAssertTrue(tap.mic.isRunning)
         }
         try await playback.apply(nil)
         XCTAssertEqual(reports.count, expectedStarts.count + 1)

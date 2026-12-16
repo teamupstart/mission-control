@@ -54,7 +54,11 @@ import {
   backlogShownCount,
   useBacklogFilter,
 } from "../BacklogFilterControls.tsx";
-import { backlogFacetCounts, matchesBacklogFilter } from "../../lib/backlog-filter.ts";
+import {
+  backlogFacetCounts,
+  matchesBacklogFilter,
+  matchesHibernatedBacklogFilter,
+} from "../../lib/backlog-filter.ts";
 
 /**
  * The backlog as a board column you dispatch OUT of by dragging.
@@ -136,8 +140,9 @@ export function BacklogColumn({
   tasks: Task[];
   /**
    * Hibernated tasks, drawn as their own section above the queued work (`HibernatedSection`).
-   * Not part of `tasks`: they are not backlog work, so nothing that orders, selects, filters
-   * or schedules the backlog may see them.
+   * Not part of `tasks`: they are not queued backlog work, so nothing that orders, selects
+   * or schedules the backlog may see them. They are still narrowed by the column's search
+   * and filter controls.
    */
   hibernated?: Task[];
   /** Every task, not just the backlog - dependencies point at tasks that already left it. */
@@ -194,6 +199,12 @@ export function BacklogColumn({
   const shown = filtering.active
     ? subjects.filter((s) => matchesBacklogFilter(s, filtering.filter)).map((s) => s.task)
     : tasks;
+  const shownHibernated = filtering.active
+    ? hibernated.filter((t) => matchesHibernatedBacklogFilter(t, filtering.filter))
+    : hibernated;
+  const totalCount = tasks.length + hibernated.length;
+  const shownCount = shown.length + shownHibernated.length;
+  const hasItems = totalCount > 0;
   const facetCounts = backlogFacetCounts(subjects, filtering.filter);
   /**
    * The selection, by id. Read through `selectedTasks` below, never directly: a selected card
@@ -481,12 +492,14 @@ export function BacklogColumn({
         )}
         <span className="board-col-n">
           {/* Hibernated tasks are in this column too, so the head counts them with the queue. */}
-          {backlogShownCount(shown.length + hibernated.length, tasks.length + hibernated.length, filtering.active)}
+          {backlogShownCount(shownCount, totalCount, filtering.active)}
         </span>
         {/* Last, so on a column too narrow for one line they are what wraps, never the count. */}
-        {tasks.length > 0 && <BacklogFilterButtons state={filtering} counts={facetCounts} />}
+        {hasItems && (
+          <BacklogFilterButtons state={filtering} counts={facetCounts} showFacets={tasks.length > 0} />
+        )}
       </header>
-      {tasks.length > 0 && <BacklogFilterStrip state={filtering} />}
+      {hasItems && <BacklogFilterStrip state={filtering} />}
       <div
         className="board-col-body"
         ref={body}
@@ -502,8 +515,8 @@ export function BacklogColumn({
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOverGap(null);
         }}
       >
-        <HibernatedSection tasks={hibernated} />
-        {hibernated.length > 0 && tasks.length > 0 && <h3 className="bl-queued-head">Queued</h3>}
+        <HibernatedSection tasks={shownHibernated} highlight={filtering.filter.query} />
+        {shownHibernated.length > 0 && shown.length > 0 && <h3 className="bl-queued-head">Queued</h3>}
         {tasks.length === 0 ? (
           // The message IS the target when there is nothing to drop between, so the first
           // card of an empty backlog has somewhere to land. `bottom` and `top` mean the
@@ -569,8 +582,8 @@ export function BacklogColumn({
           ))
         )}
         <BacklogFilterEmpty
-          hidden={tasks.length - shown.length}
-          shown={shown.length}
+          hidden={totalCount - shownCount}
+          shown={shownCount}
           onClear={filtering.clear}
         />
         {marquee && <div className="bl-marquee" aria-hidden style={marquee} />}

@@ -46005,6 +46005,9 @@ body.foreman-sidecar-open .modal-backdrop {
   color: var(--dim);
   overflow-wrap: anywhere;
 }
+.bl-hib-card .bl-excerpt {
+  padding-right: 0;
+}
 .bl-excerpt-where {
   font-size: 9.5px;
   font-weight: 600;

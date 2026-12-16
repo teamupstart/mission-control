@@ -49,6 +49,7 @@ import {
   EXCERPT_LEAD_ONE_LINE,
   backlogFacetCounts,
   matchesBacklogFilter,
+  matchesHibernatedBacklogFilter,
   taskTextExcerpt,
 } from "../../lib/backlog-filter.ts";
 
@@ -147,15 +148,16 @@ function partition(tasks: Task[], plan: BacklogPlan | null, index: BacklogIndex,
 }
 
 /**
- * The header's mono line: `4 ready · 1 blocked · 1 parked`, minus whatever is zero.
+ * The header's mono line: `1 hibernated · 4 ready · 1 blocked · 1 parked`, minus whatever is zero.
  *
  * Zero segments are dropped rather than printed, because this line is read at a glance and
  * `0 blocked · 0 parked` is two facts spent saying nothing. The one zero that DOES need
  * saying - nothing is ready - is said in the amber half instead, where the strip already
  * says it.
  */
-function bandCount(rows: Row[]): string {
-  const counts: Array<[Band, number]> = [
+function bandCount(rows: Row[], hibernatedCount = 0): string {
+  const counts: Array<[Band | "hibernated", number]> = [
+    ["hibernated", hibernatedCount],
     ["ready", rows.filter((r) => r.band === "ready").length],
     ["blocked", rows.filter((r) => r.band === "blocked").length],
     ["parked", rows.filter((r) => r.band === "parked").length],
@@ -437,8 +439,14 @@ export function BacklogDrawer({
   const shownRows = filtering.active
     ? rows.filter((r) => matchesBacklogFilter({ task: r.task, blocked: r.blockers.length > 0 }, filtering.filter))
     : rows;
+  const shownSleeping = filtering.active
+    ? sleeping.filter((t) => matchesHibernatedBacklogFilter(t, filtering.filter))
+    : sleeping;
   const shownReady = shownRows.filter((r) => r.band === "ready");
   const held = shownRows.filter((r) => r.band !== "ready");
+  const totalCount = rows.length + sleeping.length;
+  const shownCount = shownRows.length + shownSleeping.length;
+  const hasItems = totalCount > 0;
 
   /**
    * The planner's read of the head of the queue, or null when nothing is ready.
@@ -536,24 +544,28 @@ export function BacklogDrawer({
     <>
     <LineDrawer
       stage="backlog"
-      count={filtering.active ? `${shownRows.length} of ${rows.length} shown` : bandCount(rows)}
+      count={filtering.active ? `${shownCount} of ${totalCount} shown` : bandCount(rows, sleeping.length)}
       // The strip's own amber rule, to the word: a backlog with items in it and none of them
       // ready is a queue that capacity will never clear, which is the one backlog state that
       // needs a person.
       attention={rows.length > 0 && ready.length === 0 ? "nothing ready" : ""}
       actions={
-        rows.length > 0 ? (
-          <BacklogFilterButtons state={filtering} counts={backlogFacetCounts(subjects, filtering.filter)} />
+        hasItems ? (
+          <BacklogFilterButtons
+            state={filtering}
+            counts={backlogFacetCounts(subjects, filtering.filter)}
+            showFacets={rows.length > 0}
+          />
         ) : null
       }
       notice={
         <>
           {error && <p className="line-drawer-alert" role="alert">{error}</p>}
-          {rows.length > 0 && <BacklogFilterStrip state={filtering} />}
+          {hasItems && <BacklogFilterStrip state={filtering} />}
           <BacklogFilterEmpty
             className="line-bl-hidden"
-            hidden={rows.length - shownRows.length}
-            shown={shownRows.length}
+            hidden={totalCount - shownCount}
+            shown={shownCount}
             onClear={filtering.clear}
           />
         </>
@@ -615,7 +627,7 @@ export function BacklogDrawer({
         </>
       )}
     >
-      <HibernatedSection tasks={sleeping} />
+      <HibernatedSection tasks={shownSleeping} highlight={filtering.filter.query} />
       {rows.length === 0 ? (
         sleeping.length > 0 ? null : <LineDrawerEmpty>
           Nothing is queued. Dispatch files a task here when you shelve it instead of launching

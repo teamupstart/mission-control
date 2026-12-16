@@ -2043,7 +2043,7 @@ button.wf-run-version:focus-visible {
 }
 
 .wf-inspector-progress strong { color: var(--fg); }
-.wf-inspector-progress progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.wf-inspector-progress progress { width: 100%; height: 6px; }
 
 .wf-run-why {
   color: var(--muted);

@@ -456,6 +456,7 @@ export function App(): React.JSX.Element {
     featureFlags,
     whatsNew,
     removeWhatsNewCard,
+    removeWhatsNewCards,
     subscribeFeatureFlags,
     shaping,
     subscribeShaping,
@@ -1626,7 +1627,7 @@ export function App(): React.JSX.Element {
   ): void => {
     if (activeTourRef.current || (fromPalette
       ? !overlaysRef.current.onlyOpen(OVERLAY_IDS.palette)
-      : overlaysRef.current.anyOpen)) return;
+      : !overlaysRef.current.onlyOpen(OVERLAY_IDS.whatsNew))) return;
     startupTourHandled.current = true;
     // A palette opened from the document root has no focusable invoker to return to.
     tourPickerOrigin.current = origin.element === document.body
@@ -2008,6 +2009,8 @@ export function App(): React.JSX.Element {
     return true;
   }, [boardOpen, filter, layout, lineDrawer, navigate, route, selectedId, tourStarters]);
 
+  const nonWhatsNewOverlayOpen = !overlays.onlyOpen(OVERLAY_IDS.whatsNew);
+
   useEffect(() => {
     const decision = startupTourDecision({
       handled: startupTourHandled.current,
@@ -2021,7 +2024,7 @@ export function App(): React.JSX.Element {
       // dialog must not open past an opt-out for a debt another window has since settled.
       announcing: owedTourAnnouncement() !== null,
       hasTours: catalog.length > 0,
-      busy: namePromptPending || overlaysRef.current.anyOpen || activeTour !== null,
+      busy: namePromptPending || !overlaysRef.current.onlyOpen(OVERLAY_IDS.whatsNew) || activeTour !== null,
     });
     if (decision === "settle") startupTourHandled.current = true;
     if (decision === "wait") {
@@ -2052,8 +2055,8 @@ export function App(): React.JSX.Element {
     catalog,
     hasSnapshot,
     namePromptPending,
+    nonWhatsNewOverlayOpen,
     openTourPicker,
-    overlays.anyOpen,
     owedTourAnnouncement,
     showToursOnStartup,
     startupRecheck,
@@ -4754,7 +4757,7 @@ export function App(): React.JSX.Element {
       if (
         route.page !== "voice-card" && chord === bindings.settingsSearch &&
         (!typing || chordHasCommandModifier(bindings.settingsSearch)) &&
-        overlaysRef.current.onlyOpen(OVERLAY_IDS.palette)
+        overlaysRef.current.openEntries.every((entry) => entry.id === OVERLAY_IDS.palette || entry.id === OVERLAY_IDS.whatsNew)
       ) {
         e.preventDefault();
         setPaletteOpen((open) => {
@@ -5027,8 +5030,8 @@ export function App(): React.JSX.Element {
       // The Console's stage dock is a row of ordinary buttons, so Tab and Shift+Tab move along
       // it natively. Without this they would act as they do on a rail row: Tab dives into the
       // reader and Shift+Tab cycles the selected session's permission mode, so a keyboard could
-      // never get from Intake to Backlog. The achievement ribbon and What's new cards
-      // also rely on native Tab order between their buttons.
+      // never get from Intake to Backlog. The achievement ribbon also relies on native Tab order
+      // between its buttons.
       // In the Idle preview, Tab enters a section's controls and rows natively.
       // Once a row has focus, Tab and Shift+Tab keep their session shortcuts.
       const inIdleSections = Boolean(target?.closest(".has-idle-sections"));
@@ -5039,9 +5042,7 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon, .whats-new") ||
-        // Let focus reach the first card through the top bar and any intervening banners.
-        target?.closest(":is(.topbar, .app-banner):has(~ .whats-new)") ||
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") ||
         (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
@@ -5889,17 +5890,6 @@ export function App(): React.JSX.Element {
           onReload={() => window.location.reload()}
         />
         <SetupBanner view={setup.view} onDismiss={setup.dismissBanner} />
-        {route.page === "fleet" && whatsNew.length > 0 && (
-          <WhatsNew
-            cards={whatsNew}
-            shortcutsReady={connected && hasSnapshot}
-            canOpenShortcut={canOpenCardShortcut}
-            onAcknowledged={(card, category) => {
-              removeWhatsNewCard(card.id);
-              if (category && canOpenCardShortcut(card, category)) navigate({ page: "settings", category });
-            }}
-          />
-        )}
         <FleetPauseBanner />
         <StorageBanner health={storageHealth} />
         <OrganizationTelemetryNotice
@@ -6508,8 +6498,27 @@ export function App(): React.JSX.Element {
                 stores={paletteStores}
               />
 
+              {/* Centered What's new deck: sits behind any active tour, tour picker, or higher-priority
+                  dialog, surfacing automatically once that layer closes. */}
+              {route.page === "fleet"
+                && whatsNew.length > 0
+                && !tourPickerOpen
+                && !activeTour
+                && !nonWhatsNewOverlayOpen && (
+                  <WhatsNew
+                    cards={whatsNew}
+                    shortcutsReady={connected && hasSnapshot}
+                    canOpenShortcut={canOpenCardShortcut}
+                    onAcknowledged={(card, category) => {
+                      removeWhatsNewCard(card.id);
+                      if (category && canOpenCardShortcut(card, category)) navigate({ page: "settings", category });
+                    }}
+                    onAcknowledgedAll={removeWhatsNewCards}
+                  />
+                )}
+
               <OperatorNamePrompt pending={namePromptPending && !activeTour && !tourPickerOpen
-                && overlays.onlyOpen(OVERLAY_IDS.operatorName)} />
+                && overlays.openEntries.every((entry) => entry.id === OVERLAY_IDS.operatorName || entry.id === OVERLAY_IDS.whatsNew)} />
               {tourPickerOpen && (
                 <TourPicker entries={catalog} featuredId={tourPickerFeatured} enabled={showToursOnStartup}
                   hydrated={tourPreferenceHydrated} saving={tourPreferenceSaving}

@@ -2,6 +2,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { resolve } from "node:path";
 import type { Locator } from "@playwright/test";
+import { WHATS_NEW_CARDS } from "../../src/server/whats-new-registry.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
@@ -54,36 +55,46 @@ async function upgradeFromBeforeThisRelease(daemon: DaemonHandle, history: (db: 
 
 test("an upgrade shows the Copilot, Achievements and Guided tours cards, and each follows its flag", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  await upgradeFromBeforeThisRelease(daemon);
+  const tested = new Set(["copilot-default-on", "achievements-default-on", "setup-tours-default-on"]);
+  const otherCards = WHATS_NEW_CARDS.filter((c) => !tested.has(c.id)).map((c) => c.id);
+  await upgradeFromBeforeThisRelease(daemon, (db) => {
+    db.prepare("UPDATE app_config SET value = json_set(value, '$.whatsNewSeen', json(?)) WHERE key = 'ui'")
+      .run(JSON.stringify(otherCards));
+  });
   await page.goto(`${daemon.baseURL}/#/fleet`);
-  const stack = page.getByRole("region", { name: "What's new" });
+  const stack = page.getByRole("dialog", { name: "What's new" });
   const copilot = stack.getByRole("article", { name: "Ask Copilot how to do anything" });
   const achievements = stack.getByRole("article", { name: "Track your achievements" });
   const tours = stack.getByRole("article", { name: "Guided tours moved to Setup" });
-  await expect(copilot).toBeVisible();
-  await expect(achievements).toBeVisible();
-  await expect(tours).toBeVisible();
-  await expect(copilot).toContainText("press Shift+C");
-  await expect(achievements).toContainText("never sent through telemetry");
-  await expect(tours).toContainText("Settings > Setup");
-  await expect(achievements.getByRole("button", { name: "Open Achievements settings" })).toBeVisible();
-  await expect(tours.getByRole("button", { name: "Open Setup" })).toBeVisible();
-  // The stack scrolls inside itself, so each card is captured on its own.
-  for (const [card, name] of [[copilot, "copilot"], [achievements, "achievements"], [tours, "guided-tours"]] as const) {
-    await card.scrollIntoViewIfNeeded();
-    await capture(card, `whats-new-card-${name}`);
-  }
 
-  // A card waits on its flag: switched off, the Copilot card goes; back on, it returns.
+  // The centered Tactile Deck reveals one top card at a time; Copilot sits on top first.
+  await expect(copilot).toBeVisible();
+  await expect(copilot).toContainText("press Shift+C");
+  await capture(copilot, "whats-new-card-copilot");
+
+  // A card waits on its flag: switched off, the Copilot card yields to Achievements; back on, it returns to the top.
   const set = async (enabled: boolean) => {
     const response = await page.request.put(`${daemon.baseURL}/api/feature-flags`, { data: { kind: "flag", id: "copilot", enabled } });
     expect(response.ok()).toBe(true);
   };
   await set(false);
   await expect(copilot).toHaveCount(0);
-  await expect(tours).toBeVisible();
+  await expect(achievements).toBeVisible();
   await set(true);
   await expect(copilot).toBeVisible();
+
+  // Dismissing the top card reveals Achievements, then Guided tours.
+  await copilot.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(achievements).toBeVisible();
+  await expect(achievements).toContainText("never sent through telemetry");
+  await expect(achievements.getByRole("button", { name: "Open Achievements settings" })).toBeVisible();
+  await capture(achievements, "whats-new-card-achievements");
+
+  await achievements.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(tours).toBeVisible();
+  await expect(tours).toContainText("Settings > Setup");
+  await expect(tours.getByRole("button", { name: "Open Setup" })).toBeVisible();
+  await capture(tours, "whats-new-card-guided-tours");
 });
 
 test("an upgraded install with history gets one backfill summary, and Settings > Achievements reads the revised copy", async ({ dashboard: page, daemon }) => {

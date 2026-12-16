@@ -1,4 +1,4 @@
-import { PullRequestDraftPreflightUnavailable, ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
+import { PullRequestDraftPreflightUnavailable, PullRequestDraftStagingRequired, ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
 import type { PullRequestReadbackResult } from "./pull-request-readback.ts";
 import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
@@ -143,6 +143,8 @@ import {
   type WorkflowResumptionWithheldReason,
 } from "@shared/workflow.ts";
 import {
+  isPullRequestDraftCaptureCode,
+  PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE,
   WORKFLOW_INSPECTOR_ENTRY_PHASE,
   WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
   WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT,
@@ -308,6 +310,7 @@ import {
   renderWorkflowFeedback,
   renderEvidenceReadinessPacket,
   renderEvidenceCaptureRepairPacket,
+  renderPullRequestDraftCaptureRepairPacket,
   renderPullRequestDraftPreflightPacket,
 } from "./feedback.ts";
 import { findingFingerprintAudit } from "./finding-audit.ts";
@@ -2259,6 +2262,15 @@ export class WorkflowManager {
     return Boolean(version && versionSupportsWorkflowEvidence(version));
   }
 
+  /** Whether the selected current immutable version prepares a pull request draft. */
+  preparesPullRequest(workflowId: string): boolean {
+    const workflow = this.store.getWorkflow(workflowId);
+    const version = workflow?.currentVersionId
+      ? this.store.getWorkflowVersionById(workflow.currentVersionId)
+      : null;
+    return Boolean(version && workflowPreparesPullRequest(version));
+  }
+
   /** Current PR ownership for planning, independent of whether the graph has a Persona. */
   planPublicationContext(sessionId: string): PlanPublicationContext {
     const session = this.registry.getSession(sessionId);
@@ -3343,13 +3355,25 @@ export class WorkflowManager {
         return { ok: false, reason: "conflict", message: "Pull request draft preflight feedback is still being delivered" };
       }
     }
+    const captureFailure = workflowCaptureFailure({
+      status: run.status,
+      phase: run.currentPhase,
+      gateState: run.gateState ?? null,
+    });
+    const preserveDraftCaptureEvidence = run.status === "blocked"
+      && (run.currentPhase === "capture_error" || run.currentPhase === "pull_request_draft_capture")
+      && latest.status === "failed"
+      && latest.evidenceFingerprint.startsWith("capturing:")
+      && isPullRequestDraftCaptureCode(captureFailure?.code);
     const created = this.store.createRepairSubmission({
       id: randomUUID(),
       runId: run.id,
       round: latest.round + 1,
       triggerSource: "manual",
       triggerKey: key,
-      evidenceGroupKey: `manual:${binding.noteKey}:${input.requestId}`,
+      evidenceGroupKey: preserveDraftCaptureEvidence
+        ? (latest.evidenceGroupKey || latest.triggerKey)
+        : `manual:${binding.noteKey}:${input.requestId}`,
       allowUnchanged: input.resubmitUnchanged || reviewUnchanged || draftChanged || evidenceChanged,
       context: {},
       evidence: {},
@@ -7522,6 +7546,9 @@ export class WorkflowManager {
       findings,
       freshPublishedReview: workflowInspectorGateNeedsFreshReview(state),
       workflowEvidence: versionSupportsWorkflowEvidence(version),
+      pullRequestDraftRequired: pullRequestWritingEnabled()
+        && workflowPreparesPullRequest(version)
+        && this.store.pullRequestReviewHistory(run.id) !== "legacy",
     });
     const deliveryId = randomUUID();
     let prepared: ReturnType<WorkflowStore["transitionInspectorFindingsWithDelivery"]>;
@@ -7924,6 +7951,73 @@ export class WorkflowManager {
     await this.deliverPrepared(prepared.delivery.id, false);
   }
 
+  private schedulePullRequestDraftCaptureRepair(submissionId: string): void {
+    this.trackBackgroundTask(this.preparePullRequestDraftCaptureRepair(submissionId).catch((error) => {
+      const submission = this.store.getSubmissionMetadata(submissionId);
+      if (!submission) return;
+      this.store.setRunState(submission.runId, "blocked", "delivery_prepare_error", {
+        submissionId, error: error instanceof Error ? error.message : String(error),
+      });
+      this.publishRun(submission.runId);
+    }));
+  }
+
+  private async preparePullRequestDraftCaptureRepair(submissionId: string): Promise<void> {
+    const submission = this.store.getSubmissionMetadata(submissionId);
+    const run = submission ? this.store.getRunMetadata(submission.runId) : null;
+    const binding = run ? this.store.getBinding(run.bindingId) : null;
+    const version = run ? this.store.getWorkflowVersionById(run.workflowVersionId) : null;
+    const summary = run ? this.store.runSummary(run.id) : null;
+    const recovery = run ? workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState }) : null;
+    if (!submission || !run || !binding?.sessionId || !version || !summary
+        || this.store.latestSubmissionIdentity(run.id)?.id !== submission.id
+        || recovery?.kind !== "pr_draft" || recovery.state !== "pending"
+        || !this.automaticEvidencePreparation(binding, submission)) return;
+    const prior = this.store.listDeliveries(run.id).find((delivery) =>
+      delivery.submissionId === submission.id && delivery.kind === "pull_request_draft_capture_repair");
+    if (prior) {
+      if (prior.state === "prepared") await this.deliverPrepared(prior.id, false);
+      return;
+    }
+    const failure = this.store.evidencePreparationFailure(submission.id);
+    if (!failure || typeof failure.error !== "string") return;
+    const session = this.registry.getSession(binding.sessionId) ?? null;
+    const repoSlot = typeof failure.repoSlot === "string" ? failure.repoSlot : "repo-01";
+    const repository = (summary.repoRoot ?? binding.sessionCwd ?? "repository")
+      .split(/[\\/]/u).filter(Boolean).at(-1) ?? "repository";
+    const writingDigest = this.pullRequestWriting.draftWritingDigestForRepair(run, binding, session, repoSlot);
+    const rendered = renderPullRequestDraftCaptureRepairPacket({
+      workflowName: summary.workflowName,
+      workflowVersion: version.version,
+      runId: run.id,
+      repository,
+      repoSlot,
+      round: submission.round,
+      segment: submission.segment,
+      attempt: recovery.attempts + 1,
+      limit: recovery.limit,
+      error: failure.error,
+      staleCheckout: failure.code === PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE,
+      writingDigest,
+      workflowEvidence: versionSupportsWorkflowEvidence(version),
+    });
+    const prepared = this.store.prepareDelivery({
+      id: randomUUID(), runId: run.id, submissionId: submission.id, kind: "pull_request_draft_capture_repair",
+      sessionId: binding.sessionId, noteKey: binding.noteKey,
+      payload: rendered.payload, payloadSha256: rendered.payloadSha256,
+    });
+    if (!prepared.idempotent) {
+      this.store.appendEvent(run.id, "delivery_prepared", {
+        deliveryId: prepared.delivery.id,
+        payloadSha256: rendered.payloadSha256,
+        truncated: rendered.truncated,
+        kind: "pull_request_draft_capture_repair",
+      });
+    }
+    this.publishRun(run.id);
+    await this.deliverPrepared(prepared.delivery.id, false);
+  }
+
   private async resumeEvidencePreparation(runId: string, now: number): Promise<void> {
     const run = this.store.getRunMetadata(runId);
     const recovery = run ? workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState }) : null;
@@ -7943,7 +8037,29 @@ export class WorkflowManager {
     if (!eligible) {
       if (recovery.kind === "capture" && this.store.observeEvidenceCaptureRepairIdle({ runId, now, settledSince: null })) {
         this.publishRun(runId);
+      } else if (recovery.kind === "pr_draft" && this.store.observePullRequestDraftCaptureRepairIdle({
+        runId, now, settledSince: null, ready: false,
+      })) {
+        this.publishRun(runId);
       }
+      return;
+    }
+    if (recovery.kind === "pr_draft") {
+      const failure = this.store.evidencePreparationFailure(latest.id);
+      const ready = failure ? this.pullRequestWriting.draftRepairReady(run, binding, session, failure) : null;
+      const child = ready
+        ? this.store.reservePullRequestDraftCaptureRepair({
+          id: randomUUID(), runId, parentId: latest.id, draftRevision: ready.revision, now,
+        })
+        : null;
+      if (!child) {
+        if (this.store.observePullRequestDraftCaptureRepairIdle({
+          runId, now, settledSince: session.lastActivity ?? session.firstSeen, ready: Boolean(ready),
+        })) this.publishRun(runId);
+        return;
+      }
+      this.publishRun(runId);
+      await this.captureAndActivate(binding, this.store.getRun(runId)!, child, undefined, true);
       return;
     }
     const child = recovery.kind === "capture"
@@ -8026,9 +8142,15 @@ export class WorkflowManager {
     const inScope = (run: WorkflowRunMetadata | null): boolean => Boolean(run &&
       (noteKey === undefined || this.store.getBinding(run.bindingId)?.noteKey === noteKey));
     for (const run of this.store.listOpenRunMetadata()) {
-      if (inScope(run) && workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState })?.kind === "capture") {
+      const recovery = inScope(run)
+        ? workflowPreparationRecovery({ status: run.status, phase: run.currentPhase, gateState: run.gateState })
+        : null;
+      if (recovery?.kind === "capture") {
         const latest = this.store.latestSubmissionIdentity(run.id);
         if (latest) this.scheduleEvidenceCaptureRepair(latest.id);
+      } else if (recovery?.kind === "pr_draft") {
+        const latest = this.store.latestSubmissionIdentity(run.id);
+        if (latest) this.schedulePullRequestDraftCaptureRepair(latest.id);
       }
       if (run.status !== "waiting_for_pr" || !inScope(run)) continue;
       const version = this.store.getWorkflowVersionById(run.workflowVersionId);
@@ -8091,6 +8213,13 @@ export class WorkflowManager {
         // receipt still owns this packet; confirmed delivery restores that phase and detail.
         if (this.store.evidencePreparationFailure(delivery.submissionId)
             && ["image_evidence_capture", "delivery_blocked"].includes(run.currentPhase)) {
+          this.schedulePreparedDelivery(delivery.id);
+        }
+        continue;
+      }
+      if (delivery.kind === "pull_request_draft_capture_repair") {
+        if (this.store.evidencePreparationFailure(delivery.submissionId)
+            && ["pull_request_draft_capture", "delivery_blocked"].includes(run.currentPhase)) {
           this.schedulePreparedDelivery(delivery.id);
         }
         continue;
@@ -9375,7 +9504,7 @@ export class WorkflowManager {
     // hard-wired to the pull-request skill by the completion policy that produced it, while an
     // action reads its ATTEMPT's frozen snapshot - never the live library, so an edit to the
     // action cannot change what an in-flight run demands.
-    if (delivery.kind === "evidence_capture_repair") {
+    if (delivery.kind === "evidence_capture_repair" || delivery.kind === "pull_request_draft_capture_repair") {
       const latest = this.store.latestSubmission(run.id);
       if (latest?.id !== delivery.submissionId || !this.automaticEvidencePreparation(binding, latest)) {
         return "evidence_repair_superseded";
@@ -10649,7 +10778,13 @@ export class WorkflowManager {
       }
       const beforeActivation = recheckLiveCapture();
       if (beforeActivation) return beforeActivation;
-      const selectionSource = previousEvidenceSubmission(this.store, submission);
+      let selectionSource = previousEvidenceSubmission(this.store, submission);
+      const selectionVisited = new Set<string>();
+      while (selectionSource && !selectionVisited.has(selectionSource.id)
+          && selectionSource.status === "failed" && !selectionSource.repositoryFingerprint) {
+        selectionVisited.add(selectionSource.id);
+        selectionSource = previousEvidenceSubmission(this.store, selectionSource);
+      }
       const operatorAnswers = frozenIntent && binding.sessionId
         ? this.operatorAnswers(binding.sessionId, frozenIntent, run.id, binding)
         : [];
@@ -11015,16 +11150,32 @@ export class WorkflowManager {
       const message = error instanceof Error ? error.message : String(error);
       if (this.captureIsActive(run.id, submission.id)) {
         const imageFailure = error instanceof WorkflowImageEvidenceError;
-        const phase = imageFailure ? "image_evidence_capture" : "capture_error";
+        const draftStagingFailure = error instanceof PullRequestDraftStagingRequired ? error : null;
+        const automaticDraftRepair = Boolean(draftStagingFailure && this.automaticEvidencePreparation(binding, submission));
+        const phase = imageFailure
+          ? "image_evidence_capture"
+          : automaticDraftRepair
+            ? "pull_request_draft_capture"
+            : "capture_error";
         // Omitted rather than null when there is no item: the decoder reads absent and null
-        // alike, so `capture_error` keeps declaring only the two keys it always did.
+        // alike, so `capture_error` keeps declaring only `error` and `code`.
         const failingItem = imageFailure ? error.item : null;
         const captureCode = sealing && error instanceof RepositoryCaptureSpaceError
           ? error.code : retryableChange ? "repository_capture_changed" : "repository_capture_unavailable";
         const detail = {
           error: message,
-          ...(imageFailure ? { code: error.code } : error instanceof PullRequestDraftPreflightUnavailable
-            ? { code: PullRequestDraftPreflightUnavailable.code } : sealing ? { code: captureCode } : {}),
+          ...(imageFailure ? { code: error.code }
+            : draftStagingFailure ? {
+                code: draftStagingFailure.code,
+                ...(automaticDraftRepair ? {
+                  repoSlot: draftStagingFailure.repoSlot,
+                  ...(draftStagingFailure.code === PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE
+                    ? { priorStagedRevision: draftStagingFailure.priorStagedRevision } : {}),
+                } : {}),
+              }
+            : error instanceof PullRequestDraftPreflightUnavailable
+              ? { code: PullRequestDraftPreflightUnavailable.code }
+            : sealing ? { code: captureCode } : {}),
           ...(failingItem
             ? { itemName: failingItem.displayName, itemClientId: failingItem.clientItemId }
             : {}),
@@ -11043,6 +11194,12 @@ export class WorkflowManager {
             automatic: Boolean(agentSource) && !needsOperator && this.automaticEvidencePreparation(binding, submission),
           });
           this.scheduleEvidenceCaptureRepair(submission.id);
+        } else if (automaticDraftRepair) {
+          this.store.failEvidencePreparation({
+            submissionId: submission.id, kind: "pr_draft", detail, now: Date.now(),
+            automatic: true,
+          });
+          this.schedulePullRequestDraftCaptureRepair(submission.id);
         } else {
           this.store.setSubmissionState(submission.id, "failed", Date.now());
           this.store.setRunState(run.id, "blocked", phase, detail, Date.now());
@@ -12050,7 +12207,8 @@ export class WorkflowManager {
     const root = latest.segment === 0 && latest.refinementReason === null;
     const repair = latest.refinementReason === "evidence_capture_repair"
       || latest.refinementReason === "evidence_recovery"
-      || latest.refinementReason === "pull_request_draft_preflight";
+      || latest.refinementReason === "pull_request_draft_preflight"
+      || latest.refinementReason === "pull_request_draft_capture";
     if (!root && !(repair && latest.triggerSource === "session")) return;
     const submission = this.store.getSubmission(latest.id);
     if (!submission || (repair && !this.automaticEvidencePreparation(binding, submission))) return;

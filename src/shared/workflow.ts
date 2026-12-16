@@ -2976,6 +2976,7 @@ export const WORKFLOW_SUBMISSION_REFINEMENT_REASONS = [
   "evidence_recovery",
   "evidence_capture_repair",
   "pull_request_draft_preflight",
+  "pull_request_draft_capture",
 ] as const;
 export type WorkflowSubmissionRefinementReason =
   (typeof WORKFLOW_SUBMISSION_REFINEMENT_REASONS)[number];
@@ -3034,6 +3035,7 @@ export const WORKFLOW_DELIVERY_KINDS = [
   "evidence_readiness",
   "evidence_capture_repair",
   "pull_request_draft_preflight",
+  "pull_request_draft_capture_repair",
 ] as const;
 export type WorkflowDeliveryKind = (typeof WORKFLOW_DELIVERY_KINDS)[number];
 

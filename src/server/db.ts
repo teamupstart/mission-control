@@ -520,7 +520,9 @@ let checkpointer: WalCheckpointer | undefined;
 //      closures during backlog task deletion.
 // 157: preserve original open-ended request_input question (`reviews.question`) and mark
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 157;
+// 158: extend `idx_workflow_runs_resumption_v81` to include `blocked`/`pull_request_draft_capture`
+//      runs so automatic pull request draft capture repair resumes without scanning generic capture errors.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 158;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -5338,7 +5340,8 @@ function migrate(d: DatabaseSync): void {
   d.exec(`CREATE INDEX IF NOT EXISTS ${RESUMPTION_INDEX.name}
     ON workflow_runs(updated_at DESC, id DESC) WHERE ${RESUMPTION_INDEX.predicate};
     DROP INDEX IF EXISTS idx_workflow_runs_resumption;
-    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79`);
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79;
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v80`);
   // A parked run's streak ends with the parked state, in the same write that ends it, whoever
   // makes that write. Without this, a run that left `waiting_for_session` and came back before
   // the sweep next looked would carry its old count into the new parked state.

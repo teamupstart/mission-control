@@ -9,6 +9,6 @@ export const PREPARATION_GATE_SQL = WORKFLOW_RESUMPTION_RULES.filter(rule => nee
 
 // Replace the preceding index on upgrade whenever its predicate or cursor order changes.
 export const RESUMPTION_INDEX = {
-  name: "idx_workflow_runs_resumption_v80",
+  name: "idx_workflow_runs_resumption_v81",
   predicate: [...WORKFLOW_RESUMPTION_RULES.map(matchesRule), "resumption_failure_json IS NOT NULL"].join(" OR "),
 } as const;

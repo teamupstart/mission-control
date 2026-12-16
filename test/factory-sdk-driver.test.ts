@@ -113,6 +113,21 @@ test("binds the selected model and verifies the saved model and effort before re
   assert.equal((await calls()).some((call) => call.method === "droid.add_user_message"), false);
 });
 
+test("failed startup-home removal has a safe diagnostic and does not mask startup refusal", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root bypasses directory mode");
+  const { config, launch, owned } = await fixture(t, "cleanup-denied");
+  const warning = t.mock.method(console, "warn", () => {});
+  try {
+    await assert.rejects(launch(), { code: "startup" });
+    assert.equal(owned.size, 0);
+    const diagnostics = warning.mock.calls.map((call) => String(call.arguments[0])).join("\n");
+    assert.match(diagnostics, /could not remove failed startup home.*factory-droid-/i);
+    assert.doesNotMatch(diagnostics, /synthetic-droid-test/);
+  } finally {
+    await chmod(config.stateDir, 0o700);
+  }
+});
+
 test("completion cannot release the turn before the interrupt acknowledgement", async (t) => {
   const { launch, opts } = await fixture(t, "gate-interrupt");
   const { handle, next } = await launch({ prompt: "hold" });

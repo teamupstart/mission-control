@@ -251,7 +251,7 @@ import { getSkillsDeliveryConfig } from "./skills/config.ts";
 import { newLaunchFailure, UNKNOWN_TERMINAL_GUIDANCE, type PendingTerminalLaunch, type TaskLaunchFailure } from "@shared/launch-failure.ts";
 import { residentRunForTask } from "./residents/store.ts";
 import { resolveTaskAgent } from "./harnesses.ts";
-import { dispatchHarnessUnavailable } from "./harness/factory.ts";
+import { dispatchHarnessUnavailable } from "./harness/dispatch-availability.ts";
 import { cancelPipelineCommission } from "./pipelines/commissions.ts";
 import { PIPELINE_PROVIDERS } from "./pipelines/providers.ts";
 import { conductorIntegrationEnabled } from "./pipelines/availability.ts";

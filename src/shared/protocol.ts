@@ -4211,6 +4211,8 @@ export const HarnessesConfigPatchSchema = z
         codex: ModelIdSchema.nullable().optional(),
         pi: ModelIdSchema.nullable().optional(),
         gemini: ModelIdSchema.nullable().optional(),
+        // Factory pins are per interactive dispatch, not reusable settings defaults.
+        factory: z.null().optional(),
       })
       .optional(),
     defaultEffort: z
@@ -4219,7 +4221,7 @@ export const HarnessesConfigPatchSchema = z
         codex: harnessEffortSchema("codex").nullable().optional(),
         pi: harnessEffortSchema("pi").nullable().optional(),
         gemini: harnessEffortSchema("gemini").nullable().optional(),
-        factory: harnessEffortSchema("factory").nullable().optional(),
+        factory: z.null().optional(),
       })
       .optional(),
     sessionRuntime: z

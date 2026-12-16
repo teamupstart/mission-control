@@ -1,5 +1,6 @@
 import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
-import { connectFactoryDispatch, dispatchHarnessUnavailable } from "./harness/factory.ts";
+import { connectFactoryDispatch } from "./harness/factory.ts";
+import { dispatchHarnessUnavailable } from "./harness/dispatch-availability.ts";
 import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy, operatorRequestsMarked } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";

@@ -10,7 +10,7 @@ import type { SkillsState } from "../src/web/useSkills.ts";
 import type { SkillRow, SkillsView } from "../src/shared/types.ts";
 import { AGENT_IDENTITY, agentList } from "../src/shared/agent.ts";
 import { AGENT_TYPES } from "../src/shared/types.ts";
-import { capabilitiesFor, skillsAgents } from "../src/shared/harness-capabilities.ts";
+import { capabilitiesFor, skillsAgents, visibleAgentTypes } from "../src/shared/harness-capabilities.ts";
 
 /**
  * Who the panel is entitled to name, read off the `skills` capability - the same source
@@ -22,7 +22,7 @@ import { capabilitiesFor, skillsAgents } from "../src/shared/harness-capabilitie
  * not a restatement of the render.
  */
 const SKILLED = AGENT_TYPES.filter((a) => capabilitiesFor(a).skills);
-const UNSKILLED = AGENT_TYPES.filter((a) => !capabilitiesFor(a).skills);
+const UNSKILLED = visibleAgentTypes(true).filter((a) => !capabilitiesFor(a).skills);
 /** Who a change has to be TYPED at - a strict subset of SKILLED. See `skillsAgents`. */
 const RELOADED = skillsAgents();
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

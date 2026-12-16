@@ -65,8 +65,12 @@ async function post(baseURL: string, path: string, data: unknown) {
 test("Setup readiness and a switched-on flag do not release the shipped Droid preview", async ({ dashboard: page, daemon }) => {
   writeFileSync(join(daemon.home, "FACTORY_API_KEY"), key, { mode: 0o600 });
   const input = { kind: "document", repoRoot: daemon.repo, title: "Refused Droid", intent: "Say hello", agent: "factory", workflowId: null };
+  await setFeatureFlag(daemon.baseURL, "editable-intent", false);
   expect((await post(daemon.baseURL, "/api/tasks", input)).status).toBe(400);
   await setFeatureFlag(daemon.baseURL, flag, true);
+  const catalogs = await page.request.get(`${daemon.baseURL}/api/harnesses/models?refresh=1`);
+  expect(catalogs.ok()).toBe(true);
+  expect((await catalogs.json()).factory.choices).toEqual([]);
   const response = await post(daemon.baseURL, "/api/tasks", input);
   expect(response.status).toBe(400);
   expect(await response.text()).toContain("Factory Droid is unavailable");
@@ -110,7 +114,7 @@ test.describe("offline verified release boundary", () => {
     await effort.selectOption("high");
     await dialog.getByPlaceholder("What should this agent do?").fill("request fixture approval");
     await setFeatureFlag(daemon.baseURL, flag, false);
-    await expect(dialog.getByRole("option", { name: "Factory Droid (unavailable)" })).toBeDisabled();
+    await expect(dialog.getByRole("option", { name: "Factory Droid (unavailable)" })).toHaveAttribute("disabled", "");
     await expect(dialog.getByRole("button", { name: "Dispatch now" })).toBeDisabled();
     expect((await post(daemon.baseURL, "/api/tasks", input)).status).toBe(400);
     await setFeatureFlag(daemon.baseURL, flag, true);
@@ -141,12 +145,16 @@ test.describe("offline verified release boundary", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByText("Droid checked the assigned workspace.", { exact: true })).toBeVisible();
 
+    const interrupted = await post(daemon.baseURL, `/api/sessions/${session.id}/send`, { text: "request fixture approval before restart" });
+    expect(interrupted.ok, await interrupted.text()).toBe(true);
+    await expect.poll(async () => (await sessionForTask())?.paneDialog?.requestId).not.toBeUndefined();
+    const interruptedId = (await sessionForTask())!.paneDialog!.requestId;
     await daemon.shutdown();
     expect(alive(launch.pid!)).toBe(false);
     expect(existsSync(launch.home!)).toBe(true);
     await daemon.restart();
     await expect.poll(async () => (await sessionForTask())?.agentSessionId).toBe(session.agentSessionId);
-    expect(records(daemon.home).filter((entry) => entry.method === "droid.add_user_message")).toHaveLength(1);
+    expect(records(daemon.home).filter((entry) => entry.method === "droid.add_user_message")).toHaveLength(2);
     const resumed = records(daemon.home).find((entry) => entry.method === "droid.load_session")!;
     expect(resumed.params?.sessionId).toBe(session.agentSessionId);
     expect(resumed.home).toBe(launch.home);
@@ -155,7 +163,7 @@ test.describe("offline verified release boundary", () => {
     expect(sent.ok, await sent.text()).toBe(true);
     await expect.poll(async () => (await sessionForTask())?.paneDialog?.requestId).not.toBeUndefined();
     const stale = await post(daemon.baseURL, `/api/sessions/${session.id}/select-option`, {
-      requestId: session.paneDialog!.requestId, number: 1, label: "Allow once",
+      requestId: interruptedId, number: 1, label: "Allow once",
     });
     expect(stale.status).toBe(409);
     expect(records(daemon.home).filter((entry) => entry.method === "answer")).toHaveLength(1);

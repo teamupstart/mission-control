@@ -3,6 +3,7 @@ import test from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { harnessAvailable, plainInteractiveDispatch, resolveSessionRuntime } from "../src/shared/harness-capabilities.ts";
+import { HarnessesConfigPatchSchema } from "../src/shared/protocol.ts";
 import { setAppConfig } from "../src/server/db.ts";
 import { factoryDispatchReleaseVerified } from "../src/server/harness/factory-release.ts";
 import { resolveDispatchRuntime } from "../src/server/harnesses.ts";
@@ -17,6 +18,12 @@ test("a release decision never substitutes for the independent preview flag or i
   assert.equal(harnessAvailable("factory", factoryOnly, factoryDispatchReleaseVerified()), false, "not released");
   assert.equal(harnessAvailable("factory", factoryOnly, true), true, "both gates plus a supported surface");
   assert.equal(plainInteractiveDispatch({ kind: "chat", repoRoot: "/repo", extraCount: 0, requiresLaunchOptions: false }), false);
+});
+
+test("Factory cannot be pinned through settings intended for reusable model and effort defaults", () => {
+  assert.equal(HarnessesConfigPatchSchema.safeParse({ defaultModel: { factory: "custom:fixture" } }).success, false);
+  assert.equal(HarnessesConfigPatchSchema.safeParse({ defaultEffort: { factory: "high" } }).success, false);
+  assert.equal(HarnessesConfigPatchSchema.safeParse({ defaultModel: { gemini: "gemini-4-neon-low" } }).success, true);
 });
 
 test("missing Factory runtime uses the SDK; an explicit persisted terminal runtime is refused only for Factory", () => {

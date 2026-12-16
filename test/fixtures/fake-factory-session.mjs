@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -43,7 +43,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       settings.modelId = params.modelId ?? settings.modelId;
       settings.reasoningEffort = params.reasoningEffort ?? "low";
       writeFileSync(binding, JSON.stringify({ sessionId, cwd: process.cwd(), settings }), { flag: "wx" });
-      write({ id, result: { sessionId: mode === "mismatch" ? "different" : sessionId, settings } });
+      if (mode === "cleanup-denied") chmodSync(dirname(process.env.HOME), 0o500);
+      write({ id, result: { sessionId: mode === "mismatch" || mode === "cleanup-denied" ? "different" : sessionId, settings } });
     } else {
       const stored = JSON.parse(readFileSync(binding, "utf8"));
       assert.equal(stored.sessionId, sessionId);

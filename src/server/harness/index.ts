@@ -1,4 +1,4 @@
-import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mjs";
+import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV, stateDir } from "@shared/harness-runtime.mjs";
 import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
@@ -55,7 +55,6 @@ import { geminiTui } from "./gemini/tui.ts";
 import { AGY_SHIPPED_MODELS, discoverAgyModels } from "./gemini/model-catalog.ts";
 import { geminiSdk } from "./gemini/sdk.ts";
 import { resolveBinPath } from "../util/exec.ts";
-import { STATE_DIR } from "../config.ts";
 import { createFactorySdk } from "../factory-droid/sdk.ts";
 import { factoryTranscript } from "../factory-droid/transcript.ts";
 import { discoverFactoryModels, factoryBin, factoryDispatchEnabled } from "./factory.ts";
@@ -315,7 +314,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
     models: { shipped: [], discover: discoverFactoryModels },
     tui: null,
     control: { kind: "stream-json" },
-    sdk: createFactorySdk({ enabled: factoryDispatchEnabled, stateDir: STATE_DIR, binary: () => resolveBinSpec(factoryBin) }),
+    sdk: createFactorySdk({ enabled: factoryDispatchEnabled, stateDir, binary: () => resolveBinSpec(factoryBin) }),
     resume: null,
     advisorEnvironment: null,
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },

@@ -12,7 +12,7 @@ import { openFactoryTranscript } from "./transcript.ts";
 
 interface FactorySdkConfig {
   enabled(): boolean;
-  stateDir: string;
+  stateDir: string | (() => string);
   binary?: string | (() => string);
 }
 
@@ -192,9 +192,10 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
     async launch(opts) {
       validateLaunch(opts);
       const binary = typeof config.binary === "function" ? config.binary() : config.binary;
-      const connection = await factoryConnection({ ...config, binary, enabled: config.enabled() });
+      const stateDir = typeof config.stateDir === "function" ? config.stateDir() : config.stateDir;
+      const connection = await factoryConnection({ stateDir, binary, enabled: config.enabled() });
       const id = opts.resume ?? randomUUID();
-      const home = await factoryHome(config.stateDir, id, opts.resume === null);
+      const home = await factoryHome(stateDir, id, opts.resume === null);
 
       // withFactorySession owns cleanup. Its callback stays open while the
       // handle is live, including idle time between turns.
@@ -219,7 +220,12 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
             driver = undefined;
             if (opts.resume === null) {
               // Transport has drained. No published session can reference this new home.
-              await rm(home, { recursive: true, force: true }).catch(() => {});
+              await rm(home, { recursive: true, force: true }).catch((cleanupError: unknown) => {
+                // Report the filesystem error code, not an arbitrary error message.
+                const code = (cleanupError as NodeJS.ErrnoException | null)?.code;
+                const suffix = code && /^E[A-Z0-9_]+$/u.test(code) ? ` (${code})` : "";
+                console.warn(`[factory] could not remove failed startup home ${home}${suffix}`);
+              });
             }
           }
           reject(error instanceof FactorySelectionError ? error : new FactoryStartupError("startup"));

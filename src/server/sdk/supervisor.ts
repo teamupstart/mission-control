@@ -1,6 +1,7 @@
 import { createSdkChildOwner } from "./child-lifetime.ts";
 import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
-import { factoryDispatchEnabled, dispatchHarnessUnavailable } from "../harness/factory.ts";
+import { factoryDispatchEnabled } from "../harness/factory.ts";
+import { dispatchHarnessUnavailable } from "../harness/dispatch-availability.ts";
 import { ResumeDeferred } from "../harness/restore-deferred.ts";
 import { OPERATOR_INPUT_TOOLS } from "../ask-channel-prompt.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";

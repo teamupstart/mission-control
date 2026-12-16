@@ -24,6 +24,7 @@ import {
 } from "../src/web/lib/settings-search.ts";
 import { ACTIONS } from "../src/web/lib/keybindings.ts";
 import { AGENT_TYPES } from "../src/shared/types.ts";
+import { capabilitiesFor } from "../src/shared/harness-capabilities.ts";
 
 // Every preview on: a control behind a flag is a Settings control all the same.
 const SETTINGS_CONTROLS = settingsControls({ enableAll: true, overrides: {} });
@@ -336,8 +337,9 @@ test("generated Settings controls inherit backup coverage in their generators", 
     assert.deepEqual(control?.backup, { kind: "domain", domains: ["ui"] });
   }
   for (const agent of AGENT_TYPES) {
-    const control = SETTINGS_CONTROLS.find((candidate) => candidate.id === `harness-${agent}`);
-    assert.deepEqual(control?.backup, { kind: "domain", domains: ["harnesses"] });
+    const control = ALL_SETTINGS_CONTROLS.find((candidate) => candidate.id === `harness-${agent}`);
+    if (capabilitiesFor(agent).interactiveDispatchOnly) assert.equal(control, undefined);
+    else assert.deepEqual(control?.backup, { kind: "domain", domains: ["harnesses"] });
   }
 });
 

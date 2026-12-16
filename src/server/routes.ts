@@ -510,7 +510,7 @@ import {
 } from "./injections.ts";
 import { runRetro } from "./retro.ts";
 import { harnessFor, sessionMessages, transcriptFor } from "./harness/index.ts";
-import { dispatchHarnessUnavailable } from "./harness/factory.ts";
+import { dispatchHarnessUnavailable } from "./harness/dispatch-availability.ts";
 import { prepareTerminalResume, recheckManagedResumes, resumeConversation, type PreparedResume } from "./harness/resume.ts";
 import { resumeContext } from "./resume-context.ts";
 import { TerminalLaunchError } from "./terminal/launch-error.ts";

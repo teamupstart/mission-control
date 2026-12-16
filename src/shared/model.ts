@@ -192,6 +192,7 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
     { id: "openai/gpt-6-sol", label: "GPT-6 Sol", hint: "strong everyday workhorse", provider: "openai", contextWindow: null, reasoning: null, inputModes: [] },
     { id: "openai/gpt-6-luna", label: "GPT-6 Luna", hint: "fastest", provider: "openai", contextWindow: null, reasoning: null, inputModes: [] },
   ],
+  factory: [],
   gemini: [
     { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview", hint: "most capable preview", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
     { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", hint: "strong all-rounder", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },

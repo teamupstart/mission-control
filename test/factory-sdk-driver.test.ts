@@ -105,8 +105,8 @@ test("binds the selected model and verifies the saved model and effort before re
   assert.equal(first.bound.modelId, selection.model);
   const resume = first.bound.agentSessionId;
   await first.handle.stop();
-  await assert.rejects(launch({ ...selection, resume, effort: "low" }), { code: "startup" });
-  await assert.rejects(launch({ model: "other", prompt: "never" }), { code: "startup" });
+  await assert.rejects(launch({ ...selection, resume, effort: "low" }), /did not confirm the requested Factory model settings/);
+  await assert.rejects(launch({ model: "other", prompt: "never" }), /selected Factory model is unavailable/);
   const restored = await launch({ ...selection, resume });
   assert.equal(restored.bound.modelId, selection.model);
   await restored.handle.stop();

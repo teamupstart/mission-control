@@ -58,6 +58,7 @@ const app = buildApp({
       },
       pi: { shipped: HARNESS_MODEL_CATALOG.pi, discover: null },
       gemini: { shipped: HARNESS_MODEL_CATALOG.gemini, discover: null },
+      factory: { shipped: HARNESS_MODEL_CATALOG.factory, discover: null },
     },
   }),
 });

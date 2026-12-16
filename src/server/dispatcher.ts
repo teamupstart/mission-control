@@ -1,4 +1,5 @@
 import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
+import { connectFactoryDispatch, dispatchHarnessUnavailable } from "./harness/factory.ts";
 import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy, operatorRequestsMarked } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
@@ -48,8 +49,8 @@ import type {
 } from "@shared/types.ts";
 import {
   capabilitiesFor,
+  plainInteractiveDispatch,
   carriesMissionMcp,
-  harnessUnavailableWhy,
   skillCommand,
 } from "@shared/harness-capabilities.ts";
 import {
@@ -144,7 +145,7 @@ import { launchFellBack, launchUnconfirmed, shapeLaunch, withTaskContext, type L
 import { sessionTraceContext } from "./telemetry/index.ts";
 import { appendRepoTaskSkills, resolveRepoTaskSkills } from "./instructions/repo-task-skill.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { appleScriptPasteFits, pasteTravelsAsArgument, platformArgMax, type LaunchArgumentLaunch } from "./turn-one-budget.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import {
@@ -629,6 +630,15 @@ export class Dispatcher {
           try { record(accepted); } catch (error) { failed(error); }
         }
       };
+      const scoped = capabilitiesFor(task.agent).interactiveDispatchOnly;
+      if (task.kind !== "pipeline" || scoped) {
+        const unavailable = dispatchHarnessUnavailable(task.agent, options.operatorRequest === true && plainInteractiveDispatch({
+          kind: task.kind, repoRoot: task.repoRoot, extraCount: task.extraRepos.length,
+          requiresLaunchOptions: Boolean(task.scheduleId || task.personaId || task.workflowId || task.advisorModel ||
+            task.grillFirst || task.planInputs?.length || options.missionMcp || options.defaultModel),
+        }));
+        if (unavailable) throw new Error(unavailable);
+      }
       if (task.kind === "pipeline") {
         await this.dispatchPipeline(taskId, task, workUnitId, markPrompt, confirmRequest, async (label, cwd, command, args) => {
           const home = await spawnTerminal(label, cwd, command, args);
@@ -652,10 +662,6 @@ export class Dispatcher {
         });
         noteLaunchedFromBacklog();
         return;
-      }
-      const unavailableHarness = harnessUnavailableWhy(task.agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
-      if (unavailableHarness) {
-        throw new Error(unavailableHarness);
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
       // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
@@ -683,7 +689,11 @@ export class Dispatcher {
       // oxlint-disable-next-line repository/agent-comparison -- Managed Pi is the only runtime that uses this launch path.
       const piManagedRuntime = task.agent === "pi" && runtime === "sdk";
       const configured = resolveAgentBin(task.agent);
-      const agentBin = practice ? voicePracticeAgentPath() : await resolveBinPath(configured);
+      if (scoped && (runtime !== "sdk" || missionMcp || practice)) {
+        throw new Error("Factory Droid requires its Agent SDK without additional launch tools.");
+      }
+      const agentBin = scoped ? (await connectFactoryDispatch()).executable
+        : practice ? voicePracticeAgentPath() : await resolveBinPath(configured);
       // Installed extensions supply the input tools on both runtimes.
       const toolsAvailability = missionMcp || missionTools?.mechanism === "installed-extension"
         ? await missionToolsAvailability(task.agent, this.deps.piExtensionInstalled)

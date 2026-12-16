@@ -31,10 +31,13 @@ import {
   effortPickerLevels,
   harnessAvailable,
   pickableAgentTypes,
+  plainInteractiveDispatch,
   visibleAgentTypes,
 } from "@shared/harness-capabilities.ts";
 import {
   BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID,
+  EDITABLE_INTENT_FLAG_ID,
+  FACTORY_DROID_PREVIEW_FLAG_ID,
   GEMINI_INTEGRATION_FLAG_ID,
   TRUSTED_FOLDERS_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
@@ -1700,6 +1703,8 @@ function DispatchModal({
   // Voice addressing: the Advanced fold's call sign, checked against who else answers to a name.
   const voiceNames = useFeatureFlag(VOICE_FLAG);
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
+  const factoryPreview = useFeatureFlag(FACTORY_DROID_PREVIEW_FLAG_ID);
+  const factoryIntentTools = useFeatureFlag(EDITABLE_INTENT_FLAG_ID);
   // The Dispatch trust card (`DispatchTrustCard`): missing trust fixed in place rather than by a
   // trip to Settings. Off, the Live-delivery refusal keeps its Grant it in Trust door.
   const trustedFoldersOn = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
@@ -1892,9 +1897,19 @@ function DispatchModal({
   const launchModel = defaults
     ? launchModelFor(defaults, draft.agent, draft.kind, draft.model || null, null)
     : draft.model || null;
+  const scoped = capabilitiesFor(draft.agent).interactiveDispatchOnly === true;
+  const factoryAvailable = !editing && !ensembleMode && plainInteractiveDispatch({
+    kind: draft.kind, repoRoot: draft.repoRoot, extraCount: draft.extraRepoRoots.length,
+    requiresLaunchOptions: Boolean(selectedWorkflowId || draft.personaId || draft.dependencies.length || draft.advisorModel || factoryIntentTools),
+  }) && harnessAvailable("factory", (flag) => flag === FACTORY_DROID_PREVIEW_FLAG_ID && factoryPreview,
+    (modelCatalog.catalogs.factory?.choices.length ?? 0) > 0);
   const baseSelectableAgents = editing
     ? pickableAgentTypes(geminiEnabled, draft.agent)
-    : visibleAgentTypes(geminiEnabled);
+    : [...visibleAgentTypes(geminiEnabled), ...(factoryAvailable ? ["factory" as const] : [])];
+  const factoryBlocked = scoped && !factoryAvailable;
+  const launchEfforts = scoped
+    ? modelCatalog.catalogs[draft.agent]?.choices.find((choice) => choice.id === launchModel)?.launchEfforts ?? []
+    : effortPickerLevels(draft.agent, launchModel);
   const selectableAgents = managedPipeline
     ? baseSelectableAgents.filter(supportsManagedPipelineHost)
     : baseSelectableAgents;
@@ -2173,7 +2188,7 @@ function DispatchModal({
   // to an available harness rather than leaving a disabled choice in the new-dispatch picker.
   // Saved backlog tasks (`editing`) keep their stored agent intact.
   useEffect(() => {
-    if (editing || tourDemo || !usesHarness) return;
+    if (editing || tourDemo || !usesHarness || capabilitiesFor(draft.agent).interactiveDispatchOnly) return;
     if (harnessAvailable(draft.agent, geminiEnabled)) return;
     const kindDefault = defaults ? taskKindAgent(defaults, draft.kind) : null;
     const fallback =
@@ -3010,6 +3025,8 @@ function DispatchModal({
       pinPreviewRequired ||
       drop.uploading ||
       repoSetBlocked ||
+      factoryBlocked ||
+      (scoped && Boolean(draft.effort) && !launchEfforts.some((level) => level === draft.effort)) ||
       kindUnavailable ||
       (launchesNow && selectedWorkflowBlocked) ||
       Boolean(editing && dispatchNow && selectedDependenciesUnmet) ||
@@ -3822,6 +3839,7 @@ function DispatchModal({
                         operator has no way to pick: a hand-written pair of options is a
                         list that goes stale silently, with the new agent dispatchable
                         everywhere except the modal that dispatches. */}
+                      {factoryBlocked && <option value={draft.agent} disabled>{AGENT_IDENTITY[draft.agent].label} (unavailable)</option>}
                       {selectableAgents.map((a) => (
                         <option key={a} value={a}>
                           {AGENT_IDENTITY[a].label}
@@ -3919,7 +3937,7 @@ function DispatchModal({
                     defaults,
                   )}
                 </option>
-                  {effortPickerLevels(draft.agent, launchModel).map((level) => (
+                  {launchEfforts.map((level) => (
                     <option key={level} value={level}>
                       {level}
                     </option>

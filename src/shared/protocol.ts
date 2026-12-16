@@ -1534,6 +1534,7 @@ export const HarnessModelChoiceSchema = z
       .max(HARNESS_MODEL_CATALOG_LIMITS.contextWindow)
       .nullable(),
     reasoning: z.boolean().nullable(),
+    launchEfforts: z.array(z.enum(THINKING_LEVELS)).optional(),
     inputModes: z
       .array(z.enum(HARNESS_MODEL_INPUT_MODES))
       .max(HARNESS_MODEL_CATALOG_LIMITS.inputModes),
@@ -1545,7 +1546,6 @@ export const HarnessModelCatalogSchema = z
   .object({
     choices: z
       .array(HarnessModelChoiceSchema)
-      .min(1)
       .max(HARNESS_MODEL_CATALOG_LIMITS.choices),
     source: z.enum(HARNESS_MODEL_CATALOG_SOURCES),
     refreshedAt: z.string().datetime().nullable(),
@@ -1600,6 +1600,8 @@ export const DispatchSchema = z
      * the kind is always known when the agent is resolved.
      */
     agent: z.enum(AGENT_TYPES).optional(),
+    /** An explicit runtime assertion on a scoped dispatch; omission uses the stored choice. */
+    runtime: z.string().min(1).max(32).optional(),
     /**
      * Run this agent on a specific model instead of the harness default. Omitted
      * means "whatever `harnesses.defaultModel` says at dispatch time" - which is
@@ -2901,6 +2903,7 @@ export const ForemanConfigSchema = z.object({
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
       gemini: ModelIdSchema.nullable().default(null),
+      factory: z.null().optional(),
     })
     .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /**
@@ -3575,6 +3578,7 @@ export const DEFAULT_HARNESSES_SESSION_RUNTIMES = {
   codex: "sdk",
   pi: "terminal",
   gemini: "sdk",
+  factory: "sdk",
 } as const satisfies Record<AgentType, SessionRuntime>;
 
 /** An untouched installation keeps the existing automatic backend selection. */
@@ -3583,6 +3587,7 @@ export const DEFAULT_HARNESSES_TERMINAL_BACKENDS = {
   codex: null,
   pi: null,
   gemini: null,
+  factory: null,
 } as const satisfies Record<AgentType, null>;
 
 /**
@@ -3720,8 +3725,9 @@ export const HarnessesConfigSchema = z.object({
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
       gemini: ModelIdSchema.nullable().default(null),
+      factory: ModelIdSchema.nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null, factory: null }),
   /** Launch-time reasoning effort per harness; null leaves the harness in control. */
   defaultEffort: z
     .object({
@@ -3729,8 +3735,9 @@ export const HarnessesConfigSchema = z.object({
       codex: harnessEffortSchema("codex").nullable().default(null),
       pi: harnessEffortSchema("pi").nullable().default(null),
       gemini: harnessEffortSchema("gemini").nullable().default(null),
+      factory: harnessEffortSchema("factory").nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null, factory: null }),
   /**
    * How a dispatched session of each harness is DRIVEN: through a terminal pane, or
    * embedded through the harness's own programmatic interface.
@@ -3751,6 +3758,7 @@ export const HarnessesConfigSchema = z.object({
       codex: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.codex),
       pi: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.pi),
       gemini: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.gemini),
+      factory: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.factory),
     })
     .prefault(DEFAULT_HARNESSES_SESSION_RUNTIMES),
   /**
@@ -3765,6 +3773,7 @@ export const HarnessesConfigSchema = z.object({
       codex: StoredTerminalBackendSchema.default(null),
       pi: StoredTerminalBackendSchema.default(null),
       gemini: StoredTerminalBackendSchema.default(null),
+      factory: StoredTerminalBackendSchema.default(null),
     })
     .prefault(DEFAULT_HARNESSES_TERMINAL_BACKENDS),
   /**
@@ -3795,6 +3804,7 @@ export const HarnessesConfigSchema = z.object({
       codex: HarnessAdvisorDefaultsSchema,
       pi: HarnessAdvisorDefaultsSchema,
       gemini: HarnessAdvisorDefaultsSchema,
+      factory: HarnessAdvisorDefaultsSchema,
     })
     .prefault({}),
 });
@@ -4209,6 +4219,7 @@ export const HarnessesConfigPatchSchema = z
         codex: harnessEffortSchema("codex").nullable().optional(),
         pi: harnessEffortSchema("pi").nullable().optional(),
         gemini: harnessEffortSchema("gemini").nullable().optional(),
+        factory: harnessEffortSchema("factory").nullable().optional(),
       })
       .optional(),
     sessionRuntime: z
@@ -4217,6 +4228,7 @@ export const HarnessesConfigPatchSchema = z
         codex: SessionRuntimeSchema.optional(),
         pi: SessionRuntimeSchema.optional(),
         gemini: SessionRuntimeSchema.optional(),
+        factory: z.literal("sdk").optional(),
       })
       .optional(),
     terminalBackend: z
@@ -4225,6 +4237,7 @@ export const HarnessesConfigPatchSchema = z
         codex: TerminalBackendSchema.nullable().optional(),
         pi: TerminalBackendSchema.nullable().optional(),
         gemini: TerminalBackendSchema.nullable().optional(),
+        factory: z.null().optional(),
       })
       .optional(),
     /**
@@ -4241,6 +4254,7 @@ export const HarnessesConfigPatchSchema = z
         codex: HarnessAdvisorPatchSchema.optional(),
         pi: HarnessAdvisorPatchSchema.optional(),
         gemini: HarnessAdvisorPatchSchema.optional(),
+        factory: HarnessAdvisorPatchSchema.optional(),
       })
       .strict()
       .optional(),
@@ -4278,6 +4292,7 @@ export const HarnessAdvisorEnvironmentsSchema = z.object({
   codex: AdvisorEnvironmentSchema.nullable(),
   pi: AdvisorEnvironmentSchema.nullable(),
   gemini: AdvisorEnvironmentSchema.nullable(),
+  factory: z.null().optional(),
 });
 export type HarnessAdvisorEnvironments = z.infer<typeof HarnessAdvisorEnvironmentsSchema>;
 

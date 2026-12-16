@@ -294,6 +294,7 @@ const SESSION_HELD = "this session is paused - its automated turns wait until it
 interface TurnAcceptance {
   observedWorking?: boolean;
   deferredIdle?: boolean;
+  recoverySettled?: boolean;
   capacityFailure?: { reason: string; continuing: boolean; retryScheduled: boolean };
 }
 
@@ -2553,6 +2554,7 @@ export class SdkSupervisor {
           if (acceptance) {
             acceptance.observedWorking = false;
             acceptance.deferredIdle = remaining > 0;
+            acceptance.recoverySettled = remaining === 0 && retryPending === null;
             acceptance.capacityFailure = evt.failure?.kind === "capacity" && remaining <= 1 && (holdWorkCycle || retryPending !== null)
               ? { reason: evt.failure.message, continuing: false, retryScheduled: retryPending !== null } : undefined;
           }
@@ -2696,7 +2698,10 @@ export class SdkSupervisor {
     // flight. The pump cannot add a slot while the provisional reservation is present.
     const remaining = Math.max(acceptance.observedWorking ? 1 : 0, (this.unfinishedTurns.get(id) ?? 1) - 1);
     this.unfinishedTurns.set(id, remaining);
-    const unfinished = remaining > 0 || preserveDeferredRecovery || this.capacityRetries.has(id);
+    // The driver may finish the older work while the replacement still awaits acceptance.
+    // Its refusal must not revive recovery that the event pump already settled.
+    const unfinished = remaining > 0 || (preserveDeferredRecovery && !acceptance.recoverySettled)
+      || this.capacityRetries.has(id);
     if (unfinished || !this.restoreCapacityRetry(id, handle, acceptance)) {
       this.recordTurnInProgress(id, unfinished);
       if (remaining === 0 && !this.capacityRetries.has(id) && acceptance.deferredIdle &&

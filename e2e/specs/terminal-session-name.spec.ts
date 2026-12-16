@@ -191,7 +191,7 @@ test("Interrupt and deliver works after a terminal acknowledges the previous mes
   expect((await accepted).ok()).toBe(true);
   await expect.poll(() => input().slice(beforeInterrupt)).toContain("escape");
   await hook("Stop");
-  await expect.poll(input).toContain("Please run the replacement turn");
+  await expect.poll(() => input().slice(beforeInterrupt)).toContain("Please run the replacement turnenter");
 });
 
 test.describe("an outside Ghostty session", () => {

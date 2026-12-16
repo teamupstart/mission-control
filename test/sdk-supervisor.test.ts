@@ -5201,6 +5201,34 @@ for (const path of ["send", "sendWhenIdle"] as const) {
   });
 }
 
+test("a refused send cannot revive recovery already completed by a driver turn", async t => {
+  const { handle, supervisor, session } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  const id = session.id;
+  const finishDriverTurn = async () => {
+    // A driver can start its own follow-up while the caller is awaiting acceptance.
+    handle.push({ kind: "state", state: "working", activity: null });
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    assert.equal(getSdkSession(id)?.turnInProgress, false, "the driver completed the older work");
+  };
+  for (const path of ["send", "sendWhenIdle"] as const) {
+    handle.push({ kind: "state", state: "working", activity: null });
+    handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+    await drain();
+    assert.equal(getSdkSession(id)?.turnInProgress, true);
+    assert.equal(supervisor.hasInFlightWork(), false);
+    handle.send = async () => { await finishDriverTurn(); throw new Error("driver refused"); };
+    handle.sendIfIdle = async () => { await finishDriverTurn(); return null; };
+    if (path === "send") await assert.rejects(supervisor.send(id, { text: "Follow-up" }), /driver refused/);
+    else assert.equal(await supervisor.sendWhenIdle(id, { text: "Follow-up" }), null);
+    assert.equal(getSdkSession(id)?.turnInProgress, false, path);
+    const restore = t.mock.fn(async () => {});
+    await supervisor.withIdleCheckout(id, restore);
+    assert.equal(restore.mock.callCount(), 1);
+  }
+});
+
 test("recovery owed by a resumed SDK session survives errors and idle-only refusal", async t => {
   const handle = fakeHandle();
   const fake = withFakeDriver(async () => handle);

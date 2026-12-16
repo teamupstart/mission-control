@@ -406,8 +406,12 @@ export function tmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
     } finally {
       if (!pasted?.ok) {
         // A refusal before paste never reached -d either. Cleanup must not mask it.
-        await cmd(tmuxScopedArgs(t.session, ["delete-buffer", "-b", buf]), "tmux delete-buffer failed")
-          .catch(error => console.warn("[tmux] could not clean up paste buffer:", error));
+        try {
+          const cleanup = await cmd(tmuxScopedArgs(t.session, ["delete-buffer", "-b", buf]), "tmux delete-buffer failed");
+          if (!cleanup.ok) console.warn("[tmux] could not clean up paste buffer:", cleanup.error);
+        } catch (error) {
+          console.warn("[tmux] could not clean up paste buffer:", error);
+        }
       }
     }
     return pasted;

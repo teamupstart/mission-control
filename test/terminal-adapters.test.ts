@@ -91,19 +91,27 @@ test("a command round-trips through the shell encoding, apostrophes included", (
   assert.deepEqual(shellWords(""), []);
 });
 
-test("tmux preserves a refused paste when best-effort buffer cleanup fails", async () => {
-  const drain = new LiveRunDraining();
-  const calls: string[] = [];
-  const tmux = tmuxMultiplexer(async (_bin, args, opts) => {
-    if (args[0] === "paste-buffer") opts?.beforeSpawn?.();
-    calls.push(args[0]!);
-    if (args[0] === "delete-buffer") throw new Error("cleanup unavailable");
-    return stubRun({ code: 0, stdout: "", stderr: "" });
+for (const outcome of ["throws", "exits nonzero"] as const) {
+  test(`tmux preserves a refused paste when buffer cleanup ${outcome}`, async (t) => {
+    const drain = new LiveRunDraining();
+    const warn = t.mock.method(console, "warn", () => {});
+    const calls: string[] = [];
+    const tmux = tmuxMultiplexer(async (_bin, args, opts) => {
+      if (args[0] === "paste-buffer") opts?.beforeSpawn?.();
+      calls.push(args[0]!);
+      if (args[0] === "delete-buffer") {
+        if (outcome === "throws") throw new Error("cleanup unavailable");
+        return stubRun({ code: 1, stdout: "", stderr: "cleanup unavailable" });
+      }
+      return stubRun({ code: 0, stdout: "", stderr: "" });
+    });
+    assert.ok(tmux.write.paste);
+    await assert.rejects(tmux.write.paste(MUX, "not admitted", () => { throw drain; }), error => error === drain);
+    assert.deepEqual(calls, ["load-buffer", "delete-buffer"]);
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(String(warn.mock.calls[0]?.arguments[1]), /cleanup unavailable/);
   });
-  assert.ok(tmux.write.paste);
-  await assert.rejects(tmux.write.paste(MUX, "not admitted", () => { throw drain; }), error => error === drain);
-  assert.deepEqual(calls, ["load-buffer", "delete-buffer"]);
-});
+}
 
 test("every key renders into each backend's own convention", async () => {
   for (const key of ALL_KEYS) {

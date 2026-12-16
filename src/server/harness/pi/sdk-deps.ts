@@ -14,6 +14,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
+// No imports of its own, so loading it eagerly costs nothing the lazy vendor load would save.
+import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import { pathToFileURL } from "node:url";
 import { sdkSubprocessEnv } from "../claude/sdk-deps.ts";
 import { PiSdkError, redact } from "./sdk-errors.ts";
@@ -148,6 +150,7 @@ function assistantSummary(message: unknown): PiAssistantSummary | null {
     usage: m.usage ? usageOf(m.usage) : null,
     stopReason: typeof m.stopReason === "string" ? m.stopReason : null,
     errorMessage: typeof m.errorMessage === "string" ? redact(m.errorMessage) : null,
+    contextOverflow: isContextOverflow(message as Parameters<typeof isContextOverflow>[0]),
   };
 }
 

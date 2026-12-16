@@ -1662,7 +1662,7 @@ search result opens the tab that holds its control before highlighting it.
 | Tab | Groups and rows |
 | --- | --- |
 | **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
-| **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed). **Custom words**, while [its flag](#custom-words-preview) is on |
+| **Names & routing** | Four section tabs, described in [Names & routing sections](#names--routing-sections): **Routing**, **Addressable names**, **Custom words** (while [its flag](#custom-words-preview) is on) and **Decision model** |
 | **Spoken replies** | Five section tabs, described in [Spoken replies sections](#spoken-replies-sections): **Playback**, **Answers**, **Announcements**, **Inbox replies** and **Names & captions** |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
@@ -1707,8 +1707,9 @@ range). Turning Cancel window **Off** keeps the saved duration so re-enabling it
 | Auto-mute on calls | Listening | `autoMuteDuringCalls` | on |
 | Separator word | Listening | `separatorWord` | `bagel` |
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
-| When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
-| Custom words (preview) | Names & routing | `customWords [{ word, heardAs, boost }]` | none |
+| When unsure (Ask or Show) | Names & routing > Routing | `whenUnsure` | `show` |
+| Bring Mission Control forward | Names & routing > Routing | `focusBringsForward` | off |
+| Custom words (preview) | Names & routing > Custom words | `customWords [{ word, heardAs, boost }]` | none |
 | Speak replies aloud | Spoken replies > Playback | `speech.playback` | on |
 | Speech speed | Spoken replies > Playback | `speech.speedIncrease` | See [Speech speed](#speech-speed) |
 | Work started (preview) | Spoken replies > Announcements | `spokenReplies.workStarted` | off |
@@ -1725,6 +1726,22 @@ range). Turning Cancel window **Off** keeps the saved duration so re-enabling it
 | Hold spoken replies during calls (preview) | Spoken replies > Playback | `spokenReplies.holdDuringCalls` | on |
 | Plan forms by voice | Spoken replies > Answers | `planFormsByVoice` | on |
 | Keep a log of what voice heard | Recently heard | `heardLog` | on |
+
+### Names & routing sections
+
+**Names & routing** shows one section at a time, using pill tabs under the Voice tabs (matching
+[Spoken replies](#spoken-replies-sections)). The tab opens on **Routing** and keeps the section you
+chose while you visit other Voice tabs. Left, Right, Home and End keys move between sections.
+Badges on the pills summarize addressable names and warnings, saved custom words, and the active
+decision model. A settings search result, a deep link, or **Fix a word** from Recently heard opens
+the section that holds its control before highlighting or focusing it.
+
+| Section | Groups and rows | Needs the flag |
+| --- | --- | --- |
+| **Routing** | **Unclear requests**: When unsure (Ask or Show) and a summary link to **Decision model**. **Voice focus commands**: Bring Mission Control forward | - |
+| **Addressable names** | **Who you can address**: summary counts, the [roster](#who-can-be-addressed) table, and any agents holding a reserved practice name | - |
+| **Custom words** | [Custom words](#custom-words-preview) list, Add word editor, Import or export, and Try a word | **Voice custom words** |
+| **Decision model** | Active provider status banner and opt-in, **Provider selection** ([decision model](#faster-routing)), and **Provider API keys** (OpenAI Decisions, Jev) | - |
 
 ### Spoken replies sections
 
@@ -1753,7 +1770,7 @@ Say who you focused.
 ### Custom words (preview)
 
 **Voice custom words** (`voice-custom-words`) is on by default, under Settings > Feature flags >
-Advanced. While it is on, a **Custom words** group appears on the **Names & routing** tab, below **Who you can address**. It
+Advanced. While it is on, **Custom words** appears as a section pill on the **Names & routing** tab. It
 lists words voice mishears and what speech-to-text writes instead, such as **MySQL** heard as
 “my sequel”. Voice writes the word wherever it hears one of its forms: in dictation into a focused
 field, in routed messages, and in the live preview.
@@ -1789,7 +1806,7 @@ field, in routed messages, and in the live preview.
   number and nothing is imported. Blank lines and lines starting with `#` are skipped.
 - **Try a word** runs the same replacement on what you type and shows what voice writes.
 - In **Recently heard**, each row has **Fix a word**. Select the misheard words in the row, then
-  press it: the Names & routing tab opens a new word with those words as its form, ready for the
+  press it: **Names & routing > Custom words** opens a new word with those words as its form, ready for the
   right spelling.
 
 The daemon applies the list before anything reads a transcript, in `src/server/voice/custom-words.ts`:
@@ -1888,8 +1905,8 @@ Bilder) at Strong and requires the transcript to stay unchanged
 
 ### Faster routing
 
-On the **Names & routing** tab, the **When a sentence is unclear** group chooses the decision model (`decisionProvider`) and holds a key for
-each provider, since a key belongs to a provider.
+On the **Names & routing** tab, the **Decision model** section chooses the decision model (`decisionProvider`) under **Provider selection** and holds a key for
+each provider under **Provider API keys**, since a key belongs to a provider.
 
 - The status reads **Model routing is off** until [explicit opt-in](#the-model-step).
   After opt-in, it names the active key provider or describes which rosters can use the routing job.
@@ -2991,13 +3008,16 @@ absolute bound:
   the daemon first saw it stopped, even when the call sign was added later. That moment is held in memory only, so a restart starts the
   clock again and the name can stay listed for longer than a day.
 
-**Settings > Voice** draws the roster as a table, last on the **Names & routing** tab: the agent (a
-resident's profile name in its board colour, a session's task title), its kind, what to say, its
-state, and its check, "Distinct" or each warning. The table lists every resident and only the
+**Settings > Voice** draws the roster under **Names & routing > Addressable names**. Above the
+table, a summary strip counts residents, running sessions, any name warnings, and spoken-name
+coverage (whether every running session has a spoken name, or how many do not). The table shows the
+agent (a resident's profile name in its board colour, a session's task title), its kind, what to
+say, its state, and its check, "Distinct" or each warning. It lists every resident and only the
 sessions running now; a hibernated or stopped session stays on the roster voice routes by but is
-left out of the table. Past 20 rows the table scrolls under a header that stays in view. Under it, a line counts the live sessions no spoken name reaches and says they are
-answered through their open card with "reply". The table is read-only: names are set on the
-profile and in Dispatch.
+left out of the table. Past 20 rows the table scrolls under a header that stays in view. Under the
+table, a note explains how to answer an unnamed session through its open card by starting with
+"reply", and says that names are read-only here and set on a resident's profile or in Dispatch
+under Advanced.
 
 The roster reaches windows in the reconnect snapshot's `voice` field, on every `voice_state` frame,
 and on its own `voice_roster` frame when it alone changes. See

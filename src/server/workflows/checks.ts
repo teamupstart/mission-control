@@ -81,7 +81,8 @@ export interface CheckActionRequiredFailure {
 }
 
 export type CheckResult =
-  | { kind: "outcome"; outcome: WorkflowCheckOutcome }
+  // Internal authorization travels with the exact outcome, outside the serialized payload.
+  | { kind: "outcome"; outcome: WorkflowCheckOutcome; canPublish?: () => boolean }
   | CheckInfrastructureFailure
   | CheckActionRequiredFailure
   | { kind: "retryable_connection"; reason: string; review: CodeRabbitReviewSummary; artifacts?: WorkflowCommandArtifactDescriptor[] };

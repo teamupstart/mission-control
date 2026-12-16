@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ServerEvent, Session, Task, TranscriptMessage } from "../src/shared/types.ts";
 import {
-  RESIDENT_COMPACTION_FOCUS, residentRunSummary, ResidentProfileRevisionSchema,
+  RESIDENT_COMPACTION_FOCUS, RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, residentRunSummary, ResidentProfileRevisionSchema,
   type ResidentLoopSettings, type ResidentProfile, type ResidentRun,
 } from "../src/shared/residents.ts";
 import type { ResidentScheduleSection } from "../src/shared/resident-schedule.ts";
@@ -19,6 +19,7 @@ import { ResidentLoop } from "../src/server/residents/loop.ts";
 import { RESIDENT_RESTATEMENT_HEADING, residentStandingRestatement, residentStandingSection } from "../src/server/residents/launch.ts";
 import { Registry, type SessionCompacted, type TurnDelivered } from "../src/server/registry.ts";
 import type { SessionMessages } from "../src/server/harness/index.ts";
+import type { SdkTurnFailure } from "../src/server/harness/types.ts";
 import { scheduleResidentIteration } from "../src/mcp/resident-pacing.ts";
 import { CompactionCompletion, CompactionError, compactionStallMs } from "../src/server/harness/compaction.ts";
 import { RESIDENT_LOOP_SETTINGS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
@@ -103,6 +104,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
   const listeners = new Set<(event: ServerEvent) => void>();
   const humans = new Set<(event: TurnDelivered) => void>();
   const compactions = new Set<(event: SessionCompacted) => void>();
+  const turnsDone = new Set<(event: { sessionId: string; failure: SdkTurnFailure | null }) => void>();
   const focuses: string[] = [];
   const calls: string[] = [];
   /** Every summary the loop published, as the registry received it. */
@@ -128,6 +130,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
     subscribe: (fn: (e: ServerEvent) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
     onTurnDelivered: (fn: (event: TurnDelivered) => void) => { humans.add(fn); return () => { humans.delete(fn); }; },
     onCompacted: (fn: (event: SessionCompacted) => void) => { compactions.add(fn); return () => { compactions.delete(fn); }; },
+    onDriverTurnDone: (fn: (event: { sessionId: string; failure: SdkTurnFailure | null }) => void) => { turnsDone.add(fn); return () => { turnsDone.delete(fn); }; },
     getTask: () => task,
     getSession: () => session,
     upsertResidentRun: (run: NonNullable<ReturnType<typeof import("../src/shared/residents.ts").residentRunSummary>>) => { published.push(run); for (const fn of listeners) fn({ type: "resident_run_upsert", run }); },
@@ -165,7 +168,9 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
   const publishProfile = (profile: ResidentProfile) => {
     for (const fn of listeners) fn({ type: "resident_profile_upsert", profile });
   };
-  return { loop, calls, focuses, published, settings, registry, publishProfile, get session() { return session; }, get now() { return now; }, advance: (ms: number) => { now += ms; },
+  /** A driver turn ending, as the registry announces it after the idle transition. */
+  const endTurn = (failure: SdkTurnFailure | null) => { for (const fn of turnsDone) fn({ sessionId: session.id, failure }); };
+  return { loop, calls, focuses, published, settings, registry, publishProfile, endTurn, get session() { return session; }, get now() { return now; }, advance: (ms: number) => { now += ms; },
     run: () => store.getResidentRun("run")!.run, rows: () => openDb().prepare("SELECT * FROM resident_iterations ORDER BY seq").all() as unknown as state.ResidentIteration[],
     setSend: (value: typeof send, onFailure?: () => void) => { send = value; beforeSendFailure = onFailure; },
     setCompact: (fn: typeof compact) => { compact = fn; },
@@ -1829,4 +1834,27 @@ test("on call: Resume after a pause stands by rather than arming a wake", async 
   assert.equal(f.run().loopState, "waiting");
   assert.equal(f.run().nextWakeAt, null);
   assert.deepEqual(f.calls, []);
+});
+
+test("a turn refused as too long pauses the loop with its reason, and the next turn that fits resumes it", () => {
+  const h = fixture({ enabled: true, delaySeconds: 3600, minDelaySeconds: 60, maxDelaySeconds: 3600 });
+  h.loop();
+  h.endTurn({ kind: "context_overflow", message: "This turn stopped: the request was about 1,080,117 tokens." });
+  assert.equal(h.run().loopState, "paused");
+  assert.equal(h.run().pauseReason, RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON);
+  // Another refusal keeps it paused, and an operator's own pause is never taken over by a fit.
+  h.endTurn({ kind: "context_overflow", message: "again" });
+  assert.equal(h.run().pauseReason, RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON);
+  // A turn that failed for capacity shows nothing about the size: still paused, as its card's
+  // explanation still stands (`turnContextNotice`).
+  h.endTurn({ kind: "capacity", message: "overloaded" });
+  assert.equal(h.run().pauseReason, RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON);
+  // Nor does one that failed for any other reason, as Pi's or agy's ordinary provider errors do.
+  h.endTurn({ kind: "failed", message: "Pi turn failed: model access denied" });
+  assert.equal(h.run().pauseReason, RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON);
+  h.endTurn(null);
+  assert.notEqual(h.run().loopState, "paused", "a turn that fits resumes the loop");
+  state.pauseResident("run", RESIDENT_OPERATOR_PAUSE_REASON);
+  h.endTurn(null);
+  assert.equal(h.run().pauseReason, RESIDENT_OPERATOR_PAUSE_REASON);
 });

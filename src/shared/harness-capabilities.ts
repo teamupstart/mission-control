@@ -749,6 +749,31 @@ interface HarnessCapabilitiesBase {
    * (Phase 5): its primary runs where `builtinToolAllowlist` removes the tools instead.
    */
   systemResidentSandbox: { mechanism: "app-server-read-only" } | null;
+  /**
+   * How a resident's start preflight measures its first request against the model's context
+   * window (`docs/residents.md#when-a-launch-would-not-fit`).
+   *
+   * - `harness`: the harness reports its own request before any turn (`sdk-context-usage`: Claude
+   *   Code's `getContextUsage`), per MCP server, so the preflight can name what is large. When it
+   *   cannot (an older CLI, a transport without the control, a failed read), the preflight falls
+   *   back to the same estimate an `estimate` harness uses, from this entry's numbers.
+   * - `estimate`: nothing is reported before a turn, so Mission Control estimates the request:
+   *   `baseTokens` for the harness's own system prompt and built-in tool definitions, measured
+   *   from its first turns; the standing instructions at three bytes a token; and
+   *   `perServerTokens` for each MCP server the launch names, the entry a harness that sends no
+   *   tool definitions up front still lists. Neither estimating harness sends per-tool MCP
+   *   definitions before a tool is used: Codex lists each server's name, and agy reaches every MCP
+   *   tool through its one `call_mcp_tool` tool.
+   *
+   * `alwaysLoad`: whether the harness's MCP configuration has an `alwaysLoad` setting that sends a
+   * server's tools on every request, so the fix a message gives may say to turn it off.
+   *
+   * Null for a harness that runs no resident.
+   */
+  contextReport:
+    | { source: "harness"; mechanism: "sdk-context-usage"; baseTokens: number; perServerTokens: number; alwaysLoad: boolean }
+    | { source: "estimate"; baseTokens: number; perServerTokens: number; alwaysLoad: boolean }
+    | null;
   /** Matches this entry's key in `HARNESS_CAPABILITIES`. */
   id: AgentType;
   /** Preview flag gating visibility and new dispatches for this harness, or null when generally available. */
@@ -931,6 +956,10 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // An empty list also removes ToolSearch, which turns Claude Code's tool search off.
     builtinToolAllowlist: { mechanism: "sdk-tools-option", toolSearch: "ToolSearch" },
     systemResidentSandbox: null,
+    // Its fallback base: Claude Code 2.1.346's own breakdown of a resident's preset system prompt
+    // with every built-in tool and its bundled skills, about 13,000 tokens (3,200 with tool search
+    // alone, as Copilot launches).
+    contextReport: { source: "harness", mechanism: "sdk-context-usage", baseTokens: 13_000, perServerTokens: 100, alwaysLoad: true },
     mcp: { cli: "claude", scope: "user", envFlag: "-e", serverName: "mission-control", migration: { kind: "jsonc", homeFile: ".claude.json", key: "mcpServers" } },
     missionTools: { mechanism: "mcp-client", scope: "launch" },
     effort: {
@@ -1149,6 +1178,10 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // A system resident's thread starts `read-only` with approvals `never`, and the launch refuses
     // a thread that reports any sandbox but `{ type: "readOnly", networkAccess: false }`.
     systemResidentSandbox: { mechanism: "app-server-read-only" },
+    // Codex sends each MCP server's name up front and loads a tool's definition when it is used.
+    // Its base: the first-turn input of 15 local Codex rollouts, fitted against the size of their
+    // messages, comes to about 8,000 tokens before any message.
+    contextReport: { source: "estimate", baseTokens: 8_000, perServerTokens: 100, alwaysLoad: false },
     // `codex mcp add <name> --env K=V -- <cmd>`: a different CLI and a different config
     // file from Claude's, which is what `cli` and `envFlag` carry. `scope: null` is the
     // real difference - Codex writes one registration and has no `-s user|project` to
@@ -1317,6 +1350,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     residentCompaction: null,
     builtinToolAllowlist: null,
     systemResidentSandbox: null,
+    contextReport: null,
     // Null: pi has no MCP client at all - it extends via in-process TS extensions, not MCP - so
     // the installer says so rather than shelling out to a registration CLI that does not exist.
     mcp: null,
@@ -1391,6 +1425,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     residentCompaction: { betweenIterations: true, nativeBackstop: false },
     builtinToolAllowlist: null,
     systemResidentSandbox: null,
+    // agy reaches MCP tools through its own `call_mcp_tool` (spike answer 19). Its base: the first
+    // turn of the recorded agy 1.5.28 probe, a one-line prompt, used about 17,500 input tokens.
+    contextReport: { source: "estimate", baseTokens: 17_500, perServerTokens: 100, alwaysLoad: false },
     // SDK only (D5, D12): `geminiSdk` (`HARNESSES.gemini.sdk`), the Agent Client Protocol over
     // stdio. A saved `terminal` runtime choice is read as `sdk` (`resolveSessionRuntime`).
     runtimes: ["sdk"],

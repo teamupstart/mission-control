@@ -8,6 +8,7 @@ import { resolveReviewComparison } from "./review-comparison.ts";
 import { workingTreeStatusDigest } from "./repository-probe-evidence.ts";
 import { capturedHead, matchesCapturedHead } from "./commit-id.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
+import { runSerialInspector, type SerialInspectorOptions } from "./local-inspector-serial.ts";
 import { RepositoryReview } from "./repository-review.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -15,7 +16,7 @@ import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts
 import { workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { resolveCodeRabbitComparison } from "./coderabbit.ts";
-import { PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
+import { checkBlockedReason, PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
 import { personaReviewInput, personaReviewInputDigest, personaContractViolation } from "./persona-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { operatorAnswersDigest } from "./operator-answers.ts";
@@ -165,6 +166,8 @@ import type { WorkflowBinding } from "@shared/workflow.ts";
 
 export interface WorkflowEngineOptions {
   repositoryExecutor?: PersonaWorkloadExecutor;
+  /** Injected only. Production admission stays on the legacy path. */
+  serialInspector?: SerialInspectorOptions;
   commandArtifacts?: WorkflowCommandArtifactService;
   /**
    * Stacked pull requests: the verified base a stacked task's review compares against, for
@@ -548,6 +551,7 @@ export class WorkflowEngine {
   private readonly workflowCommand: (slot: WorkflowCheckSlot) => WorkflowCommandView | null;
   private readonly stackDiffBase: NonNullable<WorkflowEngineOptions["stackDiffBase"]>;
   private readonly repositoryReview: RepositoryReview;
+  private readonly serialInspector: WorkflowEngineOptions["serialInspector"];
   private readonly commandArtifacts?: WorkflowCommandArtifactService;
   private stopped = true;
   private checkShutdown = new AbortController();
@@ -571,6 +575,7 @@ export class WorkflowEngine {
     options: WorkflowEngineOptions = {},
   ) {
     this.commandArtifacts = options.commandArtifacts;
+    this.serialInspector = options.serialInspector;
     this.limit = options.schedule
       ?? createReviewScheduler(options.concurrency ?? DEFAULT_REVIEW_CONCURRENCY);
     this.now = options.now ?? Date.now;
@@ -2070,6 +2075,11 @@ export class WorkflowEngine {
     const resolveInspector = (config: ReturnType<typeof getInspectorConfig>) =>
       inspectorExecution ??= liveInspectorExecution(config);
     const reviewHead = reviewedCommit(submission.prHeadSha, context.data.evidence);
+    const serialAuthorized = () => {
+      const config = getInspectorConfig();
+      return !signal.aborted && !shutdown.aborted && featureEnabled(LOCAL_INSPECTOR_FLAG_ID) && config.enabled &&
+        config.localReview && !checkBlockedReason(this.workflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
+    };
     let result: Awaited<ReturnType<typeof runCheck>>;
     try {
       result = await runCheck({
@@ -2086,15 +2096,25 @@ export class WorkflowEngine {
           resolveModel: async () => (await resolveInspector(inspector)).model.id,
           compare: async () => this.store.getLocalInspectorComparison(submission.id)
             ?? this.store.freezeLocalInspectorComparison(submission.id, await resolveReviewComparison({
-              repoRoot: binding.sessionRepoRoot ?? "", headSha: reviewHead,
+              repoRoot: binding.sessionRepoRoot ?? "", headSha: reviewHead, streamingInventory: Boolean(this.serialInspector),
               stackBase: () => this.stackDiffBase(binding),
             })),
+          serial: !this.serialInspector ? undefined : input => runSerialInspector({
+            store: this.store, review: this.repositoryReview, schedule: this.limit, resolve: () => resolveInspector(inspector),
+            signal: AbortSignal.any([signal, shutdown]), context: this.serialInspector!.context, capacity: this.serialInspector!.capacity,
+            runId: run.id, nodeId: node.id, attemptId: claimed.id, submissionId: submission.id,
+            repoRoot: binding.sessionRepoRoot!, round: submission.round, segment: submission.segment,
+            authorized: serialAuthorized, commandArtifacts: this.commandArtifacts,
+          }, input),
           review: (prompt, timeoutMs, offDiffFindings) => this.limit(async () => this.reviewLocally(
             claimed, submission, run, await resolveInspector(inspector), prompt, timeoutMs, offDiffFindings, AbortSignal.any([signal, shutdown]),
           )),
-          retain: findings => findings.length && this.commandArtifacts ? [this.commandArtifacts.retainFindings(
-            { runId: run.id, submissionId: submission.id, attemptId: claimed.id }, Buffer.from(JSON.stringify(findings, null, 2)),
-          )] : [],
+          retain: findings => {
+            if (!findings.length || !this.commandArtifacts) return [];
+            return [this.commandArtifacts.retainLocalInspectorFindings(
+              { runId: run.id, submissionId: submission.id, attemptId: claimed.id }, findings,
+            )];
+          },
         } : undefined,
         coderabbit: node.slot === "coderabbit" ? {
           yaml: context.data.evidence.coderabbit,
@@ -2187,7 +2207,7 @@ export class WorkflowEngine {
       return;
     }
 
-    const { outcome: checkOutcome } = result;
+    const { outcome: checkOutcome, canPublish } = result;
     if (checkOutcome.status === "budget_spent") {
       const failedRound = this.failedCheckOnDecisionResubmission(run, submission, node, context.data);
       if (failedRound !== null) {
@@ -2223,7 +2243,7 @@ export class WorkflowEngine {
       persona: author,
       verdict,
     });
-    this.store.finishAttemptWithReceipts(claimed.id, {
+    const publish = () => this.store.finishAttemptWithReceipts(claimed.id, {
       verdict: jsonValue(verdict),
       output: jsonValue(checkOutcome),
       receipts: edgesFrom(version.graph, node.id, verdict.verdict).map((edge) => ({
@@ -2231,6 +2251,13 @@ export class WorkflowEngine {
         payload: receiptPayload,
       })),
     }, this.now());
+    if (canPublish) {
+      // Keep the final scope check and the Command receipts in one transaction.
+      if (!this.store.transact(() => canPublish() && publish())) {
+        this.handleCheckActionRequired(claimed, run.id, "Local Inspector aggregate authorization expired before publication.");
+        return;
+      }
+    } else publish();
     this.store.appendEvent(run.id, "check_outcome", {
       nodeId: node.id,
       attemptId: claimed.id,

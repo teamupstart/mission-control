@@ -55,8 +55,9 @@ function fit(text: string, columns: number): string {
 
 /**
  * Each stage tone as a segment: a glyph that carries the meaning on a monochrome terminal, and a role
- * for its colour. The tones are the dashboard's stage meter's; `stopped` is a stage carried from an
- * earlier round, which passed there and was not run again.
+ * for its colour. The tones are the dashboard's stage meter's; `stopped` is a stage cancelled where it
+ * stood and `skipped` one carried from an earlier round or resolved without running; both draw alike
+ * until the stage display is redrawn.
  */
 const STAGE_SEGMENT: Readonly<Record<HomeDispatchStage["tone"], { glyph: string; role: PaneRole }>> = {
   passed: { glyph: "█", role: "ready" },
@@ -64,6 +65,7 @@ const STAGE_SEGMENT: Readonly<Record<HomeDispatchStage["tone"], { glyph: string;
   waiting: { glyph: "░", role: "meta" },
   stopped: { glyph: "▒", role: "meta" },
   failed: { glyph: "╳", role: "blocked" },
+  skipped: { glyph: "▒", role: "meta" },
 };
 
 /** The fewest columns one segment is drawn with, and the most, so a short ladder does not sprawl. */

@@ -167,6 +167,7 @@ function claimedSessions(item: AttentionItem): readonly string[] {
     case "session_dialog":
     case "session_blocked":
     case "session_stuck":
+    case "session_context":
       return [item.session.id];
     case "pipeline_commission":
       return item.sessionIds;

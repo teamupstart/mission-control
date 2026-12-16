@@ -5,7 +5,7 @@ import { test, expect } from "../fixtures/test.ts";
 import { enableVoice, say, sayAccepted } from "../fixtures/voice.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { heardCellName, openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openNamesAndRoutingSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 import type { HeardLogPage } from "../../src/shared/voice-heard-log.ts";
 
 // The heard log under Settings > Voice > Recently heard: on by default, kept across a daemon
@@ -205,7 +205,7 @@ test("a message queued behind a busy agent reads Routed among the older rows onc
     { data: { text: "E2E_HOLD_TURN_UNTIL_RELEASED", submit: true, origin: "human" } });
   expect(held.ok(), await held.text()).toBe(true);
   expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: false, seconds: 30 } } })).ok()).toBe(true);
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   await expect(page.getByRole("table", { name: "Agents that answer to a spoken name" }).getByRole("row").filter({ hasText: "Will" }))
     .toContainText("Running");
   await openVoiceTab(page, "Recently heard");

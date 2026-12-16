@@ -213,6 +213,35 @@ test("a provider error without details is visibly failed and a successful retry 
   assert.deepEqual(pi.events.at(-1), { kind: "state", state: "idle", activity: null });
 });
 
+test("every turn the provider refuses as too long ends with a plain context_overflow, and the card's activity line stays clear", async () => {
+  const pi = await running();
+  const refused = { stopReason: "error", errorMessage: "prompt is too long: 213462 tokens > 200000 maximum", contextOverflow: true } as const;
+  for (const round of [0, 1]) {
+    if (round > 0) {
+      pi.session.finish();
+      await pi.handle.send({ text: "what do you mean?" });
+      await pi.play({ type: "agent_start" });
+    }
+    const mark = pi.events.length;
+    await pi.play(assistant(refused), { type: "agent_settled" });
+    const done = pi.since(mark).find((event) => event.kind === "turn_done");
+    assert.ok(done?.kind === "turn_done" && done.failure?.kind === "context_overflow", JSON.stringify(done));
+    assert.match(done.failure.message, /^This turn stopped: the request was about 213,462 tokens against .*limit of 200,000\./);
+    // The explanation travels on the turn, to the card's notice and the inbox, not as activity.
+    assert.deepEqual(pi.events.at(-1), { kind: "state", state: "idle", activity: null });
+  }
+  // A later turn that fails for another reason is not a clean one: it ends as `failed`, so the
+  // overflow's notice and a resident's pause stand until a turn ends cleanly.
+  pi.session.finish();
+  await pi.handle.send({ text: "try again" });
+  await pi.play({ type: "agent_start" });
+  const mark = pi.events.length;
+  await pi.play(assistant({ stopReason: "error", errorMessage: "AccessDeniedException: model access denied", contextOverflow: false }), { type: "agent_settled" });
+  const failed = pi.since(mark).find((event) => event.kind === "turn_done");
+  assert.ok(failed?.kind === "turn_done" && failed.failure?.kind === "failed", JSON.stringify(failed));
+  assert.match(failed.failure.message, /model access denied/);
+});
+
 test("a failure that arrives after acceptance is surfaced rather than thrown into the void", async () => {
   const pi = await running();
   const mark = pi.events.length;
@@ -302,8 +331,15 @@ test("the projection reads a finished assistant message, and a user message is n
       usage: { input: 3, output: 4, cacheRead: 0, cacheWrite: 0, reasoning: 1, costUsd: 0.5 },
       stopReason: "stop",
       errorMessage: null,
+      contextOverflow: false,
     },
   });
+  // pi-ai's own detector, read before the error is redacted: an overflow ends the turn explained.
+  const refused = narrowPiEvent({ type: "message_end", message: {
+    role: "assistant", provider: "anthropic", model: "claude-opus-5", stopReason: "error",
+    errorMessage: "prompt is too long: 213462 tokens > 200000 maximum", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } },
+  } } as never);
+  assert.equal(refused?.type === "message_end" && refused.assistant?.contextOverflow, true);
   assert.deepEqual(
     narrowPiEvent({ type: "message_end", message: { role: "user", content: "hi" } } as never),
     { type: "message_end", assistant: null },

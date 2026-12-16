@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { SpokenName } from "@shared/voice-names.ts";
 import {
   applyCustomWords,
@@ -26,6 +26,20 @@ export interface CustomWordDraft { heardAs: string; request: number }
  * of the editor this is, so a save that lands later finds the editor it came from.
  */
 interface Editor { session: number; editing: string | null; word: string; heardAs: string; boost: VoiceCustomWordBoost }
+
+/** Unsaved Custom words input preserved across Names & routing section switches. */
+export interface CustomWordsDraftCache {
+  editor: Editor | null;
+  problem: string | null;
+  transfer: string | null;
+  transferResult: { text: string; failed: boolean } | null;
+  trial: string;
+  sessions: number;
+}
+
+export function emptyCustomWordsDraft(): CustomWordsDraftCache {
+  return { editor: null, problem: null, transfer: null, transferResult: null, trial: "", sessions: 0 };
+}
 
 /** Where the edited word is in `list` now, or -1 for a new word or one no longer listed. */
 function editedIndex(editor: Editor | null, list: readonly VoiceCustomWord[]): number {
@@ -67,25 +81,56 @@ function Warnings({ warnings }: { warnings: readonly string[] }) {
  * form with its word, whole words only, in dictation, routed messages and the live preview. The
  * list is saved as one replacement, like every other voice setting, and stays on this machine.
  */
-export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
+export function VoiceCustomWords({ state, roster, draft, onDraftOpened, embedded = false, draftCache }: {
   state: VoiceConfigState;
   roster: readonly SpokenName[];
   draft?: CustomWordDraft | null;
   /** Called once a draft has opened the editor, so its owner can drop it. */
   onDraftOpened?: (request: number) => void;
+  /** True when rendered inside its own Names & routing section panel. */
+  embedded?: boolean;
+  /** Optional parent-owned cache so unsaved drafts survive switching sections. */
+  draftCache?: React.RefObject<CustomWordsDraftCache>;
 }): React.JSX.Element {
   const list = state.config?.customWords ?? [];
   const separator = state.config?.separatorWord ?? null;
-  const [editor, setEditor] = useState<Editor | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [editor, setEditorState] = useState<Editor | null>(() => draftCache?.current.editor ?? null);
+  const [problem, setProblemState] = useState<string | null>(() => draftCache?.current.problem ?? null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [transfer, setTransfer] = useState<string | null>(null);
-  const [transferResult, setTransferResult] = useState<{ text: string; failed: boolean } | null>(null);
-  const [trial, setTrial] = useState("");
+  const [transfer, setTransferState] = useState<string | null>(() => draftCache?.current.transfer ?? null);
+  const [transferResult, setTransferResultState] = useState<{ text: string; failed: boolean } | null>(() => draftCache?.current.transferResult ?? null);
+  const [trial, setTrialState] = useState(() => draftCache?.current.trial ?? "");
   const groupRef = useRef<HTMLDivElement>(null);
   const wordRef = useRef<HTMLInputElement>(null);
   const handled = useRef<number | null>(null);
-  const sessions = useRef(0);
+  const sessions = useRef(draftCache?.current.sessions ?? 0);
+
+  const setEditor = useCallback((next: Editor | null | ((current: Editor | null) => Editor | null)): void => {
+    if (draftCache) {
+      const resolved = typeof next === "function" ? next(draftCache.current.editor) : next;
+      draftCache.current.editor = resolved;
+      draftCache.current.sessions = sessions.current;
+      setEditorState(resolved);
+      return;
+    }
+    setEditorState(next);
+  }, [draftCache]);
+  const setProblem = useCallback((next: string | null): void => {
+    if (draftCache) draftCache.current.problem = next;
+    setProblemState(next);
+  }, [draftCache]);
+  const setTransfer = (next: string | null): void => {
+    if (draftCache) draftCache.current.transfer = next;
+    setTransferState(next);
+  };
+  const setTransferResult = (next: { text: string; failed: boolean } | null): void => {
+    if (draftCache) draftCache.current.transferResult = next;
+    setTransferResultState(next);
+  };
+  const setTrial = (next: string): void => {
+    if (draftCache) draftCache.current.trial = next;
+    setTrialState(next);
+  };
   // Opening the editor asks for the Word field; the request is served once the field is drawn.
   const [focusWord, setFocusWord] = useState(0);
   useEffect(() => {
@@ -101,7 +146,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
     groupRef.current?.scrollIntoView?.({ block: "nearest" });
     setFocusWord(count => count + 1);
     onDraftOpened?.(draft.request);
-  }, [draft, onDraftOpened]);
+  }, [draft, onDraftOpened, setEditor, setProblem]);
 
   const save = async (next: VoiceCustomWord[]): Promise<boolean> => {
     setSaveError(null);
@@ -172,13 +217,35 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
   const full = list.length >= VOICE_CUSTOM_WORDS_MAX;
 
   return (
-    <div ref={groupRef} className="settings-group voice-custom-words" role="group" aria-labelledby="voice-custom-words-heading"
+    <div ref={groupRef} className={`${embedded ? "" : "settings-group "}voice-custom-words`} role="group" aria-labelledby="voice-custom-words-heading"
       data-anchor="voice/custom-words">
-      <p className="settings-group-label" id="voice-custom-words-heading">Custom words</p>
-      <p className="settings-hint">
-        Words voice mishears, and what it writes instead. Voice writes the word wherever it hears one of its forms, whole
-        words only, in dictation, routed messages and the live preview. The list stays on this Mac.
-      </p>
+      <div className="voice-custom-words-header">
+        <div className="voice-custom-words-heading-row">
+          <h4 className="settings-group-label" id="voice-custom-words-heading">Custom words</h4>
+          <span className="voice-custom-words-count">{list.length} of {VOICE_CUSTOM_WORDS_MAX} words · stays on this Mac</span>
+        </div>
+        {!editor && (
+          <div className="voice-custom-words-buttons voice-custom-words-toolbar-actions">
+            <Tooltip label={full ? `The list holds at most ${VOICE_CUSTOM_WORDS_MAX} words` : "Add a word voice mishears"}>
+              <button type="button" className="btn btn-primary rh-btn-sm" disabled={!state.config || full}
+                onClick={() => open({ editing: null, word: "", heardAs: "", boost: "normal" })}>Add word</button>
+            </Tooltip>
+            <Tooltip label="Copy the list as text, or paste words to add them">
+              <button type="button" className="btn rh-btn-sm" aria-expanded={transfer !== null} disabled={!state.config}
+                onClick={() => {
+                  setTransferResult(null);
+                  setTransfer(transfer === null ? formatCustomWords(list) : null);
+                }}>Import or export</button>
+            </Tooltip>
+          </div>
+        )}
+      </div>
+      {!embedded && (
+        <p className="settings-hint">
+          Words voice mishears, and what it writes instead. Voice writes the word wherever it hears one of its forms, whole
+          words only, in dictation, routed messages and the live preview. The list stays on this Mac.
+        </p>
+      )}
       {list.length === 0 ? (
         <p className="settings-hint">No custom words yet.</p>
       ) : (
@@ -220,7 +287,7 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
       )}
       {saveError && <p role="alert" className="settings-error">{saveError}</p>}
 
-      {editor ? (
+      {editor && (
         <form className="voice-custom-words-editor" aria-label={editor.editing === null ? "New custom word" : `Edit ${list[editedIndex(editor, list)]?.word ?? editor.word}`}
           onSubmit={event => { event.preventDefault(); void commitEditor(); }}>
           <label className="voice-custom-words-field">
@@ -259,20 +326,6 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
             </Tooltip>
           </div>
         </form>
-      ) : (
-        <div className="voice-custom-words-buttons">
-          <Tooltip label={full ? `The list holds at most ${VOICE_CUSTOM_WORDS_MAX} words` : "Add a word voice mishears"}>
-            <button type="button" className="btn rh-btn-sm" disabled={!state.config || full}
-              onClick={() => open({ editing: null, word: "", heardAs: "", boost: "normal" })}>Add word</button>
-          </Tooltip>
-          <Tooltip label="Copy the list as text, or paste words to add them">
-            <button type="button" className="btn rh-btn-sm" aria-expanded={transfer !== null} disabled={!state.config}
-              onClick={() => {
-                setTransferResult(null);
-                setTransfer(transfer === null ? formatCustomWords(list) : null);
-              }}>Import or export</button>
-          </Tooltip>
-        </div>
       )}
 
       {transfer !== null && (
@@ -297,14 +350,16 @@ export function VoiceCustomWords({ state, roster, draft, onDraftOpened }: {
         </div>
       )}
 
-      <label className="voice-custom-words-field voice-custom-words-try">
-        <span>Try a word</span>
-        <input className="field-input" type="text" autoComplete="off" spellCheck={false} maxLength={512} value={trial}
-          placeholder="Type what voice heard" onChange={event => setTrial(event.target.value)} />
-      </label>
-      {trial.trim() && <p className="settings-hint voice-custom-words-result">
-        Voice writes: <output aria-label="Voice writes">{applyCustomWords(trial, list)}</output>
-      </p>}
+      <div className="voice-custom-words-try-box">
+        <label className="voice-custom-words-field voice-custom-words-try">
+          <span>Try a word</span>
+          <input className="field-input" type="text" autoComplete="off" spellCheck={false} maxLength={512} value={trial}
+            placeholder="Type what voice heard" onChange={event => setTrial(event.target.value)} />
+        </label>
+        {trial.trim() && <p className="settings-hint voice-custom-words-result">
+          Voice writes: <output aria-label="Voice writes">{applyCustomWords(trial, list)}</output>
+        </p>}
+      </div>
     </div>
   );
 }

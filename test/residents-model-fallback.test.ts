@@ -9,6 +9,7 @@ import { mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 import type { Persona } from "../src/shared/workflow.ts";
 import type { ServerEvent, Session } from "../src/shared/types.ts";
+import type { SdkTurnFailure } from "../src/server/harness/types.ts";
 
 // The resident model fallback (`resident-model-fallback`): the schema, the drivers' `exhausted`
 // mapping, the launch-time trigger, the mid-run move and the return. A real Registry, TaskManager
@@ -127,8 +128,9 @@ test("Codex reports a spent account as exhausted, and a context overflow or capa
     { kind: "exhausted", message: "Codex usage limit reached." });
   assert.deepEqual(codexTurnFailure(turnError("stream error: insufficient_quota", "other")),
     { kind: "exhausted", message: "stream error: insufficient_quota" });
-  assert.equal(codexTurnFailure(turnError("context_length_exceeded", "contextWindowExceeded")), null);
-  assert.equal(codexTurnFailure(turnError("Your input exceeds the context window of this model.", "other")), null);
+  // An overflow is the conversation's problem, never usage: it is explained, and moves nothing.
+  assert.equal(codexTurnFailure(turnError("context_length_exceeded", "contextWindowExceeded"))?.kind, "context_overflow");
+  assert.equal(codexTurnFailure(turnError("Your input exceeds the context window of this model.", "other"))?.kind, "context_overflow");
   assert.equal(codexTurnFailure(turnError("Selected model is at capacity.", "serverOverloaded"))?.kind, "capacity");
 });
 
@@ -292,7 +294,7 @@ function restoreSession(h: Harness, taskId: string, conversation = `native-${tas
 /** The view of each resident session the fallback reads: idle unless a test says otherwise. */
 function sessionsView(h: Harness) {
   const overrides = new Map<string, Partial<Session>>();
-  const turnDone: Array<(event: { sessionId: string; failure: { kind: "capacity" | "exhausted"; message: string } | null }) => void> = [];
+  const turnDone: Array<(event: { sessionId: string; failure: SdkTurnFailure | null }) => void> = [];
   const delivered: Array<(event: { sessionId: string; turnId: string; deliveredAt: number; humanText?: string }) => void> = [];
   const events = new Set<(event: ServerEvent) => void>();
   const getSession = (id: string): Session | undefined => {
@@ -323,7 +325,7 @@ function sessionsView(h: Harness) {
       }] });
     },
     deliverHuman(sessionId: string, text: string) { for (const fn of delivered) fn({ sessionId, turnId: `t-${text}`, deliveredAt: 1, humanText: text }); },
-    endTurn(sessionId: string, failure: { kind: "capacity" | "exhausted"; message: string } | null) { for (const fn of turnDone) fn({ sessionId, failure }); },
+    endTurn(sessionId: string, failure: SdkTurnFailure | null) { for (const fn of turnDone) fn({ sessionId, failure }); },
     emitSession(sessionId: string) { const session = getSession(sessionId)!; for (const fn of events) fn({ type: "session_upsert", session } as ServerEvent); },
     removeSession(id: string) { for (const fn of events) fn({ type: "session_remove", id } as ServerEvent); },
   };

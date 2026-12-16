@@ -5,39 +5,6 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 // The panel as an untouched install shows it: no flag switched off, so Enable all asks nothing.
 test.use({ shippedFlagDefaults: true });
 
-test("Lease-owned slot state starts on under Advanced and remembers an explicit off", async ({ dashboard, daemon }) => {
-  await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const evidence = process.env.MC_E2E_EVIDENCE === "1" ? artifactsDir("feature-flags") : null;
-  const panel = dashboard.getByRole("region", { name: "Feature flags" });
-  const advanced = dashboard.getByRole("button", { name: /Advanced/ });
-  const on = dashboard.getByRole("button", { name: "Lease-owned slot state: on" });
-  const off = dashboard.getByRole("button", { name: "Lease-owned slot state: off" });
-  await expect(dashboard.getByRole("checkbox", { name: "Enable all feature flags" })).not.toBeChecked();
-  await expect(advanced).toHaveAttribute("aria-expanded", "false");
-  await expect(dashboard.getByRole("button", { name: /^Lease-owned slot state:/ })).toHaveCount(0);
-  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Lease-owned slot state");
-  await expect(advanced).toHaveAttribute("aria-expanded", "true");
-  await expect(on).toHaveAttribute("aria-pressed", "true");
-  if (evidence) {
-    mkdirSync(evidence, { recursive: true });
-    await panel.screenshot({ path: `${evidence}lease-owned-default-on.png` });
-  }
-
-  const [saved] = await Promise.all([
-    dashboard.waitForResponse((res) => res.request().method() === "PUT" && res.url().endsWith("/api/feature-flags")),
-    on.click(),
-  ]);
-  expect(saved.ok()).toBe(true);
-  await dashboard.reload();
-  await dashboard.getByRole("textbox", { name: "Filter feature flags" }).fill("Lease-owned slot state");
-  await expect(advanced).toHaveAttribute("aria-expanded", "true");
-  await expect(off).toBeEnabled();
-  await expect(off).toHaveAttribute("aria-pressed", "false");
-  if (evidence) {
-    await panel.screenshot({ path: `${evidence}lease-owned-saved-off.png` });
-  }
-});
-
 /** A desktop update bridge whose alpha switch starts off and publishes each change. */
 function fakeAlphaBridge(): void {
   let snapshot = { phase: "up-to-date", alpha: false, currentVersion: "1.2.3" };

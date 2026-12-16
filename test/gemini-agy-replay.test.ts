@@ -10,6 +10,7 @@ process.env.HOME = HOME;
 mkdirSync(join(HOME, ".gemini", "antigravity-cli"), { recursive: true });
 
 const { geminiSdkSpec } = await import("../src/server/harness/gemini/sdk.ts");
+const { operatorInputGuidance } = await import("../src/server/ask-channel-prompt.ts");
 type AppServerTransport = import("../src/server/harness/codex/app-server/client.ts").AppServerTransport;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
 type LaunchedSdkSession = import("../src/server/harness/types.ts").LaunchedSdkSession;
@@ -281,7 +282,19 @@ async function turn(handle: LaunchedSdkSession, events: SdkEvent[], step: string
 test("the launch handshakes and opens the session exactly as the probe did", async () => {
   const { replay, handle, events } = await launchA();
   const opened = replay.pair("session/new", "session/new");
-  assert.deepEqual(opened.driver.params, opened.recorded.params);
+  const recordedParams = opened.recorded.params as typeof NEW_PARAMS;
+  assert.deepEqual(opened.driver.params, {
+    ...recordedParams,
+    _meta: {
+      ...recordedParams._meta,
+      antigravity: {
+        ...recordedParams._meta.antigravity,
+        systemPrompt: {
+          append: `${operatorInputGuidance()}\n\n${recordedParams._meta.antigravity.systemPrompt.append}`,
+        },
+      },
+    },
+  });
   assert.equal((replay.pair("initialize", "initialize").driver.params as { protocolVersion: number }).protocolVersion, 1);
   assert.equal(handle.standingInstructionsMechanism, "agy-system-prompt-append");
   await until(() => kinds(events, "bound").length === 1, "bound");

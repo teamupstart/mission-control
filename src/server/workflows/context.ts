@@ -61,7 +61,7 @@ import {
 } from "../injections.ts";
 import { clipUtf8Bytes } from "../util/utf8.ts";
 import { clampPrompt } from "../util/prompt-text.ts";
-import { loadResolvedWorkflowReviews } from "../db.ts";
+import { loadPersistedGeminiRecoveryEvidence, loadResolvedWorkflowReviews } from "../db.ts";
 import { sdkFor, sessionMessages, transcriptFor } from "../harness/index.ts";
 import type { TranscriptWindow } from "../harness/types.ts";
 import { readRange, sourceSize, type TranscriptByteView, type TranscriptSource } from "../util/file-tail.ts";
@@ -1197,7 +1197,20 @@ function recoveryNotePendingDescriptors(
   pending?: { fileId: string; offset: number; matchIndex: number; minTs: number };
 }> {
   if (!hasGeminiRecoveryProvenance(session)) return [];
-  const recorded = recoveryNoteEvidenceFor(session.id);
+  const recorded: Array<{ fingerprint: string; evidence: { id?: string; transcriptPath?: string; fileId?: string; offset?: number; matchIndex?: number; minTs?: number; turnId?: string } }> = [];
+  const seenEvidenceIds = new Set<string>();
+  try {
+    for (const item of loadPersistedGeminiRecoveryEvidence(noteKeyFor(session))) {
+      seenEvidenceIds.add(item.evidence.id);
+      recorded.push(item);
+    }
+  } catch {
+    // Allow isolated tests without an initialized DB to fall back to in-memory evidence.
+  }
+  for (const item of recoveryNoteEvidenceFor(session.id)) {
+    if (item.evidence.id && seenEvidenceIds.has(item.evidence.id)) continue;
+    recorded.push(item);
+  }
   if (!recorded.length) return [];
   const offsetMatchCounts = new Map<string, number>();
   const out: Array<{

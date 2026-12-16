@@ -2585,6 +2585,132 @@ test("PendingTurnManager Gemini recovery-note dispatch honors priorSameFingerpri
   }
 });
 
+test("PendingTurnManager queued Gemini recovery note creating transcript after dispatch persists attribution across daemon restart", async () => {
+  const { existsSync } = await import("node:fs");
+  const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
+  const { forgetInjections } = await import("../src/server/injections.ts");
+  const { sessionMessages } = await import("../src/server/harness/index.ts");
+  const { readWorkflowIntentSnapshot, clearResolvedPendingTurnCache } = await import("../src/server/workflows/context.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const checkout = join(home, "recovery-missing-file-restart-repo");
+  seedGitRepo(checkout);
+  const transcriptPath = join(home, "recovery-missing-file-restart-gemini.jsonl");
+  rmSync(transcriptPath, { force: true });
+  assert.equal(existsSync(transcriptPath), false, "transcript must not exist before dispatch");
+  const recoveryNote = recoveryNoteText(
+    { runId: "run-recovery-missing-restart", round: 2, choices: [{}] } as never,
+    "Bug Fix Review",
+  );
+
+  const registry = new Registry();
+  const sessionId = "sdk:gem-recovery-missing-restart";
+  registry.registerSdkSession({
+    id: sessionId,
+    agent: "gemini",
+    name: "gem-recovery-missing-restart",
+    cwd: checkout,
+    gitRoot: checkout,
+    repoRoot: checkout,
+  });
+  registry.applyDriverEvent(sessionId, {
+    kind: "bound",
+    agentSessionId: "gem-recovery-missing-restart",
+    transcriptPath,
+    modelId: null,
+    pid: null,
+  });
+  const session = registry.getSession(sessionId)!;
+  const binding = { id: "binding-recovery-missing-restart", sessionId: session.id, noteKey: noteKeyFor(session) } as WorkflowBinding;
+
+  let capturedLifecycle: import("../src/server/harness/types.ts").SdkTurnLifecycle | undefined;
+  let drainDone!: () => void;
+  const drained = new Promise<void>((resolve) => {
+    drainDone = resolve;
+  });
+  const outbox = new PendingTurnManager(
+    registry,
+    {
+      sendWhenIdle: async (_id, turn, beforeSend) => {
+        assert.equal(beforeSend?.(), null);
+        capturedLifecycle = turn.turnLifecycle;
+        assert.ok(capturedLifecycle?.beforeStart && capturedLifecycle?.onSettled);
+        // Dispatch begins while the transcript file STILL does not exist on disk.
+        assert.equal(existsSync(transcriptPath), false);
+        capturedLifecycle.beforeStart({
+          priorSameFingerprint: 0,
+          priorStartOffset: 0,
+          priorStartFileId: null,
+        });
+        setImmediate(drainDone);
+        return "started";
+      },
+      send: async () => "queued",
+      interruptForDelivery: async () => {},
+    },
+    { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s) },
+  );
+  clearResolvedPendingTurnCache();
+  outbox.start();
+  registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+  try {
+    assert.equal(outbox.submitWorkflowRecoveryNote(session.id, recoveryNote).ok, true);
+    await drained;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // Accepted recovery note creates the transcript file on disk with step-0 AFTER dispatch returned.
+    assert.equal(existsSync(transcriptPath), false);
+    const createTs = Math.floor(Date.now() / 1000) * 1000;
+    const createIso = new Date(createTs).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const lines = [
+      JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", created_at: createIso, content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }),
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: createIso, content: "Handled daemon recovery note" }),
+    ];
+    writeFileSync(transcriptPath, lines.join("\n") + "\n");
+    capturedLifecycle!.onSettled!("accepted", true);
+    capturedLifecycle!.onSettled!("finished", true);
+
+    // Later identical operator turn arrives at step-2.
+    const repeatIso = new Date(createTs + 2_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    lines.push(
+      JSON.stringify({ step_index: 2, type: "USER_INPUT", status: "DONE", created_at: repeatIso, content: `<USER_REQUEST>\n${recoveryNote}\n</USER_REQUEST>` }),
+      JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", created_at: repeatIso, content: "Handled operator repeat" }),
+    );
+    writeFileSync(transcriptPath, lines.join("\n") + "\n");
+
+    // Simulate a full daemon restart: wipe all in-memory injection state and pending-turn caches.
+    forgetInjections(session.id);
+    clearResolvedPendingTurnCache();
+
+    const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+    assert.deepEqual(
+      intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-2"],
+      "after daemon restart, live intent must exclude the daemon recovery note (step-0) and preserve operator repeat (step-2)",
+    );
+
+    const captured = await readWorkflowContextRaw(registry, binding, [], []);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.deepEqual(
+      parsed.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-2"],
+      "after daemon restart, frozen humanDecisions must exclude step-0 and preserve step-2",
+    );
+    assert.deepEqual(
+      parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+      [
+        { role: "assistant", content: "Handled daemon recovery note" },
+        { role: "user", content: recoveryNote },
+        { role: "assistant", content: "Handled operator repeat" },
+      ],
+      "after daemon restart, frozen evidence.transcript must exclude step-0 and keep operator repeat step-2",
+    );
+  } finally {
+    outbox.stop();
+    forgetInjections(session.id);
+    clearResolvedPendingTurnCache();
+  }
+});
+
 test("non-Gemini recovery-note deliveries (Claude SDK, Pi SDK, terminal) record no new provenance anchors and retain existing attribution", async () => {
   const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
   const { forgetInjections, recoveryNoteEvidenceFor } = await import("../src/server/injections.ts");

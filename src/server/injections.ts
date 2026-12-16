@@ -56,6 +56,7 @@ type InjectionEchoObserver = (hook?: InjectionEchoHook) => void;
  * turn even in split >512 KiB windows or when an operator typed identical words before delivery).
  */
 export interface InjectionTurnEvidence {
+  id?: string;
   turnId?: string;
   transcriptPath?: string;
   fileId?: string;
@@ -650,14 +651,24 @@ export function recordRecoveryNoteEvidence(
   entry.recoveryEvidence.push(evidence);
 }
 
-/** Drop a queued workflow recovery note's deferred evidence count when rejected before acceptance. */
-export function cancelDeferredRecoveryNoteEvidence(sessionId: string, text: string): void {
+/**
+ * Drop a queued workflow recovery note's deferred evidence count. When `dropDeliveryCount` is true
+ * (rejected before acceptance), also decrements the confirmed workflow delivery count; when false
+ * (delivered, but no transcript boundary ever appeared), releases only the deferred slot so
+ * fallback exclusion can still run.
+ */
+export function cancelDeferredRecoveryNoteEvidence(
+  sessionId: string,
+  text: string,
+  dropDeliveryCount = true,
+): void {
   if (!isRecoveryNoteText(text)) return;
   const entry = seen.get(sessionId)?.get(injectionFingerprint(text));
   if (!entry) return;
   if (entry.deferredRecoveryEvidenceCount && entry.deferredRecoveryEvidenceCount > 0) {
     entry.deferredRecoveryEvidenceCount -= 1;
   }
+  if (!dropDeliveryCount) return;
   const confirmed = entry.deliveredByOrigin.workflow ?? 0;
   if (confirmed > 0) {
     entry.deliveredByOrigin.workflow = confirmed - 1;

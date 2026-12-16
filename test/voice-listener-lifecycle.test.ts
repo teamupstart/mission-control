@@ -1253,24 +1253,35 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.ok(!diagnostics.some(line => line.includes("event=hold-ended")), "the hold was not moved into decoding");
   });
 
-  it("daemon-directed holds that directive changes end share the eight-capture drain cap", async t => {
-    const { events, nextPoll, drops, uploads, stallNextUpload } = await launch(t, { held: true, inputDevice: "partial-hold" });
-    stallNextUpload();
-    // Each change ends the open hold with its words and reopens the microphone, which hears speech again.
-    let revision = "first";
-    for (let index = 1; index <= 9; index++) {
-      await until(() => events.filter(event => event === "holding audio").length === index, "hold " + index);
-      const poll = await nextPoll(revision);
-      revision = "changed-" + index;
-      poll.setHeader("x-voice-held-revision", revision);
-      poll.end(JSON.stringify({ revision, capture: true, inputDevice: "partial-hold", roster: [] }));
-      if (index === 1) await until(() => uploads.length === 1, "the first hold's upload to be in flight");
-    }
-    // The ninth ended hold evicts the first, whose upload may already have arrived.
-    await until(() => drops.length === 1, "eviction report");
-    assert.equal(drops[0]!.reason, "post-failed");
-    assert.equal(drops[0]!.revision, "first");
-  });
+  for (const ending of ["directive changes end", "key-up releases"]) {
+    it(`daemon-directed holds that ${ending} share the eight-capture drain cap`, async t => {
+      const { events, nextPoll, drops, uploads, stallNextUpload } = await launch(t, { held: true, inputDevice: "partial-hold" });
+      stallNextUpload();
+      // Each poll ends the open hold, by a directive change or by its key-up, and opens the next hold,
+      // whose microphone hears speech again.
+      let revision = "first";
+      const released: string[] = [];
+      for (let index = 1; index <= 9; index++) {
+        await until(() => events.filter(event => event === "holding audio").length === index, "hold " + index);
+        const poll = await nextPoll(revision);
+        if (ending === "key-up releases") {
+          // As the daemon does, keep listing every earlier release it may still deliver.
+          if (released.length) poll.setHeader("x-voice-draining-revisions", released.join(","));
+          poll.setHeader("x-voice-release-revision", revision);
+          poll.setHeader("x-voice-release-host-ms", "1000");
+          released.push(revision);
+        }
+        revision = "next-" + index;
+        poll.setHeader("x-voice-held-revision", revision);
+        poll.end(JSON.stringify({ revision, capture: true, inputDevice: "partial-hold", roster: [] }));
+        if (index === 1) await until(() => uploads.length === 1, "the first hold's upload to be in flight");
+      }
+      // The ninth ended hold evicts the first, whose upload may already have arrived.
+      await until(() => drops.length === 1, "eviction report");
+      assert.equal(drops[0]!.reason, "post-failed");
+      assert.equal(drops[0]!.revision, "first");
+    });
+  }
 
   it("key-up releases only the abandoned onset while the completed hold drains as one message", async t => {
     const { speechReports, posted, nextPoll, apply } = await launch(t, { held: true, inputDevice: "partial-hold" });

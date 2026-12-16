@@ -497,8 +497,8 @@ key-up header, and logs `event=hold-ended reason=directive-change`. The daemon r
 the words in a **Not sent** row, in any listening mode. That includes the mode moving off Push-to-talk
 while the shell still reports the same key down, such as a call ending during a call auto-mute hold: the
 new directive carries no press, but the daemon records the old revision against the press still down
-(`changed=mode:listening`). The listener keeps at most eight ended holds decoding, whatever ended them: a
-ninth evicts the oldest, reported as not sent, or as unconfirmed when its upload was already in flight. When the new revision still captures, such
+(`changed=mode:listening`). The listener keeps at most eight ended holds decoding, whatever ended them, a
+key-up included: a ninth evicts the oldest, reported as not sent, or as unconfirmed when its upload was already in flight. When the new revision still captures, such
 as after an input change, the listener opens the microphone again under it, so the rest of the
 hold is heard and delivered at key-up as usual.
 
@@ -506,7 +506,9 @@ A released hold the daemon can no longer deliver, because its release was withdr
 transcript posted (a spoken name passing to another agent, an input change, a lapsed shell lease),
 keeps its words too, direct or daemon-directed and in any listening mode. The daemon logs
 `push-to-talk released hold withdrawn`, keeps listing the revision in `x-voice-draining-revisions` so
-the listener finishes decoding and posts it, for as long as such a post could arrive (the hold limit
+the listener finishes decoding and posts it, and keeps sending its key-up in `x-voice-release-revision`
+and `x-voice-release-host-ms` when the listener polls for it, so a release withdrawn before that poll
+still ends its capture at key-up and none of the audio after it reaches the words, for as long as such a post could arrive (the hold limit
 plus the dictation wait), then refuses the post into a **Not sent** row: “Not sent:
 voice capture changed before this message could be delivered. Say it again.” A mute or turning Voice
 off is a request to stop listening: those still discard a released hold that has not posted, including
@@ -4732,7 +4734,10 @@ Every hold that ends without a message now says so in Recently heard, with the r
   that comes back under its own owner ends that absence, so a later absence is timed afresh. A new
   name that sounds like a bound one (Steven beside Steve) is a rebound too when it reaches a different
   agent: the router prefers an exact name, so it could take an address that reached the bound agent by
-  sound. Steve's own task renamed Steven keeps the hold, since both spellings reach that one agent. None of this applies in a
+  sound. Steve's own task renamed Steven keeps the hold, since both spellings reach that one agent. So
+  is an exact name leaving while a name that sounds like it stays (Steve's task removed while Steven
+  runs): "Steve, ..." would now reach Steven by sound, so the hold is withdrawn and the words wait in
+  Recently heard for a resend. None of this applies in a
   connected Push-to-talk conversation: its holds go to the conversation, which binds a spoken switch to
   the roster at onset and says “I couldn’t switch.” when the call sign moved. Before
   this, any roster change withdrew a hold's grant, and the listener discarded the words already

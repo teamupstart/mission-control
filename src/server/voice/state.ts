@@ -195,7 +195,8 @@ function rosterWithNewNames(anchor: RosterBinding, after: RosterBinding): Roster
  * only appeared or left, or one that lost some of its owners, is not: every agent it can reach now
  * was one it could reach before, and delivery routes against the roster it finds. A new name that
  * sounds like a bound one is, when it reaches an agent that bound name did not: the router prefers
- * an exact name to one that only sounds like it.
+ * an exact name to one that only sounds like it. So is a bound name leaving while a name that sounds
+ * like it stays and reaches another agent: an address to the one that left now reaches that agent.
  */
 function rosterRebound(before: RosterBinding, after: RosterBinding): boolean {
   const reachesNew = (now: ReadonlySet<string>, bound: ReadonlySet<string>) => [...now].some(key => !bound.has(key));
@@ -208,6 +209,11 @@ function rosterRebound(before: RosterBinding, after: RosterBinding): boolean {
   for (const [name, keys] of after.owners) {
     if (before.owners.has(name)) continue;
     for (const [known, bound] of before.owners) if (namesSoundAlike(known, name) && reachesNew(keys, bound)) return true;
+  }
+  // An exact "Steve" that leaves while a Steven stays: "Steve, ..." now reaches Steven by sound.
+  for (const [known, bound] of before.owners) {
+    if (after.owners.has(known)) continue;
+    for (const [name, keys] of after.owners) if (namesSoundAlike(known, name) && reachesNew(keys, bound)) return true;
   }
   return false;
 }
@@ -224,6 +230,8 @@ interface VoiceGrantChange {
   at: number;
   /** Withdrawn after its key-up, while it was still decoding or posting, rather than while held. */
   released?: true;
+  /** For such a release, its key-up (host ms): the listener still ends the capture there, not at its next poll. */
+  releaseAt?: number;
 }
 
 export class VoiceStateStore {
@@ -965,7 +973,7 @@ export class VoiceStateStore {
       // (just below, with every release withdrawn earlier).
       if (last && state.mode !== "muted" && state.mode !== "off") {
         for (const [revision, release] of this.releases) {
-          if (nowUs - release.releasedAtUs < holdLimitUs) this.noteWithdrawnRelease(revision, directive, changeCauses(true));
+          if (nowUs - release.releasedAtUs < holdLimitUs) this.noteWithdrawnRelease(revision, release.at, directive, changeCauses(true));
         }
       }
       this.releases.clear();
@@ -1441,6 +1449,16 @@ export class VoiceStateStore {
     const last = this.lastDirective;
     if (last?.directive.capture && last.directive.revision === revision) return last.issuedAt;
     return this.releases.get(revision)?.issuedAt;
+  }
+
+  /**
+   * The key-up of a withdrawn release the listener still drains, for the directive's release headers:
+   * a release withdrawn before the listener's next poll must still end its capture at key-up, so no
+   * audio recorded after the key came up reaches its words.
+   */
+  withdrawnReleaseBoundary(revision: string | undefined) {
+    const record = this.withdrawnRecord(revision);
+    return record?.released && record.releaseAt !== undefined ? { revision: revision!, at: record.releaseAt } : undefined;
   }
 
   releasedCapture(revision = this.latestRelease) {
@@ -1937,11 +1955,11 @@ export class VoiceStateStore {
    * Record a released hold whose delivery right this directive took away before it posted, so that its
    * post is still recognized as a push-to-talk message and refused into Recently heard with its words.
    */
-  private noteWithdrawnRelease(revision: string, directive: VoiceListenerDirective, causes: Array<string | false>) {
+  private noteWithdrawnRelease(revision: string, releaseAt: number, directive: VoiceListenerDirective, causes: Array<string | false>) {
     if (this.withdrawnRecord(revision)) return;
     const changed = causes.filter((cause): cause is string => !!cause).join(",") || "other";
     this.withdrawals.push({ from: revision, held: revision, changed, revision: directive.revision, press: null,
-      at: this.deps.now(), released: true });
+      at: this.deps.now(), released: true, releaseAt });
     console.warn(`[voice] push-to-talk released hold withdrawn changed=${changed} revision=${revision} next=${directive.revision}`);
   }
 

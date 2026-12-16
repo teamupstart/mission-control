@@ -184,11 +184,10 @@ test("commands that are not mctl run are left alone", async ($, on) => {
   expect(seen.commands).toEqual(["npm test", "mctl ls"]);
 });
 
-test("the tool the mod registered for chat is gone: only workflow_fix is offered to Claude", async ($, on) => {
+test("the retired chat dispatch tool is gone: only workflow_fix is offered to Claude", async ($, on) => {
   const { clock, seen } = world(on);
   await start($, clock);
-  expect(seen.tools).toContain("workflow_fix");
-  expect(seen.tools).not.toContain("start_dispatch");
+  expect(seen.tools).toEqual(["workflow_fix"]);
 });
 
 test("one request starts one task: a second run is refused, and a run that errored does not use it up", async ($, on) => {

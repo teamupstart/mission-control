@@ -2,14 +2,14 @@ import { HOME_DISPATCH_OFFERED_KINDS, recommendKind } from "@shared/dispatch-opt
 import { DEFAULT_TASK_KIND, type TaskKind } from "@shared/types.ts";
 
 /**
- * What the launcher and `workflow_fix` share from the retired `start_dispatch` tool: the kind a
- * description suggests, who counts as the person replying, and the confirm rule for a pending proposal.
- * Claude now starts a task by running `mctl run` itself, guarded by `run-gate.ts`. Pure.
+ * What the launcher, the run guard and `workflow_fix` share: the kind a description suggests, who
+ * counts as the person replying, and the confirm rule for a pending proposal. Claude starts a task by
+ * running `mctl run` itself, guarded by `run-gate.ts`. Pure.
  */
 
 /**
  * The kind proposed: the one named when the launcher offers it, else the recommendation, else the
- * default. `/mission-dispatch` with a brief and no kind picks its chip the same way.
+ * default. `/mission-dispatch` with a brief and no kind picks its steps the same way.
  */
 export function kindFor(named: unknown, words: string): TaskKind {
   const offered = HOME_DISPATCH_OFFERED_KINDS.find((kind) => kind === named);

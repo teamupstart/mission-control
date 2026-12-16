@@ -29,6 +29,7 @@ import {
   type RunStatus,
   type RunTask,
 } from "../../shared/home-dispatch-run.ts";
+import { nothingRunningLine, previewHeading, savedHeading, startedHeading, waitingHeading } from "../../shared/launcher-wording.ts";
 import { PRIORITY_LABELS, TASK_KIND_INFO, TASK_PRIORITIES } from "../../shared/task.ts";
 import { deriveTitle } from "../../shared/title.ts";
 import { TASK_KINDS, type TaskKind, type TaskPriority } from "../../shared/types.ts";
@@ -192,15 +193,14 @@ const namesOf = (list: ReadonlyArray<{ name: string }>): string => list.map((ent
 /** The summary, one setting a line, each marked when nobody chose it. */
 export function summaryLines(plan: RunPlan, task: RunTask | undefined, preview: boolean, prompt: string, notes: RunOutcomeNotes = {}): string[] {
   const where = task?.branch ? `${plan.repo.name} @ ${task.branch}` : plan.repo.name;
-  const called = task?.callSign ? ` as ${task.callSign}` : "";
   const title = task?.title ?? deriveTitle(prompt);
   let heading: string;
   // With dependencies the daemon decides at creation whether the task waits, so a preview does not predict a start.
   const verb = notes.shelved ? "save to the backlog" : plan.dependsOn?.length ? "create" : "start";
-  if (preview) heading = `Preview: would ${verb} "${title}". Nothing was created.`;
-  else if (notes.shelved) heading = `Saved "${title}" to the backlog${called}. Nothing was started`;
-  else if (notes.waitingOn?.length) heading = `Created "${title}"${called}, waiting on ${namesOf(notes.waitingOn)}. It starts when they finish`;
-  else heading = `Started "${title}"${called}`;
+  if (preview) heading = previewHeading(verb, title);
+  else if (notes.shelved) heading = savedHeading(title, task?.callSign);
+  else if (notes.waitingOn?.length) heading = waitingHeading(title, namesOf(notes.waitingOn), task?.callSign);
+  else heading = startedHeading(title, task?.callSign);
   const lines = [heading, `  kind        ${mark(plan.kind)}`, `  repository  ${where}`];
   if (plan.attached?.length) lines.push(`  also in     ${namesOf(plan.attached)}`);
   lines.push(`  after work  ${mark(plan.afterWork)}`, `  provider    ${mark(plan.provider)}`, `  model       ${mark(plan.model)}`, `  effort      ${mark(plan.effort)}`);
@@ -662,7 +662,7 @@ async function waitForRunning(io: CliIo, wait: Waiting): Promise<number> {
   if (status?.outcome === "refused") {
     const reason = status.reason ?? "the dispatch was refused";
     if (!stopped("refused", reason) && json) emitJson(io, result("refused", { reason }));
-    io.stderr(`mctl run: ${printable(reason)}\n${name ?? "The task"} is ${state}. Nothing is running for it\n`);
+    io.stderr(`mctl run: ${printable(reason)}\n${nothingRunningLine(name, state)}\n`);
     return 1;
   }
   const step = status?.step;

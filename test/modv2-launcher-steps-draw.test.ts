@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeDispatchLauncherChoicesResponse, HomeDispatchLauncherReposResponse } from "../src/shared/home-dispatch.ts";
-import { LAUNCHER_BACKLOG_KEY, NEARBY_HEADING, NO_REPOS_LINE, STEPS_LOADING, STEP_KEYS, startingLine } from "../src/shared/launcher-wording.ts";
+import { LAUNCHER_BACKLOG_KEY, LIVE_ASK, NEARBY_HEADING, NO_REPOS_LINE, STEPS_LOADING, STEP_KEYS, startingLine } from "../src/shared/launcher-wording.ts";
 import type { LauncherElements } from "../src/modv2/hooks/launcher-draw.ts";
 import type { LauncherState } from "../src/modv2/hooks/launcher-model.ts";
-import { LIST_WINDOW, PATH_COLUMNS, drawSteps, stepSummary, windowOf } from "../src/modv2/hooks/launcher-steps-draw.ts";
+import { LIST_WINDOW, NOTICE_DISMISS, PATH_COLUMNS, drawNotice, drawSteps, stepSummary, windowOf } from "../src/modv2/hooks/launcher-steps-draw.ts";
 import { advance, openFlow, type StepEvent, type StepFlow } from "../src/modv2/hooks/launcher-steps.ts";
 
 interface Drawn {
@@ -213,10 +213,40 @@ test("a running task draws one progress line behind the working glyph, and no ke
   assert.equal(walk(turning).find((el) => el.props.key === "chip:working")?.type, "Client");
 });
 
+test("the Live delivery question draws two rows, opens on going back, and a press answers by row", () => {
+  const asking = { phase: "running", flow: flowAt("prompt"), words: "go", when: "now", progress: "", liveAsk: { highlight: 1 } } as const;
+  const answered: number[] = [];
+  for (const columns of WIDTHS) {
+    const tree = drawSteps(UI, asking, columns, { onPick: (index) => answered.push(index) });
+    assertNothingCut(tree);
+    const lines = texts(tree);
+    assert.ok(lines.includes(`  ${LIVE_ASK.question}`));
+    assert.ok(lines.includes(LIVE_ASK.yes) && lines.includes(LIVE_ASK.back));
+    assert.ok(lines.includes(`  ${LIVE_ASK.keys}`));
+    assert.equal(walk(tree).filter((el) => el.props.key === "chip:progress").length, 0, "the question replaces the progress line");
+    const marks = walk(tree).filter((el) => typeof el.props.key === "string" && /^step:live:\d:mark$/u.test(el.props.key));
+    assert.deepEqual(marks.map((mark) => mark.props.children), ["  ", "› "], "the highlight is on going back");
+  }
+  const buttons = walk(drawSteps(UI, asking, 80, { onPick: (index) => answered.push(index) })).filter((el) => el.type === "Button");
+  (buttons[0]!.props.onPress as () => void)();
+  assert.deepEqual(answered.slice(-1), [0]);
+});
+
 test("pressing a row hands its place to the launcher", () => {
   const picked: number[] = [];
   const tree = draw(flowAt("afterWork"), 80, { onPick: (index) => picked.push(index) });
   const rows = walk(tree).filter((el) => el.type === "Button");
   (rows[2]!.props.onPress as () => void)();
   assert.deepEqual(picked, [2]);
+});
+
+test("a status notice is one Dismiss button holding the line, so it has a single tab stop", () => {
+  let dismissed = 0;
+  const tree = drawNotice(UI, "Nova is running · Fix a bug · web", () => { dismissed += 1; });
+  assert.ok(texts(tree).includes("● Nova is running · Fix a bug · web"));
+  assert.ok(texts(tree).includes("  [Dismiss]"));
+  const buttons = walk(tree).filter((el) => el.type === "Button");
+  assert.deepEqual(buttons.map((b) => b.props.label), [NOTICE_DISMISS]);
+  (buttons[0]!.props.onPress as () => void)();
+  assert.equal(dismissed, 1);
 });

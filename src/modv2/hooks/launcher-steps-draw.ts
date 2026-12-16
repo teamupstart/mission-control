@@ -1,5 +1,5 @@
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
-import { CURRENT_MARK, NEARBY_HEADING, NO_MATCH_LINE, NO_REPOS_LINE, STEPS_LOADING, STEP_KEYS, STEP_TITLE, describePromptLine } from "@shared/launcher-wording.ts";
+import { CURRENT_MARK, LIVE_ASK, NEARBY_HEADING, NO_MATCH_LINE, NO_REPOS_LINE, STEPS_LOADING, STEP_KEYS, STEP_TITLE, describePromptLine } from "@shared/launcher-wording.ts";
 import { drawProgress, type LauncherElements } from "./launcher-draw.ts";
 import type { LauncherState } from "./launcher-model.ts";
 import {
@@ -33,7 +33,12 @@ export const PATH_COLUMNS = 90;
 export interface StepControls {
   /** A row was pressed with the mouse: it becomes the choice. */
   onPick: (index: number) => void;
+  /** The Prompt step's Save to backlog control was pressed: the same save as the backlog key. */
+  onBacklog?: () => void;
 }
+
+/** The label of the Prompt step's Save to backlog control. */
+export const BACKLOG_BUTTON = "Save to the backlog";
 
 export const NO_STEP_CONTROLS: StepControls = { onPick: () => undefined };
 
@@ -163,6 +168,17 @@ export function drawSteps(
   ];
   const frame = (): unknown => ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
   if (state.phase === "running") {
+    if (state.liveAsk !== undefined) {
+      // The one question: two answers, opening on going back, so only a deliberate move turns Live delivery on.
+      const { highlight } = state.liveAsk;
+      lines.push(ui.Text({ key: "step:live:question", bold: true, children: `  ${LIVE_ASK.question}` }));
+      lines.push(ui.Box({ key: "step:live:body", flexDirection: "column", paddingLeft: 2, children: [
+        drawRow(ui, "live", 0, highlight === 0, LIVE_ASK.yes, null, () => controls.onPick(0)),
+        drawRow(ui, "live", 1, highlight === 1, LIVE_ASK.back, null, () => controls.onPick(1)),
+      ] }));
+      lines.push(ui.Text({ key: "step:keys", dimColor: true, children: `  ${LIVE_ASK.keys}` }));
+      return frame();
+    }
     lines.push(drawProgress(ui, state.progress));
     return frame();
   }
@@ -179,5 +195,27 @@ export function drawSteps(
   if (flow.error !== undefined) lines.push(ui.Text({ key: "step:error", color: "warning", children: `  ${flow.error}` }));
   const ask = flow.at === "prompt" ? `${describePromptLine(flow.kind)} · ` : "";
   lines.push(ui.Text({ key: "step:keys", dimColor: true, children: `  ${ask}${STEP_KEYS[flow.at]}` }));
+  // The backlog key's twin for a pointer: one pressable row, so saving never needs the chord.
+  if (flow.at === "prompt" && controls.onBacklog) {
+    lines.push(ui.Box({ key: "step:backlog:row", flexDirection: "row", paddingLeft: 2, children: ui.Button({ key: "step:backlog", label: BACKLOG_BUTTON, plain: true, dimColor: true, onPress: controls.onBacklog }) }));
+  }
   return frame();
+}
+
+/** The word on the notice's keyboard path: a Button that Tab reaches, as every status notice carries one. */
+export const NOTICE_DISMISS = "Dismiss";
+
+/**
+ * A status notice in the band (the session is running, or its launch failed): the whole line is one
+ * Dismiss button, so a click anywhere on it takes it off and Tab reaches it once.
+ */
+/** `key` is the first notice's; a later one in the band is given its own so each keeps its own Dismiss. */
+export function drawNotice(ui: LauncherElements, text: string, onDismiss: () => void, key = "launcher:notice"): unknown {
+  // One Button holds the whole line: a press anywhere on it dismisses, and it is the notice's only tab stop.
+  return ui.Box({ key, flexDirection: "row", flexWrap: "wrap", paddingX: 1, children: [
+    ui.Button({ key: `${key}:dismiss`, label: NOTICE_DISMISS, plain: true, onPress: onDismiss, children: [
+      ui.Text({ key: `${key}:line`, children: `● ${text}` }),
+      ui.Text({ key: `${key}:dismiss:label`, dimColor: true, children: `  [${NOTICE_DISMISS}]` }),
+    ] }),
+  ] });
 }

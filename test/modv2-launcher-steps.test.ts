@@ -3,7 +3,7 @@ import test from "node:test";
 import type { HomeDispatchLauncherChoicesResponse, HomeDispatchLauncherReposResponse } from "../src/shared/home-dispatch.ts";
 import { RunRequestSchema } from "../src/shared/home-dispatch-run.ts";
 import { launcherMenuRows } from "../src/shared/launcher-menu.ts";
-import { LAUNCHER_BACKLOG_KEY, PROMPT_EMPTY_LINE, savingLine, startingLine } from "../src/shared/launcher-wording.ts";
+import { CHECKING_TRUST_LINE, LAUNCHER_BACKLOG_KEY, LIVE_ASK, PROMPT_EMPTY_LINE, failedNotice, runningNotice, savingLine, startingLine, trustedLine } from "../src/shared/launcher-wording.ts";
 import { HIDDEN, decideKey, step, type LauncherEvent, type LauncherState } from "../src/modv2/hooks/launcher-model.ts";
 import {
   advance,
@@ -12,6 +12,7 @@ import {
   effortSelected,
   modelEntries,
   modelSelected,
+  needsLiveAsk,
   openFlow,
   repoEntries,
   repoSelected,
@@ -366,7 +367,8 @@ test("Enter files with exactly the choices shown, empties the prompt, and shows 
   assert.deepEqual(empty.effects, []);
   const filed = run(prompt, { type: "submitSteps", when: "now", words: " add a flag " });
   assert.equal(filed.state.phase, "running");
-  assert.equal(filed.state.phase === "running" && filed.state.progress, startingLine("ship", "web"));
+  // The first line is the trust check; the wiring replaces it with Starting once the repository is cleared.
+  assert.equal(filed.state.phase === "running" && filed.state.progress, CHECKING_TRUST_LINE);
   assert.equal(filed.effects[0]?.type, "clearPrompt");
   const effect = filed.effects[1]!;
   assert.equal(effect.type, "run");
@@ -374,7 +376,7 @@ test("Enter files with exactly the choices shown, empties the prompt, and shows 
   assert.equal(effect.type === "run" && effect.when, "now");
   assert.equal(effect.type === "run" && runRequest(effect.flow, effect.words, effect.when, "s1")?.workflowId, "wf-light");
   const saved = run(prompt, { type: "submitSteps", when: "backlog", words: "later" });
-  assert.equal(saved.state.phase === "running" && saved.state.progress, savingLine("ship", "web"));
+  assert.equal(saved.state.phase === "running" && saved.state.progress, CHECKING_TRUST_LINE);
   assert.equal(saved.effects[1]?.type === "run" && saved.effects[1].when, "backlog");
 });
 
@@ -435,4 +437,103 @@ test("/mission-dispatch {kind} opens at After work with the kind chosen, and its
   assert.equal(answered.state.phase === "steps" && answered.state.flow.at, "afterWork");
   const escaped = run(answered.state, { type: "flow", event: { type: "back" } }).state;
   assert.equal(escaped.phase === "menu" && escaped.highlight, ROWS.findIndex((row) => row.id === "kind" && row.kind === "bugfix"), "Esc goes back to Task type on the kind's row");
+});
+
+/* ------------------------------------------------------------------ trust, Live delivery and the notices */
+
+const LIVE_CHOICES: HomeDispatchLauncherChoicesResponse = {
+  ...CHOICES,
+  afterWork: [{ value: "wf-live", label: "Live Review", default: true, needsLive: true }, { value: null, label: "None", default: false, needsLive: false }],
+  liveEnabled: false,
+};
+const submitted = (choices = CHOICES, repos = INSIDE, when: "now" | "backlog" = "now") =>
+  run(STEPS(press(loaded(choices, repos), { type: "jump" })), { type: "submitSteps", when, words: "add a flag" }).state;
+
+test("the progress lines come in order: checking, then optionally trusted, then starting (or saving), then the receipt", () => {
+  const running = submitted();
+  const seen: string[] = [running.phase === "running" ? running.progress : ""];
+  let state: LauncherState = running;
+  for (const line of [trustedLine("web"), startingLine("ship", "web")]) {
+    state = run(state, { type: "progress", line }).state;
+    seen.push(state.phase === "running" ? state.progress : "");
+  }
+  assert.deepEqual(seen, ["Checking trust…", "Trusted web for workflows", "Starting Ship a change in web…"]);
+  assert.equal(savingLine("ship", "web"), "Saving Ship a change in web to the backlog…");
+  assert.equal(run(state, { type: "filed", line: "Started: Add a flag" }).state.phase, "hidden");
+});
+
+test("a Live After work asks once, only when Live delivery is off for the machine, and no answer never turns it on", () => {
+  // Live delivery's state is the daemon's now, passed in; the flow's snapshot of it is not consulted.
+  assert.equal(needsLiveAsk(loaded(LIVE_CHOICES), false), true);
+  assert.equal(needsLiveAsk(loaded({ ...LIVE_CHOICES, liveEnabled: true }), false), true, "a stale snapshot saying on does not skip the question");
+  assert.equal(needsLiveAsk(loaded(LIVE_CHOICES), true), false, "Live is on now");
+  assert.equal(needsLiveAsk(loaded({ ...CHOICES, liveEnabled: false }), false), false, "the chosen After work does not need Live");
+  const asked = run(submitted(LIVE_CHOICES), { type: "askLive" });
+  assert.deepEqual(asked.effects, []);
+  assert.equal(asked.state.phase === "running" && asked.state.liveAsk?.highlight, 1, "it opens on going back");
+  // Enter on the opening highlight, and Esc, both go back; neither runs anything.
+  assert.deepEqual(key(asked.state, "return"), { event: { type: "liveAnswer", yes: false }, take: true });
+  assert.deepEqual(key(asked.state, "escape"), { event: { type: "liveAnswer", yes: false }, take: true });
+  const back = run(asked.state, { type: "liveAnswer", yes: false });
+  assert.equal(back.state.phase === "steps" && back.state.flow.at, "afterWork");
+  assert.equal(back.state.phase === "steps" && back.state.flow.error, undefined);
+  assert.deepEqual(back.effects, [{ type: "fillPrompt", text: "add a flag" }], "the words come back; nothing runs");
+  // Only a deliberate move to the yes, then Enter, turns it on and continues.
+  const moved = run(asked.state, { type: "liveMove" }).state;
+  assert.equal(moved.phase === "running" && moved.liveAsk?.highlight, 0);
+  assert.deepEqual(key(moved, "return"), { event: { type: "liveAnswer", yes: true }, take: true });
+  const yes = run(moved, { type: "liveAnswer", yes: true });
+  assert.equal(yes.state.phase === "running" && yes.state.liveAsk, undefined);
+  assert.equal(yes.state.phase === "running" && yes.state.progress, startingLine("ship", "web"));
+  assert.equal(yes.effects.length, 1);
+  assert.equal(yes.effects[0]?.type === "run" && yes.effects[0].resume, "live");
+  assert.ok(LIVE_ASK.yes.length > 0 && LIVE_ASK.back.length > 0);
+});
+
+test("a repository the guard refuses stays a step of its own even when it is the only one, so its reason has somewhere to show", () => {
+  const guarded = loaded(CHOICES, { current: repo("home", { path: "/Users/me", refusal: "/Users/me is too broad to trust" }), nearby: [], truncated: false });
+  assert.ok(visibleSteps(guarded).includes("repo"));
+  const lone = loaded(CHOICES, { current: repo("web"), nearby: [], truncated: false });
+  assert.equal(visibleSteps(lone).includes("repo"), false);
+});
+
+test("the final notices name the task by its call sign or title, the kind and the repo, and never an id", () => {
+  assert.equal(runningNotice("Nova", "ship", "web"), "Nova is running · Ship a change · web");
+  assert.equal(failedNotice("Nova", "the worktree could not be created"), "Nova did not start: the worktree could not be created");
+  for (const line of [runningNotice("Fix flaky retry test", "bugfix", "web"), failedNotice("Fix flaky retry test", "no session"), trustedLine("web"), CHECKING_TRUST_LINE]) {
+    assert.doesNotMatch(line, /\bt-?\d+\b|[0-9a-f]{8}-[0-9a-f]{4}/u);
+  }
+});
+
+test("a refusal about a lone repository still returns to Repo, and Esc from there goes to the step before it", () => {
+  const lone = loaded(CHOICES, { current: repo("web"), nearby: [], truncated: false });
+  assert.equal(visibleSteps(lone).includes("repo"), false);
+  const running = run(STEPS(press(lone, { type: "jump" })), { type: "submitSteps", when: "now", words: "add a flag" }).state;
+  const refused = run(running, { type: "refused", line: "/work/web is too broad to trust", step: "repo" });
+  assert.equal(refused.state.phase === "steps" && refused.state.flow.at, "repo");
+  assert.equal(refused.state.phase === "steps" && refused.state.flow.error, "/work/web is too broad to trust");
+  assert.deepEqual(refused.effects, [{ type: "fillPrompt", text: "add a flag" }]);
+  const back = refused.state.phase === "steps" ? advance(refused.state.flow, { type: "back" }).flow : null;
+  assert.equal(back?.at, "model", "the step before Repo that is shown");
+  const forward = refused.state.phase === "steps" ? advance(refused.state.flow, { type: "accept" }).flow : null;
+  assert.equal(forward?.at, "prompt");
+});
+
+test("going back from the Live question lands on After work even when it has one choice", () => {
+  const single = loaded({ ...LIVE_CHOICES, afterWork: [LIVE_CHOICES.afterWork[0]!] });
+  assert.equal(visibleSteps(single).includes("afterWork"), false);
+  const asked = run(run(STEPS(press(single, { type: "jump" })), { type: "submitSteps", when: "now", words: "go" }).state, { type: "askLive" }).state;
+  const back = run(asked, { type: "liveAnswer", yes: false });
+  assert.equal(back.state.phase === "steps" && back.state.flow.at, "afterWork");
+  assert.deepEqual(back.effects, [{ type: "fillPrompt", text: "go" }]);
+});
+
+test("a failed Live enablement lands on After work even when it has one choice", () => {
+  const single = loaded({ ...LIVE_CHOICES, afterWork: [LIVE_CHOICES.afterWork[0]!] });
+  assert.equal(visibleSteps(single).includes("afterWork"), false);
+  const running = run(STEPS(press(single, { type: "jump" })), { type: "submitSteps", when: "now", words: "go" }).state;
+  const refused = run(running, { type: "refused", line: "Live delivery was not turned on.", step: "afterWork", pinned: true });
+  assert.equal(refused.state.phase === "steps" && refused.state.flow.at, "afterWork");
+  assert.equal(refused.state.phase === "steps" && refused.state.flow.error, "Live delivery was not turned on.");
+  assert.deepEqual(refused.effects, [{ type: "fillPrompt", text: "go" }]);
 });

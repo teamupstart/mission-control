@@ -1,6 +1,6 @@
 import type { DispatchIntent } from "@shared/home-dispatch.ts";
 import { launcherMenuRows, type LauncherMenuRow } from "@shared/launcher-menu.ts";
-import { LAUNCHER_BACKLOG_KEY, PROMPT_EMPTY_LINE, savingLine, startingLine } from "@shared/launcher-wording.ts";
+import { CHECKING_TRUST_LINE, LAUNCHER_BACKLOG_KEY, PROMPT_EMPTY_LINE, savingLine, startingLine } from "@shared/launcher-wording.ts";
 import type { AgentType, TaskKind } from "@shared/types.ts";
 import { advance, landingStep, openFlow, repoChosen, type StepEvent, type StepFlow, type StepId } from "./launcher-steps.ts";
 
@@ -43,6 +43,14 @@ export interface TaskProposal {
   skipsLauncherFlag?: boolean;
 }
 
+/**
+ * The one question Enter may ask: After work needs Live delivery and it is off. `highlight` 0 turns it
+ * on and continues, 1 goes back to After work; it opens on 1, so only a deliberate move and Enter turn it on.
+ */
+export interface LiveAsk {
+  highlight: 0 | 1;
+}
+
 export type LauncherState =
   /** Nothing drawn: not a fresh start, the moment passed, or the work is done. */
   | { phase: "hidden" }
@@ -63,7 +71,7 @@ export type LauncherState =
    * The task is being created. `words` is the prompt sent; `progress` is the one line that updates in
    * place. A refusal returns to `steps` on the step it concerns, with the words back in the box.
    */
-  | { phase: "running"; flow: StepFlow; words: string; when: DispatchIntent; composer?: string; progress: string }
+  | { phase: "running"; flow: StepFlow; words: string; when: DispatchIntent; composer?: string; progress: string; liveAsk?: LiveAsk }
   /**
    * The draft is being created and confirmed; input waits. `words` is the description sent.
    * `progress` is the step under way once the daemon has the draft (`Starting ...`); absent while
@@ -105,7 +113,7 @@ export type LauncherEvent =
    * The daemon refused; `line` is its sentence, shown as written. `draftId` is a draft it kept for the
    * retry. `repo` says the refusal is about the repository, which opens Task details on it.
    */
-  | { type: "refused"; line: string; draftId?: string; repo?: true; step?: StepId }
+  | { type: "refused"; line: string; draftId?: string; repo?: true; step?: StepId; /** Land on `step` even when it is skipped for a single choice: the line is about that choice (Live delivery that would not turn on). */ pinned?: true }
   /** A key or a daemon answer for the step launcher; `draft` is the box's text, which Esc past the first step leaves in place. */
   | { type: "flow"; event: StepEvent; draft?: string }
   /**
@@ -113,6 +121,12 @@ export type LauncherEvent =
    * the box held when it differs (a collapsed paste).
    */
   | { type: "submitSteps"; when: DispatchIntent; words: string; composer?: string }
+  /** The trust check passed and After work needs Live delivery, which is off: ask once. */
+  | { type: "askLive" }
+  /** Up or down on the Live delivery question. */
+  | { type: "liveMove" }
+  /** Enter (the highlighted answer) or Esc (no) on the Live delivery question. */
+  | { type: "liveAnswer"; yes: boolean }
   /** The session ended or swapped under the launcher. */
   | { type: "ended" };
 
@@ -129,7 +143,7 @@ export type LauncherEffect =
    */
   | { type: "clearPrompt"; text: string }
   /** Create the task from the choices on screen (`runRequest`), and report `filed` or `refused`. */
-  | { type: "run"; flow: StepFlow; words: string; when: DispatchIntent }
+  | { type: "run"; flow: StepFlow; words: string; when: DispatchIntent; /** After a yes: the repository is already checked, so turn Live delivery on and go on. */ resume?: "live" }
   /** Leave the receipt in the conversation: a dim line of its own that the model never reads. */
   | { type: "log"; text: string }
   | { type: "toast"; text: string };
@@ -216,11 +230,34 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       if (words === "") return stay({ phase: "steps", flow: { ...state.flow, error: PROMPT_EMPTY_LINE } });
       const repo = repoChosen(state.flow);
       if (repo === null) return stay(state);
-      const progress = event.when === "now" ? startingLine(state.flow.kind, repo.name) : savingLine(state.flow.kind, repo.name);
       return {
-        state: { phase: "running", flow: state.flow, words, when: event.when, progress, ...(event.composer === undefined ? {} : { composer: event.composer }) },
+        state: { phase: "running", flow: state.flow, words, when: event.when, progress: CHECKING_TRUST_LINE, ...(event.composer === undefined ? {} : { composer: event.composer }) },
         // The words came from the prompt, which empties now; a refusal puts them back.
         effects: [{ type: "clearPrompt", text: event.composer ?? words }, { type: "run", flow: state.flow, words, when: event.when }],
+      };
+    }
+
+    case "askLive":
+      if (state.phase !== "running") return stay(state);
+      return stay({ ...state, liveAsk: { highlight: 1 } });
+
+    case "liveMove":
+      if (state.phase !== "running" || state.liveAsk === undefined) return stay(state);
+      return stay({ ...state, liveAsk: { highlight: state.liveAsk.highlight === 0 ? 1 : 0 } });
+
+    case "liveAnswer": {
+      if (state.phase !== "running" || state.liveAsk === undefined) return stay(state);
+      const { liveAsk: _asked, ...rest } = state;
+      if (!event.yes) {
+        // Going back never turns it on: the person is on After work, the words back in the box.
+        // After work shows even when it has one choice, so the control goes where its label says.
+        return { state: { phase: "steps", flow: { ...state.flow, at: "afterWork", filter: "" } }, effects: [{ type: "fillPrompt", text: state.words }] };
+      }
+      const repo = repoChosen(state.flow);
+      const progress = state.when === "now" ? startingLine(state.flow.kind, repo?.name ?? "") : savingLine(state.flow.kind, repo?.name ?? "");
+      return {
+        state: { ...rest, progress },
+        effects: [{ type: "run", flow: state.flow, words: state.words, when: state.when, resume: "live" }],
       };
     }
 
@@ -239,7 +276,7 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
     case "refused": {
       if (state.phase === "running") {
         // The daemon's sentence, on the step it concerns, with the prompt text back in the box.
-        const at = event.step === undefined ? "prompt" : landingStep(state.flow, event.step);
+        const at = event.step === undefined ? "prompt" : event.pinned ? event.step : landingStep(state.flow, event.step);
         return { state: { phase: "steps", flow: { ...state.flow, at, filter: "", error: event.line } }, effects: [{ type: "fillPrompt", text: state.words }] };
       }
       // Claude tells the person a tool filing's refusal, which the tool answers; a kept draft is dropped.
@@ -368,6 +405,12 @@ export function decideKey(state: LauncherState, e: PromptKey, rows: readonly Lau
     return null;
   }
   if (state.phase === "waiting") return PRINTABLE.test(e.key) ? { event: { type: "typed" }, take: false } : null;
+  if (state.phase === "running" && state.liveAsk !== undefined) {
+    if (e.key === "up" || e.key === "down") return { event: { type: "liveMove" }, take: true };
+    if (e.key === "escape") return { event: { type: "liveAnswer", yes: false }, take: true };
+    if (e.key === "return" || e.key === "tab") return e.key === "return" ? { event: { type: "liveAnswer", yes: state.liveAsk.highlight === 0 }, take: true } : { event: null, take: true };
+    return null;
+  }
   if (state.phase === "filing" || state.phase === "running") return e.key === "return" || e.key === "tab" ? { event: null, take: true } : null;
   return null;
 }

@@ -1253,6 +1253,29 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.ok(!diagnostics.some(line => line.includes("event=hold-ended")), "the hold was not moved into decoding");
   });
 
+  it("a daemon-directed hold a directive change reopens posts what it heard before and after, each under its own revision", async t => {
+    const { events, nextPoll, posted, drops, diagnostics } = await launch(t, { held: true, inputDevice: "reopened-hold" });
+    await until(() => events.filter(event => event === "holding audio").length === 1, "the first part of the hold");
+    const change = await nextPoll("first");
+    change.setHeader("x-voice-held-revision", "reopened");
+    change.end(JSON.stringify({ revision: "reopened", capture: true, inputDevice: "reopened-hold", roster: [] }));
+    await until(() => events.filter(event => event === "holding audio").length === 2, "the microphone to reopen under the new revision");
+    const keyUp = await nextPoll("reopened");
+    keyUp.setHeader("x-voice-release-revision", "reopened");
+    keyUp.setHeader("x-voice-release-host-ms", "1000");
+    keyUp.end(JSON.stringify({ revision: "released", capture: false, inputDevice: "reopened-hold", roster: [] }));
+    await until(() => posted.some(post => post.revision === "reopened") && posted.some(post => post.revision === "first"),
+      "both parts of the hold to post");
+    const texts = (revision: string) => posted.filter(post => post.revision === revision).map(post => post.text);
+    assert.equal(texts("first").length, 1, "the first part posts once, under the replaced revision");
+    assert.match(texts("first")[0]!, /^first part\b/u);
+    assert.equal(texts("reopened").length, 1, "the rest posts once at key-up, under the new revision");
+    assert.match(texts("reopened")[0]!, /^rest of the hold\b/u);
+    assert.ok(!texts("reopened")[0]!.includes("first part"), "the reopened microphone posts only its own speech");
+    assert.deepEqual(drops, []);
+    assert.ok(diagnostics.some(line => line.includes("event=hold-ended reason=directive-change revision=first")));
+  });
+
   for (const ending of ["directive changes end", "key-up releases"]) {
     it(`daemon-directed holds that ${ending} share the eight-capture drain cap`, async t => {
       const { events, nextPoll, drops, uploads, stallNextUpload } = await launch(t, { held: true, inputDevice: "partial-hold" });

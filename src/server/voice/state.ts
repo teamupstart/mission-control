@@ -230,7 +230,10 @@ interface VoiceGrantChange {
   at: number;
   /** Withdrawn after its key-up, while it was still decoding or posting, rather than while held. */
   released?: true;
-  /** For such a release, its key-up (host ms): the listener still ends the capture there, not at its next poll. */
+  /**
+   * Its key-up (host ms), for a release, or for a daemon-directed revision replaced while held whose key
+   * came up later: the listener still ends that capture there, not at its next poll.
+   */
   releaseAt?: number;
 }
 
@@ -319,6 +322,12 @@ export class VoiceStateStore {
    * hold's words unrecognizable before they post.
    */
   private withdrawals: VoiceGrantChange[] = [];
+  /**
+   * The latest moment (Unix ms, the clock of an utterance's `capturedAt`) the store found Voice muted or
+   * off. Speech that began by then was spoken before the operator asked to stop listening, so a post of
+   * it that arrives later, even after listening resumed, keeps no words.
+   */
+  private stoppedListeningAt?: number;
   /**
    * The binding a hold now down, or released and still deliverable, was spoken
    * against. A spoken name rebound relative to it withdraws the hold, however many roster changes
@@ -994,7 +1003,10 @@ export class VoiceStateStore {
     // Stop listening means stop: no withdrawn hold keeps its words, released or still held. One still
     // decoding loses its place in the draining list, so the listener discards it, and a post that
     // arrives anyway, even after an unmute, is an ordinary refusal.
-    if (state.mode === "muted" || state.mode === "off") this.withdrawals = [];
+    if (state.mode === "muted" || state.mode === "off") {
+      this.withdrawals = [];
+      this.stoppedListeningAt = Date.now();
+    }
     // A new grant starts its own binding: what its holds may address is what the roster says now.
     if (servedGrant && localHold && localHold.grant !== servedGrant && press === null) {
       this.holdRoster = binding;
@@ -1062,6 +1074,11 @@ export class VoiceStateStore {
   listenerDrainingRevisions() {
     const withdrawn = [...this.withdrawnHolds()].filter(([revision, record]) => record.released && !this.releases.has(revision));
     return [...this.releases.keys(), ...withdrawn.map(([revision]) => revision)];
+  }
+
+  /** Whether speech that began at `capturedAt` (Unix ms) began before the operator last asked to stop listening. */
+  spokenBeforeListeningStopped(capturedAt: number): boolean {
+    return this.stoppedListeningAt !== undefined && capturedAt <= this.stoppedListeningAt;
   }
 
   /** How long a hold can still post after it began: the rest of the hold, then the wait for its dictation. */
@@ -1458,7 +1475,20 @@ export class VoiceStateStore {
    */
   withdrawnReleaseBoundary(revision: string | undefined) {
     const record = this.withdrawnRecord(revision);
-    return record?.released && record.releaseAt !== undefined ? { revision: revision!, at: record.releaseAt } : undefined;
+    return record?.releaseAt !== undefined ? { revision: revision!, at: record.releaseAt } : undefined;
+  }
+
+  /**
+   * The key-up of `press`, for each daemon-directed revision a directive replaced while that key was
+   * down: the listener may still have that revision's capture open when it next polls, and must end
+   * it at key-up, not at the poll, so no audio after the key came up reaches the words it keeps.
+   */
+  private noteKeyUpOfWithdrawnHolds(press: number, releasedAtUs: number) {
+    for (const record of this.liveWithdrawals()) {
+      if (record.held === record.from && record.press === press && record.releaseAt === undefined) {
+        record.releaseAt = Math.floor(releasedAtUs / 1000);
+      }
+    }
   }
 
   releasedCapture(revision = this.latestRelease) {
@@ -1773,6 +1803,7 @@ export class VoiceStateStore {
       if (!this.releases.has(held.revision)) this.recordRelease(held.revision, heldSince, eventAt, issuedAt);
       this.latestRelease = held.revision;
     }
+    if (!down && !staleKey && heldSince !== null && eventAt !== undefined) this.noteKeyUpOfWithdrawnHolds(heldSince, eventAt);
     const trial = this.hotkeyTrial;
     if (trial && !this.recorder && order !== undefined && order > trial.requestedAtUs &&
         this.state().pendingHotkey === trial.chord && report.capabilities.hotkey?.available) {
@@ -1819,6 +1850,12 @@ export class VoiceStateStore {
     const config = enabled ? this.deps.config() : undefined;
     const automatic = config?.listeningMode === "always-on";
     const muted = automatic && config.muted;
+    // Muted or off is a request to stop listening, whether or not a directive is computed meanwhile:
+    // Voice off computes none. No withdrawn hold keeps its words, and speech begun by now keeps none.
+    if (!enabled || muted) {
+      this.withdrawals = [];
+      this.stoppedListeningAt = Date.now();
+    }
     const playbackOff = config?.speech.playback === false;
     const becomingOff = playbackOff && !this.playbackOff;
     this.playbackOff = playbackOff;
@@ -2135,6 +2172,7 @@ export class VoiceStateStore {
     this.releases.clear();
     this.latestRelease = undefined;
     this.withdrawals = [];
+    this.stoppedListeningAt = undefined;
     this.holdRoster = undefined;
     this.previousBinding = undefined;
     this.departedNames.clear();

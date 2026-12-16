@@ -241,6 +241,11 @@ final class Segment {
                 heldPhrases = [complete]
                 onSpeechStart(complete.speechStartHostUs)
                 onSpeechStart(complete.speechStartHostUs + 1)
+            } else if selection == "reopened-hold" {
+                // A hold that a directive change ends and reopens: each opening hears its own phrase.
+                let phrase = Segment(opening == 1 ? "first part" : "rest of the hold")
+                heldPhrases = [phrase]
+                onSpeechStart(phrase.speechStartHostUs)
             } else if (selection == "rapid-press" || selection == "exclusive") && opening == 1 {
                 heldPhrases = [Segment("first hold")]
             } else {

@@ -1,6 +1,6 @@
 # First dispatch without repositories: phased implementation
 
-Source plan: [plan.md](plan.md) (revision 3). Every phase below is one mergeable pull request in
+Source plan: [plan.md](plan.md) (revision 4; content unchanged from the approved revision 3). Every phase below is one mergeable pull request in
 this repository (`mission-control`). No phase touches another repository. Phase files cite
 `main` at `b24324575`.
 
@@ -26,7 +26,7 @@ From review `2b2accfa-8c2b-4379-9476-1eb18fccea9e` (2026-12-12) and Jordan's D3 
 - **D7:** the agent-trust path is its own task (**Operator-only trust writes: agents must not
   grant trust with the harness token**); this plan's clone route is operator-only from its first
   pull request.
-- **DP1** (put to Jordan with revision 3; the phases implement its recommendation): a caller
+- **DP1** (Jordan's approval of revision 3, review `aca028fd-5123-4a81-9bd0-58d5d9e376fb`, chose the recommended option, which the phases implement): a caller
   identified as an agent or a CLI may clone with `trust: "none"` only; `mctl clone --trust` grants
   through the call `mctl trust` already makes.
 

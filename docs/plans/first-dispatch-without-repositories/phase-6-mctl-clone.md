@@ -93,5 +93,6 @@ security task's phases, not here.
   beyond the refusal sentence.
 - Against phases 3 to 5: no shared files; the copy for error codes is mirrored in the CLI's own
   wording because the CLI does not bundle web modules.
-- Against DP1: if Jordan chooses "wait for the operator credential", this phase is not scheduled; if
-  he chooses "call like the dashboard", step 1 drops the token and passes the chosen trust.
+- Against DP1: Jordan chose "CLI callers clone without trust" (review `aca028fd`), which this phase
+  implements. Had he chosen "wait for the operator credential", this phase would not have been
+  scheduled; "call like the dashboard" was rejected.

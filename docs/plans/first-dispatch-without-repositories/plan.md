@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Revision 3. Planning only: nothing here is implemented. Every decision is settled: D1, D2 and D4 to D7 from Jordan's review of revision 1 (2026-12-12), and D3 from his answer of 2026-12-15 ("yes to all four", relayed from his inbox card by the Agent Platform PM resident). The implementation phases are in [phased-plan.md](phased-plan.md). Phasing found one conflict between D1 and D7, put to him with this revision as DP1 (section 9.3). |
+| Status | Revision 4. Planning only: nothing here is implemented. Every decision is settled: D1, D2 and D4 to D7 from Jordan's review of revision 1 (2026-12-12), D3 from his answer of 2026-12-15 ("yes to all four", relayed from his inbox card by the Agent Platform PM resident), and DP1 from his approval of revision 3 (section 9.3). The implementation phases are in [phased-plan.md](phased-plan.md). Revision 4 changes no content of the approved revision 3: it names the git-ignored mock-ups as paths instead of links, because the documentation link check in CI refuses a link to a file that is not in the repository, and it records DP1 as decided. |
 | Source | Danny Brown's thread in #mission-control, 2026-12-11 (https://upstart.slack.com/archives/C0BSM5KRR1Q/p1797003346557079), and his related thread (https://upstart.slack.com/archives/C0BSM5KRR1Q/p1796842972524459), both read as data. |
 | Base | Investigated at `1ab0e2d12` (2026-12-12): sections 2 and 3 describe that build and cite its lines. Re-checked at `b24324575` (2026-12-15) for every fact the phases build on; where the two differ, this revision says so, and the phase files cite `b24324575`. Code wins where a doc disagrees. |
 | Builds on | Pixel's plan **Trusted folders** (`docs/plans/trusted-folders/plan.md`, revision 3), now shipped on `main`: the plan (#2215) and phases 1 to 6 (#2232, #2236, #2249, #2241, #2284, #2324, with the fix #2273). The `trusted-folders` flag is `default-on`; only its retirement remains. Section 4 lists every dependency and difference. |
@@ -22,7 +22,7 @@ A new user with no checkout under `~/workspace`, `~/code`, `~/dev` or `~/upstart
 
 ## 2. What a new user sees today
 
-Recorded on 2026-12-12 on a throwaway `HOME` and `MISSION_HOME` (no checkouts, no sessions, fake agent binaries, a fake signed-in `gh`, discovery off, its own port), driving the built dashboard with Playwright. The screenshots are on [the Today page](docs/mockups/first-dispatch/00-today.html).
+Recorded on 2026-12-12 on a throwaway `HOME` and `MISSION_HOME` (no checkouts, no sessions, fake agent binaries, a fake signed-in `gh`, discovery off, its own port), driving the built dashboard with Playwright. The screenshots are on the Today page, `docs/mockups/first-dispatch/00-today.html`.
 
 | Step | What it shows | Points anywhere useful? |
 |---|---|---|
@@ -120,14 +120,14 @@ Nothing here changes `workflows.autoTrustRepos`, the shared matcher, or any of P
 
 Each option is drawn in five states (empty, loading, populated, error, success) in the app's own styles. Open them side by side:
 
-- [Today, as recorded](docs/mockups/first-dispatch/00-today.html)
-- [Option A: GitHub picker in Dispatch](docs/mockups/first-dispatch/a-github-picker-in-dispatch.html)
-- [Option B: slug or URL, clone on dispatch](docs/mockups/first-dispatch/b-slug-or-url-clone-on-dispatch.html)
-- [Option C: first-run card in Dispatch and Setup](docs/mockups/first-dispatch/c-first-run-card.html)
-- [Option D: setup session without a repository](docs/mockups/first-dispatch/d-setup-session-without-repo.html)
-- [Option E: terminal first, mctl clone](docs/mockups/first-dispatch/e-terminal-mctl-clone.html)
+- Today, as recorded: `docs/mockups/first-dispatch/00-today.html`
+- Option A, GitHub picker in Dispatch: `docs/mockups/first-dispatch/a-github-picker-in-dispatch.html`
+- Option B, slug or URL, clone on dispatch: `docs/mockups/first-dispatch/b-slug-or-url-clone-on-dispatch.html`
+- Option C, first-run card in Dispatch and Setup: `docs/mockups/first-dispatch/c-first-run-card.html`
+- Option D, setup session without a repository: `docs/mockups/first-dispatch/d-setup-session-without-repo.html`
+- Option E, terminal first, mctl clone: `docs/mockups/first-dispatch/e-terminal-mctl-clone.html`
 
-The mock-ups are git-ignored, predate DP1 (option E's prompt now grants Workflows only), and draw `~/code` as the clone folder for illustration only; the default is D3's (section 9.2). The chosen design will be restated in prose in the phase documents, so no phase depends on an uncommitted file.
+The mock-ups are git-ignored (so they are named as paths, not linked), predate DP1 (option E's prompt now grants Workflows only), and draw `~/code` as the clone folder for illustration only; the default is D3's (section 9.2). The chosen design will be restated in prose in the phase documents, so no phase depends on an uncommitted file.
 
 ### Option A: pick a GitHub repository inside Dispatch
 
@@ -332,7 +332,7 @@ Jordan's answers to review `2b2accfa-8c2b-4379-9476-1eb18fccea9e` (revision 1, 2
 | D7 | The agent-trust path | **A separate security task now; this plan's clone route is operator-only from day one.** Filed: **Operator-only trust writes: agents must not grant trust with the harness token** (plan task, high priority, backlog). |
 | Follow-up | After the plan | **Create the phased implementation plan.** Done: [phased-plan.md](phased-plan.md) and eight phase files. |
 
-The same answer approved revision 1 as a bundle. Revision 3 applies every answer, adds the phase files and the DP1 decision, so it needs approval again.
+The same answer approved revision 1 as a bundle. Revision 3 applied every answer, added the phase files and DP1, and Jordan approved it on review `aca028fd-5123-4a81-9bd0-58d5d9e376fb` (2026-12-15), choosing DP1's recommended option. Revision 4 only changes how the mock-ups are referenced and records DP1 as decided, so it needs approval again.
 
 ### 9.2 D3, the clone folder (settled)
 
@@ -343,11 +343,11 @@ Jordan's rule (2026-12-12): clones go where the user configures; the setting def
 3. **Saved on first confirmation,** then shown with a change control in the picker and in `mctl clone`.
 4. **Layout** `<folder>/<name>`, with `<owner>-<name>` on a name collision, and one folder for every owner.
 
-### 9.3 DP1: how `mctl clone` authenticates (put to Jordan with revision 3)
+### 9.3 DP1: how `mctl clone` authenticates (decided 2026-12-15: CLI callers clone without trust)
 
-D7 makes the clone route operator-only, and D1 includes `mctl clone`. `mctl` sends the harness token on every call (`src/cli/daemon-call.ts:64`), which is exactly what the operator rule refuses, so `mctl clone` cannot reach an operator-only route until the security task gives the operator's CLI a credential agents do not hold. The phases implement the recommended option. If Jordan chooses another, phase 2's caller rule and phase 6 change and the bundle is saved again.
+D7 makes the clone route operator-only, and D1 includes `mctl clone`. `mctl` sends the harness token on every call (`src/cli/daemon-call.ts:64`), which is exactly what the operator rule refuses, so `mctl clone` cannot reach an operator-only route until the security task gives the operator's CLI a credential agents do not hold. Jordan chose the recommended option on review `aca028fd-5123-4a81-9bd0-58d5d9e376fb`, and the phases implement it. The two alternatives are kept below as the record of what was weighed.
 
-- **Recommended: CLI callers clone without trust.** A request identified as an agent or a CLI may clone with `trust: "none"` only. `mctl clone --trust` and its terminal prompt grant through the same call `mctl trust` makes today, so the security task fixes both together. Headless users get `mctl clone` now; Mission Control's clone never grants trust to an agent-identified caller. The same rule stops the CLI saving the clone folder, so a headless first clone uses the suggestion or `--into` and the setting stays unsaved until the dashboard confirms it.
+- **Chosen (recommended): CLI callers clone without trust.** A request identified as an agent or a CLI may clone with `trust: "none"` only. `mctl clone --trust` and its terminal prompt grant through the same call `mctl trust` makes today, so the security task fixes both together. Headless users get `mctl clone` now; Mission Control's clone never grants trust to an agent-identified caller. The same rule stops the CLI saving the clone folder, so a headless first clone uses the suggestion or `--into` and the setting stays unsaved until the dashboard confirms it.
 - **Wait for the operator credential.** The route stays operator-only for every caller; phase 6 is written but not scheduled until the security task's credential lands.
 - **`mctl clone` calls like the dashboard.** It omits its token, which passes the header-only operator check today (section 3.7.1); any agent running `mctl clone` would then get trust. Not recommended.
 

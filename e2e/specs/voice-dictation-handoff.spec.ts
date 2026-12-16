@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
+import { VOICE_HOLD_BLOCK_TEXT } from "../../src/shared/voice.ts";
 import { fixtureSupervisorEnv, fixtureVoiceSupervisor } from "../../test/helpers/voice-supervisor.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
@@ -26,7 +27,8 @@ async function supervise(daemon: DaemonHandle, supervisor: ReturnType<typeof fix
 }
 
 /** The production listener loop, recognizer and playback around one hold. Returns the harness output. */
-async function nativeHold(daemon: DaemonHandle, models: string, scenario: "none" | "released" | "held" | "playing") {
+async function nativeHold(daemon: DaemonHandle, models: string, scenario: "none" | "released" | "held" | "playing" | "changed",
+  env: Record<string, string> = {}) {
   const supervisor = fixtureVoiceSupervisor("dev");
   await supervise(daemon, supervisor, "started");
   // The bundle runs directly, with a stdin that stays open: the hold pipe's end means the desktop went away.
@@ -34,7 +36,7 @@ async function nativeHold(daemon: DaemonHandle, models: string, scenario: "none"
     process.env.MISSION_LONG_VOICE_TEST_BUNDLE!], {
     env: { ...process.env, MISSION_HANDOFF_VOICE_WAV: CLIP, MISSION_HANDOFF_SCENARIO: scenario, MISSION_VOICE_MODEL_DIR: models,
       MISSION_VOICE_LISTENER_INSTANCE: supervisor.instance, MISSION_VOICE_DAEMON_URL: daemon.baseURL,
-      MISSION_VOICE_TOKEN_FILE: join(daemon.home, "token"), MISSION_VOICE_HOLD_PIPE: "1" },
+      MISSION_VOICE_TOKEN_FILE: join(daemon.home, "token"), MISSION_VOICE_HOLD_PIPE: "1", ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const timer = setTimeout(() => native.kill("SIGKILL"), 240_000);
@@ -93,6 +95,45 @@ for (const scenario of ["none", "released", "held", "playing"] as const) {
     }
     // The reply waited for the dictation, and the daemon log says so without the words.
     await expect.poll(() => daemonLog(daemon)).toMatch(/\[voice\] speech handoff waited for dictation .*waitedMs=\d+/u);
+  });
+}
+
+// A change the operator makes during a hold (here the input setting) must close the microphone. The
+// production listener keeps what was already said: Recently heard holds it, with the reason. A
+// daemon-directed hold (Direct push-to-talk off) also reopens the microphone for the rest of the hold.
+for (const directed of [false, true]) {
+  test(`words said before an input change ends a ${directed ? "daemon-directed" : "direct"} push-to-talk hold reach Recently heard with their reason`, async ({ dashboard: page, daemon }) => {
+    const models = process.env.MISSION_LONG_VOICE_MODELS;
+    test.skip(process.platform !== "darwin" || !models, "Requires installed macOS FluidAudio models");
+    test.setTimeout(300_000);
+    await setupCards(page, daemon, 2);
+    await runningAgent(page, daemon, "Steve");
+    if (directed) {
+      expect((await page.request.put(daemon.baseURL + "/api/feature-flags", { data: {
+        kind: "flag", id: "voice-local-holds", enabled: false,
+      } })).ok()).toBe(true);
+    }
+    expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { listeningMode: "push-to-talk" } })).ok()).toBe(true);
+    const { stdout, stderr } = await nativeHold(daemon, models!, "changed", directed ? { MISSION_HANDOFF_DIRECTED: "1" } : {});
+    expect(stdout).toMatch(/Handoff input change status 200/u);
+    expect(stdout).toMatch(directed ? /Handoff grant withdrawn while held, .*microphones opened 2/u : /Handoff grant withdrawn while held/u);
+    expect(stderr).toMatch(directed ? /event=opened reason=directed /u : /event=opened reason=direct /u);
+    // The listener ended the hold at the change and posted it; it did not discard it.
+    expect(stderr).toMatch(/Voice listener dictation event=hold-ended reason=directive-change /u);
+    expect(stderr).toMatch(/Voice listener dictation event=posted reason=declined /u);
+    expect(stderr).not.toMatch(/event=hold-cancelled reason=directive-change/u);
+    const log = daemonLog(daemon);
+    expect(log).toMatch(directed
+      ? /\[voice\] push-to-talk hold revision replaced changed=input heldPressUs=\d+ grant=\S+ next=none revision=\S+/u
+      : /\[voice\] push-to-talk grant withdrawn changed=input heldPressUs=\d+ grant=\S+ next=none revision=\S+/u);
+    expect(log).not.toMatch(/check the build/iu);
+
+    await openVoiceTab(page, "Recently heard", daemon.baseURL);
+    const kept = page.getByRole("region", { name: "Recently heard" }).getByRole("row").filter({ hasText: /check the build/iu });
+    await expect(kept).toHaveCount(1);
+    await expect(kept).toContainText("not sent");
+    await expect(kept).toContainText(VOICE_HOLD_BLOCK_TEXT.grant.notSent);
+    await captureCard(page.getByRole("region", { name: "Recently heard" }), `dictation-input-change-kept${directed ? "-directed" : ""}`);
   });
 }
 

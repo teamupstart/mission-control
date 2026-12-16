@@ -932,6 +932,35 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   expect(previewFitsRow.scrollHeight).toBeLessThanOrEqual(previewFitsRow.clientHeight + 2);
   await failureRow.click();
   await capture(formattedInbox, "inbox-row-failure-readable", page);
+
+  // 5. Positive-lead deployment qualification fixture: Concise mode keeps the omitted negation
+  //    ("No production changes were applied.") visibly readable in both the Inbox row and the
+  //    collapsed Caveats section before the operator expands the Report.
+  await postReport(
+    daemon,
+    indentedSession.cwd,
+    "Deployment dry run",
+    "The deployment succeeded. The checks passed. No production changes were applied.",
+  );
+  const qualificationRow = formattedInbox.getByRole("option", { name: /Deployment dry run/ });
+  await expect(qualificationRow).toBeVisible();
+  await expect(qualificationRow).toContainText("No production changes were applied.");
+  const qualRowFit = await qualificationRow.locator(".inbox-split-row-preview").evaluate((el) => ({
+    text: el.textContent ?? "",
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+  }));
+  expect(qualRowFit.text).toContain("No production changes were applied.");
+  expect(qualRowFit.scrollHeight).toBeLessThanOrEqual(qualRowFit.clientHeight + 2);
+  await qualificationRow.click();
+  const qualificationArticle = formattedInbox.getByRole("article", { name: /Report: Deployment dry run/ });
+  await expect(qualificationArticle).toContainText("The deployment succeeded. The checks passed.");
+  await expect(qualificationArticle.getByRole("region", { name: "Exceptions and caveats" })).toContainText(
+    "No production changes were applied.",
+  );
+  await expect(qualificationArticle).toContainText("Concise preview · 2 of 3 sentences");
+  await expect(qualificationArticle.getByRole("button", { name: "Show full text" })).toBeVisible();
+  await capture(formattedInbox, "inbox-deployment-qualification-preview", page);
 });
 
 voiceRepliesTest("Focused Inbox Phase 1: Replies visibility toggle and filing/scope selectors from Settings > Inbox control unread Replies and sync with Voice settings", async ({ dashboard: page, daemon }) => {

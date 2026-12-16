@@ -387,6 +387,8 @@ async function announceRunning($: EngineInterface, receipt: RunReceipt, title: s
     await pause($, RUNNING_POLL_MS);
   }
   // Still starting after the wait: say so, rather than leave the launch with no word at all.
+  // The last pause may have outlived the session: a notice for it would carry into the next one.
+  if (mine !== generation) return;
   showNotice($, stillStartingNotice(receipt.callSign || title));
 }
 

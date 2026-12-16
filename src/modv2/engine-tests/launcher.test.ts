@@ -1654,3 +1654,23 @@ test("a launch still starting when the wait ends is named in a notice, not left 
   expect(await ui.find({ type: "Text", text: /Fix flaky retry test is still starting. Check it with `mctl ls`/ })).toBeDefined();
   await ui.unmount();
 });
+
+test("a session that ends while a launch is still being read gets no notice for it", async ($, on) => {
+  const { clock, prompt } = world(on);
+  solo();
+  answers.status = { status: 200, body: { outcome: "starting", taskStatus: "dispatching", step: "launch", task: { id: "t1", title: "Fix flaky retry test" } } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  // The last read starts at 120 s and pauses 1.5 s: the session ends inside that pause.
+  await clock.advance(120_500);
+  await $.session.end({ reason: "prompt_input_exit", sessionId: "s1", resume: { id: "s1" } });
+  await clock.advance(3_000);
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /is still starting/ })).toBeUndefined();
+  await ui.unmount();
+});

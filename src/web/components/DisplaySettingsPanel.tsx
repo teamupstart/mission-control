@@ -438,51 +438,52 @@ export function DisplaySettingsPanel({
               ...sectionPills.map((_, index) => `display-hub-pill-${section.id}-${index}`),
             ].join(" ");
             return (
-              <button
-                key={section.id}
-                type="button"
-                className="display-hub-card"
-                aria-label={section.label}
-                aria-describedby={describedBy}
-                ref={(el) => {
-                  if (el) cardRefs.current.set(section.id, el);
-                  else cardRefs.current.delete(section.id);
-                }}
-                onClick={() => openSection(section.id, true)}
-              >
-                <div className="display-hub-card-top">
-                  <div className="display-hub-card-copy">
-                    <h3>{section.label}</h3>
-                    <p id={descId}>{section.description}</p>
+              <Tooltip key={section.id} label={`Open ${section.label} settings`}>
+                <button
+                  type="button"
+                  className="display-hub-card"
+                  aria-label={section.label}
+                  aria-describedby={describedBy}
+                  ref={(el) => {
+                    if (el) cardRefs.current.set(section.id, el);
+                    else cardRefs.current.delete(section.id);
+                  }}
+                  onClick={() => openSection(section.id, true)}
+                >
+                  <div className="display-hub-card-top">
+                    <div className="display-hub-card-copy">
+                      <h3>{section.label}</h3>
+                      <p id={descId}>{section.description}</p>
+                    </div>
+                    <span className="display-hub-card-icon" aria-hidden="true">
+                      {section.icon}
+                    </span>
                   </div>
-                  <span className="display-hub-card-icon" aria-hidden="true">
-                    {section.icon}
-                  </span>
-                </div>
-                <div className="display-hub-card-foot">
-                  <div className="display-hub-pills">
-                    {sectionPills.map((pill, index) => (
-                      <span
-                        key={pill.text}
-                        id={`display-hub-pill-${section.id}-${index}`}
-                        className="display-hub-pill"
-                      >
-                        {pill.swatch && (
-                          <span
-                            className="display-hub-swatch"
-                            style={{ backgroundColor: pill.swatch }}
-                            aria-hidden="true"
-                          />
-                        )}
-                        {pill.text}
-                      </span>
-                    ))}
+                  <div className="display-hub-card-foot">
+                    <div className="display-hub-pills">
+                      {sectionPills.map((pill, index) => (
+                        <span
+                          key={pill.text}
+                          id={`display-hub-pill-${section.id}-${index}`}
+                          className="display-hub-pill"
+                        >
+                          {pill.swatch && (
+                            <span
+                              className="display-hub-swatch"
+                              style={{ backgroundColor: pill.swatch }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          {pill.text}
+                        </span>
+                      ))}
+                    </div>
+                    <span className="display-hub-open" aria-hidden="true">
+                      Open →
+                    </span>
                   </div>
-                  <span className="display-hub-open" aria-hidden="true">
-                    Open →
-                  </span>
-                </div>
-              </button>
+                </button>
+              </Tooltip>
             );
           })}
         </div>

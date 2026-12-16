@@ -93,6 +93,7 @@ test("Board sidebar opts into all state groups, persists, navigates and returns 
   }).toBe(true);
   await capture(page, "setting");
   await page.reload();
+  await openDisplaySection(page, "Theme & layout");
   await expect(toggle).toBeChecked();
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.locator(".board-col.tone-attention .tile-name").click();

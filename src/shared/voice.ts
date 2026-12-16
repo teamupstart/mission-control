@@ -557,7 +557,7 @@ export const VoiceUiConfigSchema = z.object({
     .default(VOICE_UI_DEFAULTS.confirmation)
     .catch(VOICE_UI_DEFAULTS.confirmation),
   indicators: z.array(z.string().min(1).max(64)).max(VOICE_INDICATORS_MAX).default([...VOICE_UI_DEFAULTS.indicators]),
-  placements: VoiceSurfacePlacementsSchema.optional(),
+  placements: VoiceSurfacePlacementsSchema.optional().catch(undefined),
 }).prefault({});
 export type VoiceUiConfig = z.infer<typeof VoiceUiConfigSchema>;
 

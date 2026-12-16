@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useMemo, useState } from "react";
 import { explicitlyDisabledFeatureFlags, releasedFeatureFlags, resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagIntent, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { HeadlessSetupMenu } from "./HeadlessSetupMenu.tsx";
@@ -18,7 +18,7 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
   const [advanced, setAdvanced] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const enableAllDescId = useId();
-  const visibleDefinitions = releasedFeatureFlags(definitions);
+  const visibleDefinitions = useMemo(() => releasedFeatureFlags(definitions), [definitions]);
   const query = filter.trim().toLowerCase();
   const matches = (flag: FeatureFlagDefinition) => [flag.id, flag.label, flag.description, ...flag.keywords].some(value => value.toLowerCase().includes(query));
   const previews = visibleDefinitions.filter(flag => flag.stage === "preview");
@@ -27,9 +27,12 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
   const visibleDefaults = defaults.filter(matches);
   const disabled = explicitlyDisabledFeatureFlags(config, visibleDefinitions);
   const disabledDefaults = defaults.filter(flag => !resolveFeatureFlag(flag.id, config, visibleDefinitions)).length;
+  const jumpMatchesDefault = visibleDefinitions.some(
+    flag => flag.stage === "default-on" && jumpAnchor === `feature-flags/${flag.id}`,
+  );
   useEffect(() => {
-    if (visibleDefinitions.some(flag => flag.stage === "default-on" && jumpAnchor === `feature-flags/${flag.id}`)) setAdvanced(true);
-  }, [jumpAnchor, visibleDefinitions]);
+    if (jumpMatchesDefault) setAdvanced(true);
+  }, [jumpAnchor, jumpMatchesDefault]);
   useEffect(() => {
     if (query && !visiblePreviews.length && visibleDefaults.length) setAdvanced(true);
   }, [query, visiblePreviews.length, visibleDefaults.length]);

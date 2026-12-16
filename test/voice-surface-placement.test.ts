@@ -136,7 +136,7 @@ test("voiceCardSurfaceCategory classifies every VoiceCard state and notice reaso
   // User-cancelled message (non-notice reason) stays with countdown receipts
   assert.equal(voiceCardSurfaceCategory(card({ state: "cancelled", reason: "addressed" })), "countdown");
   assert.equal(voiceCardSurfaceCategory(card({ state: "cancelled", reason: "resend" })), "countdown");
-  // Unaddressed-hold with candidates is a cancelled picker, not an empty-candidates hold notice
+  // User-cancelled unaddressed-hold with candidates is a cancelled receipt (countdown), not an empty-candidates hold notice
   assert.equal(
     voiceCardSurfaceCategory(card({
       state: "cancelled",
@@ -278,6 +278,38 @@ test("strict write schemas reject empty, bogus, and unknown keys while lenient r
     notices: "top-right",
     picker: "bottom-right",
   });
+
+  // Malformed non-object stored placements degrade to absent without discarding legacy confirmation or indicators
+  for (const invalidPlacements of [null, "bogus", ["top-left"], 42]) {
+    const degraded = VoiceUiConfigSchema.parse({
+      confirmation: "toast",
+      indicators: ["edge"],
+      placements: invalidPlacements,
+    });
+    assert.equal(degraded.confirmation, "toast");
+    assert.deepEqual(degraded.indicators, ["edge"]);
+    assert.equal(degraded.placements, undefined);
+    setAppConfig(APP_CONFIG_ENTRIES.ui, {
+      voice: { confirmation: "toast", indicators: ["edge"], placements: invalidPlacements },
+    } as never);
+    const stored = storedVoiceUi();
+    assert.equal(stored.confirmation, "toast");
+    assert.deepEqual(stored.indicators, ["edge"]);
+    assert.equal(stored.placements, undefined);
+    const full = getUiConfig();
+    assert.equal(full.voice.confirmation, "toast");
+    assert.deepEqual(full.voice.indicators, ["edge"]);
+    assert.equal(full.voice.placements, undefined);
+    assert.equal(
+      VoiceUiConfigPatchSchema.safeParse({
+        confirmation: "toast",
+        indicators: ["edge"],
+        placements: invalidPlacements,
+      }).success,
+      false,
+      "strict write schema must still reject non-object placements",
+    );
+  }
 
   // Full UI-config patch schema accepts legacy payloads without placements and complete valid placement maps,
   // and strictly rejects missing categories, invalid positions, or extra keys when placements is present.

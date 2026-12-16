@@ -28,7 +28,7 @@ export type PlaybackObservation = {
 };
 
 export interface ConversationPorts {
-  registry: Pick<Registry, "getSession" | "getTask" | "listResidentRuns" | "operatorReplyIdentity" | "subscribe">;
+  registry: Pick<Registry, "getSession" | "getTask" | "listResidentRuns" | "operatorReplyIdentity" | "actionablePendingReviews" | "subscribe">;
   state(): VoiceState;
   listener(): string | null;
   unavailable(voiceId: string): string | null;
@@ -70,6 +70,7 @@ export class VoiceConversationCoordinator {
   constructor(private readonly ports: ConversationPorts) {
     this.work = new ConversationWork({
       session: () => this.target ? ports.registry.getSession(this.target.sessionId) : undefined,
+      pendingReviews: id => ports.registry.actionablePendingReviews(id),
       speak: cue => !!this.target && this.say(this.target, cue.line, cue.key, { cue }),
       correcting: generation => [...this.requests.values()].some(request =>
         request.deliveredCycle === generation && !!request.retry),

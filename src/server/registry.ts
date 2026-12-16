@@ -4375,12 +4375,15 @@ export class Registry extends EventEmitter {
     if (!cycle || session.state === "exited" || session.state === "stopping" || session.state === "starting") {
       return "unconfirmed";
     }
-    if (cycle.active) return matched && cycle.generation > acceptedGeneration ? cycle.generation : "pending";
-    // Completion advances the counter. A final transcript scan at idle
-    // can still prove a read in the turn that just ended.
     const completed = lastCompletedWorkGeneration(cycle);
-    if (completed === null || completed <= acceptedGeneration || session.state === "working") return "pending";
-    return matched ? completed : "unconfirmed";
+    if (completed !== null && completed > acceptedGeneration) {
+      // The completion scan can prove a read even during deferred idle.
+      // Once another turn starts, an unmatched read is ambiguous.
+      if (cycle.active || completed !== acceptedGeneration + 1) return "unconfirmed";
+      if (matched) return completed;
+      return session.state === "working" ? "pending" : "unconfirmed";
+    }
+    return matched && cycle.active && cycle.generation > acceptedGeneration ? cycle.generation : "pending";
   }
 
   /**

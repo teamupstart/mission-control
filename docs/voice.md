@@ -1075,7 +1075,9 @@ a blocker or request for input, and the result. Quick answers can finish before
 the start plays. A question or decision directs you to the inbox and stays there.
 A delivery receipt alone leaves the end-of-turn notice enabled. Each completed
 turn gets a brief wait for a verified final, even if the next turn starts
-immediately. The neutral notice says only that the turn ended.
+immediately. The neutral notice says only that the turn ended. If the speech
+queue refuses it, Mission Control retries once automatically. After that,
+a session update can prompt another attempt while the call stays connected.
 
 Each turn has one spoken outcome. The first verified final the speech queue
 accepts takes precedence over progress and can replace the neutral notice

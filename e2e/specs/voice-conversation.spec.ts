@@ -835,6 +835,69 @@ test("joining Finch during ordinary work plays exactly one working greeting", as
   }
 });
 
+test("a busy session queues speech behind earlier work and delivers the verified reply after idle", async ({ dashboard: page, daemon, request }) => {
+  test.setTimeout(90_000);
+  const { api, state } = await enableConversation(daemon, request);
+  const finch = await runningAgent(page, daemon, "Finch");
+  await page.goto(daemon.baseURL + "/#/fleet");
+  await page.locator("button.rail-row").filter({ hasText: "Finch" }).first().click();
+  const { speaker, keys } = await setupListener(daemon, state, { holdPlayback: true });
+  const release = () => writeFileSync(join(daemon.recordDir, "e2e-release-held-turn"), "");
+  const playback: string[] = [];
+  const listen = async () => {
+    await expect.poll(() => speaker.acceptedStarts, { timeout: 20_000 }).toBe(playback.length + 1);
+    const line = heard(speaker.lastAudio)!.text;
+    playback.push(line);
+    await speaker.end();
+    return line;
+  };
+  try {
+    expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
+    await expect.poll(async () => (await state()).conversation?.unavailable, { timeout: 30_000 }).toBeNull();
+    const session = await holdOrdinaryWork(request, api, finch.id);
+    await page.getByRole("button", { name: "Start conversation", exact: true }).click();
+    expect(await listen()).toBe("Finch here. I’m working.");
+    const generation = (await state()).conversation!.generation;
+    // A spoken follow-up cannot steer past an earlier queued composer message.
+    const earlier = await request.post(api("sessions/" + finch.id + "/send"), {
+      data: { text: "Check the logs first", submit: true, origin: "human" },
+    });
+    expect(earlier.ok(), await earlier.text()).toBe(true);
+    const words = "Check the fixture build status";
+    await keys.set(true);
+    await expect.poll(() => speaker.capturing).toBe(true);
+    const hold = await speaker.beginHold();
+    expect(await hold.finish(words, await keys.set(false))).toBe(true);
+    expect(await listen()).toBe("Your message is queued.");
+    const queued = page.locator(".pending-turn").filter({ hasText: words });
+    await expect(queued.getByRole("status")).toHaveText("queued");
+    const busy = await session();
+    expect(busy.state).toBe("working");
+    expect(busy.pendingTurns).toMatchObject([{ state: "queued" }, { state: "queued", spokenWords: words }]);
+    await capture("voice-conversation", page.locator("body"), "busy-queued");
+    release();
+    await expect(queued).toHaveCount(0);
+    // The earlier turns may finish before their start cues.
+    while (await listen() !== "The build passed.") {
+      expect(playback.at(-1)).toMatch(/^(I’m on it|My (previous )?turn has ended)\.$/u);
+    }
+    await expect.poll(async () => (await session()).state).toBe("idle");
+    await expect.poll(async () => (await state()).speech.job).toBeNull();
+    expect((await state()).conversation).toMatchObject({ status: "connected", generation });
+    expect(withDaemonDb(daemon, db => db.prepare(`
+      SELECT request_id, answer_policy, final_record_id FROM operator_request_deliveries WHERE channel = 'voice'
+    `).all())).toEqual([{
+      request_id: busy.pendingTurns[1]!.id, answer_policy: "conversation", final_record_id: expect.any(String),
+    }]);
+    await expect(page.getByText(/The fixture finished all four checks/).first()).toBeVisible();
+    console.log("Queued follow-up playback", playback);
+  } finally {
+    release();
+    keys.stop();
+    await speaker.exit();
+  }
+});
+
 for (const detectedCall of [false, true]) {
   const title = detectedCall
     ? "a detected call stops Finch's exact verified reply without holding or replaying it after the call clears"

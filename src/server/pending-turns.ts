@@ -339,6 +339,8 @@ export class PendingTurnManager {
   private readonly draining = new Set<string>();
   /** After-work turns a delivery guard held back because their launch could not be checked. */
   private readonly unverifiedAfterWork = new Set<string>();
+  /** A native read can arrive while durable retirement is backing off. */
+  private readonly retiringSpeech = new Map<string, "unread" | "read">();
   /** Failed database settlements retried by reservation or turn id. */
   private readonly settlementRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly idleTimers = new Map<string, ArmedDrain>();
@@ -415,6 +417,7 @@ export class PendingTurnManager {
     this.pickup.clear();
     for (const timer of this.settlementRetries.values()) clearTimeout(timer);
     this.settlementRetries.clear();
+    this.retiringSpeech.clear();
     this.terminalDrainBoundaries.clear();
     this.sdkHandoffs.clear();
     if (this.steerTimer) clearTimeout(this.steerTimer);
@@ -643,7 +646,11 @@ export class PendingTurnManager {
       // A subscriber can interrupt normal observation after the commit.
       // Recover only this row, using the same live delivery decision.
       if (scope === "conversation") {
-        const live = this.registry.getSession(sessionId);
+        let live = this.registry.getSession(sessionId);
+        if (!live?.pendingTurns.some(turn => turn.id === pendingTurn.id)) {
+          this.registry.refreshPendingTurns(pendingTurn.noteKey);
+          live = this.registry.getSession(sessionId);
+        }
         const row = live?.pendingTurns.find(turn => turn.id === pendingTurn.id);
         if (live && row) this.publishSpokenWait(live, row);
       }
@@ -1549,6 +1556,11 @@ export class PendingTurnManager {
     if (!this.stopped) this.armDrain(result.noteKey, result.exhausted ? now : now + SPOKEN_PROOF_RETRY_MS);
   }
 
+  private confirmNativeRead(id: string) {
+    if (this.retiringSpeech.has(id)) this.retiringSpeech.set(id, "read");
+    else this.registry.confirmSpokenDelivery(id, "native-read");
+  }
+
   private unconfirmedSteer(sessionId: string, id: string) {
     if (!id.startsWith(VOICE_TURN_PREFIX)) return;
     this.registry.voiceRouter?.settleSpoken(id, { outcome: "failed", detail: "The agent accepted the message, but reading it could not be confirmed." });
@@ -1572,7 +1584,7 @@ export class PendingTurnManager {
       if (result === "unconfirmed") this.unconfirmedSteer(row.sessionId, id);
       else {
         this.deps.conversationDelivery()?.delivered(row.sessionId, id, result);
-        this.registry.confirmSpokenDelivery(id, "native-read");
+        this.confirmNativeRead(id);
       }
     }
     if (!scan.queued.size && !this.registry.hasSteeredTurns(key)) this.steerScans.delete(key);
@@ -1657,7 +1669,7 @@ export class PendingTurnManager {
     for (const id of paired.keys()) {
       const queued = scan.queued.get(id);
       if (queued) queued.matched = true;
-      else if (id.startsWith(VOICE_TURN_PREFIX)) this.registry.confirmSpokenDelivery(id, "native-read");
+      else if (id.startsWith(VOICE_TURN_PREFIX)) this.confirmNativeRead(id);
     }
     if (paired.size > 0) this.registry.retireSteeredTurns(key, paired, this.deps.now());
     this.reconcileQueuedReads(key, session);
@@ -1795,7 +1807,7 @@ export class PendingTurnManager {
         withdrawOutboxSend(outboxSend);
         withdrawPersonDelivery(personSend);
         if (spokenRefusal === SPOKEN_TRANSCRIPT_CHANGED) this.spokenPreparationFailed(turn);
-        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? "The agent became busy before delivery.");
+        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? "The agent became busy before delivery.", steer);
         this.dropIfRefused(turn);
       } else if (this.registry.sessionResetInProgress(session.id)) {
         this.markResetUncertain(
@@ -1841,6 +1853,9 @@ export class PendingTurnManager {
           queuedSpeech ? "queued" : accepted === "steered" ? "steered" : undefined);
         const retirement = this.retireDelivered(session.id, turn, reservationId, callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
         if (retirement === "stale" && reservationId !== null) return;
+        if (retirement === "retrying" && turn.spokenWords !== undefined && (queuedSpeech || accepted === "steered")) {
+          this.retiringSpeech.set(turn.id, "unread");
+        }
         // Accepted into the running turn is not read: the agent takes it at its next step
         // and only then writes it to the transcript the log is drawn from. Keep it on
         // screen until then, unless the turn has already ended and cannot hold it.
@@ -1904,7 +1919,7 @@ export class PendingTurnManager {
         withdrawOutboxSend(outboxSend);
         withdrawPersonDelivery(personSend);
         if (spokenRefusal === SPOKEN_TRANSCRIPT_CHANGED) this.spokenPreparationFailed(turn);
-        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? errorMessage(err));
+        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? errorMessage(err), steer);
       }
     } finally {
       if (this.sdkHandoffs.get(turn.noteKey) === handoff) {
@@ -2312,7 +2327,7 @@ export class PendingTurnManager {
   }
 
   /** Retry only the bookkeeping for a known refusal. The handoff UUID or original unreserved claim fences a replay. */
-  private releaseRefused(turn: ClaimedPendingTurn, send: OutboxSend | null, detail: string, failures = 0): void {
+  private releaseRefused(turn: ClaimedPendingTurn, send: OutboxSend | null, detail: string, steer = false, failures = 0): void {
     const reservationId = send?.kind === "spoken" ? send.reservationId : null;
     let released: PendingTurn | null;
     try {
@@ -2323,7 +2338,7 @@ export class PendingTurnManager {
       if (turn.spokenWords === undefined) throw error;
       console.warn(`[pending-turns] could not record spoken refusal for ${turn.id}:`, errorMessage(error));
       const key = reservationId ?? `refusal:${turn.spokenClaimId}`;
-      if (!this.stopped) this.retrySettlement(key, failures, () => this.releaseRefused(turn, send, detail, failures + 1));
+      if (!this.stopped) this.retrySettlement(key, failures, () => this.releaseRefused(turn, send, detail, steer, failures + 1));
       return;
     }
     // The retired grant cannot return. Reclaim the original words without spending a proof attempt.
@@ -2336,6 +2351,9 @@ export class PendingTurnManager {
       this.draining.add(key);
       try { this.registry.refreshPendingTurns(key); }
       finally { if (!alreadyDraining) this.draining.delete(key); }
+      // Idle inside the steer guard also needs a wake after a delayed release.
+      const live = steer && this.registry.sessionForNoteKey(key);
+      if (live && this.nextDelivery(live)?.action === "idle") this.scheduleDrain(key);
     }
   }
 
@@ -2360,9 +2378,12 @@ export class PendingTurnManager {
       this.retrySettlement(retryKey, failures, () => this.retireDelivered(sessionId, turn, reservationId, callerIdentity, onCommit, failures + 1));
       return "retrying";
     }
+    const read = this.retiringSpeech.get(turn.id) === "read";
+    this.retiringSpeech.delete(turn.id);
     if (retiredKey === null) return "stale";
     if (failures > 0 || retiredKey !== turn.noteKey) this.registry.refreshPendingTurns(retiredKey);
     onCommit?.();
+    if (read) this.registry.confirmSpokenDelivery(turn.id, "native-read");
     return "committed";
   }
 

@@ -5306,6 +5306,58 @@ for (const end of ["delivery", "removal", "native read"]) {
   }
 }
 
+for (const result of ["steered", "queued"] as const) {
+  test(`a native ${result} read waits for durable retirement without a second submission`, async t => {
+    const messages: TranscriptMessage[] = [];
+    const f = await workingConversation(t, "retiring-" + result, { steerResult: result, messagesFor: () => fakeTranscript(messages) });
+    const { router } = await trackSpokenReceipt(f);
+    const db = openDb();
+    db.exec(`CREATE TEMP TRIGGER block_spoken_retirement BEFORE DELETE ON pending_turns
+      WHEN OLD.spoken_words IS NOT NULL BEGIN SELECT RAISE(ABORT, 'busy'); END`);
+    t.after(() => { db.exec("DROP TRIGGER IF EXISTS block_spoken_retirement"); });
+    const id = f.say("Check the build");
+    await until(() => f.sends.length === 1, "SDK acceptance");
+    if (result === "queued") {
+      f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null }, { deferIdle: true });
+      working(f.registry, f.id);
+    }
+    messages.push({ id: "read", role: "user", text: f.sends[0]!, tools: [], ts: Date.now() });
+    await until(() => result === "queued" ? f.call.replyEligibility(f.id, id)?.status === "eligible" :
+      !!f.registry.getSession(f.id)?.steerReceipts?.some(r => r.steerId === id), "native evidence");
+    assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+    assert.equal(router.heard.list()[0]?.outcome, "queued");
+    db.exec("DROP TRIGGER block_spoken_retirement");
+    await until(() => router.heard.list()[0]?.outcome === "sent", "retirement retry", 5000);
+    assert.deepEqual(listPendingTurns(f.key), []);
+    assert.equal(f.submissions(), 1);
+  });
+}
+
+for (const seenAtCompletion of [true, false]) {
+  test(`a queued native read ${seenAtCompletion ? "at deferred completion binds the ended turn" : "after a later start cannot claim that turn"}`, async t => {
+    const messages: TranscriptMessage[] = [];
+    const f = await workingConversation(t, "deferred-read-" + seenAtCompletion, {
+      steerResult: "queued", messagesFor: () => fakeTranscript(messages), steerReceiptPollMs: 60_000,
+    });
+    const { router } = await trackSpokenReceipt(f);
+    const id = f.say("Check the logs");
+    await until(() => f.sends.length === 1, "SDK acceptance");
+    const complete = () => f.registry.applyDriverEvent(f.id, { kind: "turn_done", usage: null }, { deferIdle: true });
+    complete();
+    working(f.registry, f.id);
+    const generation = f.registry.getSession(f.id)!.workCycle!.generation;
+    const append = () => messages.push({ id: "read", role: "user" as const, text: f.sends[0]!, tools: [], ts: Date.now() });
+    if (seenAtCompletion) append();
+    complete();
+    if (!seenAtCompletion) append();
+    working(f.registry, f.id);
+    assert.equal(f.registry.getSession(f.id)!.workCycle!.generation, generation + 1);
+    assert.deepEqual(f.call.replyEligibility(f.id, id), seenAtCompletion ? { status: "eligible", generation } : { status: "unconfirmed" });
+    assert.equal(router.heard.list()[0]?.outcome, seenAtCompletion ? "sent" : "failed");
+    assert.equal(f.submissions(), 1);
+  });
+}
+
 test("two SDK-queued inputs read in the same observed cycle share that cycle regardless of queue position", async t => {
   const messages: TranscriptMessage[] = [];
   const f = await workingConversation(t, "queued-shared-cycle", { steerResult: "queued", messagesFor: () => fakeTranscript(messages) });
@@ -5376,6 +5428,24 @@ test("conversation pre-acceptance refusal announces one wait, then the same row 
   assert.equal(f.interrupts(), 0);
 });
 
+test("a delayed spoken steer release drains at idle without another session event", async t => {
+  const db = openDb();
+  const f = await workingConversation(t, "spoken-delayed-release", { beforeSteer: async () => {
+    db.exec(`CREATE TEMP TRIGGER block_steer_release BEFORE UPDATE OF state ON pending_turns
+      WHEN OLD.spoken_words IS NOT NULL AND NEW.state = 'queued' BEGIN SELECT RAISE(ABORT, 'busy'); END`);
+    idle(f.registry, f.id);
+  } });
+  t.after(() => { db.exec("DROP TRIGGER IF EXISTS block_steer_release"); });
+  const id = f.say("Check this");
+  await until(() => f.submissions() === 1, "guard refusal");
+  assert.equal(listPendingTurns(f.key)[0]?.state, "sending");
+  db.exec("DROP TRIGGER block_steer_release");
+  await until(() => f.sends.length === 1, "idle drain after delayed release", 5000);
+  assert.ok(f.sends[0]!.includes(id));
+  assert.equal(f.submissions(), 2);
+  assert.deepEqual(listPendingTurns(f.key), []);
+});
+
 test("conversation busy-to-idle inside the steer guard wakes ordinary delivery without a false wait", async t => {
   const f = await workingConversation(t, "spoken-race", { beforeSteer: async () => idle(f.registry, f.id) });
   f.say("Check this");
@@ -5415,6 +5485,23 @@ test("conversation pending review holds the same row, speaks once and never inte
   await until(() => f.sends.length === 1, "held delivery");
   assert.equal(f.interrupts(), 0);
 });
+
+for (const busy of [false, true]) {
+  test(`post-commit refresh failure recovers the durable row for a ${busy ? "busy" : "ready"} terminal`, async t => {
+    const name = "refresh-recovery-" + busy;
+    let current: VoiceConversationCoordinator | undefined;
+    const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }), 15, undefined, () => current);
+    if (busy) userPromptHook(f.registry, name);
+    const { call, say, lines } = await attachCall(t, name, f);
+    current = call;
+    t.mock.method(f.registry, "refreshPendingTurns").mock.mockImplementationOnce(() => { throw new Error("Projection failed"); });
+    say("Check the release");
+    const [row] = listPendingTurns(f.key);
+    assert.ok(row && call.hasGrant(f.id, row.id));
+    assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.id, row.id);
+    assert.deepEqual(lines.slice(1), busy ? ["Your message is queued."] : []);
+  });
+}
 
 for (const blocked of [false, true]) {
   test(`post-commit observer failure uses the outbox's current ${blocked ? "blocked" : "queued"} notice`, async t => {

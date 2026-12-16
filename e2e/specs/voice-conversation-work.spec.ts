@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
@@ -7,7 +7,7 @@ import { setupListener, enableConversation, holdOrdinaryWork } from "../fixtures
 import { capture, heard, test } from "../fixtures/voice-replies.ts";
 import { expect } from "../fixtures/test.ts";
 
-for (const transition of ["directly", "during completion grace", "after idle", "with a blocker"] as const) {
+for (const transition of ["directly", "on consecutive hooks", "after idle", "with a blocker"] as const) {
   test(`the listener hears the previous outcome when work restarts ${transition} without a verified final`, async ({ dashboard: page, daemon, request }) => {
     const { api, state } = await enableConversation(daemon, request);
     const finch = await runningAgent(page, daemon, "Finch");
@@ -32,11 +32,14 @@ for (const transition of ["directly", "during completion grace", "after idle", "
       await speaker.end();
       return line;
     };
-    const steer = async (order: string) => {
+    const steer = async (order: "First" | "Second") => {
       await keys.set(true);
       await expect.poll(() => speaker.capturing).toBe(true);
       const hold = await speaker.beginHold();
       expect(await hold.finish(order + " live fixture build status milestone only", await keys.set(false))).toBe(true);
+      const verdict = join(daemon.recordDir, "milestone-" + order);
+      await expect.poll(() => existsSync(verdict), { timeout: 25_000 }).toBe(true);
+      expect(readFileSync(verdict, "utf8")).toBe("duplicate refused");
     };
     try {
       expect((await request.post(api("voice/speech/model/download"))).ok()).toBe(true);
@@ -49,6 +52,15 @@ for (const transition of ["directly", "during completion grace", "after idle", "
       expect(await listen()).toBe("The compiler checks passed.");
       const first = (await session()).workCycle!;
       expect(first.active).toBe(true);
+      const headers = { "x-harness-token": voiceToken(daemon) };
+      const caller = { env: {}, sessionId: finch.id };
+      // Establish the need before Stop so HTTP latency cannot race the grace timer.
+      if (transition === "with a blocker") {
+        const report = await request.post(daemon.baseURL + "/mcp/blocker", { headers,
+          data: { ...caller, kind: "dependency", reason: "Waiting for a build", waitingOn: "CI", resumeWhen: "The build finishes" } });
+        expect(report.status(), await report.text()).toBe(200);
+        expect(await listen("the new blocker")).toBe("I’m blocked by a dependency. Check the session for details.");
+      }
       if (transition === "directly") {
         // Model a missed inactive projection. Only the durable completion is seeded.
         // The next native hook publishes the new active generation to the observer.
@@ -65,17 +77,10 @@ for (const transition of ["directly", "during completion grace", "after idle", "
       await hook("UserPromptSubmit");
       const next = (await session()).workCycle!;
       expect(next).toMatchObject({ logicalKey: first.logicalKey, active: true, generation: first.generation + 1 });
-      if (transition !== "after idle") expect(next.updatedAt - next.completedAt!).toBeLessThan(1200);
       console.log("Work restarted", transition, first.generation, "to", next.generation, "after", next.updatedAt - next.completedAt!, "ms");
       if (transition === "with a blocker") {
-        const headers = { "x-harness-token": voiceToken(daemon) };
-        const caller = { env: {}, sessionId: finch.id };
-        const report = await request.post(daemon.baseURL + "/mcp/blocker", { headers,
-          data: { ...caller, kind: "dependency", reason: "Waiting for a build", waitingOn: "CI", resumeWhen: "The build finishes" } });
-        expect(report.status(), await report.text()).toBe(200);
-        expect(await listen("the new blocker")).toBe("I’m blocked by a dependency. Check the session for details.");
-        // Keep the need open past the previous turn's 1.2 second grace.
-        await expect.poll(() => Date.now() - next.completedAt!).toBeGreaterThan(1300);
+        // Keep the need open through both the previous outcome and the new start deadline.
+        await expect.poll(() => Date.now() - next.updatedAt).toBeGreaterThan(1300);
         expect((await session()).blocker?.kind).toBe("dependency");
         expect(speaker.acceptedStarts).toBe(3);
         const clear = await request.post(daemon.baseURL + "/mcp/blocker/clear", { headers, data: caller });
@@ -86,7 +91,10 @@ for (const transition of ["directly", "during completion grace", "after idle", "
         expect(speaker.audioCount).toBe(4);
         return;
       }
-      const outcome = transition === "after idle" ? "My turn has ended." : "My previous turn has ended.";
+      // The fake-clock tests own the exact grace boundary. A slow Stop can
+      // legitimately produce the idle wording before the next hook arrives.
+      const outcome = transition === "after idle" ? "My turn has ended." : transition === "directly" ?
+        "My previous turn has ended." : expect.stringMatching(/^My (previous )?turn has ended\.$/u);
       const firstLine = await listen();
       if (firstLine !== "I’m on it.") expect(await listen("the next start")).toBe("I’m on it.");
       await steer("Second");

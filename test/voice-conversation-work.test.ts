@@ -14,12 +14,12 @@ function cycle(generation: number, active: boolean) {
   return { generation, active, completedAt: generation ? 10 : null, updatedAt: 12, logicalKey: "native" };
 }
 
-function observe(t: test.TestContext) {
+function observe(t: test.TestContext, reviews: ReviewItem[] = []) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const session = mkSession({ id: "s", stateConfirmed: true, state: "idle", workCycle: cycle(1, false) });
   const cues: WorkCue[] = [];
   const work = new ConversationWork({
-    session: () => session, speak: cue => !!cues.push(cue), now: () => Date.now(), refresh() {},
+    session: () => session, pendingReviews: () => reviews, speak: cue => !!cues.push(cue), now: () => Date.now(), refresh() {},
   });
   work.attach("episode", session);
   t.after(() => work.detach());
@@ -71,6 +71,68 @@ test("one start through retries, concrete progress at 180 seconds across switche
   cues.at(-1)!.handedOff?.();
   change({ state: "working", workCycle: cycle(2, true) });
   assert.equal(cues.length, 5);
+});
+
+test("switching back preserves a final only for the same conversation and generation", t => {
+  const { work, session, change, cues, tick } = observe(t);
+  work.settleAnswer(1, true);
+  work.detach();
+  work.attach("another", session);
+  change({ state: "idle", workCycle: cycle(2, false) });
+  tick(1200);
+  assert.equal(cues[0]?.line, "My turn has ended.");
+  work.detach();
+  assert.equal(cues[0]?.valid(), false);
+  Object.assign(session, { state: "working", workCycle: cycle(1, true) });
+  work.attach("episode", session);
+  change({ state: "idle", workCycle: cycle(2, false) });
+  tick(1200);
+  assert.equal(cues.length, 1);
+});
+
+test("a paused start gets one opportunity when the same work resumes", t => {
+  const { change, cues, tick } = observe(t);
+  const pause = { reason: "operator", phase: "frozen", since: 1, interrupted: null, stopped: true } as const;
+  change({ pause });
+  tick(1500);
+  assert.equal(cues.length, 0);
+  change({ pause: null });
+  tick(1200);
+  assert.deepEqual(cues.map(c => c.line), ["I’m on it."]);
+  assert.ok(cues[0]?.valid());
+  cues[0]!.handedOff?.();
+  change({ pause });
+  change({ pause: null });
+  tick(1500);
+  assert.equal(cues.length, 1);
+});
+
+test("polling filler leaves a concrete polling fix eligible", t => {
+  const { work, cues } = observe(t);
+  const fix = "The polling endpoint now returns valid results.";
+  assert.equal(work.progress(1, update("poll", "Still polling."), () => true), false);
+  assert.ok(work.progress(1, update("poll", fix), () => true));
+  assert.deepEqual(cues.map(c => c.line), [fix]);
+});
+
+for (const kind of ["plan", "input"] as const) {
+  test(`an existing ${kind} review suppresses a manual wait only when it explains that input`, t => {
+    const { change, cues, tick } = observe(t, [{ id: "filed", sessionId: "s", kind, snoozable: true } as ReviewItem]);
+    change({ state: "awaiting_input", pendingReviews: 1 });
+    tick(250);
+    assert.deepEqual(cues.map(c => c.line), kind === "input" ? [] : ["I need your input. Check the session."]);
+  });
+}
+
+test("an unrelated asynchronous question cannot silence a new pane dialog", t => {
+  const { change, cues, tick } = observe(t);
+  change({ openQuestions: 1 });
+  change({ paneDialog: { options: [], highlighted: 0, prompt: "Allow?" } as Session["paneDialog"] });
+  tick(250);
+  assert.deepEqual(cues.map(c => c.line), ["I need your input. Check the session."]);
+  assert.ok(cues[0]?.valid());
+  change({ paneDialog: null });
+  assert.equal(cues[0]?.valid(), false);
 });
 
 test("consecutive active cycles retain independent end notices while only the latest start survives", t => {
@@ -400,7 +462,7 @@ function liveCall(t: test.TestContext, refuse?: (job: AnnouncementJob) => boolea
   const jobs: AnnouncementJob[] = [];
   const call = conversationRequest(t, {
     getSession: () => session, getTask: () => undefined, listResidentRuns: () => [],
-    operatorReplyIdentity: () => "episode", subscribe: () => () => {},
+    actionablePendingReviews: () => [], operatorReplyIdentity: () => "episode", subscribe: () => () => {},
   }, session.id, "q", "Test this.", (turn, queued) => { queued(turn.utterance.id); return "accepted"; },
   () => ({ open: ((_p, _t, _id, job?: AnnouncementJob) => {
     if (job && refuse?.(job)) return null;
@@ -589,6 +651,24 @@ for (const outcome of ["verified final", "hangup", "continued refusal"] as const
     assert.deepEqual(jobs.slice(1).map(job => job.render()), outcome === "verified final" ? ["The build passed."] : []);
   });
 }
+
+test("two neutral refusals wait for a live update and still allow exactly one outcome", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let offers = 0;
+  const { jobs, stop } = deliveredCall(t, job => job.render() === "My turn has ended." && ++offers <= 2);
+  stop();
+  t.mock.timers.tick(1200);
+  t.mock.timers.tick(1200);
+  t.mock.timers.tick(5000);
+  assert.equal(offers, 2);
+  stop();
+  assert.equal(jobs[1]?.checkHandoff?.(), true);
+  jobs[1]!.handedOff?.();
+  stop();
+  t.mock.timers.tick(5000);
+  assert.equal(offers, 3);
+  assert.deepEqual(jobs.slice(1).map(job => job.render()), ["My turn has ended."]);
+});
 
 test("a final refused by the speech queue leaves the neutral fallback available", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

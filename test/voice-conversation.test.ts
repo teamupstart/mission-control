@@ -41,6 +41,7 @@ function fixture(t: test.TestContext) {
       getSession: id => sessions.find(session => session.id === id),
       getTask: id => id === "resident-task" ? { sessionId: "b" } as ReturnType<ConversationPorts["registry"]["getTask"]> : undefined,
       listResidentRuns: () => runs,
+      actionablePendingReviews: () => [],
       operatorReplyIdentity: id => id + env.identity,
       subscribe(listener) { notify = listener; return () => {}; },
     },

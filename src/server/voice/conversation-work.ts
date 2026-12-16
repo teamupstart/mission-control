@@ -34,6 +34,7 @@ interface InputNeed {
   key: string;
   generation?: number;
   handedOff: boolean;
+  pane: boolean;
   reviewId?: string;
 }
 
@@ -49,6 +50,7 @@ export interface WorkCue {
 
 interface WorkPorts {
   session(): Session | undefined;
+  pendingReviews?(sessionId: string): ReviewItem[];
   speak(cue: WorkCue): boolean;
   correcting?(generation: number): boolean;
   refresh(): void;
@@ -58,6 +60,10 @@ interface WorkPorts {
 function manual(session: Session) {
   return !!activePaneDialog(session) || (session.stateConfirmed &&
     (session.state === "awaiting_review" || session.state === "awaiting_input"));
+}
+
+function explainsInput(review: ReviewItem) {
+  return isRequestInputQuestion(review) && review.waitMode !== "message" && !review.goalAmendment && !review.intentProposal;
 }
 
 function deferCompletion(session: Session) {
@@ -73,8 +79,9 @@ export class ConversationWork {
   private identity = "";
   private active?: WorkCycleSummary;
   private started = false;
+  private paused = false;
   private startCue?: WorkCue;
-  private readonly outcomes = new Map<number, "final" | "unplayed" | "fallback">();
+  private readonly outcomes = new Map<string, "final" | "unplayed" | "fallback">();
   private blocker?: string;
   private blockerRetry?: ReturnType<typeof setTimeout>;
   private inputNeed?: InputNeed;
@@ -106,29 +113,31 @@ export class ConversationWork {
     this.decisionRetries.clear();
     this.identity = "";
     this.active = undefined;
+    this.paused = false;
     this.startCue = undefined;
     this.inputNeed = undefined;
     this.blocker = undefined;
-    this.outcomes.clear();
   }
 
   private key(event: string) { return "conversation-work:" + digest(this.identity + ":" + event); }
+
+  private episodeKey(generation: number) { return this.identity + ":" + generation; }
 
   private running(generation: number) {
     const session = this.ports.session();
     const cycle = session?.workCycle;
     return !!session && !!cycle?.active && cycle.generation === generation && this.active?.generation === generation &&
-      !this.outcomes.has(generation) && session.stateConfirmed && session.state === "working" &&
+      !this.hasOutcome(generation) && session.stateConfirmed && session.state === "working" &&
       !session.pause && !session.blocker && !awaitsOperator(session);
   }
 
   private recordOutcome(generation: number, outcome: "final" | "fallback") {
-    this.outcomes.set(generation, outcome);
+    this.outcomes.set(this.episodeKey(generation), outcome);
     if (this.outcomes.size > 128) this.outcomes.delete(this.outcomes.keys().next().value!);
   }
 
   hasOutcome(generation: number) {
-    return this.outcomes.has(generation);
+    return this.outcomes.has(this.episodeKey(generation));
   }
 
   /** Corrections and newly opened needs revoke any unplayed audio. */
@@ -167,8 +176,8 @@ export class ConversationWork {
   /** Keep later answers in writing, but restore the neutral outcome if the
    * admitted answer never reached the listener. Stop may still be ahead. */
   answerUnplayed(generation: number) {
-    if (this.outcomes.get(generation) !== "final") return;
-    this.outcomes.set(generation, "unplayed");
+    if (this.outcomes.get(this.episodeKey(generation)) !== "final") return;
+    this.outcomes.set(this.episodeKey(generation), "unplayed");
     const cycle = this.ports.session()?.workCycle;
     if (cycle && cycle.generation > generation) this.scheduleCompletion(generation, cycle.logicalKey);
   }
@@ -176,7 +185,7 @@ export class ConversationWork {
   /** The generation advance proves completion even when the next turn is
    * already active. Give each ended turn its own chance to receive a final. */
   private scheduleCompletion(generation: number, logicalKey: string) {
-    const outcome = this.outcomes.get(generation);
+    const outcome = this.outcomes.get(this.episodeKey(generation));
     if ((outcome && outcome !== "unplayed") || this.completions.has(generation)) return;
     const pending: Completion = { logicalKey, retry: false, renewed: false, revision: 0 };
     this.completions.set(generation, pending);
@@ -208,14 +217,14 @@ export class ConversationWork {
       }
       const cue: WorkCue = {
         // A final can displace an already claimed neutral notice.
-        key: this.key((this.outcomes.get(generation) === "unplayed" ? "recovery:" : "done:") + generation + ":" + pending.revision),
+        key: this.key((this.outcomes.get(this.episodeKey(generation)) === "unplayed" ? "recovery:" : "done:") + generation + ":" + pending.revision),
         line: this.active ? "My previous turn has ended." : "My turn has ended.",
         valid: () => {
           const session = this.ports.session();
           const cycle = session?.workCycle;
           return !!session && !deferCompletion(session) && pending.cue === cue &&
             cycle?.logicalKey === pending.logicalKey && cycle.generation > generation &&
-            this.outcomes.get(generation) !== "final" && !this.ports.correcting?.(generation);
+            this.outcomes.get(this.episodeKey(generation)) !== "final" && !this.ports.correcting?.(generation);
         },
         handedOff: () => {
           if (pending.cue !== cue || this.completions.get(generation) !== pending) return;
@@ -240,8 +249,8 @@ export class ConversationWork {
       pending.cue = cue;
       if (!this.ports.speak(cue)) {
         pending.cue = undefined;
-        if (pending.retry) this.completions.delete(generation);
-        else {
+        // After one timed retry, wait for a live update to offer again.
+        if (!pending.retry) {
           pending.retry = true;
           this.armCompletion(pending);
         }
@@ -254,7 +263,8 @@ export class ConversationWork {
     const previous = this.active;
     const next = cycle?.active ? cycle : undefined;
     const active = next?.generation;
-    if (previous?.generation !== active || previous?.logicalKey !== next?.logicalKey) {
+    const transition = previous?.generation !== active || previous?.logicalKey !== next?.logicalKey;
+    if (transition) {
       this.active = next;
       this.started = false;
       this.startCue = undefined;
@@ -262,11 +272,13 @@ export class ConversationWork {
       if (previous && cycle?.logicalKey === previous.logicalKey && lastCompletedWorkGeneration(cycle) === previous.generation) {
         this.scheduleCompletion(previous.generation, previous.logicalKey);
       }
-      if (active !== undefined) {
-        // Give short answers and a verified start receipt first opportunity.
-        this.startTimer = setTimeout(() => this.start(active), TRANSITION_GRACE).unref();
-      }
     }
+    if (active !== undefined && !this.started && !this.hasOutcome(active) && (transition || this.paused) && !session.pause) {
+      // Give short answers and a verified start receipt first opportunity.
+      clearTimeout(this.startTimer);
+      this.startTimer = setTimeout(() => this.start(active), TRANSITION_GRACE).unref();
+    }
+    this.paused = !!session.pause;
     const blocker = session.blocker?.id;
     if (blocker !== this.blocker) {
       clearTimeout(this.blockerRetry);
@@ -279,23 +291,27 @@ export class ConversationWork {
         this.blockerRetry = this.offerNeed(cue);
       }
     }
+    const pane = !!activePaneDialog(session);
     if (!manual(session)) {
       clearTimeout(this.manualTimer);
       this.inputNeed = undefined;
-    } else if (!this.inputNeed || this.inputNeed.generation !== active) {
+    } else if (!this.inputNeed || this.inputNeed.generation !== active || this.inputNeed.pane !== pane) {
       clearTimeout(this.manualTimer);
       // The session publication may precede the corresponding review filing.
       const need: InputNeed = {
         key: this.key("manual:" + active + ":" + session.lastActivity + ":" + ++this.inputSequence),
-        generation: active, handedOff: false,
+        generation: active, handedOff: false, pane,
       };
       this.inputNeed = need;
       const valid = () => {
         const live = this.ports.session();
         if (this.inputNeed !== need || !live || !manual(live) || live.blocker) return false;
-        const filed = !!(live.pendingReviews || live.openQuestions);
-        if (need.handedOff) return !need.reviewId || filed;
-        return !need.reviewId && !filed;
+        // Message-mode questions never hold the agent. A pane dialog is
+        // independent even when the agent also has a pending inbox gate.
+        if (need.reviewId) return need.handedOff && !!live.pendingReviews;
+        if (pane || !live.pendingReviews) return true;
+        if (live.state === "awaiting_review") return false;
+        return !this.ports.pendingReviews?.(live.id).some(explainsInput);
       };
       const cue = { key: need.key, line: "I need your input. Check the session.", need: true, valid,
         handedOff: () => { need.handedOff = true; } };
@@ -335,10 +351,9 @@ export class ConversationWork {
     const session = this.ports.session();
     if (!this.identity || review.sessionId !== session?.id || !current()) return false;
     const need = this.inputNeed;
-    const question = isRequestInputQuestion(review) && !review.goalAmendment && !review.intentProposal;
     // Only a call-mode question can explain this session's input wait.
     // An independent approval or an asynchronous ask needs its own notice.
-    if (need && question && review.waitMode !== "message" && session.state === "awaiting_input" &&
+    if (need && explainsInput(review) && session.state === "awaiting_input" &&
         !activePaneDialog(session) && (!need.reviewId || need.reviewId === review.id)) {
       clearTimeout(this.manualTimer);
       need.reviewId = review.id;
@@ -365,12 +380,13 @@ export class ConversationWork {
     const line = conversationBlock(update.spoken);
     if (!this.identity || !this.running(generation) || !line || update.spoken !== "<spoken>" + line + "</spoken>") return false;
     const words = line.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-    if (/\b(?:still working|working on it|in progress|no (?:change|update|news)|checking again|still waiting|just checking|making progress|polling)\b/u.test(words)) return false;
+    if (/\b(?:still working|working on it|in progress|no (?:change|update|news)|checking again|still waiting|just checking|making progress)\b/u.test(words)) return false;
+    if (/^(?:(?:i m|we re) )?(?:still )?polling(?: again)?$/u.test(words)) return false;
     if (/^(?:it s been |about |another )?(?:\d+|one|two|three|four|five|ten) (?:seconds?|minutes?|hours?)(?: have)?(?: elapsed| passed| so far)?$/u.test(words)) return false;
     const evidence = digest(update.milestone);
     const wording = digest(words);
     // A switch away and back preserves the clock only for the same work cycle.
-    const key = this.identity + ":" + generation;
+    const key = this.episodeKey(generation);
     const episode = this.episodes.get(key) ?? { lastProgress: -Infinity, seen: new Set<string>() };
     const now = this.ports.now();
     if (episode.seen.has(evidence) || episode.seen.has(wording) || now - episode.lastProgress < PROGRESS_INTERVAL) return false;

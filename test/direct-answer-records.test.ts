@@ -299,7 +299,7 @@ for (const [proof, title] of [
     const { session, identity, registry, deliver, append, transcript, scan, finals } = await nativeReplyFixture("claude");
     const requestId = "conversation-" + proof;
     const call = conversationRequest(t, {
-      ...registry, getTask: () => undefined, listResidentRuns: () => [], subscribe: () => () => {},
+      ...registry, getTask: () => undefined, listResidentRuns: () => [], actionablePendingReviews: () => [], subscribe: () => () => {},
     }, session.id, requestId, "Did the build pass?", (_, queued) => { queued(requestId); return "sent"; });
     const prompt = deliver(requestId, "conversation");
     const writtenAnswer = "All four checks passed.\n\n<spoken>The build passed.</spoken>";

@@ -2680,14 +2680,20 @@ rl.on("line", (line) => {
         }
         const line = prompt.includes("second fixture") ? "The second build passed." : "The build passed.";
         if (liveBuild) {
-          const send = async update => (await request("tools/call", { name: "spoken_reply", arguments: {
-            requestId: spokenRequest[1], kind: "work", final: false, update,
-          } })).result;
+          const send = async update => {
+            const response = await request("tools/call", { name: "spoken_reply", arguments: {
+              requestId: spokenRequest[1], kind: "work", final: false, update,
+            } });
+            if (response.error || !response.result?.content?.length) throw new Error("Spoken reply RPC failed");
+            return response.result;
+          };
           const update = { event: "progress", milestone: "compiler-passed", spoken: "<spoken>The compiler checks passed.</spoken>" };
-          if ((await send())?.isError || (await send(update))?.isError || !(await send(update))?.isError) {
-            throw new Error("Expected one work start and one accepted milestone");
+          if ((await send()).isError || (await send(update)).isError) throw new Error("Work start or milestone refused");
+          const duplicate = await send(update);
+          if (!duplicate.isError || !duplicate.content[0].text.includes("No eligible new milestone")) {
+            throw new Error("Expected a duplicate milestone refusal");
           }
-          if (milestoneOnly) return;
+          if (milestoneOnly) return "duplicate refused";
           while (!existsSync(RELEASE_TURN_SIGNAL)) await new Promise(resolve => setTimeout(resolve, 50));
         }
         const written = "The fixture finished all four checks. The deployment log remains in the written report.";
@@ -2706,8 +2712,11 @@ rl.on("line", (line) => {
       });
       // A hook can end this work without an assistant final. Keep the fixture
       // available for a second steer while the spec drives the native hooks.
-      if (milestoneOnly) scoutTurn = report.catch(error => console.error("Milestone failed", error));
-      else beginHeldTurn(report, { stop_reason: "end_turn" });
+      if (milestoneOnly) {
+        const order = prompt.startsWith("First ") ? "First" : "Second";
+        const verdict = join(recordDir, "milestone-" + order);
+        scoutTurn = report.then(result => writeFileSync(verdict, result), error => writeFileSync(verdict, String(error)));
+      } else beginHeldTurn(report, { stop_reason: "end_turn" });
       return;
     }
     if (spokenRequest && prompt.includes("fixture build status")) {

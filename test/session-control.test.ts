@@ -1718,12 +1718,17 @@ test("authenticated work update rejects mixed final fields (400), retries attrib
   assert.equal(pending.status, 425);
   assert.deepEqual(await pending.json(), { error: "Checking the active request." });
   assert.deepEqual(playback(), before);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const accepted = await postWork({ update });
   assert.equal(accepted.status, 200);
   assert.deepEqual(await accepted.json(), { instruction: "work-update", receipt: null });
   assert.deepEqual(playback(), [...before, "The build passed."]);
+  t.mock.timers.tick(180_000);
   assert.equal((await postWork({ update })).status, 409);
   assert.deepEqual(playback(), [...before, "The build passed."]);
+  const next = { ...update, milestone: "tests", spoken: "<spoken>The tests passed.</spoken>" };
+  assert.equal((await postWork({ update: next })).status, 200);
+  assert.deepEqual(playback(), [...before, "The build passed.", "The tests passed."]);
 });
 
 test("authenticated conversation staging rejects a missing writtenAnswer without staging or playback and accepts the exact prose on retry", async t => {

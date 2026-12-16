@@ -1014,9 +1014,14 @@ While you're connected, Voice sends ordinary speech as one message as soon as yo
 release the shortcut, with no cancellation countdown. Voice handles start, switch and
 end commands without sending them as messages. “Steve, check the build” goes to Finch,
 including Steve's name, until you switch. A focused draft stays intact.
-Busy sessions queue the message. Answer questions and approvals
-in the attention inbox. Other sessions stay silent. Press the shortcut during playback
-to stop the line and begin the next hold once the listener confirms silence. Work continues.
+A busy session can take a follow-up while it works. You hear a
+queue notice only if the follow-up is still waiting when Mission Control hands
+the audio to the listener. If the agent has already read the message or you’ve
+recalled it, Mission Control skips the notice.
+
+Answer questions and approvals in the attention inbox. Other sessions stay silent.
+Press the shortcut during playback to stop the line and begin the next hold once
+the listener confirms silence. Work continues.
 
 Say “end conversation”, select the active button again or choose **End conversation**
 in the status line. Dictation and ordinary routing resume. Mute, detection of a phone
@@ -1087,6 +1092,63 @@ plays. Interrupted lines do not replay. Ordinary Recently heard, heard-log and w
 reply filing settings still apply.
 
 ## Spoken delivery
+
+### During a conversation
+
+A busy session can take a spoken follow-up immediately when its runtime supports
+steering. Only the first queued message can do this, and only in the same call,
+session, work episode and running turn. A pause, an outstanding tool call for review,
+a dialog or a delivery hold still takes precedence. Terminal sessions wait for idle.
+Conversation never interrupts the agent or expedites an ordinary spoken message.
+
+The outbox tries the original row once. If the agent declines before accepting,
+the same row waits for the session to become idle. If acceptance
+is uncertain, check the session before retrying. A restart does not resend a
+possibly accepted message. A steer earns its sent receipt when a matching user
+record appears in the native transcript. If the SDK queues the follow-up, its
+receipt stays queued across the current turn's end. The matching record binds
+the follow-up to the turn that reads it. If that turn ends without a match,
+Mission Control reports unconfirmed delivery and does not resend the message.
+**What the agent received** shows the guidance separately from your words.
+
+A working greeting counts as the start. For new work you can hear a start,
+a blocker or request for input, and the result. Quick answers can finish before
+the start plays. A question or decision directs you to the inbox and stays there.
+A delivery receipt alone leaves the end-of-turn notice enabled. Each completed
+turn gets a brief wait for a verified final, even if the next turn starts
+immediately. The neutral notice says only that the turn ended. If the speech
+queue refuses it, Mission Control retries once automatically. After that,
+a session update can prompt another attempt while the call stays connected.
+
+Each turn has one spoken outcome. The first verified final the speech queue
+accepts takes precedence over progress and can replace the neutral notice
+until the listener receives that notice for playback. A pending summary
+correction gets time to finish first. If it times out and the queue accepts
+“I couldn’t get a spoken answer,” that recovery cue becomes the turn’s outcome.
+
+Once the queue accepts a final or recovery cue, or hands the neutral notice
+to the listener, later replies for that turn stay in writing, even if verified.
+If the queue refuses the final or recovery cue, the neutral notice remains
+available. You can still hear the notice if the accepted audio expires before
+handoff while the call stays connected. Capacity retries continue the same
+work. Repeated events and interrupted audio do not replay.
+
+If you switch sessions before a turn’s outcome reaches the listener, returning
+to that session during the same call can restore the neutral notice. Ending
+the call discards pending notices.
+
+For a concrete milestone, the agent can use `spoken_reply` after its work-start
+receipt, with the same request ID, `kind` set to `work`, and `final` set to false.
+The `update` object carries `event` set to `progress`, a stable `milestone` key for
+the change and a single marked `spoken` line under the same limits as a final.
+The daemon checks the caller and native request again before handoff. It accepts
+at most one new milestone every three minutes per work cycle, including across
+a switch away and back. A new cycle starts with a fresh clock and can report
+the same milestone again. Within a cycle a new key alone cannot repeat a line. The recent keys
+and wording are compared by digest. Without live attribution you hear only
+state-based cues. No transcript scan turns unmarked prose into an announcement.
+
+### Outside a conversation
 
 An idle agent starts a turn. A busy agent receives the message after its current turn ends.
 Only non-spoken outbox rows offer **Steer now** and **Interrupt and deliver**.

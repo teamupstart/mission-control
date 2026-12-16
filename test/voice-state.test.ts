@@ -316,7 +316,7 @@ function conversationBeforeLeaseExpiry(t: TestContext) {
   store.connectConversation({
     registry: {
       getSession: id => id === finch.id ? finch : undefined, getTask: () => undefined, listResidentRuns: () => [],
-      operatorReplyIdentity: () => "episode", subscribe: () => () => {},
+      actionablePendingReviews: () => [], operatorReplyIdentity: () => "episode", subscribe: () => () => {},
     },
     operatorName: () => "Avery", retract() {}, submit: () => assert.fail("Unexpected turn"),
   });

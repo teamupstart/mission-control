@@ -40,7 +40,7 @@ import { VOICE_CAPTURE_END_HEADER, VOICE_CAPTURE_START_HEADER, VOICE_CONVERSATIO
   VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VOICE_SPEECH_START_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_INSTANCE_HEADER, VOICE_SPEECH_START_LIMIT_MS } from "../src/shared/voice-speech.ts";
 import { type VoiceCard, VoiceUtteranceSchema } from "../src/shared/voice-routing.ts";
-import { SPEAKER_VOICE_IDS, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
+import { ANNOUNCEMENT_FRESH_MS, announcementKey, SPEAKER_VOICE_IDS, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_SPEECH_NEURAL_VOICES } from "../src/shared/voice-models.ts";
 
 Object.assign(process.env, fixtureSupervisorEnv);
@@ -1616,18 +1616,29 @@ async function playingFinchReply(t: TestContext) {
   const greetingId = await playNext("Finch here. Ready to listen.");
   assert.equal((await player.event(greetingId, "ended")).status, 200);
 
+  const { listener, voiceId, identity } = admitFinchFinal(store, sessionId);
+  const replyId = await playNext("CI passed.");
+  assert.notEqual(replyId, greetingId);
+  assert.equal(synthesized.at(-1)?.voice, voiceId);
+  assert.deepEqual(conversation(), connected);
+  return { ...fixture, connected, listener, voiceId, identity, replyId };
+}
+
+function admitFinchFinal(store: VoiceStateStore, sessionId: string) {
   const call = store.conversation!;
   const { listener, voiceId, identity } = call.current!;
   const requestId = randomUUID();
   const text = "Did CI pass?";
   const utterance = VoiceUtteranceSchema.parse({ id: requestId, text, backend: "fluidaudio", capturedAt: Date.now() });
   const press = voiceHostTimeUs();
-  const turn = call.input.complete(press, press, utterance, listener, connected.generation, call.current);
+  const turn = call.input.complete(press, press, utterance, listener, call.epoch, call.current);
   assert.ok(turn && call.accept(turn, null));
   const queued = createPendingTurn({ noteKey: sessionId, id: requestId, text, spokenWords: text, now: Date.now(),
     operatorTarget: { sessionId, answerPolicy: "conversation" } });
   const delivery = claimNextPendingTurn(sessionId, Date.now(), queued, words => words)!;
   retireDeliveredPendingTurnKey(requestId, delivery.revision, Date.now(), null, sessionId, identity);
+  const cycle = registry.getSession(sessionId)?.workCycle;
+  if (cycle?.active) call.delivered(sessionId, requestId, cycle.generation);
   const writtenAnswer = "All four checks passed.\n\n<spoken>CI passed.</spoken>";
   const receipt = stageWrittenReply(sessionId, identity, { requestId, kind: "information", final: true,
     takeaway: "CI passed.", writtenAnswer }, null, null, call)?.receipt;
@@ -1638,12 +1649,125 @@ async function playingFinchReply(t: TestContext) {
   assert.equal(bindWrittenReply(identity, native), requestId);
   admitWrittenAnswer(registry, sessionId, requestId, "receipt",
     { recordId: native.id, text: parseWrittenReply(native.text)!.answer }, undefined, () => store.conversation);
-  const replyId = await playNext("CI passed.");
-  assert.notEqual(replyId, greetingId);
-  assert.equal(synthesized.at(-1)?.voice, voiceId);
-  assert.deepEqual(conversation(), connected);
-  return { ...fixture, connected, listener, voiceId, identity, replyId };
+  return { listener, voiceId, identity, requestId };
 }
+
+for (const handedOff of [false, true]) {
+  const result = handedOff ? "keeps a handed-off final silent" : "restores one neutral outcome for an unplayed final";
+  test(`returning to the same work after a session switch ${result}`, async t => {
+    const { store, player, synthesized, sessionId, sourceKey, conversation, start, put, playNext } =
+      await conversationRig(t, (turn, queued) => { queued(turn.utterance.id); return "accepted"; });
+    const luna = conversationSession("Luna");
+    const roster = [...store.state().roster, luna];
+    store.useRoster(() => roster);
+    await start();
+    const greeting = await playNext("Finch here. Ready to listen.");
+    if (handedOff) assert.equal((await player.event(greeting, "ended")).status, 200);
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    registry.applyDriverEvent(sessionId, { kind: "state", state: "working", activity: null });
+    const cycle = registry.getSession(sessionId)!.workCycle!;
+    assert.ok(cycle.active);
+    const { requestId } = admitFinchFinal(store, sessionId);
+    const key = announcementKey.final(sourceKey, requestId);
+    assert.equal(announcementClaims.admit(key), false, "the final was admitted");
+    // Leaving the greeting in flight keeps the final queued until the switch cancels it.
+    const interrupted = handedOff ? await playNext("CI passed.") : greeting;
+    assert.equal(announcementClaims.handedOff(key), handedOff);
+    await put("conversation", { action: "start", sessionId: luna.sessionId, generation: conversation().generation });
+    assert.deepEqual((await player.poll()).speak, { id: interrupted, stop: true });
+    assert.equal((await player.event(interrupted, "ended", "stopped")).status, 200);
+    const other = await playNext("Luna here. Ready to listen.");
+    assert.equal((await player.event(other, "ended")).status, 200);
+    await start();
+    const back = await playNext("Finch here. I’m working.");
+    assert.equal((await player.event(back, "ended")).status, 200);
+    assert.equal(registry.getSession(sessionId)!.workCycle!.generation, cycle.generation);
+    registry.applyDriverEvent(sessionId, { kind: "turn_done", usage: null });
+    t.mock.timers.tick(1200);
+    await flush();
+    const outcomes = synthesized.map(line => line.text).filter(line => line === "CI passed." || line === "My turn has ended.");
+    assert.deepEqual(outcomes, handedOff ? ["CI passed."] : ["My turn has ended."]);
+    if (!handedOff) {
+      const end = await playNext("My turn has ended.");
+      assert.equal((await player.event(end, "ended")).status, 200);
+    }
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal((await player.poll()).speak, null);
+    assert.equal(announcementClaims.handedOff(key), handedOff);
+  });
+}
+
+for (const handedOff of [false, true]) {
+  const result = handedOff ? "leaves a heard outcome silent" : "restores an outcome missed during grace";
+  test(`returning to idle Finch after a session switch ${result}`, async t => {
+    const { player, store, synthesized, sessionId, start, put, conversation, playNext } =
+      await conversationRig(t);
+    const luna = conversationSession("Luna");
+    const roster = [...store.state().roster, luna];
+    store.useRoster(() => roster);
+    const hear = async (line: string) => {
+      const id = await playNext(line);
+      assert.equal((await player.event(id, "ended")).status, 200);
+    };
+    await start();
+    await hear("Finch here. Ready to listen.");
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    registry.applyDriverEvent(sessionId, { kind: "state", state: "working", activity: null });
+    registry.applyDriverEvent(sessionId, { kind: "turn_done", usage: null });
+    assert.equal(registry.getSession(sessionId)?.state, "idle");
+    t.mock.timers.tick(handedOff ? 1200 : 1199);
+    if (handedOff) await hear("My turn has ended.");
+    await put("conversation", { action: "start", sessionId: luna.sessionId, generation: conversation().generation });
+    await hear("Luna here. Ready to listen.");
+    t.mock.timers.tick(2000);
+    await flush();
+    assert.equal((await player.poll()).speak, null, "Finch must stay silent during Luna’s call");
+    await start();
+    await hear("Finch here. Ready to listen.");
+    t.mock.timers.tick(1200);
+    await flush();
+    assert.equal(synthesized.filter(line => line.text === "My turn has ended.").length, 1);
+    if (!handedOff) await hear("My turn has ended.");
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal((await player.poll()).speak, null);
+  });
+}
+
+test("a supervised listener hears one neutral outcome when a verified final expires before audio handoff", async t => {
+  const { store, player, synthesized, sessionId, sourceKey, conversation, start, playNext } =
+    await conversationRig(t, (turn, queued) => { queued(turn.utterance.id); return "accepted"; });
+  await start();
+  const connected = conversation();
+  const greeting = await playNext("Finch here. Ready to listen.");
+  // Advance wall time for speech freshness without expiring the monotonic listener lease.
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  registry.applyDriverEvent(sessionId, { kind: "state", state: "working", activity: null });
+  const cycle = registry.getSession(sessionId)!.workCycle!;
+  assert.ok(cycle.active);
+  const { requestId } = admitFinchFinal(store, sessionId);
+  const key = announcementKey.final(sourceKey, requestId);
+  assert.equal(announcementClaims.admit(key), false, "the verified final already owns a speech claim");
+  assert.equal(announcementClaims.handedOff(key), false);
+  registry.applyDriverEvent(sessionId, { kind: "turn_done", usage: null });
+  t.mock.timers.tick(ANNOUNCEMENT_FRESH_MS + 1);
+  assert.equal(store.speech.live?.id, greeting);
+  assert.equal((await player.event(greeting, "ended")).status, 200);
+  await flush();
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.equal(announcementClaims.handedOff(key), false);
+  assert.deepEqual(conversation(), connected);
+  assert.deepEqual(synthesized.map(line => line.text), ["Finch here. Ready to listen.", "My turn has ended."]);
+  const outcome = await playNext("My turn has ended.");
+  assert.equal((await player.event(outcome, "ended")).status, 200);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.equal((await player.poll()).speak, null);
+  assert.equal(synthesized.length, 2);
+  assert.deepEqual(conversation(), connected);
+});
 
 test("manual Play of a stored reply leaves Finch's verified audio intact and succeeds only on a fresh request after hangup", async t => {
   const { store, player, synthesized, conversation, connected, sessionId, replyId, put, playNext } = await playingFinchReply(t);

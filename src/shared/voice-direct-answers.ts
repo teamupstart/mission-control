@@ -232,7 +232,15 @@ export const SPOKEN_REPLY_TAKEAWAY_CHARS = 400;
 /** An excessive spoken answer falls back as an absent one does: to the takeaway, then the cue. */
 export const SPOKEN_REPLY_ANSWER_CHARS = 2000;
 
+const SpokenWorkUpdateSchema = z.object({
+  event: z.literal("progress"),
+  milestone: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/u).describe("Stable key for a concrete change in work evidence. Never use a clock or poll number."),
+  spoken: z.string().min(1).max(420).describe("One standalone <spoken>What changed.</spoken> block, up to 25 words."),
+}).strict();
+export type SpokenWorkUpdate = z.infer<typeof SpokenWorkUpdateSchema>;
+
 export const SpokenReplyInputSchema = z.object({
+  update: SpokenWorkUpdateSchema.optional().describe("Only for live work in conversation mode. Use kind work and final false, after reporting the start."),
   requestId: RequestIdSchema,
   writtenAnswer: z.string().min(1).optional().describe("Exact full written final, separate from the spoken takeaway. Supply only when the tool requests it for a verified spoken reply."),
   afterAdditionalInput: z.literal(true).optional().describe("Use only when renewing an earlier plain-final instruction after another input joined its turn."),
@@ -242,11 +250,14 @@ export const SpokenReplyInputSchema = z.object({
   takeaway: z.string().optional(),
   covers: z.boolean().optional().describe("Set true only when your spoken version carries the whole reply, so nothing more needs reading. Leave it out otherwise."),
   spokenAnswer: z.string().optional().describe("Only when the request asks for one: your answer written for listening, within the sentences and words it names, with no links, paths or code."),
-}).strict();
+}).strict().refine(({ requestId: _id, kind, final, update, ...extra }) =>
+  !update || (kind === "work" && !final && Object.keys(extra).length === 0),
+  "A work update must stand alone with final false.");
 export type SpokenReplyInput = z.infer<typeof SpokenReplyInputSchema>;
 
 /** Final-writing decision returned by the authenticated spoken-reply endpoint. */
 export const SpokenReplyOutcomeSchema = z.discriminatedUnion("instruction", [
+  z.object({ instruction: z.literal("work-update"), receipt: z.null() }),
   z.object({ instruction: z.literal("work-started"), receipt: z.null() }),
   z.object({ instruction: z.literal("ordinary"), receipt: z.null() }),
   z.object({ instruction: z.literal("exact-prose"), receipt: z.null() }),

@@ -1,5 +1,6 @@
 import {
   DEFAULT_SETUP_BANNER_DISMISSAL,
+  INDEXED_REPOSITORIES_INFO,
   setupRowKey,
   type SetupBannerDismissal,
   type SetupBannerView,
@@ -11,6 +12,17 @@ import {
 export function setupRowNeedsAttention(row: SetupRowView): boolean {
   return row.requirement === "required"
     && (row.status.state === "missing" || row.status.state === "needs-setup");
+}
+
+/**
+ * Whether this reading says the repository index holds nothing: its derived "At least one
+ * detected repository" row is present and needs attention. False while that is not known (no
+ * row, or a scan whose answer is unknown), so a page never claims an empty index on a guess.
+ */
+export function setupReportsNoRepositories(rows: readonly SetupRowView[]): boolean {
+  const key = setupRowKey(INDEXED_REPOSITORIES_INFO.rowId);
+  const row = rows.find((candidate) => setupRowKey(candidate.rowId) === key);
+  return row !== undefined && setupRowNeedsAttention(row);
 }
 
 export function setupAttentionRowIds(rows: readonly SetupRowView[]): SetupRowId[] {

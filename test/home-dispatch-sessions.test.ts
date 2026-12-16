@@ -95,7 +95,7 @@ test("dispatchIntentFor ignores work that is only about Mission Control", () => 
   const f = shared.dispatchIntentFor;
   assert.equal(f("users run a retro in headless mode like in the Mission Control Electron app"), null, "too far apart");
   assert.equal(f("Please run the tests. Mission Control is the app we are building."), null, "two unrelated sentences");
-  assert.equal(f("Explain how start_dispatch interferes with my prompts in Mission Control"), null);
+  assert.equal(f("Explain how the intent matcher interferes with my prompts in Mission Control"), null);
   assert.equal(f("```\nrun this in Mission Control\n```"), null, "fenced code");
   assert.equal(f("> run this in Mission Control"), null, "quoted line");
   assert.equal(f("the docs say `run this in Mission Control`"), null, "inline code");

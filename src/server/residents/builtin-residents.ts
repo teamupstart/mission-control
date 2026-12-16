@@ -50,6 +50,11 @@ type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "
    * revision's identity, where `isSystemResident` reads it; no request can set it.
    */
   system?: true;
+  /**
+   * A copilot: a shipped, in-built helper that `mctl ls --copilot` lists. Written into the
+   * revision's identity, where `isCopilotResident` reads it; no request can set it.
+   */
+  copilot?: true;
 };
 
 /**
@@ -88,6 +93,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     persona: "copilot",
     identity: { referenceName: "Copilot" },
     system: true,
+    copilot: true,
     // Sonnet 5.5 at medium effort, falling back to GPT-6.1 Terra at extra-high effort when Claude Code is
     // missing, signed out or out of usage (R1.3). The fallback is read only while the
     // `resident-model-fallback` flag is on, as it is by default (`docs/residents.md#model-fallback`).
@@ -139,6 +145,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     // can add its own instructions.
     persona: "sidekick",
     identity: { referenceName: "Sidekick" },
+    copilot: true,
     // Claude loads the operator's native plugins and account connectors in normal use.
     mcp: { nativeSources: "all" },
     execution: SONNET_EXTRA_HIGH_EXECUTION,
@@ -167,7 +174,7 @@ export function builtinResidentsFrom(
   }
   return Object.entries(settings)
     .sort(([a], [b]) => a.localeCompare(b, "en-US"))
-    .map(([slug, { persona: personaSlug, identity, system, ...rest }]) => {
+    .map(([slug, { persona: personaSlug, identity, system, copilot, ...rest }]) => {
       const document = documents.get(slug);
       if (personaSlug !== undefined && document !== undefined) {
         throw new Error(`built-in resident ${slug} names the Persona ${personaSlug} and also has residents/${slug}.md; choose one`);
@@ -181,10 +188,12 @@ export function builtinResidentsFrom(
         persona: { personaId: role.personaId },
         instructions: { markdown: role.instructions },
       });
-      // After the parse: the request schema strips `system`, which only a shipped entry states.
+      // After the parse: the request schema strips `system` and `copilot`, which only a shipped entry states.
       return {
         id: builtinResidentProfileId(slug),
-        settings: system ? { ...settings, identity: { ...settings.identity, system: true } } : settings,
+        settings: system || copilot
+          ? { ...settings, identity: { ...settings.identity, ...(system ? { system: true } : {}), ...(copilot ? { copilot: true } : {}) } }
+          : settings,
       };
     });
 }

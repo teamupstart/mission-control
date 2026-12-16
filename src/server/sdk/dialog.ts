@@ -32,6 +32,7 @@ export function driverDialog(request: SessionRequest): PaneDialog {
     source: "driver",
     requestId: request.id,
     kind: request.kind,
+    ...(request.operatorInboxOnly ? { operatorInboxOnly: true as const } : {}),
     ...(questions.length > 0 ? { questions: questions.map((q) => ({ ...q })) } : {}),
   };
 }

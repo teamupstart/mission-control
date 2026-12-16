@@ -1,10 +1,9 @@
-import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import type { CoreHost, CoreStateKey, ModAskAnswer, ModAskQuestion, ModBand, ModHost, ModPaneOpen, ModPaneTab, ModState } from "./host.ts";
 import { createModCore, type ModCore } from "./core.ts";
-import { DAEMON_REQUEST_DEADLINE_MS, DISPATCH_COMMAND, DISPATCH_TOOL, DISPATCH_TOOL_ID, MOD_VERSION, PANE_REQUEST_ID } from "./constants.ts";
-import { FLOW_FAILED_TEXT, reportFlowFailure, reportLauncherFailure } from "./flows/failure.ts";
+import { DAEMON_REQUEST_DEADLINE_MS, DISPATCH_COMMAND, MOD_VERSION, PANE_REQUEST_ID } from "./constants.ts";
+import { reportFlowFailure, reportLauncherFailure } from "./flows/failure.ts";
 import { FLOW_BUSY_TEXT, createFlowGate, type FlowGate } from "./flows/gate.ts";
-import { START_DISPATCH_DESCRIPTION, START_DISPATCH_SCHEMA, intentNudge, launcherStarter, runDispatchCommand, runStartDispatchTool } from "./flows/index.ts";
+import { launcherStarter, runDispatchCommand } from "./flows/index.ts";
 import { daemonBaseUrl, readDaemonToken, type DaemonEnv } from "./daemon-link.ts";
 import { createPaneController, renderPane, type PaneController } from "./pane/index.ts";
 import { drawBand, drawNodes } from "./pane/draw.ts";
@@ -30,7 +29,6 @@ import { runQueued } from "./write-queue.ts";
  */
 export function register(on: EngineOn, _options: unknown): void {
   let core: ModCore | null = null;
-  let dispatchRequiresCommand = false;
   // What the flows need to speak for this session (7.11): set at session start, cleared at its end.
   let flowSession: { sessionId: string; cwd: string; live: () => boolean; reminded: Set<string>; launcherDrafts: Set<string> } | null = null;
   let flowHost: FlowHostType | null = null;
@@ -79,11 +77,8 @@ export function register(on: EngineOn, _options: unknown): void {
     flowHost = host;
     flowGate = createFlowGate();
     flowSession = { sessionId, cwd: e.cwd, live: () => mine === generation, reminded: new Set<string>(), launcherDrafts: new Set<string>() };
-    // The slash command is available even on hosts without a tool execution hook.
-    await $.command.register({ name: DISPATCH_COMMAND, description: "Dispatch a task to Mission Control, or open its pane", argumentHint: "[kind] [what to do] | inbox | check | pane" }).catch((error: unknown) => logRegistrationFailure($, "command", error));
-    if (!dispatchRequiresCommand) {
-      await $.tool.register({ name: DISPATCH_TOOL, description: START_DISPATCH_DESCRIPTION, inputSchema: START_DISPATCH_SCHEMA }).catch((error: unknown) => logRegistrationFailure($, "tool", error));
-    }
+    // The slash command is the way in.
+    await $.command.register({ name: DISPATCH_COMMAND, description: "Dispatch a task to Mission Control, or open its pane", argumentHint: "[kind] [what to do] | inbox | check | pane" }).catch((error: unknown) => logRegistrationFailure($, error));
     if (mine !== generation) return next(e);
     const started = createModCore(host, {
       sessionId,
@@ -157,12 +152,7 @@ export function register(on: EngineOn, _options: unknown): void {
     // Recorded against the session it arrived in: a later start's core is not told about it.
     if (core) core.promptSubmitted();
     else promptBeforeCore = generation;
-    // The intent nudge (7.20): one line of context, only in an active home session, and only
-    // when the prompt names Mission Control with a run or schedule word. The tool works without it.
-    const intent = core?.phase() === "active" && typeof e.text === "string" ? dispatchIntentFor(e.text) : null;
-    if (!intent) return next(e);
-    const nudge = dispatchRequiresCommand ? DISPATCH_COMMAND_HINT : intentNudge(intent);
-    return next({ ...e, context: [...(Array.isArray(e.context) ? e.context : []), nudge] });
+    return next(e);
   });
 
   // The banner and the band, above the prompt (7.12, 7.21): nothing while neither is set.
@@ -235,56 +225,22 @@ export function register(on: EngineOn, _options: unknown): void {
       .catch((error: unknown) => reportFlowFailure(host, (text) => $.ui.log(text, { to: "debug" }), error, session));
     return {};
   });
-  // A wildcard loads on engines that lack tool.run. Only the post-permission
-  // execution event can send the brief. All checks and calls continue to core.
-  on("tool.*", { tool: DISPATCH_TOOL_ID }, async ($, e, next) => {
-    if (next.event !== "tool.run") {
-      const outcome = await next(e);
-      // Older hosts execute a placeholder for registered tools. Give that specific
-      // error an actionable message; preserve permission denials and other errors.
-      if (next.event === "tool.call" && isUnhandledDispatch(outcome)) {
-        dispatchRequiresCommand = true;
-        return { deny: DISPATCH_COMMAND_HINT };
-      }
-      return outcome;
-    }
-    if (!flowHost || !flowSession || core?.phase() !== "active") return { result: FLOW_UNAVAILABLE_TEXT };
-    const host = flowHost;
-    // Captured now: by the time a failure arrives the session may have ended and cleared the module's copy.
-    const session = flowSession;
-    try {
-      const ran = await flowGate.run(() => runStartDispatchTool(host, session, e as Record<string, unknown>));
-      return { result: ran.busy ? FLOW_BUSY_TEXT : ran.value };
-    } catch (error) {
-      reportFlowFailure(host, (text) => $.ui.log(text, { to: "debug" }), error, session);
-      return { result: FLOW_FAILED_TEXT };
-    }
-  });
 }
 
-const DISPATCH_COMMAND_HINT = "Ask the person to run /mission-dispatch in this Claude Code version.";
-
-function isUnhandledDispatch(outcome: unknown): boolean {
-  return typeof outcome === "object" && outcome !== null && !("deny" in outcome)
-    && "isError" in outcome && outcome.isError === true && "text" in outcome
-    && typeof outcome.text === "string"
-    && outcome.text.includes("registered the tool start_dispatch but no tool.call hook answered this call");
-}
-
-/** A command or tool the engine refused to register simply stops existing; this leaves a line on the debug channel to say why. */
-function logRegistrationFailure($: Engine, what: "command" | "tool", error: unknown): void {
+/** A command the engine refused to register simply stops existing; this leaves a line on the debug channel to say why. */
+function logRegistrationFailure($: Engine, error: unknown): void {
   const detail = error instanceof Error ? error.message : String(error);
-  $.ui.log(`mission-control: could not register the ${what === "command" ? DISPATCH_COMMAND : DISPATCH_TOOL} ${what}: ${detail}`, { to: "debug" });
+  $.ui.log(`mission-control: could not register the ${DISPATCH_COMMAND} command: ${detail}`, { to: "debug" });
 }
 
-/** What the command and the tool say when headless mode is not connected (flag off, daemon down, modApi mismatch). */
+/** What the command says when headless mode is not connected (flag off, daemon down, modApi mismatch). */
 const FLOW_UNAVAILABLE_TEXT = "Mission Control headless mode is not available in this session.";
 type FlowHostType = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneClose" | "paneIsOpen" | "paneState">;
 
 // The pane and the flows are exported so the built `hooks/register.js` carries them: a later
 // phase's registration lines call them, and the build keeps whatever the entry point reaches.
 export { renderPane, PANE_TABS, createPaneController } from "./pane/index.ts";
-export { runDispatchCommand, runDispatchFlow, runLauncher, runStartDispatchTool } from "./flows/index.ts";
+export { runDispatchCommand, runDispatchFlow, runLauncher } from "./flows/index.ts";
 
 /** What the render hooks draw: written by the host's `banner` and `band`, read by `ui.render`. */
 interface GlanceView {
@@ -309,7 +265,6 @@ type EngineOn = {
   (event: "ui.focus", matcher: { component: string; requestId?: string }, hook: Hook): void;
   (event: "ui.close", matcher: { id: string }, hook: Hook): void;
   (event: "command.run", matcher: { command: string }, hook: Hook): void;
-  (event: "tool.*", matcher: { tool: string }, hook: Hook): void;
 };
 // The engine's events are richer; this is the part the mod reads.
 type EngineEvent = { cwd: string; isInteractive: boolean; props?: { hasSurvey?: boolean; placement?: "dock" | "inline" | "widget"; bodyColumns?: number }; [field: string]: unknown };
@@ -317,7 +272,6 @@ interface Engine {
   session: { id: () => Promise<string>; turns: () => Promise<number> };
   env: { get: (name: string) => Promise<string | undefined> };
   command: { register: (spec: { name: string; description: string; argumentHint?: string }) => Promise<unknown> };
-  tool: { register: (spec: { name: string; description: string; inputSchema: unknown }) => Promise<unknown> };
   prompt: { fill: (input: { text: string; mode?: "replace" }) => Promise<{ isFilled?: boolean }> };
   http: { fetch: (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{ status: number; text: string }> };
   fs: { read: (path: string) => Promise<string> };

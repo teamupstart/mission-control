@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { chmod, copyFile, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { createFactorySdk } from "../src/server/factory-droid/sdk.ts";
+import { factoryMessages } from "../src/server/factory-droid/transcript.ts";
+import type { SdkEvent, SdkLaunchOptions } from "../src/server/harness/types.ts";
+import { injectionFingerprint } from "../src/server/injections.ts";
+import { tempDir } from "./temp-root.mjs";
+
+async function fixture(t: TestContext, mode = "normal") {
+  const stateDir = await realpath(tempDir("factory-driver-"));
+  const cwd = join(stateDir, mode);
+  const binary = join(stateDir, "droid.mjs");
+  const key = join(stateDir, "FACTORY_API_KEY");
+  await mkdir(cwd);
+  await copyFile(new URL("./fixtures/fake-factory-session.mjs", import.meta.url), binary);
+  await chmod(binary, 0o700);
+  await writeFile(key, "synthetic-droid-test", { mode: 0o600 });
+  const owned = new Set<number>();
+  const opts: SdkLaunchOptions = {
+    cwd, prompt: "", stateHome: join(stateDir, "disposable"), resume: null,
+    model: null, effort: null, permissionMode: null, mcp: null, extraDirs: [],
+    standingInstructions: "", standingInstructionsPrompt: "",
+    workUnitId: "fixture-unit", traceContext: { traceparent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01" },
+    childOwner: {
+      driverInstance: "driver",
+      record(pid) {
+        owned.add(pid);
+        return () => owned.delete(pid);
+      },
+    },
+  };
+  const config = { stateDir, binary, enabled: () => true };
+  const sdk = createFactorySdk(config);
+  async function launch(overrides: Partial<SdkLaunchOptions> = {}) {
+    const handle = await sdk.launch({ ...opts, ...overrides });
+    t.after(() => handle.stop());
+    const stream = handle.events[Symbol.asyncIterator]();
+    async function next<K extends SdkEvent["kind"]>(kind: K) {
+      const event = await stream.next();
+      assert.equal(event.value?.kind, kind);
+      return event.value as Extract<SdkEvent, { kind: K }>;
+    }
+    const bound = await next("bound");
+    return { handle, stream, next, bound };
+  }
+  async function calls() {
+    const lines = await readFile(join(cwd, "calls.jsonl"), "utf8");
+    return lines.trim().split("\n").map((line): { method: string; text?: string } => JSON.parse(line));
+  }
+  return { config, key, owned, opts, sdk, launch, calls };
+}
+
+test("binds one owned native Droid, acknowledges before completion, interrupts and takes another turn", async (t) => {
+  const { launch, calls, owned, sdk } = await fixture(t);
+  const { handle, stream, next, bound } = await launch({ prompt: "hold" });
+  assert.ok(bound.pid && owned.has(bound.pid));
+  assert.equal(handle.recoveryProcessId, bound.pid);
+  assert.equal(bound.modelId, "fixture-model");
+  assert.equal(handle.acceptedPromptFingerprint, injectionFingerprint("hold"));
+  assert.equal((await next("state")).state, "working");
+  assert.equal(await handle.sendIfIdle({ text: "busy" }), null);
+  await assert.rejects(handle.send({ text: "busy" }), /busy/);
+  assert.equal(sdk.answersRequests, false);
+  await assert.rejects(handle.answer("unknown", { kind: "text", text: "yes" }), /does not accept/);
+  await Promise.all([handle.interrupt(), handle.interrupt()]);
+  assert.equal((await next("turn_done")).usage, null);
+  assert.deepEqual(await next("state"), { kind: "state", state: "idle", activity: "Interrupted" });
+
+  await handle.interrupt();
+  await assert.rejects(handle.send({ text: "image", images: [{ path: "/missing", mediaType: null }] }), /plain text/);
+  assert.equal(await handle.sendIfIdle({ text: "again" }), "started");
+  assert.equal((await next("state")).state, "working");
+  assert.deepEqual((await next("turn_done")).usage, {
+    input: 10, output: 8, cacheRead: 4, cacheWrite: 2, reasoningOutput: 1, costUsd: null, modelId: "fixture-model",
+  });
+  assert.equal((await next("state")).state, "idle");
+  assert.ok(bound.transcriptPath);
+  assert.deepEqual(factoryMessages.initial(bound.transcriptPath).messages.map(({ role, text }) => [role, text]), [
+    ["user", "hold"], ["assistant", "reply partial"], ["user", "again"], ["assistant", "reply again"],
+  ]);
+  assert.equal(await handle.send({ text: "error" }), "started");
+  assert.equal((await next("state")).state, "working");
+  assert.equal((await next("turn_done")).usage, null);
+  assert.match((await next("state")).activity ?? "", /failed/);
+
+  await Promise.all([handle.stop(), handle.stop(), handle.runtimeClosed]);
+  assert.equal((await next("exited")).resumable, true);
+  assert.equal((await stream.next()).done, true);
+  assert.equal(owned.size, 0);
+  assert.throws(() => process.kill(bound.pid!, 0), { code: "ESRCH" });
+  await assert.rejects(handle.sendIfIdle({ text: "too late" }), /closed/);
+  assert.deepEqual((await calls()).map((call) => call.method), [
+    "droid.initialize_session", "droid.load_session", "droid.add_user_message", "droid.interrupt_session",
+    "droid.add_user_message", "droid.add_user_message", "droid.close_session",
+  ]);
+});
+
+test("binds the selected model and verifies the saved model and effort before resuming", async (t) => {
+  const { launch, calls } = await fixture(t);
+  const selection = { model: "fixture-pinned", effort: "high" } as const;
+  const first = await launch(selection);
+  assert.equal(first.bound.modelId, selection.model);
+  const resume = first.bound.agentSessionId;
+  await first.handle.stop();
+  await assert.rejects(launch({ ...selection, resume, effort: "low" }), { code: "startup" });
+  await assert.rejects(launch({ model: "other", prompt: "never" }), { code: "startup" });
+  const restored = await launch({ ...selection, resume });
+  assert.equal(restored.bound.modelId, selection.model);
+  await restored.handle.stop();
+  assert.equal((await calls()).some((call) => call.method === "droid.add_user_message"), false);
+});
+
+test("completion cannot release the turn before the interrupt acknowledgement", async (t) => {
+  const { launch, opts } = await fixture(t, "gate-interrupt");
+  const { handle, next } = await launch({ prompt: "hold" });
+  assert.equal((await next("state")).state, "working");
+  const done = next("turn_done");
+  const interrupted = handle.interrupt();
+  try {
+    await t.waitFor(() => stat(join(opts.cwd, "completion-sent")), { timeout: 5000 });
+    assert.equal(await Promise.race([done, delay(100, "pending")]), "pending");
+    assert.equal(await handle.sendIfIdle({ text: "too early" }), null);
+  } finally {
+    await writeFile(join(opts.cwd, "release-interrupt"), "");
+    await interrupted;
+  }
+  assert.equal((await done).usage, null);
+  assert.equal((await next("state")).state, "idle");
+  assert.equal(await handle.sendIfIdle({ text: "after acknowledgement" }), "started");
+});
+
+test("resume reuses the native home, verifies the checkout, and never replays the prompt", async (t) => {
+  const { launch, calls, config } = await fixture(t);
+  const first = await launch({ prompt: "once" });
+  const resume = first.bound.agentSessionId;
+  await first.next("state");
+  await first.next("turn_done");
+  await first.handle.stop();
+  assert.ok(first.bound.transcriptPath);
+  const home = dirname(first.bound.transcriptPath);
+  assert.equal((await stat(home)).mode & 0o777, 0o700);
+  await assert.rejects(launch({ resume, prompt: "once" }), /no initial prompt/);
+  await assert.rejects(launch({ resume, cwd: config.stateDir }), { code: "startup" });
+  const second = await launch({ resume, stateHome: join(config.stateDir, "different") });
+  assert.equal(second.bound.agentSessionId, resume);
+  assert.equal(second.bound.transcriptPath, first.bound.transcriptPath);
+  assert.equal(second.handle.acceptedPromptFingerprint, null);
+  assert.equal((await second.next("state")).state, "idle");
+  assert.equal(await second.handle.send({ text: "next" }), "started");
+  await second.next("state");
+  await second.next("turn_done");
+  await second.handle.stop();
+  assert.deepEqual((await calls()).flatMap((call) => call.text ?? []), ["once", "next"]);
+  await chmod(home, 0o755);
+  await assert.rejects(launch({ resume }), /private session home/);
+});
+
+test("a lost turn exits without a false completion and flushes partial text", async (t) => {
+  const { launch, owned } = await fixture(t);
+  const { handle, bound, next } = await launch({ prompt: "crash" });
+  assert.equal((await next("state")).state, "working");
+  assert.match((await next("exited")).reason, /unexpectedly/);
+  await handle.runtimeClosed;
+  assert.equal(owned.size, 0);
+  assert.ok(bound.transcriptPath);
+  assert.deepEqual(factoryMessages.initial(bound.transcriptPath).messages.map((entry) => entry.text), ["crash", "reply partial"]);
+  await assert.rejects(handle.send({ text: "orphan" }), /closed/);
+});
+
+test("stop aborts an accepted turn and an idle child exit releases the driver", async (t) => {
+  const { launch, owned } = await fixture(t);
+  const busy = await launch({ prompt: "hold" });
+  await busy.next("state");
+  await busy.handle.stop();
+  await busy.next("exited");
+  assert.equal(owned.size, 0);
+  const idle = await launch();
+  assert.equal((await idle.next("state")).state, "idle");
+  assert.ok(idle.bound.pid && owned.has(idle.bound.pid));
+  process.kill(idle.bound.pid, "SIGTERM");
+  assert.match((await idle.next("exited")).reason, /unexpectedly/);
+  assert.equal(owned.size, 0);
+});
+
+test("invalid bindings and unacknowledged prompts fail launch, reap the child and redact vendor details", async (t) => {
+  for (const mode of ["elsewhere", "mismatch", "unsafe", "reject"]) {
+    const { launch, owned, calls } = await fixture(t, mode);
+    await assert.rejects(launch({ prompt: "reject" }), (error: Error) => {
+      assert.doesNotMatch(error.message, /synthetic-droid-test/);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+    assert.equal(owned.size, 0);
+    assert.equal((await calls()).some((call) => call.text === "reject"), mode === "reject");
+  }
+});
+
+test("refuses disabled preview, inaccessible credentials and unsupported launch options before spawning", async (t) => {
+  const { launch, config, opts, key, calls } = await fixture(t);
+  await assert.rejects(createFactorySdk({ ...config, enabled: () => false }).launch(opts), { code: "disabled" });
+  for (const unsupported of [
+    { extraDirs: ["/other"] }, { permissionMode: "default" as const },
+    { missionToolsRequired: true }, { builtinTools: [] }, { standingInstructions: "rules" },
+    { namedEnvironment: { extraEnv: { PRIVATE: "value" }, missing: [] } },
+  ]) await assert.rejects(launch(unsupported), /Unsupported Factory/);
+  await assert.rejects(launch({ resume: "../other" }), /native session ID/);
+  await chmod(key, 0o644);
+  await assert.rejects(launch(), { code: "missing-key" });
+  await assert.rejects(calls(), { code: "ENOENT" });
+});

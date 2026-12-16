@@ -1,5 +1,5 @@
 import { drawNodes, textStyle, type PaneElements } from "../../mod/pane/draw.ts";
-import type { PaneSpan } from "../../mod/pane/roles.ts";
+import { span, type PaneSpan } from "../../mod/pane/roles.ts";
 import type { PaneInput, PaneNode } from "../../mod/pane/types.ts";
 import { RUNNING_GLYPH, RUNNING_STILL, type InboxCard } from "./inbox-card.ts";
 import type { LaunchBody, LaunchCard } from "./inbox-launch.ts";
@@ -28,9 +28,34 @@ function workingGlyph(ui: InboxElements, key: string, still: PaneSpan): unknown 
 
 /** A line of spans as one Text, each span its own nested Text in its role's style. */
 function line(ui: InboxElements, key: string, spans: readonly PaneSpan[], wrap: "wrap" | "truncate-end" = "truncate-end"): unknown {
-  // A running stage's spinner is a still `●` where the surface cannot run a module.
-  const text = (part: PaneSpan): string => (ui.Client || part.text !== RUNNING_GLYPH ? part.text : RUNNING_STILL);
-  return ui.Text({ key, wrap, children: spans.map((part, i) => ui.Text({ key: `${key}:${i}`, ...textStyle(part.role), children: text(part) })) });
+  // Only a span the builder emits as a running glyph on its own (the glyph, in the running role) is
+  // swapped; any other text, even one containing the same character, is drawn exactly as given.
+  const isGlyph = (part: PaneSpan): boolean => part.text === RUNNING_GLYPH && part.role === "running";
+  const text = (part: PaneSpan): string => (!ui.Client && isGlyph(part) ? RUNNING_STILL : part.text);
+  if (!ui.Client || !spans.some(isGlyph)) {
+    return ui.Text({ key, wrap, children: spans.map((part, i) => ui.Text({ key: `${key}:${i}`, ...textStyle(part.role), children: text(part) })) });
+  }
+  // A line with running glyphs is a row: each run of text beside a one-cell slot per glyph, so a glyph
+  // can turn as its own module. Every frame of the module is one cell wide (`working-glyph.ts`), so
+  // the slot, and with it every column of the stage block, keeps its width as the glyph turns.
+  const parts: unknown[] = [];
+  let run: PaneSpan[] = [];
+  const flush = (): void => {
+    if (run.length === 0) return;
+    const at = parts.length;
+    parts.push(ui.Text({ key: `${key}:t${at}`, wrap: "truncate-end", children: run.map((part, i) => ui.Text({ key: `${key}:t${at}:${i}`, ...textStyle(part.role), children: part.text })) }));
+    run = [];
+  };
+  for (const part of spans) {
+    if (!isGlyph(part)) {
+      run.push(part);
+      continue;
+    }
+    flush();
+    parts.push(ui.Box({ key: `${key}:g${parts.length}`, width: 1, flexShrink: 0, children: workingGlyph(ui, `${key}:working${parts.length}`, span(RUNNING_STILL, part.role)) }));
+  }
+  flush();
+  return ui.Box({ key, flexDirection: "row", children: parts });
 }
 
 /**

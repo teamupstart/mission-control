@@ -62,16 +62,6 @@ export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
  */
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
-export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
-/**
- * Lease-owned slot state is on by default. While it is on, a native pool slot
- * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
- * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
- * and it takes precedence over `pooled-ignored-sweep` for native slots.
- * See `docs/worktrees-and-checks.md#lease-owned-slot-state`.
- */
-export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
-
 /**
  * The one owner of the Leftover checkouts flag's id, on by default: Settings > Worktrees lists, and
  * previews removing, worktree directories, registrations and pool folders no owner holds.
@@ -285,22 +275,6 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Enabling this policy authorizes unattended cancellation and deletion of workflow history.",
     keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
-  },
-  {
-    id: POOLED_SWEEP_FLAG_ID,
-    label: "Sweep ignored worktree files",
-    description: "Preserve dependency roots and move other ignored files into pool evidence on return and before checks.",
-    stage: "default-on",
-    sessionSetting: "Moves files from pool slots unattended.",
-    keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
-  },
-  {
-    id: LEASE_OWNED_SLOT_STATE_FLAG_ID,
-    label: "Lease-owned slot state",
-    description: "Pool slots keep only their prepared dependency layer between leases; other ignored files are deleted when a lease returns.",
-    stage: "default-on",
-    sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
-    keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
   },
   {
     id: BACKGROUND_SERVICE_FLAG_ID,
@@ -651,4 +625,6 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "terminal-task-quarantine-cleanup",
   "modv2-launcher",
   "modv2-keys",
+  "lease-owned-slot-state",
+  "pooled-ignored-sweep",
 ] as const;

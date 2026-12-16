@@ -242,6 +242,18 @@ function submission(large: boolean, scenario: string) {
     git("add", ".");
     return submit(base);
   }
+  if (scenario.startsWith("packed-")) {
+    // The first unit fits addition A and the old side of replacement B.
+    // The new side of B must spill into a second unit.
+    const path = join(repo, "library.ts");
+    writeFileSync(join(repo, "caller.ts"), 'import "./library";\n');
+    writeFileSync(path, "unchanged();\n// " + "B".repeat(240) + "\n");
+    git("add", ".");
+    const base = git("commit-tree", git("write-tree"), "-m", "base");
+    writeFileSync(path, "// " + "A".repeat(80) + "\nunchanged();\n// " + "C".repeat(300) + "\n");
+    git("add", ".");
+    return submit(base);
+  }
   if (scenario === "independent-edits" || scenario === "replacement-conflict") {
     // Each 300-byte change fits alone. Context separates independent additions.
     const path = join(repo, "library.ts");
@@ -367,7 +379,7 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
     // The reader gives a separate handle per line. A context search gives one
     // multi-line handle for comparison with a fresh read in the next unit.
     const first = request.accounting.attempt === 1;
-    const edit = ranges?.[scenario.endsWith("-mixed-conflict") || (scenario.endsWith("-mixed-switch") && !first) ? ranges.length - 1 : 0]?.[4] ?? 0;
+    const edit = ranges?.[(scenario === "packed-conflict" && first) || scenario.endsWith("-mixed-conflict") || (scenario.endsWith("-mixed-switch") && !first) ? ranges.length - 1 : 0]?.[4] ?? 0;
     if (path === "deleted.ts" && assignment.role === "content" && request.accounting.attempt <= 2 &&
         ["consumer-overlap", "consumer-adjacent", "consumer-bytes", "consumer-mixed"].includes(scenario)) {
       const consumer = "survivor.ts";
@@ -411,7 +423,7 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
         // The second reviewer reports a defect where the first saw compatibility.
         const caller = (hit.path === "caller.ts" && scenario.includes("-edit-") && !scenario.endsWith("-mixed-switch") &&
           request.accounting.attempt === (scenario.startsWith("auto-fit-") ? 3 : 2)) ||
-          (hit.path === "caller.ts" && ["independent-edits", "replacement-conflict"].includes(scenario) && !first) ||
+          (hit.path === "caller.ts" && ["independent-edits", "replacement-conflict", "packed-edits", "packed-conflict"].includes(scenario) && !first) ||
           !scenario.startsWith("old-side-") && hit.path === "survivor.ts" && (query === "removedHelper" ||
           (scenario === "consumer-conflict" && request.accounting.attempt === 2));
         if (scenario === "false-clean" && caller) continue;
@@ -1230,8 +1242,14 @@ for (const id of ["auth", "auto-auth"]) test(id + " requeues one credential rere
   assert.equal(op?.retries, 1);
   const gap = JSON.parse(String(op.gap_json));
   assert.equal(gap.code, "authentication");
-  if (id === "auto-auth") assert.match(attempt.error!, /Refresh the configured provider login and submit again/);
-  else {
+  if (id === "auto-auth") {
+    assert.match(attempt.error!, /Refresh the configured provider login and submit again/);
+    assert.partialDeepStrictEqual(attempt.output, { inspectorCondition: "snapshot" });
+    assert.equal(store.runDetail(runId)!.summary.recovery?.operations.includes("retry"), false);
+    assert.throws(() => store.manualInfrastructureRetry(runId, attempt.submissionId, attempt, randomUUID(), randomUUID()),
+      /fresh submission/);
+    assert.equal(store.getAttempt(attempt.id)?.state, "error");
+  } else {
     assert.ok(attempt.error?.includes(gap.id));
     assert.match(attempt.error!, /Sign in to (Claude|Codex)/);
   }
@@ -1629,19 +1647,53 @@ test("automatic recovery holds when a correction changes the edit for the same c
   assert.equal(match.kind, "none");
 });
 
-test("independent edits in one file can disagree about the same caller and publish the real finding", async () => {
-  const { attempt, op, launches, replies, store, runId, match, artifacts } = await exercise("independent-edits", true);
-  assert.deepEqual(launches.map(r => r.inspectorUnit?.role), ["content", "content", "integration"], attempt.error ?? "");
-  assert.deepEqual(replies.slice(0, 2).map(r => r.interactions.map(i => i.disposition)), [["compatible"], ["defect"]]);
-  assert.deepEqual(launches.slice(0, 2).map(r => store.inspectorAudits(r.workloadId)
-    .flatMap(a => a.handles).find(h => h.path === "caller.ts")?.range), [lines(1, 2), lines(1, 2)]);
-  assert.equal(op?.state, "accepted");
-  assert.equal(op?.gap_json, null);
-  assert.equal(attempt.state, "completed");
-  assert.equal(WorkflowCheckOutcomeSchema.parse(attempt.output).status, "failed");
-  const retained = artifacts.listForAttempt(attempt.id).find(a => a.kind === "findings")!;
-  assert.deepEqual(artifacts.readLocalInspectorFindings(runId, attempt.id, retained.id).map(f => f.path), ["library.ts"]);
-  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+for (const scenario of ["independent-edits", "packed-edits"]) {
+  test(`${scenario}: independent edits in one file can disagree about the same caller and publish the real finding`, async () => {
+    const { attempt, op, launches, replies, store, runId, match, artifacts } = await exercise(scenario, true);
+    assert.deepEqual(launches.map(r => r.inspectorUnit?.role), ["content", "content", "integration"], attempt.error ?? "");
+    assert.deepEqual(replies.slice(0, 2).map(r => r.interactions.map(i => i.disposition)), [["compatible"], ["defect"]]);
+    assert.deepEqual(launches.slice(0, 2).map(r => store.inspectorAudits(r.workloadId)
+      .flatMap(a => a.handles).find(h => h.path === "caller.ts")?.range), [lines(1, 2), lines(1, 2)]);
+    if (scenario === "packed-edits") {
+      const [first, second] = launches.map(assignmentFor);
+      const context = Buffer.byteLength("unchanged();\n");
+      assert.deepEqual([first!, second!].map(unit => unit.items[0]!.ranges!.map(([side, , , , edit]) => [side, edit])),
+        [[["new", 0], ["old", context]], [["new", context]]]);
+      const integration = assignmentFor(launches[2]!);
+      const edges = integration.items.flatMap(item => item.edges!) as { id: string; assignmentId: string; edit: number; disposition: string }[];
+      assert.deepEqual(edges.map(e => [e.assignmentId, e.edit, e.disposition]), [
+        [first!.items[0]!.id, 0, "compatible"], [second!.items[0]!.id, context, "defect"],
+      ]);
+      assert.deepEqual(integration.items.map(i => i.sources![0]!.ranges), [first!.items[0]!.ranges, second!.items[0]!.ranges]);
+
+      const request = launches[0]!, reply = replies[0]!, link = reply.interactions[0]!;
+      const verify = (interactions: InspectorUnit["interactions"]) => verifyInspectorUnit({
+        unit: first!.unitId, items: first!.items, call: request.workloadId, attempt: attempt.id, snapshot: request.artifact.digest,
+        audits: store.inspectorAudits(request.workloadId), prior: [], changed: new Set(["library.ts"]),
+        raw: JSON.stringify({ ...reply, interactions }),
+      });
+      assert.throws(() => verify([{ ...link, edit: context + 1 }]), { code: "interaction" });
+      const both = verify([link, { ...link, edit: context }]).edges;
+      assert.notEqual(both[0]!.id, both[1]!.id);
+    }
+    assert.equal(op?.state, "accepted");
+    assert.equal(op?.gap_json, null);
+    assert.equal(attempt.state, "completed");
+    assert.equal(WorkflowCheckOutcomeSchema.parse(attempt.output).status, "failed");
+    const retained = artifacts.listForAttempt(attempt.id).find(a => a.kind === "findings")!;
+    assert.deepEqual(artifacts.readLocalInspectorFindings(runId, attempt.id, retained.id).map(f => f.path), ["library.ts"]);
+    assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
+    assert.equal(match.kind, "none");
+  });
+}
+
+test("packed edits still conflict when both dispositions concern the same replacement", async () => {
+  const { op, launches, replies, match } = await exercise("packed-conflict", true);
+  assert.equal(launches.length, 2);
+  const context = Buffer.byteLength("unchanged();\n");
+  assert.deepEqual(replies.map(r => r.interactions[0]!.edit), [context, context]);
+  assert.equal(JSON.parse(String(op?.gap_json)).code, "conflict");
+  assert.equal(op?.aggregate_json, null);
   assert.equal(match.kind, "none");
 });
 
@@ -1937,12 +1989,14 @@ async function directReview(id: string, source: ReturnType<typeof repository>, p
   const artifacts = new WorkflowCommandArtifactService();
   const policy = () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] });
   const requests: ProviderLaunch["request"][] = [];
-  const replay = (automatic = false) => runSerialInspector({
+  const replay = (automatic = false, signal = new AbortController().signal) => runSerialInspector({
     automatic, runId, submissionId, attemptId, nodeId: "inspect", repoRoot: source.repo, round: 1, segment: 0, context: 0, store,
-    commandArtifacts: artifacts, resolve: () => liveInspectorExecution(), schedule: fn => fn(), signal: new AbortController().signal, authorized: () => true,
+    commandArtifacts: artifacts, resolve: () => liveInspectorExecution(), schedule: fn => fn(), signal, authorized: () => true,
     review: new RepositoryReview(store, localExecutor(store, launch => {
       requests.push(launch.request);
       if (id === "auto-restart" && requests.length === 6) throw new ProviderFailure("retry-after: 1s");
+      if (id === "shutdown-retryable" && requests.length === 1) throw new ProviderFailure("retry-after: 1s");
+      if (id === "shutdown-quota") throw new ProviderFailure("insufficient_quota");
       return respond(launch, scenario, previous[0]);
     }), policy),
   }, {
@@ -2424,19 +2478,20 @@ function boundaryText(bytes: number) {
 
 test("automatic recovery corrects an invalid verdict by rejection code after diagnostic wording changes", async t => {
   const run = RepositoryReview.prototype.run;
-  const rejections: string[] = [];
+  const rejections: string[][] = [];
   t.mock.method(RepositoryReview.prototype, "run", async function (this: InstanceType<typeof RepositoryReview>, ...args: Parameters<typeof run>) {
-    try { return await run.apply(this, args); }
-    catch (error) {
+    const reject = args[0].rejectUnit!;
+    args[0] = { ...args[0], rejectUnit(error) {
       if (error instanceof RepositoryWorkloadFailure) {
-        rejections.push(error.code);
         error.message = "The reply did not match its schema";
+        rejections.push([error.code, error.message]);
       }
-      throw error;
-    }
+      reject(error);
+    } };
+    return run.apply(this, args);
   });
   const { calls, launches, match, attempt } = await exercise("auto-malformed-reworded");
-  assert.deepEqual(rejections, ["invalid_verdict"]);
+  assert.deepEqual(rejections, [["invalid_verdict", "The reply did not match its schema"]]);
   assert.deepEqual(calls.map(c => c.state), ["failed", "succeeded"]);
   assert.match(launches[1]!.prompt, /Correction required/);
   assert.equal(match.kind, "passed", attempt.error ?? "");
@@ -2883,6 +2938,54 @@ test("automatic recovery restarts in persisted backoff and wakes one replacement
   assert.notEqual(launches[4]!.workloadId, launches[3]!.workloadId);
   assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
   assert.equal(store.runDetail(runId)!.inspectorProgress?.complete, true);
+});
+
+for (const refusal of ["retryable", "quota"]) test("automatic recovery settles a " + refusal + " failure during shutdown", async t => {
+  process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = "400000";
+  const { runId, attemptId, requests, replay, store } = await directReview("shutdown-" + refusal, repository(), []);
+  const shutdown = new AbortController();
+  const run = RepositoryReview.prototype.run;
+  t.mock.method(RepositoryReview.prototype, "run", function (this: InstanceType<typeof RepositoryReview>, ...args: Parameters<typeof run>) {
+    const reject = args[0].rejectUnit!;
+    args[0] = { ...args[0], rejectUnit(error) {
+      shutdown.abort();
+      reject(error);
+    } };
+    return run.apply(this, args);
+  });
+  const result = await replay(true, shutdown.signal);
+  assert.ok(shutdown.signal.aborted);
+  assert.equal(requests.length, 1);
+  const db = openDb();
+  const call = db.prepare(`SELECT w.state,w.error_code,l.state AS paid FROM workflow_repository_workloads w
+    JOIN workflow_llm_calls l ON l.id=w.id WHERE w.id=?`).get(requests[0]!.workloadId)!;
+  assert.equal(call.state, "failed");
+  assert.notEqual(call.error_code, "workload_interrupted");
+  assert.equal(call.paid, "failed");
+  const operation = () => db.prepare("SELECT * FROM workflow_inspector_operations WHERE attempt_id=?").get(attemptId)!;
+  const before = operation();
+  assert.equal(before.active_call, null);
+  assert.equal(before.aggregate_json, null);
+  const wake = db.prepare("SELECT wake FROM workflow_inspector_recovery WHERE attempt_id=?").get(attemptId)!.wake;
+  if (refusal === "retryable") {
+    assert.equal(result.kind, "inspector_wait_persisted");
+    assert.equal(before.retries, 1);
+    assert.ok(typeof wake === "number" && wake > 0);
+    assert.equal(store.waitForInspector(attemptId, wake - 1, "persisted"), "waiting");
+    assert.ok(store.claimAttempt(attemptId, null, null, wake));
+    assert.equal((await replay(true)).kind, "accepted");
+    assert.equal(operation().deadline, before.deadline);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1]!.inspectorUnit!.unitId, requests[0]!.inspectorUnit!.unitId);
+  } else {
+    assert.equal(result.kind, "incomplete");
+    assert.equal(result.reason, "token_exhausted");
+    assert.equal(before.state, "incomplete");
+    assert.equal(JSON.parse(String(before.gap_json)).code, result.reason);
+    assert.equal(before.retries, 0);
+    assert.equal(wake, null);
+  }
+  assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
 });
 
 test("automatic recovery replays through focused evidence and retries only the interrupted synthesis", async () => {

@@ -135,12 +135,10 @@ function world(t: TestContext, options: WorldOptions = {}) {
           const retained = extensions?.retainedUnder?.get(checkout);
           if (retained) {
             const { sha, preservePaths = [], omittedPaths, omittedEnvCopies, envCopies } = retained;
-            const result = await new NativeWorktreeGit().reset(checkout, sha, retained.leaseOwned
-              ? { savedPaths: preservePaths, omittedPaths, omittedEnvCopies, envCopies: envCopies ?? [],
-                beforeCheckout: async () => null, checkRetention: () => null }
-              : { preservePaths, omittedPaths, omittedEnvCopies });
+            const result = await new NativeWorktreeGit().reset(checkout, sha, { savedPaths: preservePaths, omittedPaths, omittedEnvCopies, envCopies: envCopies ?? [],
+                beforeCheckout: async () => null, checkRetention: () => null });
             assert.equal(result.ok, true, JSON.stringify(result));
-            if (retained.leaseOwned && envCopies?.length) {
+            if (envCopies?.length) {
               // The real manager removes recorded copies separately after Git clean.
               const removed = await cleanupEnvCopies(checkout, envCopies, "delete");
               assert.deepEqual(removed, { copies: envCopies, failed: [] });
@@ -305,7 +303,7 @@ test("after the window, a slot with local work is archived first and only then r
   }
 });
 
-test("retention returns an ordinary untracked Node install while archiving the task's edits", async t => {
+test("retention archives ordinary files inside an unignored dependency directory", async t => {
   enable(t);
   const w = world(t, {
     prepare(path) {
@@ -317,22 +315,20 @@ test("retention returns an ordinary untracked Node install while archiving the t
       gitIn(path, "push", "-q", "origin", "HEAD:refs/heads/published");
     },
     leave(path) {
-      mkdirSync(join(path, "node_modules/.bin"));
-      symlinkSync("../warm.js", join(path, "node_modules/.bin/tool"));
       leaveLocalWork(path);
     },
   });
   assert.deepEqual((await w.runToDeadline()).cleanups, { reclaimed: 1 });
-  assert.deepEqual(w.state.preserved[0]?.files.map(file => file.path), ["README.md", "docs/reports/scout.md"]);
+  assert.deepEqual(w.state.preserved[0]?.files.map(file => file.path), ["README.md", "docs/reports/scout.md", "node_modules/warm.js"]);
   assert.deepEqual(w.state.order, ["archive", "hold", "reset", "release"]);
   assert.equal(w.task().worktreePath, null);
-  assert.equal(readFileSync(join(w.path, "node_modules/.bin/tool"), "utf8"), "cache\n");
+  assert.equal(existsSync(join(w.path, "node_modules")), false);
 });
 
 test("task retention sends only task work to the archive beside a saved link and a recorded env copy", async t => {
   enable(t);
   const w = world(t, {
-    returnPolicy: { leaseOwned: true, preservePaths: ["tools"], envCopies: [".env.local"] },
+    returnPolicy: { preservePaths: ["tools"], envCopies: [".env.local"] },
     leave(path) {
       mkdirSync(join(path, "tools"));
       writeFileSync(join(path, "tools/compiler"), "warm install");

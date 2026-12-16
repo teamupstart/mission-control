@@ -541,7 +541,7 @@ test("automatic recovery shows the persisted next attempt in Runs until the same
   expect((await run.detail()).inspectorProgress).toMatchObject({ retryAt: wake, calls: 1 });
 
   // The replacement waits at the fixture barrier while the dashboard updates.
-  await expect(progress).toContainText("Reviewing", { timeout: 30_000 });
+  await expect(progress).toContainText("Reviewing", { timeout: Math.max(0, wake - Date.now()) + 30_000 });
   await expect(progress).toContainText("2 calls · 1 retry");
   await expect(progress).not.toContainText(/Waiting to retry|Next attempt/);
   const running = await run.detail();

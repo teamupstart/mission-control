@@ -24,6 +24,9 @@ for (const old of [null, 149, 152, 153, 154]) test("serial Inspector ledger open
       assert.equal(db.prepare("SELECT count(*) AS n FROM workflow_inspector_units").get()?.n, 0);
       for (const name of ["workflow_inspector_recovery", "workflow_inspector_retries"])
         assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name=?").get(name)?.name, name);
+      const retries = db.prepare("SELECT sql FROM sqlite_master WHERE name='workflow_inspector_retries'").get();
+      assert.match(String(retries?.sql), /REFERENCES workflow_llm_calls\(id\) DEFERRABLE INITIALLY DEFERRED/);
+      assert.equal(db.prepare("SELECT on_delete FROM pragma_foreign_key_list('workflow_inspector_retries') WHERE \"from\"='attempt_id'").get()?.on_delete, "CASCADE");
       if (old) assert.equal(db.prepare("SELECT cost_usd FROM workflow_llm_calls WHERE id='legacy'").get()?.cost_usd, 1.25);
       assert.equal(db.prepare("SELECT count(*) AS n FROM pragma_index_list('workflow_repository_workloads') WHERE name='idx_repository_current_workload' AND \"unique\"=1 AND partial=1").get()?.n, 1);
     }

@@ -11,7 +11,6 @@ import { expect, test } from "../fixtures/test.ts";
 // lists it in Settings > Worktrees, and Rebuild layer empties it.
 
 const EVIDENCE = artifactsDir("lease-owned-slot-state");
-const FLAG = "lease-owned-slot-state";
 
 async function shoot(page: Page, name: string): Promise<void> {
   if (process.env.MC_E2E_EVIDENCE !== "1") return;
@@ -27,11 +26,6 @@ async function openPool(dashboard: Page, baseURL: string) {
   const disclosure = pool.getByRole("button", { name: /demo-repo/ });
   if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
   return pool;
-}
-
-async function setFlag(dashboard: Page, baseURL: string, enabled: boolean): Promise<void> {
-  const response = await dashboard.request.put(`${baseURL}/api/feature-flags`, { data: { kind: "flag", id: FLAG, enabled } });
-  expect(response.ok()).toBe(true);
 }
 
 /** A setup command that builds an ignored `.tools/compiler`, the slot's prepared layer. */
@@ -103,24 +97,45 @@ test("by default Rebuild layer clears the recorded install and keeps saved paths
   expect(readFileSync(savedPath, "utf8")).toBe("keep this file");
   await shoot(dashboard, "layer-rebuilt");
 
-  const sweep = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "pooled-ignored-sweep", enabled: false },
-  });
-  expect(sweep.ok()).toBe(true);
   await openPool(dashboard, daemon.baseURL);
   await expect(layerSettings.getByRole("textbox", { name: /Preserved dependency paths/ })).toBeVisible();
 });
 
-test("with the flag off, a slot shows no layer and no Rebuild layer button", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon.baseURL, false);
+test("upgrading with both retired opt-outs saved still returns only the prepared layer", async ({ dashboard, daemon }) => {
+  const overrides = { "lease-owned-slot-state": false, "pooled-ignored-sweep": false };
+  // Make the next daemon startup read the choices from an existing installation.
+  await daemon.shutdown();
+  withDaemonDb(daemon, db => {
+    const seeded = db.prepare("UPDATE app_config SET value = json_patch(value, ?) WHERE key = 'featureFlags'")
+      .run(JSON.stringify({ overrides }));
+    expect(seeded.changes).toBe(1);
+  });
+  await daemon.restart();
+
+  await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  const flags = dashboard.getByRole("region", { name: "Feature flags" });
+  const filter = flags.getByRole("textbox", { name: "Filter feature flags" });
+  await expect(flags.getByRole("checkbox", { name: "Enable all feature flags" })).toBeEnabled();
+  for (const [label, screenshot] of [
+    ["Lease-owned slot state", "saved-opt-outs-lease-owned-empty"],
+    ["Sweep ignored worktree files", "saved-opt-outs-sweep-empty"],
+  ]) {
+    await filter.fill(label);
+    await expect(flags.getByText("No feature flags match your filter.", { exact: true })).toBeVisible();
+    await shoot(dashboard, screenshot);
+  }
+
   await configureSetup(dashboard, daemon.baseURL, daemon.repo);
-  await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
+  const path = await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
+  expect(readFileSync(join(path, ".tools/compiler"), "utf8")).toBe("installed\n");
+  expect(existsSync(join(path, ".local/diagnostic.txt"))).toBe(false);
 
   const pool = await openPool(dashboard, daemon.baseURL);
-  const card = pool.getByRole("article", { name: "Slot 1" });
-  await expect(card).toBeVisible();
-  await expect(card.getByLabel("Prepared layer of slot 1")).toHaveCount(0);
-  await expect(card.getByRole("button", { name: "Rebuild layer" })).toHaveCount(0);
+  const slot = pool.getByRole("article", { name: "Slot 1" });
+  await expect(slot.getByText("available", { exact: true })).toBeVisible();
+  await expect(slot.getByRole("list", { name: "Prepared layer of slot 1" }).getByRole("listitem")).toHaveText([".tools"]);
+  await slot.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "saved-opt-outs-available-layer");
 });
 
 test("a preservation path saved during a lease keeps its files through return and reuse", async ({ dashboard, daemon }) => {
@@ -226,7 +241,6 @@ test.describe("self-healing slots", () => {
   });
 
   test("a task slot whose archive is not saved yet is held, and says it uses no capacity", async ({ dashboard, daemon }) => {
-    await setFlag(dashboard, daemon.baseURL, true);
     await configureSetup(dashboard, daemon.baseURL, daemon.repo);
     await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
     // A real task that is never dispatched: a slot whose task no longer exists is rebuilt, not held.
@@ -254,7 +268,6 @@ test.describe("self-healing slots", () => {
   });
 
   test("a slot whose task was deleted shows no archive hold and is rebuilt", async ({ dashboard, daemon }) => {
-    await setFlag(dashboard, daemon.baseURL, true);
     await configureSetup(dashboard, daemon.baseURL, daemon.repo);
     const path = await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
     // A process in the slot holds the rebuild off, so the card is read before the slot goes.
@@ -278,7 +291,6 @@ test.describe("self-healing slots", () => {
   });
 
   test("a quarantined slot a manual lease still holds asks for its operator, not a rebuild", async ({ dashboard, daemon }) => {
-    await setFlag(dashboard, daemon.baseURL, true);
     await configureSetup(dashboard, daemon.baseURL, daemon.repo);
     const acquire = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
       data: { repositoryPath: daemon.repo, label: "held by hand" },
@@ -295,18 +307,7 @@ test.describe("self-healing slots", () => {
     await shoot(dashboard, "slot-manual-lease-quarantined");
   });
 
-  test("with the flag off, a quarantined slot still needs operator action and stays", async ({ dashboard, daemon }) => {
-    await setFlag(dashboard, daemon.baseURL, false);
-    await configureSetup(dashboard, daemon.baseURL, daemon.repo);
-    await leaseAndReturn(dashboard, daemon.baseURL, daemon.repo);
-    quarantineSlot(daemon, 1, { category: "state", reason: "its HEAD could not be proved" });
 
-    const pool = await openPool(dashboard, daemon.baseURL);
-    const card = pool.getByRole("article", { name: "Slot 1" });
-    await expect(card).toContainText("Needs operator action");
-    await expect(card).not.toContainText("Rebuilt automatically");
-    await expect(pool.locator(".wt-rebuild-notice")).toHaveCount(0);
-  });
 });
 
 test("by default a manual lease returns without its copied .env.local even when a preservation rule matches", async ({ dashboard, daemon }) => {
@@ -349,16 +350,4 @@ test("by default a manual lease returns without its copied .env.local even when 
   await expect(card.getByRole("list", { name: "Prepared layer of slot 1" }).getByRole("listitem")).toHaveText([".tools"]);
   await card.scrollIntoViewIfNeeded();
   await shoot(dashboard, "env-lease-returned");
-});
-
-test("with the flag off, a manual lease receives no env file", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon.baseURL, false);
-  appendFileSync(join(daemon.repo, ".git/info/exclude"), "\n.env\n.env.*\n");
-  writeFileSync(join(daemon.repo, ".env.local"), "API_URL=http://localhost:4000\n");
-  const acquire = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
-    data: { repositoryPath: daemon.repo, label: "env lease off" },
-  });
-  expect(acquire.status()).toBe(201);
-  const lease = await acquire.json() as { path: string };
-  expect(existsSync(join(lease.path, ".env.local"))).toBe(false);
 });

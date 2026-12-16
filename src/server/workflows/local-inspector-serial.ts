@@ -137,6 +137,7 @@ function synthesisRanges(items: (Content | Child)[]) {
 
 const fanIn = 4;
 const maxFindingsBytes = 4 << 20;
+class SettledFailure extends ReviewGap {}
 
 // Only a synthetic review commit can be outside the sealed object store. Phase 1
 // checks its exact object id, tree and parent before exposing any of its inputs.
@@ -196,7 +197,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
         if (entry.gap) throw new ReviewGap(entry.gap, entry.id);
       throw new ReviewGap("inventory");
     }
-    const identity = digest({ version: 1, prompt: runtime.automatic ? 10 : 9, repoRoot, runId, nodeId, attemptId, submissionId, round, segment,
+    const identity = digest({ version: 1, prompt: runtime.automatic ? 11 : 10, repoRoot, runId, nodeId, attemptId, submissionId, round, segment,
       snapshot, comparison, publicationTree, inventory: plan.root, policy: lease.descriptor.policyVersion,
       goal: digest(goal), prior: digest(open), execution, threshold, timeoutMs, context });
     ledger = openInspectorLedger(store, {
@@ -241,7 +242,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     return { kind: "accepted" as const, plan: aggregate, artifacts: retained ? [retained] : [], canPublish };
   } catch (error) {
     if (error instanceof InspectorWaitPersisted) return { kind: "inspector_wait_persisted" as const };
-    if (runtime.automatic && (!runtime.authorized() || runtime.signal.aborted)) {
+    if (runtime.automatic && !(error instanceof SettledFailure) && (!runtime.authorized() || runtime.signal.aborted)) {
       return { kind: "incomplete" as const, reason: "authorization", gapIds: [digest([attemptId, "authorization"])] };
     }
     const gap = outer.signal.aborted ? new ReviewGap("deadline") : error instanceof ReviewGap ? error : error instanceof InventoryGap ? new ReviewGap(error.reason, error.entryId)
@@ -374,15 +375,19 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
               if (!ledger.failed(id, gap, code, auth && credentials.takeRetry())) return gap;
               return "login";
             }
+            const reason = error instanceof ReviewGap ? error.code : error instanceof ProviderFailure
+              ? error.kind : error instanceof RepositoryWorkloadFailure ? error.code : "workload";
+            const transport = error instanceof ProviderFailure && error.kind === "retryable" ? error : undefined;
             if (signal.aborted || !runtime.authorized()) {
-              store.finishLlmCall(id, "interrupted", 0, "inspector_authorization_lost");
+              const failure = new SettledFailure(reason, unit, gap.detail);
+              const outcome = ledger.interrupt(id, failure, code, transport);
+              if (outcome === "waiting") return new InspectorWaitPersisted();
+              if (outcome === "stopped") return failure;
               return new ReviewGap("authorization", unit);
             }
             if (auth && credentials.takeRetry() && ledger.recover(id, gap, { kind: "login" })) return "login";
-            if (error instanceof ProviderFailure && error.kind === "retryable" && ledger.recover(id, gap, { kind: "transport", error }))
+            if (transport && ledger.recover(id, gap, { kind: "transport", error: transport }))
               return new InspectorWaitPersisted();
-            const reason = error instanceof ReviewGap ? error.code : error instanceof ProviderFailure
-              ? error.kind : error instanceof RepositoryWorkloadFailure ? error.code : "workload";
             const missing = gap instanceof MissingConsumerGap ? gap.missing : [];
             const evidence = inspectorQueryEvidence({ unit, call: id, attempt: attemptId, snapshot, audits: store.inspectorAudits(id) });
             const step = evidence instanceof ReviewGap ? undefined

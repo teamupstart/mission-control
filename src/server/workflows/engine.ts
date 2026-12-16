@@ -2193,7 +2193,8 @@ export class WorkflowEngine {
       this.handleInfrastructureFailure(claimed, run.id, reason);
       return;
     }
-    if (result.kind === "inspector_wait_persisted" || (automatic && node.slot === "inspector" && shutdown.aborted)) {
+    const settledHold = result.kind === "action_required" && result.inspectorCondition === "snapshot";
+    if (result.kind === "inspector_wait_persisted" || (automatic && node.slot === "inspector" && shutdown.aborted && !settledHold)) {
       const source = result.kind === "inspector_wait_persisted" ? "persisted" : "interruption";
       this.store.transact(() => {
         if (this.store.waitForInspector(claimed.id, this.now(), source) === "missing_wake")

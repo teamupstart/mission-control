@@ -162,7 +162,7 @@ function inspectorRejection(prompt, provider) {
     const refused = new URL("../repository-retry-refused", import.meta.url);
     if (existsSync(refused)) return null;
     writeFileSync(refused, "first call");
-    return "Service temporarily unavailable, retry-after: 12s";
+    return "Service temporarily unavailable, retry-after: 30s";
   }
   if (!prompt.includes("E2E_INSPECTOR_REJECT_LOGIN")) return null;
   // writeFakeAgents installs this module in the test daemon’s fake-bin directory.

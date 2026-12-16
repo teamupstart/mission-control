@@ -138,6 +138,6 @@ test("a layer write at a stale version changes no column; a current one records 
 
   assert.equal(store.clearPreparedLayer("layer-writes", 3), true);
   assert.deepEqual(raw("layer-writes"), {
-    ...before, prepared_layer: null, deps_fingerprint: null, deps_fingerprint_sha: null, deps_installed_roots: null,
+    ...before, prepared_layer: null, deps_fingerprint: null, deps_fingerprint_sha: null,
   }, "a clear forgets the layer and the fingerprint that could skip reinstalling it, and nothing else");
 });

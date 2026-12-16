@@ -239,6 +239,25 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         return retry(db, row, gap.code, request);
       });
     },
+    interrupt(call: string, gap: ReviewGap, errorCode: string, transport?: ProviderFailure) {
+      // Losing the grant forbids dispatch and publication. The owner must still
+      // settle a recorded refusal in the supervisor's failure transaction.
+      return store.transact(db => {
+        const row = operation();
+        if (row.generation !== generation || row.active_call !== call || row.state !== "running")
+          throw new ReviewGap("ownership");
+        const workload = db.prepare("SELECT state,error_code FROM workflow_repository_workloads WHERE id=? AND attempt_id=?")
+          .get(call, attempt);
+        if (workload?.state !== "failed" || workload.error_code === "workload_interrupted") {
+          store.finishLlmCall(call, "interrupted", 0, "inspector_authorization_lost");
+          return "interrupted";
+        }
+        if (transport && retry(db, row, gap.code, { kind: "transport", error: transport })) return "waiting";
+        store.finishLlmCall(call, "failed", 0, errorCode);
+        recordGap(db, gap, call);
+        return "stopped";
+      });
+    },
     failed(call: string, gap: ReviewGap, errorCode: string, retry: boolean) {
       return store.transact(db => {
         const row = operation();

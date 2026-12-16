@@ -1996,7 +1996,8 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE TABLE IF NOT EXISTS workflow_inspector_retries (
       attempt_id TEXT NOT NULL REFERENCES workflow_inspector_recovery(attempt_id) ON DELETE CASCADE,
-      unit_id TEXT NOT NULL, call_id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id),
+      -- Run history expires calls before their attempts in the same transaction.
+      unit_id TEXT NOT NULL, call_id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id) DEFERRABLE INITIALLY DEFERRED,
       kind TEXT NOT NULL, instruction_json TEXT, digest TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_inspector_retries_unit ON workflow_inspector_retries(attempt_id,unit_id);
@@ -4969,6 +4970,7 @@ function migrate(d: DatabaseSync): void {
   migrateWorktreeOrdinalHighWater(d);
   // Retired: the sweep no longer waits for a setup review. Kept because columns are append-only.
   addColumn(d, "worktree_pools", "setup_history_known", "INTEGER NOT NULL DEFAULT 0");
+  // Retired native ignored-file cleanup inventory. Keep the column for existing databases.
   addColumn(d, "worktree_slots", "return_cleanup_ignored", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_dispatch", "INTEGER");
@@ -4989,10 +4991,10 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "deps_last_error", "TEXT");
   migrateWorktreeQuarantineCategory(d);
   addColumn(d, "worktree_slots", "quarantined_at", "INTEGER");
-  // Set when the ignored-file sweep moved output out of a slot, so its setup command runs again.
+  // Retired setup invalidation bit. The prepared layer now controls setup retries.
   addColumn(d, "worktree_slots", "setup_stale", "INTEGER NOT NULL DEFAULT 0");
   // The prepared layer: a sorted JSON array of repository-relative paths the slot keeps between
-  // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
+  // leases. Null is "unknown": every ignored entry is then
   // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
   addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
   // Repository-relative env copy paths, journaled during provisioning and cleared on release.

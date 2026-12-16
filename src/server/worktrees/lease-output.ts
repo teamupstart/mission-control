@@ -1,9 +1,133 @@
 import { execFile } from "node:child_process";
 import { lstat as fsLstat, readdir, readFile, realpath } from "node:fs/promises";
-import { join, matchesGlob, resolve } from "node:path";
+import { basename, dirname, join, matchesGlob, resolve } from "node:path";
 import { promisify } from "node:util";
 import { removeTree } from "../util/remove-tree.ts";
 import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
+
+/** Refuse a checkout that would replace an omitted file or a saved dependency path. */
+export async function verifyResetKeepsPaths(path: string, commit: string, kept: readonly string[], description: string): Promise<void> {
+  if (!kept.length) return;
+  const result = await isolatedGit(["ls-tree", "-rtz", commit], path);
+  if (!answered(result) || result.stderr || (result.stdout && !result.stdout.endsWith("\0")) || result.stdout.includes("\uFFFD")) {
+    throw new Error("The reset target's tracked paths could not be verified");
+  }
+  const tree = new Map<string, boolean>();
+  const spellings = new Map<string, string[]>();
+  const fold = (entry: string) => entry.normalize("NFD").toUpperCase();
+  for (const record of result.stdout.split("\0").filter(Boolean)) {
+    const tab = record.indexOf("\t");
+    if (tab < 0) throw new Error("The reset target returned an invalid tree entry");
+    const entry = record.slice(tab + 1);
+    tree.set(entry, record.startsWith("040000 tree "));
+    const key = fold(entry);
+    const names = spellings.get(key);
+    if (names) names.push(entry);
+    else spellings.set(key, [entry]);
+  }
+  const exactOrAlias = async (entry: string) => {
+    if (tree.has(entry)) return entry;
+    const candidates = spellings.get(fold(entry));
+    if (!candidates) return;
+    const parent = await realpath(join(path, dirname(entry))).catch(missing);
+    if (!parent || (parent !== path && !parent.startsWith(`${path}/`))) return;
+    const local = await fsLstat(join(path, entry), { bigint: true }).catch(missing);
+    if (!local) return;
+    for (const candidate of candidates) {
+      if (await realpath(join(path, dirname(candidate))).catch(missing) !== parent) continue;
+      const item = await fsLstat(join(path, candidate), { bigint: true }).catch(missing);
+      if (!item || item.dev !== local.dev || item.ino !== local.ino) continue;
+      if (!item.isDirectory() && item.nlink > 1n && basename(candidate) !== basename(entry)) {
+        const names = await readdir(parent);
+        if (names.includes(basename(candidate)) && names.includes(basename(entry))) continue;
+      }
+      return candidate;
+    }
+  };
+  let indexed: Map<string, string> | undefined;
+  const indexedPaths = async () => {
+    if (indexed) return indexed;
+    const listed = await isolatedGit(["ls-files", "--stage", "-z", "--",
+      ...kept.map(entry => `:(literal)${entry.replace(/\/$/, "")}`)], path);
+    if (!answered(listed) || listed.stderr || listed.stdout.includes("\uFFFD") ||
+        (listed.stdout && !listed.stdout.endsWith("\0"))) {
+      throw new Error("The current index could not be verified");
+    }
+    indexed = new Map();
+    for (const record of listed.stdout.split("\0").filter(Boolean)) {
+      const match = /^([0-7]{6}) [0-9a-f]+ ([0-3])\t([\s\S]+)$/.exec(record);
+      if (!match) throw new Error("The current index returned an invalid entry");
+      if (match[2] === "0") indexed.set(match[3]!, match[1]!);
+    }
+    return indexed;
+  };
+  for (const relative of kept) {
+    const entry = relative.replace(/\/$/, "");
+    if (entry.split("/").some(part => !part || part === "." || part === "..")) throw new Error("Invalid saved path");
+    for (let part = entry; part !== "."; part = dirname(part)) {
+      const tracked = await exactOrAlias(part);
+      if (tracked === undefined) continue;
+      if (!tree.get(tracked)) throw new Error(`Reset would replace ${description}: ${relative}`);
+      if (part === entry) {
+        // Git can add files alongside saved files. Probe just the target tree's paths in
+        // order, which also detects an obstructing file or symlink before probing its children.
+        if (!(await fsLstat(join(path, entry)).catch(missing))?.isDirectory()) {
+          throw new Error(`Reset would replace ${description}: ${relative}`);
+        }
+        for (const [candidate, directory] of tree) {
+          if (candidate === tracked || !within(candidate, tracked)) continue;
+          const local = await fsLstat(join(path, candidate)).catch(missing);
+          if (!local || (directory && local.isDirectory())) continue;
+          // A collapsed ignored listing may include a path the index already tracks. It is
+          // outside the saved untracked contents, even when another file beside it is saved.
+          const mode = !directory ? (await indexedPaths()).get(candidate) : undefined;
+          if ((mode?.startsWith("100") && local.isFile()) || (mode === "120000" && local.isSymbolicLink())) continue;
+          throw new Error(`Reset would replace ${description}: ${candidate}`);
+        }
+      }
+      break;
+    }
+  }
+}
+
+/** Detect what checkout or clean can change without walking the prepared directories. */
+export async function resetMayChangeLayer(path: string, commit: string, layer: readonly string[],
+  ordinary: readonly string[], saved: readonly string[], resuming: boolean): Promise<boolean> {
+  // Be conservative about aliases on case-insensitive and Unicode-normalizing filesystems.
+  const fold = (entry: string) => entry.normalize("NFD").toUpperCase();
+  const roots = layer.map(fold);
+  const intersects = (entry: string) => {
+    const name = fold(entry);
+    return roots.some(root => within(name, root) || within(root, name));
+  };
+  const kept = pathsCoveredByPreservation(ordinary, saved);
+  if (ordinary.some(entry => !kept.has(entry) && intersects(entry))) return true;
+  if (resuming) return false;
+
+  // Read Git's metadata in the direction of checkout, from both HEAD and the current working
+  // tree to the target. Represent a rename as a deletion and addition.
+  const diffs = await Promise.all([["HEAD", commit], ["-R", commit]].map(revisions =>
+    isolatedGit(["diff", "--raw", "--no-renames", "--no-ext-diff", "-z", ...revisions, "--"], path)));
+  for (const result of diffs) {
+    if (!answered(result) || result.stderr || result.stdout.includes("\uFFFD") ||
+        (result.stdout && !result.stdout.endsWith("\0"))) return true;
+    const fields = result.stdout.split("\0");
+    for (let index = 0; index < fields.length - 1; index += 2) {
+      const metadata = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ [AMDT]$/.exec(fields[index]!);
+      const entry = fields[index + 1];
+      if (!metadata || !entry) return true;
+      if (intersects(entry)) return true;
+      const parent = dirname(entry);
+      if (fold(basename(entry)) === ".GITIGNORE" && (parent === "." || intersects(parent))) return true;
+      // A prepared symlink can reach any tracked path. Reinstall if checkout can remove or
+      // change the mode of that path, redirect a symlink, or change a submodule checkout.
+      const [, previousMode, targetMode] = metadata;
+      if (previousMode !== "000000" &&
+          (previousMode !== targetMode || previousMode === "120000" || previousMode === "160000")) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Lease-owned slot state: what a native pool slot keeps between leases.
@@ -161,12 +285,13 @@ export function listIgnoredTopLevel(path: string): Promise<string[]> {
   return listUntrackedEntries(path, "ignored");
 }
 
-export function listOrdinaryTopLevel(path: string): Promise<string[]> {
-  return listUntrackedEntries(path, "non-ignored");
+export function listOrdinaryTopLevel(path: string, { includeEmptyDirectories = true } = {}): Promise<string[]> {
+  return listUntrackedEntries(path, "non-ignored", includeEmptyDirectories);
 }
 
-async function listUntrackedEntries(path: string, kind: "ignored" | "non-ignored"): Promise<string[]> {
+async function listUntrackedEntries(path: string, kind: "ignored" | "non-ignored", includeEmptyDirectories = true): Promise<string[]> {
   const extra = kind === "ignored" ? ["--ignored"] : [];
+  if (!includeEmptyDirectories) extra.push("--no-empty-directory");
   const result = await isolatedGit(["ls-files", "--others", ...extra, "--exclude-standard", "--directory", "-z"], path);
   if (!answered(result) || result.stderr || result.stdout.includes("�") ||
       (result.stdout && !result.stdout.endsWith("\0"))) {
@@ -428,9 +553,9 @@ export async function matchPreservedPaths(path: string, globs: readonly string[]
  * The layer a lease records once its setup and claim succeed:
  * `(previous layer that still exists) ∪ (after − before) ∪ (paths matching saved Preserved
  * dependency paths)`, where `before` and `after` are the slot's ignored entries listed just
- * before and just after setup and the claim ran. A preserved file or env copy can make Git
- * collapse its parent in both listings. Inspect the siblings to record new setup or claim
- * output without promoting the parent to a layer root.
+ * before and just after setup and the claim ran. A kept path, including a previous layer entry
+ * or env copy, can make Git collapse its parent in both listings. Inspect the siblings to
+ * record new setup or claim output without promoting the parent to a layer root.
  */
 export async function nextPreparedLayer(path: string, input: {
   previous: readonly string[];
@@ -445,11 +570,11 @@ export async function nextPreparedLayer(path: string, input: {
   const previous = await existingLayerPaths(path, input.previous);
   const preserved = await matchPreservedPaths(path, input.preservePaths, input.after);
   const copies = input.envCopies ?? [];
-  const keptBefore = [...(input.keptBefore ?? []), ...copies];
+  const keptBefore = [...previous, ...(input.keptBefore ?? []), ...copies];
   const collapsed = input.after.filter((entry) => before.has(entry) &&
     keptBefore.some((kept) => kept !== entry && within(kept, entry)));
   const producedBesideKept = collapsed.length
-    ? await leaseOutputTargets(path, [...previous, ...preserved, ...keptBefore], collapsed, fsLstat)
+    ? await leaseOutputTargets(path, [...preserved, ...keptBefore], collapsed, fsLstat)
     : [];
   const copyPaths = new Set(copies);
   return normalizeLayer([...previous, ...preserved, ...produced, ...producedBesideKept]).filter((entry) => !copyPaths.has(entry));

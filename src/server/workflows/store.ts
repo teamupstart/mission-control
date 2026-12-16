@@ -11727,8 +11727,10 @@ export class WorkflowStore {
       }
       const errored = [...latestByNode.values()].filter((attempt) => attempt.state === "error");
       for (const attempt of errored) {
-        if (this.db.prepare(
-          "SELECT 1 FROM workflow_inspector_recovery WHERE attempt_id=?").get(attempt.id)) {
+        const inspector = this.db.prepare(`SELECT o.state FROM workflow_inspector_recovery r
+          JOIN workflow_inspector_operations o USING(attempt_id) WHERE r.attempt_id=?`).get(attempt.id);
+        if (inspector) {
+          if (inspector.state === "incomplete") throw new Error("Local Inspector requires a fresh submission");
           this.finishAttempt(attempt.id, { state: "queued" }, now);
           continue;
         }

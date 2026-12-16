@@ -560,6 +560,7 @@ test("an open run carries its stages and the one it is on; a finished run carrie
   const run = () => inboxFor(h).then((inbox) => inbox.items.find((i) => i.taskId === "t-stages")!.run!);
   const open = await run();
   assert.deepEqual(open.stages?.map((stage) => stage.tone), ["passed", "passed", "failed"]);
+  assert.ok(open.stages?.every((stage) => (stage.members?.length ?? 0) > 0), "each stage forwards its members");
   assert.equal(open.stageIndex, 2, "the stage that asked for changes");
   fakeRuns = [summary("completed")];
   const done = await run();

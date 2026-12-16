@@ -9,7 +9,6 @@ import {
   type WorktreeClaim,
 } from "../src/shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
 import {
   getWorktreesConfig,
@@ -42,7 +41,6 @@ import {
 } from "../src/server/settings-backups/config-registry.ts";
 import { WORKTREE_POOL_MARKER } from "../src/server/worktrees/marker.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
-import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -550,9 +548,8 @@ test("a lease that does not ask for the claim does not run it", async () => {
 
 // ---- failure and proof ----
 
-test("a failing step hands the slot over with a warning and clears the fingerprint", async (t) => {
+test("a failing step hands the slot over with a warning and clears the fingerprint", async () => {
   // This fixture counts retries using a log the sweep preserves between leases.
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const fixture = repository("mission-claim-failure-");
   const claim = claimOf({
     steps: [

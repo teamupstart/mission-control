@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import type { Page } from "@playwright/test";
 import { WORKFLOW_EXECUTION_LIMITS, type WorkflowCommandView, type WorkflowRunDetail } from "../../src/shared/workflow.ts";
@@ -64,45 +65,37 @@ test.describe("pooled CodeRabbit cleanup", () => {
   MISSION_WORKFLOW_SWEEP_MS: "1000",
  } });
 
- test("reclaims a hand-back after a 30-second network probe timeout", async ({ dashboard, daemon }) => {
+ test("reports a proved review while its worktree returns after a network probe timeout", async ({ dashboard, daemon }) => {
   test.setTimeout(240_000);
-  // Exercise the legacy behavior that withholds a proved result until cleanup completes.
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "lease-owned-slot-state", enabled: false }, "PUT");
   yaml(daemon, "reviews: {}");
-  writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ mode: "findings", findingsOnFirstReview: true }));
+  writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ mode: "clean" }));
   const { id } = await start(dashboard, daemon, { maxRuns: 1 });
-  await expect.poll(async () => (await detail(daemon, id)).run.currentPhase,
-   { timeout: 90_000 }).toBe("check_cleanup_unresolved");
-  const blocked = await detail(daemon, id);
-  const first = blocked.attempts.find(a => a.nodeId === "cr")!;
-  expect(first.verdict).toBeNull();
-  expect(first.output).toMatchObject({ review: { status: "incomplete", remainingRuns: 1 } });
-  expect(first.error).toContain("exited 2");
-  const timeout = "network probe timeout: git ls-remote --symref origin HEAD timed out after 30 s";
-  expect(first.error).toContain(timeout);
-  expect(first.error).not.toContain("Settings > Setup");
-
+  await expect.poll(async () => (await detail(daemon, id)).run.status, { timeout: 90_000 }).toBe("completed");
+  const completed = await detail(daemon, id);
+  const attempt = completed.attempts.find(attempt => attempt.nodeId === "cr")!;
+  expect(attempt.output).toMatchObject({
+   status: "passed",
+   review: { status: "complete" },
+   handBack: { ok: false, reason: expect.stringContaining("network probe timeout") },
+  });
   await dashboard.goto(`${daemon.baseURL}/#/runs/${id}`);
-  await expect(dashboard.getByRole("main")).toContainText("Mission Control retries worktree cleanup automatically");
-  await expect(dashboard.getByRole("main")).toContainText("No action needed");
-  await expect(dashboard.getByRole("link", { name: "Settings > Setup" })).toHaveCount(0);
-  await shot(dashboard, "hand-back-blocked");
-  const diagnostic = dashboard.getByText(timeout).first();
-  await expect(diagnostic).toBeVisible();
-  await diagnostic.scrollIntoViewIfNeeded();
-  await shot(dashboard, "hand-back-diagnostic");
-  await expect.poll(async () => (await detail(daemon, id)).run.status, { timeout: 150_000 }).toBe("completed");
-  const after = await detail(daemon, id);
-  expect(after.submissions.map(s => s.id)).toEqual(blocked.submissions.map(s => s.id));
-  expect(after.events.filter(event => event.kind === "check_cleanup_resolved")).toHaveLength(1);
-  expect(after.events.some(event => event.kind === "command_action_required")).toBe(false);
-  const attempts = after.attempts.filter(a => a.nodeId === "cr");
-  expect(attempts).toHaveLength(2);
-  expect(attempts.at(-1)?.output).toMatchObject({ status: "passed", review: { remainingRuns: 0 } });
-  const review = dashboard.getByText(/Complete CodeRabbit review/).first();
-  await expect(review).toBeVisible();
-  await review.scrollIntoViewIfNeeded();
-  await shot(dashboard, "hand-back-recovered");
+  const main = dashboard.getByRole("main");
+  const handBackNotice = main.getByRole("status").filter({
+   hasText: "Its worktree could not be handed back when the check finished. The result stands",
+  });
+  await expect(handBackNotice).toBeVisible();
+  await expect(main).toContainText("Complete CodeRabbit review");
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+   await dashboard.setViewportSize({ width: 1280, height: 1024 });
+   await handBackNotice.scrollIntoViewIfNeeded();
+   await expect(handBackNotice).toBeInViewport({ ratio: 1 });
+   await shot(dashboard, "proved-review-hand-back-in-view");
+  }
+
+  await expect.poll(() => withDaemonDb(daemon, db => db.prepare(
+   "SELECT cleanup_state FROM workflow_check_leases WHERE attempt_id = ?",
+  ).get(attempt.id)), { timeout: 150_000 }).toMatchObject({ cleanup_state: "returned" });
+  expect((await detail(daemon, id)).attempts.filter(attempt => attempt.nodeId === "cr")).toHaveLength(1);
  });
 });
 

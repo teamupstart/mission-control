@@ -6,7 +6,8 @@ import { withFactorySession, type FactorySession } from "../factory-sdk.ts";
 import { FactoryStartupError, factoryConnection } from "./startup.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { EventStream } from "../sdk/event-stream.ts";
-import type { LaunchedSdkSession, SdkLaunchOptions, SdkSpec, SdkTurn, SdkUsage } from "../harness/types.ts";
+import type { LaunchedSdkSession, SdkLaunchOptions, SdkSpec, SdkTurn, SdkUsage, SessionRequestAnswer } from "../harness/types.ts";
+import { FactoryInbox } from "./inbox.ts";
 import { openFactoryTranscript } from "./transcript.ts";
 
 interface FactorySdkConfig {
@@ -41,6 +42,7 @@ async function factoryHome(stateDir: string, id: string, fresh: boolean): Promis
 }
 
 interface ActiveTurn {
+  inbox: FactoryInbox;
   abort: AbortController;
   accepted: Promise<"started">;
   interrupt?: Promise<void>;
@@ -97,7 +99,7 @@ class FactoryDriver implements LaunchedSdkSession {
     let accept!: (started: "started") => void;
     let reject!: (error: Error) => void;
     const accepted = new Promise<"started">((resolve, fail) => { accept = resolve; reject = fail; });
-    const current: ActiveTurn = { abort: new AbortController(), accepted };
+    const current: ActiveTurn = { inbox: new FactoryInbox(), abort: new AbortController(), accepted };
     this.active = current;
     // Droid may stream text and even complete before the add_user_message
     // response. Keep that text out of the transcript until acceptance is proven.
@@ -106,12 +108,14 @@ class FactoryDriver implements LaunchedSdkSession {
     let usage: SdkUsage | null = null;
     void this.session.sendText(turn.text, {
       signal: current.abort.signal,
+      inbox: current.inbox,
       onAccepted: () => {
         accept("started");
         this.events.emit({ kind: "state", state: "working", activity: null });
         this.transcript.user(turn.text);
         for (const delta of early ?? []) this.transcript.assistant(delta);
         early = null;
+        current.inbox.accept((event) => this.events.emit(event));
       },
       onText: (delta) => {
         if (!early) return this.transcript.assistant(delta);
@@ -150,16 +154,19 @@ class FactoryDriver implements LaunchedSdkSession {
     if (!turn || this.stopping) return;
     await turn.accepted;
     if (turn !== this.active || this.stopping) return;
+    turn.inbox.close(true);
     turn.interrupt ??= this.session.interrupt();
     await turn.interrupt;
   }
 
-  async answer(): Promise<never> {
-    throw new Error("Factory Droid does not accept operator answers.");
+  async answer(requestId: string, answer: SessionRequestAnswer): Promise<void> {
+    if (!this.active || this.stopping || this.session.signal.aborted) throw new Error("Factory has no pending request.");
+    this.active.inbox.answer(requestId, answer);
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.active?.inbox.close();
     this.active?.abort.abort();
     this.release();
     await this.runtimeClosed;
@@ -177,10 +184,10 @@ class FactoryDriver implements LaunchedSdkSession {
   }
 }
 
-/** Internal only. No harness registration or approval channel yet. */
+/** Internal only. No harness registration yet. */
 export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
   return {
-    answersRequests: false,
+    answersRequests: true,
     async launch(opts) {
       validateLaunch(opts);
       const connection = await factoryConnection({ ...config, enabled: config.enabled() });
@@ -194,7 +201,7 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
         const done = new Promise<void>((finish) => { release = finish; });
         let driver: FactoryDriver | undefined;
         const runtimeClosed: Promise<void> = withFactorySession({
-          ...connection, home, cwd: opts.cwd, managedId: id, resumeId: opts.resume ?? undefined,
+          ...connection, home, cwd: opts.cwd, managedId: id, operatorRequests: true, resumeId: opts.resume ?? undefined,
           model: opts.model ?? undefined, reasoningEffort: opts.effort ?? undefined,
           childOwner: opts.childOwner, traceContext: opts.traceContext, workUnitId: opts.workUnitId,
         }, async (session) => {

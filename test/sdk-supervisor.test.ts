@@ -3565,10 +3565,9 @@ test("a refused continuation records no authorship, so a later turn keeps its ow
       "a refused delivery must leave no authorship record",
     );
     assert.equal(registry.getGoal("sdk:continue-refused"), null);
-    // `send` rolls back the slot it reserved for a turn the driver refused, so the durable
-    // bit is clear. Asserted to keep the authorship boundary honest about the state it
-    // leaves behind rather than assuming a retry it does not arrange.
-    assert.equal(getSdkSession("sdk:continue-refused")?.turnInProgress, false);
+    // The refused send owns no new turn or authorship, but the earlier interrupted turn
+    // remains owed. The next startup can retry without attributing this refused delivery.
+    assert.equal(getSdkSession("sdk:continue-refused")?.turnInProgress, true);
   } finally {
     fake.restore();
   }

@@ -1,3 +1,4 @@
+import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { OpenCardsSchema, VOICE_DASHBOARD_CONFIRM_MS, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER, VOICE_FOCUS_TIME_HEADER, VOICE_MONOTONIC_TIME_HEADER, VOICE_OBSERVATION_ID_HEADER, VOICE_REPORT_REVISION_HEADER } from "@shared/voice-answers.ts";
 import type { VoiceQuestions } from "./questions.ts";
 import { desktopVoiceVerifier } from "./desktop-verifier.ts";
@@ -749,6 +750,7 @@ export function registerVoiceUtteranceRoutes(
     const enabled = () => featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_FORM_FILL_FLAG);
     const owner = router.formOwner = new VoiceFormOwner({
       enabled: () => enabled() && !["off", "unavailable", "muted"].includes(voiceStateStore.state().mode),
+      directAnswers: () => featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
       current: () => router.openCards.current,
       lookups: new Map([[settingsForm.id, settingsLookup(() => settingsControls(getFeatureFlagsConfig()))]]),
       review: id => router.inboxReview(id),

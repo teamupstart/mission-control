@@ -56,6 +56,16 @@ export async function expectContentClearsBorder(panel: Locator): Promise<void> {
         .join("")
         .trim();
       if (!own) continue;
+      // Skip viewport-fixed overlays portaled into the dialog for accessibility (such as the
+      // live voice transcript): their box is anchored to the viewport, not the modal's inset.
+      let fixedOverlay = false;
+      for (let cur: HTMLElement | null = element; cur && cur !== root; cur = cur.parentElement) {
+        if (getComputedStyle(cur).position === "fixed") {
+          fixedOverlay = true;
+          break;
+        }
+      }
+      if (fixedOverlay) continue;
       const rect = element.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
       const gap = Math.min(rect.left - bounds.left, bounds.right - rect.right);

@@ -403,3 +403,19 @@ test("an urgent save to the backlog is still a backlog request", async ($, on) =
   expect(answered(await call($, `${RUN} --shelve`))).toContain(RAN);
   expect(seen.commands).toEqual([`${RUN} --shelve`]);
 });
+
+test("a direct ship request opens the gate", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("Ship this in Mission Control: fix the flaky retry test"));
+  expect(answered(await call($, RUN))).toContain(RAN);
+  expect(seen.commands).toEqual([RUN]);
+});
+
+test("a direct scout request opens the gate", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("Scout this in Mission Control: why the retry test flakes"));
+  expect(answered(await call($, RUN))).toContain(RAN);
+  expect(seen.commands).toEqual([RUN]);
+});

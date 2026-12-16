@@ -131,7 +131,7 @@ export type DispatchIntent = "now" | "backlog";
 
 const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/gi;
 const SCHEDULE_WORD = /\b(?:schedule|backlog|later|queue|park)\b/gi;
-const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate)\b/gi;
+const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate|ship|scout)\b/gi;
 const WORD = /[\p{L}\p{N}_'-]+/gu;
 
 /** The most words that may sit between the Mission Control name and its trigger word. */

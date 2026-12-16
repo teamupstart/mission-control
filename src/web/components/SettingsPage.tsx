@@ -259,6 +259,7 @@ export function SettingsPage({
   residentProfiles = NO_RESIDENT_PROFILES,
   tasks = NO_TASKS,
   onReturnToPractice,
+  onReturnToInbox,
   voiceNavigation,
   jump = null,
 }: {
@@ -363,6 +364,8 @@ export function SettingsPage({
   /** Land on the fleet with a session's Intent tab open (Foreman's Intent changes list). */
   onOpenSessionIntent?: (sessionId: string) => void;
   onReturnToPractice?: () => void;
+  /** Return to the Inbox with preserved filter, selection, scroll, and drafts. */
+  onReturnToInbox?: () => void;
   voiceNavigation?: React.ReactNode;
   /**
    * A control to scroll to and flash, handed down by App when the palette lands on a setting.
@@ -706,9 +709,17 @@ export function SettingsPage({
       case "task-shaping":
         return <TaskShapingPanel state={shapingSettings} signIns={shapingSignIns} />;
       case "reports":
-        return <ReportsSettingsPanel mutes={reportMutes} />;
+        return <ReportsSettingsPanel mutes={reportMutes} onNavigate={navigateWithAnchor} />;
       case "inbox":
-        return <InboxSettingsPanel />;
+        return (
+          <InboxSettingsPanel
+            voiceConfig={voiceConfig}
+            replyMutes={replyMutes}
+            reportMutes={reportMutes}
+            onNavigate={navigateWithAnchor}
+            onReturnToInbox={onReturnToInbox}
+          />
+        );
       case "achievements":
         return <AchievementsSettingsPanel onNavigate={navigateWithAnchor} />;
       case "skills":
@@ -862,6 +873,11 @@ export function SettingsPage({
         {onReturnToPractice && (
           <Tooltip label="Go back to where you left voice practice">
             <button type="button" className="btn" onClick={onReturnToPractice}>Return to voice practice</button>
+          </Tooltip>
+        )}
+        {onReturnToInbox && (
+          <Tooltip label="Return to the Inbox with your filter, selection, scroll position, and drafts preserved">
+            <button type="button" className="btn" onClick={onReturnToInbox}>Return to Inbox</button>
           </Tooltip>
         )}
         {/* Phase 1 deliberately shipped no rail box - a dead one would lie. This is that box,

@@ -99,6 +99,12 @@ export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
  */
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
+/**
+ * The one owner of the Focused Inbox preview's id. Gates Inbox volume controls, the Inbox
+ * settings link, written detail previews for individual Replies and Reports, and matching Report
+ * style guidance for newly started MCP children. See `docs/attention-and-alerts.md`.
+ */
+export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
@@ -192,6 +198,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: FOCUSED_INBOX_FLAG_ID,
+    label: "Focused Inbox",
+    description: "Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable Focused Inbox because it changes Report writing guidance for future sessions.",
+    keywords: ["inbox", "focused", "written detail", "concise", "detailed", "preview", "reports", "replies", "quiet", "noise"],
   },
   {
     id: ENSEMBLE_LIVE_REVIEW_FLAG_ID,

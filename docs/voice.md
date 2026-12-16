@@ -2447,6 +2447,7 @@ adds "More is in your inbox." after the budget check, the way it adds the call s
 line. With the preview off every line is unchanged.
 
 **Settings.** **Settings > Voice > Spoken replies > Inbox replies** holds three settings, above the **Muted replies** list.
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length** independent of **Written detail**.
 `mission_settings` can find and read them, and only the dashboard changes them, because they
 decide what operator reply text is stored and for how long.
 

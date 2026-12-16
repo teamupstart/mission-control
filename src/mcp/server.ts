@@ -1391,9 +1391,10 @@ async function readPostReportGuidance(): Promise<string> {
   try {
     const res = await http("/mcp/reports/guidance", "GET", undefined, false, AbortSignal.timeout(1_500));
     if (!res.ok) return REPORT_GUIDANCE;
-    const body = (await res.json()) as { guidance?: unknown };
+    const body = (await res.json()) as { guidance?: unknown; style?: unknown };
     const guidance = typeof body.guidance === "string" ? body.guidance.slice(0, REPORT_GUIDANCE_LIMIT) : null;
-    return postReportGuidance(guidance);
+    const style = typeof body.style === "string" ? body.style.slice(0, REPORT_GUIDANCE_LIMIT) : null;
+    return postReportGuidance(guidance, style);
   } catch {
     return REPORT_GUIDANCE;
   }

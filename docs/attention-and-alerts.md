@@ -646,6 +646,40 @@ tab and in the Inbox mark's neutral unread-reports badge; use the Reports catego
 inbox. So on the first open after the upgrade that made the flag default-on, the unread reports of
 agents you had muted are listed again; dismiss them, or turn the Reports category off.
 
+### Focused Inbox (preview)
+
+Turn on **Focused Inbox** (`focused-inbox`) in **Settings > Feature flags** to manage Inbox volume
+and written detail from one place while keeping ordinary conversation answers and spoken answer
+length independent.
+
+- **Quick access and return.** The Inbox header shows an **Inbox settings** button in both the
+  title-bar and legacy Inbox layouts. Clicking it opens **Settings > Inbox** and offers **Return
+  to Inbox** to restore your prior page, Inbox filter tab, selected entry, scroll position, focus,
+  and unfinished drafts.
+- **Volume and effective rules first.** **Settings > Inbox** summarizes what appears right now,
+  distinguishes hiding a category (which leaves storage and filing running without marking items
+  read) from Report mute (notifications and announcements only when `inbox-title-bar` is on; also
+  hides reports when off), Reply mute (hides that speaker's Replies while filing continues), and
+  spoken source mute (controls speech independently). Blocked Voice prerequisites are shown
+  without turning them on; Reports and written detail continue to work without Voice.
+- **Written detail (`ui.inbox.writtenDetail`).** Stored per machine as **Concise** (default) or
+  **Detailed**. Applies immediately to safe deterministic previews for individual Replies and
+  Reports: Concise targets two short sentences and Detailed targets five sentences. When an item
+  fits within the active preview budget (with no code blocks, tables, or images), the card renders
+  its original Markdown directly inline. When content exceeds those limits or contains formatted
+  blocks, the collapsed preview shows the lead, adds a **Caveats** section when omitted caveats are
+  present, adds a **References** section when eligible HTTP(S) links or file paths are present
+  (omitting either section when empty), and labels the overflow behind **Show full text** /
+  **Show preview** for that reading only. Originals are never rewritten and expanding or collapsing
+  never marks an item read.
+- **Future Report guidance.** Written detail also supplies matching writing-style guidance for
+  future Reports while preserving your custom posting instructions; see
+  [Agent reports](sessions.md#agent-reports) for the precedence, budget, and startup timing
+  contract.
+- **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
+  `ui.inbox.writtenDetail` session read and operator-only write rules, and
+  [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.
+
 ### Did not start
 
 With the `inbox-launch-failures` [flag](feature-flags.md#shipped-flags) on (the default), every open

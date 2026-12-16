@@ -315,6 +315,19 @@ export function registerVoiceRoutes(
     if (writeExpired(c.req.header("x-voice-config-expires-at"))) {
       return c.json({ error: "The settings change expired.", config: getVoiceConfig() }, 409);
     }
+    const expectedRetentionHeader = c.req.header("x-voice-expected-retention-days");
+    if (replies?.replyRetentionDays !== undefined && expectedRetentionHeader !== undefined) {
+      const expectedDays = Number(expectedRetentionHeader);
+      const currentConfig = getVoiceConfig();
+      const currentDays = currentConfig.spokenReplies.replyRetentionDays;
+      if (!Number.isInteger(expectedDays) || (replies.replyRetentionDays < currentDays && currentDays !== expectedDays)) {
+        return c.json({
+          error: "Reply retention changed in another window. Confirm before shortening.",
+          code: "retention_changed",
+          config: currentConfig,
+        }, 409);
+      }
+    }
     const ticket = c.req.header("x-voice-provider-ticket");
     const { hotkey, ...settings } = parsed.data;
     // Removing a shortcut needs no OS reservation. A replacement is committed only

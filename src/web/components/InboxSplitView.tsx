@@ -2,7 +2,7 @@ import { resolveFormTarget, type DeliberateSelection } from "@shared/voice-form-
 import { inboxPin, voiceReviewEligible } from "@shared/voice-form-inbox.ts";
 import { InboxFormContext, type InboxFill } from "../lib/voice-inbox.ts";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import type { ReportItem } from "@shared/reports.ts";
 import { relativeTime } from "../lib/format.ts";
 import { dialogSubmitButton } from "../lib/dialog-default.ts";
@@ -21,6 +21,7 @@ import {
   stepKey,
   type InboxSplitEntry,
   type InboxSplitTab,
+  type InboxViewBookmark,
   type SplitSelection,
 } from "../lib/inbox-split.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -59,6 +60,8 @@ export function InboxSplitView({
   held = false,
   onEmptied,
   voiceFill,
+  initialView = null,
+  captureViewRef,
 }: {
   entries: readonly InboxSplitEntry[];
   voiceFill?: InboxFill;
@@ -86,15 +89,20 @@ export function InboxSplitView({
   emptyText: string;
   /** A submit from the pane settled the last entry: nothing at all is left, so the inbox closes. */
   onEmptied?: () => void;
+  /** Optional saved view state restored when returning from Settings > Inbox. */
+  initialView?: InboxViewBookmark | null;
+  /** Populated with a synchronous reader of the current tab, selection, detail flag, and scroll offsets. */
+  captureViewRef?: MutableRefObject<(() => InboxViewBookmark) | null>;
 }): React.JSX.Element {
-  const [tab, setTab] = useState<InboxSplitTab>("all");
-  const [selection, setSelection] = useState<SplitSelection>({ selected: initialKey, seenOpenReportId: openReportId });
+  const [tab, setTab] = useState<InboxSplitTab>(initialView?.tab ?? "all");
+  const restoredKey = initialView ? initialView.selected : initialKey;
+  const [selection, setSelection] = useState<SplitSelection>({ selected: restoredKey, seenOpenReportId: openReportId });
   const { selected } = selection;
   const setSelected = (key: string | null) => setSelection((now) => ({ ...now, selected: key }));
   // Set when the selection moved because the entry it held was settled, not by a click.
   const [movedOn, setMovedOn] = useState(false);
   // Below the stacking width: whether the pane, not the list, fills the inbox.
-  const [detail, setDetail] = useState(initialKey !== null);
+  const [detail, setDetail] = useState(initialView ? initialView.detail : initialKey !== null);
   // Whether this open was made over a held fold, and whether the operator has picked a row or tab since.
   const [openHeld, setOpenHeld] = useState(held);
   const operatorChose = useRef(false);
@@ -298,11 +306,15 @@ export function InboxSplitView({
   // applies is read off the layout the CSS produced, never a second width check: the selected row
   // has a layout box unless the stacking rule hid the list behind the pane.
   useLayoutEffect(() => {
-    if (!focusOnOpen) return;
+    if (initialView) {
+      if (list.current) list.current.scrollTop = initialView.listScrollTop;
+      if (pane.current) pane.current.scrollTop = initialView.paneScrollTop;
+    }
+    if (!focusOnOpen && !initialView) return;
     const row = list.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']");
     if (row && row.getClientRects().length > 0) {
       row.focus({ preventScroll: true });
-      row.scrollIntoView({ block: "nearest" });
+      if (!initialView) row.scrollIntoView({ block: "nearest" });
     } else if (row) {
       pane.current?.focus({ preventScroll: true });
     } else {
@@ -310,6 +322,18 @@ export function InboxSplitView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on open: later focus follows the selection
   }, []);
+  if (captureViewRef) {
+    captureViewRef.current = () => ({
+      tab,
+      selected,
+      detail,
+      listScrollTop: list.current?.scrollTop ?? 0,
+      paneScrollTop: pane.current?.scrollTop ?? 0,
+    });
+  }
+  // Skip scrollIntoView on the initial mount when restoring a saved bookmark so restored list/pane
+  // scroll offsets are not overwritten.
+  const skipInitialScroll = useRef(Boolean(initialView));
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']");
     // Keyboard focus follows a keyboard step to the selected row from wherever it was (a tab, the
@@ -321,6 +345,10 @@ export function InboxSplitView({
     if (row && (stepped || list.current?.contains(document.activeElement))) {
       if (stepped && row.getClientRects().length === 0) pane.current?.focus({ preventScroll: true });
       else row.focus({ preventScroll: true });
+    }
+    if (skipInitialScroll.current) {
+      skipInitialScroll.current = false;
+      return;
     }
     row?.scrollIntoView({ block: "nearest" });
   }, [selected]);
@@ -527,6 +555,7 @@ function SplitRow({
           {entry.group === "elsewhere" && " ↗"}
         </span>
       </span>
+      {entry.preview && <span className="inbox-split-row-preview dim">{entry.preview}</span>}
     </div>
     </Tooltip>
   );

@@ -1,6 +1,7 @@
 import { newRequestId } from "./request-id.ts";
 import { useSyncExternalStore } from "react";
 import type { NamePromptAnswer, UiConfig, UiConfigPatch, UiConfigView } from "@shared/protocol.ts";
+import { mergeInboxConfig } from "@shared/inbox/written-detail.ts";
 import type { VoiceConfirmationPlacement, VoiceIndicatorId, VoiceRevision } from "@shared/voice.ts";
 import { api, fetchUiConfig, fetchUiSkin } from "./api.ts";
 import { isSkinId } from "@shared/skins.ts";
@@ -50,7 +51,13 @@ const listeners = new Set<() => void>();
 let hydrated = false;
 let hydrationRetryTimer: ReturnType<typeof setTimeout> | null = null;
 const writeGeneration = new Map<keyof UiConfig, number>();
+let inboxDetailGeneration = 0;
+const inboxCategoryGeneration = new Map<string, number>();
 let confirmedSkin = current.skin;
+let confirmedInbox: UiConfig["inbox"] = {
+  ...current.inbox,
+  categories: { ...current.inbox.categories },
+};
 let skinReadGeneration = 0;
 let skinRefreshPending = false;
 const SKIN_REQUEST_TIMEOUT_MS = 5_000;
@@ -122,6 +129,7 @@ export async function refreshUiPreferences(delay = 1_000): Promise<void> {
   }
   preferencesPending = false;
   const { skin: _skin, voice: _voice, ...preferences } = view.config;
+  confirmedInbox = { ...preferences.inbox, categories: { ...preferences.inbox.categories } };
   commit({ ...current, ...preferences });
 }
 
@@ -151,6 +159,9 @@ function applyHydratedConfig(
   // A stream invalidation or an optimistic write may already have superseded this read.
   if (!pendingSkinWrites && skinGenerationAtRead === skinReadGeneration) confirmedSkin = config.skin;
   else config = { ...config, skin: current.skin };
+  if (preferenceWritesPending === 0) {
+    confirmedInbox = { ...config.inbox, categories: { ...config.inbox.categories } };
+  }
   const voice = config.voice ?? current.voice;
   const overlap = current.voice.indicators !== indicatorsAtRead;
   if (config.voice && (overlap || !acceptIndicatorVersion(voiceIndicatorVersion))) {
@@ -254,13 +265,29 @@ export async function answerNamePrompt(answer: NamePromptAnswer, signal: AbortSi
 export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal): Promise<boolean> {
   if ("namePromptSeen" in patch) return false;
   const before = current;
-  const optimistic = { ...before, ...patch };
+  const { inbox: inboxPatch, ...restPatch } = patch;
+  const optimisticInbox = inboxPatch ? mergeInboxConfig(before.inbox, inboxPatch) : undefined;
+  const optimistic: UiConfig = {
+    ...before,
+    ...restPatch,
+    ...(optimisticInbox ? { inbox: optimisticInbox } : {}),
+  };
   const generations = new Map<keyof UiConfig, number>();
   for (const field of Object.keys(patch) as Array<keyof UiConfigPatch>) {
     const key = field as keyof UiConfig;
     const generation = (writeGeneration.get(key) ?? 0) + 1;
     writeGeneration.set(key, generation);
     generations.set(key, generation);
+  }
+  const detailGen = inboxPatch?.writtenDetail !== undefined ? ++inboxDetailGeneration : undefined;
+  const catGens = new Map<string, number>();
+  if (inboxPatch?.categories) {
+    for (const [category, value] of Object.entries(inboxPatch.categories)) {
+      if (value === undefined) continue;
+      const gen = (inboxCategoryGeneration.get(category) ?? 0) + 1;
+      inboxCategoryGeneration.set(category, gen);
+      catGens.set(category, gen);
+    }
   }
   const changesPreferences = Object.keys(patch).some(key => key !== "skin" && key !== "voice");
   if (changesPreferences) beginPreferenceWrite();
@@ -292,16 +319,42 @@ export async function updateUiConfig(patch: UiConfigPatch, signal?: AbortSignal)
   if (!res.ok) {
     // A later optimistic patch, including one setting this field to the same value, may have
     // already superseded this request. Roll back only fields this request still owns, never
-    // its whole old snapshot.
+    // its whole old snapshot. Inbox subfields (`writtenDetail` and each category) track their own
+    // generations so an overlapping category toggle survives a rejected `writtenDetail` save.
     const rollback = { ...current };
     for (const field of Object.keys(patch) as Array<keyof UiConfigPatch>) {
       const key = field as keyof UiConfig;
+      if (key === "inbox" && inboxPatch) {
+        const nextCategories = { ...rollback.inbox.categories };
+        let nextDetail = rollback.inbox.writtenDetail;
+        let inboxChanged = false;
+        if (detailGen !== undefined && inboxDetailGeneration === detailGen && nextDetail === inboxPatch.writtenDetail) {
+          nextDetail = confirmedInbox.writtenDetail;
+          inboxChanged = true;
+        }
+        for (const [category, gen] of catGens) {
+          const catKey = category as keyof UiConfig["inbox"]["categories"];
+          if (inboxCategoryGeneration.get(category) === gen && nextCategories[catKey] === inboxPatch.categories?.[catKey]) {
+            nextCategories[catKey] = confirmedInbox.categories[catKey];
+            inboxChanged = true;
+          }
+        }
+        if (inboxChanged) {
+          rollback.inbox = { ...rollback.inbox, writtenDetail: nextDetail, categories: nextCategories };
+        }
+        continue;
+      }
       if (writeGeneration.get(key) === generations.get(key) && Object.is(current[key], optimistic[key])) {
         Object.assign(rollback, { [key]: key === "skin" ? confirmedSkin : before[key] });
       }
     }
     commit(rollback);
     return false;
+  }
+  if (inboxPatch) {
+    confirmedInbox = res.config?.inbox
+      ? { ...res.config.inbox, categories: { ...res.config.inbox.categories } }
+      : mergeInboxConfig(confirmedInbox, inboxPatch);
   }
   // Adopt the daemon's one-way acknowledgement even if its settings event arrives later.
   if (res.config?.namePromptSeen && !current.namePromptSeen) commit({ ...current, namePromptSeen: true });

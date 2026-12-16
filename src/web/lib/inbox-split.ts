@@ -1,4 +1,6 @@
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
+import { inboxListPreview } from "@shared/inbox/preview.ts";
+import { DEFAULT_INBOX_WRITTEN_DETAIL, type InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { replyTitle } from "@shared/voice-replies.ts";
 import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
@@ -67,6 +69,8 @@ interface EntryBase {
   key: string;
   group: InboxSplitGroup;
   title: string;
+  /** Optional single-line preview under `focused-inbox` for Replies and Reports. */
+  preview?: string | null;
   /** When it arrived, for the age column; null when the row carries no time. */
   at: number | null;
 }
@@ -172,7 +176,10 @@ export function inboxSplitEntries(
   fold: AttentionFold,
   snoozed: readonly SnoozedQuestion[],
   pinned: ReportItem | null,
+  options?: { focusedInbox?: boolean; writtenDetail?: InboxWrittenDetail },
 ): InboxSplitEntry[] {
+  const focusedInbox = options?.focusedInbox === true;
+  const writtenDetail = options?.writtenDetail ?? DEFAULT_INBOX_WRITTEN_DETAIL;
   const answer: InboxSplitEntry[] = [];
   const elsewhere: InboxSplitEntry[] = [];
   const notices: InboxSplitEntry[] = [];
@@ -198,12 +205,15 @@ export function inboxSplitEntries(
     if (item.kind === "voice_replies") {
       // One entry per Reply, under the Replies heading, ahead of Reports as the fold orders them.
       for (const reply of item.replies) {
+        const title = replyTitle(reply.text);
+        const preview = focusedInbox ? inboxListPreview(reply.text, writtenDetail, title) : undefined;
         read.push({
           type: "item",
           key: "voice-reply:" + reply.id,
           group: "read",
           item: { ...item, replies: [reply] },
-          title: replyTitle(reply.text),
+          title,
+          ...(preview ? { preview } : {}),
           at: reply.filedAt,
           position: null,
           unread: true,
@@ -214,6 +224,7 @@ export function inboxSplitEntries(
     }
     if (item.kind === "agent_reports") {
       for (const report of item.reports) {
+        const preview = focusedInbox ? inboxListPreview(report.body, writtenDetail, report.title) : undefined;
         // Keyed by chain, so a report replaced under the operator keeps its place and selection.
         read.push({
           type: "item",
@@ -221,6 +232,7 @@ export function inboxSplitEntries(
           group: "read",
           item: { ...item, reports: [report] },
           title: report.title,
+          ...(preview ? { preview } : {}),
           at: report.createdAt,
           position: null,
           unread: report.readAt === null,
@@ -270,8 +282,9 @@ export function inboxSplitEntries(
     const row = read[chainRow]!;
     if (row.type === "item" && entryReport(row)?.id !== pinned.id) read[chainRow] = { ...row, aliases: [...row.aliases, pinned.id] };
   }
+  const pinnedPreview = pinned && focusedInbox ? inboxListPreview(pinned.body, writtenDetail, pinned.title) : undefined;
   const top: InboxSplitEntry[] = pinned && chainRow < 0
-    ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, at: pinned.createdAt }]
+    ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, ...(pinnedPreview ? { preview: pinnedPreview } : {}), at: pinned.createdAt }]
     : [];
   return [...top, ...answer, ...elsewhere, ...notices, ...read, ...later];
 }
@@ -371,6 +384,17 @@ export function inboxStepDelta(
   return event.key === "ArrowDown" ? 1 : -1;
 }
 
+/** Snapshot of the split Inbox view so navigating to Inbox settings and returning preserves state. */
+export interface InboxViewBookmark {
+  tab: InboxSplitTab;
+  selected: string | null;
+  detail: boolean;
+  listScrollTop: number;
+  paneScrollTop: number;
+  /** The invoking control to re-focus when returning from Settings > Inbox, if still available. */
+  focusTarget?: "inbox-settings" | "selected-row";
+}
+
 /**
  * How the Inbox was asked to open: App's inbox state.
  *
@@ -386,6 +410,8 @@ export interface InboxOpen {
   sessionTargeted?: boolean;
   /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
   focusEntryKey?: string;
+  /** Restored split-view state when returning from Settings > Inbox. */
+  restoreView?: InboxViewBookmark;
 }
 
 /** Which order `initialSplitKey` picks by, and the review an Answer asked for. */

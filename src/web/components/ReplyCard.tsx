@@ -11,7 +11,7 @@ import { InboxActionButton } from "./AgentName.tsx";
 import { InboxAnswer } from "./InboxAnswer.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import { InboxVoiceFoot } from "./InboxVoiceFoot.tsx";
-import { PlanView } from "./PlanView.tsx";
+import { InboxWrittenPreview } from "./InboxWrittenPreview.tsx";
 
 /** Where a Reply card keeps what the operator is typing (`lib/reportDrafts.ts`), apart from every report's. */
 export function replyDraftKey(reply: Pick<VoiceReplyItem, "id">): string {
@@ -122,10 +122,10 @@ export function ReplyCard({ reply, controls }: { reply: VoiceReplyItem; controls
   return (
     <article data-voice-kind={voice ? "reply" : undefined} data-voice-id={reply.id} data-voice-session={reply.sessionId}
       data-voice-key={speaker?.key} className="agent-report-card is-open voice-reply-card" aria-label={`Reply: ${title}, from ${inboxSubjectText(subject)}`}>
-      {/* The list row shows the first line as the title; the pane shows the whole reply under its session's name. */}
+      {/* The list row shows the first line as the title; the pane renders under its session's name. */}
       <InboxHead subject={subject} lead={<span className="inbox-glyph" aria-hidden>↩</span>} facts={[relativeTime(reply.filedAt), "Reply"]} />
       <div className="agent-report-body">
-        <PlanView markdown={reply.text} />
+        <InboxWrittenPreview id={`reply-${reply.id}`} markdown={reply.text} author={author} />
         {reply.truncated && <p className="inbox-line dim">This reply is longer than the inbox keeps. The rest is in the conversation.</p>}
         <InboxAnswer
           noun="reply"

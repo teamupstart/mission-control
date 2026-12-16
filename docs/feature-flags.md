@@ -9,7 +9,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`) and
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`) and
-[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`) and
+[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`),
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) and
 [Background service](background-service.md#the-preview-flag) (`background-service`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
@@ -803,3 +804,17 @@ walk. On restart with the preview enabled, Storage restores the saved sizes and
 uses the previous daemon's final scheduling handoff. Without a handoff, an
 existing installation waits six hours from startup. See [Storage](storage.md).
 Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.
+
+## Focused Inbox
+
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is an ordinary
+preview that starts off. Turn it on in **Settings > Feature flags** with **Focused Inbox** or
+**Enable all feature flags** (unless switched off individually). Only the operator can toggle it
+because enabling it appends writing-style guidance to new sessions' `post_report` tool
+description.
+
+Turning **Focused Inbox** off immediately restores the prior Inbox presentation, Settings > Inbox
+layout, and new-session Report guidance without erasing saved `ui.inbox.writtenDetail`, category,
+Reply filing, retention, mute, or custom guidance preferences. See
+[Agent reports](sessions.md#agent-reports) for when Report guidance changes take effect for MCP
+sessions.

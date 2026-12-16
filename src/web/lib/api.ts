@@ -3087,10 +3087,22 @@ export const api = {
   reserveVoiceProviderWrite: (intent: VoiceProviderIntent, signal: AbortSignal) =>
     post<ActionResult & { ticket?: string; intentReceipt?: string; config?: VoiceConfig; providerRevision?: string; intentWindow?: { token: string; receipt: string; quietForMs: number; pendingSelection: boolean } }>(
       "/api/voice/config/provider-intent", intent, { signal }),
-  setVoiceConfig: (patch: VoiceConfigPatch, ticket: string | undefined, signal: AbortSignal, settingsExpiry?: number) =>
-    put<ActionResult & { config?: VoiceConfig; providerRevision?: string }>("/api/voice/config", patch,
-      { signal, headers: { ...(ticket && { "x-voice-provider-ticket": ticket }),
-        ...(settingsExpiry !== undefined && { "x-voice-config-expires-at": String(settingsExpiry) }) } }),
+  setVoiceConfig: (
+    patch: VoiceConfigPatch,
+    ticket: string | undefined,
+    signal: AbortSignal,
+    settingsExpiry?: number,
+    expectedRetentionDays?: number,
+  ) =>
+    put<ActionResult & { config?: VoiceConfig; providerRevision?: string; code?: string }>("/api/voice/config", patch,
+      {
+        signal,
+        headers: {
+          ...(ticket && { "x-voice-provider-ticket": ticket }),
+          ...(settingsExpiry !== undefined && { "x-voice-config-expires-at": String(settingsExpiry) }),
+          ...(expectedRetentionDays !== undefined && { "x-voice-expected-retention-days": String(expectedRetentionDays) }),
+        },
+      }),
   voiceFollowUpRepository: (id: string) => request<ActionResult & { repoRoot?: string }>(
     "GET", `/api/voice/tasks/${encodeURIComponent(id)}/follow-up`, undefined, { signal: AbortSignal.timeout(5000) }),
   setVoicePlacement: (confirmation: import("@shared/voice.ts").VoiceConfirmationPlacement, expectedVersion: VoiceRevision, writeId: string, signal: AbortSignal) =>

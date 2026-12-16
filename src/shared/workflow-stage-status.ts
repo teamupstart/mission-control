@@ -945,7 +945,7 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
   return { ...walk, stages };
 }
 
-/** A run's stages as one tone each, and which of them the run is on. */
+/** What a stage member is: a Persona reviewer, a check (Command) or a session action. */
 export type WorkflowStageMemberKind = "reviewer" | "check" | "action";
 
 /** One reviewer, check or session action of a stage, as one tone. */
@@ -955,6 +955,7 @@ export interface WorkflowStageProgressMember {
   tone: PipelineStatusTone;
 }
 
+/** A run's stages as one tone each, and which of them the run is on. */
 export interface WorkflowStageProgress {
   stages: Array<{ name: string; tone: PipelineStatusTone; members: WorkflowStageProgressMember[] }>;
   /**

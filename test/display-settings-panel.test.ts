@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { DISPLAY_SETTINGS_HUB_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { UI_CONFIG_DEFAULTS } from "../src/shared/protocol.ts";
 import { ALL_SETTINGS_CONTROLS } from "../src/shared/settings-controls.ts";
 import {
@@ -11,7 +12,9 @@ import {
   summarizeDisplaySections,
   type DisplaySectionId,
 } from "../src/web/components/DisplaySettingsPanel.tsx";
+import { ResidentDrawerInertNote } from "../src/web/components/ResidentPlacementPanel.tsx";
 import { TOPBAR_ITEMS } from "../src/web/lib/topbar-items.ts";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 
 function renderPanel(jumpAnchor: string | null = null): string {
   return renderToStaticMarkup(
@@ -305,4 +308,25 @@ test("each Display sub-panel renders its back button, sibling tablist, controls,
       assert.match(html, marker, `${section.id} missing expected control or live preview ${marker}`);
     }
   }
+});
+
+test("ResidentDrawerInertNote points to Placement when display-settings-hub is on and Residents when off", () => {
+  const stackedHtml = renderToStaticMarkup(
+    createElement(
+      FeatureFlagsContext.Provider,
+      { value: { enableAll: false, overrides: {} } },
+      createElement(ResidentDrawerInertNote, { what: "Resident name with call sign" }),
+    ),
+  );
+  assert.match(stackedHtml, /Settings → Display → Residents\)/);
+  assert.doesNotMatch(stackedHtml, /Placement/);
+
+  const hubHtml = renderToStaticMarkup(
+    createElement(
+      FeatureFlagsContext.Provider,
+      { value: { enableAll: false, overrides: { [DISPLAY_SETTINGS_HUB_FLAG_ID]: true } } },
+      createElement(ResidentDrawerInertNote, { what: "Resident name with call sign" }),
+    ),
+  );
+  assert.match(hubHtml, /Settings → Display → Placement → Where residents live\)/);
 });

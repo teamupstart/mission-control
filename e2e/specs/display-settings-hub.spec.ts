@@ -41,6 +41,7 @@ test("Display keeps the stacked view by default and switches live when Display s
   await expect(page.locator('[data-anchor="display/layout"]')).toBeVisible();
   await expect(page.getByRole("heading", { name: "Layout", exact: true })).toBeVisible();
   await expect(page.locator('[data-anchor="display/board-card"]')).toBeVisible();
+  await expect(page.locator('[data-anchor="display/board-card"]')).toContainText("Settings → Display → Residents");
   await expect(page.locator('[data-anchor="display/pause-controls"]')).toBeVisible();
   await expect(page.locator('[data-anchor="display/topbar"]')).toBeVisible();
 
@@ -176,6 +177,7 @@ test("Display opens on a six-card overview hub, updates previews, and saves summ
 
   const boardCardPanel = page.locator('[data-anchor="display/board-card"]');
   await expect(boardCardPanel).toBeVisible();
+  await expect(boardCardPanel).toContainText("Settings → Display → Placement → Where residents live");
   const previewCard = boardCardPanel.locator(".board-card-preview-stage .tile");
   await expect(previewCard).toBeVisible();
   await expect(previewCard.locator(".tile-goal")).toBeVisible();

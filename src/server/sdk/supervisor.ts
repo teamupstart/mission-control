@@ -2112,6 +2112,8 @@ export class SdkSupervisor {
     // Held outside the `try` so a failure between launch and adoption can stop the driver it
     // started: nothing else owns it, and a retried wake would start a second one.
     let launched: SdkSessionHandle | null = null;
+    // Puts back the fixed part this restore lowers, on every exit that sends nothing.
+    let restoreFixed = (): void => {};
     try {
       const residentStateDir = await residentStateForTask(row.taskId);
       const boundary = await residentSystemBoundaryForTask(row.agent, row.taskId);
@@ -2123,9 +2125,12 @@ export class SdkSupervisor {
       const resumedPreflight = await residentContextPreflightForTask(row.taskId);
       const resumedSize = resumedPreflight ? resumedRequestSize(row) : { tokens: null, unreadable: false };
       const resumedTokens = resumedSize.tokens;
+      // An interrupted restore sends its continuation as the resumed conversation's next turn.
+      const continuation = row.turnInProgress ? RESTART_CONTINUATION_PROMPT : null;
       const contextPreflight = resumedPreflight && {
         ...resumedPreflight, resumedRequestTokens: resumedTokens, resumedFixedTokens: row.contextFixedTokens ?? null,
         ...(resumedSize.unreadable ? { resumedUnreadable: true as const } : {}),
+        ...(continuation ? { continuationPrompt: continuation } : {}),
       };
       const snapshotMcp = task ? this.residentMcp?.(task) ?? null : null;
       const estimated = estimatedContextDecision({
@@ -2134,12 +2139,13 @@ export class SdkSupervisor {
         resumedRequestTokens: resumedTokens,
         resumedFixedTokens: row.contextFixedTokens ?? null,
         resumedUnreadable: resumedSize.unreadable,
+        openingPrompt: continuation,
       });
       if (estimated.kind === "refuse") throw new Error(estimated.message);
       // Before the driver can send anything on the resumed conversation. Put back if the launch
       // fails, which sends nothing: the earlier figure still describes the last request.
       if (estimated.fixedTokens !== undefined) lowerSdkSessionContextFixed(row.id, estimated.fixedTokens);
-      const restoreFixed = () => { if (estimated.fixedTokens !== undefined) restoreSdkSessionContextFixed(row.id, row.contextFixedTokens ?? null); };
+      restoreFixed = () => { if (estimated.fixedTokens !== undefined) restoreSdkSessionContextFixed(row.id, row.contextFixedTokens ?? null); };
       const restoredMcp = estimated.kind === "mission-only" ? estimated.residentMcp : snapshotMcp;
       const restoredNotice = estimated.kind === "mission-only" ? estimated.notice : undefined;
       // Its options are awaited inside the try, so a failure preparing them puts the figure back too.
@@ -2219,6 +2225,7 @@ export class SdkSupervisor {
       // existing ownership boundary instead of briefly adopting an actionable card.
       if (this.shuttingDown) {
         await handle.stop().catch(() => {});
+        restoreFixed();
         cleanupDisposableAgentStateHome(stateHome);
         if (task?.kind === "pipeline") {
           this.registry.endManagedPipelineCaller(task.id, row.id, callerCredential!);
@@ -2274,6 +2281,8 @@ export class SdkSupervisor {
         this.registry.markStandingInstructionsPrefixed(row.id);
       }
     } catch (error) {
+      // Never adopted, so nothing was sent: the earlier fixed part still describes the last request.
+      if (!adopted) restoreFixed();
       // A driver that started but was never taken by `adopt` (its row or registration write
       // threw) is stopped before its state home goes, as the shutdown branch does. The home goes
       // even when the stop fails: nothing will ever adopt that driver, and nothing else removes

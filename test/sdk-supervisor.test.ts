@@ -826,6 +826,37 @@ for (const harness of [
       "the refusal names the same facts");
   });
 
+  test(`a ${harness.agent} restore of an interrupted turn budgets the continuation it will send; an idle restore budgets none`, async t => {
+    const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
+    const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+    const { RESTART_CONTINUATION_PROMPT } = await import("../src/server/sdk/supervisor.ts");
+    const home = tempDir(`${harness.agent}-continuation-`);
+    const tasks = { idle: `${harness.agent}-continuation-idle`, interrupted: `${harness.agent}-continuation-interrupted` };
+    for (const task of Object.values(tasks)) seedResidentRun(task, builtinResidentProfileId("sidekick"));
+    const fake = harness.driver(async () => fakeHandle());
+    t.after(fake.restore);
+    t.mock.method(console, "error", () => {});
+    const registry = new Registry();
+    for (const task of Object.values(tasks)) registry.upsertTask(mkTask({ id: task, kind: "resident", status: "running", agent: harness.agent }));
+    const original = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    for (const [name, task] of Object.entries(tasks)) {
+      const session = await original.start({ ...START, agent: harness.agent, model: harness.model, taskId: task });
+      upsertSdkSession({ ...START, id: session.id, agent: harness.agent, model: harness.model, taskId: task, agentSessionId: `${harness.agent}-thread-cont-${name}`, status: "suspended", turnInProgress: name === "interrupted" });
+      harness.record(home, `${harness.agent}-thread-cont-${name}`, 50_000);
+    }
+    await original.stopAll();
+    const previous = process.env[harness.env];
+    process.env[harness.env] = home;
+    t.after(() => { if (previous === undefined) delete process.env[harness.env]; else process.env[harness.env] = previous; });
+    const before = fake.calls.length;
+    const restored = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+    t.after(() => restored.stopAll());
+    await restored.restore();
+    const byThread = new Map(fake.calls.slice(before).map((call) => [call.resume, call.contextPreflight]));
+    assert.equal(byThread.get(`${harness.agent}-thread-cont-interrupted`)?.continuationPrompt, RESTART_CONTINUATION_PROMPT, "the continuation is part of its first request");
+    assert.equal(byThread.get(`${harness.agent}-thread-cont-idle`)?.continuationPrompt, undefined, "an idle restore sends none");
+  });
+
   test(`a ${harness.agent} restore whose launch fails puts the fixed part it lowered back, since it sent nothing`, async t => {
     const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
     const { builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");

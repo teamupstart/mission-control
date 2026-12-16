@@ -510,8 +510,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private turnsGiven = 0;
   /** A measurement after a refused turn is already on its way. */
   private overflowMeasuring = false;
-  /** A refusal that ended while a measurement was out: measured once that one settles. */
-  private overflowMeasureAgain = false;
+  /**
+   * A refusal that ended while a measurement was out, by the turn count it ended at: measured
+   * once that one settles, only if it is still the latest turn.
+   */
+  private overflowMeasureAgain: number | null = null;
   /** Turns the CLI has closed, so a late measurement can tell whether a turn ended since. */
   private turnsEnded = 0;
   /**
@@ -1376,7 +1379,10 @@ class ClaudeSdkSession implements SdkSessionHandle {
       this.turnFailure = null;
       // A turn that ended cleanly fit: the figures an earlier refusal spelled out describe a
       // request that is gone, and a later bare refusal must not repeat them as its own.
-      if (!failure) this.overflowFigures = null;
+      if (!failure) {
+        this.overflowFigures = null;
+        this.contextFit = null;
+      }
       const cumulative = claudeTurnUsage(message, this.modelId);
       const usage = cumulative ? claudeUsageDelta(cumulative, this.cumulativeUsage) : null;
       // Advance only from a snapshot the ledger can actually accept. Otherwise a result
@@ -1443,15 +1449,17 @@ class ClaudeSdkSession implements SdkSessionHandle {
     if (!query?.getContextUsage) return;
     // One at a time: a refusal that ends while one is out is measured once it settles.
     if (this.overflowMeasuring) {
-      this.overflowMeasureAgain = true;
+      this.overflowMeasureAgain = this.turnsEnded;
       return;
     }
     this.overflowMeasuring = true;
     const refusedTurn = this.turnsEnded;
     const settle = () => {
       this.overflowMeasuring = false;
-      if (!this.overflowMeasureAgain || this.stopped) return;
-      this.overflowMeasureAgain = false;
+      const queued = this.overflowMeasureAgain;
+      this.overflowMeasureAgain = null;
+      // A later turn, clean or refused, has said how it went since: nothing to measure for this one.
+      if (queued === null || queued !== this.turnsEnded || this.stopped) return;
       this.measureAfterOverflow();
     };
     void claudeContextFit(query, { settleMs: 0, missionServer: this.missionServer, instructions: this.standingInstructions }).then((fit) => {
@@ -2570,9 +2578,13 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
           // The first request also carries the opening this start holds until the check passes.
           // Only while it is still waiting: a check run again after authentication recovery
           // measures a conversation that already holds it.
+          // A resume's first turn is the continuation an interrupted restore sends, if any.
+          const firstTurn = opts.resume
+            ? (session.untouched ? preflight.continuationPrompt ?? null : null)
+            : (session.openingSent ? null : opts.prompt);
           const fit = withOpening(
             measured ?? claudeEstimatedFit(opts, session.missionOnly, await settledMcpStatuses(query, preflightSettleMs)),
-            opts.resume || session.openingSent ? null : opts.prompt,
+            firstTurn,
           );
           session.contextFit = measured;
           // An estimate counts only what is known to be sent, so this never overstates the fixed

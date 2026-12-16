@@ -976,6 +976,11 @@ export interface SdkContextPreflight {
    * read: its size is unknown, not empty (`ContextFit.conversationUnread`).
    */
   resumedUnreadable?: true;
+  /**
+   * On a restore of an interrupted turn, the continuation Mission Control sends as the resumed
+   * conversation's next turn (`RESTART_CONTINUATION_PROMPT`): part of the first request.
+   */
+  continuationPrompt?: string;
 }
 
 export interface SdkLaunchOptions {

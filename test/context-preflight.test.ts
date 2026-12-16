@@ -588,24 +588,28 @@ test("claudeContextFit attributes each server's MCP instructions to that server,
 });
 
 /** An ordinary session whose post-refusal measurement waits for the test: started, then released. */
-function heldMeasurement() {
+function heldMeasurement(later?: Record<string, number>) {
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   let started!: () => void;
   const reading = new Promise<void>((resolve) => { started = resolve; });
   let finished!: () => void;
   const read = new Promise<void>((resolve) => { finished = resolve; });
-  // Mission Control's own server is in the request and in the status, and is never named.
+  // Mission Control's own server is in the request and in the status, and is never named. Reads
+  // after the first report `later` when given, so a test can tell which read produced a notice.
   const tokens = { ...LARGE, "mission-control": 900_000 };
+  let reads = 0;
   const starts: ScriptedQuery[] = [];
   const spec = claudeSdkSpec({
     executable: async () => "/fake/claude",
     residentAuthOutcomeMs: 50,
     env: () => ({ PATH: "/usr/bin" }),
     query: async ({ prompt, options }) => {
-      const query = new ScriptedQuery(options as never, () => usage({ connectorTokens: tokens }), () => Object.keys(tokens).map((name) => ({ name, status: "connected" })));
+      const query = new ScriptedQuery(options as never, () => usage({ connectorTokens: reads > 1 && later ? later : tokens }),
+        () => [...new Set([...Object.keys(tokens), ...Object.keys(later ?? {})])].map((name) => ({ name, status: "connected" })));
       const measure = query.getContextUsage.bind(query);
       query.getContextUsage = async () => {
+        reads += 1;
         started();
         await held;
         try { return await measure(); } finally { finished(); }
@@ -989,7 +993,8 @@ test("a bare refusal never puts an earlier measurement that fit on the refused r
 });
 
 test("a refusal that ends while an earlier one is being measured is measured once that settles, and a stale result is never kept for later refusals", async () => {
-  const { spec, starts, release, reading, read } = heldMeasurement();
+  // The second read reports a different breakdown, so the notice shows which read produced it.
+  const { spec, starts, release, reading, read } = heldMeasurement({ Notion: 1_200_000 });
   const handle = await spec.launch(launchOptions(undefined, { prompt: "go" }));
   const query = starts[0]!;
   const events: SdkEvent[] = [];
@@ -1005,7 +1010,9 @@ test("a refusal that ends while an earlier one is being measured is measured onc
   await settled();
   const notices = events.filter((event) => event.kind === "context_notice");
   assert.equal(notices.length, 1, "the second refusal was measured after the first settled, and posted once");
-  assert.match(notices[0]!.kind === "context_notice" ? notices[0]!.notice?.message ?? "" : "", /claude\.ai Datadog, Vercel and claude\.ai Slack are the largest/);
+  const posted = notices[0]!.kind === "context_notice" ? notices[0]!.notice?.message ?? "" : "";
+  assert.match(posted, /Notion is the largest/, "the second read's breakdown: the first read was stale and dropped");
+  assert.doesNotMatch(posted, /Datadog/);
   await handle.stop();
 
   // A stale result is not kept either: after a turn that fits, a bare refusal is not explained
@@ -1044,11 +1051,33 @@ test("a turn that fits clears the figures an earlier refusal spelled out, so a l
   const done = events.filter((event) => event.kind === "turn_done");
   assert.equal(done.length, 3);
   assert.match(done[0]!.kind === "turn_done" ? done[0]!.failure?.message ?? "" : "", /1,080,117 tokens/);
-  assert.doesNotMatch(done[2]!.kind === "turn_done" ? done[2]!.failure?.message ?? "" : "", /1,080,117/, "the earlier request's figures are not this one's");
+  const third = done[2]!;
+  assert.ok(third.kind === "turn_done" && third.failure?.kind === "context_overflow", "the bare refusal is still an overflow");
+  assert.doesNotMatch(third.failure.message, /1,080,117/, "the earlier request's figures are not this one's");
   await handle.stop();
 });
 
 test("context wording in a provider's error is never taken for account usage exhaustion, whatever else it says", () => {
   assert.equal(isUsageExhaustion("This model's maximum context length is 200000 tokens; daily limit reached"), false);
   assert.equal(isUsageExhaustion("You've hit your weekly limit"), true, "usage wording alone still is");
+});
+
+test("a re-read queued behind a refusal never runs once a later turn has ended cleanly", async () => {
+  const { spec, starts, release, reading, read } = heldMeasurement({ Notion: 1_200_000 });
+  const handle = await spec.launch(launchOptions(undefined, { prompt: "go" }));
+  const query = starts[0]!;
+  const events: SdkEvent[] = [];
+  void (async () => { for await (const event of handle.events) events.push(event); })();
+  const refuse = (uuid: string) => query.emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", session_id: "conversation", result: "Prompt is too long", uuid });
+  refuse("first");
+  await reading;
+  // A second refusal queues a re-read; then a turn fits before the first read comes back.
+  refuse("second");
+  query.emit({ type: "result", subtype: "success", is_error: false, session_id: "conversation", result: "Done.", uuid: "fits" });
+  await settled();
+  release();
+  await read;
+  await settled();
+  assert.deepEqual(events.filter((event) => event.kind === "context_notice"), [], "no Did not fit for a session whose latest turn fit");
+  await handle.stop();
 });

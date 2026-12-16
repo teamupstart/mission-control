@@ -317,7 +317,7 @@ How it is measured depends on the harness:
 
 On a fresh start, the opening message the first request sends is part of it too, counted at
 three bytes a token; Claude Code holds it until the check passes, so a start refused for it never
-sends it. On a resume, the resumed conversation is part of the request. Claude Code's breakdown counts it
+sends it. On a resume, the resumed conversation is part of the request, and so is the continuation a restore of an interrupted turn sends next. Claude Code's breakdown counts it
 directly. For Codex and Gemini, and for Claude Code when it cannot report its breakdown, Mission Control reads the size of the conversation's last request
 from the harness's own transcript, which records the tokens it occupied. Whatever that request held
 beyond the fixed part it was sent with is the conversation, and today's request is that conversation

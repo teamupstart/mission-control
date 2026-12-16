@@ -2885,12 +2885,14 @@ The helper loads on demand and exits after ten idle minutes or at daemon shutdow
 A synthesis request has five seconds,
 including one retry after a helper crash. A resolving card can warm the helper
 when Voice can ask aloud using a neural voice. Speech travels over private IPC as
-16-bit mono PCM WAV. The daemon caches the last 32 text and voice pairs in memory.
+16-bit mono PCM WAV. The daemon caches the last 32 text, voice and speed combinations in memory.
 
 The daemon forks `dist/voice-speaker/synth.mjs` with the verified revision directory
 as its argument. A `{ id, type: "warm" }` message is acknowledged after model load.
-A `{ id, type: "synthesize", text, voice }` message names a catalog voice such as
-`supertonic-3/F4`. The reply carries the matching ID, WAV bytes and exact
+A `{ id, type: "synthesize", text, voice, speed }` message names a catalog voice such as
+`supertonic-3/F4`. The helper synthesizes Supertonic 3 at 1x and applies pitch-preserving
+time-stretching when `speed` differs from 1, so faster playback keeps every word without
+clipping or shifting pitch. The reply carries the matching ID, WAV bytes and exact
 `durationMs`, or `failed: true`.
 
 ## Spoken names

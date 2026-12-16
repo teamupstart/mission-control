@@ -479,13 +479,15 @@ export type VoiceHoldBlock = (typeof VOICE_HOLD_BLOCKS)[number];
 export const VOICE_RESEND_INSTRUCTION = "Say “send that to” and a name to resend it.";
 
 /**
- * What Recently heard says for a hold a change ended while the key was down, when the listener posted
- * the words it had heard: they are kept, so the notice points to the resend command, not to saying
- * them again. `speaker` is a spoken reply taking the speaker, `grant` any other change.
+ * What Recently heard says for a hold a change ended, when the listener posted the words it had heard:
+ * they are kept, so the notice points to the resend command, not to saying them again. `speaker` is a
+ * spoken reply taking the speaker while the key was down, `grant` any other change while it was down,
+ * and `released` a change after key-up, before the words could be delivered.
  */
 export const VOICE_HOLD_KEPT_TEXT = {
   grant: `Not sent: voice capture changed during this hold. ${VOICE_RESEND_INSTRUCTION}`,
   speaker: `Not sent: a spoken reply started during this hold. ${VOICE_RESEND_INSTRUCTION}`,
+  released: `Not sent: voice capture changed before this message could be delivered. ${VOICE_RESEND_INSTRUCTION}`,
 } as const;
 
 /**

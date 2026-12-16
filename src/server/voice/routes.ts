@@ -726,11 +726,12 @@ export function notSentDetail(reason: ListenerDropReason, captureSeconds?: numbe
 /**
  * The Recently heard sentence for a push-to-talk message the daemon refuses, given what withdrew its
  * hold's grant or revision (`withdrawnHoldCause`), if anything did. A hold withdrawn while the key was
- * down says what changed, a spoken reply or voice capture, and points to the resend command, since its
- * words are kept. One withdrawn after its release says capture changed before delivery.
+ * down says what changed, a spoken reply or voice capture; one withdrawn after its release says capture
+ * changed before delivery. Either way its words are kept, so it points to the resend command.
  */
 export function refusedHoldDetail(cause: { changed: string; whileHeld: boolean } | undefined): string {
-  if (!cause?.whileHeld) return NOT_SENT_DECLINED;
+  if (!cause) return NOT_SENT_DECLINED;
+  if (!cause.whileHeld) return VOICE_HOLD_KEPT_TEXT.released;
   return cause.changed.split(",").includes("speaker") ? VOICE_HOLD_KEPT_TEXT.speaker : VOICE_HOLD_KEPT_TEXT.grant;
 }
 
@@ -1134,6 +1135,15 @@ export function registerVoiceUtteranceRoutes(
       }
     }
     if (disposition.kind === "rejected") {
+      // A withdrawn daemon-directed hold the listener ended past a key-up the daemon has since learned
+      // (the shell's key-up report came late) is clipped and retried as a release is, so no word said
+      // after the key came up is kept.
+      const boundary = releaseUs === undefined ? voiceStateStore.withdrawnReleaseBoundary(submitted) : undefined;
+      if (boundary && (!Number.isSafeInteger(end) || end > boundary.at)) {
+        c.header(VOICE_RELEASE_REVISION_HEADER, boundary.revision);
+        c.header(VOICE_RELEASE_TIME_HEADER, String(boundary.at));
+        return c.json({ accepted: false });
+      }
       declined(corrected(), releaseUs, submitted, false, refusedHoldDetail(voiceStateStore.withdrawnHoldCause(submitted)));
     }
     if (disposition.kind !== "current" && disposition.kind !== "released") return c.json({ accepted: false });

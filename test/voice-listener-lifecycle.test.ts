@@ -673,6 +673,22 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.ok(!peer.diagnostics.join("\n").includes("completed hold"), "no transcript text in the log");
   });
 
+  it("an open direct hold is discarded, not ended and posted, when the daemon says stop listening", async t => {
+    const peer = await armedPipe(t, "partial-hold");
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "hold to hear speech");
+    // Muted or Voice off: the grant goes away and the daemon says to stop listening.
+    peer.armedPoll.setHeader("x-voice-stop-listening", "1");
+    peer.armedPoll.end(JSON.stringify({ revision: "muted", capture: false, inputDevice: "partial-hold", roster: [] }));
+    await peer.nextPoll("muted");
+    await until(() => peer.diagnostics.some(line => line.includes("event=hold-cancelled reason=directive-change")), "the open hold to be discarded");
+    peer.release(press);
+    await delay(300);
+    assert.deepEqual(peer.posted, [], "its words are not posted");
+    assert.ok(!peer.diagnostics.some(line => line.includes("event=hold-ended")), "the hold was not ended and kept");
+    assert.ok(peer.diagnostics.some(line => line.includes(`event=hold-cancelled reason=directive-change revision=${peer.grant}:${press}`)));
+  });
+
   it("a press while a reply plays waits for the reply to stop, then records the hold under that press", async t => {
     const peer = await armedPipe(t, "built-in", { speechInstance: crypto.randomUUID() });
     const id = crypto.randomUUID();

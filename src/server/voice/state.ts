@@ -1068,11 +1068,13 @@ export class VoiceStateStore {
 
   /**
    * What the listener keeps decoding and posting through a directive change: every release it may
-   * still deliver, and every withdrawn release whose post the daemon will refuse into Recently heard
-   * with its words, for as long as that post could arrive.
+   * still deliver, and every withdrawn hold whose key-up is known and whose post the daemon will refuse
+   * into Recently heard with its words, for as long as that post could arrive: a withdrawn release, or
+   * a daemon-directed revision replaced while held whose key came up before the listener polled.
    */
   listenerDrainingRevisions() {
-    const withdrawn = [...this.withdrawnHolds()].filter(([revision, record]) => record.released && !this.releases.has(revision));
+    const withdrawn = [...this.withdrawnHolds()].filter(([revision, record]) =>
+      record.releaseAt !== undefined && !this.releases.has(revision));
     return [...this.releases.keys(), ...withdrawn.map(([revision]) => revision)];
   }
 

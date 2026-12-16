@@ -510,7 +510,8 @@ the listener finishes decoding and posts it, and keeps sending its key-up in `x-
 and `x-voice-release-host-ms` when the listener polls for it, so a release withdrawn before that poll
 still ends its capture at key-up and none of the audio after it reaches the words, for as long as such a post could arrive (the hold limit
 plus the dictation wait), then refuses the post into a **Not sent** row: “Not sent:
-voice capture changed before this message could be delivered. Say it again.” The same key-up reaches the
+voice capture changed before this message could be delivered. Say “send that to” and a name to
+resend it.” The same key-up reaches the
 listener for a daemon-directed revision an input change replaced while the key was down, when the key
 comes up before the listener polls again: that poll carries the key-up for the replaced revision too. A mute or turning Voice
 off is a request to stop listening: those still discard a released hold that has not posted, including
@@ -4791,7 +4792,7 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   wait has expired, or by an older daemon) needs the speaker, so the microphone closes: a hold that
   heard speech ends there and posts its words (`event=hold-ended reason=speech-to-play`), and the
   daemon keeps them in a **Not sent** row that reads “Not sent: a spoken reply started during this
-  hold. Say it again.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message counts down in its
+  hold. Say “send that to” and a name to resend it.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message counts down in its
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
   it over would retire the hold's grant so the countdown could not prove Cancel was not said.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line

@@ -178,7 +178,9 @@ async function dispatchASession(dashboard: Page, daemon: DaemonHandle): Promise<
     .filter({ hasText: "finish without a Workflow" })
     .selectOption("__none");
   await dialog.getByRole("button", { name: "Dispatch now" }).click();
-  await expect(dialog).toBeHidden();
+  // Dispatch closes once the task exists, which waits on its worktree: under a loaded parallel
+  // run that took longer than the default 20 seconds, so it gets the budget other launch waits do.
+  await expect(dialog).toBeHidden({ timeout: 60_000 });
   await expect(
     dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").filter({ hasText: "Check the Linter Config" }),
   ).toBeVisible();

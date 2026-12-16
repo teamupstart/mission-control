@@ -13,7 +13,9 @@ import {
 } from "@shared/backlog.ts";
 import { workflowRunIsOpen } from "@shared/workflow.ts";
 import { PRIORITY_LABELS, TASK_PRIORITIES } from "@shared/task.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { api } from "../../lib/api.ts";
+import { useFeatureFlag } from "../../useFeatureFlag.ts";
 // The words and the tone rule for a blocked item, shared with the Line's Backlog drawer so
 // the board and the drawer cannot describe one task two ways.
 import {
@@ -30,6 +32,7 @@ import type { ColumnWidth } from "../../lib/column-width.ts";
 import { relativeTime, stateDisplay } from "../../lib/format.ts";
 import { boxFrom, boxesOverlap, rangeBetween, toggled } from "../../lib/backlog-selection.ts";
 import { BacklogBulkEditModal } from "../BacklogBulkEditModal.tsx";
+import { BacklogDeleteModal } from "../BacklogDeleteModal.tsx";
 import {
   CollapsedColumnStrip,
   ColumnWidthControl,
@@ -178,6 +181,9 @@ export function BacklogColumn({
 }): React.JSX.Element {
   const nextUp = nextUpTaskId(allTasks, plan);
   const index = backlogIndex(allTasks, plan);
+  const closeSourceOnDelete = useFeatureFlag(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
+  const [recoverTaskId, setRecoverTaskId] = useState<string | null>(null);
+  const recoverTask = recoverTaskId ? allTasks.find((t) => t.id === recoverTaskId) ?? null : null;
   /**
    * Search and filters only HIDE cards (see lib/backlog-filter.ts). Everything below that
    * draws, selects, or anchors a move reads `shown`, so a hidden card can be neither aimed at
@@ -545,6 +551,11 @@ export function BacklogColumn({
                 scheduleNameById={scheduleNameById}
                 notice={backlogTaskNotice(t, backlogTrust)}
                 onManageTrust={onManageTrust}
+                onRecoverSourceClose={
+                  (closeSourceOnDelete || Boolean(t.sourceClose)) && t.source
+                    ? () => setRecoverTaskId(t.id)
+                    : undefined
+                }
                 highlight={filtering.filter.query}
               />
               {i === shown.length - 1 && (
@@ -570,6 +581,9 @@ export function BacklogColumn({
             <>
               <span className="bl-selbar-n">
                 Delete {selectedTasks.length} {selectedTasks.length === 1 ? "task" : "tasks"}?
+                {closeSourceOnDelete && selectedTasks.some((t) => t.source !== null)
+                  ? " Linked source items stay open."
+                  : ""}
               </span>
               <Tooltip label="Delete the selected tasks from the backlog for good">
                 <button
@@ -632,6 +646,13 @@ export function BacklogColumn({
           sessions={sessions}
           workflowSummaries={workflowSummaries}
           onClose={() => setBulkIds(null)}
+        />
+      )}
+      {recoverTask && (
+        <BacklogDeleteModal
+          task={recoverTask}
+          onDeleted={() => setRecoverTaskId(null)}
+          onClose={() => setRecoverTaskId(null)}
         />
       )}
       {/* Only once there IS a plan: before autopilot has ever run, this line would be
@@ -735,6 +756,7 @@ function BacklogCard({
   scheduleNameById,
   notice,
   onManageTrust,
+  onRecoverSourceClose,
   selected,
   onSelect,
   cardRef,
@@ -772,6 +794,7 @@ function BacklogCard({
   scheduleNameById?: ReadonlyMap<string, string>;
   notice: BacklogTaskNoticeView | null;
   onManageTrust?: () => void;
+  onRecoverSourceClose?: () => void;
   /** Whether this card is in the column's selection. */
   selected: boolean;
   /** A modifier click or a checkbox press: toggle this card, or take the range to it. */
@@ -1143,6 +1166,7 @@ function BacklogCard({
         notice={notice}
         className="bl-recovery"
         onManageTrust={onManageTrust}
+        onRecoverSourceClose={onRecoverSourceClose}
       />
       {/* Put back here by a dispatch that failed while provisioning: the reason is the notice
           above, and these are the ways to act on it. */}

@@ -20,6 +20,7 @@ interface Target extends Speaker {
   listener: string;
   generation: string;
   guidance: string;
+  mode: VoiceConversation["mode"];
 }
 
 export type PlaybackObservation = {
@@ -98,9 +99,9 @@ export class VoiceConversationCoordinator {
   get epoch() { return this.generation; }
   identity = (id: string) => this.ports.registry.operatorReplyIdentity(id);
 
-  projection(unavailable: string | null): VoiceConversation {
+  projection(unavailable: string | null, mode: VoiceConversation["mode"] = "push-to-talk"): VoiceConversation {
     const target = this.target;
-    return { generation: this.generation, mode: "push-to-talk", status: target ? "connected" : "idle",
+    return { generation: this.generation, mode, status: target ? "connected" : "idle",
       target: target ? { sessionId: target.sessionId, name: target.name } : null, unavailable };
   }
 
@@ -114,7 +115,9 @@ export class VoiceConversationCoordinator {
   }
 
   private valid(target: Readonly<Target>): boolean {
-    if (this.target !== target || this.ports.listener() !== target.listener || this.ports.state().conversation?.unavailable !== null) return false;
+    const call = this.ports.state().conversation;
+    if (this.target !== target || this.ports.listener() !== target.listener || call?.unavailable !== null ||
+        call.mode !== target.mode) return false;
     const live = this.resolve(target.sessionId);
     return live?.identity === target.identity && live.speaker.sourceKey === target.sourceKey &&
       live.speaker.voiceId === target.voiceId && !speakerStore.muted(target.sourceKey) && !this.ports.unavailable(target.voiceId);
@@ -182,7 +185,7 @@ export class VoiceConversationCoordinator {
     if (this.target?.sessionId === sessionId && this.valid(this.target)) return null;
     const sign = state.roster.find(entry => entry.sessionId === sessionId)?.name;
     const name = (sign || speaker.name || "Session").slice(0, 64);
-    const target = Object.freeze({ ...speaker, name, sessionId, identity, listener, generation: randomUUID(),
+    const target = Object.freeze({ ...speaker, name, sessionId, identity, listener, mode: state.conversation.mode, generation: randomUUID(),
       guidance: conversationGuidance(this.ports.operatorName()) });
     this.transition(target);
     const who = speechSafeTopic(sign, 4);
@@ -371,8 +374,8 @@ export class VoiceConversationCoordinator {
       (!cue || cue.valid()) && (!current || current(handoff));
     if (!valid()) return false;
     const generation = target.generation;
-    const report = (jobId: string, outcome: PlaybackObservation["outcome"]) => {
-      const event = { generation, eventKey, jobId, atUs: this.ports.hostNowUs(), outcome };
+    const report = (jobId: string, outcome: PlaybackObservation["outcome"], atUs = this.ports.hostNowUs()) => {
+      const event = { generation, eventKey, jobId, atUs, outcome };
       for (const listener of this.observers) listener(event);
     };
     let jobId = "";
@@ -386,16 +389,16 @@ export class VoiceConversationCoordinator {
         cue?.handedOff?.();
         filing?.handedOff("takeaway");
       },
-      playbackStarted: id => {
+      playbackStarted: (id, atUs) => {
         started = true;
-        report(id, "started");
+        report(id, "started", atUs);
       },
-      settled: outcome => {
+      settled: (outcome, atUs) => {
         // Preparation can settle inside open(). Finish recording admission first.
         if (unplayed) queueMicrotask(unplayed);
         cue?.settled?.();
         filing?.settled(outcome);
-        report(jobId, outcome);
+        report(jobId, outcome, atUs);
       },
     });
     jobId = job?.id ?? "";

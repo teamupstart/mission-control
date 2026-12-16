@@ -53,6 +53,12 @@ export interface PiAssistantSummary {
   stopReason: string | null;
   /** Present only on a turn that failed. Never a credential value - see `redact`. */
   errorMessage: string | null;
+  /**
+   * The provider refused the request as larger than the model's context window, by pi-ai's own
+   * detector (`isContextOverflow`), read on the vendor message before `errorMessage` is redacted.
+   * Pi compacts and retries once on its own first, so this is the refusal that outlasted that.
+   */
+  contextOverflow?: boolean;
 }
 
 /**

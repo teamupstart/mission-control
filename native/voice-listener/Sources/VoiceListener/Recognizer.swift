@@ -387,7 +387,7 @@ struct Recognizer {
 
     /// The speech helper emits a fixed 44-byte mono PCM16 header. Keep the
     /// leading silence in the samples so times stay relative to player start.
-    func playbackWords(_ wav: Data, recovery: Bool, alignment: inout PlaybackAlignment) async throws -> [PlaybackWord] {
+    static func playbackReference(_ wav: Data) throws -> [Float] {
         let (samples, rate) = try wav.withUnsafeBytes { bytes -> ([Float], Double) in
             guard bytes.count >= 44 else { throw CaptureError.format }
             let rate = bytes.loadUnaligned(fromByteOffset: 24, as: UInt32.self)
@@ -401,7 +401,11 @@ struct Recognizer {
             }
             return (pcm, Double(rate))
         }
-        let mono = try AudioConverter().resample(samples, from: rate)
+        return try AudioConverter().resample(samples, from: rate)
+    }
+
+    func playbackWords(_ wav: Data, recovery: Bool, alignment: inout PlaybackAlignment) async throws -> [PlaybackWord] {
+        let mono = try Self.playbackReference(wav)
         // Give the decoders extra right context on the second pass without
         // moving any onset or changing the WAV sent to the player.
         let input = recovery ? mono + Array(repeating: Float.zero, count: 3200) : mono

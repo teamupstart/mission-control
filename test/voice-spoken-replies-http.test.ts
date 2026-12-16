@@ -6,6 +6,7 @@ import test, { type TestContext } from "node:test";
 import { Hono } from "hono";
 import { applyFeatureFlagIntent, cards, home, inboxAnnouncer, listenerId, name, registry, reports, reviews, sdk,
   token, voiceStateStore } from "./helpers/voice-http.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { TaskManager } from "./helpers/task-manager-fixture.ts";
 import { buildApp } from "../src/server/routes.ts";
 import { PendingTurnManager } from "../src/server/pending-turns.ts";
@@ -15,6 +16,8 @@ import { bindWrittenReply, stageWrittenReply } from "../src/server/voice/direct-
 import { admitWrittenAnswer } from "../src/server/voice/direct-answer-playback.ts";
 import { toMessage } from "../src/server/harness/claude/transcript.ts";
 import { parseWrittenReply } from "../src/shared/voice-direct-answers.ts";
+import { voiceChoiceProviders } from "../src/server/voice/choice-providers.ts";
+import { SpeechHolds } from "../src/server/voice/speech-holds.ts";
 import { speechModelManager } from "../src/server/voice/models.ts";
 import { NeuralSynthesizer } from "../src/server/voice/synthesizer.ts";
 import { VOICE_TURN_PREFIX } from "../src/shared/voice-delivery.ts";
@@ -35,8 +38,8 @@ import { getVoiceConfig, setVoiceConfig } from "../src/server/voice/config.ts";
 import { featureEnabled } from "../src/server/feature-flags/index.ts";
 import { VOICE_CAPTURE_END_HEADER, VOICE_CAPTURE_START_HEADER, VOICE_CONVERSATION_FLAG, VOICE_FLAG, VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VOICE_SPEECH_START_HEADER, VoiceShellReportSchema } from "../src/shared/voice.ts";
-import { VOICE_INSTANCE_HEADER } from "../src/shared/voice-speech.ts";
-import { VoiceUtteranceSchema } from "../src/shared/voice-routing.ts";
+import { VOICE_INSTANCE_HEADER, VOICE_SPEECH_START_LIMIT_MS } from "../src/shared/voice-speech.ts";
+import { type VoiceCard, VoiceUtteranceSchema } from "../src/shared/voice-routing.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, SPEAKER_VOICE_IDS, VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import { VOICE_SPEECH_NEURAL_VOICES } from "../src/shared/voice-models.ts";
 
@@ -48,6 +51,7 @@ const flush = async () => { for (let i = 0; i < 10; i++) await new Promise(resol
 function rig(t: TestContext) {
   const synthesized: Array<{ text: string; voice: string }> = [];
   const unavailableVoices = new Set<string>();
+  const synthesisDelays = new Map<string, Promise<void>>();
   const store = new VoiceStateStore({
     now: () => performance.now(), enabled: featureEnabled, config: getVoiceConfig, announcementClaims,
     speechDirectory: join(home, "spoken-replies-" + randomUUID(), "voice"),
@@ -57,6 +61,8 @@ function rig(t: TestContext) {
         .map(({ id, name, detail }) => ({ id, name, detail })),
       synthesizer: { warm() {}, stop() {}, synthesize: async (text, voice) => {
         synthesized.push({ text, voice: voice.id });
+        const delay = synthesisDelays.get(text);
+        if (delay) await delay;
         return { durationMs: 40, wav: new Uint8Array([82, 73, 70, 70]) };
       } },
     },
@@ -68,7 +74,7 @@ function rig(t: TestContext) {
     enabled: featureEnabled, config: getVoiceConfig, now: Date.now });
   inboxAnnouncer.current = announcer;
   t.after(() => { inboxAnnouncer.current = null; store.reset(); });
-  return { store, server, synthesized, unavailableVoices, ...supervisedPlayer(server, randomUUID()) };
+  return { store, server, synthesized, unavailableVoices, synthesisDelays, ...supervisedPlayer(server, randomUUID()) };
 }
 
 function supervisedPlayer(server: Hono, listener: string) {
@@ -351,7 +357,7 @@ async function conversationRig(t: TestContext, submit: ConversationPorts["submit
     setVoiceConfig({ listeningMode: "always-on" });
   });
   setVoiceConfig({ listeningMode: "push-to-talk", muted: false, speech: { playback: true } });
-  const { server, store, player, synthesized, headers, unavailableVoices } = rig(t);
+  const { server, store, player, synthesized, headers, unavailableVoices, synthesisDelays } = rig(t);
   store.useRoster(() => [finch]);
   store.connectConversation({ registry, operatorName: () => "Avery", retract() {}, submit });
   await player.start();
@@ -381,7 +387,7 @@ async function conversationRig(t: TestContext, submit: ConversationPorts["submit
     return speak.id;
   };
 
-  return { server, store, player, synthesized, sessionId, sourceKey, put, conversation, start, headers, registerShortcut, unavailableVoices, playNext };
+  return { server, store, player, synthesized, sessionId, sourceKey, put, conversation, start, headers, registerShortcut, unavailableVoices, synthesisDelays, playNext };
 }
 
 for (const [label, setting] of [
@@ -409,7 +415,7 @@ for (const [label, setting] of [
     assert.notEqual(call.epoch, connected.generation);
     const retired = call.epoch;
     if (setting === "listeningMode") {
-      assert.equal(conversation().unavailable, "Choose Push-to-talk in Voice settings.");
+      assert.match(conversation().unavailable!, /Choose Push-to-talk in Voice settings/);
       assert.equal(conversation().target, null);
       assert.equal(conversation().status, "idle");
     }
@@ -622,7 +628,7 @@ async function releaseHold(t: TestContext, store: VoiceStateStore, server: Hono,
   return { press, utterance, result: await response.json() };
 }
 
-async function routedConversation(t: TestContext) {
+async function routedConversation(t: TestContext, automatic = false) {
   const submitted: ConversationTurn[] = [];
   const fixture = await conversationRig(t, (turn, queued) => {
     submitted.push(turn);
@@ -631,16 +637,736 @@ async function routedConversation(t: TestContext) {
   });
   const server = new Hono();
   const dictated: string[] = [];
+  const notices: VoiceCard[] = [];
   const router = registerVoiceUtteranceRoutes(server, { deliver: async () => assert.fail("Unexpected ordinary delivery") },
-    () => {}, undefined, {
+    card => notices.push(card), undefined, {
       pending: () => [], forSession: () => [], resolve: async () => false,
       publish() {}, removeCompanion() {}, open() {}, confirmFocus() {},
       dictate: (_window, _target, text) => dictated.push(text),
     }, undefined, fixture.store);
   t.after(() => router.reset());
+  if (automatic) {
+    setVoiceConfig({ listeningMode: "always-on", inputDevice: "built-in" });
+    const hello = await fixture.server.request("/voice/listener/hello", { method: "POST", headers: fixture.headers,
+      body: JSON.stringify({ version: VOICE_LISTENER_PROTOCOL_VERSION, backend: "fluidaudio", devices: [],
+        configurableCapture: true, reportsSpeechOnset: true, modelLoaded: true, microphone: "granted",
+        interruption: { method: "near-end-v1", inputDevice: "built-in", route: randomUUID() },
+        speech: { audio: true, audioParts: true, systemVoices: [] } }) });
+    assert.equal(hello.status, 200);
+  }
   await fixture.start();
-  return { ...fixture, server, submitted, router, dictated };
+  return { ...fixture, server, speechServer: fixture.server, submitted, router, dictated, notices };
 }
+
+async function automaticPlayback(t: TestContext, onsetDelayUs = 40_000, multipart = false, secondPart?: Promise<void>) {
+  const fixture = await routedConversation(t, true);
+  const { player, store, speechServer, headers, server } = fixture;
+  let now = Math.ceil(store.hostNowUs() / 1000) * 1000 + 10_000;
+  t.mock.method(store, "hostNowUs", () => now);
+  await flush();
+  let directive = await player.poll();
+  const partStarts: Array<number | undefined> = [];
+  if (multipart) {
+    if (secondPart) fixture.synthesisDelays.set("The build passed.", secondPart);
+    const greeting = directive.speak.id;
+    assert.equal((await player.audio(greeting)).status, 200);
+    assert.equal((await player.event(greeting, "started")).status, 200);
+    assert.equal((await player.event(greeting, "ended")).status, 200);
+    assert.ok(store.speech.open("announcement", "", null, {
+      eventKey: randomUUID(), priority: "interactive", kind: "reply", speaker: fixture.sourceKey,
+      voice: { engine: "neural", id: SPEAKER_VOICE_IDS[0]! }, conversation: directive.conversation.generation,
+      valid: () => true, render: () => "Here is the answer. The build passed.", budget: () => "detailed",
+      playbackStarted: (_, time) => partStarts.push(time),
+    }));
+    await flush();
+    directive = await player.poll();
+    if (!directive.speak) directive = await player.poll(directive.revision);
+    assert.equal(directive.speak.last, false);
+  }
+  const { job, part, grant } = directive.conversation.overlap;
+  const generation = directive.conversation.generation;
+  const playback = { generation, part, grant, startedUs: now };
+  const other = { ...headers, "x-voice-listener-id": randomUUID() };
+  const path = "/voice/speech/jobs/" + job;
+  const report = (body: unknown, owner = headers) => speechServer.request(path + "/events",
+    { method: "POST", headers: owner, body: JSON.stringify(body) });
+  const onsetUs = now + onsetDelayUs;
+  const capturedAt = Date.now();
+  const upload = async (startUs = playback.startedUs, endMs?: number, ageUs?: number) => {
+    now = endMs !== undefined && ageUs !== undefined ? endMs * 1000 + ageUs : now + 1_000_000;
+    const response = await server.request("/voice/utterances?revision=" + grant, { method: "POST",
+      headers: { ...headers, [VOICE_CAPTURE_START_HEADER]: String(startUs),
+        [VOICE_SPEECH_START_HEADER]: String(onsetUs), [VOICE_CAPTURE_END_HEADER]: String(endMs ?? Math.floor(now / 1000)) },
+      body: JSON.stringify({ id: randomUUID(), text: "First word intact.", backend: "fluidaudio", capturedAt }) });
+    assert.equal(response.status, 200);
+    return (await response.json()).accepted;
+  };
+  return { ...fixture, other, path, job, report, playback, onsetUs, upload, partStarts, advance: (us: number) => now += us };
+}
+
+test("Always-on overlap rejects another listener with the same player instance and cannot arm its turn", async t => {
+  const { other, speechServer, path, job, report, playback, onsetUs, advance, player, upload, submitted } = await automaticPlayback(t);
+  assert.equal((await speechServer.request("/voice/listener/directive", { headers: other })).status, 409);
+  assert.equal((await speechServer.request(path + "/audio", { headers: other })).status, 404);
+  assert.equal((await player.audio(job)).status, 200);
+  const start = { type: "started", playback };
+  assert.equal((await report(start, other)).status, 409);
+  assert.equal((await report(start)).status, 200);
+  const interruption = { ...playback, onsetUs, stoppedUs: advance(160_000) };
+  // The holder can still report silence. It cannot grant a different microphone an onset.
+  await report({ type: "ended", outcome: "stopped", interruption }, other);
+  assert.notEqual((await player.poll()).captureRevision, playback.grant);
+  assert.equal(await upload(), false);
+  assert.equal(submitted.length, 0);
+});
+
+test("Always-on holds the grant during silent synthesis and carries buffered speech into part two", async t => {
+  const ready = deferred();
+  t.after(() => ready.resolve());
+  const { job, player, playback, report, advance, onsetUs, upload, submitted, store, other, speechServer } =
+    await automaticPlayback(t, 40_000, true, ready.promise);
+  assert.equal((await player.audio(job)).status, 200);
+  assert.equal((await report({ type: "started", playback })).status, 200);
+  const finished = { ...playback, finishedUs: advance(80_000) };
+  assert.equal((await report({ type: "part-ended", part: 1, finished })).status, 200);
+  const gap = await player.poll();
+  assert.equal(store.speech.held, true);
+  assert.equal(gap.capture, false);
+  assert.equal(gap.speak, null);
+  assert.deepEqual(gap.conversation, { generation: playback.generation, overlap: { job, grant: playback.grant, part: 1 } });
+  assert.equal((await speechServer.request("/voice/listener/directive", { headers: other })).status, 409);
+  ready.resolve();
+  await flush();
+  const next = await player.poll(gap.revision);
+  assert.deepEqual(next.conversation.overlap, { job, grant: playback.grant, part: 2 });
+  assert.equal(next.speak.part, 2);
+  assert.equal((await player.audio(job)).status, 200);
+  const second = { ...playback, part: 2, startedUs: advance(40_000) };
+  assert.equal((await report({ type: "started", playback: second })).status, 200);
+  const interruption = { ...second, onsetUs, stoppedUs: advance(100_000) };
+  assert.equal((await report({ type: "ended", outcome: "stopped", interruption })).status, 200);
+  assert.equal((await player.poll()).captureRevision, playback.grant);
+  assert.equal(await upload(), true);
+  assert.equal(await upload(), false);
+  assert.deepEqual(submitted.map(turn => [turn.onsetUs, turn.interruptedJob]), [[onsetUs, job]]);
+});
+
+for (const [reason, accepted] of [["same grant", true], ["before grant", false], ["no fetch", false],
+  ["stop too late", false], ["before first start acknowledgment", true]] as const) {
+  test("Always-on speech during first fetch retains only verified opening audio: " + reason, async t => {
+    const { job, player, playback, report, advance, onsetUs, upload, submitted } = await automaticPlayback(t);
+    if (reason !== "no fetch") assert.equal((await player.audio(job)).status, 200);
+    const audible = { ...playback, startedUs: advance(200_000) };
+    if (reason !== "before first start acknowledgment") {
+      assert.equal((await report({ type: "started", playback: audible })).status, reason === "no fetch" ? 409 : 200);
+    }
+    const interruption = { ...audible, onsetUs, stoppedUs: advance(reason === "stop too late" ? 340_001 : 120_000) };
+    assert.equal((await report({ type: "ended", outcome: "stopped", interruption })).status, 200);
+    const resumed = await player.poll();
+    if (accepted) assert.equal(resumed.captureRevision, playback.grant);
+    assert.equal(await upload(playback.startedUs - (reason === "before grant" ? 1 : 0)), accepted);
+    assert.equal(await upload(), false);
+    assert.deepEqual(submitted.map(turn => [turn.onsetUs, turn.interruptedJob, turn.utterance.text]),
+      accepted ? [[onsetUs, job, "First word intact."]] : []);
+  });
+}
+
+for (const outcome of ["stopped", "finished"] as const) {
+  for (const started of [true, false]) {
+    test(`Always-on retries a ${outcome} receipt after hold release fails (start acknowledged: ${started})`, async t => {
+      const { job, player, report, playback, onsetUs, advance, upload, submitted, store, headers, server, speechServer } = await automaticPlayback(t);
+      assert.equal((await player.audio(job)).status, 200);
+      if (started) assert.equal((await report({ type: "started", playback })).status, 200);
+      const time = advance(180_000);
+      const receipt = outcome === "stopped"
+        ? { type: "ended", outcome, interruption: { ...playback, onsetUs, stoppedUs: time } }
+        : { type: "ended", outcome, finished: { ...playback, finishedUs: time } };
+      t.mock.method(SpeechHolds.prototype, "save", () => false, { times: 1 });
+      assert.equal((await report(receipt)).status, 503);
+      assert.equal(store.speech.live?.state, "stopping");
+      const stop = await player.poll();
+      assert.deepEqual(stop.speak, { id: job, stop: true });
+      // A poll can acknowledge the stop while the durable hold is still being retried.
+      // A different form stream returns the directive without waiting for a change.
+      const query = new URLSearchParams({ revision: stop.revision, formStream: "previous" });
+      const ack = await speechServer.request("/voice/listener/directive?" + query, { headers });
+      assert.equal(ack.status, 200);
+      assert.deepEqual((await ack.json()).speak, stop.speak);
+      assert.equal((await player.audio(job)).status, 404);
+      assert.equal((await report({ type: "started", playback })).status, 409);
+      assert.equal((await report({ type: "part-ended", part: 1, finished: { ...playback, finishedUs: time } })).status, 409);
+      assert.equal((await report(receipt)).status, 200);
+      assert.equal((await player.poll()).captureRevision, playback.grant);
+      const start = await server.request("/voice/listener/speech?revision=" + playback.grant, { method: "POST", headers,
+        body: JSON.stringify({ phase: "start", speechStartUs: onsetUs }) });
+      assert.deepEqual(await start.json(), { accepted: outcome === "finished" });
+      assert.equal(await upload(), true);
+      assert.equal(await upload(), false);
+      assert.deepEqual(submitted.map(turn => [turn.onsetUs, turn.interruptedJob]), [[onsetUs, outcome === "stopped" ? job : undefined]]);
+    });
+  }
+}
+
+test("Always-on recovers a fetched start from the stop receipt before acknowledgment and delivers once", async t => {
+  const { job, player, report, playback, onsetUs, advance, upload, submitted, store } = await automaticPlayback(t);
+  const events: Array<[string, number]> = [];
+  const unsubscribe = store.conversation!.observe(event => {
+    if (event.jobId === job) events.push([event.outcome, event.atUs]);
+  });
+  t.after(() => { unsubscribe(); });
+  assert.equal((await player.audio(job)).status, 200);
+  const interruption = { ...playback, onsetUs, stoppedUs: advance(180_000) };
+  assert.equal((await report({ type: "ended", outcome: "stopped", interruption })).status, 200);
+  assert.equal((await report({ type: "started", playback })).status, 409);
+  assert.deepEqual(events, [["started", playback.startedUs], ["stopped", interruption.stoppedUs]]);
+  assert.equal((await player.poll()).captureRevision, playback.grant);
+  assert.equal(await upload(), true);
+  assert.equal(await upload(), false);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]?.onsetUs, onsetUs);
+  assert.equal(submitted[0]?.interruptedJob, job);
+});
+
+for (const outcome of ["stopped", "finished"] as const) {
+  const badTiming = outcome === "stopped" ? "late stop" : "finish before start";
+  for (const reason of ["no fetch", "start before fetch", "wrong owner", "wrong generation", "wrong grant", "wrong part", "late receipt", badTiming]) {
+    test(`Always-on rejects an unacknowledged start for a ${outcome} receipt (${reason})`, async t => {
+      const { job, player, report, playback, onsetUs, advance, upload, submitted, other, headers } = await automaticPlayback(t);
+      if (reason === "start before fetch") advance(1);
+      if (reason !== "no fetch") assert.equal((await player.audio(job)).status, 200);
+      const physical = { ...playback };
+      if (reason === "wrong generation") physical.generation = randomUUID();
+      if (reason === "wrong grant") physical.grant = randomUUID();
+      if (reason === "wrong part") physical.part = 2;
+      const endedUs = reason === "finish before start" ? playback.startedUs - 1 : advance(reason === "late stop" ? 540_001 : 180_000);
+      if (reason === "late receipt") advance(2_000_001);
+      const receipt = outcome === "finished" ? { finished: { ...physical, finishedUs: endedUs } }
+        : { interruption: { ...physical, onsetUs, stoppedUs: endedUs } };
+      await report({ type: "ended", outcome, ...receipt }, reason === "wrong owner" ? other : headers);
+      assert.notEqual((await player.poll()).captureRevision, playback.grant);
+      assert.equal(await upload(), false);
+      assert.equal(submitted.length, 0);
+    });
+  }
+}
+
+for (const timing of ["after start acknowledgment", "before start acknowledgment", "before final part acknowledgment",
+  "when local endpointing finishes before capture resumes"] as const) {
+  test("Always-on natural completion preserves one overlapping turn " + timing, async t => {
+    const multipart = timing === "before final part acknowledgment";
+    const { headers, job, player, report, playback, onsetUs, advance, server, upload, submitted, store } =
+      await automaticPlayback(t, 40_000, multipart);
+    const events: Array<[string, number]> = [];
+    const unsubscribe = store.conversation!.observe(event => {
+      if (event.jobId === job) events.push([event.outcome, event.atUs]);
+    });
+    t.after(() => { unsubscribe(); });
+    assert.equal((await player.audio(job)).status, 200);
+    if (timing !== "before start acknowledgment") assert.equal((await report({ type: "started", playback })).status, 200);
+    let last = playback;
+    if (multipart) {
+      const first = { ...playback, finishedUs: advance(80_000) };
+      assert.equal((await report({ type: "ended", outcome: "finished", finished: first })).status, 409);
+      assert.equal((await report({ type: "part-ended", part: 1 })).status, 200);
+      assert.deepEqual((await player.poll()).conversation.overlap, { job, grant: playback.grant, part: 2 });
+      assert.equal((await player.audio(job)).status, 200);
+      last = { ...playback, part: 2, startedUs: advance(20_000) };
+      assert.equal((await report({ type: "ended", outcome: "finished", finished: first })).status, 409);
+      assert.equal(store.speech.held, true);
+      assert.deepEqual((await player.poll()).conversation.overlap, { job, grant: playback.grant, part: 2 });
+    }
+    const finished = { ...last, finishedUs: advance(80_000) };
+    advance(250_000);
+    assert.equal((await report({ type: "ended", outcome: "finished", finished })).status, 200);
+    assert.equal((await report({ type: "started", playback: last })).status, 409);
+    // A clear turn has already closed at the tap before the capture directive arrives.
+    const endMs = timing === "when local endpointing finishes before capture resumes" ? advance(950_000) / 1000 : undefined;
+    if (endMs !== undefined) advance(100_000);
+    // The fixture's multipart producer has no playback observer.
+    if (!multipart) assert.deepEqual(events, [["started", playback.startedUs], ["finished", finished.finishedUs]]);
+    assert.equal((await player.poll()).captureRevision, playback.grant);
+    const start = () => server.request("/voice/listener/speech?revision=" + playback.grant, { method: "POST", headers,
+      body: JSON.stringify({ phase: "start", speechStartUs: onsetUs }) });
+    assert.deepEqual(await (await start()).json(), { accepted: true });
+    assert.deepEqual(await (await start()).json(), { accepted: false });
+    assert.equal(await upload(playback.startedUs, endMs), true);
+    assert.equal(await upload(playback.startedUs, endMs), false);
+    assert.equal(submitted.length, 1);
+    const [turn] = submitted;
+    assert.ok(turn);
+    assert.equal(turn.onsetUs, onsetUs);
+    assert.equal(turn.generation, playback.generation);
+    assert.equal(turn.interruptedJob, undefined);
+    assert.equal(turn.utterance.text, "First word intact.");
+  });
+}
+
+test("Always-on retains speech starting 600 ms after natural completion before a 900 ms grant handoff", async t => {
+  const { headers, job, player, report, playback, onsetUs, advance, server, upload, submitted } =
+    await automaticPlayback(t, 680_000);
+  assert.equal((await player.audio(job)).status, 200);
+  assert.equal((await report({ type: "started", playback })).status, 200);
+  const finished = { ...playback, finishedUs: advance(80_000) };
+  assert.equal(onsetUs - finished.finishedUs, 600_000);
+  advance(900_000);
+  assert.equal((await report({ type: "ended", outcome: "finished", finished })).status, 200);
+  assert.equal((await player.poll()).captureRevision, playback.grant);
+  const start = () => server.request("/voice/listener/speech?revision=" + playback.grant, { method: "POST", headers,
+    body: JSON.stringify({ phase: "start", speechStartUs: onsetUs }) });
+  assert.deepEqual(await (await start()).json(), { accepted: true });
+  assert.deepEqual(await (await start()).json(), { accepted: false });
+  assert.equal(await upload(onsetUs - 400_000), true);
+  assert.equal(await upload(onsetUs - 400_000), false);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]?.onsetUs, onsetUs);
+  assert.equal(submitted[0]?.interruptedJob, undefined);
+  assert.equal(submitted[0]?.utterance.text, "First word intact.");
+});
+
+test("Always-on preserves the interrupted turn when a second onset precedes the resumed grant", async t => {
+  const { headers, job, player, report, playback, onsetUs, advance, server, upload, submitted } = await automaticPlayback(t);
+  assert.equal((await player.audio(job)).status, 200);
+  assert.equal((await report({ type: "started", playback })).status, 200);
+  const interruption = { ...playback, onsetUs, stoppedUs: advance(180_000) };
+  const firstEndMs = advance(1_080_000) / 1000;
+  const second = advance(140_000);
+  advance(160_000);
+  assert.equal((await report({ type: "ended", outcome: "stopped", interruption })).status, 200);
+  assert.equal((await player.poll()).captureRevision, playback.grant);
+  const start = () => server.request("/voice/listener/speech?revision=" + playback.grant, { method: "POST", headers,
+    body: JSON.stringify({ phase: "start", speechStartUs: second }) });
+  assert.deepEqual(await (await start()).json(), { accepted: true });
+  assert.equal(await upload(playback.startedUs, firstEndMs), true);
+  assert.equal(await upload(playback.startedUs, firstEndMs), false);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]?.interruptedJob, job);
+  assert.equal(submitted[0]?.onsetUs, onsetUs);
+  const send = () => server.request("/voice/utterances?revision=" + playback.grant, { method: "POST",
+    headers: { ...headers, [VOICE_CAPTURE_START_HEADER]: String(second - 100_000),
+      [VOICE_SPEECH_START_HEADER]: String(second), [VOICE_CAPTURE_END_HEADER]: String((second + 1_200_000) / 1000) },
+    body: JSON.stringify({ id: randomUUID(), text: "Second turn.", backend: "fluidaudio", capturedAt: Date.now() }) });
+  assert.equal((await (await send()).json()).accepted, true);
+  assert.equal((await (await send()).json()).accepted, false);
+  assert.deepEqual(submitted.map(turn => [turn.onsetUs, turn.interruptedJob]), [[onsetUs, job], [second, undefined]]);
+});
+
+test("Always-on refuses an unfetched or stale non-final part receipt without advancing", async t => {
+  const { job, player, report, playback, advance, partStarts } = await automaticPlayback(t, 40_000, true);
+  const finished = { ...playback, finishedUs: advance(80_000) };
+  const receipt = { type: "part-ended", part: 1, finished };
+  assert.equal((await report(receipt)).status, 409);
+  assert.equal((await player.audio(job)).status, 200);
+  assert.equal((await report(receipt)).status, 409, "physical start predates fetch");
+  finished.startedUs = finished.finishedUs;
+  finished.finishedUs = advance(80_000);
+  advance(2_000_001);
+  assert.equal((await report(receipt)).status, 409);
+  assert.equal((await player.poll()).speak.part, 1);
+  assert.deepEqual(partStarts, []);
+});
+
+for (const ageUs of [2_000_000, 2_000_001]) {
+  test(`Always-on checks the acknowledged start of a non-final part at receipt age ${ageUs} us`, async t => {
+    const { job, player, report, playback, advance, partStarts } = await automaticPlayback(t, 40_000, true);
+    assert.equal((await player.audio(job)).status, 200);
+    assert.equal((await report({ type: "started", playback })).status, 200);
+    const finishedUs = advance(80_000);
+    const receipt = (startedUs: number) => report({ type: "part-ended", part: 1,
+      finished: { ...playback, startedUs, finishedUs } });
+    const overlap = { job, grant: playback.grant, part: 1 };
+    assert.equal((await receipt(playback.startedUs + 1)).status, 409);
+    assert.deepEqual((await player.poll()).conversation.overlap, overlap);
+    advance(ageUs);
+    const fresh = ageUs === 2_000_000;
+    assert.equal((await receipt(playback.startedUs)).status, fresh ? 200 : 409);
+    assert.deepEqual((await player.poll()).conversation.overlap, { ...overlap, part: fresh ? 2 : 1 });
+    assert.deepEqual(partStarts, [playback.startedUs]);
+  });
+}
+
+test("Always-on verifies a non-final part before start acknowledgment and delivers the opening once", async t => {
+  const { job, player, report, playback, other, onsetUs, advance, upload, submitted, partStarts, store } =
+    await automaticPlayback(t, 40_000, true);
+  const completion = { type: "part-ended", part: 1 };
+  const finished = { ...playback, finishedUs: playback.startedUs + 80_000 };
+  const receipt = { ...completion, finished };
+  assert.equal((await player.audio(job)).status, 200);
+  advance(80_000);
+  assert.equal((await report(completion)).status, 409, "cannot infer a start from the part number");
+  assert.equal((await report(receipt, other)).status, 409);
+  for (const invalid of [{ generation: randomUUID() }, { grant: randomUUID() }, { part: 2 },
+    { startedUs: playback.startedUs - 1 }, { finishedUs: playback.startedUs - 1 }, { finishedUs: finished.finishedUs + 1 }]) {
+    assert.equal((await report({ ...completion, finished: { ...finished, ...invalid } })).status, 409);
+  }
+  assert.deepEqual(partStarts, []);
+  assert.equal((await report(receipt)).status, 200);
+  assert.equal(store.speech.held, true);
+  assert.equal((await report(receipt)).status, 409, "replay");
+  const next = await player.poll();
+  assert.deepEqual(next.conversation.overlap, { job, grant: playback.grant, part: 2 });
+  assert.equal((await report({ type: "started", playback })).status, 409, "late start for the previous part");
+  assert.deepEqual(partStarts, [playback.startedUs]);
+  assert.equal((await player.audio(job)).status, 200);
+  const second = { ...playback, part: 2, startedUs: advance(20_000) };
+  assert.equal((await report({ type: "started", playback: second })).status, 200);
+  assert.deepEqual(partStarts, [playback.startedUs, second.startedUs]);
+  const interruption = { ...second, onsetUs, stoppedUs: advance(100_000) };
+  assert.equal((await report({ type: "ended", outcome: "stopped", interruption })).status, 200);
+  assert.equal((await player.poll()).captureRevision, playback.grant);
+  assert.equal(await upload(), true);
+  assert.equal(await upload(), false);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]?.onsetUs, onsetUs);
+  assert.equal(submitted[0]?.interruptedJob, job);
+  assert.equal(submitted[0]?.utterance.text, "First word intact.");
+});
+
+for (const transition of ["between parts", "into the next playing part", "before the next start acknowledgment"] as const) {
+  test("Always-on carries the original onset " + transition, async t => {
+    const nextStarted = transition !== "between parts";
+    const { job, player, report, playback, other, onsetUs, advance, upload, submitted } = await automaticPlayback(t, 40_000, true);
+    assert.equal((await player.audio(job)).status, 200);
+    assert.equal((await report({ type: "started", playback })).status, 200);
+    advance(80_000);
+    const ended = { type: "part-ended", part: 1 };
+    if (!nextStarted) assert.equal((await report(ended, other)).status, 409);
+    assert.equal((await report(ended)).status, 200);
+    const next = await player.poll();
+    assert.deepEqual(next.conversation.overlap, { job, grant: playback.grant, part: 2 });
+    const second = { ...playback, part: 2, startedUs: advance(20_000) };
+    if (nextStarted) {
+      assert.equal((await player.audio(job)).status, 200);
+      if (transition === "into the next playing part") assert.equal((await report({ type: "started", playback: second })).status, 200);
+    }
+    const interruption = { ...(nextStarted ? second : playback), onsetUs, stoppedUs: advance(100_000) };
+    assert.equal((await report({ type: "ended", outcome: "stopped", interruption })).status, 200);
+    assert.equal((await player.poll()).captureRevision, playback.grant);
+    assert.equal(await upload(), true);
+    assert.equal(await upload(), false);
+    assert.equal(submitted.length, 1);
+    assert.equal(submitted[0]?.onsetUs, onsetUs);
+    assert.equal(submitted[0]?.interruptedJob, job);
+    assert.equal(submitted[0]?.generation, playback.generation);
+  });
+}
+
+for (const [label, delayUs, leadUs, endAfterStopMs, ageUs, accepted] of [
+  ["500 ms lead", 600_000, 500_000, 100, 1_000_000, true],
+  ["500 ms lead plus 1 us", 600_000, 500_001, 100, 1_000_000, false],
+  ["end at stop", 600_000, 100_000, 0, 1_000_000, false],
+  ["end 1 ms after stop", 600_000, 100_000, 1, 1_000_000, true],
+  ["start at playback start", 200_000, 200_000, 100, 1_000_000, true],
+  ["start 1 us before playback", 200_000, 200_001, 100, 1_000_000, false],
+  ["age of 60 seconds", 600_000, 100_000, 100, 60_000_000, true],
+  ["age of 60 seconds plus 1 us", 600_000, 100_000, 100, 60_000_001, false],
+  ["end 1 ms in the future", 600_000, 100_000, 100, -1_000, true],
+  ["end 1 ms plus 1 us in the future", 600_000, 100_000, 100, -1_001, false],
+  ["negotiated duration plus 3 seconds", 600_000, 100_000, null, 1_000_000, true],
+  ["negotiated duration plus 3 seconds and 1 us", 599_999, 100_000, null, 1_000_000, false],
+] as const) {
+  test(`Always-on interrupted upload ${accepted ? "accepts" : "rejects"} ${label}`, async t => {
+    if (endAfterStopMs === null) {
+      const previous = getVoiceConfig().captureSeconds;
+      setVoiceConfig({ captureSeconds: 120 });
+      t.after(() => { setVoiceConfig({ captureSeconds: previous }); });
+    }
+    // Align the stop to the upload clock's millisecond grid.
+    const { job, player, report, playback, onsetUs, advance, upload, submitted } = await automaticPlayback(t, delayUs);
+    assert.equal((await player.audio(job)).status, 200);
+    assert.equal((await report({ type: "started", playback })).status, 200);
+    const stoppedMs = Math.ceil((onsetUs + 120_000) / 1000);
+    const stoppedUs = stoppedMs * 1000;
+    advance(stoppedUs - playback.startedUs + 250_000);
+    const interruption = { ...playback, onsetUs, stoppedUs };
+    assert.equal((await report({ type: "ended", outcome: "stopped", interruption })).status, 200);
+    const resumed = await player.poll();
+    assert.equal(resumed.captureRevision, playback.grant);
+    if (endAfterStopMs === null) assert.equal(resumed.captureSeconds, 120);
+    // With a sub-millisecond onset, rounding up moves the end one microsecond past the limit.
+    const endMs = endAfterStopMs === null ? Math.ceil(onsetUs / 1000) + 123_000 : stoppedMs + endAfterStopMs;
+    assert.equal(await upload(onsetUs - leadUs, endMs, ageUs), accepted);
+    assert.equal(submitted.length, accepted ? 1 : 0);
+    if (accepted) assert.equal(submitted[0]?.interruptedJob, job);
+  });
+}
+
+async function automaticSpeech(t: TestContext) {
+  const fixture = await automaticPlayback(t);
+  const { player, headers, playback, report, job, server, advance } = fixture;
+  assert.equal((await player.audio(job)).status, 200);
+  assert.equal((await report({ type: "started", playback })).status, 200);
+  assert.equal((await report({ type: "ended", outcome: "finished" })).status, 200);
+  const { captureRevision } = await player.poll();
+  const query = "?revision=" + captureRevision;
+  const onsetUs = advance(30_000);
+  const speech = async (phase: "start" | "finish" | "capture-limit", owner = headers) => {
+    const response = await server.request("/voice/listener/speech" + query, { method: "POST", headers: owner,
+      body: JSON.stringify({ phase, speechStartUs: onsetUs }) });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const endpoint = async (lastVoiceUs: number, owner = headers, generation = playback.generation) => {
+    const response = await server.request("/voice/listener/endpoint" + query, { method: "POST", headers: owner,
+      body: JSON.stringify({ generation, onsetUs, lastVoiceUs, text: "I was going to" }) });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const body = JSON.stringify({ id: randomUUID(), text: "One more question.", backend: "fluidaudio", capturedAt: Date.now() });
+  let endMs: number | undefined;
+  const send = async () => {
+    endMs ??= Math.floor(advance(1_400_000) / 1000);
+    const response = await server.request("/voice/utterances" + query, { method: "POST", body,
+      headers: { ...headers, [VOICE_CAPTURE_START_HEADER]: String(onsetUs - 20_000),
+        [VOICE_SPEECH_START_HEADER]: String(onsetUs), [VOICE_CAPTURE_END_HEADER]: String(endMs) } });
+    assert.equal(response.status, 200);
+    return (await response.json()).accepted;
+  };
+  return { ...fixture, captureRevision, onsetUs, speech, endpoint, send };
+}
+
+test("Always-on delivers an ordinary turn once on the fresh capture grant after playback settles", async t => {
+  const { playback, captureRevision, speech, onsetUs, send, submitted } = await automaticSpeech(t);
+  assert.ok(captureRevision);
+  assert.notEqual(captureRevision, playback.grant);
+  assert.deepEqual(await speech("start"), { accepted: true });
+  assert.equal(await send(), true);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]?.onsetUs, onsetUs);
+  assert.equal(submitted[0]?.generation, playback.generation);
+  assert.equal(submitted[0]?.interruptedJob, undefined);
+  assert.equal(submitted[0]?.utterance.text, "One more question.");
+  assert.equal(await send(), false);
+  assert.equal(submitted.length, 1);
+});
+
+test("Always-on drains a confirmed onset racing the speaker pause before acknowledging it", async t => {
+  const { store, player, sourceKey, playback, speech, send, submitted, onsetUs, advance, captureRevision, endpoint, other, headers, server } =
+    await automaticSpeech(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reply = store.speech.open("announcement", "", null, {
+    eventKey: randomUUID(), priority: "interactive", kind: "reply", speaker: sourceKey,
+    voice: { engine: "neural", id: SPEAKER_VOICE_IDS[0]! }, conversation: playback.generation,
+    valid: () => true, render: () => "The build passed.",
+  });
+  assert.ok(reply);
+  await flush();
+  const pause = await player.poll();
+  assert.equal(pause.capture, false);
+  assert.deepEqual(pause.conversation.leadIn, { job: reply.id, from: captureRevision });
+  advance(140_000);
+  assert.deepEqual(await speech("start", other), { accepted: false });
+  assert.deepEqual(await speech("start"), { accepted: true });
+  assert.deepEqual(await speech("start"), { accepted: false });
+  const last = advance(80_000);
+  advance(1_000_000);
+  const provider = t.mock.method(voiceChoiceProviders, "resolveChoices", async () => null);
+  assert.deepEqual(await endpoint(last), { complete: false });
+  assert.equal(provider.mock.callCount(), 1);
+  // The normal player start deadline passes while the listener is still recording.
+  t.mock.timers.tick(2_500);
+  advance(1_500_000);
+  assert.equal(store.speech.live?.state, "ready");
+  assert.equal((await player.poll()).revision, pause.revision);
+  assert.notEqual((await player.audio(reply.id)).status, 200);
+  assert.equal(await send(), true);
+  assert.equal(await send(), false);
+  assert.deepEqual(submitted.map(turn => [turn.onsetUs, turn.interruptedJob]), [[onsetUs, undefined]]);
+  // The upload can finish a full start window before the tap actually pauses.
+  t.mock.timers.tick(VOICE_SPEECH_START_LIMIT_MS + 1);
+  assert.equal(store.speech.live?.state, "ready");
+  assert.notEqual((await player.audio(reply.id)).status, 200);
+  const next = await player.poll(pause.revision);
+  assert.equal(next.speak.id, reply.id);
+  assert.notEqual(next.conversation.overlap.grant, captureRevision);
+  // Use a fresh onset so the replay guard cannot mask a stale authorization.
+  const stale = await server.request("/voice/listener/speech?revision=" + captureRevision, {
+    method: "POST", headers, body: JSON.stringify({ phase: "start", speechStartUs: advance(1) }),
+  });
+  assert.deepEqual(await stale.json(), { accepted: false });
+  assert.equal((await player.audio(reply.id)).status, 200);
+  t.mock.timers.tick(VOICE_SPEECH_START_LIMIT_MS);
+  assert.equal(store.speech.live?.state, "stopping");
+});
+
+for (const beforeGrant of [false, true]) {
+  test("Always-on speaker pause " + (beforeGrant ? "rejects audio before ordinary capture" : "carries the ordinary opening once"), async t => {
+    const { store, sourceKey, playback, captureRevision, player, speechServer, advance, submitted, server, headers } = await automaticSpeech(t);
+    const issuedUs = advance(0) - 30_000;
+    const onsetUs = advance(50_000);
+    const reply = store.speech.open("announcement", "", null, {
+      eventKey: randomUUID(), priority: "interactive", kind: "reply", speaker: sourceKey,
+      voice: { engine: "neural", id: SPEAKER_VOICE_IDS[0]! }, conversation: playback.generation,
+      valid: () => true, render: () => "The build passed.",
+    });
+    assert.ok(reply);
+    await flush();
+    advance(80_000);
+    const pause = await player.poll();
+    assert.equal(pause.capture, false);
+    assert.equal(pause.speak, null);
+    assert.deepEqual(pause.conversation.leadIn, { job: reply.id, from: captureRevision });
+    assert.notEqual((await player.audio(reply.id)).status, 200);
+    const next = await player.poll(pause.revision);
+    assert.deepEqual(next.conversation.leadIn, pause.conversation.leadIn);
+    const { job, part, grant } = next.conversation.overlap;
+    assert.equal(job, reply.id);
+    assert.notEqual(grant, captureRevision);
+    assert.equal((await player.audio(job)).status, 200);
+    const start = { generation: playback.generation, part, grant, startedUs: advance(40_000) };
+    const event = (body: unknown) => speechServer.request("/voice/speech/jobs/" + job + "/events", {
+      method: "POST", headers, body: JSON.stringify(body),
+    });
+    assert.equal((await event({ type: "started", playback: start })).status, 200);
+    const interruption = { ...start, onsetUs, stoppedUs: advance(140_000) };
+    assert.equal((await event({ type: "ended", outcome: "stopped", interruption })).status, 200);
+    assert.equal((await player.poll()).captureRevision, grant);
+    const end = advance(1_000_000);
+    const upload = async () => {
+      const response = await server.request("/voice/utterances?revision=" + grant, { method: "POST",
+        headers: { ...headers, [VOICE_CAPTURE_START_HEADER]: String(issuedUs - Number(beforeGrant)),
+          [VOICE_SPEECH_START_HEADER]: String(onsetUs), [VOICE_CAPTURE_END_HEADER]: String(end / 1000) },
+        body: JSON.stringify({ id: randomUUID(), text: "First word intact.", backend: "fluidaudio", capturedAt: Date.now() }) });
+      assert.equal(response.status, 200);
+      return (await response.json()).accepted;
+    };
+    assert.equal(await upload(), !beforeGrant);
+    assert.equal(await upload(), false);
+    assert.deepEqual(submitted.map(turn => [turn.onsetUs, turn.interruptedJob]), beforeGrant ? [] : [[onsetUs, job]]);
+  });
+}
+
+test("Always-on releases one queued reply at 365 seconds when the final upload is lost", async t => {
+  const { speech, store, sourceKey, playback, player, synthesized } = await automaticSpeech(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.deepEqual(await speech("start"), { accepted: true });
+  const line = "The build passed.";
+  const reply = store.speech.open("announcement", "", null, {
+    eventKey: randomUUID(), priority: "interactive", kind: "reply", speaker: sourceKey,
+    voice: { engine: "neural", id: SPEAKER_VOICE_IDS[0]! }, conversation: playback.generation,
+    valid: () => true, render: () => line,
+  });
+  assert.ok(reply);
+  const count = () => synthesized.filter(item => item.text === line).length;
+  t.mock.timers.tick(364_999);
+  await flush();
+  assert.equal(count(), 0);
+  assert.equal(store.speech.live?.state, "preparing");
+  assert.equal((await player.poll()).speak, null);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(count(), 1);
+  assert.equal(store.speech.live?.state, "ready");
+  const pause = await player.poll();
+  const { speak } = pause.speak ? pause : await player.poll(pause.revision);
+  assert.equal(speak.id, reply.id);
+  assert.equal((await player.audio(reply.id)).status, 200);
+  assert.equal((await player.event(reply.id, "started")).status, 200);
+  assert.equal((await player.event(reply.id, "ended")).status, 200);
+  t.mock.timers.tick(365_000);
+  await flush();
+  assert.equal((await player.poll()).speak, null);
+  assert.equal(count(), 1);
+});
+
+test("Always-on owner capture-limit posts one notice and retires the onset before a late upload", async t => {
+  const { speech, notices, send, submitted } = await automaticSpeech(t);
+  assert.deepEqual(await speech("start"), { accepted: true });
+  assert.deepEqual(await speech("capture-limit"), { accepted: true });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]?.state, "cancelled");
+  assert.equal(notices[0]?.reason, "capture-limit");
+  assert.equal(notices[0]?.detail, `Voice capture exceeded ${getVoiceConfig().captureSeconds} seconds. Repeat the message in shorter parts.`);
+  assert.deepEqual(await speech("capture-limit"), { accepted: false });
+  assert.equal(await send(), false);
+  assert.equal(notices.length, 1);
+  assert.equal(submitted.length, 0);
+});
+
+test("Always-on speech only lets the capture owner start and settle a turn", async t => {
+  const { other, speech } = await automaticSpeech(t);
+  assert.deepEqual(await speech("start", other), { accepted: false });
+  assert.deepEqual(await speech("start"), { accepted: true });
+  assert.deepEqual(await speech("finish", other), { accepted: false });
+  assert.deepEqual(await speech("capture-limit", other), { accepted: false });
+  assert.deepEqual(await speech("finish"), { accepted: true });
+  assert.deepEqual(await speech("finish"), { accepted: false });
+});
+
+test("Always-on endpoint returns a confident completion only while the utterance is live", async t => {
+  const { speech, endpoint, advance } = await automaticSpeech(t);
+  assert.deepEqual(await speech("start"), { accepted: true });
+  const entered = deferred();
+  const release = deferred();
+  let hold = false;
+  t.mock.method(voiceChoiceProviders, "resolveChoices", async () => {
+    if (hold) {
+      entered.resolve();
+      await release.promise;
+    }
+    return { value: { choice: "complete", confidence: 1 }, source: { provider: "openai", model: "fake" } };
+  });
+  const first = advance(200_000);
+  advance(1_000_000);
+  assert.deepEqual(await endpoint(first), { complete: true });
+  hold = true;
+  const last = advance(200_000);
+  advance(1_000_000);
+  const pending = endpoint(last);
+  try {
+    await Promise.race([entered.promise, pending.then(() => assert.fail("check returned before provider"))]);
+    assert.deepEqual(await speech("finish"), { accepted: true });
+  } finally {
+    release.resolve();
+  }
+  assert.deepEqual(await pending, { complete: false });
+});
+
+test("Always-on endpoint uses the admitted deadline for both the provider budget and a late positive", async t => {
+  const { store, speech, advance, endpoint } = await automaticSpeech(t);
+  assert.deepEqual(await speech("start"), { accepted: true });
+  const last = advance(200_000);
+  const now = advance(1_500_000);
+  const admit = store.checkConversationSpeech.bind(store);
+  // Shorten this admission so a route that recomputes the usual cutoff fails both checks.
+  t.mock.method(store, "checkConversationSpeech", (...args: Parameters<typeof admit>) => {
+    const check = admit(...args);
+    assert.equal(check?.deadlineUs, last + 2_500_000);
+    return check && { ...check, deadlineUs: now + 350_000 };
+  });
+  const wall = Date.now();
+  t.mock.method(Date, "now", () => wall);
+  const budgets: number[] = [];
+  t.mock.method(voiceChoiceProviders, "resolveChoices", async (_request: unknown, _signal: AbortSignal, deadline: number) => {
+    budgets.push(deadline - wall);
+    advance(350_000);
+    return { value: { choice: "complete", confidence: 1 }, source: { provider: "openai", model: "fake" } };
+  });
+  assert.deepEqual(await endpoint(last), { complete: false });
+  assert.deepEqual(budgets, [350]);
+});
+
+test("Always-on endpoint requires the capture owner, live generation and silence in [900 ms, 2500 ms)", async t => {
+  const { headers, other, advance, speech, endpoint } = await automaticSpeech(t);
+  assert.deepEqual(await speech("start"), { accepted: true });
+  const provider = t.mock.method(voiceChoiceProviders, "resolveChoices", async () => null);
+  const check = async (lastVoiceUs: number, owner = headers, generation?: string) => {
+    assert.deepEqual(await endpoint(lastVoiceUs, owner, generation), { complete: false });
+    return provider.mock.callCount();
+  };
+  const first = advance(200_000);
+  advance(899_999);
+  assert.equal(await check(first), 0);
+  advance(1);
+  assert.equal(await check(first, other), 0);
+  assert.equal(await check(first, headers, randomUUID()), 0);
+  assert.equal(await check(first), 1);
+  const resumed = advance(200_000);
+  advance(2_499_999);
+  assert.equal(await check(resumed), 2);
+  const last = advance(200_000);
+  advance(2_500_000);
+  assert.equal(await check(last), 2);
+});
 
 test("an upload without talk-key release leaves Finch connected and reaches neither conversation nor dictation", async t => {
   const fixture = await routedConversation(t);

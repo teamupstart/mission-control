@@ -31,11 +31,7 @@ import type { ReviewManager } from "../src/server/reviews.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import { episodeHistory, ownedCheckoutCurrent, RECENT_CLOSED_EPISODE_LIMIT } from "../src/server/managed-episodes.ts";
-import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
-import { ignoredSweepMode } from "../src/server/worktrees/native-lease-return.ts";
 import { dirtyEverything, endedEpisode, git, isolatedReader, recoveryRepo, snapshot } from "./helpers/recovery-fixture.ts";
-import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 
 /**
  * Phase 3 guarded return. The coordinator logic is exercised with a test exclusion adapter that
@@ -2276,18 +2272,15 @@ test("a pending removal refuses provisioning at its exact path before any Git re
 
 class CountingGit extends NativeWorktreeGit {
   resets = 0;
-  /** Stop the daemon mid-reset: after the forced checkout and the recorded cleanup inventory, before cleanup. */
   interrupt = false;
+  interruptedAfterCheckout = false;
   override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
     this.resets++;
-    const [path, commit, options] = args;
-    const record = (options as { recordCleanup?: (ignored: readonly string[]) => void } | undefined)?.recordCleanup;
-    if (!this.interrupt || !record) return super.reset(...args);
-    await super.reset(path, commit, { ...options!, recordCleanup: (ignored: readonly string[]) => {
-      record(ignored);
-      throw new Error("daemon stopped mid-reset");
-    } } as typeof options);
-    return new Promise<never>(() => {}); // The daemon died here: nothing quarantines the slot.
+    if (!this.interrupt) return super.reset(...args);
+    const [path, commit] = args;
+    git(path, "checkout", "--force", "--detach", commit);
+    this.interruptedAfterCheckout = true;
+    return new Promise<never>(() => {}); // The daemon died before Git clean or lease output deletion.
   }
 }
 
@@ -2416,17 +2409,15 @@ test("a receipt that cannot be written rolls back the slot's availability with i
   assert.equal(obligation(n.episode.episodeId).return_state, "returned");
 });
 
-test("a native return interrupted mid-reset is held at replay: no cleanup after exclusion lapsed, the original item restores while valid, and expiry keeps the hold", async (t) => {
+test("a native return interrupted mid-reset is held at replay: no cleanup after exclusion lapsed, the original item restores while valid, and expiry keeps the hold", async () => {
   isolate();
-  // The selective reset records a sweep inventory before cleaning.
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
   const n = await nativeEpisode("native-partial", { dirty: true });
   const tracked = join(n.lease.path, "tracked.txt");
   const original = snapshot(n.lease.path);
   n.gitDeps.interrupt = true;
   const first = coordinator(n.worker, { worktrees: n.manager, exclusion: testExclusion().acquire });
   void first.c.tick();
-  await until(() => slotRow(n.lease.slotId).return_cleanup_ignored !== null, "the reset's cleanup inventory");
+  await until(() => n.gitDeps.interruptedAfterCheckout, "the interrupted checkout");
   assert.equal(slotRow(n.lease.slotId).state, "returning");
   assert.equal(readFileSync(tracked, "utf8"), "original\n", "the forced checkout already replaced the tracked file");
   // Exclusion lapsed with the daemon: a writer adds a file the recovery item never saw.
@@ -2448,7 +2439,7 @@ test("a native return interrupted mid-reset is held at replay: no cleanup after 
   };
   pending();
   assert.ok(!steps.includes("settle"));
-  assert.match(recoveryViews(n.episode.episodeId)[0]!.returnReason!, /still has cleanup to run/);
+  assert.match(recoveryViews(n.episode.episodeId)[0]!.returnReason!, /interrupted return failed exact verification/);
 
   // While valid, the original item restores the pre-reset state, including the replaced tracked file.
   const view = recoveryViews(n.episode.episodeId)[0]!;
@@ -2677,7 +2668,6 @@ test("a tracked edit after native verification is kept on replay: no reset, the 
   await first.c.tick();
   assert.equal(n.gitDeps.resets, 1);
   assert.equal(slotRow(n.lease.slotId).state, "returning", "verified but unpublished");
-  assert.equal(slotRow(n.lease.slotId).return_cleanup_ignored, null, "cleanup already completed");
   // Exclusion was released with the attempt: a writer edits a tracked file.
   const tracked = join(n.lease.path, "tracked.txt");
   writeFileSync(tracked, "edited after verification\n");
@@ -2700,9 +2690,6 @@ test("a tracked edit after native verification is kept on replay: no reset, the 
 
 test("an ignored file written after native verification is kept on replay: the slot stays unavailable and no receipt is written", async () => {
   isolate();
-  // The pool policy that would otherwise move ignored files out of a returning slot.
-  applyFeatureFlagIntent({ kind: "flag", id: POOLED_SWEEP_FLAG_ID, enabled: true });
-  assert.equal(ignoredSweepMode(), "enforce");
   const n = await nativeEpisode("native-ignored-after-verify");
   let mode: ManagedCleanupMode = "configured";
   const first = coordinator(n.worker, { worktrees: n.manager, exclusion: testExclusion().acquire, mode: () => mode,
@@ -2710,7 +2697,6 @@ test("an ignored file written after native verification is kept on replay: the s
   await first.c.tick();
   assert.equal(n.gitDeps.resets, 1);
   assert.equal(slotRow(n.lease.slotId).state, "returning", "verified but unpublished");
-  assert.equal(slotRow(n.lease.slotId).return_cleanup_ignored, null, "cleanup already completed");
   // Exclusion was released with the attempt: a writer leaves an ignored file in the slot.
   const ignored = join(n.lease.path, "ignored.log");
   const bytes = Buffer.from("written after verification\n\u0000ÿ");

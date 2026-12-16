@@ -169,7 +169,14 @@ final class Segment {
     private var nothingHeard = false
     private let source: AsyncStream<Segment>.Continuation
 
-    init(selection: String, held: Bool, endOfSpeechMs: Int, limit: CaptureLimit, onSpeechStart: @escaping (Int64) -> Void,
+    static func qualifiedRoute() -> ConversationCapability? { nil }
+    func pauseForPlayback(pending: () -> Bool) -> ConversationPause { .paused(nil) }
+    func restoreOpening(_ opening: ConversationLeadIn) {}
+    var lastVoiceUs: Int64? { nil }
+    func playback(_ samples: [Float], startedUs: Int64) {}
+    func stopped(at time: Int64) {}
+    func complete(lastVoiceUs: Int64) {}
+    init(selection: String, held: Bool, endOfSpeechMs: Int, limit: CaptureLimit, conversation: ConversationDirective?, onSpeechStart: @escaping (Int64) -> Void,
          onSegmentDropped: @escaping SegmentDropped, onStopped: @escaping @MainActor (Microphone) -> Void) throws {
         self.selection = selection
         self.held = held
@@ -337,6 +344,7 @@ struct FixtureUtterance: HoldTranscript {
 }
 
 @MainActor struct Recognizer: SegmentTranscriber {
+    static func playbackReference(_ wav: Data) throws -> [Float] { [] }
     func playbackWords(_ wav: Data, recovery: Bool, alignment: inout PlaybackAlignment) async throws -> [PlaybackWord] {
         observe("alignment \(recovery ? "recovery" : "first") \(wav.count)")
         if recovery {

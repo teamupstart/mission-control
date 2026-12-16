@@ -1,4 +1,7 @@
+import { createPortal } from "react-dom";
 import { VoiceTranscriptText } from "./VoiceTranscriptText.tsx";
+import { useVoiceTranscriptHost } from "../lib/voice-transcript-host.ts";
+import { bindTranscriptLayout } from "../lib/voice-transcript-layout.ts";
 import { spokenNameLabel } from "@shared/voice-names.ts";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
@@ -19,74 +22,24 @@ export const VoiceWindow = createContext<{
   openSetup(): void;
 } | null>(null);
 
-const TRANSCRIPT_TOAST_GAP = 8;
-/** Lowest transcript height kept on screen when a tall toast stack leaves little room above it. */
-const TRANSCRIPT_MIN_HEIGHT = 56;
-
 /**
  * Keep the live transcript and the corner toast's cards apart wherever they share the bottom
  * edge: the bottom-right card always, the capsule and the bottom-left card in narrow windows.
- * The transcript rises above the cards. In a window too short for both, the toast stack also
- * gives up height and scrolls, so every countdown and control stays reachable and uncovered.
- * Nothing moves when the two do not overlap.
+ * When hosted inside a participating dialog (`Overlay` with `showVoiceTranscript`), also share
+ * one bottom-gutter budget across toast lift, transcript height, and dialog bottom clearance.
  */
 /** `placement` names the transcript's style and corner: a move to the other corner keeps its size, so no resize reports it. */
-function useTranscriptClearsToasts(aside: RefObject<HTMLElement | null>, active: boolean, placement: string) {
+function useTranscriptClearsToasts(
+  aside: RefObject<HTMLElement | null>,
+  active: boolean,
+  placement: string,
+  transcriptHost: HTMLElement | null,
+) {
   useLayoutEffect(() => {
     const element = aside.current;
     if (!active || !element) return;
-    const view = element.ownerDocument.defaultView!;
-    let lift = 0;
-    let stack: HTMLElement | null = null;
-    const release = () => stack?.style.removeProperty("--voice-stack-max");
-    const place = () => {
-      const found = element.ownerDocument.querySelector<HTMLElement>(".voice-card-stack");
-      if (found !== stack) {
-        if (stack) { observer.unobserve(stack); release(); }
-        stack = found;
-        if (stack) observer.observe(stack);
-      }
-      const own = element.getBoundingClientRect();
-      // Where the transcript ends without a lift. Its horizontal extent never changes.
-      const bottom = own.bottom + lift;
-      const cards = stack ? [...stack.querySelectorAll(".voice-card")].map(card => card.getBoundingClientRect())
-        .filter(box => box.right > own.left && box.left < own.right) : [];
-      let wanted = 0;
-      let squeeze: number | null = null;
-      if (stack && cards.length) {
-        // Measure the stack's natural height, not the height a previous squeeze left it.
-        const area = stack.getBoundingClientRect();
-        const style = view.getComputedStyle(stack);
-        const inset = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-        const cardsBottom = area.bottom - parseFloat(style.paddingBottom);
-        const naturalTop = cardsBottom - (stack.scrollHeight - inset);
-        wanted = Math.ceil(Math.max(0, bottom + TRANSCRIPT_TOAST_GAP - naturalTop));
-        const room = Math.floor(Math.max(0, bottom - 2 * TRANSCRIPT_TOAST_GAP - TRANSCRIPT_MIN_HEIGHT));
-        if (wanted > room) {
-          wanted = room;
-          // Scrolled cards stay visible in the stack's padding, so its border box starts below the transcript.
-          squeeze = Math.max(0, Math.floor(area.bottom - (bottom - room) - TRANSCRIPT_TOAST_GAP));
-        }
-      }
-      if (squeeze === null) release();
-      else stack!.style.setProperty("--voice-stack-max", squeeze + "px");
-      const next = wanted;
-      if (next === lift) return;
-      lift = next;
-      if (lift) element.style.setProperty("--vt-lift", lift + "px");
-      else element.style.removeProperty("--vt-lift");
-    };
-    const observer = new ResizeObserver(place);
-    observer.observe(element);
-    view.addEventListener("resize", place);
-    place();
-    return () => {
-      observer.disconnect();
-      view.removeEventListener("resize", place);
-      release();
-      element.style.removeProperty("--vt-lift");
-    };
-  }, [aside, active, placement]);
+    return bindTranscriptLayout({ element, transcriptHost });
+  }, [aside, active, placement, transcriptHost]);
 }
 
 export function VoiceWindowProvider({ state, enabled, acknowledgeVoiceMode, openSetup, children }: {
@@ -132,17 +85,26 @@ export function VoiceWindowProvider({ state, enabled, acknowledgeVoiceMode, open
   const value = useMemo(() => enabled && state ? {
     state, openSetup, setMuted, mutePending: pendingMute !== null,
   } : null, [enabled, state, openSetup, setMuted, pendingMute]);
+  const transcriptHost = useVoiceTranscriptHost();
   const transcript = enabled && state && (voiceCaptures(state.mode) || (state.localHoldPolicy && state.mode === "waiting-for-key")) ? state.transcript : undefined;
   const phaseLabel = transcript && { ready: "Microphone ready", audio: "Audio detected", words: "Transcribing" }[transcript.phase];
   const transcriptRef = useRef<HTMLElement>(null);
-  useTranscriptClearsToasts(transcriptRef, !!transcript?.text, `${transcript?.style}-${transcript?.corner}`);
-  return <VoiceWindow.Provider value={value}>
-    {children}
-    {transcript?.text && <aside ref={transcriptRef} aria-label="Live voice transcript"
+  useTranscriptClearsToasts(
+    transcriptRef,
+    !!transcript?.text,
+    `${transcript?.style}-${transcript?.corner}`,
+    transcriptHost,
+  );
+  const transcriptAside = transcript?.text ? (
+    <aside ref={transcriptRef} aria-label="Live voice transcript"
       className={`voice-transcript vt-${transcript.style} vt-${transcript.corner} vt-${transcript.phase}`}>
       <strong>{phaseLabel}</strong>
       <VoiceTranscriptText as="span" className="vt-text" text={transcript.text} />
-    </aside>}
+    </aside>
+  ) : null;
+  return <VoiceWindow.Provider value={value}>
+    {children}
+    {transcriptAside && (transcriptHost ? createPortal(transcriptAside, transcriptHost) : transcriptAside)}
     {enabled && <div className={pendingMute === null ? "sr-only" : "vi-window-feedback"} role="status" aria-label="Voice feedback">
       {pendingMute === null ? phaseLabel : (pendingMute ? "Muting voice…" : "Unmuting voice…")}
     </div>}
@@ -246,6 +208,9 @@ export function useVoiceComposerHint(sessionId: string): string | null {
   }
 }
 
+export const PAUSE_CHECK_DISCLOSURE =
+  "Pause checks may share partial text with a Voice provider or signed-in runner and use paid credits, even with recipient routing off.";
+
 export function useConversationChange(mutation: ConversationMutation | null) {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<{ request: ConversationMutation; message: string } | null>(null);
@@ -283,10 +248,11 @@ export function VoiceIndicator({ id }: { id: VoiceIndicatorId }): React.JSX.Elem
   if (id === "status-line" && call?.target) {
     const { sessionId, name } = call.target;
     const status = mode === "unavailable" || voice.state.pushToTalkBlocked ? "Not listening" : mode === "push-to-talk" ? "Listening"
-      : voice.state.speech.job?.state === "speaking" ? "Speaking" : "Hold to talk";
+      : voice.state.speech.job?.state === "speaking" ? "Speaking" : call.mode === "always-on" ? "Listening" : "Hold to talk";
     return <div className="vi-status-line vi-conversation">
       <span role="status">Conversation with <strong>{name}</strong> · {status}</span>
       <EndConversation key={call.generation} sessionId={sessionId} name={name} generation={call.generation} />
+      {call.mode === "always-on" && <span className="vi-pause-disclosure">{PAUSE_CHECK_DISCLOSURE}</span>}
     </div>;
   }
   if (!ui.voice.indicators.includes(id)) return null;

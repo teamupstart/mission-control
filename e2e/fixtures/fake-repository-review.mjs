@@ -47,6 +47,34 @@ async function review(mcp, prompt) {
     await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } });
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     const call = async (name, args) => JSON.parse((await request("tools/call", { name, arguments: args })).content[0].text);
+    if (prompt.includes("Return result.kind inspector_unit_v1")) {
+      const { unitId, items } = JSON.parse(prompt.split("<assignment>\n").at(-1).split("\n")[0]);
+      const verdict = { version: 1, unitId, summary: "Verified", saturated: false, items: [], gaps: [],
+        findings: [], resolved: [], interactions: [] };
+      for (const { id, anchor, searches, searchEdits, edges, ranges } of items) {
+        const read = await call("read", { path: anchor.path, start: anchor.byte, unit: "byte", length: 1 });
+        verdict.items.push({ id, evidence: read.items[0].evidenceHandleId, assessment: "Checked the source",
+          confirmed: (edges ?? []).map(edge => edge.id) });
+        if (prompt.includes("E2E_RECOVERY") && (prompt.includes("Focused review.") || prompt.includes("Fresh independent"))) {
+          for (const [side, start, end] of ranges) if (side === "old") {
+            const original = await call("read", { path: anchor.path, layer: "base", unit: "byte", start, length: end - start });
+            if (original.status !== "ok") throw Error("Could not reread the original declaration");
+          }
+        }
+        for (const [index, query] of searches.entries()) {
+          const hits = await call("search", { query, caseSensitive: true });
+          const required = searchEdits?.[index];
+          for (const hit of hits.items) for (const edit of required?.length ? required : [ranges[0]?.[4] ?? 0]) {
+            verdict.interactions.push({ source: id, edit, consumer: hit.evidenceHandleId,
+              disposition: "compatible", reason: "Verified consumer" });
+          }
+        }
+      }
+      if (prompt.includes("E2E_RECOVERY") && !prompt.includes("Focused review.") && !prompt.includes("Fresh independent")
+          && (!prompt.includes("Repeat synthesis.") || prompt.includes("E2E_RECOVERY_EXHAUST")))
+        verdict.gaps.push({ item: items[0].id, missing: "callerAlias", check: "Find remaining callers" });
+      return { result: { kind: "inspector_unit_v1", verdict } };
+    }
     if (inspector) {
       if (prompt.includes("E2E_LOCAL_INSPECTOR_NO_QUERY")) return inspectorResult("Prompt only");
       if (prompt.includes("E2E_LOCAL_INSPECTOR_OPTIONAL_GUIDANCE")) {
@@ -130,6 +158,12 @@ async function review(mcp, prompt) {
   }
 }
 function inspectorRejection(prompt, provider) {
+  if (prompt.includes("E2E_INSPECTOR_BACKOFF")) {
+    const refused = new URL("../repository-retry-refused", import.meta.url);
+    if (existsSync(refused)) return null;
+    writeFileSync(refused, "first call");
+    return "Service temporarily unavailable, retry-after: 30s";
+  }
   if (!prompt.includes("E2E_INSPECTOR_REJECT_LOGIN")) return null;
   // writeFakeAgents installs this module in the test daemon’s fake-bin directory.
   if (existsSync(new URL("../repository-login-repaired", import.meta.url))) return "Service temporarily unavailable";

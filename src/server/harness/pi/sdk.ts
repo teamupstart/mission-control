@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import type { SdkSendDisposition, ThinkingLevel } from "@shared/types.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
+import { providerOverflowFigures, turnOverflowMessage } from "@shared/context-fit.ts";
 import type {
   SdkEvent,
   SessionRequestAnswer,
@@ -569,10 +570,21 @@ class PiSdkSession implements SdkSessionHandle {
     this.prTools.clear();
     const failure = this.lastAssistant?.stopReason === "error" || !!this.lastAssistant?.errorMessage;
     if (this.lastAssistant?.modelId) this.modelId = this.lastAssistant.modelId;
-    this.out.emit({ kind: "turn_done", usage: usageFrom(this.lastAssistant) });
-    this.activity = failure
-      ? piTurnFailure(this.lastAssistant?.errorMessage, this.providerOfRecord())
+    // A request too long for the model is explained on the card and in the inbox on every such
+    // turn (`SdkTurnFailure`), in place of the provider's own words on the activity line.
+    const overflow = this.lastAssistant?.contextOverflow
+      ? {
+        kind: "context_overflow" as const,
+        message: turnOverflowMessage({ fit: null, figures: providerOverflowFigures(this.lastAssistant.errorMessage ?? ""), model: this.modelId }),
+      }
       : null;
+    // Any other error still ends the turn unsuccessfully: it shows nothing about the size.
+    const failed = failure && !overflow ? piTurnFailure(this.lastAssistant?.errorMessage, this.providerOfRecord()) : null;
+    this.out.emit({
+      kind: "turn_done", usage: usageFrom(this.lastAssistant),
+      ...(overflow ? { failure: overflow } : failed ? { failure: { kind: "failed" as const, message: failed } } : {}),
+    });
+    this.activity = failed;
     this.lastAssistant = null;
     this.publish("idle");
   }

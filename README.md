@@ -71,6 +71,9 @@ With [voice enabled](docs/voice.md#answer-a-question-by-voice), look below the a
 Inbox question for spoken commands. Plan cards also require
 [**Plan forms by voice**](docs/voice.md#fill-a-plan-form-by-voice) to show these hints.
 
+The [conversation preview](docs/voice.md#always-on-listener-qualification) keeps one running
+session on the line. Use Push-to-talk until a listener qualifies for hands-free interruption.
+
 Prefer one page? The
 [Feature Guide](https://teamupstart.github.io/mission-control/artifacts/mission-control-feature-guide.html)
 is this same tour as a single self-contained document, with 25 screenshots from a running
@@ -435,6 +438,11 @@ head that passed those gates.
 Inspector completion gates require the matching reviewed PR commit and all findings resolved.
 In Live mode they also wait for the final clean review on GitHub. The session chip distinguishes
 that publication from workflow completion.
+
+[Automatic Local Inspector recovery](docs/workflows.md#automatic-local-inspector-recovery)
+is a separate opt-in for large changes. It checks missing evidence in timed steps,
+resumes interrupted reviews and holds the merge until verification completes.
+Additional provider calls may increase cost.
 
 Read more in [GitHub Inspector and shipping](docs/inspector-and-shipping.md).
 

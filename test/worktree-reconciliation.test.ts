@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { afterEach, test } from "node:test";
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
-import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import {
   WorktreeManager,
   type NativeWorktreeLease,
@@ -13,7 +11,6 @@ import {
 import { NativeWorktreeGit, type WorktreeGit } from "../src/server/worktrees/git.ts";
 import { run, type RunResult } from "../src/server/util/exec.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
-import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 
 const db = openDb();
@@ -145,9 +142,7 @@ test("startup quarantines stale leases and interrupted provisioning but defers u
   assert.match(unknown.store.pool(unknownLease.poolId)?.reconciliationError ?? "", /lsof timed out/);
 });
 
-test("with the sweep off, startup completes a proven return despite a stale domain reference", async (t) => {
-  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled: false }).ok, true);
+test("startup keeps a referenced return unavailable until its owner releases it", async () => {
   const repository = repo("mission-reconcile-returning-");
   const referenced = new Set<string>();
   const manager = harness({
@@ -171,6 +166,8 @@ test("with the sweep off, startup completes a proven return despite a stale doma
   referenced.add(lease.leaseId);
 
   await manager.reconcile();
+  assert.equal(manager.store.slot(lease.slotId)?.state, "returning");
+  assert.equal((await manager.release({ ...lease, slotVersion: returning.version }, { ownerAuthorized: true })).outcome, "released");
   const available = manager.store.slot(lease.slotId)!;
   assert.equal(available.state, "available");
   assert.equal(available.lastReleasedLeaseId, lease.leaseId);

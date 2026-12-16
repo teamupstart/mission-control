@@ -100,6 +100,7 @@ export const InspectorUnitSchema = z.strictObject({
   })).min(1).max(16),
   interactions: z.array(z.strictObject({
     source: unitId,
+    edit: z.number().int().nonnegative(),
     consumer: evidenceId,
     disposition: z.enum(["compatible", "defect", "uncertain"]),
     reason: explanation,

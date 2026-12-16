@@ -24,8 +24,9 @@ const plan: ReviewItem = {
   ],
 };
 const draft = readReviewDraft("one");
-const form = (versions = new FormVersions(), current = draft) => versions.read("inbox", inboxFields(plan, "", current.decisions),
-  [{ id: "answer", label: "Submit", enabled: true }]);
+const form = (versions = new FormVersions(), current = draft, directAnswers = true) =>
+  versions.read("inbox", inboxFields(plan, "", current.decisions, directAnswers),
+    [{ id: "answer", label: "Submit", enabled: true }]);
 
 test("a deliberate target or a sole eligible form wins, never the automatic first or next highlight", () => {
   const rows = [{ key: "a" }, { key: "b" }, { key: "c" }];
@@ -74,6 +75,34 @@ test("the Inbox footer examples resolve as fixed commands without the decision m
 test("incomplete, ambiguous and forged choices stay unsubmitted and fixed shortcuts follow displayed order", () => {
   const state = form();
   assert.equal(formReady(state), false);
+  const partialWhitespace = form(new FormVersions(), {
+    ...draft,
+    decisions: {
+      db: { selected: ["a"], other: "", note: "" },
+      tools: { selected: [], other: "   \n\t  ", note: "" },
+    },
+  });
+  assert.equal(formReady(partialWhitespace), false);
+  const mixedValid = form(new FormVersions(), {
+    ...draft,
+    decisions: {
+      db: { selected: ["a"], other: "", note: "" },
+      tools: { selected: [], other: "Custom script", note: "" },
+    },
+  });
+  assert.equal(formReady(mixedValid), true);
+  const textOnly = form(new FormVersions(), {
+    ...draft,
+    decisions: {
+      db: { selected: [], other: "DuckDB", note: "" },
+      tools: { selected: [], other: "Custom script", note: "" },
+    },
+  });
+  assert.equal(formReady(textOnly), true);
+  assert.deepEqual(
+    textOnly.snapshot.fields.map(f => ({ id: f.id, required: f.required })),
+    state.snapshot.fields.map(f => ({ id: f.id, required: f.required })),
+  );
   assert.equal(isAnswered(plan.decisions![1]!, { decisionId: "tools", selected: [], other: "custom" }), true);
   const fixed = (words: string) => fixedInboxPatch(plan, state.snapshot, words);
   assert.deepEqual(fixed("first one B, second one C A")?.set, { "choice.db": "b", "choice.tools": ["test", "docs"] });
@@ -81,7 +110,7 @@ test("incomplete, ambiguous and forged choices stay unsubmitted and fixed shortc
   assert.deepEqual(fixed("first one go with your recommendation")?.unsure, ["choice.db"]);
   assert.deepEqual(fixed("option A")?.unsure, ["choice.db", "choice.tools"]);
   for (const set of [{ "choice.db": "bad" }, { "choice.db": ["a", "b"] }, { "choice.tools": ["test", "test"] },
-    { "other.db": "bad" }, { approveFuture: "true" }, { approveFutureBundles: true }]) {
+    { "other.unknown": "bad" }, { approveFuture: "true" }, { approveFutureBundles: true }]) {
     assert.equal(validateVoiceFormPatch(state.snapshot, { set, unsure: [], submitIntent: { wants: true, confidence: 1 } }), null);
   }
 });
@@ -124,11 +153,76 @@ test("a manual correction wins over a delayed patch, independent notes apply and
   const { changes } = currentFormChanges(form(versions, edited), {
     kind: "apply", formId: "inbox", instance: "one", finalOnly: false, speech: "correction", speculative: null, model: "fake",
     versions: Object.fromEntries(before.snapshot.fields.map(f => [f.id, f.version])),
-    patch: { set: { "choice.db": "b", "note.db": "Keep it", "choice.tools": ["docs"] }, unsure: [] },
+    patch: { set: { "choice.db": "b", "other.db": "Keep it", "choice.tools": ["docs"] }, unsure: [] },
   });
-  const applied = applyReviewFields(plan, edited, changes);
-  assert.deepEqual(applied.decisions.db, { ...edited.decisions.db, note: "Keep it" });
+  const applied = applyReviewFields(plan, edited, changes, true);
+  assert.deepEqual(applied.decisions.db, { ...edited.decisions.db, other: "Keep it", note: "" });
   assert.deepEqual(applied.decisions.tools, edited.decisions.tools);
+
+  // Preview OFF: plan decisions without allowOther expose only choice + note, and note updates independently.
+  const legacyFields = inboxFields(plan, "", {}, false);
+  assert.deepEqual(
+    legacyFields.map(f => ({ id: f.id, required: f.required })),
+    [
+      { id: "choice.db", required: true },
+      { id: "note.db", required: false },
+      { id: "choice.tools", required: false },
+      { id: "other.tools", required: false },
+      { id: "note.tools", required: false },
+    ],
+  );
+  assert.equal(applyReviewFields(plan, draft, { "note.db": "Legacy note", "other.db": "ignored" }, false).decisions.db?.note, "Legacy note");
+  assert.equal(applyReviewFields(plan, draft, { "note.db": "Legacy note", "other.db": "ignored" }, false).decisions.db?.other, "");
+
+  // Selection-only confirmations keep text disabled in both voice fields and draft application,
+  // while legacy request_input (`id: "q"`) uses the shared free-form eligibility rule.
+  const productConfirm: ReviewItem = {
+    ...plan,
+    kind: "input",
+    decisions: [{
+      id: "product-issue-publication",
+      question: "Publish this public issue?",
+      options: [{ id: "submit-public-issue", label: "Submit public issue" }],
+    }],
+  };
+  assert.deepEqual(inboxFields(productConfirm, "", {}, true).map(f => ({ id: f.id, required: f.required })), [
+    { id: "choice.product-issue-publication", required: true },
+  ]);
+  assert.deepEqual(
+    applyReviewFields(productConfirm, draft, { "other.product-issue-publication": "not allowed" }, true).decisions,
+    {},
+  );
+  const legacyAsk: ReviewItem = {
+    ...plan,
+    kind: "input",
+    decisions: [{
+      id: "q",
+      question: "Which linter?",
+      allowOther: false,
+      options: [{ id: "o0", label: "ESLint" }, { id: "o1", label: "Oxlint" }],
+    }],
+  };
+  assert.deepEqual(inboxFields(legacyAsk, "", {}, true).map(f => ({ id: f.id, required: f.required })), [
+    { id: "choice.q", required: false },
+    { id: "other.q", required: false },
+  ]);
+  assert.equal(applyReviewFields(legacyAsk, draft, { "other.q": "Use Oxlint" }, true).decisions.q?.other, "Use Oxlint");
+
+  // A manual edit to the unified textarea beats a stale delayed voice patch to that same field.
+  const sameFieldVersions = new FormVersions();
+  const baseline = form(sameFieldVersions);
+  const manualText = { ...draft, decisions: { db: { selected: [], other: "Manual local NVMe", note: "" } } };
+  const conflict = currentFormChanges(form(sameFieldVersions, manualText), {
+    kind: "apply", formId: "inbox", instance: "one", finalOnly: false, speech: "delayed other", speculative: null, model: "fake",
+    versions: Object.fromEntries(baseline.snapshot.fields.map(f => [f.id, f.version])),
+    patch: { set: { "other.db": "Local disk" }, unsure: [] },
+  });
+  assert.deepEqual(conflict.changes, {});
+  assert.deepEqual(applyReviewFields(plan, manualText, conflict.changes, true).decisions.db, manualText.decisions.db);
+
+  // When Direct decision answers is ON, unified textarea uses one voice field identity (`other.<id>`):
+  // legacy `note.<id>` patches are ignored by the draft adapter.
+  assert.deepEqual(applyReviewFields(plan, draft, { "note.db": "Legacy note" }, true).decisions, {});
 });
 
 test("a slow plan match precedes the five-second, claim-bound single-use token", t => {

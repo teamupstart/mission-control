@@ -74,6 +74,7 @@ import type {
   RestoringSession,
   ServerEvent,
   Session,
+  SessionContextNotice,
   SessionControlRequestView,
   SessionCost,
   SessionMeta,
@@ -236,6 +237,7 @@ import {
   clearQueue as clearQueueDb,
   deleteQueueItem,
   deleteTask as dbDeleteTask,
+  reconcileInterruptedTaskSourceDeleteCloses,
   getQueueItem,
   getQueueRow,
   getSessionGoal,
@@ -1774,6 +1776,9 @@ export class Registry extends EventEmitter {
     for (const r of loadLaunchWorkUnits()) this.launchWorkUnits.set(r.noteKey, r);
     for (const b of loadSessionBlockers()) this.blockers.set(b.noteKey, b);
     for (const a of loadSessionAwaitings()) this.awaitings.set(a.noteKey, a);
+    // Reconcile any source-close checkpoints interrupted by a previous daemon stop BEFORE loading
+    // backlog tasks, so interrupted tasks stay held out of autopilot and expose recovery state.
+    reconcileInterruptedTaskSourceDeleteCloses();
     for (const t of loadActiveTasks()) this.tasks.set(t.id, t);
     for (const t of loadRecentTerminalTasks(RECENT_TERMINAL_TASKS)) this.tasks.set(t.id, t);
     // Always load terminal tasks that still hold resources so they get reconciled, even if newer
@@ -4428,6 +4433,17 @@ export class Registry extends EventEmitter {
     if (!sessionEqual(s, next)) this.emitSession(next);
   }
 
+  /** Set or clear a session's turn notice after a turn ends (`turnContextNotice`). */
+  private applyTurnContextNotice(id: string, failure: SdkTurnFailure | null, now: number): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const notice = turnContextNotice(failure, now, s.contextNotice);
+    if (!notice && !s.contextNotice) return;
+    const next: Session = { ...s, contextNotice: notice };
+    this.sessions.set(id, next);
+    this.emitSession(next);
+  }
+
   /**
    * Ingest one event from a session's driver - the first-class sibling of `applyHook`.
    *
@@ -4455,6 +4471,16 @@ export class Registry extends EventEmitter {
         return;
       case "permission_mode_fallback": {
         const next: Session = { ...s, permissionModeNotice: evt.message };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
+      case "context_notice": {
+        // A turn's refusal is the turn notice; anything else is what the start reported about
+        // its connectors, null when it started whole, and turns never touch that one.
+        const next: Session = evt.notice?.kind === "turn_overflow"
+          ? { ...s, contextNotice: evt.notice }
+          : { ...s, connectorsNotice: evt.notice ?? undefined };
         this.sessions.set(id, next);
         this.emitSession(next);
         return;
@@ -4517,6 +4543,9 @@ export class Registry extends EventEmitter {
           this.applyWorkCycleOnly(s, "turn_completed", now, now);
         }
         this.recordDriverTurnUsage(s, evt.usage, now, evt.usageSnapshot);
+        // After the idle transition, which rebuilds the session from `s`: a refused turn's plain
+        // explanation replaces the last one, and a turn that fits clears it.
+        this.applyTurnContextNotice(id, evt.failure ?? null, now);
         // After the idle transition above, so a listener that relaunches the session's work
         // elsewhere reads it idle. Nothing else changes: an exhausted turn ends like any other.
         this.emit("driver_turn_done", { sessionId: id, failure: evt.failure ?? null } satisfies DriverTurnDone);
@@ -9791,10 +9820,10 @@ export class Registry extends EventEmitter {
     if (removed) this.cleanupDependencyProvenance();
   }
 
-  removeTask(id: string): void {
+  removeTask(id: string, opts?: { beforeCommit?: () => void }): void {
     const t = this.tasks.get(id);
     const commission = this.pipelineCommissionForTask(id);
-    const stored = dbDeleteTask(id);
+    const stored = dbDeleteTask(id, opts);
     if (commission) this.removePipelineCommission(commission.id);
     this.dropTaskDependencyProvenance(id, Date.now());
     // Published for a stored task too, not only a cached one: a task already evicted from
@@ -14424,6 +14453,27 @@ const byValue = <T>(a: T, b: T): boolean => a === b;
 const byJson = <T>(a: T, b: T): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /**
+ * A session's turn notice after a turn ends (`Session.contextNotice`), from the one it had.
+ *
+ * - A turn the provider refused as too long replaces it with its own plain explanation, on every
+ *   such turn.
+ * - A turn that ended cleanly clears it: the request fits again.
+ * - A turn that failed for another reason, capacity, usage or any other error (`failed`), keeps
+ *   it. Nothing showed the request fits, and a resident paused for it stays paused until a clean
+ *   turn (`ResidentLoop`), so its explanation stays with it.
+ *
+ * The start's `connectorsNotice` is a separate field no turn changes.
+ */
+export function turnContextNotice(
+  failure: SdkTurnFailure | null,
+  now: number,
+  current: SessionContextNotice | undefined,
+): SessionContextNotice | undefined {
+  if (failure?.kind === "context_overflow") return { kind: "turn_overflow", message: failure.message, at: now };
+  return failure ? current : undefined;
+}
+
+/**
  * Never triggers an emit on its own. Only valid with a reason at the use site -
  * "I did not think about this one" is exactly what the record exists to prevent.
  */
@@ -14522,6 +14572,8 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   pid: byValue,
   permissionMode: byValue,
   permissionModeNotice: byValue,
+  contextNotice: byJson,
+  connectorsNotice: byJson,
   terminals: terminalsEqual,
   agentSessionId: byValue,
   transcriptPath: byValue,

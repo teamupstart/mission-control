@@ -1,3 +1,4 @@
+import { RUN_STATUS_OUTCOMES } from "./run-status-reading.ts";
 import { z } from "zod";
 import { MAX_TASK_DEPENDENCIES, MAX_TASK_EXTRA_REPOS, TASK_PRIORITIES } from "./task.ts";
 import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
@@ -109,7 +110,7 @@ export type RunStep = (typeof RUN_STEPS)[number];
 
 /** Where a run stands: still starting, confirmed running, already finished, or refused with the daemon's reason. */
 export const RunStatusSchema = z.object({
-  outcome: z.enum(["starting", "running", "refused", "finished"]),
+  outcome: z.enum(RUN_STATUS_OUTCOMES),
   /** The task's status as the daemon holds it. */
   taskStatus: z.string().min(1),
   /** The launch step in progress; absent once the session is running or the task settled. */

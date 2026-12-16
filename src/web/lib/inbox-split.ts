@@ -168,6 +168,30 @@ function itemAt(item: AttentionItem): number | null {
   return null;
 }
 
+interface CachedListPreview {
+  text: string;
+  title: string;
+  detail: InboxWrittenDetail;
+  preview: string | null;
+}
+
+// Reuse list-row previews across unrelated Inbox renders while keeping cache lifetimes bound to
+// the underlying Reply/Report objects.
+const listPreviewCache = new WeakMap<object, CachedListPreview>();
+
+function cachedListPreview(
+  owner: object,
+  text: string,
+  detail: InboxWrittenDetail,
+  title: string,
+): string | null {
+  const hit = listPreviewCache.get(owner);
+  if (hit && hit.text === text && hit.title === title && hit.detail === detail) return hit.preview;
+  const preview = inboxListPreview(text, detail, title);
+  listPreviewCache.set(owner, { text, title, detail, preview });
+  return preview;
+}
+
 /**
  * Every entry, in list order: a notification's report first, then what can be settled from the
  * pane in the fold's own section order, then what opens elsewhere, then reports, then snoozed.
@@ -206,7 +230,7 @@ export function inboxSplitEntries(
       // One entry per Reply, under the Replies heading, ahead of Reports as the fold orders them.
       for (const reply of item.replies) {
         const title = replyTitle(reply.text);
-        const preview = focusedInbox ? inboxListPreview(reply.text, writtenDetail, title) : undefined;
+        const preview = focusedInbox ? cachedListPreview(reply, reply.text, writtenDetail, title) : undefined;
         read.push({
           type: "item",
           key: "voice-reply:" + reply.id,
@@ -224,7 +248,7 @@ export function inboxSplitEntries(
     }
     if (item.kind === "agent_reports") {
       for (const report of item.reports) {
-        const preview = focusedInbox ? inboxListPreview(report.body, writtenDetail, report.title) : undefined;
+        const preview = focusedInbox ? cachedListPreview(report, report.body, writtenDetail, report.title) : undefined;
         // Keyed by chain, so a report replaced under the operator keeps its place and selection.
         read.push({
           type: "item",
@@ -282,7 +306,7 @@ export function inboxSplitEntries(
     const row = read[chainRow]!;
     if (row.type === "item" && entryReport(row)?.id !== pinned.id) read[chainRow] = { ...row, aliases: [...row.aliases, pinned.id] };
   }
-  const pinnedPreview = pinned && focusedInbox ? inboxListPreview(pinned.body, writtenDetail, pinned.title) : undefined;
+  const pinnedPreview = pinned && focusedInbox ? cachedListPreview(pinned, pinned.body, writtenDetail, pinned.title) : undefined;
   const top: InboxSplitEntry[] = pinned && chainRow < 0
     ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, ...(pinnedPreview ? { preview: pinnedPreview } : {}), at: pinned.createdAt }]
     : [];

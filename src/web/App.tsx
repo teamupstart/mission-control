@@ -1161,7 +1161,12 @@ export function App(): React.JSX.Element {
   }, [historyOpen, popRoot, closeTrayHistory]);
   // Remember a detour independently of the picker and of passed/skipped progress.
   const [practiceReturn, setPracticeReturn] = useState<PracticeReturn | null>(readPracticeReturn);
-  const [inboxReturn, setInboxReturn] = useState<{ inbox: InboxOpen; view: InboxViewBookmark; returnRoute: typeof route } | null>(null);
+  const [inboxReturn, setInboxReturn] = useState<{
+    inbox: InboxOpen;
+    view: InboxViewBookmark;
+    returnRoute: typeof route;
+    pinnedReport: PinnedReport | null;
+  } | null>(null);
   const practiceClosure = usePracticeClosure();
   useEffect(() => {
     savePracticeReturn(route.page === "settings" ? practiceReturn : null);
@@ -1170,16 +1175,24 @@ export function App(): React.JSX.Element {
   }, [route.page, practiceReturn]);
   const openInboxSettings = useCallback((view: InboxViewBookmark) => {
     if (!inbox) return;
-    setInboxReturn({ inbox, view, returnRoute: route });
-    setInbox(null);
-    navigate({ page: "settings", category: "inbox" });
-  }, [inbox, route, navigate]);
+    const savedInbox = inbox;
+    const savedRoute = route;
+    const savedPinned = pinnedReport?.status === "ready" ? pinnedReport : null;
+    navigate({ page: "settings", category: "inbox" }, (allowed) => {
+      if (!allowed) return;
+      setInboxReturn({ inbox: savedInbox, view, returnRoute: savedRoute, pinnedReport: savedPinned });
+      setInbox(null);
+    });
+  }, [inbox, route, pinnedReport, navigate]);
   const returnToInbox = useCallback(() => {
     if (!inboxReturn) return;
     const saved = inboxReturn;
-    setInboxReturn(null);
-    navigate(saved.returnRoute);
-    setInbox({ ...saved.inbox, restoreView: saved.view });
+    navigate(saved.returnRoute, (allowed) => {
+      if (!allowed) return;
+      setInboxReturn(null);
+      setPinnedReport(saved.pinnedReport);
+      setInbox({ ...saved.inbox, restoreView: saved.view });
+    });
   }, [inboxReturn, navigate]);
   const openVoiceSetup = useCallback(() => openSettingsAnchor("setup", "setup/family-voice"), [openSettingsAnchor]);
   const openForemanTrust = useCallback(

@@ -219,6 +219,7 @@ test("a written cache round-trips", () => {
   assert.equal(config.inbox.categories.pipelines, false);
   assert.equal(config.inbox.categories.reports, false);
   assert.equal(config.inbox.categories.stuck, true);
+  assert.equal(config.inbox.writtenDetail, "detailed");
   assert.equal(config.inboxCategoriesSeeded, true);
   assert.equal(config.richText, false);
   assert.equal(config.keybindingHints, false);

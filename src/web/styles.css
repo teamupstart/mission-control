@@ -48714,7 +48714,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 
 .inbox-written-preview-exceptions {
-  border-color: color-mix(in oklab, var(--wt-attention) 34%, var(--border));
+  border-color: color-mix(in oklab, var(--attention) 34%, var(--border));
 }
 
 .inbox-written-preview-label {
@@ -48825,7 +48825,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .inbox-prereq-notice,
 .inbox-retention-warn {
   background: var(--bg-2);
-  border: 1px solid color-mix(in oklab, var(--wt-attention) 34%, var(--border));
+  border: 1px solid color-mix(in oklab, var(--attention) 34%, var(--border));
   border-radius: 8px;
   padding: 10px 12px;
   margin: 8px 0;

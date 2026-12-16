@@ -614,12 +614,18 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   }).toEqual({ writtenDetail: "detailed", stuck: false });
   await page.unroute("**/api/ui/config");
 
-  // Successful retry clears the category save error beside Stuck sessions.
+  // Successful retry clears the category save error beside Stuck sessions and persists in daemon.
   await stuckToggle.check();
   await expect(stuckToggle).toBeChecked();
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect.poll(async () =>
+    (await api<{ config: { inbox: { categories: { stuck: boolean } } } }>(daemon, "/api/ui/config")).config.inbox.categories.stuck,
+  ).toBe(true);
   await stuckToggle.uncheck();
   await expect(stuckToggle).not.toBeChecked();
+  await expect.poll(async () =>
+    (await api<{ config: { inbox: { categories: { stuck: boolean } } } }>(daemon, "/api/ui/config")).config.inbox.categories.stuck,
+  ).toBe(false);
 
   // Rejected Reports visibility save shows an alert beside Reports, reverts to checked, and clears on retry.
   const reportsToggle = page.getByRole("checkbox", { name: "Reports" });
@@ -645,8 +651,14 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   await reportsToggle.uncheck();
   await expect(reportsToggle).not.toBeChecked();
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect.poll(async () =>
+    (await api<{ config: { inbox: { categories: { reports: boolean } } } }>(daemon, "/api/ui/config")).config.inbox.categories.reports,
+  ).toBe(false);
   await reportsToggle.check();
   await expect(reportsToggle).toBeChecked();
+  await expect.poll(async () =>
+    (await api<{ config: { inbox: { categories: { reports: boolean } } } }>(daemon, "/api/ui/config")).config.inbox.categories.reports,
+  ).toBe(true);
 
   // 1c. Stale same-field rejection: start on Concise, hold the first Detailed PUT (gen 1),
   //     switch to Concise (gen 2) and back to Detailed (gen 3), then reject the held gen-1 Detailed

@@ -95,17 +95,27 @@ export function InboxSplitView({
   /** Populated with a synchronous reader of the current tab, selection, detail flag, and scroll offsets. */
   captureViewRef?: MutableRefObject<(() => InboxViewBookmark) | null>;
 }): React.JSX.Element {
-  const [tab, setTab] = useState<InboxSplitTab>(initialView?.tab ?? "all");
-  const restoredKey = initialView ? initialView.selected : initialKey;
+  const initialTab = initialView?.tab ?? "all";
+  const [tab, setTab] = useState<InboxSplitTab>(initialTab);
+  // When returning from Settings > Inbox, validate the saved selection against the saved tab so an
+  // item removed during the detour falls back within that tab (or its empty state) instead of
+  // jumping to All and selecting an unrelated row.
+  const restoredKey = (() => {
+    if (!initialView) return initialKey;
+    if (initialView.selected === null) return null;
+    const savedVisible = entriesForTab(entries, initialTab);
+    if (savedVisible.some((entry) => entry.key === initialView.selected)) return initialView.selected;
+    return savedVisible[0]?.key ?? null;
+  })();
   const [selection, setSelection] = useState<SplitSelection>({ selected: restoredKey, seenOpenReportId: openReportId });
   const { selected } = selection;
   const setSelected = (key: string | null) => setSelection((now) => ({ ...now, selected: key }));
   // Set when the selection moved because the entry it held was settled, not by a click.
   const [movedOn, setMovedOn] = useState(false);
   // Below the stacking width: whether the pane, not the list, fills the inbox.
-  const [detail, setDetail] = useState(initialView ? initialView.detail : initialKey !== null);
-  // Whether this open was made over a held fold, and whether the operator has picked a row or tab since.
-  const [openHeld, setOpenHeld] = useState(held);
+  const [detail, setDetail] = useState(initialView ? (initialView.detail && restoredKey !== null) : initialKey !== null);
+  // Whether this open was made over a held fold (never for a restored view), and whether the operator has picked a row or tab since.
+  const [openHeld, setOpenHeld] = useState(held && !initialView);
   const operatorChose = useRef(false);
   const counts = inboxSplitTabCounts(entries);
   const visible = entriesForTab(entries, tab);

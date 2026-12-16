@@ -41,6 +41,7 @@ export interface ReviewCredentials {
   readonly refusedAfterRetry: boolean;
 }
 export interface PersonaWorkloadExecutor {
+  readonly inspectorUnitCapability?: string;
   readonly repositoryEvidenceCapability?: string;
   dispatch(
     request: PersonaWorkloadRequest,

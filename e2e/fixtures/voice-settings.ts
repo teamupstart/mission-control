@@ -23,6 +23,21 @@ export function heardCellName(text: string): RegExp {
   return new RegExp("^" + text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "( Fix a word)?$");
 }
 
+/** The sections of Settings > Voice > Names & routing, by the names an operator reads. */
+export type NamesAndRoutingSection = "Routing" | "Addressable names" | "Custom words" | "Decision model";
+
+/**
+ * Names & routing shows one section at a time and opens on Routing. Open the Names & routing tab
+ * (loading the page first when a base URL is given), then select a section by its visible name
+ * and wait until it says it is selected.
+ */
+export async function openNamesAndRoutingSection(page: Page, name: NamesAndRoutingSection, baseURL?: string): Promise<void> {
+  await openVoiceTab(page, "Names & routing", baseURL);
+  const tab = page.getByRole("tablist", { name: "Names & routing sections" }).getByRole("tab", { name, exact: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+}
+
 /** The sections of Settings > Voice > Spoken replies, by the names an operator reads. */
 export type SpokenRepliesSection = "Playback" | "Answers" | "Announcements" | "Inbox replies" | "Names & captions";
 

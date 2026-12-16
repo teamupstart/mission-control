@@ -1,4 +1,4 @@
-import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
+import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
@@ -341,7 +341,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     label: "Board card",
     description: "Choose which items a session card draws in every Board column, how a session shows its background sub-agents, how a card shows its call sign while Always-on listens, and how a resident's card shows its name.",
     category: "display",
-    anchor: "display/board-card",
+    anchor: DISPLAY_ANCHORS.boardCard,
     // "hide"/"show"/"customize" are what an operator types who wants the panel and has not
     // read its label; the item names are what someone types who wants ONE of them gone and
     // does not know they are all in one place. `kind` is "jump" rather than "toggle"
@@ -489,7 +489,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     description:
       "Choose how the console marks a task's kind, and whether it states a session's working directory and branch above its conversation.",
     category: "display",
-    anchor: "display/board-card",
+    anchor: DISPLAY_ANCHORS.conversationHeader,
     keywords: [
       "path",
       "working directory",
@@ -518,7 +518,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     description:
       "Choose whether a working session's status row stays pinned while you scroll back, and whether the reply box shows a progress bar.",
     category: "display",
-    anchor: "display/board-card",
+    anchor: DISPLAY_ANCHORS.workingIndicator,
     keywords: [
       "working",
       "busy",

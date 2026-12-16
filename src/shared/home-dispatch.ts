@@ -103,7 +103,7 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
   minModApi: Count,
   dashboardUrl: z.string(),
   /**
-   * Whether the Headless mode flag is on: the modv2 plugin registers `start_dispatch` only then.
+   * Whether the Headless mode flag is on: the modv2 plugin starts its launcher only then.
    * Optional so an older daemon's answer still parses; absent means off.
    */
   launcherMenu: z.boolean().optional(),
@@ -112,12 +112,6 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
    */
   keyboardShortcuts: z.boolean().optional(),
-  /**
-   * Whether the dispatch tool-call card preview is on (and Headless mode, which it needs): the modv2
-   * plugin draws a `start_dispatch` row as a sentence only then. Optional so an older daemon's answer
-   * still parses; absent means off.
-   */
-  dispatchCard: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
@@ -125,8 +119,11 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
 });
 export type HomeSessionRegistrationAnswer = z.infer<typeof HomeSessionRegistrationAnswerSchema>;
 
-/** The oldest mod API this daemon serves; the registration answer's `minModApi` (7.2). */
-export const HOME_DISPATCH_MIN_MOD_API = 1;
+/**
+ * The oldest mod API this daemon serves; the registration answer's `minModApi` (7.2). 2 because an
+ * open run's stages may now carry the `skipped` tone, which a mod built for 1 rejects or cannot draw.
+ */
+export const HOME_DISPATCH_MIN_MOD_API = 2;
 
 /* ------------------------------------------------- dispatch intent detector (7.20) */
 
@@ -135,6 +132,10 @@ export type DispatchIntent = "now" | "backlog";
 const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/gi;
 const SCHEDULE_WORD = /\b(?:schedule|backlog|later|queue|park)\b/gi;
 const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate)\b/gi;
+/** `ship` and `scout` also ask for a task, but only said as an order: "Ship this in Mission Control", never a question about shipping. */
+const ORDER_VERB = /\b(?:ship|scout)\b/gi;
+/** A sentence that asks or wonders rather than orders: a question mark, an opening question word or auxiliary, or a "when I ship". */
+const ASKS = /\?\s*$|^\W*(?:what|when|where|why|how|which|who|does|do|did|is|are|was|were|can|could|will|would|should|if|whether|explain|tell me|describe)\b|\b(?:when|if|whether|what happens)\b/i;
 const WORD = /[\p{L}\p{N}_'-]+/gu;
 
 /** The most words that may sit between the Mission Control name and its trigger word. */
@@ -210,6 +211,9 @@ export function dispatchIntentFor(prompt: string): DispatchIntent | null {
   const sentences = withoutQuotedText(prompt).split(/[.!?]+(?=\s|$)|\n+/);
   if (sentences.some((sentence) => nearby(sentence, SCHEDULE_WORD))) return "backlog";
   if (sentences.some((sentence) => nearby(sentence, RUN_VERB))) return "now";
+  // Kept with their terminators, so a question mark still marks the sentence a question.
+  const ordered = (withoutQuotedText(prompt).match(/[^.!?\n]+[.!?]*/g) ?? []).filter((sentence) => !ASKS.test(sentence));
+  if (ordered.some((sentence) => nearby(sentence, ORDER_VERB))) return "now";
   return null;
 }
 
@@ -247,17 +251,30 @@ export type HomeDispatchSubagentCounts = z.infer<typeof HomeDispatchSubagentCoun
 
 /**
  * A workflow stage's tone, the colour vocabulary the dashboard's stage meter draws: `stopped` is a
- * stage carried from an earlier round, not a failure. Mirrors `PipelineStatusTone`, imported as a
+ * stage that was cancelled where it stood, `skipped` one carried from an earlier round or resolved
+ * without running, and neither is a failure. Mirrors `PipelineStatusTone`, imported as a
  * type only so the mod's bundle does not carry the stage fold: `satisfies` fails if a value here is
  * not a tone, and `HomeDispatchStageTonesComplete` fails if a tone is missing here.
  */
-export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed"] as const satisfies readonly PipelineStatusTone[];
+export const HOME_DISPATCH_STAGE_TONES = ["passed", "running", "waiting", "stopped", "failed", "skipped"] as const satisfies readonly PipelineStatusTone[];
 export type HomeDispatchStageTonesComplete = AssertNever<Exclude<PipelineStatusTone, (typeof HOME_DISPATCH_STAGE_TONES)[number]>>;
 
-/** One stage of a workflow run's current round, as the dashboard's stage meter shows it. */
+/** One reviewer, check or session action of a stage. */
+export const HomeDispatchStageMemberSchema = z.object({
+  name: z.string(),
+  kind: z.enum(["reviewer", "check", "action"]),
+  tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+});
+export type HomeDispatchStageMember = z.infer<typeof HomeDispatchStageMemberSchema>;
+
+/**
+ * One stage of a workflow run's current round, as the dashboard's stage meter shows it. `members`
+ * is optional so a payload from an older daemon still parses.
+ */
 export const HomeDispatchStageSchema = z.object({
   name: z.string(),
   tone: z.enum(HOME_DISPATCH_STAGE_TONES),
+  members: z.array(HomeDispatchStageMemberSchema).optional(),
 });
 export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;
 

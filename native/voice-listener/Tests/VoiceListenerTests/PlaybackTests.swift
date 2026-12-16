@@ -97,8 +97,8 @@ import XCTest
     func testForeignStopWaitsForRealSilenceAndAcknowledgesBothJobs() async throws {
         let player = Output()
         var events: [String] = []
-        let playback = Playback(player: player, fetch: { _ in Data() }, report: { id, type, outcome in
-            events.append([id, type, outcome].compactMap { $0 }.joined(separator: " "))
+        let playback = Playback(player: player, fetch: { _ in Data() }, report: { id, event in
+            events.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
         })
         try await playback.apply(systemJob)
         while events.isEmpty { await Task.yield() }
@@ -115,8 +115,8 @@ import XCTest
     func testStopDuringOutputTailConfirmsTheRequestedJobOnce() async throws {
         let player = Output()
         var events: [String] = []
-        let playback = Playback(player: player, fetch: { _ in Data() }, report: { _, type, outcome in
-            events.append(outcome ?? type)
+        let playback = Playback(player: player, fetch: { _ in Data() }, report: { _, event in
+            events.append(event.outcome ?? event.type)
         })
         try await playback.apply(systemJob)
         while events.isEmpty { await Task.yield() }
@@ -135,7 +135,7 @@ import XCTest
             fetching = true
             try await Task.sleep(for: .seconds(30))
             return Data()
-        }, report: { id, type, outcome in events.append("\(id) \(type) \(outcome ?? "")") })
+        }, report: { id, event in events.append("\(id) \(event.type) \(event.outcome ?? "")") })
         try await playback.apply(.audio(id: "audio", durationMs: 500))
         while !fetching { await Task.yield() }
         try await playback.apply(.stop(id: "audio"))
@@ -153,9 +153,9 @@ import XCTest
         let playback = Playback(player: player, fetch: { _ in
             XCTFail("System speech must use live text without fetching audio")
             return Data()
-        }, report: { id, type, outcome in
-            reports.append([id, type, outcome].compactMap { $0 }.joined(separator: " "))
-            if type == "started" { throw Daemon.ServiceError.http(409) }
+        }, report: { id, event in
+            reports.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+            if event.type == "started" { throw Daemon.ServiceError.http(409) }
         })
         try await playback.apply(systemJob)
         await fulfillment(of: [stop], timeout: 3)
@@ -179,9 +179,9 @@ import XCTest
         player.onStop = { stopRequested.fulfill() }
         var events: [String] = []
         var endReportedAt: ContinuousClock.Instant?
-        let playback = Playback(player: player, fetch: { _ in Data() }, report: { id, type, outcome in
-            events.append([id, type, outcome].compactMap { $0 }.joined(separator: " "))
-            if type == "started" {
+        let playback = Playback(player: player, fetch: { _ in Data() }, report: { id, event in
+            events.append([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+            if event.type == "started" {
                 started.fulfill()
                 defer { events.append("start request settled") }
                 try await Task.sleep(for: .seconds(6))
@@ -210,9 +210,9 @@ import XCTest
         let player = Output()
         var attempts: [String] = []
         var acknowledge: CheckedContinuation<Void, Never>?
-        let playback = Playback(player: player, fetch: { _ in Data() }, report: { id, type, outcome in
-            guard type == "ended" else { return }
-            attempts.append("\(id) \(outcome ?? "")")
+        let playback = Playback(player: player, fetch: { _ in Data() }, report: { id, event in
+            guard event.type == "ended" else { return }
+            attempts.append("\(id) \(event.outcome ?? "")")
             if attempts.count == 1 { throw URLError(.networkConnectionLost) }
             await withCheckedContinuation { acknowledge = $0 }
         })
@@ -278,8 +278,8 @@ import XCTest
         let playback = Playback(player: player, fetch: { id in
             fetched.append(id)
             return wav
-        }, report: { _, type, _ in
-            if type == "ended" { await withCheckedContinuation { reporting = $0 } }
+        }, report: { _, event in
+            if event.type == "ended" { await withCheckedContinuation { reporting = $0 } }
         })
         let job = Speak.audio(id: "audio", durationMs: 500)
         try await playback.apply(job)
@@ -324,10 +324,10 @@ import XCTest
         Playback(player: player, fetchPart: { id, part in
             fetched("\(id) \(part.map(String.init) ?? "-")")
             return Data("part \(part ?? 0)".utf8)
-        }, report: { id, type, outcome in
-            events([id, type, outcome].compactMap { $0 }.joined(separator: " "))
-        }, reportPart: { id, part in
-            events("\(id) part-ended \(part)")
+        }, report: { id, event in
+            events([id, event.type, event.outcome].compactMap { $0 }.joined(separator: " "))
+        }, reportPart: { id, receipt in
+            events("\(id) part-ended \(receipt.part)")
         }, partWaitMs: partWaitMs)
     }
 

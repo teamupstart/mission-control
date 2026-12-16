@@ -12,12 +12,14 @@ import {
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
+  INSPECTOR_UNIT_CAPABILITY,
   REPOSITORY_HISTORY_POLICY_V1,
   REPOSITORY_DEFAULT_BUDGETS,
   REPOSITORY_MAX_BLOB_BYTES,
   type RepositoryViewDescriptor,
   type RepositoryQueryAuditMetadata,
 } from "../src/shared/repository-access.ts";
+import { verifyInspectorUnit } from "../src/server/workflows/local-inspector-evidence.ts";
 import { createRepositoryReader } from "../src/server/workflows/persona-workload/reader.ts";
 import { tempDirAsync } from "./temp-root.mjs";
 
@@ -306,6 +308,28 @@ test("denied sparse blobs, symlinks and all eight operations share policy", asyn
       "revision_out_of_range",
     );
 });
+test("serial byte audits map UTF-8 offsets to touched lines across a chunk ending in LF", async t => {
+  const prefix = "一\n";
+  const f = await fixture(t, prefix + "x".repeat(767) + "\n二\nthree\n");
+  const reader = f.make({ inspectorUnit: {
+    capability: INSPECTOR_UNIT_CAPABILITY, operation: "a".repeat(64), unitId: "b".repeat(64), generation: 1, role: "content",
+  }, budgets: { ...REPOSITORY_DEFAULT_BUDGETS, attemptCalls: 1 } });
+  const start = Buffer.byteLength(prefix);
+  const result = await reader.query("read", { path: "src/a.txt", unit: "byte", start, length: 772 });
+  assert.equal(result.status, "ok");
+  assert.deepEqual(f.audit[0]!.handles.map(h => h.range), [
+    { kind: "byte", startByte: start, endByteExclusive: start + 768, encoding: "raw",
+      lines: { kind: "line", startLine: 2, endLineExclusive: 3 } },
+    { kind: "byte", startByte: start + 768, endByteExclusive: start + 772, encoding: "raw",
+      lines: { kind: "line", startLine: 3, endLineExclusive: 4 } },
+  ]);
+  const refused = await reader.query("read", { path: "src/a.txt" });
+  assert.equal(refused.code, "budget_exhausted");
+  assert.equal(f.audit[1]!.operationId, refused.operationId);
+  assert.equal(f.audit[1]!.readLayer, "worktree");
+  assert.deepEqual(f.audit[1]!.handles, []);
+});
+
 test("raw-byte evidence is exact and missing allowed objects fail closed", async (t) => {
   const f = await fixture(t),
     r = f.make();
@@ -421,6 +445,38 @@ test("search times out without a cursor or cancellation scope before its first o
   assert.equal(f.audit[0]?.code, "timeout");
   assert.equal(f.audit[0]?.cancellationScope, undefined);
   assert.deepEqual(f.audit[0]?.handles, []);
+});
+
+test("serial Inspector rejects a successful continued search audit even on the final page", async (t) => {
+  const f = await fixture(t, "hit one\nhit two\nhit three\n");
+  const reader = f.make();
+  const path = "src/a.txt", unit = "1".repeat(64), id = "2".repeat(64);
+  const anchor = await reader.query("read", { path, unit: "byte", start: 0, length: 1 });
+  const query = { query: "hit", caseSensitive: true };
+  const first = await reader.query("search", query);
+  assert.ok(first.nextCursor);
+  const last = await reader.query("search", { ...query, cursor: first.nextCursor });
+  assert.equal(last.status, "ok");
+  assert.equal(last.nextCursor, null);
+  assert.equal(last.items[0]!.text, "hit three");
+  const audit = f.audit.at(-1)!;
+  assert.equal(audit.operationId, last.operationId);
+  assert.equal(audit.status, "ok");
+  assert.equal(audit.truncated, false);
+  assert.equal(audit.hasNextPage, false);
+  assert.equal(audit.continued, true);
+  const input = {
+    unit, call: "workload", attempt: "attempt", snapshot: f.view.snapshotDigest, changed: new Set([path]), prior: [],
+    items: [{ id, anchor: { path, byte: 0 }, ranges: [], searches: [query.query] }],
+    raw: JSON.stringify({ version: 1, unitId: unit, summary: "Reviewed", saturated: false,
+      items: [{ id, evidence: anchor.items[0]!.evidenceHandleId, assessment: "Checked", confirmed: [] }],
+      interactions: [{ source: id, edit: 0, consumer: last.items[0]!.evidenceHandleId, disposition: "compatible", reason: "Checked hit" }],
+      findings: [], resolved: [], gaps: [] }),
+  };
+  // Isolate the final page. The first page would independently fail the truncation check.
+  const read = f.audit[0]!;
+  verifyInspectorUnit({ ...input, audits: [read, { ...audit, continued: false }] });
+  assert.throws(() => verifyInspectorUnit({ ...input, audits: [read, audit] }), { code: "audit" });
 });
 
 test("search resumes a timed empty page at the next file, then paginates within its matches", async (t) => {

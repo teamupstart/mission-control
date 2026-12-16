@@ -3,7 +3,8 @@ import { z } from "zod";
 import {
   VoiceFormSnapshotSchema, VoiceFormSpeechSchema, type VoiceFormPatch, type VoiceFormSnapshot, type VoiceFormSpeech,
 } from "@shared/voice-form-fill.ts";
-import { VoiceFormProviders, withinFormAttempt, type FormProviderIdentity } from "./form-providers.ts";
+import { voiceChoiceProviders, withinChoiceAttempt } from "./choice-providers.ts";
+import { VoiceFormProviders, type FormProviderIdentity } from "./form-providers.ts";
 
 const MAX_SPEECH_SEGMENTS = 32;
 const MAX_TURN_REQUESTS = 64;
@@ -73,7 +74,7 @@ export class VoiceFormConversation {
     this.#expires = opts.now() + opts.lifetimeMs;
     this.#timer = setTimeout(() => this.#close({ kind: "manual", reason: "expired" }), opts.lifetimeMs);
     this.#timer.unref();
-    void withinFormAttempt(this.#owner.signal, 2_000, signal => opts.providers.warm(signal)).catch(() => {});
+    void withinChoiceAttempt(this.#owner.signal, 2_000, signal => opts.providers.warm(signal)).catch(() => {});
   }
 
   /**
@@ -237,4 +238,4 @@ export function createVoiceFormService(options: {
   };
 }
 
-export const voiceFormConversations = createVoiceFormService();
+export const voiceFormConversations = createVoiceFormService({ providers: new VoiceFormProviders(voiceChoiceProviders) });

@@ -1,3 +1,5 @@
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { INSPECTOR_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
 import { useWorkflowCommandSlots } from "./useWorkflowCommandSlots.ts";
@@ -449,6 +451,7 @@ export function CommandLibrary({
   onSelectionChange?: (slot: string | null) => void;
 }): React.JSX.Element {
   const visibleSlots = useWorkflowCommandSlots();
+  const automaticInspector = useFeatureFlag(INSPECTOR_RECOVERY_FLAG_ID);
   const showInspector = visibleSlots.some(slot => slot === "inspector");
   const [selectedSlot, setSelectedSlot] = useState<WorkflowCheckSlot>(
     () => (isSlot(initialSlot) ? initialSlot : WORKFLOW_CHECK_SLOTS[0]),
@@ -898,7 +901,8 @@ export function CommandLibrary({
               {workflowCommandRunsFact(draft.maxRuns)}, {isCodeRabbit
                 ? "shared by every gate that runs CodeRabbit. Reported infrastructure failures return their slot. "
                 : "counting only the times it actually executes and shared by every gate that runs this Command. "}
-              {isInspector ? "At the limit, the policy below decides whether to block or skip. "
+              {isInspector && automaticInspector ? "Incomplete reviews always block at the limit. "
+                : isInspector ? "At the limit, the policy below decides whether to block or skip. "
                 : isCodeRabbit
                 ? "At the limit, CodeRabbit skips with a warning unless a review is still incomplete. An incomplete review blocks the run. Raise the allowance and submit a new round to continue. Retrying the same submission uses its original allowance. "
                 : "Once a workflow run has spent this budget, later gates and repair rounds skip with a note; CI still runs the command against the merge commit. "}
@@ -943,7 +947,8 @@ export function CommandLibrary({
               </div>
               <p className="wf-command-hint">
                 The default is {WORKFLOW_COMMAND_DEFAULT_TIMEOUT_MS[selectedSlot] / 60_000}
-                {" minutes"}. {isInspector ? "A timed-out review blocks for operator action." : isCodeRabbit ? "A timed-out review blocks as incomplete and requires explicit retry. Heartbeats do not extend this hard deadline." : "A timeout remains an infrastructure failure and follows the existing bounded retry path."}
+                {" minutes"}. {isInspector && automaticInspector ? "Each provider call has this time limit. Automatic recovery can make multiple calls and increase cost. The first provider response spends one Command execution for the entire review."
+                  : isInspector ? "A timed-out review blocks for operator action." : isCodeRabbit ? "A timed-out review blocks as incomplete and requires explicit retry. Heartbeats do not extend this hard deadline." : "A timeout remains an infrastructure failure and follows the existing bounded retry path."}
               </p>
             </div>
 

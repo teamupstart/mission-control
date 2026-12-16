@@ -110,8 +110,28 @@ async function spokenReplyCaller(t: TestContext, handler: typeof handleRequest) 
     env: { ...process.env, MISSION_HOME: home, MISSION_API_TOKEN: "fixture" } as Record<string, string>,
     stderr: "pipe",
   }));
-  return (requestId: string) => client.callTool({ name: "spoken_reply", arguments: { requestId, kind: "information", final: true } });
+  return (requestId: string, fields: Record<string, unknown> = { kind: "information", final: true }) =>
+    client.callTool({ name: "spoken_reply", arguments: { requestId, ...fields } });
 }
+
+test("spoken_reply validates standalone work updates before sending them to the daemon", async t => {
+  const seen: unknown[] = [];
+  const propose = await spokenReplyCaller(t, async request => {
+    if (!request.url.endsWith("/mcp/spoken-reply")) return Response.json({});
+    seen.push(await request.json());
+    return Response.json({ instruction: "work-update", receipt: null });
+  });
+  const update = { event: "progress", milestone: "compiled", spoken: "<spoken>The build compiled.</spoken>" };
+  const valid = { kind: "work", final: false, update };
+  for (const invalid of [{ kind: "work", update }, { ...valid, final: true }, { ...valid, kind: "information" },
+    { ...valid, writtenAnswer: "Done." }, { ...valid, spokenAnswer: "Done." }, { ...valid, takeaway: "Done." },
+    { ...valid, covers: false }, { ...valid, afterAdditionalInput: true }]) {
+    assert.equal((await propose("q", invalid)).isError, true);
+  }
+  assert.deepEqual(seen, []);
+  assert.ok(!(await propose("q", valid)).isError);
+  assert.deepEqual(seen, [{ requestId: "q", ...valid }]);
+});
 
 test("one spoken_reply tool call waits for matching delivery confirmation and a foreign refusal is final", async t => {
   const seen: string[] = [];
@@ -1190,15 +1210,11 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.reports), config);
   });
 
-  await t.test("sessions cannot change the sweep flag or the operator's preserved dependency roots", async () => {
-    const repo = join(home, "sweep-policy", ".git");
+  await t.test("sessions cannot change the operator's preserved dependency paths", async () => {
+    const repo = join(home, "prepared-layer-policy", ".git");
     const configured = setWorktreesConfig({ repositories: { [repo]: { preservePaths: ["cache/*/deps"] } } });
-    const flags = getFeatureFlagsConfig();
     await call(claude, { ...set, key: "worktrees.preservePaths", value: ["bypass"] },
       "protected", "Manage this setting in Settings > Worktrees.");
-    await call(claude, { ...set, key: "featureFlags.pooled-ignored-sweep", value: true },
-      "protected", "Manage this setting in Settings > Feature flags.");
-    assert.deepEqual(getFeatureFlagsConfig(), flags);
     assert.deepEqual(getWorktreesConfig(), configured);
     assert.deepEqual(resolveWorktreePolicy(repo).preservePaths, ["cache/*/deps"]);
   });

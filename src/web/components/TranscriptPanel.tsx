@@ -1,4 +1,5 @@
 import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
+import { CONTEXT_NOTICE_LABELS } from "@shared/context-fit.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
 import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComposerFocusReport } from "../lib/composer-focus.ts";
@@ -1740,6 +1741,15 @@ export function TranscriptPanel({
       {!agentsChip && <BackgroundAgentsTray session={session} launches={launches} onJumpToLaunch={jumpToLaunch} />}
       {session.permissionModeNotice && (
         <p className="compose-notice" role="status">{session.permissionModeNotice}</p>
+      )}
+      {/* The provider refused the last turn as too long: its plain explanation, on every such
+          turn, beside the box the next message goes into. The conversation itself shows only
+          the harness's own words, which after the first refusal are a bare "Prompt is too long". */}
+      {session.contextNotice?.kind === "turn_overflow" && (
+        <p className="compose-notice compose-notice-context" role="alert">
+          <span className="compose-notice-kind">{CONTEXT_NOTICE_LABELS.turn_overflow}</span>
+          <span>{session.contextNotice.message}</span>
+        </p>
       )}
 
       {/*

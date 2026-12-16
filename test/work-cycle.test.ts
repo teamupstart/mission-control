@@ -2,6 +2,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import type { AgentType } from "@shared/types.ts";
+import { lastCompletedWorkGeneration } from "@shared/session.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -19,6 +20,16 @@ after(() => {
 });
 
 openDb();
+
+test("the last completed work generation survives an immediate restart and advances only on completion", () => {
+  const key = "last-completed-generation";
+  const first = markWorkCycleActive(key, 10);
+  assert.equal(lastCompletedWorkGeneration(first), null);
+  assert.equal(lastCompletedWorkGeneration(completeWorkCycle(key, 20, 20)!), first.generation);
+  const next = markWorkCycleActive(key, 30);
+  assert.equal(lastCompletedWorkGeneration(next), first.generation);
+  assert.equal(lastCompletedWorkGeneration(completeWorkCycle(key, 40, 40)!), next.generation);
+});
 
 function discovered(
   agent: AgentType,

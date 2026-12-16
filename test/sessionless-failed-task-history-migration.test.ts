@@ -10,13 +10,13 @@ process.env.MISSION_HOME = home;
 
 const { closeDb, databaseMigratedOnOpen, openDb, sessionlessFailedTaskPage } = await import("../src/server/db.ts");
 
-test("schema 153 gets a recovery copy before the sessionless failed-task index is installed", (t) => {
+test("schema 157 gets a recovery copy before the sessionless failed-task index is installed", (t) => {
   t.after(closeDb);
   openDb().exec(`
     DROP INDEX idx_tasks_sessionless_failed_history;
     INSERT INTO tasks (id, title, intent, kind, agent, repo_root, status, created_at, updated_at)
     VALUES ('retained-scout', 'Retained scout', '', 'scout', 'claude', '/repo', 'failed', 1, 1);
-    PRAGMA user_version = 153;
+    PRAGMA user_version = 157;
   `);
   closeDb();
 
@@ -31,7 +31,7 @@ test("schema 153 gets a recovery copy before the sessionless failed-task index i
   const before = backups();
   assert.equal(before.length, 1);
   using recovery = new DatabaseSync(join(directory, before[0]!), { readOnly: true });
-  assert.equal(recovery.prepare("PRAGMA user_version").get()?.user_version, 153);
+  assert.equal(recovery.prepare("PRAGMA user_version").get()?.user_version, 157);
   assert.equal(recovery.prepare(indexSql).get(), undefined);
   assert.ok(recovery.prepare("SELECT 1 FROM tasks WHERE id = 'retained-scout'").get());
 

@@ -31,6 +31,8 @@ export interface AnnouncerRegistry {
 
 export interface AnnouncerDeps {
   registry: AnnouncerRegistry;
+  conversationQuestion?(review: ReviewItem, current: () => boolean, inboxFallback: boolean,
+    inherit: (predecessorKey: string) => void): boolean;
   speakers: SpeakerStore;
   claims: Pick<AnnouncementClaims, "handedOff" | "inheritHandoff">;
   speech(): Pick<VoiceSpeechManager, "open" | "revalidate" | "withdrawUnplayed">;
@@ -97,7 +99,7 @@ export class InboxAnnouncer {
   }
 
   questionFiled(review: ReviewItem, replaced: readonly ReviewItem[]): void {
-    if ((review.kind !== "input" && review.kind !== "plan-decisions") || review.status !== "pending") return;
+    if (review.status !== "pending") return;
     // A retry that replaced a card already heard is the same logical question. One whose line was
     // never delivered (still waiting, or handed off but its audio never fetched) is withdrawn
     // here, before any listener can play it, and the replacement is announced in its place.
@@ -110,7 +112,16 @@ export class InboxAnnouncer {
       this.deps.claims.inheritHandoff(eventKey, announcementKey.question(heard[0].id));
       return;
     }
-    if (!this.categoryOn("inbox-question")) return;
+    const { id, sessionId, createdAt } = review;
+    const current = () => {
+      const live = this.deps.registry.getReview(id);
+      return live?.sessionId === sessionId && live.status === "pending" && live.createdAt === createdAt;
+    };
+    const inboxFallback = (review.kind === "input" || review.kind === "plan-decisions") && this.categoryOn("inbox-question");
+    if (this.deps.now() - review.createdAt < ANNOUNCEMENT_FRESH_MS &&
+        this.deps.conversationQuestion?.(review, current, inboxFallback,
+          predecessor => this.deps.claims.inheritHandoff(eventKey, predecessor))) return;
+    if (!inboxFallback) return;
     this.enqueue(eventKey, {
       category: "inbox-question", kind: review.kind === "plan-decisions" ? "decisions" : "question",
       speaker: resolveSpeaker(this.deps.registry, this.deps.speakers, { sessionId: review.sessionId }),

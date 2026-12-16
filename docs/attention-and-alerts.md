@@ -41,11 +41,20 @@ obligation:
    already accounts for. It deep-links to the session detail, because the answer goes to the agent.
 8. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
    the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
-9. **Stuck finalizations** - a promotion that stopped on an error.
-10. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
+9. **Did not fit** - a session whose latest refusal, a turn the model's provider refused because the
+   request was larger than the model's context window, has not yet been followed by a turn that
+   ended cleanly. A turn that failed for another reason in between does not end it. The row carries Mission Control's own explanation:
+   how large the request was, what part of it is large (the conversation, or which MCP servers'
+   tool definitions) and what to change. Every refused turn replaces it, so it never falls back to
+   the provider's bare "Prompt is too long". A turn that ends cleanly removes it; one that fails for
+   another reason, such as capacity or any other provider error, leaves it. It belongs to no
+   [category](#inbox-categories), because the session cannot take another turn until someone
+   changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
+10. **Stuck finalizations** - a promotion that stopped on an error.
+11. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
-11. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+12. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -338,7 +347,7 @@ behind them; both act only for the operator and answer 404 while the preview is 
 ### Stuck rows
 
 Every session the daemon's [stuck rules](#stuck-sessions) currently flag has a row in the
-**Stuck** section, right after **Waiting on you** and before **Stuck finalizations**, unless Idle
+**Stuck** section, right after **Waiting on you** and before **Did not fit**, unless Idle
 draws it. The rules and their thresholds are
 unchanged; the inbox reads the same list the `stuck` alert does, polled from the daemon every few
 seconds. With stall detection off in the alerts settings there are no Stuck rows.
@@ -552,6 +561,7 @@ back only when it reports something new, and what counts as new depends on the r
 | Pipeline halts | the halt's class or reason changes |
 | Waiting on you | the session's state, or what it says it is waiting on, changes |
 | Stuck | a different rule fires, what it found changes (another open task, a different number of open queue items, a new round or status of the parked run, a different number of unpushed commits), or the session moved and then stalled again, or Foreman escalated again, even with the same words; minutes passing do not count |
+| Did not fit | the provider refuses another turn as too long |
 | Stuck finalizations | the finalization stops on a different error |
 
 A question's own **Dismiss**, on its card, is a different button: it resolves the question and

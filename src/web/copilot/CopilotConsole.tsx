@@ -21,12 +21,13 @@ import { canMessage } from "@shared/pane.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { modelLabel } from "@shared/model.ts";
 import { RESIDENT_OPENING_TURN, type ResidentRunSummary } from "@shared/residents.ts";
-import type { Session, TranscriptMessage } from "@shared/types.ts";
+import type { Session, SessionContextNotice, TranscriptMessage } from "@shared/types.ts";
 import { api, fetchTranscriptTail } from "../lib/api.ts";
 import { useComposerFocusRequest, type ComposerFocusReport } from "../lib/composer-focus.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { TranscriptPanel, type TranscriptHandle } from "../components/TranscriptPanel.tsx";
 import { fetchCopilotStatus, restartCopilot, updateCopilotSettings } from "../residents/api.ts";
+import { CONTEXT_NOTICE_LABELS } from "@shared/context-fit.ts";
 import { CopilotMemoryView, CopilotTipCard, useCopilotLearner } from "./CopilotMemory.tsx";
 import {
   COPILOT_LEFT_DOCK_MIN_WIDTH,
@@ -296,6 +297,17 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
   }, [layout.open]);
 
   const firstRun = session !== null && conversed === false;
+  // Dropped connectors show for the whole start, whatever its turns do; a refused turn shows here
+  // only while no conversation is drawn, since the conversation draws it beside its message box.
+  const connectorsNotice = session?.connectorsNotice ?? null;
+  const turnNotice = session?.contextNotice ?? null;
+  const consoleNotices = [connectorsNotice, firstRun ? turnNotice : null].filter((notice): notice is SessionContextNotice => !!notice);
+  // One chip where the conversation draws both notices in full below the header. Peek and the
+  // memory pane draw neither, so they show a chip for each: a refused turn is never hidden
+  // behind Connectors off.
+  const drawsNotices = effective.size !== "peek" && pane === "conversation";
+  const chipNotices = (drawsNotices ? [connectorsNotice ?? turnNotice] : [connectorsNotice, turnNotice])
+    .filter((notice): notice is SessionContextNotice => !!notice);
   /** Put the caret in whichever box the body shows now; false while none is mounted. */
   const peek = effective.size === "peek";
   const lastReply = useLastReply(session?.id ?? null, completedAt, layout.open);
@@ -455,6 +467,11 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
             <span className={`copilot-chip${chip.fallback ? " copilot-chip-fallback" : ""}`}>{chip.text}</span>
           </Tooltip>
         )}
+        {chipNotices.map((notice) => (
+          <Tooltip key={notice.kind} label={notice.message}>
+            <span className="copilot-chip copilot-chip-context">{CONTEXT_NOTICE_LABELS[notice.kind]}</span>
+          </Tooltip>
+        ))}
         {!effective.sheet && spend && (
           <Tooltip label="What Copilot has spent this run, of its cap"><span className="copilot-chip">{spend}</span></Tooltip>
         )}
@@ -539,8 +556,32 @@ export function CopilotConsole({ session, run, onOpenSettings, sidekick = null }
           </Tooltip>
         </p>
       )}
-      {effective.size !== "peek" && pane === "conversation" && local.pendingTip && (
-        <CopilotTipCard tip={local.pendingTip} canAsk={session !== null && canMessage(session)} onAsk={send} />
+      {/* Why Copilot is running without its connectors, and the fix: as long as this run lasts,
+          so it is a banner rather than a notice a click hides. A refused turn's explanation is
+          drawn beside the message box once the conversation shows; before that, here. */}
+      {/* The bands above the conversation share one capped, scrollable strip, so however many
+          stand at once the conversation and its message box keep the rest of the console. */}
+      {effective.size !== "peek" && pane === "conversation" && (consoleNotices.length > 0 || local.pendingTip) && (
+        <div className="copilot-bands">
+          {consoleNotices.map((notice) => (
+            <section key={notice.kind} className="copilot-context" role="status" aria-label={CONTEXT_NOTICE_LABELS[notice.kind]}>
+              <p className="copilot-context-text">
+                <span className="copilot-context-kind">{CONTEXT_NOTICE_LABELS[notice.kind]}</span>
+                {notice.message}
+              </p>
+              {notice.kind === "connectors_dropped" && (
+                <div className="copilot-context-actions">
+                  <Tooltip label="Open Copilot's Residents page section, with its MCP servers card">
+                    <button type="button" className="btn btn-ghost" onClick={onOpenSettings}>Open Copilot settings</button>
+                  </Tooltip>
+                </div>
+              )}
+            </section>
+          ))}
+          {local.pendingTip && (
+            <CopilotTipCard tip={local.pendingTip} canAsk={session !== null && canMessage(session)} onAsk={send} />
+          )}
+        </div>
       )}
       {effective.size !== "peek" && (
         <div className="copilot-body">

@@ -1,5 +1,35 @@
+import type { Page } from "@playwright/test";
 import { UI_CONFIG_DEFAULTS } from "../../src/shared/protocol.ts";
 import type { DisplayItemId } from "../../src/web/lib/board-card.ts";
+
+export type DisplaySectionName =
+  | "Theme & layout"
+  | "Placement"
+  | "Board cards"
+  | "Conversation"
+  | "Pause controls"
+  | "Top bar & Line";
+
+/**
+ * Open a Settings > Display sub-panel from either the overview card hub or the sibling
+ * quick-switcher tablist when another sub-panel is already open.
+ */
+export async function openDisplaySection(page: Page, name: DisplaySectionName): Promise<void> {
+  const hubCard = page
+    .getByRole("region", { name: "Display sections" })
+    .getByRole("button", { name, exact: true });
+  const tab = page
+    .getByRole("tablist", { name: "Display sections" })
+    .getByRole("tab", { name, exact: true });
+  await hubCard.or(tab).first().waitFor({ state: "visible" });
+  if (await hubCard.isVisible()) {
+    await hubCard.click();
+    return;
+  }
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.click();
+  }
+}
 
 /**
  * The shipped hidden-items list with some ids un-hidden.

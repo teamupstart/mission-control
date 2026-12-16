@@ -177,8 +177,15 @@ import { INSPECTOR_MAX_EXTRA_REVIEWS } from "@shared/inspector.ts";
 import { nextShipRecoveryAt } from "./foreman/ship-shepherd.ts";
 import { readPersistedEnum } from "@shared/schedules.ts";
 import {
+  TASK_SOURCE_CLOSE_STATUSES,
+  TASK_SOURCE_CLOSE_STEP_STATES,
+  TASK_SOURCE_KINDS,
   WRITEBACK_ACTIONS,
   WRITEBACK_SIGNALS,
+  type TaskSourceCloseStatus,
+  type TaskSourceCloseStepState,
+  type TaskSourceCloseSummary,
+  type TaskSourceKind,
   type TaskSourceWritebackStatus,
   type WritebackAction,
   type WritebackNotice,
@@ -512,8 +519,14 @@ let checkpointer: WalCheckpointer | undefined;
 //      result. Only `replaced` is written (a rebind cancelled it). Runs that ended before this
 //      column existed stay NULL, and no reason is ever inferred for them.
 // 153: remember the spoken answer level for held replies. Existing lines use the brief budget.
-// 154: a partial index for ordered, paged sessionless failed-task history.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 154;
+// 154: attempt-scoped, internal serial Local Inspector operations and receipts.
+// 155: opt-in Local Inspector recovery checkpoints. Existing operations keep their original limits.
+// 156: `task_source_delete_closes`, a new empty table recording checkpointed interactive source
+//      closures during backlog task deletion.
+// 157: preserve original open-ended request_input question (`reviews.question`) and mark
+//      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
+// 158: a partial index for ordered, paged sessionless failed-task history.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 158;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1984,6 +1997,37 @@ function createSchemaObjects(d: DatabaseSync): void {
       PRIMARY KEY (run_id, phase, round)
     );
 
+    -- Only daemon checkpoints. No prompts, checkout bodies or child Command outcomes.
+    CREATE TABLE IF NOT EXISTS workflow_inspector_operations (
+      attempt_id TEXT PRIMARY KEY REFERENCES workflow_node_attempts(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL, identity TEXT NOT NULL, manifest_root TEXT NOT NULL,
+      snapshot_digest TEXT NOT NULL, generation INTEGER NOT NULL, deadline INTEGER NOT NULL,
+      work_limit INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 0, retries INTEGER NOT NULL DEFAULT 0,
+      state TEXT NOT NULL, active_call TEXT, active_unit TEXT,
+      accepted INTEGER NOT NULL DEFAULT 0, stored_bytes INTEGER NOT NULL DEFAULT 0,
+      gap_json TEXT, aggregate_json TEXT
+    );
+    CREATE TABLE IF NOT EXISTS workflow_inspector_recovery (
+      attempt_id TEXT PRIMARY KEY REFERENCES workflow_inspector_operations(attempt_id) ON DELETE CASCADE,
+      started_at INTEGER NOT NULL, total INTEGER NOT NULL, bytes INTEGER NOT NULL, token_bound INTEGER NOT NULL,
+      step_deadline INTEGER, wake INTEGER, login_retry INTEGER NOT NULL DEFAULT 0,
+      pending INTEGER NOT NULL DEFAULT 0, reviewed INTEGER NOT NULL DEFAULT 0,
+      synthesis INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS workflow_inspector_retries (
+      attempt_id TEXT NOT NULL REFERENCES workflow_inspector_recovery(attempt_id) ON DELETE CASCADE,
+      -- Run history expires calls before their attempts in the same transaction.
+      unit_id TEXT NOT NULL, call_id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id) DEFERRABLE INITIALLY DEFERRED,
+      kind TEXT NOT NULL, instruction_json TEXT, digest TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_inspector_retries_unit ON workflow_inspector_retries(attempt_id,unit_id);
+    CREATE TABLE IF NOT EXISTS workflow_inspector_units (
+      attempt_id TEXT NOT NULL REFERENCES workflow_inspector_operations(attempt_id) ON DELETE CASCADE,
+      unit_id TEXT NOT NULL, role TEXT NOT NULL, ordinal INTEGER NOT NULL, generation INTEGER NOT NULL,
+      input_digest TEXT NOT NULL, call_id TEXT UNIQUE, receipt_json TEXT NOT NULL, digest TEXT NOT NULL,
+      PRIMARY KEY(attempt_id, unit_id), UNIQUE(attempt_id, ordinal)
+    );
+
     CREATE TABLE IF NOT EXISTS workflow_repository_workloads (
       id TEXT PRIMARY KEY REFERENCES workflow_llm_calls(id) ON DELETE CASCADE,
       attempt_id TEXT NOT NULL REFERENCES workflow_node_attempts(id) ON DELETE CASCADE,
@@ -2648,6 +2692,34 @@ function createSchemaObjects(d: DatabaseSync): void {
       ON task_source_writeback(source_id, external_id, signal, action, dedupe_key);
     CREATE INDEX IF NOT EXISTS idx_writeback_due ON task_source_writeback(state, next_at);
 
+    -- Checkpointed state for operator-initiated close/resolve during backlog task deletion.
+    -- Deliberately has no ON DELETE CASCADE so a completed receipt (with reason_text cleared)
+    -- survives local deletion for idempotent HTTP replay, bounded by pruneCompletedTaskSourceDeleteCloses.
+    -- Incomplete rows (failed/unknown) survive reloads and daemon restarts so the operator can
+    -- retry without duplicating comments or finish deleting locally.
+    CREATE TABLE IF NOT EXISTS task_source_delete_closes (
+      task_id             TEXT PRIMARY KEY,
+      source_id           TEXT NOT NULL,
+      external_id         TEXT NOT NULL,
+      external_url        TEXT,
+      provider_kind       TEXT NOT NULL,
+      destination_label   TEXT NOT NULL,
+      operation_key       TEXT NOT NULL,
+      reason_text         TEXT,
+      close_target        TEXT NOT NULL,
+      jira_transition_id  TEXT,
+      comment_state       TEXT NOT NULL,
+      close_state         TEXT NOT NULL,
+      status              TEXT NOT NULL,
+      last_error          TEXT,
+      last_detail         TEXT,
+      attempts            INTEGER NOT NULL DEFAULT 0,
+      created_at          INTEGER NOT NULL,
+      updated_at          INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_delete_closes_status
+      ON task_source_delete_closes(status, updated_at);
+
     -- API-equivalent estimates and token usage, one row per source event or export window.
     --
     -- Its OWN table rather than a new kind in session_events, and the reason is written
@@ -2825,7 +2897,12 @@ function createSchemaObjects(d: DatabaseSync): void {
       display_name      TEXT,
       created_at        INTEGER NOT NULL,
       updated_at        INTEGER NOT NULL,
-      extra_dirs_json   TEXT
+      extra_dirs_json   TEXT,
+      -- What the session's start counted as sent before any conversation (context preflight).
+      -- Declared here so a fresh database needs no ALTER for it; upgrades add it in migrate().
+      context_fixed_tokens INTEGER,
+      -- 1 once a turn of the conversation was answered, so its transcript records a request.
+      context_request_recorded INTEGER
     );
 
     -- Human turns the daemon still owns. Unlike a harness's internal queue, rows here have
@@ -4946,6 +5023,7 @@ function migrate(d: DatabaseSync): void {
   migrateWorktreeOrdinalHighWater(d);
   // Retired: the sweep no longer waits for a setup review. Kept because columns are append-only.
   addColumn(d, "worktree_pools", "setup_history_known", "INTEGER NOT NULL DEFAULT 0");
+  // Retired native ignored-file cleanup inventory. Keep the column for existing databases.
   addColumn(d, "worktree_slots", "return_cleanup_ignored", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_dispatch", "INTEGER");
@@ -4966,10 +5044,10 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "deps_last_error", "TEXT");
   migrateWorktreeQuarantineCategory(d);
   addColumn(d, "worktree_slots", "quarantined_at", "INTEGER");
-  // Set when the ignored-file sweep moved output out of a slot, so its setup command runs again.
+  // Retired setup invalidation bit. The prepared layer now controls setup retries.
   addColumn(d, "worktree_slots", "setup_stale", "INTEGER NOT NULL DEFAULT 0");
   // The prepared layer: a sorted JSON array of repository-relative paths the slot keeps between
-  // leases while Lease-owned slot state is on. Null is "unknown": every ignored entry is then
+  // leases. Null is "unknown": every ignored entry is then
   // lease output, and the slot's next lease runs its setup and claim and records a fresh layer.
   addColumn(d, "worktree_slots", "prepared_layer", "TEXT");
   // Repository-relative env copy paths, journaled during provisioning and cleared on release.
@@ -5026,6 +5104,12 @@ function migrate(d: DatabaseSync): void {
   // A completed event stream is not child-exit proof. Older rows have no captured lifetime.
   addColumn(d, "sdk_sessions", "recovery_process_json", "TEXT");
   addColumn(d, "sdk_sessions", "resident_compaction_token_limit", "INTEGER");
+  // What the session's start measured or estimated as sent before any conversation, so a resume
+  // can take the conversation alone off the last recorded request. NULL for older rows.
+  addColumn(d, "sdk_sessions", "context_fixed_tokens", "INTEGER");
+  // 1 once a turn was answered with usage, so the conversation's transcript must record a request:
+  // a resume that cannot read one then knows its size is unknown, not empty. NULL for older rows.
+  addColumn(d, "sdk_sessions", "context_request_recorded", "INTEGER");
   // The task's advisor pin, kept on the driver row so a relaunch renders the same flag
   // layer the first launch did. NULL inherits, which is what every older row did.
   addColumn(d, "sdk_sessions", "advisor_model", "TEXT");
@@ -6030,6 +6114,8 @@ function migrate(d: DatabaseSync): void {
   // Existing rows may already have a legacy call. New reviews start without one in insertReview.
   addColumn(d, "reviews", "voice_conversion_blocked", "INTEGER NOT NULL DEFAULT 1");
   addColumn(d, "reviews", "meanwhile", "TEXT");
+  addColumn(d, "reviews", "question", "TEXT");
+  addColumn(d, "reviews", "body_is_context", "INTEGER");
   addColumn(d, "reviews", "closed_reason", "TEXT");
 
   // Revised plan forms (`request_plan_decisions` with `revises`). `revises_review_id` names the
@@ -7686,6 +7772,8 @@ interface ReviewRow {
   filed_by_voice_at?: number | null;
   wait_mode?: string | null;
   meanwhile?: string | null;
+  question?: string | null;
+  body_is_context?: number | null;
   closed_reason?: string | null;
   revises_review_id?: string | null;
   revision?: number | null;
@@ -7727,6 +7815,8 @@ function rowToReview(r: ReviewRow): ReviewItem {
     ...(r.filed_by_voice_at != null ? { filedByVoiceAt: r.filed_by_voice_at } : {}),
     ...(r.wait_mode === "message" ? { waitMode: "message" as const } : {}),
     ...(r.meanwhile ? { meanwhile: r.meanwhile } : {}),
+    ...(r.question ? { question: r.question } : {}),
+    ...(r.body_is_context === 1 ? { bodyIsContext: true } : {}),
     ...(closedReason ? { closedReason } : {}),
     // Spread only when both halves are stored, so a form that revises nothing decodes exactly as
     // it always did.
@@ -7788,8 +7878,8 @@ export function insertReview(r: ReviewItem): void {
   openDb()
     .prepare(
       `INSERT INTO reviews (id, session_id, kind, title, body, status, response, decisions, snoozable, workflow_decision_eligible, created_at, resolved_at,
-                            wait_mode, meanwhile, mcp_wait_detached_at, revises_review_id, revision, voice_conversion_blocked, task_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+                            wait_mode, meanwhile, question, body_is_context, mcp_wait_detached_at, revises_review_id, revision, voice_conversion_blocked, task_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
     )
     .run(
       r.id,
@@ -7806,6 +7896,8 @@ export function insertReview(r: ReviewItem): void {
       r.resolvedAt,
       message ? "message" : null,
       r.meanwhile ?? null,
+      r.question ?? null,
+      r.bodyIsContext === true ? 1 : null,
       message ? r.createdAt : null,
       r.revision?.previousId ?? null,
       r.revision?.number ?? null,
@@ -9333,9 +9425,16 @@ function rowsToTasks(rows: TaskRow[]): Task[] {
   // automatic cleanup is mid-retry has a row that projects to anything.
   const cleanup = taskAutomaticCleanupSummaries(rows.map((r) => r.id));
   const restarts = taskResidentRestartSummaries(rows.map((r) => r.id));
+  const sourceCloses = taskSourceCloseSummaries(rows.map((r) => r.id));
   const system = systemResidentTaskIds();
   return rows.map((r) => withSystemResidentMark(
-    rowToTask(r, byTask.get(r.id) ?? [], cleanup.get(r.id) ?? null, restarts.get(r.id) ?? null),
+    rowToTask(
+      r,
+      byTask.get(r.id) ?? [],
+      cleanup.get(r.id) ?? null,
+      restarts.get(r.id) ?? null,
+      sourceCloses.get(r.id) ?? null,
+    ),
     system,
   ));
 }
@@ -9628,6 +9727,7 @@ function rowToTask(
   extraRepos: TaskRepoEntry[],
   automaticCleanup: TaskAutomaticCleanup | null = null,
   residentRestart: TaskResidentRestart | null = null,
+  sourceClose: TaskSourceCloseSummary | null = null,
 ): Task {
   return {
     id: r.id,
@@ -9688,6 +9788,7 @@ function rowToTask(
         ? { sourceId: r.source_id, externalId: r.external_id, url: r.source_url }
         : null,
     sourceParent: parseSourceParent(r.source_parent),
+    ...(sourceClose && r.status === "backlog" ? { sourceClose } : {}),
     repoRoot: r.repo_root,
     workspaceKind: r.workspace_kind === "resident-workspace" ? r.workspace_kind : null,
     pipelineRun:
@@ -10023,6 +10124,7 @@ export function getTask(id: string): Task | undefined {
     taskReposFor(r.id),
     taskAutomaticCleanupSummaries([r.id]).get(r.id) ?? null,
     taskResidentRestartSummaries([r.id]).get(r.id) ?? null,
+    taskSourceCloseSummaries([r.id]).get(r.id) ?? null,
   );
   return task.kind === "resident" ? withSystemResidentMark(task, systemResidentTaskIds()) : task;
 }
@@ -11911,7 +12013,10 @@ export function invalidateTaskWorkEpisodeBindings(sessionId: string): string[] {
 }
 
 /** Delete a task and everything keyed on it. True when a task row was there to delete. */
-export function deleteTask(id: string): boolean {
+export function deleteTask(
+  id: string,
+  opts?: { beforeCommit?: (d: DatabaseSync) => void },
+): boolean {
   const d = openDb();
   const ownsTransaction = !d.isTransaction;
   if (ownsTransaction) d.exec("BEGIN IMMEDIATE");
@@ -11936,6 +12041,9 @@ export function deleteTask(id: string): boolean {
     // cleaning up after this function forever instead of after genuine surprises.
     d.prepare(`DELETE FROM task_worktree_retention WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_source_sync WHERE task_id = ?`).run(id);
+    // Clean up any incomplete source-close recovery row when the task leaves locally; keep
+    // completed rows (already scrubbed of reason_text) for idempotent HTTP replay.
+    d.prepare(`DELETE FROM task_source_delete_closes WHERE task_id = ? AND status != 'completed'`).run(id);
     d.prepare(`DELETE FROM task_shaping_text WHERE task_id = ?`).run(id);
     d.prepare(`DELETE FROM task_skill_prompts WHERE task_id = ?`).run(id);
     // A task's intent history lives exactly as long as the task (schema 127).
@@ -11943,6 +12051,7 @@ export function deleteTask(id: string): boolean {
     // And so does its stop-asking grant (schema 131).
     d.prepare(`DELETE FROM intent_standing_approvals WHERE task_id = ?`).run(id);
     const deleted = Number(d.prepare(`DELETE FROM tasks WHERE id = ?`).run(id).changes) > 0;
+    opts?.beforeCommit?.(d);
     if (ownsTransaction) d.exec("COMMIT");
     taskTitleCache.delete(id);
     return deleted;
@@ -14085,6 +14194,258 @@ export function discardWritebacks(sourceId: string): number {
     .prepare(`DELETE FROM task_source_writeback WHERE source_id = ?`)
     .run(sourceId);
   return Number(res.changes);
+}
+
+// ---- interactive backlog-delete source-close ledger ----
+
+interface DeleteCloseDbRow {
+  task_id: string;
+  source_id: string;
+  external_id: string;
+  external_url: string | null;
+  provider_kind: string;
+  destination_label: string;
+  operation_key: string;
+  reason_text: string | null;
+  close_target: string;
+  jira_transition_id: string | null;
+  comment_state: string;
+  close_state: string;
+  status: string;
+  last_error: string | null;
+  last_detail: string | null;
+  attempts: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TaskSourceDeleteCloseRow {
+  taskId: string;
+  sourceId: string;
+  externalId: string;
+  externalUrl: string | null;
+  providerKind: TaskSourceKind;
+  destinationLabel: string;
+  operationKey: string;
+  reasonText: string | null;
+  closeTarget: string;
+  jiraTransitionId: string | null;
+  commentState: TaskSourceCloseStepState;
+  closeState: TaskSourceCloseStepState;
+  status: TaskSourceCloseStatus;
+  lastError: string | null;
+  lastDetail: string | null;
+  attempts: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TaskSourceDeleteCloseWrite {
+  taskId: string;
+  sourceId: string;
+  externalId: string;
+  externalUrl: string | null;
+  providerKind: TaskSourceKind;
+  destinationLabel: string;
+  operationKey: string;
+  reasonText: string | null;
+  closeTarget: string;
+  jiraTransitionId: string | null;
+  commentState: TaskSourceCloseStepState;
+  closeState: TaskSourceCloseStepState;
+  status: TaskSourceCloseStatus;
+  lastError: string | null;
+  lastDetail: string | null;
+  attempts: number;
+}
+
+function toDeleteCloseRow(r: DeleteCloseDbRow): TaskSourceDeleteCloseRow | null {
+  const providerKind = readPersistedEnum(TASK_SOURCE_KINDS, r.provider_kind);
+  const commentState = readPersistedEnum(TASK_SOURCE_CLOSE_STEP_STATES, r.comment_state);
+  const closeState = readPersistedEnum(TASK_SOURCE_CLOSE_STEP_STATES, r.close_state);
+  const status = readPersistedEnum(TASK_SOURCE_CLOSE_STATUSES, r.status);
+  if (!providerKind || !commentState || !closeState || !status) return null;
+  return {
+    taskId: r.task_id,
+    sourceId: r.source_id,
+    externalId: r.external_id,
+    externalUrl: r.external_url,
+    providerKind,
+    destinationLabel: r.destination_label,
+    operationKey: r.operation_key,
+    reasonText: r.reason_text,
+    closeTarget: r.close_target,
+    jiraTransitionId: r.jira_transition_id,
+    commentState,
+    closeState,
+    status,
+    lastError: r.last_error,
+    lastDetail: r.last_detail,
+    attempts: r.attempts,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export function deleteCloseSummaryOf(row: TaskSourceDeleteCloseRow): TaskSourceCloseSummary | null {
+  if (row.status === "completed") return null;
+  return {
+    status: row.status,
+    destinationLabel: row.destinationLabel,
+    externalId: row.externalId,
+    externalUrl: row.externalUrl,
+    commentState: row.commentState,
+    closeState: row.closeState,
+    lastError: row.lastError,
+    lastDetail: row.lastDetail,
+    updatedAt: row.updatedAt,
+  };
+}
+
+/**
+ * Reconcile any `in_progress` source-close checkpoints left behind by a crashed or restarted
+ * daemon before tasks are hydrated for scheduling.
+ *
+ * Rows interrupted during a provider write (pre-write checkpoint marked `close_state` or
+ * `comment_state` as `unknown`) become `unknown` so the operator inspects upstream first.
+ * Rows interrupted between steps (no step in `unknown`) become `failed` so retry resumes cleanly.
+ */
+export function reconcileInterruptedTaskSourceDeleteCloses(now = Date.now()): number {
+  const d = openDb();
+  const res = d
+    .prepare(
+      `UPDATE task_source_delete_closes
+         SET status = CASE
+               WHEN close_state = 'unknown' OR comment_state = 'unknown' THEN 'unknown'
+               ELSE 'failed'
+             END,
+             last_error = COALESCE(
+               last_error,
+               CASE
+                 WHEN close_state = 'unknown' OR comment_state = 'unknown'
+                   THEN 'The previous source-close attempt was interrupted while contacting the provider - check upstream before retrying.'
+                 ELSE 'The previous source-close attempt was interrupted before finishing. Retry to complete the remaining step.'
+               END
+             ),
+             updated_at = ?
+       WHERE status = 'in_progress'`,
+    )
+    .run(now);
+  return Number(res.changes);
+}
+
+function taskSourceCloseSummaries(taskIds: readonly string[]): Map<string, TaskSourceCloseSummary> {
+  const out = new Map<string, TaskSourceCloseSummary>();
+  if (taskIds.length === 0) return out;
+  const rows = openDb()
+    .prepare(
+      `SELECT * FROM task_source_delete_closes
+        WHERE status IN ('in_progress', 'failed', 'unknown')
+          AND task_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(JSON.stringify(taskIds)) as unknown as DeleteCloseDbRow[];
+  for (const raw of rows) {
+    const row = toDeleteCloseRow(raw);
+    if (!row) continue;
+    const summary = deleteCloseSummaryOf(row);
+    if (summary) out.set(row.taskId, summary);
+  }
+  return out;
+}
+
+export function getTaskSourceDeleteClose(taskId: string): TaskSourceDeleteCloseRow | null {
+  const raw = openDb()
+    .prepare(`SELECT * FROM task_source_delete_closes WHERE task_id = ?`)
+    .get(taskId) as unknown as DeleteCloseDbRow | undefined;
+  return raw ? toDeleteCloseRow(raw) : null;
+}
+
+export function getCompletedTaskSourceDeleteClose(
+  taskId: string,
+  operationKey: string,
+): TaskSourceDeleteCloseRow | null {
+  const raw = openDb()
+    .prepare(
+      `SELECT * FROM task_source_delete_closes
+        WHERE task_id = ? AND operation_key = ? AND status = 'completed'`,
+    )
+    .get(taskId, operationKey) as unknown as DeleteCloseDbRow | undefined;
+  return raw ? toDeleteCloseRow(raw) : null;
+}
+
+export function upsertTaskSourceDeleteClose(
+  row: TaskSourceDeleteCloseWrite,
+  now = Date.now(),
+): TaskSourceDeleteCloseRow {
+  openDb()
+    .prepare(
+      `INSERT INTO task_source_delete_closes
+         (task_id, source_id, external_id, external_url, provider_kind, destination_label,
+          operation_key, reason_text, close_target, jira_transition_id, comment_state,
+          close_state, status, last_error, last_detail, attempts, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET
+         source_id = excluded.source_id,
+         external_id = excluded.external_id,
+         external_url = excluded.external_url,
+         provider_kind = excluded.provider_kind,
+         destination_label = excluded.destination_label,
+         operation_key = excluded.operation_key,
+         reason_text = excluded.reason_text,
+         close_target = excluded.close_target,
+         jira_transition_id = excluded.jira_transition_id,
+         comment_state = excluded.comment_state,
+         close_state = excluded.close_state,
+         status = excluded.status,
+         last_error = excluded.last_error,
+         last_detail = excluded.last_detail,
+         attempts = excluded.attempts,
+         updated_at = excluded.updated_at`,
+    )
+    .run(
+      row.taskId,
+      row.sourceId,
+      row.externalId,
+      row.externalUrl,
+      row.providerKind,
+      row.destinationLabel,
+      row.operationKey,
+      row.reasonText,
+      row.closeTarget,
+      row.jiraTransitionId,
+      row.commentState,
+      row.closeState,
+      row.status,
+      row.lastError,
+      row.lastDetail,
+      row.attempts,
+      now,
+      now,
+    );
+  return getTaskSourceDeleteClose(row.taskId)!;
+}
+
+export function deleteTaskSourceDeleteClose(taskId: string): boolean {
+  const res = openDb()
+    .prepare(`DELETE FROM task_source_delete_closes WHERE task_id = ? AND status != 'completed'`)
+    .run(taskId);
+  return Number(res.changes) > 0;
+}
+
+/** Keep completed idempotency receipts bounded so the table never grows unboundedly. */
+export function pruneCompletedTaskSourceDeleteCloses(keep = 200): void {
+  openDb()
+    .prepare(
+      `DELETE FROM task_source_delete_closes
+        WHERE status = 'completed'
+          AND task_id NOT IN (
+            SELECT task_id FROM task_source_delete_closes
+             WHERE status = 'completed'
+             ORDER BY updated_at DESC
+             LIMIT ?
+          )`,
+    )
+    .run(keep);
 }
 
 // ---- pipelines: the projection of an external engine's own files ----

@@ -446,7 +446,8 @@ export class ResidentFallback {
   // ---- the mid-run trigger ----
 
   private turnDone(event: DriverTurnDone): void {
-    if (!event.failure) {
+    // A turn that failed for no reason the fallback acts on ends like any other here.
+    if (!event.failure || event.failure.kind === "failed") {
       if (this.turnSeq.has(event.sessionId)) this.advance(event.sessionId);
       this.exhaustedBeforeDelivery.delete(event.sessionId);
       this.retireMessage(event.sessionId, "answer");

@@ -1,8 +1,5 @@
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { retainedArchiveDependencies, verifyResetKeepsPaths } from "./ignored-sweep.ts";
-import { leaseResetPreservation, pathsCoveredByPreservation } from "./lease-output.ts";
+import { leaseResetPreservation, pathsCoveredByPreservation, verifyResetKeepsPaths } from "./lease-output.ts";
 import { cleanupEnvCopies, isLeaseEnvPath } from "./lease-env.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { taskRepoRefs } from "@shared/task-repos.ts";
@@ -14,23 +11,6 @@ import {
   worktreeCleanupReportOnly,
   type LocalOnlyFile,
 } from "./orphaned-task-checkout.ts";
-
-// TaskManager archives non-ignored local work before return. The pool manager separately
-// applies the ignored-file policy under the slot lock before and after resetting to the remote default.
-export function ignoredSweepMode(): "off" | "report-only" | "enforce" {
-  return featureEnabled(POOLED_SWEEP_FLAG_ID) ? nativeLeaseAutoReturnMode() : "off";
-}
-
-/**
- * Whether native pool slots keep their prepared layer and saved paths between leases. Read at the
- * start of each acquire, return and reconcile operation, never cached across operations. While
- * it is on it takes precedence over `ignoredSweepMode()` for native slots only: the sweep, its
- * evidence batches, its report-only mode and the Go scan do not run on them. Disposable Git
- * checkouts still follow `ignoredSweepMode()`.
- */
-export function leaseOwnedSlotState(): boolean {
-  return featureEnabled(LEASE_OWNED_SLOT_STATE_FLAG_ID);
-}
 
 export type NativeLeaseReturnMode = "report-only" | "enforce";
 
@@ -56,7 +36,6 @@ export function holdsOnlyNativeLeases(task: Task): boolean {
 export interface NativeReturnTarget {
   sha: string;
   preservePaths?: readonly string[];
-  leaseOwned?: true;
   /** Paths from the exact active lease. Null means an older lease lacks an ownership record. */
   envCopies?: readonly string[] | null;
 }
@@ -76,7 +55,6 @@ export type NativeLocalWork =
 
 async function retainedDependencies(path: string, target: NativeReturnTarget, ordinary: string[]) {
   if (!ordinary.length || !target.preservePaths) return new Set<string>();
-  if (!target.leaseOwned) return retainedArchiveDependencies(path, target.sha, target.preservePaths, ordinary);
 
   const { protectedPaths } = await leaseResetPreservation(path, target.preservePaths, target.envCopies ?? []);
   const retained = pathsCoveredByPreservation(ordinary, protectedPaths);

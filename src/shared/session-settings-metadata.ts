@@ -6,6 +6,23 @@ export const SKIN_SETTING = {
   keywords: ["skin", "theme", "dark", "light", "daylight", "colour", "color", "appearance"],
 } as const;
 
+/** Shared anchor IDs for Display settings controls so search metadata, routing, and markup stay in sync. */
+export const DISPLAY_ANCHORS = {
+  skin: SKIN_SETTING.anchor,
+  layout: "display/layout",
+  boardGrouping: "display/board-grouping",
+  residents: "display/residents",
+  blocked: "display/blocked",
+  boardCard: "display/board-card",
+  conversationView: "display/conversation-view",
+  formatMessages: "display/format-messages",
+  conversationHeader: "display/conversation-header",
+  workingIndicator: "display/working-indicator",
+  pauseControls: "display/pause-controls",
+  topbar: "display/topbar",
+  lineDensity: "display/line-density",
+} as const;
+
 export const SESSION_SETTINGS_ACCESS = {
   key: "sessionSettings.access",
   label: "Allow sessions to access Mission Control settings",

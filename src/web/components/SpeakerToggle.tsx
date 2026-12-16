@@ -1,6 +1,6 @@
 import { useContext, useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "@shared/types.ts";
-import { useConversationChange, VoiceWindow } from "./VoiceIndicators.tsx";
+import { PAUSE_CHECK_DISCLOSURE, useConversationChange, VoiceWindow } from "./VoiceIndicators.tsx";
 import { canMessage } from "@shared/pane.ts";
 import { VOICE_CONVERSATION_FLAG, VOICE_FLAG } from "@shared/voice.ts";
 import { speakerVoiceName, VOICE_SPOKEN_REPLIES_FLAG, type SpeakerSummary } from "@shared/voice-announcements.ts";
@@ -127,10 +127,11 @@ function ConversationToggle({ session, speaker }: { session: Session; speaker: S
   const reason = active ? null : !call ? "Turn on Voice addressing." : call.unavailable ??
     (!canMessage(session) || session.state === "exited" || session.state === "stopping" ? "Session unavailable."
       : speaker?.muted ? "Unmute this speaker first." : null);
+  const hint = call?.mode === "always-on" ? "Always-on · " + PAUSE_CHECK_DISCLOSURE : "Push-to-talk";
   const { pending, error, change } = useConversationChange(call
     ? { action: active ? "end" : "start", sessionId: session.id, generation: call.generation } : null);
   return <>
-    <Tooltip label={reason ?? (active ? "End conversation with " + call.target!.name : label + " · Push-to-talk")}>
+    <Tooltip label={reason ?? (active ? "End conversation with " + call.target!.name : label + " · " + hint)}>
       <button type="button" className="launch-btn session-toolbar-btn conversation-toggle" aria-label={label}
         aria-pressed={active} aria-disabled={!!reason || pending} onClick={reason ? undefined : change}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">

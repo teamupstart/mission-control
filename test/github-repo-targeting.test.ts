@@ -58,6 +58,8 @@ const NO_REPOSITORY_ARGV = new Set([
   '["--version"]',
   '["auth", "status"]',
   '["auth", "status", "--hostname", "github.com"]',
+  '["auth", "status", "--active", "--hostname", host]',
+  '["auth", "status", "--hostname", host]',
   '["api", "user", "--jq", ".login"]',
   // `scripts/install-app.mjs`: `authProbe: () => ["api", "user", "--jq", ".login"]`.
   "GH_ARGS.authProbe()",
@@ -100,6 +102,8 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
     { fn: "readRecoveryApi", argv: '["api", "--hostname", "github.com", "-H", "Cache-Control: no-cache", endpoint, ...args]', how: "explicit", why: "Inspector review recovery: each caller passes a `repos/<owner>/<repo>/...` REST path or GraphQL `owner`/`repo` variables parsed from the PR URL or its recorded repository" },
   ],
   "src/server/pr.ts": [
+    { fn: "listOpen", argv: "args", how: "explicit", why: "the publication verifier passes its checkout's GitHub origin to prListArgs" },
+    { fn: "queryUniqueOpenPrUrl", argv: '["repo", "view", repository, "--json", "defaultBranchRef"]', how: "explicit", why: "the same publication repository supplies the default branch for disambiguating open PRs" },
     { fn: "queryPr", argv: "prListArgs(branch, repo.repo, search)", how: "resolver", why: "the episode search; `--repo` from `checkoutGitHubRepository`, no gh call when it fails" },
     { fn: "queryPr", argv: "prListArgs(branch, repo.repo)", how: "resolver", why: "`--repo` from `checkoutGitHubRepository`; no gh call when it fails" },
     { fn: "queryPrUrl", argv: '["pr", "view", url, "--json", "state,mergedAt,mergeCommit"]', how: "url", why: "the adopted PR's URL" },
@@ -128,6 +132,10 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
     { fn: "push", argv: "ghIssueCreateArgs(cfg, draft, target.repo)", how: "resolver", why: "`sourceRepository`, and the created URL is checked against it" },
     { fn: "annotate", argv: "ghIssueCommentArgs(ready.cfg, notice)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`: the item's `owner/repo#n` id, else its URL, else the resolved Repository (`writebackConfig`)" },
     { fn: "resolve", argv: "ghIssueCloseArgs(ready.cfg, notice)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`, as the comment" },
+    { fn: "inspectDeleteClose", argv: '["auth", "status", "--active", "--hostname", host]', how: "none", why: "active-account authentication probe for the linked issue's GitHub host during interactive delete-close opt-in" },
+    { fn: "inspectDeleteClose", argv: '["auth", "status", "--hostname", host]', how: "none", why: "fallback host authentication probe when an older gh predates `--active`" },
+    { fn: "commentDeleteClose", argv: "ghDeleteCommentArgs(ready.cfg, input.ref, input.reason)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`: the item's `owner/repo#n` id, else its URL, else the resolved Repository (`writebackConfig`)" },
+    { fn: "closeDeleteItem", argv: "ghDeleteCloseArgs(ready.cfg, input.ref, closeReason)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`, as the comment" },
   ],
   "scripts/distribution-input.mjs": [
     { fn: "read", argv: "['api', '--hostname', 'github.com', `repos/${BINARY_REPO}/${endpoint}`]", how: "explicit", why: "`BINARY_REPO`, the canonical repository distribution publishes from" },

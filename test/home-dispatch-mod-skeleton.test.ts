@@ -302,7 +302,7 @@ test("build:mod builds the retired v1 bundle, unlisted, only when its tests ask 
     const v2 = read("mission-controller/.claude-plugin/plugin.json") as { name: string; version: string; modApi: number };
     assert.equal(v2.name, "mission-controller");
     assert.equal(v2.version, read("mission-control/.claude-plugin/plugin.json").version);
-    assert.equal(v2.modApi, 1);
+    assert.equal(v2.modApi, MOD_API);
     assert.equal((read("mission-controller/hooks/mod-calls.json") as { checked: boolean }).checked, true);
   } finally {
     rmSync(out, { recursive: true, force: true });

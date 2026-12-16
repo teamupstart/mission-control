@@ -226,10 +226,7 @@ export function residentActions(run: Pick<HomeDispatchResident, "loopState" | "r
   }
 }
 
-/** Joins non-empty parts with ` · `, the separator every card line uses. */
-export function dotted(parts: readonly (string | null | undefined | false)[]): string {
-  return parts.filter((part): part is string => typeof part === "string" && part !== "").join(" · ");
-}
+export { dotted } from "../../mod/pane/text.ts";
 
 /**
  * How long something has taken, as a card reads it: `<1m`, `12m`, `3h 5m`, `2d 4h`. Coarser as it

@@ -41,6 +41,7 @@ function fixture(t: test.TestContext) {
       getSession: id => sessions.find(session => session.id === id),
       getTask: id => id === "resident-task" ? { sessionId: "b" } as ReturnType<ConversationPorts["registry"]["getTask"]> : undefined,
       listResidentRuns: () => runs,
+      actionablePendingReviews: () => [],
       operatorReplyIdentity: id => id + env.identity,
       subscribe(listener) { notify = listener; return () => {}; },
     },
@@ -58,7 +59,8 @@ function fixture(t: test.TestContext) {
     submit(turn, queued) {
       rows.push([turn.sessionId!, turn.utterance.text]);
       queued(turn.utterance.id);
-      return "queued";
+      call.queueNotice(turn.sessionId!, turn.utterance.id, "queued", () => true);
+      return "accepted";
     },
   };
   const call = new VoiceConversationCoordinator(ports);
@@ -475,10 +477,9 @@ test("a submission exception before queueing rejects the turn and speaks only th
   assert.deepEqual(events.slice(before).map(job => job.render()), ["I couldn’t send that message."]);
 });
 
-test("a submission exception after outbox commit preserves acceptance, the committed reply grant and one queued cue", t => {
-  const { call, start, input, events, ports, rows } = fixture(t);
+test("a submission exception after outbox commit preserves acceptance and the committed reply grant", t => {
+  const { call, start, input, ports, rows } = fixture(t);
   assert.equal(start("a"), null);
-  const before = events.length;
   const release = input("committed", "Check the build.");
   ports.submit = (turn, queued) => {
     rows.push([turn.sessionId!, turn.utterance.text]);
@@ -489,7 +490,6 @@ test("a submission exception after outbox commit preserves acceptance, the commi
   assert.deepEqual(rows, [["a", "Check the build."]]);
   assert.equal(call.guidance("a", VOICE_TURN_PREFIX + release.utterance.id), conversationGuidance("Avery"));
   assert.equal(call.guidance("a", release.utterance.id), null);
-  assert.deepEqual(events.slice(before).map(job => job.render()), ["Your message is queued."]);
 });
 
 test("127 and 128 outstanding turns keep every grant, and turn 129 silences only the oldest request", t => {

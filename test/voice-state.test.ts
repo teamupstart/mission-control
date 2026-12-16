@@ -316,7 +316,7 @@ function conversationBeforeLeaseExpiry(t: TestContext) {
   store.connectConversation({
     registry: {
       getSession: id => id === finch.id ? finch : undefined, getTask: () => undefined, listResidentRuns: () => [],
-      operatorReplyIdentity: () => "episode", subscribe: () => () => {},
+      actionablePendingReviews: () => [], operatorReplyIdentity: () => "episode", subscribe: () => () => {},
     },
     operatorName: () => "Avery", retract() {}, submit: () => assert.fail("Unexpected turn"),
   });
@@ -516,6 +516,18 @@ test("a hello saying no model is loaded, or the microphone denied, gives that re
   assert.deepEqual(h.store.state().reasons, ["microphone"]);
 });
 
+test("a listener awaiting microphone access updates the stream even without a mode change", () => {
+  const h = harness();
+  h.store.acceptHello(listenerId, { ...HELLO, microphone: "not-determined" });
+  const waiting = h.store.state();
+  assert.equal(waiting.listenerMicrophone, "not-determined");
+  h.store.acceptHello(listenerId, HELLO);
+  const granted = h.store.state();
+  assert.equal(granted.listenerMicrophone, "granted");
+  assert.equal(waiting.mode, granted.mode);
+  assert.notEqual(canonicalVoiceState(waiting), canonicalVoiceState(granted));
+});
+
 test("a hello with an unknown major version is refused, and the state says why", () => {
   const h = harness();
   h.store.acceptHello(listenerId, HELLO);
@@ -649,6 +661,10 @@ test("a shell report saying the microphone is denied makes voice unavailable", (
   h.store.acceptHello(listenerId, HELLO);
   h.store.acceptShellReport({ ...REPORT, microphone: "denied" });
   assert.deepEqual(h.store.state().reasons, ["microphone"]);
+  assert.equal(h.store.state().capabilities.microphone?.reason, "denied");
+  h.advance(VOICE_SHELL_REPORT_LAPSE_MS);
+  assert.equal(h.store.state().capabilities.microphone, undefined);
+  assert.equal(h.store.state().mode, "listening");
 });
 
 test("with no model manager the model reads as nothing known, and the roster is empty until Phase 2", () => {

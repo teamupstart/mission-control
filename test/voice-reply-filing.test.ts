@@ -291,15 +291,19 @@ async function deliveredConversation(t: test.TestContext, requestId: string) {
   const { voiceStateStore } = await import("../src/server/voice/state.ts");
   const f = await fixture(t, { replyScope: "voice" });
   const text = "Did CI pass?";
-  const call = conversationRequest(t, f.registry, f.sessionId, requestId, text, (_, queued) => {
-    queued(requestId);
+  const call = conversationRequest(t, f.registry, f.sessionId, requestId, text, (turn, queued) => {
+    queued(turn.utterance.id);
     return "sent";
   }, () => voiceStateStore.speech);
+  deliverConversationRow(f, requestId, text);
+  return { f, call };
+}
+
+function deliverConversationRow(f: Awaited<ReturnType<typeof fixture>>, requestId: string, text: string) {
   const queued = createPendingTurn({ noteKey: f.sessionId, id: requestId, text, spokenWords: text, now: Date.now(),
     operatorTarget: { sessionId: f.sessionId, answerPolicy: "conversation" } });
   const turn = claimNextPendingTurn(f.sessionId, Date.now(), queued, words => words)!;
   retireDeliveredPendingTurnKey(requestId, turn.revision, Date.now(), null, f.sessionId, f.identity);
-  return { f, call };
 }
 
 for (const [evidence, label] of [
@@ -338,12 +342,17 @@ for (const [evidence, label] of [
 }
 
 async function verifiedConversation(t: test.TestContext, requestId: string, coordinator: "live" | "retired" | "absent", covers = true) {
+  const { f, call } = await deliveredConversation(t, requestId);
+  return verifyConversationReply({ f, call }, requestId, coordinator, covers, "CI passed.");
+}
+
+async function verifyConversationReply({ f, call }: Awaited<ReturnType<typeof deliveredConversation>>, requestId: string,
+  coordinator: "live" | "retired" | "absent", covers: boolean, takeaway: string) {
   const { bindWrittenReply, stageWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
   const { toMessage } = await import("../src/server/harness/claude/transcript.ts");
   const { parseWrittenReply } = await import("../src/shared/voice-direct-answers.ts");
-  const { f, call } = await deliveredConversation(t, requestId);
-  const writtenAnswer = "All four checks passed on the branch.\n\n<spoken>CI passed.</spoken>";
-  const proposal = { requestId, kind: "information", final: true, writtenAnswer, takeaway: "CI passed.", covers } as const;
+  const writtenAnswer = "All four checks passed on the branch.\n\n<spoken>" + takeaway + "</spoken>";
+  const proposal = { requestId, kind: "information", final: true, writtenAnswer, takeaway, covers } as const;
   const receipt = stageWrittenReply(f.sessionId, f.identity, proposal, null, null, call)?.receipt;
   assert.ok(receipt);
   f.replies.stage(f.sessionId, requestId, proposal);
@@ -363,6 +372,29 @@ async function verifiedConversation(t: test.TestContext, requestId: string, coor
     () => coordinator === "absent" ? undefined : call);
   return { f, call, writtenAnswer, final, admit };
 }
+
+test("two verified finals in one work cycle speak once and preserve both written replies", async t => {
+  const { VoiceUtteranceSchema } = await import("../src/shared/voice-routing.ts");
+  const ids = ["shared-cycle-first", "shared-cycle-second"] as const;
+  const { f, call } = await deliveredConversation(t, ids[0]);
+  setVoiceConfig({ spokenReplies: { replyFiling: "always" } });
+  const input = VoiceUtteranceSchema.parse({ id: ids[1], text: "Check the logs.", backend: "sherpa-onnx", capturedAt: 20 });
+  const turn = call.input.complete(4, 5, input, "fixture", call.epoch, call.current);
+  assert.ok(turn && call.accept(turn, null));
+  deliverConversationRow(f, input.id, input.text);
+  for (const id of ids) call.delivered(f.sessionId, id, 7);
+  const first = await verifyConversationReply({ f, call }, ids[0], "live", true, "CI passed.");
+  const second = await verifyConversationReply({ f, call }, ids[1], "live", true, "The logs are clean.");
+  const before = f.jobs.length;
+  first.admit();
+  second.admit();
+  assert.equal(f.jobs.length, before + 1);
+  assert.equal(play(f.jobs[before]!, "finished"), "CI passed.");
+  assert.equal(f.replies.get(ids[0])?.text, first.writtenAnswer);
+  assert.equal(f.replies.get(ids[1])?.text, second.writtenAnswer);
+  assert.deepEqual(listed(f).sort(), ids);
+  assert.ok(ids.every(id => !call.hasGrant(f.sessionId, id)));
+});
 
 test("a verified final from the wrong work episode files in full without speaking or consuming the current grant", async t => {
   const requestId = "conversation-wrong-episode";

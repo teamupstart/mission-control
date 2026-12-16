@@ -10,9 +10,10 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { fixture, signal } from "./helpers/repository-artifact-fixture.ts";
 import { locateExecutable } from "../src/server/executables/locator.ts";
-import { buildLocalReviewPrompt } from "../src/server/inspector/prompt.ts";
+import { buildInspectorUnitPrompt, buildLocalReviewPrompt } from "../src/server/inspector/prompt.ts";
 import { planLocalInspector } from "../src/server/workflows/local-inspector-plan.ts";
 import { enumerate, nulRecords, openInventory } from "../src/server/workflows/local-inspector-inventory.ts";
+import { contentItem, serialCapacity } from "../src/server/workflows/local-inspector-assignment.ts";
 import { indexEdits } from "../src/server/workflows/local-inspector-edits.ts";
 import { repositoryGit, RepositoryGitOutputLimit, streamRepositoryGit } from "../src/server/workflows/persona-workload/git.ts";
 import { resolveReviewComparison } from "../src/server/workflows/review-comparison.ts";
@@ -679,6 +680,208 @@ test("unit replay stops at an unreadable later sealed blob without yielding its 
   assert.deepEqual(await collect(p.units()), control);
 });
 
+async function smallSerialPlan(t: TestContext, f: Repo, base: string) {
+  const input = await capture(t, f, base);
+  // Keep the whole patch well below the byte budget so only the item counts can force a split.
+  assert.ok(Buffer.byteLength(f.git("diff", "--unified=0", base, input.reviewedCommit)) < 10_000);
+  const p = await plan(t, { ...input, serial: true, context: 0, capacity: undefined });
+  const entries = [...p.pages()].flat();
+  const units = await collect(p.units());
+  assert.ok(p.matchesPlan(units));
+  assert.deepEqual(units.flatMap(u => u.ranges), entries.flatMap(e => e.ranges));
+  return { entries, units, assignmentFor: p.assignmentFor };
+}
+
+test("serial assignment counts mandatory cross-file hits beyond the first page of distinct terms", async t => {
+  const f = fixture(t);
+  const base = baseCommit(f);
+  f.write("caller.ts", "zzTarget();\n".repeat(49));
+  for (let i = 0; i < 8; i++) {
+    const names = Array.from({ length: 32 }, (_, j) => "const key" + String(32 * i + j).padStart(3, "0") + " = 1;\n");
+    f.write("part" + i + ".ts", names.join(""));
+  }
+  f.write("source.ts", "export function zzTarget() {}\n");
+  const input = await capture(t, f, base);
+  const result = await planLocalInspector({ ...input, serial: true, context: 0, capacity: undefined });
+  assert.equal(result.kind, "refused");
+  assert.equal(result.reason, "unsplittable");
+});
+
+for (const count of [49, 50, 51]) {
+  test(`serial assignment packs ${count} mandatory hits into ${count < 50 ? "one unit" : "two units"}`, async t => {
+    const f = fixture(t);
+    const base = baseCommit(f);
+    for (const [prefix, size] of [["Left", 25], ["Right", count - 25]] as const) {
+      // One match per declaration line, even when the name repeats on that line.
+      const lines = Array.from({ length: size }, (_, i) => {
+        const name = prefix + String(i).padStart(2, "0");
+        return `export interface ${name} {} // ${name}\n`;
+      });
+      f.write(`module${prefix}.ts`, lines.join(""));
+    }
+    const { entries, units } = await smallSerialPlan(t, f, base);
+    assert.deepEqual(units.flatMap(u => u.ids), entries.map(e => e.id));
+    assert.deepEqual(units.map(unit => unit.ids.length), count < 50 ? [2] : [1, 1]);
+    const searches = units.flatMap(u => u.ids.map(id => contentItem(u, entries.find(e => e.id === id)!).searches));
+    assert.deepEqual(searches.map(s => s.length), [26, count - 24]);
+  });
+}
+
+for (const calls of [128, 129]) {
+  test(`serial assignment packs ${calls} required queries into ${calls === 128 ? "one unit" : "two units"}`, async t => {
+    const f = fixture(t);
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 4; i++) {
+      // Each unit probes both briefs and both root guidance files. Each
+      // retired file also needs one absence check and a module search.
+      const declarations = i === 3 ? calls - 4 - 4 * 2 - 3 * 30 : 30;
+      files[`retired${i}.ts`] = Array.from({ length: declarations }, (_, j) => `export interface Old${i}_${j} {}\n`).join("");
+    }
+    const { entries, units, assignmentFor } = await smallSerialPlan(t, f, baseCommit(f, files));
+    assert.deepEqual(units.map(u => u.ids.length), calls === 128 ? [4] : [3, 1]);
+    assert.deepEqual(units.flatMap(u => u.ids), entries.map(e => e.id));
+    const counts = units.map(u => {
+      const items = u.ids.map(id => contentItem(u, entries.find(e => e.id === id)!));
+      const rendered = assignmentFor(u.prompt, units.length === 1 ? "single" : "content", items);
+      assert.equal(rendered.gap, null);
+      assert.equal(u.sizing.tokenBound, Buffer.byteLength(rendered.prompt));
+      assert.equal(u.sizing.transportBytes, Buffer.byteLength(JSON.stringify({ prompt: rendered.prompt })));
+      return items.reduce((n, item) => n + item.searches.length + 1, 4);
+    });
+    assert.deepEqual(counts, calls === 128 ? [128] : [100, 33]);
+  });
+}
+
+test("serial assignment splits paths when the patch fits but the search terms overflow the prompt", async t => {
+  const f = fixture(t);
+  const files: Record<string, string> = {};
+  for (const name of ["alpha", "beta"]) {
+    files[name + ".ts"] = Array.from({ length: 30 }, (_, i) => `export interface ${name}${"x".repeat(90)}${i} {}\n`).join("");
+  }
+  const input = { ...await capture(t, f, baseCommit(f, files)), serial: true as const, context: 0 as const, capacity: undefined };
+  const full = await plan(t, input);
+  assert.equal(full.unitCount, 1);
+  const [single] = await collect(full.units());
+  const available = Buffer.byteLength(single!.prompt) + 1024;
+  assert.ok(single!.sizing.tokenBound > available);
+  const bounded = await plan(t, { ...input, capacity: { window: available + single!.sizing.reservedTokens } });
+  const units = await collect(bounded.units());
+  assert.ok(bounded.matchesPlan(units));
+  assert.deepEqual(units.map(u => u.ids.length), [1, 1]);
+  assert.deepEqual(units.flatMap(u => u.ranges), single!.ranges);
+  assert.ok(units.every(u => u.sizing.tokenBound <= available));
+});
+
+test("serial split keeps the first UTF-8 boundary when only a three-byte character fits before ASCII", async t => {
+  const f = fixture(t);
+  f.write("a.txt", ""); // A separate first unit keeps both pieces in the content role.
+  f.write("b.txt", "界a");
+  const input = { ...await capture(t, f, baseCommit(f)), serial: true as const, context: 0 as const, capacity: undefined };
+  const probe = await plan(t, input);
+  const entry = [...probe.pages()].flat()[1]!;
+  assert.equal(entry.path, "b.txt");
+  const first = { ...entry.ranges[0]!, end: 3 };
+  const item = contentItem({ root: probe.root, n: 2, ranges: [first] }, entry);
+  const diff = `File "b.txt" ${entry.status} ${entry.oldMode} -> ${entry.newMode}\nnew line 1 bytes [0,3)\n界\n`;
+  const frame = buildInspectorUnitPrompt({ goal: input.goal, open: input.open, round: input.round, changedPaths: ["b.txt"], diff });
+  const bytes = probe.assignmentFor(frame, "content", [item]).sizing.tokenBound;
+  const { tools, reasoning, reply } = serialCapacity();
+  const window = bytes + tools + reasoning + reply;
+  const bounded = await plan(t, { ...input, capacity: { window } });
+  const units = await collect(bounded.units());
+  assert.ok(bounded.matchesPlan(units));
+  const pieces = units.filter(u => u.ids.includes(entry.id));
+  assert.deepEqual(pieces.flatMap(u => u.ranges.map(r => [r.start, r.end])), [[0, 3], [3, 4]]);
+  assert.equal(pieces[0]!.sizing.tokenBound, bytes);
+  assert.ok(pieces[0]!.prompt.includes("\n界\n"));
+  assert.ok(pieces[1]!.prompt.includes("\na\n"));
+  const smaller = await planLocalInspector({ ...input, capacity: { window: window - 1 } });
+  assert.equal(smaller.kind, "refused");
+  assert.equal(smaller.reason, "unsplittable");
+});
+
+test("serial capacity overrides cannot shrink fixed tool, reasoning or reply reserves", async t => {
+  const f = fixture(t);
+  f.write("long.txt", "x".repeat(66_000));
+  const input = { ...await capture(t, f, baseCommit(f)), serial: true as const };
+  // Even an older caller supplying the standalone planner's reserves cannot
+  // increase the admission budget independently of dispatch and validation.
+  const legacy = { window: 128_000, tools: 1, reasoning: 1, reply: 1 };
+  const ordinary = await plan(t, { ...input, capacity: undefined });
+  const bounded = await plan(t, { ...input, capacity: legacy });
+  assert.equal(bounded.root, ordinary.root);
+  assert.equal(bounded.unitCount, 2);
+  for await (const unit of bounded.units()) {
+    assert.equal(unit.sizing.reservedTokens, 64_000);
+    assert.ok(unit.sizing.tokenBound <= 64_000);
+  }
+});
+
+test("serial assignment splits one long UTF-8 edit at the rendered byte limit", async t => {
+  const f = fixture(t);
+  const text = "界".repeat(24_000);
+  f.write("large.txt", text);
+  const input = { ...await capture(t, f, baseCommit(f)), serial: true as const, context: 0 as const, capacity: undefined };
+  const p = await plan(t, input);
+  const [entry] = [...p.pages()].flat();
+  const units = await collect(p.units());
+  assert.ok(p.matchesPlan(units));
+  assert.equal(units.length, 2);
+  let start = 0;
+  for (const u of units) {
+    const item = contentItem(u, entry!);
+    const rendered = p.assignmentFor(u.prompt, "content", [item]);
+    assert.equal(rendered.gap, null);
+    assert.equal(u.sizing.tokenBound, Buffer.byteLength(rendered.prompt));
+    assert.ok(u.sizing.tokenBound <= 64_000);
+    assert.equal(u.ranges.length, 1);
+    const r = u.ranges[0]!;
+    assert.equal(r.start, start);
+    assert.equal(r.end % 3, 0);
+    assert.equal(item.anchor.byte, start);
+    assert.ok(rendered.prompt.includes(text.slice(start / 3, r.end / 3)));
+    start = r.end;
+  }
+  assert.ok(units[0]!.sizing.tokenBound > 64_000 - 3);
+  assert.equal(start, Buffer.byteLength(text));
+});
+
+for (const count of [7, 8, 9]) {
+  test(`serial path limit packs ${count} paths in order into ${count <= 8 ? "one unit" : "8 + 1"}`, async t => {
+    const f = fixture(t);
+    const base = baseCommit(f);
+    const paths = Array.from({ length: count }, (_, i) => `file-${i}.txt`);
+    for (const path of paths) f.write(path, path + "\n");
+    const { entries, units } = await smallSerialPlan(t, f, base);
+    assert.deepEqual(entries.map(e => e.path), paths);
+    assert.ok(entries.every(e => e.ranges.length === 1));
+    assert.deepEqual(units.map(u => u.ids.length), count <= 8 ? [count] : [8, 1]);
+    assert.deepEqual(units.flatMap(u => u.ids), entries.map(e => e.id));
+  });
+}
+
+for (const count of [63, 64, 65]) {
+  test(`serial range limit packs ${count} ranges in order into ${count <= 64 ? "one unit" : "64 + 1"}`, async t => {
+    const f = fixture(t);
+    const kept = Array.from({ length: count }, (_, i) => `keep ${i}\n`);
+    const added = kept.map((_, i) => `insert ${i}\n`);
+    const base = baseCommit(f, { "one.txt": kept.join("") });
+    const next = kept.map((line, i) => added[i] + line).join("");
+    f.write("one.txt", next);
+    const { entries, units } = await smallSerialPlan(t, f, base);
+    assert.equal(entries.length, 1);
+    assert.ok(units.every(u => u.ids.length === 1 && u.ids[0] === entries[0]!.id));
+    assert.deepEqual(units.map(u => u.ranges.length), count <= 64 ? [count] : [64, 1]);
+    if (count > 64) {
+      for (const unit of units) {
+        const headers = unit.prompt.match(/^new line \d+ bytes \[\d+,\d+\)$/gm);
+        assert.deepEqual(headers, unit.ranges.map(r => `new line ${r.line} bytes [${r.start},${r.end})`));
+      }
+    }
+    assert.deepEqual(units.flatMap(u => u.ranges.map(r => next.slice(r.start, r.end))), added);
+  });
+}
+
 test("Phase 5 shape: 67 paths, 25 deletions, 627 additions and 10937 removals with untracked and generated text", async t => {
   const f = fixture(t);
   const files: Record<string, string> = {};
@@ -715,6 +918,13 @@ test("Phase 5 shape: 67 paths, 25 deletions, 627 additions and 10937 removals wi
   assert.deepEqual([...low.pages()].flat(), rows);
   for await (const u of low.units()) assert.ok(u.sizing.patchBytes <= 400_000);
   assert.equal((await plan(t, { ...input, context: 0 })).root, compact.root);
+  const serial = await plan(t, { ...input, serial: true, context: 0, capacity: undefined });
+  const units = await collect(serial.units());
+  assert.ok(serial.matchesPlan(units));
+  assert.ok(units.length > 4);
+  assert.equal(new Set(units.flatMap(u => u.ids)).size, 67);
+  assert.equal(units.flatMap(u => u.ranges).filter(r => r.side === "old").reduce((n, r) => n + r.lines, 0), 10937);
+  assert.equal(units.flatMap(u => u.ranges).filter(r => r.side === "new").reduce((n, r) => n + r.lines, 0), 627);
 });
 
 test("raw identities, old and new coordinates, literal links, modes, forged headers and no newline", async t => {
@@ -759,6 +969,38 @@ test("synthetic publication proof binds the commit hash and captured parent inde
   const comparison = { ...input.comparison, head: reviewedCommit };
   assert.deepEqual(await planLocalInspector({ ...input, reviewedCommit, snapshotCommit, comparison }),
     { kind: "refused", reason: "incompatible", entryId: undefined });
+});
+
+test("serial CRLF anchors follow mixed line endings across the range split and replay", async t => {
+  const f = fixture(t);
+  f.git("config", "core.autocrlf", "input");
+  const kept = Array.from({ length: 65 }, (_, i) => "keep " + i + "\n");
+  const base = baseCommit(f, { "mixed.txt": kept.join("") });
+  const raw = kept.map((line, i) => "insert " + i + (i % 2 ? "\r\n" : "\n") + line).join("");
+  f.write("mixed.txt", raw);
+  const input = await capture(t, f, base);
+  const p = await plan(t, { ...input, serial: true, context: 0, capacity: undefined });
+  const [entry] = [...p.pages()].flat();
+  const units = await collect(p.units());
+  assert.deepEqual(units.map(u => u.ranges.length), [64, 1]);
+  assert.deepEqual(units.map(u => contentItem(u, entry!).anchor.byte), [0, raw.indexOf("insert 64")]);
+  assert.equal(units[1]!.ranges[0]!.start, raw.replaceAll("\r\n", "\n").indexOf("insert 64"));
+  assert.deepEqual(await collect(p.units()), units);
+});
+
+test("serial anchors refuse a sealed worktree difference that CRLF conversion cannot explain", async t => {
+  const f = fixture(t);
+  const base = baseCommit(f, { "only": "before\n" });
+  f.write("only", "staged\n");
+  f.git("add", "only");
+  f.git("update-index", "--assume-unchanged", "only");
+  f.write("only", "different\n");
+  const input = await capture(t, f, base);
+  assert.equal(input.publicationTree, input.lease.descriptor.worktreeDiffTree);
+  assert.notEqual(input.publicationTree, input.lease.descriptor.worktreeTree);
+  const result = await planLocalInspector({ ...input, serial: true });
+  assert.equal(result.kind, "refused");
+  assert.equal(result.reason, "incompatible");
 });
 
 test("stale comparison, missing synthetic proof, normalization mismatch, quota and cancellation fail closed", async t => {
@@ -1069,6 +1311,47 @@ for (const count of [4096, 4097]) {
         });
       }
     }
+  });
+}
+
+for (const [oldCount, newCount] of [[31, 31], [32, 32], [32, 33], [33, 32]] as const) {
+  const over = oldCount > 32 || newCount > 32;
+  const expected = over ? "returns a quota refusal" : "requires one search per distinct name in each assignment";
+  test(`serial planner with ${oldCount} old and ${newCount} new declarations ${expected}`, async t => {
+    const f = fixture(t);
+    const names = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => prefix + i);
+    const removed = names("Removed", oldCount), added = names("Added", newCount);
+    // Repeat a name after the 32nd distinct declaration using interface merging.
+    const declarations = (ids: string[]) => ids.map(name => "export interface " + name + " {}\n").join("")
+      + (ids.length === 32 ? "export interface " + ids[0] + " { extra: boolean }\n" : "");
+    const base = baseCommit(f, { "api.ts": declarations(removed) });
+    f.write("api.ts", declarations(added));
+    const input = { ...await capture(t, f, base), serial: true as const };
+    if (over) {
+      const result = await planLocalInspector(input);
+      assert.equal(result.kind, "refused");
+      assert.equal(result.reason, "quota");
+      return;
+    }
+    const p = await plan(t, input);
+    const [entry] = [...p.pages()].flat();
+    const offsets = entry!.removedDeclarations;
+    assert.deepEqual(offsets.map(seed => seed.name), oldCount === 32 ? [...removed, removed[0]] : removed);
+    if (oldCount === 32) assert.ok(offsets.at(-1)!.offset > offsets[0]!.offset);
+    assert.deepEqual(entry!.addedDeclarations?.map(seed => seed.name), newCount === 32 ? [...added, added[0]] : added);
+    if (newCount === 32) assert.ok(entry!.addedDeclarations!.at(-1)!.offset > entry!.addedDeclarations![0]!.offset);
+    const searched = new Set<string>();
+    for await (const unit of p.units()) {
+      const item = contentItem(unit, entry!);
+      const required = new Set(["api"]);
+      for (const [side, start, end] of item.ranges) {
+        const seeds = side === "old" ? offsets : entry!.addedDeclarations!;
+        for (const { name, offset, nameEnd } of seeds) if (start < nameEnd! && offset < end) required.add(name);
+      }
+      assert.deepEqual(item.searches.sort(), [...required].sort());
+      for (const name of item.searches) searched.add(name);
+    }
+    assert.deepEqual(searched, new Set(["api", ...removed, ...added]));
   });
 }
 

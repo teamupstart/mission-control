@@ -1,8 +1,9 @@
 import { BLOCKED_PLACEMENTS, type BlockedPlacement } from "@shared/protocol.ts";
+import { DISPLAY_ANCHORS } from "@shared/session-settings-metadata.ts";
 import { updateUiConfig, useUiConfig } from "../lib/uiConfig.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
-const PLACEMENT_COPY: Record<BlockedPlacement, { label: string; description: string }> = {
+export const BLOCKED_PLACEMENT_COPY: Record<BlockedPlacement, { label: string; description: string }> = {
   "needs-you": {
     label: "In Needs you",
     description:
@@ -34,23 +35,23 @@ export function BlockedPlacementPanel(): React.JSX.Element {
         className="layout-picker"
         role="radiogroup"
         aria-label="Where blocked sessions appear"
-        data-anchor="display/blocked"
+        data-anchor={DISPLAY_ANCHORS.blocked}
       >
         {BLOCKED_PLACEMENTS.map((id) => (
           <label key={id} className={`layout-option${blockedPlacement === id ? " is-on" : ""}`}>
-            <Tooltip label={PLACEMENT_COPY[id].description}>
+            <Tooltip label={BLOCKED_PLACEMENT_COPY[id].description}>
               <input
                 type="radio"
                 name="blocked-placement"
                 value={id}
-                aria-label={PLACEMENT_COPY[id].label}
+                aria-label={BLOCKED_PLACEMENT_COPY[id].label}
                 checked={blockedPlacement === id}
                 onChange={() => void updateUiConfig({ blockedPlacement: id })}
               />
             </Tooltip>
             <span className="layout-option-text">
-              <span className="layout-option-label">{PLACEMENT_COPY[id].label}</span>
-              <span className="layout-option-desc">{PLACEMENT_COPY[id].description}</span>
+              <span className="layout-option-label">{BLOCKED_PLACEMENT_COPY[id].label}</span>
+              <span className="layout-option-desc">{BLOCKED_PLACEMENT_COPY[id].description}</span>
             </span>
           </label>
         ))}

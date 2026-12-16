@@ -24,19 +24,10 @@ declare module "claude-code" {
       /** A redraw counter for the launcher (hooks/launcher.ts), whose state lives in the module. */
       launcher: Shaped<number>;
       /**
-       * What the `start_dispatch` rows know: each proposal by its confirmation code, each call by its id,
-       * and the rows whose brief is open. This is the one declaration: hooks/launcher-card.ts derives its
-       * `CardState`, `ProposalRecord` and `CallRecord` from it, narrowing `kind` and `intent` to the task kinds and intents.
-       */
-      "dispatch-card": Shaped<{
-        proposals: Record<string, { kind: string; title: string | null; intent: string; repo: string | null; afterWork: string | null }>;
-        calls: Record<string, { type: "proposed"; code: string } | { type: "confirmed"; code: string; ok: boolean; started: boolean; line: string } | { type: "refused"; line: string }>;
-        open: string[];
-      }>;
-      /**
        * The "Added by Mission Control" band under a started task's row (hooks/launch-band.ts): the worker
-       * session each `start_dispatch` call started (from the confirm result), what the daemon said was added
-       * at that worker's launch (`null`: the read failed), and the bands that are open by tool call.
+       * session recorded for each tool call, what the daemon said was added at that worker's launch (`null`:
+       * the read failed), and the bands that are open by tool call. Nothing records a worker yet,
+       * so it stays empty until a later change feeds it from `mctl run`.
        */
       "launch-band": Shaped<{
         workers: Record<string, string>;

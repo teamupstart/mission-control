@@ -1,4 +1,5 @@
 import type { ReviewItem } from "@shared/types.ts";
+import { inputReviewFullBody, REQUEST_INPUT_DECISION_ID, structuredInputContext } from "@shared/request-input.ts";
 
 /**
  * Is `newer` the same decision as `older`, asked again in different words?
@@ -69,7 +70,7 @@ export function isRewordedRetry(older: ReviewItem, newer: ReviewItem): boolean {
   // Over the question and its context only. The options already have to be identical
   // (`changedChoices`), so counting their words as shared wording would let two different
   // questions that offer the same long options clear the threshold on the options alone.
-  const overlap = wordOverlap(older.body, newer.body);
+  const overlap = wordOverlap(inputReviewFullBody(older), inputReviewFullBody(newer));
   return announced ? overlap >= ANNOUNCED_RETRY_MIN_OVERLAP : overlap >= REWORDED_MIN_OVERLAP;
 }
 
@@ -106,7 +107,7 @@ const STOPWORDS = new Set(
 /** Everything the operator reads on the card: question and context, then each option. */
 function askText(review: ReviewItem): string {
   const options = (review.decisions ?? []).flatMap((d) => d.options.map((o) => `${o.label} ${o.detail ?? ""}`));
-  return [review.body, ...options].join(" ");
+  return [inputReviewFullBody(review), ...options].join(" ");
 }
 
 function contentWords(text: string): Set<string> {
@@ -178,7 +179,7 @@ function changedIdentifiers(before: string, after: string): boolean {
 /** The pieces of an ask that each start a sentence of their own: the body, then every option. */
 function askSegments(review: ReviewItem): string[] {
   return [
-    review.body,
+    inputReviewFullBody(review),
     ...(review.decisions ?? []).flatMap((d) => d.options.flatMap((o) => [o.label, o.detail ?? ""])),
   ];
 }
@@ -450,8 +451,11 @@ function editedQuestion(older: ReviewItem, newer: ReviewItem): boolean {
   return editedInOnePlace(before, after) || onlySmallEdits(before, after);
 }
 
-/** The context beneath the question: the body after its leading paragraph (`inputReviewBody`). */
+/** The context beneath the question: separate context for structured asks, or the body after its leading paragraph. */
 function contextWords(review: ReviewItem): string[] {
+  if (review.kind === "input" && review.decisions?.[0]?.id === REQUEST_INPUT_DECISION_ID) {
+    return tokens(structuredInputContext(review));
+  }
   const body = review.body;
   const question = review.decisions?.[0]?.question;
   const context = question !== undefined && body.startsWith(question)

@@ -1,6 +1,8 @@
 import type { HomeDispatchInboxItem, HomeDispatchResident, HomeDispatchStage, HomeDispatchStageMember } from "@shared/home-dispatch.ts";
-import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { TASK_KIND_INFO } from "@shared/task.ts";
+// Value imports from shared are relative: the pane (src/mod/pane) reaches this file, and Playwright's loader
+// does not resolve the `@shared` alias for files under src/modv2.
+import { AGENT_IDENTITY } from "../../shared/agent.ts";
+import { TASK_KIND_INFO } from "../../shared/task.ts";
 import { STATE_GLYPH, span, spansText, type PaneRole, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain } from "../../mod/pane/text.ts";
 import { PENDING_LABEL, autopilotOn, dotted, durationLabel, hasRunnableFix } from "./inbox-model.ts";

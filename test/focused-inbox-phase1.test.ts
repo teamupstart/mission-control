@@ -865,6 +865,102 @@ test("buildInboxWrittenPreview surfaces caveats beyond a clipped lead cutoff and
   assert.ok(!renderedLinks.includes("https://example.com/in-code"), "fenced code links are excluded from References");
 });
 
+test("buildInboxWrittenPreview preserves negations, dry-run/scope qualifications, and operational-target clauses after positive leads", () => {
+  const flagsFocused = { enableAll: false, overrides: { [FOCUSED_INBOX_FLAG_ID]: true, [INBOX_TITLE_BAR_FLAG_ID]: true } };
+
+  const qualificationCases: Array<{ name: string; qualification: string; pattern: RegExp }> = [
+    {
+      name: "explicit negation (Inspector dry-run report)",
+      qualification: "No production changes were applied.",
+      pattern: /No production changes were applied\./,
+    },
+    {
+      name: "dry-run qualification",
+      qualification: "This ran as a dry run against staging.",
+      pattern: /dry run/i,
+    },
+    {
+      name: "negative contraction",
+      qualification: "Artifacts weren't promoted to the live cluster.",
+      pattern: /weren(?:'|&#x27;)t promoted/i,
+    },
+    {
+      name: "scope restriction",
+      qualification: "Only staging received the new build.",
+      pattern: /Only staging received/i,
+    },
+    {
+      name: "state retention",
+      qualification: "Production remains on v2.3.",
+      pattern: /remains on v2\.3/i,
+    },
+    {
+      name: "operational target with no negative keywords after positive lead",
+      qualification: "Live users are served by cluster B.",
+      pattern: /Live users are served by cluster B/i,
+    },
+    {
+      name: "rollout qualification with no negative keywords after positive lead",
+      qualification: "Rollout starts tomorrow morning.",
+      pattern: /Rollout starts tomorrow morning/i,
+    },
+  ];
+
+  for (const tc of qualificationCases) {
+    const body = `The deployment succeeded. The checks passed. ${tc.qualification}`;
+    const preview = buildInboxWrittenPreview(body, "concise");
+    assert.equal(preview.shownSentenceCount, 2, tc.name);
+    assert.equal(preview.hasOverflow, true, tc.name);
+    assert.ok(
+      preview.exceptions.some((item) => tc.pattern.test(item)),
+      `${tc.name} surfaces qualification in Caveats`,
+    );
+
+    const collapsed = renderToStaticMarkup(
+      createElement(FeatureFlagsContext.Provider, { value: flagsFocused }, createElement(ReportCard, {
+        report: mkReport({ id: `r-qual-${tc.name}`, title: "Deployment", body }),
+        open: true,
+        ...reportCardProps(),
+        now: 1,
+      })),
+    );
+    assert.match(collapsed, tc.pattern, `${tc.name} renders qualification inside collapsed ReportCard`);
+
+    const listLine = inboxListPreview(body, "concise", "Deployment");
+    assert.ok(listLine && listLine.length <= 120, `${tc.name} list preview stays bounded`);
+    assert.match(listLine ?? "", tc.pattern, `${tc.name} list preview surfaces qualification`);
+  }
+
+  // Clipped long positive lead ending with a negation still surfaces the qualification.
+  const clippedDryRun =
+    "The deployment succeeded across all staging shards and confirmed health checks, index selectivity, " +
+    "cache warmup, schema validation, and baseline latency metrics across every worker pool during the " +
+    "automated overnight verification sweep across the cluster; no production changes were applied.";
+  assert.ok(clippedDryRun.length > 280);
+  const clippedDryRunPreview = buildInboxWrittenPreview(clippedDryRun, "concise");
+  assert.ok(!clippedDryRunPreview.lead.includes("no production changes were applied"));
+  assert.ok(
+    clippedDryRunPreview.exceptions.some((item) => /no production changes were applied/i.test(item)),
+    "clipped positive lead preserves omitted negation in Caveats",
+  );
+
+  // List-row priority: hard failure > negation/dry-run > soft action.
+  const negationOverSoftBody =
+    "The deployment succeeded. The checks passed. Warning: manual log archival is scheduled for Friday. No production changes were applied.";
+  const negationList = inboxListPreview(negationOverSoftBody, "concise", "Deployment");
+  assert.match(negationList ?? "", /No production changes were applied/, "negation takes priority over soft archival warning in list row");
+
+  const failureOverNegationBody =
+    "The deployment finished staging checks. The smoke suite passed. No production changes were applied. Production promotion failed.";
+  const failureList = inboxListPreview(failureOverNegationBody, "concise", "Deployment");
+  assert.match(failureList ?? "", /Production promotion failed/, "hard failure still takes priority over negation in list row");
+
+  // Neutral additive sentences do not falsely trigger Caveats.
+  const neutralBody = "The probe passed. Every unit check finished cleanly. Staging smoke verification ran across all shards.";
+  const neutralPreview = buildInboxWrittenPreview(neutralBody, "concise");
+  assert.deepEqual(neutralPreview.exceptions, [], "neutral additive sentence stays out of Caveats");
+});
+
 test("inbox.writtenDetail defaults to concise, preserves sibling categories on partial writes, and survives backups/restore", () => {
   assert.equal(getUiConfig().inbox.writtenDetail, "concise");
   assert.equal(UiConfigSchema.parse({ inbox: { writtenDetail: "future-mode" } }).inbox.writtenDetail, "concise");

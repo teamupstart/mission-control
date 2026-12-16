@@ -1289,7 +1289,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.match(texts("reopened")[0]!, /^rest of the hold\b/u);
     assert.ok(!texts("reopened")[0]!.includes("first part"), "the reopened microphone posts only its own speech");
     assert.deepEqual(drops, []);
-    assert.ok(diagnostics.some(line => line.includes("event=hold-ended reason=directive-change revision=first")));
+    // Stderr is collected separately from the posts: wait for the line rather than assume it is in.
+    await until(() => diagnostics.some(line => line.includes("event=hold-ended reason=directive-change revision=first")), "hold-ended line");
   });
 
   for (const ending of ["directive changes end", "key-up releases"]) {

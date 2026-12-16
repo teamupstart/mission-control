@@ -51,6 +51,8 @@ import {
   VOICE_FORM_ONSET_HEADER,
   VOICE_HOLD_BLOCK_TEXT,
   VOICE_HOLD_KEPT_TEXT,
+  VOICE_HOLD_NOT_SENT_STEM,
+  VOICE_SAY_IT_AGAIN,
   VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_ID_HEADER,
   VOICE_RELEASE_REVISION_HEADER,
@@ -698,14 +700,14 @@ const ListenerDropSchema = z.object({
 type ListenerDropReason = z.infer<typeof ListenerDropSchema>["reason"];
 
 const NOT_SENT_WHILE_SPEAKING = "Not sent: this was heard while a spoken reply played. Say it again.";
-const NOT_SENT_DECLINED = "Not sent: voice capture changed before this message could be delivered. Say it again.";
+const NOT_SENT_DECLINED = `${VOICE_HOLD_NOT_SENT_STEM.released} ${VOICE_SAY_IT_AGAIN}`;
 const NOT_SENT_FOCUS_UNCONFIRMED = "Not sent: Mission Control could not confirm which field to type this into. Say it again.";
 
 /** The Recently heard sentence for a hold the listener discarded. */
 export function notSentDetail(reason: ListenerDropReason, captureSeconds?: number): string {
   switch (reason) {
     case "playback-busy": return "Not sent: a spoken reply was playing when you pressed the talk key. Say it again.";
-    case "speech-to-play": return "Not sent: a spoken reply started during this hold. Say it again.";
+    case "speech-to-play": return `${VOICE_HOLD_NOT_SENT_STEM.speaker} ${VOICE_SAY_IT_AGAIN}`;
     case "microphone-permission": return "Not sent: the microphone was not available. Say it again.";
     case "no-recognizer": return "Not sent: the speech model was still loading. Say it again.";
     case "hold-limit": case "capture-limit":
@@ -1123,7 +1125,8 @@ export function registerVoiceUtteranceRoutes(
       c.header(VOICE_RELEASE_REVISION_HEADER, disposition.release.revision);
       c.header(VOICE_RELEASE_TIME_HEADER, String(disposition.release.at));
     }
-    if (disposition.kind === "while-speaking") {
+    // Speech begun before the operator last asked to stop listening keeps no words here either.
+    if (disposition.kind === "while-speaking" && !voiceStateStore.spokenBeforeListeningStopped(receivedUtterance.capturedAt)) {
       const { id, capturedAt, text } = corrected();
       // A push-to-talk hold was meant for someone: say it was not sent. Always-on speech over a reply is ordinary.
       if (releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk") {

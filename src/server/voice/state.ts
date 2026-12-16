@@ -1000,13 +1000,8 @@ export class VoiceStateStore {
       if (directedHeld) this.noteGrantChange(directedHeld, directedHeld, undefined, directive, causes, heldPress);
       else this.noteGrantChange(servedGrant!, heldPress === null ? undefined : `${servedGrant}:${heldPress}`, localHold?.grant, directive, causes, heldPress);
     }
-    // Stop listening means stop: no withdrawn hold keeps its words, released or still held. One still
-    // decoding loses its place in the draining list, so the listener discards it, and a post that
-    // arrives anyway, even after an unmute, is an ordinary refusal.
-    if (state.mode === "muted" || state.mode === "off") {
-      this.withdrawals = [];
-      this.stoppedListeningAt = Date.now();
-    }
+    // Recorded after this directive's own withdrawals, so none of them outlives a stop.
+    if (this.listeningStopped()) this.noteListeningStopped();
     // A new grant starts its own binding: what its holds may address is what the roster says now.
     if (servedGrant && localHold && localHold.grant !== servedGrant && press === null) {
       this.holdRoster = binding;
@@ -1076,6 +1071,23 @@ export class VoiceStateStore {
     const withdrawn = [...this.withdrawnHolds()].filter(([revision, record]) =>
       record.releaseAt !== undefined && !this.releases.has(revision));
     return [...this.releases.keys(), ...withdrawn.map(([revision]) => revision)];
+  }
+
+  /** Whether the operator has asked to stop listening: Voice off, or Always-on muted. */
+  private listeningStopped(): boolean {
+    if (!this.deps.enabled(VOICE_FLAG)) return true;
+    const config = this.deps.config();
+    return config.listeningMode === "always-on" && config.muted;
+  }
+
+  /**
+   * Stop listening means stop: no withdrawn hold keeps its words, released or still held, and speech
+   * begun by now keeps none. One still decoding loses its place in the draining list, so the listener
+   * discards it, and a post that arrives anyway, even after listening resumed, is an ordinary refusal.
+   */
+  private noteListeningStopped() {
+    this.withdrawals = [];
+    this.stoppedListeningAt = Date.now();
   }
 
   /** Whether speech that began at `capturedAt` (Unix ms) began before the operator last asked to stop listening. */
@@ -1852,12 +1864,8 @@ export class VoiceStateStore {
     const config = enabled ? this.deps.config() : undefined;
     const automatic = config?.listeningMode === "always-on";
     const muted = automatic && config.muted;
-    // Muted or off is a request to stop listening, whether or not a directive is computed meanwhile:
-    // Voice off computes none. No withdrawn hold keeps its words, and speech begun by now keeps none.
-    if (!enabled || muted) {
-      this.withdrawals = [];
-      this.stoppedListeningAt = Date.now();
-    }
+    // Whether or not a directive is computed meanwhile: Voice off computes none.
+    if (this.listeningStopped()) this.noteListeningStopped();
     const playbackOff = config?.speech.playback === false;
     const becomingOff = playbackOff && !this.playbackOff;
     this.playbackOff = playbackOff;

@@ -478,16 +478,29 @@ export type VoiceHoldBlock = (typeof VOICE_HOLD_BLOCKS)[number];
 /** How to send words Recently heard kept from a hold that was not sent: the spoken resend command. */
 export const VOICE_RESEND_INSTRUCTION = "Say “send that to” and a name to resend it.";
 
+/** How to try again when nothing of a hold was kept. */
+export const VOICE_SAY_IT_AGAIN = "Say it again.";
+
 /**
- * What Recently heard says for a hold a change ended, when the listener posted the words it had heard:
- * they are kept, so the notice points to the resend command, not to saying them again. `speaker` is a
- * spoken reply taking the speaker while the key was down, `grant` any other change while it was down,
- * and `released` a change after key-up, before the words could be delivered.
+ * Why a hold a change ended was not sent, one sentence per cause: `speaker` a spoken reply taking the
+ * speaker while the key was down, `grant` any other change while it was down, and `released` a change
+ * after key-up, before the words could be delivered. Each notice is its stem and one instruction, so
+ * the same event reads the same way whether or not its words were kept.
+ */
+export const VOICE_HOLD_NOT_SENT_STEM = {
+  grant: "Not sent: voice capture changed during this hold.",
+  speaker: "Not sent: a spoken reply started during this hold.",
+  released: "Not sent: voice capture changed before this message could be delivered.",
+} as const;
+
+/**
+ * What Recently heard says for such a hold when the listener posted the words it had heard: they are
+ * kept, so the notice points to the resend command, not to saying them again.
  */
 export const VOICE_HOLD_KEPT_TEXT = {
-  grant: `Not sent: voice capture changed during this hold. ${VOICE_RESEND_INSTRUCTION}`,
-  speaker: `Not sent: a spoken reply started during this hold. ${VOICE_RESEND_INSTRUCTION}`,
-  released: `Not sent: voice capture changed before this message could be delivered. ${VOICE_RESEND_INSTRUCTION}`,
+  grant: `${VOICE_HOLD_NOT_SENT_STEM.grant} ${VOICE_RESEND_INSTRUCTION}`,
+  speaker: `${VOICE_HOLD_NOT_SENT_STEM.speaker} ${VOICE_RESEND_INSTRUCTION}`,
+  released: `${VOICE_HOLD_NOT_SENT_STEM.released} ${VOICE_RESEND_INSTRUCTION}`,
 } as const;
 
 /**
@@ -498,7 +511,7 @@ export const VOICE_HOLD_KEPT_TEXT = {
 export const VOICE_HOLD_BLOCK_TEXT: Record<VoiceHoldBlock, { now: string; notSent: string }> = {
   grant: {
     now: "Voice capture changed during this hold. Release, then press and hold again.",
-    notSent: "Not sent: voice capture changed during this hold. Say it again.",
+    notSent: `${VOICE_HOLD_NOT_SENT_STEM.grant} ${VOICE_SAY_IT_AGAIN}`,
   },
   speaker: {
     now: "Waiting for the spoken reply to stop.",

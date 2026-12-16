@@ -249,7 +249,7 @@ test("a Gemini resident with MCP defaults launches from the dashboard when ~/.ge
   await expect(profile.getByRole("combobox", { name: "Harness" })).toHaveValue("gemini");
   const sources = profile.getByRole("region", { name: "MCP servers" });
   await expect(sources.getByRole("checkbox", { name: "Inherit harness defaults" })).toBeChecked();
-  await profile.getByRole("combobox", { name: "Model", exact: true }).selectOption("gemini-4-neon-medium");
+  await profile.getByRole("combobox", { name: "Model", exact: true }).selectOption("gemini-4-carbon-medium");
   await profile.getByRole("button", { name: "Save" }).click();
 
   const saved = page.getByRole("region", { name: "Resident profile Gemini Empty MCP" });

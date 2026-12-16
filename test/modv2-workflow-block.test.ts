@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import type { HomeDispatchStage, HomeDispatchStageMember } from "../src/shared/home-dispatch.ts";
-import { cardColumns, sessionCard, stageDetailLine, visibleMembers, workflowBlock } from "../src/modv2/hooks/inbox-card.ts";
+import { cardColumns, cellWidth, sessionCard, stageDetailLine, visibleMembers, workflowBlock } from "../src/modv2/hooks/inbox-card.ts";
 import { item, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 type Tone = HomeDispatchStage["tone"];
@@ -88,7 +88,9 @@ test("A run without members keeps the older bar, and a finished run keeps the wo
   const old = sessionCard(item({ taskId: "t", run: run({ slug: "review", stages: [{ name: "Checks", tone: "passed" }, { name: "Review", tone: "running" }], stageIndex: 1 }) }), 60);
   assert.match(spansText(old.lines[1]!), /^review {2}█.*Review 2\/2$/);
   const done = sessionCard(item({ taskId: "t", run: run({ slug: "review", status: "completed", phase: "done", stages: RUNNING }) }), 80);
-  assert.equal(spansText(done.lines[1]!), "review · done");
+  assert.match(spansText(done.lines[1]!), /^review {2}█/, "a finished run with stages keeps the legacy bar");
+  const bare = sessionCard(item({ taskId: "t", run: run({ slug: "review", status: "completed", phase: "done" }) }), 80);
+  assert.equal(spansText(bare.lines[1]!), "review · done");
 });
 
 test("The card carries the block, then the rounds line", () => {
@@ -111,4 +113,32 @@ test("A long detail line is cut to the card, not wrapped past it", () => {
 test("The detail line names a failed stage with no failed member, and a stage not yet started", () => {
   assert.equal(spansText(stageDetailLine([stage("failed", m("a", "passed"), m("b", "passed"))], 60)), "stage 1 · ╳ failed · 2 of 2 reviewers in");
   assert.equal(spansText(stageDetailLine([stage("waiting", m("a", "waiting"), m("b", "waiting"))], 60)), "stage 1 · 0 of 2 reviewers in · waiting to start");
+});
+
+test("The run's reported stage index picks the current stage, in the narrow stack and the detail line", () => {
+  const waiting = [stage("waiting", m("a", "waiting")), stage("waiting", m("b", "waiting")), stage("waiting", m("c", "waiting"))];
+  assert.equal(text(workflowBlock({ ...SLUG, stages: waiting, stageIndex: 0 }, 60, 64)).at(-1), "stage 1 · 0 of 1 reviewers in · waiting to start");
+  assert.equal(text(workflowBlock({ ...SLUG, stages: waiting, stageIndex: 0 }, 40, 44))[3], "○ a");
+  assert.match(text(workflowBlock({ ...SLUG, stages: waiting, stageIndex: 9 }, 40, 44)).at(-1)!, /^stage 3/, "an invalid index is inferred");
+});
+
+test("An overflow row is padded to its column and counts the running and failed members it hides", () => {
+  const five = [m("a", "running"), m("b", "running"), m("c", "running"), m("d", "running"), m("e", "failed")];
+  const other = stage("waiting", m("w", "waiting"), m("x", "waiting"), m("y", "waiting"), m("zed", "waiting"));
+  const lines = text(workflowBlock({ ...SLUG, stages: [stage("running", ...five), other] }, 41, 80));
+  const more = lines.find((l) => l.includes("+2 more"))!;
+  assert.ok(more.startsWith("  +2 more ⠹1 ✗1"), more);
+  const header = lines[2]!;
+  const zed = lines.find((l) => l.endsWith("○ zed"))!;
+  assert.equal(cellWidth(zed.slice(0, zed.indexOf("○ zed"))), cellWidth(header.slice(0, header.indexOf("○ 2"))), "the fourth member sits under its own header");
+});
+
+test("Wide characters are measured in cells so later columns stay aligned", () => {
+  assert.equal(cellWidth("界a"), 3);
+  const stages = [stage("passed", m("界界界界界界界界界界", "passed")), stage("waiting", m("next", "waiting"))];
+  const lines = text(workflowBlock({ ...SLUG, stages }, 40, 80));
+  const row = lines.find((l) => l.includes("next"))!;
+  const header = lines[2]!;
+  assert.equal(cellWidth(row.slice(0, row.indexOf("○ next"))), cellWidth(header.slice(0, header.indexOf("○ 2"))));
+  for (const l of lines) assert.ok(cellWidth(l) <= 40, l);
 });

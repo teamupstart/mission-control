@@ -554,7 +554,8 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
 - **Restarting Mission Control** starts a fresh Copilot conversation even when those inputs
   are unchanged. Mission Control waits for the previous conversation to become idle, then
   completes its task and closes its session. The replacement waits for the previous
-  runtime to stop. Startup also closes idle sessions left behind by earlier Copilot
+  runtime to stop. If another task takes ownership of that session, it keeps the session
+  open and Copilot starts fresh. Startup also closes idle sessions left behind by earlier Copilot
   restarts when the same episode still owns the session and has no newer or pending work.
 - **Flag off.** Turning `copilot` off stops relaunching and ends the live run when it is next idle.
   Nothing is shown while it is off.

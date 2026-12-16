@@ -599,7 +599,7 @@ export class CopilotSupervisor {
   private retryDetachedStop(id: string): void {
     const session = this.deps.registry.getSession(id);
     if (session?.runtime !== "sdk" || !sessionIdle(session) || this.deps.hasOutstandingTurn(id)) return;
-    if (taskSessionClosureForSession(id) || managedRestoreState(id) || taskIdForSession(id)) return;
+    if (taskSessionClosureForSession(id) || managedRestoreState(id)) return;
     if (transferForSource(id) || transferRetiredSource(id)
       || activeWorkflowOwnsSession(this.deps.registry.workflowRunSummaries().filter(run => run.sessionId === id))) return;
     const sdk = getSdkSession(id);
@@ -617,21 +617,33 @@ export class CopilotSupervisor {
     this.deps.requestStop(id);
   }
 
-  /** A stop request is never proof of departure. Keep the launch gated until the runtime is gone. */
-  private async awaitShutdown(sessionId: string): Promise<boolean> {
+  /** The SDK row names the launch task. The exclusive tasks.session_id binding names the current owner. */
+  private shutdownOwnership(sessionId: string): "unassigned" | "reassigned" | "held" {
+    const ownerId = taskIdForSession(sessionId);
+    if (!ownerId) return "unassigned";
+    const launchTaskId = getSdkSession(sessionId)?.taskId;
+    if (!launchTaskId || launchTaskId === ownerId) return "held";
+    const run = residentRunForTask(launchTaskId)?.run;
+    return run?.profileId === this.profileId && run.endedAt !== null ? "reassigned" : "held";
+  }
+
+  /** A stop request alone never proves departure. A new owner keeps its driver. */
+  private async awaitShutdown(sessionId: string): Promise<"departed" | "reassigned" | "waiting"> {
     const { attempts, intervalMs } = this.deps.shutdownWait ?? { attempts: 20, intervalMs: 500 };
     for (let attempt = 0; attempt < attempts; attempt++) {
-      if (this.stopped || !this.deps.enabled()) return false;
+      if (this.stopped || !this.deps.enabled()) return "waiting";
       try {
-        this.retryDetachedStop(sessionId);
-        if (await this.deps.runtimeStopped(sessionId)) return true;
+        const ownership = this.shutdownOwnership(sessionId);
+        if (ownership === "reassigned") return "reassigned";
+        if (ownership === "unassigned") this.retryDetachedStop(sessionId);
+        if (await this.deps.runtimeStopped(sessionId)) return "departed";
       } catch (error) {
         console.warn("[copilot] could not verify SDK runtime departure:", error);
-        return false;
+        return "waiting";
       }
       if (attempt + 1 < attempts) await new Promise(resolve => setTimeout(resolve, intervalMs));
     }
-    return false;
+    return "waiting";
   }
 
   /**
@@ -644,11 +656,12 @@ export class CopilotSupervisor {
     if (!this.deps.enabled()) return "Copilot is turned off";
     this.cancelTimer();
     if (this.closingSessionId) {
-      if (!await this.awaitShutdown(this.closingSessionId)) {
+      const result = await this.awaitShutdown(this.closingSessionId);
+      if (result === "waiting") {
         if (this.deps.enabled()) this.schedule(COPILOT_RELAUNCH_DELAY_MS);
         return "Copilot is waiting for the previous session to stop.";
       }
-      this.closingSessionId = undefined;
+      if (result === "departed") this.closingSessionId = undefined;
     }
     const unavailable = await this.harnessProblem();
     // The check can take seconds: shutdown or a flag change may have landed while it ran.
@@ -662,6 +675,14 @@ export class CopilotSupervisor {
     }
     if (this.unavailableReason !== null) console.info("[copilot] a harness can run Copilot again; launching");
     this.unavailableReason = null;
+    // The readiness check yielded. A temporary reassignment may have reverted.
+    if (this.closingSessionId) {
+      if (this.shutdownOwnership(this.closingSessionId) !== "reassigned") {
+        this.schedule(COPILOT_RELAUNCH_DELAY_MS);
+        return "Copilot is waiting for the previous session to stop.";
+      }
+      this.closingSessionId = undefined;
+    }
     const stored = readSystemResidentSupervision(this.profileId);
     let requestId = stored?.requestId ?? null;
     if (requestId) {

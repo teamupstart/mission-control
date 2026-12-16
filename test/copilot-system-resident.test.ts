@@ -1340,7 +1340,7 @@ for (const [managed, scenario] of [
   });
 }
 
-async function sweptCopilotRebind(t: import("node:test").TestContext) {
+async function sweptCopilotRebind(t: import("node:test").TestContext, unavailable?: CopilotSupervisorDeps["unavailable"]) {
   const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
   const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
   const { sdkRuntimeClosed } = await import("../src/server/sdk/store.ts");
@@ -1387,6 +1387,7 @@ async function sweptCopilotRebind(t: import("node:test").TestContext) {
     t.after(() => closed.resolve());
   }
   const next = supervise(fresh, {
+    unavailable,
     requestStop: id => sdk.requestStop(id),
     runtimeStopped: async id => !sdk.handleFor(id) && sdkRuntimeClosed(id),
   });
@@ -1418,12 +1419,66 @@ test("after the real legacy sweep drops a rebound closure, Copilot stops only th
   assert.equal(getDurableTask(task.id)?.status, "running");
 });
 
-for (const protection of ["a new task owner", "later completed work"] as const) {
+for (const timing of ["before startup", "during shutdown retry"] as const) {
+  test(`after the real legacy sweep, a new task owner ${timing} releases Copilot without stopping either driver`, async t => {
+    const { mkTask } = await import("./helpers/session-fixture.ts");
+    const { next, fresh, session, sdk, stops, rebound, task } = await sweptCopilotRebind(t);
+    const original = sdk.handleFor(session.id);
+    assert.ok(original);
+    if (timing === "during shutdown retry") {
+      next.reserved.add(session.id);
+      next.supervisor.start();
+      await settle();
+      assert.deepEqual(liveRuns(), [], "a busy predecessor alone still blocks launch");
+    }
+
+    const owner = mkTask({ id: "new-owner", status: "running", sessionId: session.id });
+    fresh.registry.upsertTask(owner);
+    const before = getDurableTask(owner.id);
+    assert.equal(before?.sessionId, session.id);
+    if (timing === "before startup") {
+      next.supervisor.start();
+      await settle();
+    } else {
+      await next.fire();
+    }
+    assert.equal(liveRuns().length, 1);
+    assert.equal(runs().length, 2);
+    assert.equal(next.pending().length, 0);
+    assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.closingSessionId, null);
+    assert.deepEqual(next.closures, []);
+    assert.deepEqual(stops, []);
+    assert.equal(sdk.handleFor(session.id), original);
+    assert.deepEqual(getDurableTask(owner.id), before);
+    assert.ok(sdk.handleFor(rebound.sessionId!));
+    assert.equal(getDurableTask(task.id)?.sessionId, rebound.sessionId);
+  });
+}
+
+test("after the real legacy sweep, a temporary new owner during the readiness check cannot bypass departure", async t => {
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const probe = deferred();
+  const check = t.mock.fn(async () => { await probe.promise; return null; });
+  const { next, fresh, session, sdk, stops, rebound } = await sweptCopilotRebind(t, check);
+  fresh.registry.upsertTask(mkTask({ id: "temporary", status: "running", sessionId: session.id }));
+  next.supervisor.start();
+  await settle();
+  assert.equal(check.mock.callCount(), 1);
+  fresh.registry.upsertTask({ ...rebound, sessionId: session.id });
+  probe.resolve();
+  await settle();
+  assert.deepEqual(liveRuns(), []);
+  assert.equal(next.pending().length, 1);
+  assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.closingSessionId, session.id);
+  assert.ok(sdk.handleFor(session.id));
+  assert.deepEqual(stops, []);
+});
+
+for (const protection of ["the original task reclaiming its session", "later completed work"] as const) {
   test(`after the real legacy sweep, ${protection} protects the previous SDK runtime`, async t => {
-    const { next, fresh, session, sdk, stops } = await sweptCopilotRebind(t);
-    if (protection === "a new task owner") {
-      const { mkTask } = await import("./helpers/session-fixture.ts");
-      fresh.registry.upsertTask(mkTask({ id: "new-owner", status: "running", sessionId: session.id }));
+    const { next, fresh, session, sdk, stops, rebound } = await sweptCopilotRebind(t);
+    if (protection === "the original task reclaiming its session") {
+      fresh.registry.upsertTask({ ...rebound, sessionId: session.id });
     } else {
       const { markWorkCycleActive, completeWorkCycle } = await import("../src/server/db.ts");
       markWorkCycleActive(session.agentSessionId!, clock + 1);

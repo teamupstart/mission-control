@@ -6,7 +6,7 @@ Deliver the **Option B: Shared Screen-Zone Map + Native Setting Rows** controls 
 
 ## 2. Entry Criteria and Direct Dependencies
 
-- **Governing revision**: **Revision 18** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 17 under Intent Version 3), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
+- **Governing revision**: **Revision 19** (`6c6ca77b-f357-4b49-beac-2d581c965cf0`, explicitly superseding Revisions 3 through 18 under Intent Version 3), consumed from the default branch alongside committed `docs/plans/voice-surface-placement/mockup-unified-screen-map.html`.
 - **Direct prerequisites**: Phase 1 merged (`phase-1-contracts-persistence-and-api.md`).
 - **Repository scope**: `mission-control` only.
 
@@ -115,11 +115,11 @@ npm run test:e2e -- e2e/specs/voice-surface-placement.spec.ts
 Phase 3 may rely on and must not break:
 - The accessible labels on the 3 `<select>` controls (`Send countdown & receipts`, `Errors & small notices`, `Recipient picker & larger cards`), their browser/desktop `<optgroup>` labels and persisted `<option value>` values, the `Reset all to Top center` button, and the failed-save `role="alert"` **Retry** / **Dismiss** controls in `VoiceCardPlacement.tsx`.
 - `.vsm-*` CSS selectors in `src/web/voice-cards.css`.
-- `e2e/specs/voice-surface-placement.spec.ts` as the single E2E spec file to update on the Phase 3 branch (removing `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` and the `PUT /api/feature-flags` test workaround when Phase 3 removes the pre-release gate before final verification) and extend with runtime positioning, standalone mute-failure placement, browser Tray-popover fallback, overlay-aware height-budgeted collision reflow (including top-only `.vi-floating` clearance) + stable undocked-baseline compact lane (C1-C8), `Relaunch` host-move idempotency & isolated roster-driven auto-dismissal (D1-D3), and accessibility scenarios.
+- `e2e/specs/voice-surface-placement.spec.ts` as the single E2E spec file to update on the Phase 3 branch (removing `MISSION_VOICE_SURFACE_PLACEMENT_TEST=1` and the `PUT /api/feature-flags` test workaround when Phase 3 removes the pre-release gate before final verification) and extend with runtime positioning, standalone mute-failure placement, browser Tray-popover fallback, logical-zone height-budgeted collision reflow (including top-only `.vi-floating` clearance) + idempotent compact lane preserving `.vi-floating` across resting/hover/focus and same-viewport remeasurement (C1-C8), `Relaunch` host-move idempotency & isolated roster-driven auto-dismissal (D1-D3), and accessibility scenarios.
 
 ## 10. Cross-Phase Audit Record
 
 - **Initial audit (Rev 2)**: Confirmed Phase 2 relies exclusively on Phase 1's exported contracts and isolates its CSS to `.vsm-*` rules.
 - **Rev 3-10 audits**: Committed Option B visual reference, aligned away-alert copy, browser effective labels/map chips/accessible summary, authenticated `PUT /api/feature-flags` test producer, and failed-save keyboard Retry/Dismiss recovery.
-- **Rev 11-17 audits (Repair Rounds 6-11)**: Aligned governing revision and Scenario C1-C8 handoff through Revision 17 under Intent Version 3.
-- **Rev 18 audit (Repair Round 12)**: Switched browser E2E verification command to the repository's documented entry point (`npm run test:e2e -- e2e/specs/voice-surface-placement.spec.ts`) and aligned governing revision to Revision 18 under Intent Version 3.
+- **Rev 11-18 audits (Repair Rounds 6-12)**: Aligned governing revision, documented `npm run test:e2e -- e2e/specs/voice-surface-placement.spec.ts` entry point, and Scenario C1-C8 handoff through Revision 18 under Intent Version 3.
+- **Rev 19 audit (Repair Round 13)**: Aligned governing revision to Revision 19 under Intent Version 3.

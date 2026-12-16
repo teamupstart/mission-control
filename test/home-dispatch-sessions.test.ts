@@ -60,6 +60,16 @@ const registration = (over: Record<string, unknown> = {}) => ({
 const register = (body: unknown) =>
   app.request("/dispatch/sessions", { method: "POST", headers, body: JSON.stringify(body) });
 
+test("dispatchIntentFor reads ship and scout as orders, never as questions", () => {
+  const f = shared.dispatchIntentFor;
+  assert.equal(f("Ship this in Mission Control: fix the retry test"), "now");
+  assert.equal(f("Scout this in Mission Control: why the test flakes"), "now");
+  assert.equal(f("What happens when I ship a change in Mission Control?"), null);
+  assert.equal(f("How does Mission Control ship a change?"), null);
+  assert.equal(f("Can I ship this in Mission Control?"), null);
+  assert.equal(f("Does Mission Control scout before it ships?"), null);
+});
+
 test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule word wins", () => {
   const f = shared.dispatchIntentFor;
   assert.equal(f("run this in Mission Control"), "now");

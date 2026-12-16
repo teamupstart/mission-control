@@ -419,3 +419,11 @@ test("a direct scout request opens the gate", async ($, on) => {
   expect(answered(await call($, RUN))).toContain(RAN);
   expect(seen.commands).toEqual([RUN]);
 });
+
+test("a question about shipping in Mission Control does not open the gate", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("What happens when I ship a change in Mission Control?"));
+  expect(answered(await call($, RUN))).toMatch(REFUSED);
+  expect(seen.commands).toEqual([]);
+});

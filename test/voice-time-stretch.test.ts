@@ -161,13 +161,15 @@ test("preserves all spoken bursts plus leading and trailing silence proportional
   }
 });
 
-test("preserves short consonant-onset bursts across all frame boundaries up to 2x", () => {
-  // Sweep a 2 ms burst across every 1 ms offset over multiple window periods (including 24 ms,
-  // where 50%-overlap Hann frames at 2x had a zero-gain null that dropped ~97% of RMS amplitude).
-  const totalSamples = Math.round(0.2 * RATE);
+test("preserves short consonant-onset and trailing bursts across the entire clip up to 2x", () => {
+  // Sweep a 2 ms burst from start to end (including interior frame boundaries such as 24 ms
+  // and the final 2 ms tail when outLen is an exact multiple of hop).
+  const hop = Math.round((24 * 0.25 * RATE) / 1000);
+  const totalSamples = hop * 32; // exact multiple of hop at 1x and 2x (~192 ms)
   const burstSamples = Math.round(0.002 * RATE);
+  const maxOffsetMs = Math.floor(((totalSamples - burstSamples) * 1000) / RATE);
   for (const speed of [1.25, 1.5, 1.75, 2.0]) {
-    for (let offsetMs = 0; offsetMs <= 72; offsetMs++) {
+    for (let offsetMs = 0; offsetMs <= maxOffsetMs; offsetMs += 2) {
       const input = new Float32Array(totalSamples);
       const s0 = Math.round((offsetMs / 1000) * RATE);
       let inEnergy = 0;
@@ -183,6 +185,20 @@ test("preserves short consonant-onset bursts across all frame boundaries up to 2
       assert.ok(rmsRatio >= 0.6,
         `2 ms burst at offset=${offsetMs} ms lost energy at ${speed}x: retained ${(rmsRatio * 100).toFixed(1)}% RMS`);
     }
+    // Also check a burst pinned to the literal final 2 ms of the input buffer.
+    const tailInput = new Float32Array(totalSamples);
+    let tailInEnergy = 0;
+    for (let i = 0; i < burstSamples; i++) {
+      const sample = 0.5 * Math.sin(2 * Math.PI * 2500 * (i / RATE));
+      tailInput[totalSamples - burstSamples + i] = sample;
+      tailInEnergy += sample * sample;
+    }
+    const tailOut = timeStretchSpeech(tailInput, RATE, speed);
+    let tailOutEnergy = 0;
+    for (let i = 0; i < tailOut.length; i++) tailOutEnergy += tailOut[i]! * tailOut[i]!;
+    const tailRmsRatio = Math.sqrt(tailOutEnergy / tailInEnergy);
+    assert.ok(tailRmsRatio >= 0.75,
+      `final 2 ms tail burst lost energy at ${speed}x: retained ${(tailRmsRatio * 100).toFixed(1)}% RMS`);
   }
 });
 

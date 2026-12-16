@@ -69,11 +69,22 @@ export function timeStretchSpeech(input: Float32Array, sampleRate: number, speed
   for (let i = 3 * hop; i < winLen; i++) out[i] = input[i]! * win[i]!;
 
   const overlapLen = 3 * hop;
+  const tailStart = outLen - winLen;
+  const inTailStart = n - winLen;
+  const useFullTail = outLen >= winLen * 2 && n >= winLen * 2;
+  const lastOutPos = Math.floor((outLen - 1) / hop) * hop;
+  const lastMaxStart = n - (outLen - lastOutPos);
   let prevInPos = 0;
   for (let outPos = hop; outPos < outLen; outPos += hop) {
     const frameLen = Math.min(winLen, outLen - outPos);
     const maxStart = n - frameLen;
-    const nominal = Math.min(maxStart, Math.max(0, Math.round(outPos * speed)));
+    // Anchor the frame schedule to both endpoints so trailing samples are never left unread:
+    // full-size frames span [0, n - winLen], and final partial frames pin to maxStart = n - frameLen
+    // so the closing window reconstructs the end of the input at unity gain.
+    const rawNominal = useFullTail
+      ? (outPos >= tailStart ? maxStart : Math.round((outPos * inTailStart) / tailStart))
+      : Math.round((outPos * lastMaxStart) / lastOutPos);
+    const nominal = Math.min(maxStart, Math.max(0, rawNominal));
     const cmpLen = Math.min(overlapLen, frameLen);
     const nat = prevInPos + hop;
     let bestPos = nominal;

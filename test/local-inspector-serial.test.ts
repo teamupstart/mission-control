@@ -2351,7 +2351,10 @@ test("the serial schema accepts 15,999 UTF-8 bytes and rejects 16,000 and 16,001
     tail.body = "界".repeat(Math.floor(remaining / 3)) + "x".repeat(remaining % 3);
     assert.equal(Buffer.byteLength(JSON.stringify(reply)), size);
     if (size < 16_000) assert.deepEqual(verify().reply, reply);
-    else assert.throws(verify, /Local Inspector reply exceeded its budget/);
+    else {
+      assert.throws(() => InspectorUnitSchema.parse(reply), /Local Inspector reply exceeded its budget/);
+      assert.throws(verify, { code: "invalid_verdict" });
+    }
   }
 });
 

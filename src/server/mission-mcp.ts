@@ -188,6 +188,29 @@ export function kindMissionMcpTools(kind: TaskKind): readonly MissionMcpTool[] {
 }
 
 /**
+ * Whether assigning a backlog task of `kind` to an already-running session must verify the
+ * kind's Mission MCP tools before resetting the checkout.
+ *
+ * Kept as a total `Record<TaskKind, boolean>` beside `KIND_MISSION_MCP_TOOLS` so live-session
+ * assignment reads one registry instead of listing task-kind names in `tasks.ts`.
+ */
+const VERIFY_KIND_TOOLS_ON_ASSIGN: Record<TaskKind, boolean> = {
+  document: false,
+  ship: false,
+  bugfix: true,
+  scout: true,
+  plan: false,
+  pipeline: false,
+  chat: false,
+  resident: false,
+};
+
+/** Mission MCP tools that live-session assignment must verify for `kind` before checkout reset. */
+export function assignmentKindMissionMcpTools(kind: TaskKind): readonly MissionMcpTool[] {
+  return VERIFY_KIND_TOOLS_ON_ASSIGN[kind] ? KIND_MISSION_MCP_TOOLS[kind] : [];
+}
+
+/**
  * Copilot's Mission MCP tool list (C2 in `docs/plans/copilot/phased-plan.md`): the ONE statement
  * of what a system resident may call. Entries are tool names, except a per-action tool
  * (`MISSION_MCP_PER_ACTION_TOOLS`), which is listed once per allowed action as `<tool>:<action>`.

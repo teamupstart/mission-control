@@ -750,7 +750,10 @@ test("scripted bugfix SDK session invokes request_input via Mission MCP, waits o
         } catch (error) {
           fixtureState.turnOneError = error;
         } finally {
-          await mcpClient.close().catch(() => {});
+          await mcpClient.close().catch((error) => {
+            console.error("[bugfix-task.test] failed to close MCP client during teardown:", error);
+            if (!fixtureState.turnOneError) fixtureState.turnOneError = error;
+          });
           resolveTurnOne();
         }
       })();

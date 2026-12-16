@@ -219,7 +219,7 @@ import { gitInfo } from "./util/git.ts";
 import {
   grillFirstMissionMcpTools,
   kindMissionMcpRequirement,
-  kindMissionMcpTools,
+  assignmentKindMissionMcpTools,
   missionMcpDescriptor,
   verifyMissionMcpToolsForRunningSession,
 } from "./mission-mcp.ts";
@@ -229,7 +229,6 @@ import { grillAction, grillFirstDispatchBlock, grillFirstForSession } from "./gr
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { discardTerminalReceipt, pruneTerminalReceipts, restoredTerminalInactive } from "./terminal/dispatch-observation.ts";
 import { cleanupAgentSubprocessEnv } from "./agent-subprocess-env.ts";
-import { SUBMIT_SCOUT_ARTIFACTS_TOOL } from "./scouts/submission-tool.ts";
 import { SUBMIT_WORKFLOW_EVIDENCE_TOOL } from "./workflows/evidence-tool.ts";
 import {
   discardScoutPromptBoundary,
@@ -5975,8 +5974,8 @@ export class TaskManager {
     // with the checkout intact rather than after it was reset.
     const workflowEvidence = this.workflowEvidenceEnabledForTask(t);
     const grillsFirst = taskGrillsFirst(t);
-    const bugfixTools = t.kind === "bugfix" ? kindMissionMcpTools(t.kind) : [];
-    const requiresSubmissionTool = t.kind === "scout" || bugfixTools.length > 0 || workflowEvidence || !!t.planInputs?.length || grillsFirst;
+    const kindTools = assignmentKindMissionMcpTools(t.kind);
+    const requiresSubmissionTool = kindTools.length > 0 || workflowEvidence || !!t.planInputs?.length || grillsFirst;
     const mcpDescriptor = requiresSubmissionTool
       ? await (opts.missionMcpDescriptor ?? missionMcpDescriptor)(s.cwd ?? undefined)
       : null;
@@ -5990,7 +5989,7 @@ export class TaskManager {
           : grillsFirst && !workflowEvidence
             ? "this task starts with Grill me first, but Mission Control's MCP server is not built on this "
               + "machine, so the agent could not ask its questions"
-          : bugfixTools.length > 0
+          : kindTools.length > 0
             ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
               + "and Mission Control's MCP server is not built on this machine, so the agent could not "
               + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
@@ -6024,8 +6023,7 @@ export class TaskManager {
           opts.verifyMissionMcpToolsForRunningSession ?? verifyMissionMcpToolsForRunningSession
         )(
           [
-            ...(t.kind === "scout" ? [SUBMIT_SCOUT_ARTIFACTS_TOOL] : []),
-            ...bugfixTools,
+            ...kindTools,
             ...(t.planInputs?.length ? ["read_plan" as const] : []),
             ...(workflowEvidence ? [SUBMIT_WORKFLOW_EVIDENCE_TOOL] : []),
             ...grillFirstMissionMcpTools(t),
@@ -6046,7 +6044,7 @@ export class TaskManager {
               + `and ${published.reason}, so the agent could not hand over what the task needs to finish`
             : grillsFirst && !workflowEvidence
               ? `this task starts with Grill me first, and ${published.reason}`
-            : bugfixTools.length > 0
+            : kindTools.length > 0
               ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
                 + `and ${published.reason}, so the agent could not `
                 + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`

@@ -672,13 +672,14 @@ test("status, stale and overflow lines are cut to the terminal width so nothing 
   assert.equal(await stop(rig), 0);
 
   const crowded = start(["--watch"], [GRANITE, BASALT, FLINT]);
-  crowded.watch.columns = 72;
+  crowded.watch.columns = 60;
   crowded.watch.rows = 4;
-  await until(() => crowded.out.some((c) => c.includes("NAME")), "the table");
+  await until(() => crowded.out.some((c) => c.includes("KIND")), "the table");
   crowded.watch.tick();
   const lines = screen(crowded);
   assert.equal(lines.length, 4);
-  assert.ok(lines.every((l) => l.length <= 72), JSON.stringify(lines));
+  assert.ok(lines.every((l) => l.length <= 60), JSON.stringify(lines));
+  assert.match(lines[3]!, /^\+\d+ more/, "the overflow line fits and says what is hidden");
   assert.equal(await stop(crowded), 0);
 });
 

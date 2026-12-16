@@ -139,7 +139,7 @@ test("ls prints one row per session with the default columns in order, and exits
   const resident = lines.find((l) => l.startsWith("Watcher"))!;
   assert.match(resident, /^Watcher\s+resident\s+idle\s+Codex\s+GPT-5 Codex\s+Dependency Watcher\s+other-repo@main\s+10m ago$/);
   const copilot = lines.find((l) => l.startsWith("pi 200"))!;
-  assert.match(copilot, /^pi 200\s+copilot\s+idle\s+Pi\s+-\s+-\s+-\s+3h ago$/);
+  assert.match(copilot, /^pi 200\s+copilot\s+idle\s+Pi\s+-\s+Helper\s+-\s+3h ago$/);
   assert.doesNotMatch(h.text(), /adhoc-session/, "an ad-hoc session is never listed");
   assert.deepEqual(h.err, []);
 });

@@ -47,7 +47,7 @@ Every row has a kind, and a kind flag selects which kinds are listed. Flags sele
 | STATE | `starting`, `idle`, `working`, `awaiting input`, `awaiting review`, `stopping` or, for a backlog task, `backlog`. With `--state ended` or `--state recoverable`, also `ended` and `recoverable`. |
 | PROVIDER | The harness display name: Claude Code, Codex, Pi or Gemini (Antigravity). |
 | MODEL | The model the session reports, or the configured model before a report arrives. When the daemon knows its ID, it uses the latest catalog label. `-` means the model is unknown. |
-| TASK | The task title; a resident's profile name; `-` for a copilot. |
+| TASK | The task title; a resident's or copilot's profile name. |
 | REPO@BRANCH | The repository's short name and the branch, or `-` when the session has no repository. |
 | ACTIVE | Time since the last activity, such as `2m ago`. |
 | ASK | `needs you` on a row that holds an open attention-inbox item, blank otherwise. |
@@ -81,7 +81,7 @@ Filters combine as AND. `--repo`, `--state` and `--provider` may be repeated, an
 ### Output
 
 - `-o wide` adds the columns above.
-- `--json` (or `-o json`) prints `{"sessions": [...]}` and nothing else on stdout. Every row carries `sessionId`, `taskId` (absent for an ad-hoc session), `kind` (`task`, `resident` or `copilot`; `ad-hoc` exists on the wire for other callers but `mctl ls` never asks for it), `name`, `state`, `agent`, `provider`, `runtime`, `needsYou` and, when known, `callSign`, `model`, `task`, `repoRoot`, `repoName`, `branch`, `effort`, `costUsd`, `contextPct`, `startedAt` and `lastActivityAt`. The shape is `SessionListSchema` in `src/shared/home-dispatch-sessions.ts`; a later release only adds fields.
+- `--json` (or `-o json`) prints `{"sessions": [...]}` and nothing else on stdout. Every row carries `sessionId`, `taskId` (absent for an ad-hoc session), `kind` (`task`, `resident` or `copilot`; `ad-hoc` exists on the wire for other callers but `mctl ls` never asks for it), `name`, `state`, `agent`, `provider`, `needsYou` and, when known, `runtime`, `callSign`, `model`, `task`, `repoRoot`, `repoName`, `branch`, `effort`, `costUsd`, `contextPct`, `startedAt` and `lastActivityAt`. A backlog task has no session yet, so its row carries `state: "backlog"`, the task's id as both `sessionId` and `taskId`, and no `runtime`, `model`, `effort`, `costUsd`, `contextPct`, `startedAt` or `lastActivityAt`; a consumer recognizes it by `state` and acts on `taskId`. The shape is `SessionListSchema` in `src/shared/home-dispatch-sessions.ts`; a later release only adds fields.
 - `--no-color` forces plain output on a terminal.
 
 On a terminal, when a row needs you, a line on stderr says how many, names the first, and gives `mctl open '<session id>'` (the id, quoted, so a name with spaces or one that is shared still opens that row), because the inbox is answered in Mission Control. An empty result prints one line on stdout and exits 0. With no filters it reads `No live sessions. Start one with `mctl run`, or from Dispatch in Mission Control.` With filters it names them and suggests dropping one, or using `--state ended` to include ended sessions.

@@ -86,7 +86,7 @@ export function sessionRow(session: Session, inputs: SessionRowInputs): SessionR
   // A resident without a repository runs in a workspace directory, which is not a repository.
   const repoRoot = (task && !taskHasRepository(task) ? null : session.repoRoot ?? session.gitRoot) ?? null;
   const repoName = repoNameOf(repoRoot);
-  const taskLabel = kind === "resident" ? residentName ?? task?.title ?? null : kind === "task" ? task?.title ?? null : null;
+  const taskLabel = kind === "resident" || kind === "copilot" ? residentName ?? task?.title ?? null : kind === "task" ? task?.title ?? null : null;
   const effort = session.meta?.thinkingLevel ?? session.meta?.nativeEffort ?? inputs.taskEffort;
   const costUsd = session.cost?.costUsd ?? null;
   const contextPct = session.meta?.contextPct ?? null;
@@ -248,7 +248,7 @@ async function resolveQuery(c: Parameters<Handler>[0], deps: HomeDispatchDeps): 
 }
 
 /** Every session the registry holds as a row, unfiltered and unordered. */
-function allRows(deps: HomeDispatchDeps): SessionRow[] {
+function allRows(deps: HomeDispatchDeps, filters: SessionListQuery): SessionRow[] {
   const { registry } = deps;
   const runs = new Map(registry.listResidentRuns().map((run) => [run.taskId, run]));
   const residentName = (taskId: string): string | null => {
@@ -257,7 +257,10 @@ function allRows(deps: HomeDispatchDeps): SessionRow[] {
     return registry.getResidentProfile(run.profileId)?.name ?? run.personaName ?? run.profileId;
   };
   // The profile's current revision first: a run pinned before the category shipped still reads right.
+  // A request with no `kind` is a legacy read: an older client's schema rejects a `copilot` row, so
+  // there Copilot and Sidekick keep reading `resident`, as they did before the kind existed.
   const residentIsCopilot = (taskId: string): boolean => {
+    if (filters.kind === undefined) return false;
     const run = runs.get(taskId);
     if (!run) return false;
     const profile = registry.getResidentProfile(run.profileId);
@@ -272,10 +275,16 @@ function allRows(deps: HomeDispatchDeps): SessionRow[] {
   });
 }
 
-/** Tasks that have no session yet, as rows, for a command that names a task. */
-function sessionlessTaskRows(registry: HomeDispatchDeps["registry"], rows: readonly SessionRow[]): SessionRow[] {
+/**
+ * Tasks that have no session yet, as rows. A request that names `tasks` gets every one, because a
+ * command that names a task must find a settled one too. A request that only asks for kind `task`
+ * gets the work still to start (backlog, or dispatching), so a finished or hibernated task whose
+ * session was evicted never reads as work that is waiting.
+ */
+function sessionlessTaskRows(registry: HomeDispatchDeps["registry"], rows: readonly SessionRow[], filters: SessionListQuery): SessionRow[] {
   const seen = new Set(rows.flatMap((row) => (row.taskId ? [row.taskId] : [])));
-  return registry.listTasks().filter((task) => !seen.has(task.id) && task.kind !== "resident").map(taskRow);
+  const waiting = (status: Task["status"]): boolean => filters.tasks === true || status === "backlog" || status === "dispatching";
+  return registry.listTasks().filter((task) => !seen.has(task.id) && task.kind !== "resident" && waiting(task.status)).map(taskRow);
 }
 
 /** Whether the request lists tasks that have no session yet: it asked for `tasks`, or for a kind that includes `task`. */
@@ -288,16 +297,16 @@ export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps):
   const resolved = await resolveQuery(c, deps);
   if (!resolved.ok) return resolved.res;
   const { filters, repoFilters, hereRoot } = resolved.query;
-  const rows = allRows(deps);
-  if (wantsSessionlessTasks(filters)) rows.push(...sessionlessTaskRows(deps.registry, rows));
+  const rows = allRows(deps, filters);
+  if (wantsSessionlessTasks(filters)) rows.push(...sessionlessTaskRows(deps.registry, rows, filters));
   const body: SessionList = { sessions: orderRows(filterRows(rows, filters, repoFilters, hereRoot)) };
   return c.json(body);
 };
 
 /** The rows a stream filters: the sessions, plus tasks with no session when the request lists them. */
 function streamRows(deps: HomeDispatchDeps, query: ResolvedQuery): SessionRow[] {
-  const rows = allRows(deps);
-  if (wantsSessionlessTasks(query.filters)) rows.push(...sessionlessTaskRows(deps.registry, rows));
+  const rows = allRows(deps, query.filters);
+  if (wantsSessionlessTasks(query.filters)) rows.push(...sessionlessTaskRows(deps.registry, rows, query.filters));
   return rows;
 }
 

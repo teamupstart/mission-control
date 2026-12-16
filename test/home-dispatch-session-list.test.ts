@@ -392,7 +392,7 @@ function kindFixture(t: import("node:test").TestContext) {
       task: mkTaskSummary({ id: "kt-ended", title: "Ended task", kind: "ship", callSign: "Spent" }) }),
   ];
   const runOf = (taskId: string, profileId: string) => ({ id: "run-" + taskId, taskId, profileId, personaName: null,
-    settings: { identity: { name: taskId } } }) as unknown as ResidentRunSummary;
+    settings: { identity: { name: taskId }, board: { colorId: "amber", label: null, pin: false }, authority: { controlOtherSessions: false } } }) as unknown as ResidentRunSummary;
   t.mock.method(registry, "sessionList", () => sessions);
   t.mock.method(registry, "reviewList", () => []);
   t.mock.method(registry, "getResidentProfile", (id: string) => profiles.get(id));
@@ -408,7 +408,7 @@ function kindFixture(t: import("node:test").TestContext) {
 test("kind classifies a task, a user resident, Agent Shepherd, Copilot, Sidekick and an ad-hoc session", async (t) => {
   setFlag(true);
   kindFixture(t);
-  const kinds = Object.fromEntries((await listed("?all=1")).map((r) => [r.name, r.kind]));
+  const kinds = Object.fromEntries((await listed("?kind=task&kind=resident&kind=copilot&kind=ad-hoc")).map((r) => [r.name, r.kind]));
   assert.equal(kinds["Runner"], "task");
   assert.equal(kinds["k-user"], "resident", "a user resident is a resident");
   assert.equal(kinds["k-shepherd"], "resident", "a shipped resident that is not a copilot stays a resident");
@@ -424,8 +424,12 @@ test("an absent kind returns today's rows, and a present kind narrows them (crit
   assert.deepEqual(bare.map((r) => r.sessionId).sort(), ["k-adhoc", "k-copilot", "k-foreman", "k-shepherd", "k-sidekick", "k-task", "k-user"],
     "ad-hoc, residents and copilots all stay, with no backlog row and no ended row");
   const bySession = new Map(bare.map((r) => [r.sessionId, r.kind]));
-  assert.equal(bySession.get("k-copilot"), "copilot");
-  assert.equal(bySession.get("k-sidekick"), "copilot");
+  assert.equal(bySession.get("k-copilot"), "resident", "legacy reads keep the kinds an older client's schema parses");
+  assert.equal(bySession.get("k-sidekick"), "resident");
+  const labels = new Map(bare.map((r) => [r.sessionId, r.task]));
+  assert.equal(labels.get("k-copilot"), "Copilot", "the profile label is kept on a read without kind");
+  const withKind = new Map((await listed("?kind=copilot")).map((r) => [r.sessionId, r.task]));
+  assert.equal(withKind.get("k-sidekick"), "Sidekick", "and on a copilot row");
   assert.equal((await listed("?state=ended")).length, 0, "without kind, ended still needs all");
 
   const ids = async (query: string) => (await listed(query)).map((r) => r.sessionId).sort();
@@ -490,4 +494,64 @@ test("the stream applies kind to its snapshot and to later changes", async (t) =
     await reader.cancel();
   }
   assert.equal((await app.request("/dispatch/sessions/stream?kind=nope", { headers: authed })).status, 400);
+});
+
+test("kind=task lists only work still to start: a finished or hibernated task with no session is not a row, but tasks=1 keeps every one", async (t) => {
+  setFlag(true);
+  kindFixture(t);
+  t.mock.method(registry, "listTasks", () => [
+    mkTask({ id: "kt-backlog", title: "Saved idea", status: "backlog" }),
+    mkTask({ id: "kt-dispatching", title: "Starting", status: "dispatching" }),
+    mkTask({ id: "kt-done", title: "Finished", status: "done", completedAt: 100 }),
+    mkTask({ id: "kt-failed", title: "Broken", status: "failed", completedAt: 100 }),
+    mkTask({ id: "kt-asleep", title: "Asleep", status: "hibernated" }),
+  ]);
+  const ids = async (query: string) => (await listed(query)).map((r) => r.sessionId).filter((id) => id.startsWith("kt-")).sort();
+  assert.deepEqual(await ids("?kind=task"), ["kt-backlog", "kt-dispatching"]);
+  assert.deepEqual(await ids("?kind=task&state=ended"), [], "naming ended does not turn finished tasks into rows either");
+  assert.deepEqual(await ids("?all=1&tasks=1"), ["kt-asleep", "kt-backlog", "kt-dispatching", "kt-done", "kt-failed"], "the existing tasks=1 read is unchanged");
+});
+
+test("a real stream with kind=task sends an upsert when a backlog task is created and a remove when it is deleted", async (t) => {
+  setFlag(true);
+  kindFixture(t);
+  t.mock.method(registry, "listTasks", () => [...backlogNow]);
+  const backlogNow: ReturnType<typeof mkTask>[] = [];
+  const { SessionStreamEventSchema } = await import("../src/shared/home-dispatch-sessions.ts");
+  const res = await app.request("/dispatch/sessions/stream?kind=task", { headers: authed });
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const next = async () => {
+    for (;;) {
+      const end = buffer.indexOf("\n\n");
+      if (end !== -1) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const data = block.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+        if (data) return SessionStreamEventSchema.parse(JSON.parse(data));
+        continue;
+      }
+      const { value, done } = await reader.read();
+      assert.equal(done, false);
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+  try {
+    const first = await next();
+    assert.ok(first.type === "snapshot" && first.sessions.map((r) => r.sessionId).join() === "k-task");
+    const task = mkTask({ id: "kt-new-backlog", title: "Fresh idea", status: "backlog" });
+    backlogNow.push(task);
+    registry.upsertTask(task);
+    let added = await next();
+    while (!(added.type === "upsert" && added.session.sessionId === "kt-new-backlog")) added = await next();
+    assert.ok(added.type === "upsert" && added.session.state === "backlog");
+    backlogNow.length = 0;
+    registry.removeTask("kt-new-backlog");
+    let removed = await next();
+    while (!(removed.type === "remove" && removed.sessionId === "kt-new-backlog")) removed = await next();
+  } finally {
+    await reader.cancel();
+    registry.removeTask("kt-new-backlog");
+  }
 });

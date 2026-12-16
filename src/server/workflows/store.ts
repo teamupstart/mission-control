@@ -14335,7 +14335,9 @@ export class WorkflowStore {
       };
     }
     return {
-      inspectorProgress: inspectorProgress(this.db, id),
+      inspectorProgress: submissions.some(({ evidence }) => evidence && typeof evidence === "object"
+        && !Array.isArray(evidence) && evidence.localInspectorPolicy === "automatic-v1")
+        ? inspectorProgress(this.db, id) : undefined,
       ...(repositoryReview ? { repositoryReview } : {}),
       summary,
       binding,

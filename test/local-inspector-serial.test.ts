@@ -2683,6 +2683,7 @@ test("automatic small review matches the serial baseline in one call and one cha
     const start = performance.now();
     const { attempt, calls, op, store, runId, match } = await exercise(id);
     assert.equal(match.kind, "passed", attempt.error ?? "");
+    assert.equal(store.runDetail(runId)!.inspectorProgress?.complete, id === "auto-small" ? true : undefined);
     assert.equal(calls.length, 1);
     assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
     assert.equal(calls[0]!.cost_usd, 0.12);

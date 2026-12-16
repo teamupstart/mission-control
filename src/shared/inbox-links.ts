@@ -178,6 +178,7 @@ function collectDefinitionsAndRefs(
   node: MdastNode,
   definitions: Map<string, string>,
   referenced: Set<string>,
+  standaloneImageRefs: Set<string>,
   insideLink = false,
 ): void {
   if (node.type === "definition" && typeof node.identifier === "string") {
@@ -187,12 +188,15 @@ function collectDefinitionsAndRefs(
   if (node.type === "linkReference" && typeof node.identifier === "string") {
     referenced.add(node.identifier);
   }
-  if (insideLink && node.type === "imageReference" && typeof node.identifier === "string") {
-    referenced.add(node.identifier);
+  if (node.type === "imageReference" && typeof node.identifier === "string") {
+    if (insideLink) referenced.add(node.identifier);
+    else standaloneImageRefs.add(node.identifier);
   }
   if (Array.isArray(node.children)) {
     const nextInsideLink = insideLink || node.type === "link" || node.type === "linkReference";
-    for (const child of node.children) collectDefinitionsAndRefs(child, definitions, referenced, nextInsideLink);
+    for (const child of node.children) {
+      collectDefinitionsAndRefs(child, definitions, referenced, standaloneImageRefs, nextInsideLink);
+    }
   }
 }
 
@@ -201,6 +205,7 @@ function collectInlineSpans(
   textLen: number,
   definitions: Map<string, string>,
   consumedDefinitions: Set<string>,
+  standaloneImageRefs: Set<string>,
   out: AstInlineSpan[],
 ): void {
   const start = node.position?.start?.offset;
@@ -231,12 +236,20 @@ function collectInlineSpans(
     return;
   }
   if (node.type === "definition" && typeof node.identifier === "string" && start !== undefined && end !== undefined) {
-    if (consumedDefinitions.has(node.identifier) && start >= 0 && end <= textLen && end > start) {
-      out.push({ kind: "omit", start, end });
+    if (start >= 0 && end <= textLen && end > start) {
+      if (consumedDefinitions.has(node.identifier)) {
+        out.push({ kind: "omit", start, end });
+      } else if (standaloneImageRefs.has(node.identifier)) {
+        out.push({ kind: "literal", start, end });
+      }
     }
     return;
   }
-  if ((node.type === "inlineCode" || node.type === "image" || node.type === "html") && start !== undefined && end !== undefined) {
+  if (
+    (node.type === "inlineCode" || node.type === "image" || node.type === "imageReference" || node.type === "html") &&
+    start !== undefined &&
+    end !== undefined
+  ) {
     if (start >= 0 && end <= textLen && end > start) {
       out.push({ kind: "literal", start, end });
     }
@@ -244,7 +257,7 @@ function collectInlineSpans(
   }
   if (Array.isArray(node.children)) {
     for (const child of node.children) {
-      collectInlineSpans(child, textLen, definitions, consumedDefinitions, out);
+      collectInlineSpans(child, textLen, definitions, consumedDefinitions, standaloneImageRefs, out);
     }
   }
 }
@@ -347,7 +360,8 @@ export function parseInlineLinks(text: string): InlineLinkSegment[] {
   const tree = fromMarkdown(text, { extensions: [INLINE_ONLY_EXTENSION] }) as unknown as MdastNode;
   const definitions = new Map<string, string>();
   const referenced = new Set<string>();
-  collectDefinitionsAndRefs(tree, definitions, referenced);
+  const standaloneImageRefs = new Set<string>();
+  collectDefinitionsAndRefs(tree, definitions, referenced, standaloneImageRefs);
   const consumedDefinitions = new Set<string>();
   for (const id of referenced) {
     const url = definitions.get(id);
@@ -357,7 +371,7 @@ export function parseInlineLinks(text: string): InlineLinkSegment[] {
   }
 
   const rawSpans: AstInlineSpan[] = [];
-  collectInlineSpans(tree, text.length, definitions, consumedDefinitions, rawSpans);
+  collectInlineSpans(tree, text.length, definitions, consumedDefinitions, standaloneImageRefs, rawSpans);
   const spans = normalizeOmittedSpans(rawSpans, text);
 
   let cursor = 0;

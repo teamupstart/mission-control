@@ -14,7 +14,9 @@ import {
   safeExternalHref,
 } from "../src/shared/inbox-links.ts";
 import { CreateReviewSchema } from "../src/shared/protocol.ts";
+import { asyncInputAnswer } from "../src/shared/async-input.ts";
 import { inputReviewDisplayBody, requestInputReview } from "../src/shared/request-input.ts";
+import { isRewordedRetry } from "../src/server/review-retry.ts";
 import { workflowReviewDecision } from "../src/server/workflows/context.ts";
 import { titleLine } from "../src/shared/title.ts";
 import { inputReviewBodyText } from "../src/shared/decision-asks.ts";
@@ -627,6 +629,57 @@ test("requestInputReview keeps linked questions clickable in the body and readab
   });
   assert.ok(workflowDecision.decision.includes(question));
   assert.ok(workflowDecision.decision.includes("Checks passed on [CI #9](https://ci.example.com/9)."));
+
+  // `asyncInputAnswer` delivers BOTH the structured question and its separate context.
+  const deliveredAnswer = asyncInputAnswer({
+    id: "rev-async-structured",
+    sessionId: "sdk:1",
+    kind: "input",
+    title: structured.title,
+    body: structured.body,
+    bodyIsContext: true,
+    decisions: structured.decisions,
+    status: "answered",
+    response: "Merge",
+    createdAt: 1_000,
+    resolvedAt: 61_000,
+  }, 61_000);
+  assert.ok(
+    deliveredAnswer.includes(`Question and context:\n${question}\n\nChecks passed on [CI #9](https://ci.example.com/9).`),
+    deliveredAnswer,
+  );
+
+  // `isRewordedRetry` inspects structured `decisions[0].question` (not just context `body`) so
+  // changing a build number in the question prevents withdrawing an unanswered card even when the
+  // rewording exceeds `editedQuestion`'s small-edit limits.
+  const olderBuildAsk = requestInputReview({
+    question: "Should we deploy Build 41 to production after the smoke tests finish?",
+    context: "Staging rollout is healthy and ready for the next release window.",
+    options: [{ label: "Deploy" }, { label: "Hold" }],
+  });
+  const newerBuildAsk = requestInputReview({
+    question: "The earlier request timed out. Please confirm whether Build 42 should go out once smoke verification finishes completely.",
+    context: "Staging rollout is healthy and ready for the next release window.",
+    options: [{ label: "Deploy" }, { label: "Hold" }],
+  });
+  const baseReview = { sessionId: "sdk:1", status: "pending" as const, response: null, createdAt: 1, resolvedAt: null };
+  assert.equal(
+    isRewordedRetry(
+      { ...baseReview, id: "rev-build-41", ...olderBuildAsk },
+      { ...baseReview, id: "rev-build-42", ...newerBuildAsk },
+    ),
+    false,
+  );
+
+  // Standalone image references and their definitions stay literal and never produce clickable links,
+  // while linked image references still render clickable with image alt text as the label.
+  const standaloneImageRef = "Status ![CI][badge]\n\n[badge]: https://img.example.com/ci.svg";
+  assert.equal(hasInlineExternalLink(standaloneImageRef), false);
+  assert.deepEqual(parseInlineLinks(standaloneImageRef), [{ kind: "text", text: standaloneImageRef }]);
+  assert.deepEqual(
+    parseInlineLinks("[![CI][badge]](https://ci.example.com/run)\n\n[badge]: https://img.example.com/ci.svg"),
+    [{ kind: "link", label: "CI", href: "https://ci.example.com/run" }],
+  );
 
   const plain = "Merge PR #42 now?";
   const plainReview = requestInputReview({ question: plain });

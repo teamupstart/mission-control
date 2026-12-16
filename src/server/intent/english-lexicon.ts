@@ -53,7 +53,7 @@ const PLAIN_LEXICON_LINES = [
   "astronomically asymmetric asymmetry async asynchronous at ate atlas atmospheric atom atomic",
   "atomicity atop attach attachable attachment attack attacker attainable attempt attend attention",
   "attest attestation attic attract attraction attributable attribute attribution audible audibly",
-  "audience audio audit audition auditor augment augmentation august authentic authenticate",
+  "audience audio audit audition auditor augment augmentation august auth authentic authenticate",
   "authentication authenticator authenticity author authoritative authority authorizable authorization",
   "authorize authorship auto autocomplete autofocus automat automatic autonomous autonomy autopilot",
   "autosave autotype autumn auxiliary availability available avatar avenue average avoid avoidable",
@@ -166,7 +166,7 @@ const PLAIN_LEXICON_LINES = [
   "delicate delimit delimiter deliver deliverable deliverer delivery delta demand demoid demonstrable",
   "demonstrably demonstrate demonstration demos demote demotion deniable denial denominate denominator",
   "denote dense density deny denylist depart departure depend dependable dependence dependency",
-  "dependent deploy deployment depot deprecate deprecation depreciate deprovision depth dequeue derby",
+  "dependent deploy deployment depot deprecate deprecation depreciate deprovision deps depth dequeue derby",
   "deregister derivable derivation derivative derive derogatory descend descendant descendent descent",
   "describable describe description descriptive deserialization deserialize deserve design designate",
   "designation designer desirable desire desk despite destination destiny destroy destroyable",
@@ -174,7 +174,7 @@ const PLAIN_LEXICON_LINES = [
   "detection detector determination determine determiner determinism deterministic detour detune dev",
   "develop developer development deviate deviation device devote diacritic diagnosable diagnose",
   "diagnosis diagnostic diagonal diagram dial dialect dialogue diameter diamond diarize dice dictate",
-  "dictation dictionary did didnt diff differ difference different differential differentiate",
+  "dictation dictionary did didnt die diff differ difference different differential differentiate",
   "differentiation difficult difficulty dig digest digit digital digraph dilemma diligence dilute dim",
   "dimension dimensional dimensionless dimmer dimmest dimness dip direct direction directional",
   "directive directory dirt dirtiness dirty disability disable disablement disadvantage disagree",
@@ -285,7 +285,7 @@ const PLAIN_LEXICON_LINES = [
   "holder holdout hole holiday hollow home homeless homer homework homeworker homogeneous honest",
   "honesty honey honeydew honor honorific hood hook hookless hoop hop hope hopeful hopelessly horizon",
   "horizontal horsepower hospitality host hostage hostile hostless hostname hot hotel hotfix hour",
-  "hourglass house housekeeping hover how however hsm http hub hue hug huge hull human humanize hunch",
+  "hourglass house housekeeping hover how however hsm html http hub hue hug huge hull human humanize hunch",
   "hundred hundredfold hundredth hung hunk hunt hurry hurt hush husk hybrid hydrate hydration hydrogen",
   "hygiene hyper hyperbolic hyphen hyphenate hypochondria hypotheses hypothesis hypothesize",
   "hypothetical hysteresis i iam ice iced icon iconography id idea ideal idempotent identical",
@@ -435,7 +435,7 @@ const PLAIN_LEXICON_LINES = [
   "payment payoff payout payroll pdf peak pear pearl peculiar peculiarity pedantic pedantry",
   "pedro peek peel peer peg pelican pen penalize penalty pencil pending penner penny pentagonal",
   "pentagram penultimate people pepper per perceivable perceive percent percentage percentile",
-  "perception perceptual perfect perform performance performant perhaps peril perimeter period periodic",
+  "perception perceptual perf perfect perform performance performant perhaps peril perimeter period periodic",
   "permanence permanent permissible permission permissive permissiveness permit permutation permute",
   "perpendicular perpetual perpetuate perplexity persist persistence persistent persister person",
   "persona personal personality personalization personalize perspective pertain perturb pervasive",
@@ -519,7 +519,7 @@ const PLAIN_LEXICON_LINES = [
   "renewable renewal renormalize renovate rental rented renumber reobserve reoffer reopen reorder",
   "reorganization reorganize rep repack repaint repair repairable repeal repeat repeatability",
   "repeatable repel repetition repetitive rephrase repin replace replaceability replaceable replacement",
-  "replacer replan replay replica replicate replication repoint repopulate report reportable reporter",
+  "replacer replan replay replica replicate replication repo repoint repopulate report reportable reporter",
   "repose reposition repositor repository repost represent representable representation representative",
   "reprice reprieve reprint reprocess reproduce reproducer reproducibility reproducible reproduction",
   "republication republish repulsion repurpose reputation request requester requeue requirable require",
@@ -908,13 +908,14 @@ const UNIQUELY_ENGLISH_ENDING = /(?:ing|ed|ly|ness|less|ful|ies|ied|icates|ship|
 
 // Positive indicators of non-English source intents, kept completely independent of ENGLISH_LEXICON
 // so unlisted English project or product names in a source intent never misclassify it as foreign.
+// Excludes words that also appear in ordinary English or technical text (such as "die", "sin",
+// "con", "van", "del", "est", "com", "med", "du", "au", "il", "og", "det", "sem").
 const FOREIGN_SOURCE_MARKERS: ReadonlySet<string> = new Set([
-  "le", "la", "les", "des", "une", "dans", "pour", "avec", "sans", "sauf", "est", "sont", "aux",
-  "au", "du", "el", "los", "las", "del", "para", "con", "sin", "pero", "debe", "der", "die", "das",
-  "und", "mit", "nicht", "nur", "muss", "het", "een", "van", "niet", "voor", "zijn", "il", "gli",
-  "della", "nel", "senza", "sono", "com", "sem", "uma", "ikke", "inte", "och", "og", "skal", "med",
-  "det", "doar", "sunt", "pentru", "nie", "jest", "dla", "bez", "tidak", "untuk", "yang", "dengan",
-  "dari",
+  "le", "la", "les", "des", "une", "et", "dans", "pour", "avec", "sans", "sauf", "sont", "aux",
+  "el", "los", "las", "para", "pero", "debe", "der", "das", "und", "mit", "nicht", "nur", "muss",
+  "het", "een", "niet", "voor", "zijn", "gli", "della", "nel", "senza", "sono", "uma", "ikke",
+  "inte", "och", "skal", "doar", "sunt", "pentru", "nie", "jest", "dla", "bez", "tidak", "untuk",
+  "yang", "dengan", "dari",
 ]);
 
 const ASCII_URL_SOURCE = "https?:\\/\\/[A-Za-z0-9\\-._~:/?#[\\]@!$&'()*+,;=%]+";
@@ -997,6 +998,8 @@ function isEnglishWord(raw: string): boolean {
 const NON_LATIN_LETTER = /(?!\p{Script=Latin})\p{L}/u;
 const NON_ASCII_LATIN = /[À-ÖØ-öø-ÿĀ-ɏḀ-ỿ]/u;
 const NON_ENGLISH_PUNCTUATION = /[«»¡¿„\u3000-\u303F\uFF01-\uFF60]/u;
+const TITLE_CASE_PROPER_NAME = /^[A-Z][a-z]+(?:['’]s)?$/;
+const SHORT_ASCII_ACRONYM = /^[A-Z]{2,5}(?:['’]s|s)?$/;
 
 function normalizeLiteral(value: string): string {
   return value.trim().replace(/[.?!,:;]+$/u, "").trim();
@@ -1005,6 +1008,9 @@ function normalizeLiteral(value: string): string {
 /**
  * Independent source-language detector relying only on positive non-English script, accent,
  * elision, and foreign function-word evidence (never coupled to `ENGLISH_LEXICON`).
+ * Requires either strong non-ASCII/elision evidence, at least two lowercase foreign markers, or
+ * lowercase foreign markers at least matching the English cue count so a single shared word in an
+ * English source intent never misclassifies it as foreign.
  */
 function hasNonEnglishSourceText(text: string): boolean {
   const withoutSingleTokenLiterals = text
@@ -1020,9 +1026,43 @@ function hasNonEnglishSourceText(text: string): boolean {
   }
   if (/\b(?:l|d|n|qu)['’][a-z]/iu.test(withoutSingleTokenLiterals)) return true;
   const rawWords = withoutSingleTokenLiterals.match(/\b[A-Za-z]+\b/g);
-  return rawWords
-    ? rawWords.some((raw) => !CAPITALIZED_TOOL_NAMES.has(raw) && FOREIGN_SOURCE_MARKERS.has(raw.toLowerCase()))
-    : false;
+  if (!rawWords) return false;
+  let foreignMarkers = 0;
+  let englishCues = 0;
+  for (const raw of rawWords) {
+    const lower = raw.toLowerCase();
+    if (raw === lower && FOREIGN_SOURCE_MARKERS.has(lower)) {
+      foreignMarkers++;
+    } else if (ENGLISH_CUES.has(lower) || (raw === lower && UNIQUELY_ENGLISH_ENDING.test(lower))) {
+      englishCues++;
+    }
+  }
+  return foreignMarkers >= 2 || (foreignMarkers >= 1 && foreignMarkers >= englishCues);
+}
+
+function extractCapitalizedSourceWords(sourceTexts: readonly string[]): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const text of sourceTexts) {
+    for (const match of text.matchAll(/\b([A-Z][A-Za-z]+)(?:['’]s)?\b/g)) {
+      if (match[1]) names.add(match[1]);
+    }
+  }
+  return names;
+}
+
+function isUnlistedProperName(
+  word: string,
+  wordIndex: number,
+  isAllCapsClause: boolean,
+  englishSourceCapitalizedWords: ReadonlySet<string>,
+): boolean {
+  if (isAllCapsClause) return false;
+  const base = word.replace(/['’]s$/u, "");
+  if (FOREIGN_BLOCKLIST.has(base.toLowerCase())) return false;
+  if (SHORT_ASCII_ACRONYM.test(word)) return true;
+  if (!TITLE_CASE_PROPER_NAME.test(word)) return false;
+  if (wordIndex > 0) return true;
+  return englishSourceCapitalizedWords.has(base);
 }
 
 /**
@@ -1187,7 +1227,10 @@ function isTokenSubsequence(needle: readonly string[], haystack: readonly string
  *   filenames/domains, URLs/paths, or single-token literals explicitly delimited in `sourceTexts`).
  * - Rejects non-Latin letters, non-ASCII Latin letters, non-English/CJK punctuation, and any
  *   non-exempt prose word outside `ENGLISH_LEXICON` (plus standard English inflections and
- *   `CAPITALIZED_TOOL_NAMES`), rejecting words in `FOREIGN_BLOCKLIST`.
+ *   `CAPITALIZED_TOOL_NAMES`), rejecting words in `FOREIGN_BLOCKLIST`. Unlisted ASCII proper names
+ *   (mid-clause TitleCase names, English-source-grounded sentence-initial names, and short ASCII
+ *   acronyms outside all-caps clauses and `FOREIGN_BLOCKLIST`) are tolerated when recognized
+ *   English words in the clause are at least as numerous as unlisted proper names.
  * - Applies a cue heuristic requiring every letter-bearing segment (and every sub-clause of 2 or
  *   more words separated by a conjunction in `CLAUSE_CONJUNCTIONS`) to include at least one word in
  *   `ENGLISH_CUES` (a heuristic signal list that omits `"and"` and shared short words like
@@ -1201,11 +1244,11 @@ function isTokenSubsequence(needle: readonly string[], haystack: readonly string
  *
  * Limits:
  * - This is a deterministic lexicon and heuristic gate rather than a full natural-language parser.
- *   Valid English summaries containing words outside `ENGLISH_LEXICON`, short delimited fragments,
- *   or ungrounded 2+ word conjunction-joined noun phrases lacking an accepted cue will trigger the
- *   English rewrite or neutral English fallback; conversely, contrived non-English prose composed
- *   exclusively of English-lexicon words that also include a heuristic cue in every checked segment
- *   cannot be distinguished syntactically without external models.
+ *   Valid English summaries containing lowercase words outside `ENGLISH_LEXICON`, short delimited
+ *   fragments, or ungrounded 2+ word conjunction-joined noun phrases lacking an accepted cue will
+ *   trigger the English rewrite or neutral English fallback; conversely, contrived non-English
+ *   prose composed exclusively of English-lexicon words that also include a heuristic cue in every
+ *   checked segment cannot be distinguished syntactically without external models.
  */
 export function isEnglishProse(text: string, sourceTexts?: readonly string[]): boolean {
   if (!/\p{L}/u.test(text)) return true;
@@ -1216,6 +1259,9 @@ export function isEnglishProse(text: string, sourceTexts?: readonly string[]): b
   const englishSourceWordLists = nonEnglishSourceWordLists.length === 0
     ? (sourceTexts ?? []).map(normalizeSourceWords).filter((words) => hasEnglishCue(words))
     : [];
+  const englishSourceCapitalizedWords = nonEnglishSourceWordLists.length === 0 && sourceTexts?.length
+    ? extractCapitalizedSourceWords(sourceTexts)
+    : new Set<string>();
 
   const normalizedMarkup = text
     .replace(BARE_HTML_TAG, " ")
@@ -1224,7 +1270,12 @@ export function isEnglishProse(text: string, sourceTexts?: readonly string[]): b
   let totalProseWords = 0;
 
   for (const clause of clauses) {
+    const clauseLetters = clause.replace(/[^A-Za-z]/g, "");
+    const isAllCapsClause = clauseLetters.length >= 4 && clauseLetters === clauseLetters.toUpperCase();
     const clauseWords: string[] = [];
+    let wordIndex = 0;
+    let knownEnglishWords = 0;
+    let unlistedProperNames = 0;
     for (const rawToken of clause.split(/\s+/)) {
       if (!rawToken || isExemptToken(rawToken, allowedLiterals)) continue;
       if (NON_LATIN_LETTER.test(rawToken) || NON_ASCII_LATIN.test(rawToken) || NON_ENGLISH_PUNCTUATION.test(rawToken)) {
@@ -1234,11 +1285,25 @@ export function isEnglishProse(text: string, sourceTexts?: readonly string[]): b
       if (!words) continue;
       for (const word of words) {
         const parts = word.split("-");
-        if (!parts.every((part) => /^\d+$/.test(part) || isEnglishWord(part))) return false;
+        if (parts.every((part) => /^\d+$/.test(part) || isEnglishWord(part))) {
+          knownEnglishWords++;
+        } else if (
+          isUnlistedProperName(word, wordIndex, isAllCapsClause, englishSourceCapitalizedWords) ||
+          (parts.length > 1 && parts.every((part, partIdx) =>
+            /^\d+$/.test(part) ||
+            isEnglishWord(part) ||
+            isUnlistedProperName(part, wordIndex + partIdx, isAllCapsClause, englishSourceCapitalizedWords)))
+        ) {
+          unlistedProperNames++;
+        } else {
+          return false;
+        }
         clauseWords.push(word);
+        wordIndex++;
       }
     }
     if (clauseWords.length === 0) continue;
+    if (knownEnglishWords === 0 || knownEnglishWords < unlistedProperNames) return false;
     totalProseWords += clauseWords.length;
     const lowered = clauseWords.map((word) => word.toLowerCase().replace(/’/g, "'"));
     if (isFrenchOnClause(lowered) || !hasEnglishCue(lowered)) return false;

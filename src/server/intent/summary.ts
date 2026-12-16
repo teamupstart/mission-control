@@ -69,21 +69,17 @@ export async function summarizeIntentChange(current: string, proposed: string, s
     { signal, timeoutMs: 30_000, maxAttempts: 1 },
   );
   if (first.kind !== "ok") {
-    if (signal.aborted || first.cause === "cancelled") return null;
-    return NEUTRAL_ENGLISH_SUMMARY;
+    return null;
   }
   switch (first.value.kind) {
     case "english":
       return first.value.summary;
     case "abstained":
-      // Preserve baseline behavior: explicit {"summary":null} abstention stays unavailable.
-      return null;
     case "invalid_schema":
-      // Per operator decision, schema-rejected JSON replies ({}, 281+ chars, newlines, blanks)
-      // remain unavailable (null) on attempt 1.
-      return null;
     case "invalid_json":
-      return signal.aborted ? null : NEUTRAL_ENGLISH_SUMMARY;
+      // Preserve baseline unavailable state when attempt 1 abstains, fails schema validation, or
+      // returns malformed non-JSON so generation failures remain visibly distinct from summaries.
+      return null;
     case "non_english":
       break;
   }

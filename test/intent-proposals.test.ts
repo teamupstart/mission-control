@@ -197,6 +197,9 @@ test("intent summary parser applies English heuristic checks and literal exempti
     { label: "valid software performance English summary Reduce UI jank", summary: "Reduce UI jank.", accept: true },
     { label: "valid English summary with capitalized software tool name Jest", summary: "Run Jest before publishing.", accept: true },
     { label: "valid English summary with possessive software tool name Jest's", summary: "Use Jest's watch mode locally.", accept: true },
+    { label: "valid English summary with unlisted technology name Java", summary: "Add Java support.", accept: true },
+    { label: "valid English summary with unlisted proper names and acronym", summary: "Migrate JVM auth from Okta to Keycloak.", accept: true },
+    { label: "TitleCase Danish clause with more unlisted words than English words rejected", summary: "Include Beskeden Straks.", accept: false },
     { label: "valid English summary with ARIA and TODO", summary: "Preserve ARIA roles and resolve TODO comments.", accept: true },
     { label: "lowercase Polish jest stays rejected in prose", summary: "Daily alerts jest active.", accept: false },
     { label: "French cognate phrase Service client rejected", summary: "Service client.", accept: false },
@@ -360,6 +363,22 @@ test("intent summary parser applies English heuristic checks and literal exempti
     { summary: "Include active mode." },
     "unlisted project name Quxly in English source never misclassifies source as non-English",
   );
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Let the process die." }),
+      ["Keep the process alive.", "Let the process die."],
+    ),
+    { summary: "Let the process die." },
+    "English source containing die is not misclassified as foreign and accepts matching English summary",
+  );
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Java support is now required." }),
+      ["Require Java support."],
+    ),
+    { summary: "Java support is now required." },
+    "sentence-initial proper name grounded in English source is accepted",
+  );
   assert.equal(
     parseIntentSummaryReply(
       JSON.stringify({ summary: "Option active." }),
@@ -459,10 +478,12 @@ test("summarizeIntentChange retries once for English, uses neutral English fallb
     }
   }
 
-  // Direct attempt-1 success: one ordinary English reply and one source-verified literal reply
-  // (confirming summarizeIntentChange passes [current, proposed] to the classifier).
+  // Direct attempt-1 success: ordinary English, unlisted proper names, English source matching
+  // shared foreign spelling ("die"), and source-verified literals.
   for (const [current, proposed, reply] of [
     ["Keep existing encryption keys.", "Rotate encryption keys monthly.", "Rotate encryption keys."],
+    ["Keep existing runtimes.", "Add Java support.", "Add Java support."],
+    ["Keep the process alive.", "Let the process die.", "Let the process die."],
     ['Keep "Привет" out of fixtures.', 'Keep "Привет" in test fixtures.', 'Keep "Привет" in test fixtures.'],
   ] as const) {
     const directPrompts: string[] = [];
@@ -480,8 +501,8 @@ test("summarizeIntentChange retries once for English, uses neutral English fallb
     }
   }
 
-  // Initial provider error or malformed non-JSON falls back to neutral English summary while active,
-  // and returns null when aborted.
+  // First-attempt provider errors or malformed non-JSON preserve the unavailable state (null)
+  // rather than showing a generic fallback under "AI summary".
   for (const mode of ["throw", "malformed"] as const) {
     const firstFailPrompts: string[] = [];
     const firstFailMocks = allLlmRunners().map((runner) =>
@@ -496,7 +517,7 @@ test("summarizeIntentChange retries once for English, uses neutral English fallb
         "Filter backlog including hibernated tasks",
         new AbortController().signal,
       );
-      assert.equal(actual, NEUTRAL, mode);
+      assert.equal(actual, null, mode);
       assert.equal(firstFailPrompts.length, 1);
     } finally {
       for (const m of firstFailMocks) m.mock.restore();

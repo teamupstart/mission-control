@@ -19,7 +19,7 @@ const { ResidentManager, SYSTEM_RESIDENT_LAUNCH_REFUSAL } = await import("../src
 const { residentLoopSettings } = await import("../src/server/residents/settings.ts");
 const { dispatchSetting } = await import("../src/server/settings-dispatcher.ts");
 const store = await import("../src/server/residents/store.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { openDb, getTaskSessionClosure } = await import("../src/server/db.ts");
 const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
 const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
@@ -54,7 +54,8 @@ afterEach(async () => {
 let clock = 1_000_000;
 beforeEach(() => {
   openDb().exec(`DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;
-    DELETE FROM resident_profile_overrides; DELETE FROM system_resident_supervision; DELETE FROM sdk_sessions; DELETE FROM tasks;`);
+    DELETE FROM resident_profile_overrides; DELETE FROM system_resident_supervision;
+    DELETE FROM session_work_cycles; DELETE FROM sdk_sessions; DELETE FROM tasks;`);
   setFlag(true);
   // `resident-model-fallback` is on by default, and this machine's Claude Code may be missing or
   // signed out, which would move Copilot to its fallback. The supervisor tests are about the
@@ -80,10 +81,10 @@ function harness(mode: { current: DispatchMode } = { current: "start" }, availab
         return;
       }
       upsertSdkSession({
-        id: `sdk-${id}`, agent: task.agent, agentSessionId: null, cwd: `/private/${id}`, taskId: id,
+        id: `sdk:${id}`, agent: task.agent, agentSessionId: null, cwd: `/private/${id}`, taskId: id,
         model: task.model, effort: task.effort, permissionMode: null, status: "starting", turnInProgress: true,
       });
-      registry.upsertTask({ ...task, status: "running", sessionId: `sdk-${id}` });
+      registry.upsertTask({ ...task, status: "running", sessionId: `sdk:${id}` });
     },
   };
   const residents = new ResidentManager({
@@ -103,15 +104,21 @@ function harness(mode: { current: DispatchMode } = { current: "start" }, availab
 function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; stopSession?: (sessionId: string) => Promise<void>; unavailable?: () => Promise<string | null> } = {}) {
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const completed: string[] = [];
+  const closures: string[] = [];
   const flagListeners = new Set<() => void>();
+  const loop = { pause: (_runId: string) => {} };
   const supervisor = new CopilotSupervisor({
     registry: h.registry,
     residents: h.residents,
-    loop: { pause: () => {} },
-    completeTask: async (taskId, outcome) => {
+    loop,
+    completeTask: async (taskId, outcome, closeSessionId) => {
+      const task = closeSessionId
+        ? await h.tasks.completeReplacedResident(taskId, outcome, closeSessionId)
+        : await h.tasks.complete(taskId, outcome);
+      if (!task) return null;
+      if (closeSessionId) closures.push(closeSessionId);
       completed.push(`${taskId}:${outcome}`);
-      const task = h.registry.getTask(taskId);
-      if (task) h.registry.upsertTask({ ...task, status: "done" });
+      return task;
     },
     enabled: () => flags.featureEnabled(COPILOT_FLAG_ID),
     onFlagsChanged: (listener) => { flagListeners.add(listener); return () => flagListeners.delete(listener); },
@@ -131,7 +138,9 @@ function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; s
   const pending = () => timers.filter((timer) => !timer.cleared);
   return {
     supervisor,
+    loop,
     completed,
+    closures,
     pending,
     /** Fire the one pending timer and let the attempt it starts settle. */
     async fire(): Promise<number> {
@@ -549,11 +558,7 @@ test("a run that ends right after it starts counts as a failure rather than rela
 });
 
 test("a restart completes the replaced run's task and leaves exactly one run", async () => {
-  const h = harness();
-  const s = supervise(h);
-  s.supervisor.start();
-  await settle();
-  const first = liveRuns()[0]!;
+  const { s, run: first } = await idleCopilot();
   clock += COPILOT_SHORT_RUN_MS + 1;
   const restarted = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
   assert.deepEqual(restarted, { ok: true });
@@ -606,8 +611,11 @@ test("a reset also stops the session an earlier ended run left open, such as one
   const sessionOf = (runId: string) => h.registry.getTask(store.getResidentRun(runId)!.run.taskId)!.sessionId!;
   const first = liveRuns()[0]!;
   clock += COPILOT_SHORT_RUN_MS + 1;
-  // A plain restart ends the first run and leaves its session open, as a flag-off completion does.
-  assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart"), { ok: true });
+  setFlag(false);
+  await s.flagChanged();
+  assert.equal(liveRuns().length, 0);
+  setFlag(true);
+  await s.flagChanged();
   assert.deepEqual(stopped, []);
   const second = liveRuns()[0]!;
   clock += COPILOT_SHORT_RUN_MS + 1;
@@ -644,10 +652,7 @@ test("a restart while the relaunch timer is armed cancels it, so only one replac
 });
 
 test("a restart whose replacement is refused answers the refusal, and its retry stays scheduled", async () => {
-  const h = harness();
-  const s = supervise(h);
-  s.supervisor.start();
-  await settle();
+  const { h, s } = await idleCopilot();
   clock += COPILOT_SHORT_RUN_MS + 1;
   h.mode.current = "fail";
   const restarted = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
@@ -659,11 +664,7 @@ test("a restart whose replacement is refused answers the refusal, and its retry 
 });
 
 test("a restart for a revision the profile has moved past ends nothing", async () => {
-  const h = harness();
-  const s = supervise(h);
-  s.supervisor.start();
-  await settle();
-  const first = liveRuns()[0]!;
+  const { s, run: first } = await idleCopilot();
   const revision = store.getResidentProfile(COPILOT_PROFILE_ID)!.revision;
   const refused = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id, expectedRevision: revision - 1 });
   assert.equal(refused.ok, false);
@@ -726,19 +727,16 @@ test("a restart queued before stop() ends nothing", async () => {
 });
 
 test("a flag turned off behind a queued restart still completes the run once that restart steps aside", async () => {
-  const h = harness();
-  const s = supervise(h);
-  s.supervisor.start();
-  await settle();
+  const { s, run, session } = await idleCopilot();
   const internals = s.supervisor as unknown as {
-    waitingForIdle: "complete" | "restart" | null;
+    waitingForIdle: { kind: "restart"; stale: boolean; target: { runId: string; sessionId: string } };
     tryIdleAction(): void;
     reconcile(reason: string): Promise<void>;
   };
   // A reconcile is queued, then a captured restart behind it, and the flag turns off before
   // either runs: the reconcile asks for a completion while the restart still holds the action.
   void internals.reconcile("relaunch");
-  internals.waitingForIdle = "restart";
+  internals.waitingForIdle = { kind: "restart", stale: true, target: { runId: run.id, sessionId: session.id } };
   internals.tryIdleAction();
   setFlag(false);
   await settle();
@@ -784,6 +782,11 @@ test("two restarts of the same run leave its first replacement running", async (
   await settle();
   const first = liveRuns()[0]!;
   clock += COPILOT_SHORT_RUN_MS + 1;
+  const task = h.registry.getTask(store.getResidentRun(first.id)!.run.taskId)!;
+  h.registry.registerSdkSession({
+    id: task.sessionId!, taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: "copilot-before-restart", initialState: "idle",
+  });
   // Both requests named the first run while it was live; they settle one after the other.
   const [one, two] = await Promise.all([
     s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId: first.id }),
@@ -795,17 +798,14 @@ test("two restarts of the same run leave its first replacement running", async (
   assert.notEqual(liveRuns()[0]!.id, first.id);
   assert.equal(runs().length, 2, "the second request did not end the replacement and launch a third run");
   assert.equal(s.completed.length, 1);
+  assert.deepEqual(s.closures, [task.sessionId]);
 });
 
 test("Copilot's tasks stay marked and out of the line summary after a restart ends their run, and after a failed launch", async () => {
   const { getTask, systemResidentTaskIds } = await import("../src/server/db.ts");
   const taskOf = (runId: string) =>
     (openDb().prepare("SELECT task_id FROM resident_runs WHERE id = ?").get(runId) as { task_id: string }).task_id;
-  const h = harness();
-  const s = supervise(h);
-  s.supervisor.start();
-  await settle();
-  const first = liveRuns()[0]!;
+  const { h, s, run: first } = await idleCopilot();
   clock += COPILOT_SHORT_RUN_MS + 1;
   assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart"), { ok: true });
   await settle();
@@ -820,6 +820,7 @@ test("Copilot's tasks stay marked and out of the line summary after a restart en
   assert.equal(h.registry.getTask(live)?.systemResident, true);
 
   // A launch that fails leaves a failed task, marked the same way.
+  registerIdleCopilot(h, liveRuns()[0]!.id);
   h.mode.current = "fail";
   clock += COPILOT_SHORT_RUN_MS + 1;
   await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart");
@@ -836,6 +837,7 @@ test("Copilot's tasks stay marked and out of the line summary after a restart en
 
   // The line summary is what it would be with none of Copilot's tasks: they are left out, live,
   // ended or failed alike.
+  for (const id of s.closures) h.registry.applyDriverEvent(id, { kind: "exited", reason: "closed", resumable: false });
   const copilotTasks = [ended, live, taskOf(failed.id)];
   const summary = JSON.stringify(h.registry.lineSummaryNow(clock));
   const tasks = (h.registry as unknown as { tasks: Map<string, unknown> }).tasks;
@@ -854,7 +856,7 @@ test("a request id stored before a crash is replayed, so the retry adopts the ru
   assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.requestId, null);
 });
 
-test("the supervisor launches nothing while another run of the profile is live", async () => {
+test("startup leaves a matching run with no restored SDK session to resident recovery", async () => {
   const h = harness();
   const live = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:other" }, { systemLaunch: true });
   assert.equal(live.ok, true);
@@ -983,18 +985,674 @@ test("turning the flag off stops relaunching and completes the live run", async 
   assert.equal(liveRuns().length, 1);
 });
 
+for (const digestHash of [LAUNCH_INPUTS_HASH, "a-newer-digest"]) {
+  const boot = digestHash === LAUNCH_INPUTS_HASH ? "unchanged startup" : "upgrade";
+  test(`${boot} waits for late SDK registration and closes only the original session once`, async () => {
+    const h = harness();
+    const s = supervise(h, { digestHash });
+    await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:late" }, { systemLaunch: true });
+    const run = liveRuns()[0]!;
+    const task = h.registry.getTask(store.getResidentRun(run.id)!.run.taskId)!;
+    writeSystemResidentSupervision(COPILOT_PROFILE_ID, { runId: run.id, runDigestHash: LAUNCH_INPUTS_HASH }, clock);
+    s.supervisor.start();
+    await settle();
+    assert.deepEqual(runs(), [run]);
+    assert.deepEqual(s.completed, []);
+    const other = h.registry.registerSdkSession({
+      id: "sdk:other", taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+      agentSessionId: "other", initialState: "idle",
+    });
+    h.registry.upsertTask({ ...task, sessionId: other.id });
+    await s.flagChanged();
+    assert.deepEqual(runs(), [run]);
+    h.registry.upsertTask(task);
+    const original = h.registry.registerSdkSession({
+      id: task.sessionId!, taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+      agentSessionId: "late", initialState: "starting",
+    });
+    await settle();
+    assert.deepEqual(runs(), [run]);
+    h.registry.applyDriverEvent(original.id, { kind: "turn_done", usage: null });
+    await settle();
+    assert.deepEqual(s.closures, [original.id]);
+    assert.equal(recordedClosure(task.id), original.id);
+    assert.equal(h.registry.getSession(other.id)?.state, "idle");
+    assert.equal(s.completed.length, 1);
+    assert.equal(runs().length, 2);
+    assert.equal(liveRuns().length, 1);
+    assert.notEqual(liveRuns()[0]!.id, run.id);
+  });
+}
+
 test("a live run launched with other inputs (digest, version or Persona) is restarted", async () => {
   const h = harness();
   const s = supervise(h, { digestHash: "a-newer-digest" });
   // A run the previous build launched, recorded with this build's digest under another hash.
   const old = await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:old-build" }, { systemLaunch: true });
   assert.equal(old.ok, true);
+  registerIdleCopilot(h, liveRuns()[0]!.id);
   writeSystemResidentSupervision(COPILOT_PROFILE_ID, { runId: liveRuns()[0]!.id, runDigestHash: LAUNCH_INPUTS_HASH }, clock);
   s.supervisor.start();
   await settle();
   assert.equal(liveRuns().length, 1);
   assert.match(liveRuns()[0]!.request, /^copilot:restart:/);
   assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.runDigestHash, "a-newer-digest");
+});
+
+async function restoredTurn(digestHash: string) {
+  const h = harness();
+  const s = supervise(h, { digestHash });
+  await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:previous" }, { systemLaunch: true });
+  const run = liveRuns()[0]!;
+  const task = h.registry.getTask(store.getResidentRun(run.id)!.run.taskId)!;
+  const session = h.registry.registerSdkSession({
+    id: task.sessionId!, taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: `restored-${digestHash}`, initialState: "idle",
+  });
+  writeSystemResidentSupervision(COPILOT_PROFILE_ID, { runId: run.id, runDigestHash: "previous" }, clock);
+  h.registry.applyDriverEvent(session.id, { kind: "state", state: "working", activity: null });
+  s.supervisor.start();
+  await settle();
+  assert.equal(s.supervisor.status().waitingForIdle, "restart");
+  return { h, s, run, task, session };
+}
+
+test("an upgrade waiting for idle cannot follow the restored task to a rebound SDK session", async () => {
+  const { h, s, run, task, session } = await restoredTurn("upgraded");
+  const rebound = h.registry.registerSdkSession({
+    id: "sdk:rebound", taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: "new-conversation", initialState: "idle",
+  });
+  h.registry.upsertTask({ ...task, sessionId: rebound.id });
+  h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+  await s.flagChanged();
+  assert.deepEqual(s.closures, []);
+  assert.deepEqual(s.completed, []);
+  assert.deepEqual(runs(), [run]);
+  assert.equal(h.registry.getTask(task.id)?.sessionId, rebound.id);
+  assert.equal(h.registry.getSession(rebound.id)?.state, "idle");
+});
+
+async function idleCopilot() {
+  const h = harness();
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const run = liveRuns()[0]!;
+  return { h, s, run, ...registerIdleCopilot(h, run.id) };
+}
+
+function registerIdleCopilot(h: ReturnType<typeof harness>, runId: string) {
+  const task = h.registry.getTask(store.getResidentRun(runId)!.run.taskId)!;
+  const session = h.registry.registerSdkSession({
+    id: task.sessionId!, taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: `before-restart-${runId}`, initialState: "idle",
+  });
+  return { task, session };
+}
+
+function recordedClosure(taskId: string): string | undefined {
+  const episode = openDb().prepare("SELECT session_id FROM managed_episodes WHERE task_id = ? AND state IN ('ending', 'ended')").get(taskId);
+  return episode ? String(episode.session_id) : getTaskSessionClosure(taskId)?.sessionId;
+}
+
+async function refuseCompletionWrite(attempt: () => Promise<void>) {
+  const db = openDb();
+  db.exec(`CREATE TEMP TRIGGER refuse_closure BEFORE INSERT ON tasks WHEN NEW.status = 'done'
+    BEGIN SELECT RAISE(ABORT, 'closure write refused'); END`);
+  try {
+    await attempt();
+  } finally {
+    db.exec("DROP TRIGGER refuse_closure");
+  }
+}
+
+test("turning Copilot off retries a failed task write without launching a successor", async () => {
+  const { h, s, run, task } = await idleCopilot();
+  setFlag(false);
+  await refuseCompletionWrite(s.flagChanged);
+  assert.deepEqual(runs(), [run]);
+  assert.equal(h.registry.getTask(task.id)?.status, "running");
+  assert.deepEqual(s.completed, []);
+  assert.equal(await s.fire(), COPILOT_RELAUNCH_DELAY_MS);
+  assert.deepEqual(s.completed, [`${task.id}:Copilot was turned off.`]);
+  assert.equal(h.registry.getTask(task.id)?.status, "done");
+  assert.deepEqual(runs(), [{ ...run, ended: true, slot: null }]);
+  assert.deepEqual(s.closures, []);
+  assert.equal(s.pending().length, 0);
+});
+
+for (const path of ["upgrade", "manual restart"] as const) {
+  test(`${path} records the original session closure before a run-removal listener rebinds the task`, async () => {
+    const { h, s, run, task, session } = path === "upgrade" ? await restoredTurn("upgraded") : await idleCopilot();
+    const recorded: (string | undefined)[] = [];
+    const unsubscribe = h.registry.subscribe(event => {
+      if (event.type !== "resident_run_remove" || event.id !== run.id) return;
+      recorded.push(recordedClosure(task.id));
+      h.registry.registerSdkSession({
+        id: "sdk:late-rebind", taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+        agentSessionId: "late-rebind", initialState: "idle",
+      });
+      h.registry.upsertTask({ ...task, sessionId: "sdk:late-rebind" });
+    });
+    if (path === "upgrade") h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+    else assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart"), { ok: true });
+    await settle();
+    unsubscribe();
+    assert.deepEqual(recorded, [session.id]);
+    assert.equal(recordedClosure(task.id), session.id);
+    assert.equal(h.registry.getTask(task.id)?.sessionId, "sdk:late-rebind");
+    assert.equal(h.registry.getTask(task.id)?.status, "running");
+    assert.equal(h.registry.getSession("sdk:late-rebind")?.state, "idle");
+    assert.deepEqual(s.closures, [session.id]);
+    assert.equal(s.completed.length, 1);
+    assert.equal(runs().length, 2);
+    assert.equal(runs()[0]!.ended, true);
+    assert.equal(liveRuns().length, 1);
+    assert.notEqual(liveRuns()[0]!.id, run.id);
+    assert.equal(s.pending().length, 0);
+  });
+
+  test(`${path} keeps the predecessor live until durable closure succeeds on retry`, async () => {
+    const { h, s, run, task, session } = path === "upgrade" ? await restoredTurn("upgraded") : await idleCopilot();
+    await refuseCompletionWrite(async () => {
+      if (path === "upgrade") h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+      else assert.equal((await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart")).ok, false);
+      await settle();
+      assert.deepEqual(runs(), [run]);
+      assert.equal(h.registry.getTask(task.id)?.status, "running");
+      assert.equal(h.registry.getSession(session.id)?.state, "idle");
+      assert.equal(recordedClosure(task.id), undefined);
+      assert.deepEqual(s.closures, []);
+      assert.deepEqual(s.completed, []);
+      assert.equal(s.pending().length, 1);
+    });
+    await s.fire();
+    assert.deepEqual(s.closures, [session.id]);
+    assert.equal(recordedClosure(task.id), session.id);
+    assert.equal(s.completed.length, 1);
+    assert.equal(runs().length, 2);
+    assert.equal(runs()[0]!.ended, true);
+    assert.equal(liveRuns().length, 1);
+    assert.notEqual(liveRuns()[0]!.id, run.id);
+    assert.equal(s.pending().length, 0);
+  });
+}
+
+for (const change of ["rebind", "active turn"] as const) {
+  test(`startup keeps the original replacement pending after a synchronous ${change} during pause`, async t => {
+    const { h, s, run, task, session } = await restoredTurn(change === "rebind" ? "upgraded" : "previous");
+    const rebound = "sdk:pause-rebind";
+    const pause = t.mock.method(s.loop, "pause", () => {
+      if (change === "rebind") {
+        h.registry.registerSdkSession({
+          id: rebound, taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+          agentSessionId: "pause-rebind", initialState: "idle",
+        });
+        h.registry.upsertTask({ ...task, sessionId: rebound });
+      } else {
+        h.registry.applyDriverEvent(session.id, { kind: "state", state: "working", activity: null });
+      }
+    }, { times: 1 });
+    h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+    await settle();
+    assert.equal(pause.mock.callCount(), 1);
+    assert.deepEqual(runs(), [run]);
+    assert.equal(recordedClosure(task.id), undefined);
+    assert.deepEqual(s.completed, []);
+    assert.equal(s.supervisor.status().waitingForIdle, "restart");
+    if (change === "rebind") h.registry.upsertTask(task);
+    else h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+    await settle();
+    assert.deepEqual(s.closures, [session.id]);
+    assert.equal(recordedClosure(task.id), session.id);
+    if (change === "rebind") assert.equal(h.registry.getSession(rebound)?.state, "idle");
+    assert.equal(s.completed.length, 1);
+    assert.equal(runs().length, 2);
+    assert.equal(liveRuns().length, 1);
+    assert.notEqual(liveRuns()[0]!.id, run.id);
+    assert.equal(s.pending().length, 0);
+  });
+}
+
+test("a failed Reset state preserves the startup retry for the original session", async t => {
+  const { h, s, run, task, session } = await restoredTurn("previous");
+  const errors = t.mock.method(console, "error", () => {});
+  await refuseCompletionWrite(async () => {
+    h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+    await settle();
+    assert.equal(s.pending().length, 1);
+    const reset = await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "reset", { resetState: true });
+    assert.equal(reset.ok, false);
+    assert.equal(errors.mock.calls.filter(call => String(call.arguments[1]).includes("closure write refused")).length, 2);
+    assert.deepEqual(runs(), [run]);
+    assert.equal(recordedClosure(task.id), undefined);
+    assert.deepEqual(s.completed, []);
+  });
+  assert.equal(await s.fire(), COPILOT_RELAUNCH_DELAY_MS);
+  assert.deepEqual(s.closures, [session.id]);
+  assert.equal(recordedClosure(task.id), session.id);
+  assert.deepEqual(s.completed, [`${task.id}:Restarted with Mission Control.`]);
+  assert.equal(runs().length, 2);
+  assert.equal(liveRuns().length, 1);
+  assert.match(liveRuns()[0]!.request, /^copilot:restart:/);
+  assert.equal(s.pending().length, 0);
+});
+
+test("a refused completion cannot redirect its retry after a rebind", async t => {
+  const { h, s, run, task } = await idleCopilot();
+  const refusal = t.mock.method(h.tasks, "completeReplacedResident", async () => null);
+  assert.equal((await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart")).ok, false);
+  refusal.mock.restore();
+  const rebound = h.registry.registerSdkSession({
+    id: "sdk:retry-rebind", taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: "retry-rebind", initialState: "idle",
+  });
+  h.registry.upsertTask({ ...task, sessionId: rebound.id });
+  assert.equal((await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart")).ok, false);
+  await s.fire();
+  assert.deepEqual(runs(), [run]);
+  assert.equal(h.registry.getTask(task.id)?.sessionId, rebound.id);
+  assert.equal(h.registry.getSession(rebound.id)?.state, "idle");
+  assert.equal(recordedClosure(task.id), undefined);
+  assert.deepEqual(s.closures, []);
+  assert.deepEqual(s.completed, []);
+});
+
+test("a refused manual restart during a temporary rebind preserves the pending startup replacement", async () => {
+  const { h, s, run, task, session } = await restoredTurn("previous");
+  const rebound = h.registry.registerSdkSession({
+    id: "sdk:temporary", taskId: task.id, name: task.title, agent: task.agent, cwd: "/copilot",
+    agentSessionId: "temporary", initialState: "idle",
+  });
+  h.registry.upsertTask({ ...task, sessionId: rebound.id });
+  assert.equal((await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart")).ok, false);
+  assert.equal(s.supervisor.status().waitingForIdle, "restart");
+  h.registry.upsertTask(task);
+  await settle();
+  assert.deepEqual(runs(), [run]);
+  assert.deepEqual(s.closures, []);
+  h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+  await settle();
+  assert.deepEqual(s.closures, [session.id]);
+  assert.equal(recordedClosure(task.id), session.id);
+  assert.equal(h.registry.getSession(rebound.id)?.state, "idle");
+  assert.equal(runs().length, 2);
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, run.id);
+  assert.equal(s.pending().length, 0);
+});
+
+test("a busy manual restart cannot cancel a pending startup replacement", async () => {
+  const { h, s, run, session } = await restoredTurn("previous");
+  assert.equal((await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart")).ok, false);
+  assert.deepEqual(runs(), [run]);
+  assert.equal(s.supervisor.status().waitingForIdle, "restart");
+  h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+  await settle();
+  assert.deepEqual(s.closures, [session.id]);
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, run.id);
+});
+
+for (const [boot, digestHash, reenable] of [
+  ["unchanged restart", "previous", null],
+  ["unchanged restart with Copilot toggled off and on", "previous", "before"],
+  ["unchanged restart with Copilot disabled through turn_done", "previous", "after"],
+  ["upgrade with Copilot disabled through turn_done", "upgraded", "after"],
+  ["upgrade", "upgraded", null],
+] as const) {
+  test(`${boot} waits for the restored Copilot turn, then closes only that session`, async () => {
+    const { h, s, run, session } = await restoredTurn(digestHash);
+    if (reenable) {
+      setFlag(false);
+      await s.flagChanged();
+      assert.equal(s.supervisor.status().waitingForIdle, "complete");
+      if (reenable === "before") {
+        setFlag(true);
+        await s.flagChanged();
+      }
+      assert.equal(liveRuns()[0]!.id, run.id);
+    }
+    assert.deepEqual(s.completed, []);
+    assert.deepEqual(s.closures, []);
+    h.registry.applyDriverEvent(session.id, { kind: "state", state: "idle", activity: null });
+    await settle();
+    assert.deepEqual(s.closures, [], "an idle hint does not settle an active work cycle");
+    h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+    await settle();
+    assert.deepEqual(s.closures, [session.id]);
+    assert.equal(s.completed.length, 1);
+    if (reenable === "after") {
+      assert.equal(liveRuns().length, 0);
+      assert.equal(runs().length, 1);
+      assert.equal(s.pending().length, 0);
+      setFlag(true);
+      await s.flagChanged();
+    }
+    assert.equal(liveRuns().length, 1);
+    assert.notEqual(liveRuns()[0]!.id, run.id);
+    await s.flagChanged();
+    assert.equal(runs().length, 2, "ordinary flag reconciliation does not repeat startup");
+    assert.equal(s.supervisor.status().waitingForIdle, null);
+    assert.equal(s.completed.length, 1);
+    assert.deepEqual(s.closures, [session.id]);
+  });
+}
+
+test("startup recovery with no leftover Copilot session issues no closure and makes no writes", async () => {
+  const { reconcileReplacedCopilotSessions } = await import("../src/server/copilot/recovery.ts");
+  const { registry } = harness();
+  const db = openDb();
+  assert.deepEqual(runs(), []);
+  const changes = db.prepare("SELECT total_changes() AS n");
+  const before = changes.get();
+  assert.equal(reconcileReplacedCopilotSessions(registry), 0);
+  assert.deepEqual(changes.get(), before, "no closure, episode or session writes");
+});
+
+async function endedCopilot(episodeId: string) {
+  const { reconcileReplacedCopilotSessions } = await import("../src/server/copilot/recovery.ts");
+  const { RESIDENT_RESTART_PAUSE_REASON } = await import("../src/shared/residents.ts");
+  const db = openDb();
+  const h = harness();
+  const repair = () => reconcileReplacedCopilotSessions(h.registry);
+  const s = supervise(h);
+  s.supervisor.start();
+  await settle();
+  const run = liveRuns()[0]!;
+  const taskId = store.getResidentRun(run.id)!.run.taskId;
+  const sessionId = h.registry.getTask(taskId)!.sessionId!;
+  await s.supervisor.stop();
+  h.residents.endRun(run.id);
+  db.prepare("UPDATE resident_runs SET pause_reason = ? WHERE id = ?").run(RESIDENT_RESTART_PAUSE_REASON, run.id);
+  db.prepare("UPDATE tasks SET status = 'done', completed_at = 10 WHERE id = ?").run(taskId);
+  db.prepare("UPDATE sdk_sessions SET status = 'suspended', agent_session_id = 'old-conversation' WHERE id = ?").run(sessionId);
+  db.prepare(`INSERT INTO session_work_episodes (session_id, episode_id, agent_session_id, started_at, updated_at)
+    VALUES (?, ?, 'old-conversation', 1, 1)`).run(sessionId, episodeId);
+  db.prepare(`INSERT INTO task_work_episode_bindings (task_id, session_id, episode_id, agent_session_id, bound_at, updated_at)
+    VALUES (?, ?, ?, 'old-conversation', 1, 1)`).run(taskId, sessionId, episodeId);
+  return { db, h, run, taskId, sessionId, repair };
+}
+
+test("startup repairs only the idle, still-bound legacy Copilot session once", async () => {
+  const { db, h, run, taskId, sessionId, repair } = await endedCopilot("previous");
+  const untouched = () => {
+    repair();
+    assert.equal(getTaskSessionClosure(taskId), null);
+  };
+  untouched(); // Interrupted turn.
+  db.prepare("UPDATE sdk_sessions SET turn_in_progress = 0 WHERE id = ?").run(sessionId);
+  function guarded(sql: string, ...params: string[]): void {
+    db.exec("SAVEPOINT guard");
+    try {
+      db.prepare(sql).run(...params);
+      untouched();
+    } finally {
+      db.exec("ROLLBACK TO guard; RELEASE guard");
+    }
+  }
+  guarded("UPDATE resident_runs SET profile_id = 'builtin:sidekick' WHERE id = ?", run.id);
+  guarded("UPDATE session_work_episodes SET prompted_at = 11 WHERE episode_id = 'previous'");
+  guarded("UPDATE tasks SET session_id = 'reassigned' WHERE id = ?", taskId);
+  guarded(`INSERT INTO pending_turns (id, note_key, seq, text, state, created_at, updated_at)
+    VALUES ('later', 'old-conversation', 1, 'hello', 'queued', 2, 2)`);
+  h.registry.setSessionPause(sessionId, { reason: "operator", phase: "frozen", since: 1, stopped: true, interrupted: null });
+  untouched();
+  h.registry.setSessionPause(sessionId, null);
+  repair();
+  assert.equal(getTaskSessionClosure(taskId)?.sessionId, sessionId);
+  const changes = db.prepare("SELECT total_changes() AS n");
+  const before = changes.get();
+  repair();
+  assert.deepEqual(changes.get(), before);
+});
+
+async function deliveredCopilot(episodeId: string) {
+  const { db, h, taskId, sessionId, repair } = await endedCopilot(episodeId);
+  db.prepare("UPDATE sdk_sessions SET turn_in_progress = 0 WHERE id = ?").run(sessionId);
+  db.prepare(`INSERT INTO managed_episodes
+    (id, session_id, task_id, source, name, grants, attachments, provenance, state, delivery_at, delivery_outcome)
+    VALUES (?, ?, ?, ?, 'Copilot', '[]', '[]', 'task', 'live', 10, 'Restarted')`)
+    .run(episodeId, sessionId, taskId, JSON.stringify({
+      id: sessionId, agent: "claude", agentSessionId: "old-conversation", cwd: "/copilot", runtime: "sdk",
+    }));
+  const episode = () => db.prepare("SELECT * FROM managed_episodes WHERE id = ?").get(episodeId)!;
+  const sdk = () => db.prepare("SELECT * FROM sdk_sessions WHERE id = ?").get(sessionId)!;
+  return { db, registry: h.registry, taskId, sessionId, repair, episode, sdk };
+}
+
+test("crash recovery requires proof of SDK departure and no current owner", async () => {
+  const { reconcileCrashedCopilotSessions } = await import("../src/server/copilot/recovery.ts");
+  const { mkSession } = await import("./helpers/session-fixture.ts");
+  const { db, registry, taskId, sessionId, episode, sdk } = await deliveredCopilot("crashed");
+  db.prepare("UPDATE sdk_sessions SET status = 'running' WHERE id = ?").run(sessionId);
+  const before = episode();
+  let reopening = false;
+  const drivers = { handleFor: () => null, reopening: () => reopening };
+  const repair = () => reconcileCrashedCopilotSessions(registry, drivers);
+  const running = sdk();
+  assert.equal(await repair(), 0, "a missing handle alone cannot prove departure");
+  assert.deepEqual(sdk(), running);
+  db.prepare("UPDATE sdk_sessions SET runtime_closed_at = 11 WHERE id = ?").run(sessionId);
+  const departed = sdk();
+  const current = mkSession({ id: sessionId, runtime: "sdk", state: "idle" });
+  assert.equal(await reconcileCrashedCopilotSessions({ sessionPause: () => null, getSession: () => current }, drivers), 0);
+  reopening = true;
+  assert.equal(await repair(), 0);
+  reopening = false;
+  const probing = repair();
+  reopening = true;
+  assert.equal(await probing, 0, "a new owner during the departure check wins");
+  assert.deepEqual(episode(), before);
+  assert.deepEqual(sdk(), departed);
+  assert.equal(getTaskSessionClosure(taskId), null);
+  reopening = false;
+  assert.equal(await repair(), 1);
+  assert.equal(episode().state, "ending");
+  assert.equal(await repair(), 0);
+});
+
+for (const change of ["turn_in_progress = 1", "driver_instance = 'replacement'"] as const) {
+  test(`crash recovery rechecks the SDK row after departure inspection (${change})`, async () => {
+    const { reconcileCrashedCopilotSessions } = await import("../src/server/copilot/recovery.ts");
+    const { db, registry, taskId, sessionId, episode, sdk } = await deliveredCopilot(change);
+    db.prepare("UPDATE sdk_sessions SET status = 'running', runtime_closed_at = 11 WHERE id = ?").run(sessionId);
+    const repair = () => reconcileCrashedCopilotSessions(registry, { handleFor: () => null, reopening: () => false });
+    const before = episode();
+    db.exec("SAVEPOINT during_probe");
+    try {
+      const probing = repair();
+      db.prepare(`UPDATE sdk_sessions SET ${change} WHERE id = ?`).run(sessionId);
+      const changed = sdk();
+      assert.equal(await probing, 0);
+      assert.deepEqual(sdk(), changed);
+      assert.deepEqual(episode(), before);
+      assert.equal(getTaskSessionClosure(taskId), null);
+    } finally {
+      db.exec("ROLLBACK TO during_probe; RELEASE during_probe");
+    }
+    assert.equal(await repair(), 1);
+    assert.equal(episode().state, "ending");
+  });
+}
+
+test("crash recovery requests one closure for a departed legacy SDK session without a managed episode", async () => {
+  const { reconcileCrashedCopilotSessions } = await import("../src/server/copilot/recovery.ts");
+  const { db, h, taskId, sessionId } = await endedCopilot("legacy-crashed");
+  db.prepare("UPDATE sdk_sessions SET status = 'running', turn_in_progress = 0, runtime_closed_at = 11 WHERE id = ?").run(sessionId);
+  const repair = () => reconcileCrashedCopilotSessions(h.registry, { handleFor: () => null, reopening: () => false });
+  assert.equal(await repair(), 1);
+  assert.equal(getTaskSessionClosure(taskId)?.sessionId, sessionId);
+  assert.equal(await repair(), 0);
+});
+
+test("startup recovery leaves a running SDK session untouched until it is suspended", async () => {
+  const { db, taskId, sessionId, repair, episode, sdk } = await deliveredCopilot("running-sdk");
+  const status = db.prepare("UPDATE sdk_sessions SET status = ? WHERE id = ?");
+  status.run("running", sessionId);
+  const before = { episode: episode(), sdk: sdk() };
+  assert.equal(repair(), 0);
+  assert.deepEqual(episode(), before.episode);
+  assert.deepEqual(sdk(), before.sdk);
+  assert.equal(getTaskSessionClosure(taskId), null);
+  status.run("suspended", sessionId);
+  assert.equal(repair(), 1);
+  assert.equal(episode().state, "ending");
+  assert.equal(repair(), 0);
+});
+
+for (const state of ["prepared", "adopted", "failed"] as const) {
+  const retired = state !== "prepared";
+  test(`startup preserves a delivered Copilot episode and SDK session for a ${retired ? "retired" : "pending"} transfer source (${state})`, async () => {
+    const { transferForSource, transferRetiredSource } = await import("../src/server/session-transfers/store.ts");
+    const { db, taskId, sessionId, repair, episode, sdk } = await deliveredCopilot(`transfer-${state}`);
+    db.prepare(`INSERT INTO session_runtime_transfers
+      (id, revision, source_session_id, note_key, task_id, state, reason, successor_session_id, facts_json, created_at, updated_at)
+      VALUES (?, 1, ?, 'old-conversation', ?, ?, 'transfer', ?, '{}', 11, 11)`)
+      .run(state, sessionId, taskId, state, state === "adopted" ? "successor" : null);
+    assert.equal(transferForSource(sessionId) === null, retired);
+    assert.equal(transferRetiredSource(sessionId), retired);
+    const before = { episode: episode(), sdk: sdk() };
+    const requests = repair();
+    assert.deepEqual(episode(), before.episode);
+    assert.deepEqual(sdk(), before.sdk);
+    assert.equal(getTaskSessionClosure(taskId), null);
+    assert.equal(requests, 0);
+    // Positive control: this delivered episode is otherwise eligible for direct closure.
+    db.prepare("DELETE FROM session_runtime_transfers WHERE source_session_id = ?").run(sessionId);
+    assert.equal(repair(), 1);
+    assert.equal(episode().state, "ending");
+  });
+}
+
+for (const [reason, change] of [
+  ["missing delivery", "delivery_outcome = NULL, delivery_at = NULL"],
+  ["resume receipt", "receipt = 'pending-resume'"],
+  ["refusal", "refusal = 'refused'"],
+  ["existing disposition", "disposition = 'completed'"],
+  ["different task", "task_id = 'other-task'"],
+  ["different session", "session_id = 'sdk:other'"],
+  ["recoverable state", "state = 'recoverable'"],
+  ["superseded state", "state = 'superseded'"],
+] as const) {
+  test(`startup skips an ineligible managed Copilot episode with ${reason}`, async () => {
+    const id = `guard-${reason}`;
+    const { db, taskId, sessionId, repair, episode, sdk } = await deliveredCopilot(id);
+    db.exec("SAVEPOINT eligibility");
+    try {
+      db.prepare(`UPDATE managed_episodes SET ${change} WHERE id = ?`).run(id);
+      const before = { episode: episode(), sdk: sdk() };
+      const requests = repair();
+      assert.deepEqual(episode(), before.episode);
+      assert.deepEqual(sdk(), before.sdk);
+      assert.equal(getTaskSessionClosure(taskId), null);
+      assert.equal(requests, 0, "do not even request an end for an ineligible episode");
+      // The session-level restore lookup can also see a later live episode.
+      // Its state must not stand in for the bound episode's own eligibility.
+      db.prepare(`INSERT INTO managed_episodes
+        (id, session_id, task_id, source, name, grants, attachments, provenance, state)
+        SELECT ?, ?, task_id, source, name, grants, attachments, provenance, 'live'
+        FROM managed_episodes WHERE id = ?`).run(`later-${id}`, sessionId, id);
+      assert.equal(repair(), 0);
+      assert.deepEqual(episode(), before.episode);
+      assert.deepEqual(sdk(), before.sdk);
+      assert.equal(getTaskSessionClosure(taskId), null);
+    } finally {
+      db.exec("ROLLBACK TO eligibility; RELEASE eligibility");
+    }
+    assert.equal(repair(), 1);
+    assert.equal(episode().state, "ending", "removing only the guard restores eligibility");
+    assert.equal(repair(), 0);
+  });
+}
+
+for (const guard of ["later native completion", "later SDK completion", "awaiting agent rebind"] as const) {
+  test(`startup preserves a delivered Copilot session with a pending guard (${guard})`, async () => {
+    const { db, taskId, sessionId, repair, episode, sdk } = await deliveredCopilot(guard);
+    const before = { episode: episode(), sdk: sdk() };
+    db.exec("SAVEPOINT work_guard");
+    try {
+      if (guard === "awaiting agent rebind") {
+        db.prepare("UPDATE session_work_episodes SET awaiting_agent_rebind = 1 WHERE session_id = ?").run(sessionId);
+      } else {
+        // The task completed at 10. This cycle is inactive and its later
+        // completion alone must keep recovery from claiming the session.
+        db.prepare(`INSERT INTO session_work_cycles (logical_key, generation, active, completed_at, updated_at)
+          VALUES (?, 1, 0, 11, 11)`).run(guard === "later SDK completion" ? sessionId : "old-conversation");
+      }
+      assert.equal(repair(), 0);
+      assert.deepEqual(episode(), before.episode);
+      assert.deepEqual(sdk(), before.sdk);
+      assert.equal(getTaskSessionClosure(taskId), null);
+    } finally {
+      db.exec("ROLLBACK TO work_guard; RELEASE work_guard");
+    }
+    assert.equal(repair(), 1);
+    assert.equal(episode().state, "ending");
+    assert.equal(repair(), 0);
+  });
+}
+
+for (const [field, at, eligible] of [
+  ["started_at", 9, true], ["started_at", 10, false], ["started_at", 11, false],
+  ["prompted_at", 9, true], ["prompted_at", 10, true], ["prompted_at", 11, false],
+] as const) {
+  test(`recovery at task completion (10) with ${field} = ${at} ${eligible ? "closes" : "preserves"} the episode`, async () => {
+    const { db, taskId, sessionId, repair, episode, sdk } = await deliveredCopilot(`${field}-${at}`);
+    db.prepare(`UPDATE session_work_episodes SET ${field} = ? WHERE session_id = ?`).run(at, sessionId);
+    const before = { episode: episode(), sdk: sdk() };
+    assert.equal(repair(), eligible ? 1 : 0);
+    if (eligible) assert.equal(episode().state, "ending");
+    else assert.deepEqual(episode(), before.episode);
+    assert.deepEqual(sdk(), before.sdk);
+    assert.equal(getTaskSessionClosure(taskId), null);
+    assert.equal(repair(), 0);
+  });
+}
+
+test("a later native completion cannot settle an active SDK generation after launch", async () => {
+  const { db, taskId, sessionId, repair, episode, sdk } = await deliveredCopilot("active-generation");
+  const { markWorkCycleActive, completeWorkCycle } = await import("../src/server/db.ts");
+  markWorkCycleActive(sessionId, 2);
+  completeWorkCycle(sessionId, 3, 3);
+  const active = markWorkCycleActive(sessionId, 4);
+  assert.equal(active.active, true);
+  assert.equal(active.generation, 1);
+  markWorkCycleActive("old-conversation", 5);
+  completeWorkCycle("old-conversation", 6, 6);
+  const before = { episode: episode(), sdk: sdk() };
+  assert.equal(repair(), 0);
+  assert.deepEqual(episode(), before.episode);
+  assert.deepEqual(sdk(), before.sdk);
+  assert.equal(getTaskSessionClosure(taskId), null);
+
+  // Only generation zero can be the initial marker settled by native completion.
+  db.prepare("UPDATE session_work_cycles SET generation = 0 WHERE logical_key = ?").run(sessionId);
+  assert.equal(repair(), 1);
+  assert.equal(episode().state, "ending");
+  assert.equal(repair(), 0);
+});
+
+test("startup distinguishes an obsolete SDK launch marker from active Copilot work", async () => {
+  const { db, sessionId, repair, episode } = await deliveredCopilot("launch-marker");
+  const { markWorkCycleActive, completeWorkCycle } = await import("../src/server/db.ts");
+  // Work began under the SDK id before the first native conversation bound.
+  markWorkCycleActive(sessionId, 2);
+  markWorkCycleActive("old-conversation", 3);
+  repair();
+  assert.equal(episode().state, "live");
+  completeWorkCycle("old-conversation", 5, 5);
+  const update = db.prepare("UPDATE session_work_cycles SET updated_at = ?, spoken_hold = ? WHERE logical_key = ?");
+  update.run(6, 0, sessionId);
+  repair();
+  assert.equal(episode().state, "live", "later SDK activity wins");
+  update.run(2, 1, sessionId);
+  repair();
+  assert.equal(episode().state, "live", "a spoken handoff is still pending");
+  update.run(2, 0, sessionId);
+  repair();
+  assert.equal(episode().state, "ending", "the native completion supersedes the launch marker");
 });
 
 test("the launch inputs hash changes with the digest, the version or the Persona guidance", () => {
@@ -1009,11 +1667,7 @@ test("the launch inputs hash changes with the digest, the version or the Persona
 });
 
 test("saving an override restarts Copilot on the new revision", async () => {
-  const h = harness();
-  const s = supervise(h);
-  s.supervisor.start();
-  await settle();
-  const before = liveRuns()[0]!;
+  const { h, s, run: before } = await idleCopilot();
   const profile = store.getResidentProfile(COPILOT_PROFILE_ID)!;
   assert.equal(h.residents.writeProfileOverrides(COPILOT_PROFILE_ID, profile.revision, { loop: { spendCapUsd: 3 } }).ok, true);
   s.supervisor.profileChanged();
@@ -1027,19 +1681,9 @@ test("saving an override restarts Copilot on the new revision", async () => {
 // ---- Phase 5: self-edit restart, the shipped fallback, and fallback moves ----
 
 test("a self-edit restart waits for the turn that asked to end, then completes the old run and launches", async () => {
-  const h = harness();
-  const s = supervise(h);
-  s.supervisor.start();
-  await settle();
-  const first = liveRuns()[0]!;
-  const run = store.getResidentRun(first.id)!.run;
-  const task = h.registry.getTask(run.taskId)!;
+  const { h, s, run: first, task, session } = await idleCopilot();
   // The tool call is inside a turn: the session is busy.
-  let busy = true;
-  const original = h.registry.getSession.bind(h.registry);
-  h.registry.getSession = ((id: string) => id === task.sessionId
-    ? { id, state: busy ? "busy" : "idle", workCycle: busy ? { active: true } : null, pendingTurns: [], pause: null }
-    : original(id)) as typeof h.registry.getSession;
+  h.registry.applyDriverEvent(session.id, { kind: "state", state: "working", activity: null });
   clock += COPILOT_SHORT_RUN_MS + 1;
   assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "self-edit", { runId: first.id }), { ok: true });
   await settle();
@@ -1047,13 +1691,13 @@ test("a self-edit restart waits for the turn that asked to end, then completes t
   assert.equal(s.supervisor.status().waitingForIdle, "restart");
   assert.equal(s.completed.length, 0);
   // The turn ends.
-  busy = false;
-  h.registry.upsertTask({ ...task });
+  h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
   await settle();
   assert.equal(liveRuns().length, 1);
   assert.notEqual(liveRuns()[0]!.id, first.id);
   assert.match(liveRuns()[0]!.request, /^copilot:restart:/);
   assert.deepEqual(s.completed, [`${task.id}:Restarted on Copilot's new settings or knowledge.`], "the old conversation completes without asking");
+  assert.deepEqual(s.closures, [session.id]);
   // A self-edit naming a run that was already replaced changes nothing.
   assert.deepEqual(await s.supervisor.restartSystemResident(COPILOT_PROFILE_ID, "self-edit", { runId: first.id }), { ok: true });
   assert.equal(s.supervisor.status().waitingForIdle, null);

@@ -18,6 +18,7 @@ import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
+import { reconcileCrashedCopilotSessions, reconcileReplacedCopilotSessions } from "./copilot/recovery.ts";
 import { CopilotMemory } from "./copilot/memory.ts";
 import { readCopilotMemorySettings } from "./copilot/settings.ts";
 import { copilotDailyWakeAt } from "@shared/copilot.ts";
@@ -815,7 +816,9 @@ const copilot = new CopilotSupervisor({
   registry,
   residents,
   loop: residentLoop,
-  completeTask: (taskId, outcome) => tasks.complete(taskId, outcome),
+  completeTask: (taskId, outcome, sessionId) => sessionId
+    ? tasks.completeReplacedResident(taskId, outcome, sessionId)
+    : tasks.complete(taskId, outcome),
   enabled: () => featureEnabled(COPILOT_FLAG_ID),
   onFlagsChanged: (listener) => onFeatureFlagsChanged(() => listener()),
   // Asked before every launch, so a machine with neither Claude Code nor (with its preview on) the
@@ -972,6 +975,10 @@ sessionTransfers.start(true);
 // identity while resuming; that rotation must resolve against the exact handoff commission
 // before generic work-episode ownership decides whether the task was abandoned.
 restorePipelineProjection(registry);
+// Older builds recorded Copilot's outcome without closing its session. Recover the
+// missing closure before SDK restore can launch the obsolete driver.
+reconcileReplacedCopilotSessions(registry);
+await reconcileCrashedCopilotSessions(registry, sdkSessions);
 // Capture the bounded, inert view of every readable live SDK row BEFORE HTTP can answer.
 // Driver restoration itself starts only after the listener wins the port below. The split
 // removes serial provider handshakes from first paint without weakening the load-bearing

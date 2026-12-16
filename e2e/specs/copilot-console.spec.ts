@@ -161,6 +161,8 @@ test("the menu's Restart restarts Copilot through the supervisor and shows it st
   const status = await daemonApi<{ runId: string | null; stoppedReason: string | null }>(daemon, "/api/copilot/status");
   expect(status.stoppedReason).toBeNull();
   expect(status.runId).not.toBe(live.runId);
+  await expect.poll(async () => (await daemonApi<Array<{ id: string }>>(daemon, "/api/sessions"))
+    .some(session => session.id === live.sessionId), { timeout: 30_000 }).toBe(false);
 });
 
 // The reported failure: with many native connectors, Copilot's launch had removed tool search, so

@@ -5,7 +5,7 @@ import {
   RESIDENT_RETURN_PAUSE_REASON,
   type ResidentRun,
 } from "@shared/residents.ts";
-import type { ServerEvent, Session } from "@shared/types.ts";
+import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import type { CopilotStatus } from "@shared/copilot.ts";
 import type { Registry } from "../registry.ts";
 import type { ResidentLoop } from "../residents/loop.ts";
@@ -45,15 +45,23 @@ export const COPILOT_UNAVAILABLE_RECHECK_MS = 15 * 60_000;
 /** Why a launch is attempted; the middle part of its request id. */
 export type CopilotLaunchReason = "start" | "relaunch" | "restart" | "reset";
 
-/** What the supervisor will do once the live run's session is idle. */
-type IdleAction = "complete" | "restart";
+type Predecessor = { runId: string; sessionId: string | null };
+/** Both flag states must retire the exact session selected for replacement. */
+type IdleAction = "complete" | ({ target: Predecessor } & (
+  | { kind: "complete" }
+  | { kind: "restart"; stale: boolean }
+));
+
+function idleActionKind(action: IdleAction | null) {
+  return action && typeof action === "object" ? action.kind : action;
+}
 
 export interface CopilotSupervisorDeps {
   registry: Pick<Registry, "subscribe" | "getTask" | "getSession">;
-  residents: Pick<ResidentManager, "launch" | "endRun" | "resetState">;
+  residents: Pick<ResidentManager, "launch" | "resetState">;
   loop: Pick<ResidentLoop, "pause">;
-  /** Complete a task through the ordinary task-complete path. */
-  completeTask(taskId: string, outcome: string): Promise<unknown>;
+  /** A replacement owes durable closure of its exact idle session alongside completion. */
+  completeTask(taskId: string, outcome: string, closeSessionId?: string): Promise<Task | null>;
   /** Whether the `copilot` flag is on right now. */
   enabled(): boolean;
   /**
@@ -121,7 +129,7 @@ function sessionIdle(session: Session | undefined): boolean {
  * Keeps the one system resident running (contract C6). The daemon starts it after the resident
  * loop, launches Copilot at once, relaunches it a minute after its run ends, backs off at five
  * and fifteen minutes after consecutive failures and stops after the third, recording why. A
- * restart ends the live run, completes its task through the ordinary complete path and launches
+ * restart completes the task and idle session together, ending the live run, and launches
  * at once. With the flag off it stops relaunching and completes the live run when it is next
  * idle; a run on an older revision, or launched with another digest, version or Persona, is restarted
  * when it is next idle.
@@ -138,6 +146,7 @@ export class CopilotSupervisor {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private nextAttemptAt: number | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private predecessor?: Predecessor;
   private waitingForIdle: IdleAction | null = null;
   private acting = false;
   /** Set while the supervisor itself ends a run, so that end does not schedule a relaunch. */
@@ -161,11 +170,17 @@ export class CopilotSupervisor {
     this.stopped = false;
     writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
     this.unsubscribes.push(this.deps.registry.subscribe((event) => this.observe(event)));
-    this.unsubscribes.push(this.deps.onFlagsChanged(() => { void this.reconcile("start"); }));
-    void this.reconcile("start");
+    // Keep the original binding across flag changes. Turning Copilot off can
+    // temporarily replace the pending restart with a completion while busy.
+    const live = liveSystemResidentRunId(this.profileId);
+    this.predecessor = undefined;
+    if (live) this.bindPredecessor(live);
+    const reconcile = () => { void this.reconcile("start"); };
+    this.unsubscribes.push(this.deps.onFlagsChanged(reconcile));
+    reconcile();
   }
 
-  /** Stop supervising. The live run is left alone: the next daemon adopts it. */
+  /** Leave the live run for the next daemon to replace when idle. */
   async stop(): Promise<void> {
     this.stopped = true;
     this.cancelTimer();
@@ -202,7 +217,7 @@ export class CopilotSupervisor {
       stoppedReason: stored?.stoppedReason ?? null,
       stoppedAt: stored?.stoppedAt ?? null,
       nextAttemptAt: this.nextAttemptAt,
-      waitingForIdle: this.waitingForIdle,
+      waitingForIdle: idleActionKind(this.waitingForIdle),
       unavailableReason: this.deps.enabled() ? this.unavailableReason : null,
     };
   }
@@ -232,7 +247,7 @@ export class CopilotSupervisor {
         if (this.stopped) return { ok: false as const, error: "Mission Control is shutting down." };
         const live = liveSystemResidentRunId(this.profileId);
         if (!live || (options.runId && live !== options.runId)) return { ok: true as const };
-        this.waitingForIdle = "restart";
+        this.waitingForIdle = this.restartAction(live, true);
         this.tryIdleAction();
         return { ok: true as const };
       });
@@ -246,12 +261,26 @@ export class CopilotSupervisor {
       if (options.expectedRevision !== undefined && revision !== options.expectedRevision) {
         return { ok: false as const, error: `The profile is now at revision ${revision ?? "unknown"}, not the revision ${options.expectedRevision} this restart was for.` };
       }
-      this.cancelTimer();
-      this.waitingForIdle = null;
+      // A temporarily rebound session can be idle while the original turn
+      // is still working. Keep its queued replacement or retry on refusal.
+      const pending = this.predecessor?.runId === live ? this.predecessor : undefined;
+      if (live && !options.resetState && !this.liveRunIdle(live, pending)) {
+        return { ok: false as const, error: "Wait for Copilot to finish its current turn before restarting." };
+      }
       writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
       const ending = live ? getResidentRun(live)?.run : undefined;
       const endingSession = ending ? this.deps.registry.getTask(ending.taskId)?.sessionId ?? null : null;
-      await this.endLiveRun(reason === "reset" ? "Restarted with its state reset." : "Restarted by Mission Control.");
+      if (live) {
+        const target = options.resetState ? undefined : this.bindPredecessor(live);
+        const outcome = reason === "reset" ? "Restarted with its state reset." : "Restarted by Mission Control.";
+        if (await this.endLiveRun(outcome, target) !== "ended") {
+          return { ok: false as const, error: "Copilot could not safely finish the previous conversation." };
+        }
+      }
+      // An operator request only supersedes a queued startup replacement
+      // once it has actually retired the run. A failed reset keeps its retry.
+      this.cancelTimer();
+      this.waitingForIdle = null;
       let resetError: string | null = null;
       if (options.resetState) {
         // The reset is refused while any run of the profile has a session open, and completing a
@@ -322,18 +351,20 @@ export class CopilotSupervisor {
     return this.serial(async () => {
       if (this.stopped) return;
       const live = liveSystemResidentRunId(this.profileId);
+      const predecessor = this.predecessor?.runId === live ? this.predecessor : undefined;
       if (!this.deps.enabled()) {
         this.cancelTimer();
-        this.waitingForIdle = live ? "complete" : null;
+        this.waitingForIdle = predecessor ? { target: predecessor, kind: "complete" } : live ? "complete" : null;
         if (live) this.tryIdleAction();
         return;
       }
-      if (this.waitingForIdle === "complete") this.waitingForIdle = null;
+      if (idleActionKind(this.waitingForIdle) === "complete") this.waitingForIdle = null;
       if (live) {
-        if (this.stale(live)) {
-          this.waitingForIdle = "restart";
-          this.tryIdleAction();
-        }
+        const stale = this.stale(live);
+        // Stale inputs change the outcome, never the identity of a pending replacement.
+        if (!predecessor && !stale) return;
+        this.waitingForIdle = this.restartAction(live, stale);
+        this.tryIdleAction();
         return;
       }
       if (!getAvailableResidentProfile(this.profileId)) return;
@@ -369,11 +400,15 @@ export class CopilotSupervisor {
     const action = this.waitingForIdle;
     if (this.stopped || !action || this.acting) return;
     const live = liveSystemResidentRunId(this.profileId);
-    if (!live) { this.waitingForIdle = null; return; }
-    const run = getResidentRun(live)?.run;
-    const task = run && this.deps.registry.getTask(run.taskId);
-    const session = task?.sessionId ? this.deps.registry.getSession(task.sessionId) : undefined;
-    if (!sessionIdle(session)) return;
+    const target = typeof action === "object" ? action.target : undefined;
+    if (!live || (target && target.runId !== live)) {
+      this.waitingForIdle = null;
+      return;
+    }
+    // The task binding can precede SDK registration. Pin the first binding
+    // even if its session is not visible yet, then wait for that exact SDK.
+    if (target && !target.sessionId) target.sessionId = this.runBinding(live).task?.sessionId ?? null;
+    if (!this.liveRunIdle(live, target)) return;
     this.acting = true;
     this.waitingForIdle = null;
     const work = this.serial(async () => {
@@ -381,18 +416,19 @@ export class CopilotSupervisor {
       // session start a turn, the flag change back, or another run replace this one. A daemon
       // that stopped supervising meanwhile leaves the run as it is.
       if (this.stopped) return;
-      if (action === "complete" ? this.deps.enabled() : !this.deps.enabled()) return;
+      const completing = idleActionKind(action) === "complete";
+      if (completing ? this.deps.enabled() : !this.deps.enabled()) return;
       if (liveSystemResidentRunId(this.profileId) !== live) return;
-      if (!this.liveRunIdle()) {
+      if (!this.liveRunIdle(live, target)) {
         this.waitingForIdle = action;
         return;
       }
-      if (action === "complete") {
-        await this.endLiveRun("Copilot was turned off.");
-        return;
-      }
-      await this.endLiveRun("Restarted on Copilot's new settings or knowledge.");
-      await this.launchNow("restart");
+      const restartOutcome = typeof action === "object" && action.kind === "restart" && !action.stale
+        ? "Restarted with Mission Control."
+        : "Restarted on Copilot's new settings or knowledge.";
+      const result = await this.endLiveRun(completing ? "Copilot was turned off." : restartOutcome, target);
+      if (result === "waiting") this.waitingForIdle = action;
+      if (result === "ended" && !completing) await this.launchNow("restart");
     });
     // An action that arrived while this one was queued (the flag turned off behind a restart)
     // waited on `acting`: take it up now rather than at the next session or task update.
@@ -403,34 +439,65 @@ export class CopilotSupervisor {
     });
   }
 
-  /** Whether the live run's session, if it has one, is between turns. */
-  private liveRunIdle(): boolean {
-    const live = liveSystemResidentRunId(this.profileId);
-    const run = live ? getResidentRun(live)?.run : undefined;
+  private runBinding(runId: string) {
+    const run = getResidentRun(runId)?.run;
     const task = run && this.deps.registry.getTask(run.taskId);
     const session = task?.sessionId ? this.deps.registry.getSession(task.sessionId) : undefined;
+    return { task, session };
+  }
+
+  private bindPredecessor(runId: string): Predecessor {
+    if (this.predecessor?.runId === runId) return this.predecessor;
+    const { task } = this.runBinding(runId);
+    this.predecessor = { runId, sessionId: task?.sessionId ?? null };
+    return this.predecessor;
+  }
+
+  private restartAction(runId: string, stale: boolean): IdleAction {
+    return { target: this.bindPredecessor(runId), kind: "restart", stale };
+  }
+
+  private liveRunIdle(runId: string, target?: Predecessor): boolean {
+    const { task, session } = this.runBinding(runId);
+    if (target && (!target.sessionId || target.runId !== runId || session?.id !== target.sessionId
+      || task?.status !== "running" || session.runtime !== "sdk" || session.task?.id !== task.id)) return false;
     return sessionIdle(session);
   }
 
   // ---- actions ----
 
-  private async endLiveRun(outcome: string): Promise<void> {
+  private async endLiveRun(outcome: string, target?: Predecessor): Promise<"ended" | "waiting" | "failed"> {
     const live = liveSystemResidentRunId(this.profileId);
     const run = live ? getResidentRun(live)?.run : undefined;
-    if (!run) return;
+    if (!run || (target && target.runId !== run.id)) return "failed";
+    if (target && !this.liveRunIdle(run.id, target)) return "waiting";
     this.endingOwnRun = true;
     try {
       this.deps.loop.pause(run.id, RESIDENT_RESTART_PAUSE_REASON);
-      this.deps.residents.endRun(run.id);
+      // Pause publishes synchronously. A listener can start work or rebind
+      // the task. Wait for the same session again, never follow a new run.
+      if (liveSystemResidentRunId(this.profileId) !== run.id) return "failed";
+      let closeSessionId: string | undefined;
+      if (target) {
+        if (!target.sessionId || !this.liveRunIdle(run.id, target)) return "waiting";
+        closeSessionId = target.sessionId;
+      }
+      // ResidentManager ends the run on the terminal task_upsert. By then the
+      // task and the exact session's closure have committed together, so even
+      // a synchronous run-removal listener cannot redirect the closure.
+      const completed = await this.deps.completeTask(run.taskId, outcome, closeSessionId);
+      if (!completed || completed.status !== "done" || liveSystemResidentRunId(this.profileId) === run.id) {
+        throw new Error("Copilot's previous run did not complete.");
+      }
+      return "ended";
     } catch (error) {
-      console.error("[copilot] could not end the live run:", error);
+      // A failed transaction leaves the live slot occupied. Reconcile after
+      // backoff even for an ordinary flag-off completion with no predecessor.
+      console.error("[copilot] could not complete the previous run:", error);
+      if (target || !this.deps.enabled()) this.schedule(COPILOT_RELAUNCH_DELAY_MS);
+      return "failed";
     } finally {
       this.endingOwnRun = false;
-    }
-    try {
-      await this.deps.completeTask(run.taskId, outcome);
-    } catch (error) {
-      console.error("[copilot] could not complete the ended run's task:", error);
     }
   }
 

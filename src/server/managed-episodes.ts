@@ -323,7 +323,9 @@ export function episodeHistory(): ManagedEpisodeView[] {
     .all(RECENT_CLOSED_EPISODE_LIMIT);
   return [...pending, ...closed].map(row => episodeView(decodeEpisode(row)));
 }
-export async function runtimeDeparted(e: ManagedEpisode, processSnapshot = listProcessesSnapshot,
+// Legacy SDK sessions can predate managed episodes. The SDK departure proofs
+// use the durable driver identity for the session, independent of enrollment.
+export async function runtimeDeparted(e: ManagedEpisode | { sessionId: string; source: { runtime: "sdk" } }, processSnapshot = listProcessesSnapshot,
   onPossibleChild?: Parameters<typeof confirmRetiredSdkProcessAbsence>[2],
   readOrigins?: Parameters<typeof confirmRetiredSdkProcessAbsence>[3]): Promise<boolean> {
   if (e.source.runtime === "sdk") {

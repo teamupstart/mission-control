@@ -505,8 +505,7 @@ What an untouched installation sees and spends:
   person sends a message (see [The console](#the-console)).
 - **Tokens before the person opens Copilot.** The daemon starts Copilot when it starts, whether or
   not a dashboard is open, so each daemon start runs one opening turn (about $0.19 at the plan's
-  figures), and so does each restart on an upgrade that changes the version, the digest or the
-  Persona. The [daily wake](#the-daily-wake) then runs one short turn a day, even with no tip
+  figures), including after an upgrade. The [daily wake](#the-daily-wake) then runs one short turn a day, even with no tip
   waiting. The spend cap is $10 per rolling 24 hours. **Daily wake** in the console menu turns the
   wake off; the flag turns everything off.
 - **No Claude Code.** When Claude Code is missing or signed out, Copilot pauses with the reason
@@ -550,6 +549,10 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
   Copilot restarts on it when it is next idle. So does an upgrade that changes its settings, its
   knowledge digest, its Persona or the Mission Control version: the daemon notes a hash of the
   digest, version and Persona each run launched with.
+- **Restarting Mission Control** starts a fresh Copilot conversation even when those inputs
+  are unchanged. Mission Control waits for the previous conversation to become idle, then
+  completes its task and closes its session. It also closes idle sessions left behind
+  by earlier Copilot restarts, provided they have no newer or pending work.
 - **Flag off.** Turning `copilot` off stops relaunching and ends the live run when it is next idle.
   Nothing is shown while it is off.
 

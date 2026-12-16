@@ -6836,7 +6836,7 @@ export class TaskManager {
   }
 
   /** A resident without worktrees still owes a durable stop of this exact SDK session. */
-  completeReplacedResident(id: string, outcome: string, sessionId: string, joinCompletion: NonNullable<CompletionInput["joinCompletion"]>): Promise<Task | null> {
+  completeReplacedResident(id: string, outcome: string, sessionId: string, joinCompletion?: CompletionInput["joinCompletion"]): Promise<Task | null> {
     const task = this.registry.getTask(id);
     if (task?.kind !== "resident" || task.sessionId !== sessionId || task.status !== "running") return Promise.resolve(null);
     return this.runCompletion(id, {

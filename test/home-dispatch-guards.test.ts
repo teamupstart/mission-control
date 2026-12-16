@@ -246,8 +246,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/tasks/:id/delete-with-source-close, and DELETE /api/tasks/:id/source-close, which
   // answer 404 with `backlog-delete-close-source` off.
   // POST /api/whats-new/:id/ack refuses unknown cards; POST /api/whats-new/ack validates batch ids.
+  // The voice shell's holders-only message adds POST /voice/shell-holders, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 619);
+  assert.equal(others.length, 620);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -263,7 +264,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "80c10a1e3a689f30ec34337ea42c404dee869b7b30db7a5756a4d8413022b9e7");
+    "3a47ed80842eb64f4d8ce49580e95af88ef10b627dbde4f7e3a36fc2357279d5");
 });
 
 function sourceFiles(dir: string): string[] {

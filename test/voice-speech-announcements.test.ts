@@ -784,15 +784,16 @@ test("a start the listener reported only in its end receipt is logged as heard, 
   assert.ok(manager.audio(opened.id, instance), "the listener fetched the audio");
   // The start event never reached the daemon; the end receipt carries the start the listener recorded.
   assert.equal(manager.event(opened.id, instance, "ended", "finished", false, undefined,
-    { finished: () => ({ endedUs: 9, recoveredStartUs: 4 }) }), "accepted");
+    { finished: () => ({ endedUs: 4_500_000, recoveredStartUs: 1_000_000 }) }), "accepted");
   Object.assign(console, { warn: original });
-  assert.deepEqual(recovered, [4], "the producer still receives the recovered start");
+  assert.deepEqual(recovered, [1_000_000], "the producer still receives the recovered start");
   const speech = lines.filter(entry => entry.startsWith("[voice] speech "));
   assert.deepEqual(speech.map(entry => entry.split(" ")[2]), ["handed", "started", "playback"], speech.join("\n"));
   const job_ = (entry: string) => entry.match(/ job=([0-9a-f-]{36})$/u)![1];
   assert.equal(job_(speech[0]!), job_(speech[1]!));
   assert.equal(job_(speech[1]!), job_(speech[2]!));
-  assert.match(speech[2]!, /outcome=finished cause=- handedOff=yes heard=yes sinceStartMs=\d+ /u);
+  assert.match(speech[2]!, /outcome=finished cause=- handedOff=yes heard=yes sinceStartMs=3500 /u,
+    "the interval is the one the receipt records between the recovered start and the end, not the daemon's clock");
 });
 
 test("the stop causes the log can carry are exactly the ones the voice guide lists", () => {
@@ -819,5 +820,20 @@ test("a line handed to the listener is logged at the handoff, before any start o
   assert.equal(speech.length, 1, speech.join("\n"));
   assert.match(speech[0]!, /^\[voice\] speech handed purpose=announcement part=1\/1 voice=\S+ durationMs=\d+ textChars=\d+ nameChars=0 kind=\w+ speaker=session:s-1 call=no job=[0-9a-f-]{36}$/u);
   assert.ok(speech[0]!.endsWith(" job=" + announcement.id));
+});
+
+test("a recovered start that does not precede the end receipt reports the elapsed time as unknown", async t => {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  t.after(() => { console.warn = original; });
+  const { manager, instance, finishSynthesis } = harness(t);
+  const opened = manager.open("announcement", "", null, job("question:unordered-recovery", SPEAKER_VOICE_IDS[0]!))!;
+  await finishSynthesis();
+  assert.ok(manager.audio(opened.id, instance));
+  manager.event(opened.id, instance, "ended", "finished", false, undefined, { finished: () => ({ endedUs: 1_000_000, recoveredStartUs: 2_000_000 }) });
+  Object.assign(console, { warn: original });
+  const playback = lines.find(line => line.startsWith("[voice] speech playback "))!;
+  assert.match(playback, /heard=yes sinceStartMs=- /u, playback);
 });
 

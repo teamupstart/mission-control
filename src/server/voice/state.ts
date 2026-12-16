@@ -352,9 +352,7 @@ export class VoiceStateStore {
   /** When the hold in force began, for the line that says it ended. */
   private holdSince = 0;
   /** The apps the shell last named as holding the microphone, kept only for the lines that say a call ended. */
-  private lastCallApps = "";
-  /** When the shell sampled the names in `lastCallApps`, on its clock; absent when the report carried no sample time. */
-  private lastAppsUs: number | undefined;
+  private holderHistory: { names: string; sampledUs: number | undefined }[] = [];
   /**
    * Where the current call begins on the shell's clock: the sample time of the report that started it, or
    * the daemon's own reading when that report carried none. A holders message sampled before it belongs to
@@ -688,15 +686,23 @@ export class VoiceStateStore {
   }
 
   /**
-   * Remember the last names the shell gave, for the lines that say a call ended. Ordered by when the shell
-   * sampled them, never by when they arrived: a heartbeat delayed behind a newer holders message must not put
-   * the earlier holder back. A report with no sample time has no order to compare and is taken as it comes.
+   * Remember the names the shell gave during this call, for the lines that say it ended. Kept in the order the
+   * shell sampled them, never the order they arrived: a heartbeat delayed behind a newer holders message does
+   * not put the earlier holder back, and a message from the next call that reaches the daemon before this call's
+   * end report is only ever read up to that report's own sample time (`appsLast`). A report with no sample time
+   * has no order to compare and is taken as it comes.
    */
   private noteHolders(apps: readonly string[], sampledUs: number | undefined): void {
     if (!apps.length) return;
-    if (sampledUs !== undefined && this.lastAppsUs !== undefined && sampledUs <= this.lastAppsUs) return;
-    this.lastCallApps = apps.join(",");
-    this.lastAppsUs = sampledUs;
+    const history = this.holderHistory;
+    if (sampledUs === undefined) history.push({ names: apps.join(","), sampledUs });
+    else {
+      if (history.some(entry => entry.sampledUs === sampledUs)) return;
+      let at = history.length;
+      while (at > 0 && history[at - 1]!.sampledUs !== undefined && history[at - 1]!.sampledUs! > sampledUs) at--;
+      history.splice(at, 0, { names: apps.join(","), sampledUs });
+    }
+    if (history.length > 16) history.shift();
   }
 
   /**
@@ -716,9 +722,19 @@ export class VoiceStateStore {
     return report.capabilities["call-detection"]?.available === false ? "last-known:" + names : names;
   }
 
-  /** Who held it last during this call, for the lines that say the call ended. */
+  /**
+   * Who held it last during this call, for the lines that say the call ended: the last holder the shell sampled
+   * at or before the end report's own sample time, so a holder the next call sent early, which reached the daemon
+   * first, never names the call that ended before it. A lapse has no end report, so it reads them all.
+   */
   private appsLast(): string {
-    return this.lastCallApps || "unknown";
+    const ended = this.report?.report;
+    const boundary = ended && !ended.callActive && ended.reportedAtHostUs !== undefined ? ended.reportedAtHostUs : Infinity;
+    for (let at = this.holderHistory.length - 1; at >= 0; at--) {
+      const entry = this.holderHistory[at]!;
+      if (entry.sampledUs === undefined || entry.sampledUs <= boundary) return entry.names;
+    }
+    return "unknown";
   }
 
   private callActive(): boolean {
@@ -1868,8 +1884,7 @@ export class VoiceStateStore {
         // sample time cannot be ordered against a stored holders message, so it forgets that too.
         this.callFloorUs = report.reportedAtHostUs ?? this.hostNowUs();
         if (report.reportedAtHostUs === undefined) this.holderUpdate = null;
-        this.lastCallApps = "";
-        this.lastAppsUs = undefined;
+        this.holderHistory = [];
       }
       if (report.callApps?.length) this.noteHolders(report.callApps, report.reportedAtHostUs);
       if (starting) {
@@ -2271,8 +2286,7 @@ export class VoiceStateStore {
     this.held = undefined;
     this.heldJob = undefined;
     this.holdingCall = false;
-    this.lastCallApps = "";
-    this.lastAppsUs = undefined;
+    this.holderHistory = [];
     this.callFloorUs = undefined;
     this.holderUpdate = null;
     this.pushToTalkSession = undefined;

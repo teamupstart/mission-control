@@ -1159,3 +1159,50 @@ test("a holders message that arrives after a call's report lapsed cannot rewrite
     "and it was sampled before the next call began, so that call does not take it either");
 });
 
+test("a later call's holder that reaches the daemon before an earlier call's delayed end report names only the later call", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  const lifecycle: string[] = [];
+  const queue = voice.callHolds;
+  const started = queue.callStarted.bind(queue);
+  const ended = queue.callEnded.bind(queue);
+  queue.callStarted = () => { lifecycle.push("started"); started(); };
+  queue.callEnded = () => { lifecycle.push("ended"); ended(); };
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs }));
+  const holder = (callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps, reportedAtHostUs }));
+
+  // Call A, with Zoom. The shell samples A ending at base+10000, but that report is delayed.
+  report(true, ["us.zoom.xos"], base);
+  assert.deepEqual(lifecycle, ["started"]);
+  // Call B starts at base+20000 and its holder changes at base+30000: that message wins the race to the daemon,
+  // which still believes call A is on.
+  holder(["com.example.dictation"], base + 30_000);
+  await flush();
+  assert.equal(lifecycle.length, 1, "a holders message changes no hold");
+
+  // A's delayed end report arrives: its lines name A's holder, not B's.
+  report(false, [], base + 10_000);
+  await flush();
+  assert.deepEqual(lifecycle, ["started", "ended"], "the hold ends with call A, as ever");
+  const aEnds = lines.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended"));
+  assert.equal(aEnds.length, 2, lines.join("\n"));
+  assert.ok(aEnds.every(line => line.endsWith(" apps=us.zoom.xos")), "call A's end lines name call A's holder:\n" + aEnds.join("\n"));
+
+  // Then B's start report arrives and takes the early message, since the shell sampled it after B began.
+  report(true, [], base + 20_000);
+  await flush();
+  assert.deepEqual(lifecycle, ["started", "ended", "started"]);
+  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=com.example.dictation"));
+  report(false, [], base + 40_000);
+  await flush();
+  assert.deepEqual(lifecycle, ["started", "ended", "started", "ended"]);
+  const bEnds = lines.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended")).slice(2);
+  assert.equal(bEnds.length, 2, lines.join("\n"));
+  assert.ok(bEnds.every(line => line.endsWith(" apps=com.example.dictation")), "call B's end lines name call B's holder:\n" + bEnds.join("\n"));
+});
+

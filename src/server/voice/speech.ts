@@ -242,6 +242,8 @@ interface Playback {
   cause?: SpeechStopCause;
   /** Monotonic time the listener first reported the line started, for the playback log line. */
   startedAt?: number;
+  /** The interval a recovered start and the end receipt record between them (ms), or null when they do not order. */
+  recoveredMs?: number | null;
   /** The listener plays parts: a line under a longer budget is split into them. */
   partsAllowed?: boolean;
   /** A multi-part job's parts, one sentence each, in order. Absent on a single-part job. */
@@ -1059,6 +1061,9 @@ export class VoiceSpeechManager {
         if (receipt?.recoveredStartUs !== undefined) {
           // The listener did start the line; its start never reached the daemon, only this receipt did.
           this.markStarted(item);
+          // The daemon's clock says nothing about how long it played: only the receipt's two times do.
+          const interval = (receipt.endedUs - receipt.recoveredStartUs) / 1000;
+          item.recoveredMs = interval >= 0 ? interval : null;
           item.announcement?.playbackStarted?.(id, receipt.recoveredStartUs);
         }
         return receipt?.endedUs;
@@ -1203,7 +1208,8 @@ export class VoiceSpeechManager {
     const fields = [
       `purpose=${job.purpose}`, `outcome=${item.dropped ? "dropped" : state}`, `cause=${item.cause ?? "-"}`,
       `handedOff=${item.handoff ? "yes" : "no"}`, `heard=${item.startedAt === undefined ? "no" : "yes"}`,
-      `sinceStartMs=${item.startedAt === undefined ? 0 : Math.max(0, Math.round(at - item.startedAt))}`,
+      `sinceStartMs=${item.recoveredMs !== undefined ? item.recoveredMs === null ? "-" : Math.round(item.recoveredMs)
+        : item.startedAt === undefined ? 0 : Math.max(0, Math.round(at - item.startedAt))}`,
       `durationMs=${job.durationMs === null ? "-" : Math.round(job.durationMs)}`,
       `textChars=${job.text.length}`, `nameChars=${item.callSign?.length ?? 0}`,
       `part=${item.part ?? 1}/${item.parts?.length ?? 1}`, `voice=${job.voice?.id ?? "-"}`,

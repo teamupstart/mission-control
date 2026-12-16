@@ -149,7 +149,7 @@ test("answer some questions, move one to chat, and land in the session's message
   await expect(migrate.getByRole("radio", { name: "Yes" })).not.toBeChecked();
   await expect(submit).toBeDisabled();
   await modal.getByRole("radio", { name: /reviewDrafts\.enabled/ }).check();
-  await migrate.getByRole("textbox", { name: `What to discuss in chat: ${MIGRATE}` }).fill("why would a later PR be safer?");
+  await migrate.getByRole("textbox", { name: `Note to the agent: ${MIGRATE}` }).fill("why would a later PR be safer?");
 
   await expect(submit).toBeEnabled();
   await expect(submit).toHaveText("Submit & chat (1)");
@@ -411,7 +411,7 @@ test("text typed beside Chat about it stays, and goes to the agent as context", 
   const modal = await openReview(dashboard);
   const group = modal.getByRole("group", { name: question });
   const chat = group.getByRole("radio", { name: "Chat about it" });
-  const other = group.getByRole("textbox");
+  const other = group.getByPlaceholder("Other answer, or add context…");
   const submit = modal.getByRole("button", { name: /^Submit/ });
 
   // Typed first, then moved: the move keeps the text.
@@ -428,10 +428,10 @@ test("text typed beside Chat about it stays, and goes to the agent as context", 
   const result = await agentResult(daemon, id);
   expect(result.status).toBe("answered");
   expect(result.response).toMatch(
-    new RegExp(`^Plan decisions submitted:\\n\\n• ${question.replace("?", "\\?")}\\n  → Chat about it\\n  Note: does v2 still read v1 files\\?\\n\\nThe human wants to discuss`),
+    new RegExp(`^Plan decisions submitted:\\n\\n• ${question.replace("?", "\\?")}\\n  → Chat about it\\n  Context: does v2 still read v1 files\\?\\n\\nThe human wants to discuss`),
   );
   expect(result.selections).toEqual([
-    { decisionId: "format", selected: [], other: null, chat: true, note: "does v2 still read v1 files?" },
+    { decisionId: "format", selected: [], other: "does v2 still read v1 files?", chat: true },
   ]);
 });
 

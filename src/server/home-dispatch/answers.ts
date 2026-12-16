@@ -11,9 +11,12 @@ import {
   HOME_DISPATCH_CHAT_FIRST_SENT,
   HOME_DISPATCH_CHAT_FIRST_TEXT,
 } from "@shared/home-dispatch-inbox.ts";
+import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { restoreRequestInputText } from "@shared/request-input.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import type { PlanDecision, PlanDecisionAnswer, ReviewActor, ReviewItem, Task } from "@shared/types.ts";
 import { loadIntentProposal, openDb } from "../db.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { INTENT_PROPOSAL_ACCEPT, INTENT_PROPOSAL_DECISION, isIntentProposalReview } from "@shared/intent.ts";
 import { ResolveReviewSchema } from "@shared/protocol.ts";
 import { resolveIntentProposal } from "../intent/proposals.ts";
@@ -147,7 +150,11 @@ function decisionsSettlement(
   if (body.action === "dismiss_decisions") {
     return { action: "dismiss", response: null, selections: null, approving: true, sent: "Dismissed" };
   }
-  const decisions = review.decisions ?? [];
+  const decisions = restoreRequestInputText(
+    review.kind,
+    review.decisions ?? null,
+    featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
+  ) ?? [];
   const seen = new Set<string>();
   // Each selection travels with the receipt text for it, so sorting keeps them paired.
   const entries: { selection: PlanDecisionAnswer; sent: string }[] = [];

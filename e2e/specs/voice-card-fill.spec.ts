@@ -77,7 +77,7 @@ test("with card fill on, unnamed speech answers the focused question after a str
   const card = dialog.locator(".review").filter({ has: page.getByRole("heading", { name: title }) });
   const hint = card.locator(".vh-foot");
   await expect(hint).toContainText("Say pick A or select A.");
-  await expect(hint).toContainText("Focus the answer field to dictate your answer.");
+  await expect(hint).toContainText("Focus the Other field to dictate your answer.");
   await expect(hint).not.toContainText("Steve");
   await captureCard(card, "card-fill-question-hint");
 
@@ -102,8 +102,8 @@ test("the Other hint leads to direct dictation without selecting an option or st
   const card = (await openInbox(page, id)).locator(".review-input");
   const hint = card.locator(".vh-foot");
   await expect(hint).toContainText("Say Steve, my answer is A B to choose macOS and Linux.");
-  await expect(hint).toContainText("Focus the answer field to dictate your answer.");
-  const other = card.getByRole("textbox", { name: /^Your answer:/ });
+  await expect(hint).toContainText("Focus the Other field to dictate your answer.");
+  const other = card.getByRole("textbox", { name: /Other answer or context/ });
   await other.focus();
   await say(daemon, "Windows on ARM");
   await expect(other).toHaveValue("Windows on ARM");
@@ -152,7 +152,7 @@ test("a named checkbox command stays a message beside a radio question", async (
   await expect(message.getByRole("button", { name: "Send now" })).toBeVisible();
   await expect(dialog.getByRole("radio", { name: /Red/ })).not.toBeChecked();
   await expect(dialog.getByRole("radio", { name: /Blue/ })).not.toBeChecked();
-  await expect(dialog.getByRole("textbox", { name: /^Your answer:/ })).toHaveValue("");
+  await expect(dialog.getByRole("textbox", { name: /Other answer or context/ })).toHaveValue("");
   await captureCard(page, "radio-question-letter-list-message");
   await message.getByRole("button", { name: "Send now" }).click();
   await expect(page.getByText("Held for Steve")).toBeVisible();
@@ -192,7 +192,7 @@ test("spoken select commands fill checkbox questions without dictating into Othe
   const id = (await posted.json()).id as string;
   const dialog = await openInbox(page, id);
   const card = dialog.locator(".review-input");
-  const other = card.getByRole("textbox", { name: /^(?:Your answer|Optional context):/ });
+  const other = card.getByRole("textbox", { name: /Other answer or context/ });
 
   for (const [command, selected, screenshot] of [
     ["select A", ["Build"], ""],

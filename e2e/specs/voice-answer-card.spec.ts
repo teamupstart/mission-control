@@ -51,7 +51,7 @@ test("answer, correct, cancel and submit through a question card or its countdow
   const a = card.getByRole("radio", { name: /SQLite/ });
   const b = card.getByRole("radio", { name: /Postgres/ });
   await expect(card.locator(".vh-foot q")).toHaveText(["Steve, pick A", "Steve, select A"]);
-  await expect(card.locator(".vh-foot")).toContainText("Focus the answer field to dictate your answer.");
+  await expect(card.locator(".vh-foot")).toContainText("Focus the Other field to dictate your answer.");
   const row = page.locator(".inbox-item").filter({ has: card });
   await expectStyle(card.locator(".vh-foot"), hintStyle);
   const sqliteBadge = card.locator("label").filter({ hasText: "SQLite" }).locator(".av-key");
@@ -130,7 +130,7 @@ test("answer, correct, cancel and submit through a question card or its countdow
   const nameless = await runningAgent(page, daemon, "");
   const free = await file(nameless.cwd, "Which benchmark first?");
   await open();
-  const text = page.getByRole("textbox", { name: "Your answer: Which benchmark first?" });
+  const text = page.getByRole("textbox", { name: "Other answer or context: Which benchmark first?" });
   await expect(page.locator(".vh-foot")).toContainText("No spoken name");
   await captureCard(page.locator(".inbox-item").filter({ has: text }), "answer-nameless-hint");
   await say(daemon, "reply, neither yet");
@@ -263,9 +263,7 @@ test("after voice restarts on the same dashboard, choosing a question opens and 
   await expectContentClearsBorder(modal);
   await report;
   const choiceOnly = modal.locator(".review").filter({ hasText: titles[0] });
-  await expect(choiceOnly.locator(".vh-foot")).toHaveText(
-    "Say Steve, pick A or Steve, select A. Focus the answer field to dictate your answer.",
-  );
+  await expect(choiceOnly.locator(".vh-foot")).toHaveText("Say Steve, pick A or Steve, select A.");
   await captureCard(choiceOnly, "answer-choice-only-hint");
   const selected = modal.locator(".review").filter({ hasText: titles[1] });
   await expect(selected).toBeFocused();

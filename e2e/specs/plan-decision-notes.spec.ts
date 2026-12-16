@@ -132,23 +132,18 @@ test("a note typed beside a plan decision reaches the agent and stays in the con
   const id = await ask(daemon, PLAN);
   const form = await openReview(dashboard);
 
-  // Every decision offers one roomy multiline answer/context textarea, including ones that
-  // never asked for "Other".
-  const storeBox = form.getByRole("textbox", { name: "Your answer: Where should the cache live?" });
-  const evictBox = form.getByRole("textbox", { name: "Your answer: How should entries be evicted?" });
-  await expect(storeBox).toBeVisible();
-  await expect(evictBox).toBeVisible();
-  await expect(form.locator("input.decision-other")).toHaveCount(0);
+  // Every decision offers the box, including ones that never asked for "Other".
+  const storeNote = form.getByRole("textbox", { name: "Note to the agent: Where should the cache live?" });
+  const evictNote = form.getByRole("textbox", { name: "Note to the agent: How should entries be evicted?" });
+  await expect(storeNote).toBeVisible();
+  await expect(evictNote).toBeVisible();
+  await expect(form.getByPlaceholder("Other answer, or add context…")).toHaveCount(0);
 
-  // Typing text alone answers the first decision directly, while Submit waits for decision 2.
-  await storeBox.fill("cap it at 200 turns\nand drop it when the session exits");
+  // A note alone does not answer a decision: Submit waits for a selection on each.
+  await storeNote.fill("cap it at 200 turns\nand drop it when the session exits");
   await expect(form.getByRole("button", { name: "Submit" })).toBeDisabled();
 
-  // Picking an option preserves the typed text and switches its role to optional context/note.
   await form.getByRole("radio", { name: /On disk beside the transcript/ }).check();
-  await expect(
-    form.getByRole("textbox", { name: "Optional context: Where should the cache live?" }),
-  ).toHaveValue("cap it at 200 turns\nand drop it when the session exits");
   await form.getByRole("radio", { name: /Least recently used/ }).check();
   await evidence(form, "radio-decisions-with-note-box");
   await form.getByRole("button", { name: "Submit" }).click();
@@ -209,7 +204,7 @@ test("a note typed beside checkbox choices reaches the agent with every selectio
   await form.getByRole("checkbox", { name: /Pi/ }).check();
   await form.getByRole("checkbox", { name: /Claude/ }).check();
   await form
-    .getByRole("textbox", { name: "Optional context: Which harnesses get the cache first?" })
+    .getByRole("textbox", { name: "Note to the agent: Which harnesses get the cache first?" })
     .fill("leave Codex until its parser is fixed");
   await evidence(form, "checkbox-decision-with-note-box");
   await form.getByRole("button", { name: "Submit" }).click();
@@ -227,7 +222,7 @@ test("a note typed beside checkbox choices reaches the agent with every selectio
   ]);
 });
 
-test("an option-carrying question from request_input renders one unified multiline answer box", async ({
+test("an option-carrying question from request_input offers no note box", async ({
   dashboard,
   daemon,
 }) => {
@@ -249,6 +244,5 @@ test("an option-carrying question from request_input renders one unified multili
   });
   const form = await openReview(dashboard);
   await expect(form.getByRole("radio", { name: /eslint/ })).toBeVisible();
-  await expect(form.getByRole("textbox", { name: "Your answer: Which linter should this repo use?" })).toBeVisible();
-  await expect(form.getByRole("textbox")).toHaveCount(1);
+  await expect(form.getByRole("textbox", { name: /Note to the agent/ })).toHaveCount(0);
 });

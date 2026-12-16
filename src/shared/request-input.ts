@@ -60,16 +60,25 @@ export function requestInputReview(ask: RequestInputAsk): RequestInputReview {
 }
 
 /**
- * Every `request_input` decision (which owns `REQUEST_INPUT_DECISION_ID`) and every individual
- * `plan-decisions` decision always permits a direct free-form answer.
+ * Restore direct free-form text answers on eligible reviews.
+ *
+ * Legacy `request_input` cards (single decision with `REQUEST_INPUT_DECISION_ID` and positional
+ * option ids) always restore `allowOther: true`. When the `inbox-direct-answers` preview flag
+ * (`directAnswers`) is enabled, every `request_input` decision owning `REQUEST_INPUT_DECISION_ID`
+ * and every individual `plan-decisions` decision also permits a direct free-form answer.
  *
  * Selection-only confirmations that share `kind: "input"` - such as product-issue publication,
  * Goal amendments, and workflow command confirmations - carry their own decision ids and keep
- * their explicit selection requirement untouched.
+ * their explicit selection requirement untouched in both modes.
  */
-export function restoreRequestInputText(kind: ReviewKind, decisions: PlanDecision[] | null): PlanDecision[] | null {
+export function restoreRequestInputText(
+  kind: ReviewKind,
+  decisions: PlanDecision[] | null,
+  directAnswers = false,
+): PlanDecision[] | null {
   if (!Array.isArray(decisions) || !decisions.length) return decisions;
   if (kind === "plan-decisions") {
+    if (!directAnswers) return decisions;
     let changed = false;
     const next = decisions.map((decision) => {
       if (!decision || decision.allowOther) return decision;
@@ -89,6 +98,12 @@ export function restoreRequestInputText(kind: ReviewKind, decisions: PlanDecisio
     ) {
       return decisions;
     }
+    if (
+      !directAnswers &&
+      !decision.options.every((option, index) => option?.id === requestInputOptionId(index))
+    ) {
+      return decisions;
+    }
     return [{ ...decision, allowOther: true }];
   }
   return decisions;
@@ -105,11 +120,12 @@ export function mergeDecisionText(answer?: { other?: string; note?: string }): s
 }
 
 /**
- * On `plan-decisions`, text typed alongside a selected choice or "Chat about it" travels in
- * `note` (keeping `approvesFinalBundle` valid when approving a bundle with context), while text
- * typed alone answers the decision directly in `other`. Shared by the rendered form and voice
- * submission authorization so both paths always serialize the same payload.
+ * When the `inbox-direct-answers` preview is enabled on `plan-decisions`, text typed alongside a
+ * selected choice or "Chat about it" travels in `note` (keeping `approvesFinalBundle` valid when
+ * approving a bundle with context), while text typed alone answers the decision directly in
+ * `other`. Shared by the rendered form and voice submission authorization so both paths always
+ * serialize the same payload.
  */
-export function preferDecisionNoteWithChoice(kind: ReviewKind): boolean {
-  return kind === "plan-decisions";
+export function preferDecisionNoteWithChoice(kind: ReviewKind, directAnswers = false): boolean {
+  return directAnswers && kind === "plan-decisions";
 }

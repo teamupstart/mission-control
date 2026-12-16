@@ -24,8 +24,9 @@ const plan: ReviewItem = {
   ],
 };
 const draft = readReviewDraft("one");
-const form = (versions = new FormVersions(), current = draft) => versions.read("inbox", inboxFields(plan, "", current.decisions),
-  [{ id: "answer", label: "Submit", enabled: true }]);
+const form = (versions = new FormVersions(), current = draft, directAnswers = true) =>
+  versions.read("inbox", inboxFields(plan, "", current.decisions, directAnswers),
+    [{ id: "answer", label: "Submit", enabled: true }]);
 
 test("a deliberate target or a sole eligible form wins, never the automatic first or next highlight", () => {
   const rows = [{ key: "a" }, { key: "b" }, { key: "c" }];
@@ -154,9 +155,24 @@ test("a manual correction wins over a delayed patch, independent notes apply and
     versions: Object.fromEntries(before.snapshot.fields.map(f => [f.id, f.version])),
     patch: { set: { "choice.db": "b", "other.db": "Keep it", "choice.tools": ["docs"] }, unsure: [] },
   });
-  const applied = applyReviewFields(plan, edited, changes);
+  const applied = applyReviewFields(plan, edited, changes, true);
   assert.deepEqual(applied.decisions.db, { ...edited.decisions.db, other: "Keep it", note: "" });
   assert.deepEqual(applied.decisions.tools, edited.decisions.tools);
+
+  // Preview OFF: plan decisions without allowOther expose only choice + note, and note updates independently.
+  const legacyFields = inboxFields(plan, "", {}, false);
+  assert.deepEqual(
+    legacyFields.map(f => ({ id: f.id, required: f.required })),
+    [
+      { id: "choice.db", required: true },
+      { id: "note.db", required: false },
+      { id: "choice.tools", required: false },
+      { id: "other.tools", required: false },
+      { id: "note.tools", required: false },
+    ],
+  );
+  assert.equal(applyReviewFields(plan, draft, { "note.db": "Legacy note", "other.db": "ignored" }, false).decisions.db?.note, "Legacy note");
+  assert.equal(applyReviewFields(plan, draft, { "note.db": "Legacy note", "other.db": "ignored" }, false).decisions.db?.other, "");
 
   // Selection-only confirmations keep text disabled in both voice fields and draft application,
   // while legacy request_input (`id: "q"`) uses the shared free-form eligibility rule.
@@ -169,11 +185,11 @@ test("a manual correction wins over a delayed patch, independent notes apply and
       options: [{ id: "submit-public-issue", label: "Submit public issue" }],
     }],
   };
-  assert.deepEqual(inboxFields(productConfirm, "", {}).map(f => ({ id: f.id, required: f.required })), [
+  assert.deepEqual(inboxFields(productConfirm, "", {}, true).map(f => ({ id: f.id, required: f.required })), [
     { id: "choice.product-issue-publication", required: true },
   ]);
   assert.deepEqual(
-    applyReviewFields(productConfirm, draft, { "other.product-issue-publication": "not allowed" }).decisions,
+    applyReviewFields(productConfirm, draft, { "other.product-issue-publication": "not allowed" }, true).decisions,
     {},
   );
   const legacyAsk: ReviewItem = {
@@ -186,11 +202,11 @@ test("a manual correction wins over a delayed patch, independent notes apply and
       options: [{ id: "o0", label: "ESLint" }, { id: "o1", label: "Oxlint" }],
     }],
   };
-  assert.deepEqual(inboxFields(legacyAsk, "", {}).map(f => ({ id: f.id, required: f.required })), [
+  assert.deepEqual(inboxFields(legacyAsk, "", {}, true).map(f => ({ id: f.id, required: f.required })), [
     { id: "choice.q", required: false },
     { id: "other.q", required: false },
   ]);
-  assert.equal(applyReviewFields(legacyAsk, draft, { "other.q": "Use Oxlint" }).decisions.q?.other, "Use Oxlint");
+  assert.equal(applyReviewFields(legacyAsk, draft, { "other.q": "Use Oxlint" }, true).decisions.q?.other, "Use Oxlint");
 
   // A manual edit to the unified textarea beats a stale delayed voice patch to that same field.
   const sameFieldVersions = new FormVersions();
@@ -202,22 +218,11 @@ test("a manual correction wins over a delayed patch, independent notes apply and
     patch: { set: { "other.db": "Local disk" }, unsure: [] },
   });
   assert.deepEqual(conflict.changes, {});
-  assert.deepEqual(applyReviewFields(plan, manualText, conflict.changes).decisions.db, manualText.decisions.db);
+  assert.deepEqual(applyReviewFields(plan, manualText, conflict.changes, true).decisions.db, manualText.decisions.db);
 
-  // Unified textarea uses one voice field identity (`other.<id>`): legacy `note.<id>` fields are
-  // rejected by the Inbox target contract and ignored by the draft adapter.
-  assert.equal(
-    voiceForms.accepts(
-      {
-        formId: "inbox",
-        version: 1,
-        fields: [{ id: "note.db", type: "text", label: "Note", required: false, value: "", version: 1 }],
-      },
-      [{ id: "answer", label: "Submit", enabled: true }],
-    ),
-    false,
-  );
-  assert.deepEqual(applyReviewFields(plan, draft, { "note.db": "Legacy note" }).decisions, {});
+  // When Direct decision answers is ON, unified textarea uses one voice field identity (`other.<id>`):
+  // legacy `note.<id>` patches are ignored by the draft adapter.
+  assert.deepEqual(applyReviewFields(plan, draft, { "note.db": "Legacy note" }, true).decisions, {});
 });
 
 test("a slow plan match precedes the five-second, claim-bound single-use token", t => {

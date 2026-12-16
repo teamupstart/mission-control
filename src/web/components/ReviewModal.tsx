@@ -16,6 +16,7 @@ import {
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { VOICE_CARD_FILL_FLAG } from "@shared/voice.ts";
 import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
 import { DiffView } from "./DiffView.tsx";
@@ -221,6 +222,7 @@ export function ReviewCard({
   namesAsker?: boolean;
 }): React.JSX.Element {
   const cardFill = useFeatureFlag(VOICE_CARD_FILL_FLAG);
+  const directAnswers = useFeatureFlag(INBOX_DIRECT_ANSWERS_FLAG_ID);
   // Everything typed or picked lives in the review-draft map, not in this mount, so closing
   // the modal, folding the inbox or reloading the page brings it back on the next open.
   const [draft, updateDraft] = useReviewDraft(review.id);
@@ -249,8 +251,8 @@ export function ReviewCard({
   const foremanTriggerRef = useRef<HTMLButtonElement>(null);
   const decisions = reviewDecisions(review);
   const goalAmendment = review.goalAmendment;
-  const formDecisions = restoreRequestInputText(review.kind, decisions);
-  const preferNoteWithChoice = preferDecisionNoteWithChoice(review.kind);
+  const formDecisions = restoreRequestInputText(review.kind, decisions, directAnswers);
+  const preferNoteWithChoice = preferDecisionNoteWithChoice(review.kind, directAnswers);
   const voiceAnswers = useContext(VoiceAnswersContext);
   const voicePlan = review.kind === "plan-decisions" && !!voiceAnswers && voiceAnswers.planFormsByVoice !== false;
   const drawnQuestion = question && voiceAnswers !== null && !snoozing;
@@ -310,7 +312,7 @@ export function ReviewCard({
   const voiceFill = useVoiceFormAdapter(client, {
     id: "inbox", review: client ? inboxPin(review) : undefined, identity: draft, resumed: false,
     ready: !snoozing && review.status === "pending",
-    fields: () => inboxFields(review, answer, draft.decisions),
+    fields: () => inboxFields(review, answer, draft.decisions, directAnswers),
     actions() {
       const button = card.current?.querySelector<HTMLButtonElement>("button[data-dialog-default]");
       return [{ id: "answer", label: button?.textContent?.trim() || (decisions ? "Submit" : "Send answer"),
@@ -318,7 +320,7 @@ export function ReviewCard({
     },
     apply(changes) {
       if (!busy && !pendingAnswer && visible()) {
-        updateDraft(current => applyReviewFields(review, current, changes));
+        updateDraft(current => applyReviewFields(review, current, changes, directAnswers));
         return [];
       }
       return Object.keys(changes);
@@ -341,7 +343,7 @@ export function ReviewCard({
     async submit(_action, authorize) {
       if (busy || pendingAnswer || !visible() || readReviewDraft(review.id) !== draft) return;
       const selections = formDecisions
-        ? toDecisionAnswers(formDecisions, draft.decisions, { preferNoteWithChoice })
+        ? toDecisionAnswers(formDecisions, draft.decisions, { preferNoteWithChoice, unifiedFreeform: directAnswers })
         : null;
       const response = formDecisions && selections ? formatResponse(formDecisions, selections, decisionLead(review.kind)) : answer.trim();
       const grant = finalBundle && approveFuture && approvesFinalBundle(selections);
@@ -589,6 +591,8 @@ export function ReviewCard({
           busy={busy}
           lead={decisionLead(review.kind)}
           hideQuestions={review.kind === "input"}
+          allowNote={!directAnswers && review.kind === "plan-decisions"}
+          unifiedFreeform={directAnswers}
           // Shared with the voice submission authorization path via `preferDecisionNoteWithChoice`.
           preferNoteWithChoice={preferNoteWithChoice}
           allowChat={!goalAmendment}
@@ -638,49 +642,87 @@ export function ReviewCard({
         />
         </>
       ) : review.kind === "plan-decisions" ? null : review.kind === "input" ? (
-        <div className="review-input-composer">
-          <div className="decision-freeform">
-            <div className="decision-freeform-head">
-              <label className="decision-freeform-label" htmlFor={`answer-${review.id}`}>
-                Your answer
-              </label>
+        directAnswers ? (
+          <div className="review-input-composer">
+            <div className="decision-freeform">
+              <div className="decision-freeform-head">
+                <label className="decision-freeform-label" htmlFor={`answer-${review.id}`}>
+                  Your answer
+                </label>
+              </div>
+              <textarea
+                id={`answer-${review.id}`}
+                className={preview ? "answer-box av-picked" : "answer-box"}
+                data-voice-unsure={voiceFill?.unsure.includes("answer") || undefined}
+                placeholder="Your answer…"
+                value={preview?.text ?? answer}
+                onChange={(e) => { client?.edited("answer"); setAnswer(e.target.value); cancelForManualEdit(); }}
+                rows={4}
+                disabled={busy}
+              />
             </div>
+            {footer ?? (
+              <div className="decisions-actions review-input-actions">
+                {dismissButton}
+                <Tooltip label="Skip answering for now: the agent explains this question in the conversation and waits for you">
+                  <button className="btn btn-chat" disabled={busy} onClick={chatAboutQuestion}>
+                    <ChatGlyph />
+                    {CHAT_ABOUT_IT}
+                  </button>
+                </Tooltip>
+                {laterButton}
+                <Tooltip
+                  label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
+                >
+                  <button
+                    className="btn btn-send"
+                    data-dialog-default
+                    disabled={busy || !answer.trim()}
+                    onClick={() => void resolve("answer", answer.trim())}
+                  >
+                    Send answer
+                  </button>
+                </Tooltip>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="review-actions">
             <textarea
-              id={`answer-${review.id}`}
               className={preview ? "answer-box av-picked" : "answer-box"}
               data-voice-unsure={voiceFill?.unsure.includes("answer") || undefined}
               placeholder="Your answer…"
               value={preview?.text ?? answer}
               onChange={(e) => { client?.edited("answer"); setAnswer(e.target.value); cancelForManualEdit(); }}
-              rows={4}
+              rows={2}
               disabled={busy}
             />
-          </div>
-          {footer ?? (
-            <div className="decisions-actions review-input-actions">
-              {dismissButton}
-              <Tooltip label="Skip answering for now: the agent explains this question in the conversation and waits for you">
-                <button className="btn btn-chat" disabled={busy} onClick={chatAboutQuestion}>
-                  <ChatGlyph />
-                  {CHAT_ABOUT_IT}
-                </button>
-              </Tooltip>
-              {laterButton}
-              <Tooltip
-                label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
-              >
-                <button
-                  className="btn btn-send"
-                  data-dialog-default
-                  disabled={busy || !answer.trim()}
-                  onClick={() => void resolve("answer", answer.trim())}
+            {footer ?? (
+              <>
+                {dismissButton}
+                <Tooltip label="Skip answering for now: the agent explains this question in the conversation and waits for you">
+                  <button className="btn btn-chat" disabled={busy} onClick={chatAboutQuestion}>
+                    <ChatGlyph />
+                    {CHAT_ABOUT_IT}
+                  </button>
+                </Tooltip>
+                {laterButton}
+                <Tooltip
+                  label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
                 >
-                  Send answer
-                </button>
-              </Tooltip>
-            </div>
-          )}
-        </div>
+                  <button
+                    className="btn btn-send"
+                    data-dialog-default
+                    disabled={busy || !answer.trim()}
+                    onClick={() => void resolve("answer", answer.trim())}
+                  >
+                    Send answer
+                  </button>
+                </Tooltip>
+              </>
+            )}
+          </div>
+        )
       ) : (
         <div className="review-actions">
           <input
@@ -713,8 +755,8 @@ export function ReviewCard({
         </div>
       )}
       {/* Practice always teaches its own phrase, even when unnamed card fill is enabled. */}
-      {voiceQuestion && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={decisions?.[0]}
-        mode={speaker?.practice ? "practice" : cardFill ? "unnamed" : "named"} />}
+      {voiceQuestion && !pendingAnswer && !client && <QuestionVoiceHint name={speaker} decision={directAnswers ? formDecisions?.[0] : decisions?.[0]}
+        mode={speaker?.practice ? "practice" : cardFill ? "unnamed" : "named"} directAnswers={directAnswers} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
       {err && (!sessionOnlyConfirmation || sendSessionOnly) && <p className="review-err" role="alert">{err}</p>}
       {sendSessionOnly && <Tooltip label="Send this answer to the session without recording a workflow decision">

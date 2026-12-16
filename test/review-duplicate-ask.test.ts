@@ -124,17 +124,14 @@ test("a restored request_input card and retries from either version all offer a 
   assert.equal(registry.pendingReviews(sessionId).length, 1);
 });
 
-test("a confirmation keeps its selection-only setting while plan decisions always offer a typed answer", () => {
+test("a confirmation and a plan decision keep their own text-field settings", () => {
   const { SESSION, reviews } = harness();
   const confirm = [{ ...DECISIONS[0]!, id: "confirm-publication", allowOther: false }];
   const confirmation = reviews.create(SESSION, "input", "Publish?", "Publish?", confirm);
   const plan = reviews.create(SESSION, "plan-decisions", "Plan", "Plan", DECISIONS);
   const registry = new Registry();
   assert.deepEqual(registry.getReview(confirmation.id)?.decisions, confirm);
-  assert.deepEqual(
-    registry.getReview(plan.id)?.decisions,
-    DECISIONS.map((decision) => ({ ...decision, allowOther: true })),
-  );
+  assert.deepEqual(registry.getReview(plan.id)?.decisions, DECISIONS);
 });
 
 test("answering the one card unblocks the call that retried onto it", async () => {

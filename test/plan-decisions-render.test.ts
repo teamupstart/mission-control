@@ -36,9 +36,9 @@ const decisions: PlanDecision[] = [
   },
 ];
 
-function render(ds: PlanDecision[] = decisions): string {
+function render(ds: PlanDecision[] = decisions, extra: Record<string, unknown> = {}): string {
   return renderToStaticMarkup(
-    createElement(DecisionForm, { decisions: ds, busy: false, onSubmit: () => {} }),
+    createElement(DecisionForm, { decisions: ds, busy: false, onSubmit: () => {}, ...extra }),
   );
 }
 
@@ -67,7 +67,7 @@ test("a recommended option shows the hint and details render", () => {
 });
 
 test("an option's detail is printed once, not repeated in a tooltip", () => {
-  const html = render();
+  const html = render(decisions, { unifiedFreeform: true });
   assert.equal(html.split("one more service to run").length - 1, 1);
   assert.deepEqual(tooltipLabels(html), [
     "Answer every decision above (pick an option) first",
@@ -79,6 +79,7 @@ test("an option's detail is printed once, not repeated in a tooltip", () => {
       decisions,
       busy: false,
       onSubmit: () => {},
+      unifiedFreeform: true,
       answers: { store: { selected: ["redis"], other: "", note: "" } },
     }),
   );
@@ -90,6 +91,7 @@ test("an option's detail is printed once, not repeated in a tooltip", () => {
       decisions,
       busy: false,
       onSubmit: () => {},
+      unifiedFreeform: true,
       answers: { providers: { selected: [], other: "Apple", note: "" } },
     }),
   );
@@ -111,6 +113,7 @@ test("a request_input form keeps the chat tooltip and puts none on its options",
       onSubmit: () => {},
       hideQuestions: true,
       allowChat: true,
+      unifiedFreeform: true,
     }),
   );
   const labels = tooltipLabels(html);
@@ -120,7 +123,7 @@ test("a request_input form keeps the chat tooltip and puts none on its options",
     "selection-only decision form omits 'write an answer' from the disabled Submit tooltip",
   );
   assert.deepEqual(
-    tooltipLabels(render([decisions[0]!])),
+    tooltipLabels(render([decisions[0]!], { unifiedFreeform: true })),
     ["Answer every decision above (pick an option) first"],
   );
   for (const text of ["one more service to run", "Use Redis", "Postgres table"]) {
@@ -128,8 +131,28 @@ test("a request_input form keeps the chat tooltip and puts none on its options",
   }
 });
 
-test("allowOther renders a roomy multiline textarea with clear role and only where enabled", () => {
-  const html = render();
+test("legacy mode (preview off) keeps single-line Other and separate Note box, while preview on renders unified multiline textarea", () => {
+  const legacyHtml = render(decisions, { allowNote: true, unifiedFreeform: false });
+  assert.equal(legacyHtml.match(/<input[^>]*class="decision-other"/g)?.length, 1);
+  assert.equal(legacyHtml.match(/<textarea[^>]*class="decision-note"/g)?.length, 2);
+  assert.equal(legacyHtml.includes("decision-freeform"), false);
+  // In legacy mode, typing only into Note does not satisfy a decision without a pick.
+  assert.deepEqual(
+    toDecisionAnswers(
+      decisions,
+      {
+        store: { selected: [], other: "", note: "Just a note" },
+        providers: { selected: ["google"], other: "", note: "" },
+      },
+      { preferNoteWithChoice: false, unifiedFreeform: false },
+    ),
+    [
+      { decisionId: "store", selected: [], other: null, note: "Just a note" },
+      { decisionId: "providers", selected: ["google"], other: null },
+    ],
+  );
+
+  const html = render(decisions, { unifiedFreeform: true });
   // Exactly one multiline textarea: the providers decision, not the store decision.
   assert.equal(html.match(/<textarea[^>]*class="decision-other"/g)?.length, 1);
   assert.match(html, /rows="3"/);
@@ -147,6 +170,7 @@ test("unified textarea updates its role label, badge, Clear choice button, and S
       decisions: both,
       busy: false,
       onSubmit: () => {},
+      unifiedFreeform: true,
       preferNoteWithChoice: true,
       allowChat: true,
       answers: {
@@ -172,7 +196,7 @@ test("unified textarea updates its role label, badge, Clear choice button, and S
         store: { selected: [], other: "  SQLite behind an interface  ", note: "" },
         providers: { selected: ["google", "github"], other: "  roll out Google first  ", note: "" },
       },
-      { preferNoteWithChoice: true },
+      { preferNoteWithChoice: true, unifiedFreeform: true },
     ),
     [
       { decisionId: "store", selected: [], other: "SQLite behind an interface" },
@@ -181,14 +205,15 @@ test("unified textarea updates its role label, badge, Clear choice button, and S
   );
 });
 
-test("restoreRequestInputText enables free-form answers on request_input and plan-decisions while keeping selection-only confirmations untouched", () => {
-  const restoredPlan = restoreRequestInputText("plan-decisions", [
-    { ...decisions[0]!, allowOther: false },
-    decisions[1]!,
-  ]);
+test("restoreRequestInputText gates plan-decisions direct answers on the preview flag while keeping selection-only confirmations untouched", () => {
+  const planDecisions = [{ ...decisions[0]!, allowOther: false }, decisions[1]!];
+  // Preview OFF: plan decisions keep their own allowOther setting.
+  assert.equal(restoreRequestInputText("plan-decisions", planDecisions, false)?.[0]?.allowOther, false);
+  // Preview ON: every plan decision enables direct free-form answers.
+  const restoredPlan = restoreRequestInputText("plan-decisions", planDecisions, true);
   assert.equal(restoredPlan?.every((d) => d.allowOther === true), true);
 
-  const restoredInput = restoreRequestInputText("input", [{ ...decisions[0]!, id: "q", allowOther: false }]);
+  const restoredInput = restoreRequestInputText("input", [{ ...decisions[0]!, id: "q", allowOther: false }], true);
   assert.equal(restoredInput?.[0]?.allowOther, true);
 
   const productIssue: PlanDecision = {
@@ -196,14 +221,14 @@ test("restoreRequestInputText enables free-form answers on request_input and pla
     question: "Publish this public issue?",
     options: [{ id: "submit-public-issue", label: "Submit public issue" }],
   };
-  assert.equal(restoreRequestInputText("input", [productIssue])?.[0]?.allowOther, undefined);
+  assert.equal(restoreRequestInputText("input", [productIssue], true)?.[0]?.allowOther, undefined);
 
   const goalDecision: PlanDecision = {
     id: GOAL_AMENDMENT_DECISION,
     question: "Use the proposed Goal?",
     options: [{ id: "confirm", label: "Confirm amendment" }, { id: "decline", label: "Keep current Goal" }],
   };
-  assert.equal(restoreRequestInputText("input", [goalDecision])?.[0]?.allowOther, undefined);
+  assert.equal(restoreRequestInputText("input", [goalDecision], true)?.[0]?.allowOther, undefined);
 });
 
 test("Submit starts disabled so the agent can't unblock on an empty form", () => {
@@ -309,18 +334,20 @@ test("practice mode always omits the name and teaches option B only when availab
 
 test("questions keep fixed commands alongside direct dictation guidance only when Other is available", async () => {
   const { QuestionVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
-  const hint = (decision: PlanDecision, mode: "named" | "unnamed", name?: string) =>
-    renderToStaticMarkup(createElement(QuestionVoiceHint, { name, mode, decision }));
+  const hint = (decision: PlanDecision, mode: "named" | "unnamed", name?: string, directAnswers = false) =>
+    renderToStaticMarkup(createElement(QuestionVoiceHint, { name, mode, decision, directAnswers }));
   const checkbox = decisions[1]!;
   const radio = { ...checkbox, multiSelect: false };
   assert.match(hint(radio, "unnamed", "Steve"), /Say <q>pick A<\/q> or <q>select A<\/q>/);
-  assert.match(hint(radio, "unnamed", "Steve"), /A call sign starts a message\. Focus the answer field to dictate your answer\./);
+  assert.match(hint(radio, "unnamed", "Steve"), /A call sign starts a message\. Focus the Other field to dictate your answer\./);
+  assert.match(hint(radio, "unnamed", "Steve", true), /A call sign starts a message\. Focus the answer field to dictate your answer\./);
   assert.doesNotMatch(hint(radio, "unnamed", "Steve"), /Steve|own words|A B/);
   assert.match(hint(checkbox, "unnamed"), /<q>A B<\/q> to choose Google and GitHub/);
   assert.match(hint(checkbox, "named", "Steve"), /<q>Steve, my answer is A B<\/q>/);
   assert.match(hint(checkbox, "named"), /<q>reply, A B<\/q>/);
   for (const mode of ["named", "unnamed"] as const) {
-    assert.match(hint(checkbox, mode), /Focus the answer field to dictate your answer\./);
+    assert.match(hint(checkbox, mode), /Focus the Other field to dictate your answer\./);
+    assert.match(hint(checkbox, mode, undefined, true), /Focus the answer field to dictate your answer\./);
     assert.doesNotMatch(hint({ ...checkbox, allowOther: false }, mode), /dictate your answer/);
   }
   const one = { ...checkbox, options: checkbox.options.slice(0, 1) };

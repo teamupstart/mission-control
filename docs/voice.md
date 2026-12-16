@@ -4402,8 +4402,11 @@ cards without shrinking the confirmation scroll area below a reachable control r
 transcript moves beside the confirmation stack in that bottom gutter (compacting confirmation
 cards in narrow windows when needed), and the dialog reserves bottom clearance for both
 surfaces so Inbox actions, confirmation Cancel and Send now buttons, and transcript text stay
-clear and reachable by pointer and keyboard. The floating pill and the tray popover are
-separate desktop windows above the dashboard and do not move the transcript.
+clear and reachable by pointer and keyboard. If confirmation cards remain pending after live
+transcription ends (or appear while no transcript is active), the dialog keeps reserving bottom
+clearance and caps the confirmation stack within that gutter until the cards close. The floating
+pill and the tray popover are separate desktop windows above the dashboard and do not move the
+transcript.
 
 #### First-preview hold (preview)
 

@@ -6,8 +6,13 @@ import type { ReviewDraft } from "./review-drafts.ts";
 
 /** Apply validated field changes independently. Chat and future approval are
  * operator controls. Neither is part of the model's field set. */
-export function applyReviewFields(review: ReviewItem, draft: ReviewDraft, changes: Record<string, VoiceFormValue>) {
-  const normalized = restoreRequestInputText(review.kind, review.decisions ?? null);
+export function applyReviewFields(
+  review: ReviewItem,
+  draft: ReviewDraft,
+  changes: Record<string, VoiceFormValue>,
+  directAnswers = false,
+) {
+  const normalized = restoreRequestInputText(review.kind, review.decisions ?? null, directAnswers);
   if (!normalized?.length) {
     return changes.answer === undefined ? draft : { ...draft, answer: String(changes.answer ?? "") };
   }
@@ -18,7 +23,8 @@ export function applyReviewFields(review: ReviewItem, draft: ReviewDraft, change
     const allowsText = Boolean(d.allowOther);
     const pick = changes[decisionField(d)];
     const other = allowsText ? changes[decisionField(d, "other")] : undefined;
-    if (pick === undefined && other === undefined) continue;
+    const note = !directAnswers && review.kind === "plan-decisions" ? changes[decisionField(d, "note")] : undefined;
+    if (pick === undefined && other === undefined && note === undefined) continue;
     const next = old ? { ...old } : { selected: [] as string[], other: "", note: "", voice: false };
     if (pick !== undefined) {
       const ids = Array.isArray(pick) ? pick : pick === null ? [] : [pick];
@@ -29,8 +35,9 @@ export function applyReviewFields(review: ReviewItem, draft: ReviewDraft, change
     }
     if (other !== undefined) {
       next.other = String(other ?? "");
-      next.note = "";
+      if (directAnswers) next.note = "";
     }
+    if (note !== undefined) next.note = String(note ?? "");
     decisions[d.id] = next;
   }
   return { ...draft, decisions };

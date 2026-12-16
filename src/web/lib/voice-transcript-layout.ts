@@ -9,6 +9,49 @@ export const TOAST_STACK_MIN_VISIBLE = 56;
 const TRANSCRIPT_MIN_BESIDE_WIDTH = 120;
 const DIALOG_DEFAULT_TOP_INSET = 48;
 const DIALOG_MIN_TOP_INSET = 8;
+/** Default bottom-gutter edge margin when only the voice confirmation stack is active inside a dialog. */
+const DIALOG_DEFAULT_EDGE = 12;
+
+function computeDialogGutter(
+  view: TranscriptLayoutView,
+  transcriptHost: HTMLElement | null,
+  edge: number,
+  minContentHeight: number,
+) {
+  const hostedInDialog = transcriptHost !== null;
+  const dialogMinHeight = transcriptHost
+    ? Math.max(0, parseFloat(view.getComputedStyle(transcriptHost).getPropertyValue("--vt-dialog-min-height")) || 0)
+    : 0;
+  const minGutter = minContentHeight + 2 * edge;
+  const nextTopInset = hostedInDialog
+    ? Math.max(
+      DIALOG_MIN_TOP_INSET,
+      Math.min(DIALOG_DEFAULT_TOP_INSET, view.innerHeight - dialogMinHeight - minGutter),
+    )
+    : DIALOG_DEFAULT_TOP_INSET;
+  const maxGutterForDialog = Math.max(minGutter, view.innerHeight - nextTopInset - dialogMinHeight);
+  const gutterBudget = Math.max(
+    minGutter,
+    Math.min(Math.floor(view.innerHeight * 0.44), maxGutterForDialog),
+  );
+  return {
+    nextTopInset,
+    gutterBudget,
+    gutterTop: view.innerHeight - gutterBudget,
+  };
+}
+
+function visibleVoiceCards(stack: HTMLElement): DOMRect[] {
+  return [...stack.querySelectorAll(".voice-card:not([hidden])")].map((card) => card.getBoundingClientRect());
+}
+
+export interface VoiceStackDialogLayoutOptions {
+  stack: HTMLElement;
+  transcriptHost: HTMLElement;
+  view?: TranscriptLayoutView;
+  ResizeObserverCtor?: typeof ResizeObserver;
+  MutationObserverCtor?: typeof MutationObserver;
+}
 
 export interface TranscriptLayoutView {
   innerWidth: number;
@@ -114,23 +157,13 @@ export function bindTranscriptLayout({
     const edge = hostedInDialog
       ? Math.max(0, parseFloat(view.getComputedStyle(element).getPropertyValue("--vt-dialog-edge")) || 0)
       : 0;
-    const dialogMinHeight = transcriptHost
-      ? Math.max(0, parseFloat(view.getComputedStyle(transcriptHost).getPropertyValue("--vt-dialog-min-height")) || 0)
-      : 0;
     const minTranscriptHeight = hostedInDialog ? DIALOG_TRANSCRIPT_MIN_HEIGHT : TRANSCRIPT_MIN_HEIGHT;
-    const minGutter = minTranscriptHeight + 2 * edge;
-    const nextTopInset = hostedInDialog
-      ? Math.max(
-        DIALOG_MIN_TOP_INSET,
-        Math.min(DIALOG_DEFAULT_TOP_INSET, view.innerHeight - dialogMinHeight - minGutter),
-      )
-      : DIALOG_DEFAULT_TOP_INSET;
-    const maxGutterForDialog = Math.max(minGutter, view.innerHeight - nextTopInset - dialogMinHeight);
-    const gutterBudget = Math.max(
-      minGutter,
-      Math.min(Math.floor(view.innerHeight * 0.44), maxGutterForDialog),
+    const { nextTopInset, gutterBudget, gutterTop } = computeDialogGutter(
+      view,
+      transcriptHost,
+      edge,
+      minTranscriptHeight,
     );
-    const gutterTop = view.innerHeight - gutterBudget;
     const ceilingTop = hostedInDialog
       ? Math.max(2 * TRANSCRIPT_TOAST_GAP, gutterTop + edge)
       : 2 * TRANSCRIPT_TOAST_GAP;
@@ -139,9 +172,7 @@ export function bindTranscriptLayout({
     // collision detection uses `overlappingCards`, while stack sizing and dialog clearance use
     // `allCards` so wider cards or non-overlapping stacks can never intrude into the transcript
     // or the hosting dialog.
-    const allCards = stack
-      ? [...stack.querySelectorAll(".voice-card")].map((card) => card.getBoundingClientRect())
-      : [];
+    const allCards = stack ? visibleVoiceCards(stack) : [];
     const overlappingCards = allCards.filter((box) => box.right > own.left && box.left < own.right);
 
     let wanted = 0;
@@ -318,5 +349,140 @@ export function bindTranscriptLayout({
     element.style.removeProperty("--vt-inbox-max-height");
     backdrop?.style.removeProperty("--vt-inbox-top-inset");
     backdrop?.style.removeProperty("--vt-inbox-clearance");
+  };
+}
+
+/**
+ * Reserve bottom-gutter clearance and cap the confirmation stack height when voice cards are
+ * portaled into an open Inbox or Review dialog (`Overlay` with `showVoiceTranscript`) with NO
+ * live transcript mounted (for example after speech ends while a countdown is still pending).
+ *
+ * Yields whenever a `.voice-transcript` is present in `transcriptHost`, because
+ * `bindTranscriptLayout` owns the joint transcript + confirmation gutter budget while active.
+ */
+export function bindVoiceStackDialogLayout({
+  stack,
+  transcriptHost,
+  view: injectedView,
+  ResizeObserverCtor = ResizeObserver,
+  MutationObserverCtor = MutationObserver,
+}: VoiceStackDialogLayoutOptions): () => void {
+  const view = injectedView ?? stack.ownerDocument.defaultView!;
+  const backdrop = transcriptHost.parentElement;
+  let disposed = false;
+  let ownsClearance = false;
+  let dialogTopInset: number | null = null;
+  let dialogClearance: number | null = null;
+  let stackCap: number | null = null;
+  let scheduled = 0;
+
+  const cancelScheduled = () => {
+    if (!scheduled) return;
+    view.cancelAnimationFrame(scheduled);
+    scheduled = 0;
+  };
+
+  const clearOwned = () => {
+    if (!ownsClearance) return;
+    ownsClearance = false;
+    dialogTopInset = null;
+    dialogClearance = null;
+    stackCap = null;
+    if (!transcriptHost.querySelector(".voice-transcript")) {
+      stack.style.removeProperty("--voice-stack-max");
+      backdrop?.style.removeProperty("--vt-inbox-top-inset");
+      backdrop?.style.removeProperty("--vt-inbox-clearance");
+    }
+  };
+
+  const place = () => {
+    if (disposed) return;
+    cancelScheduled();
+    if (transcriptHost.querySelector(".voice-transcript")) {
+      // Joint layout is owned by `bindTranscriptLayout` while live transcription is mounted.
+      ownsClearance = false;
+      dialogTopInset = null;
+      dialogClearance = null;
+      stackCap = null;
+      return;
+    }
+
+    const cards = visibleVoiceCards(stack);
+    if (!cards.length) {
+      clearOwned();
+      return;
+    }
+
+    const { nextTopInset, gutterBudget, gutterTop } = computeDialogGutter(
+      view,
+      transcriptHost,
+      DIALOG_DEFAULT_EDGE,
+      DIALOG_TRANSCRIPT_MIN_HEIGHT,
+    );
+    const area = stack.getBoundingClientRect();
+    const style = view.getComputedStyle(stack);
+    const paddingTop = parseFloat(style.paddingTop) || 0;
+    const paddingBottom = parseFloat(style.paddingBottom) || 0;
+    const inset = paddingTop + paddingBottom;
+    const cardsBottom = area.bottom - paddingBottom;
+    const naturalTop = cardsBottom - (stack.scrollHeight - inset);
+    const naturalStackClearance = Math.ceil(Math.max(0, view.innerHeight - (naturalTop - paddingTop)));
+    const gutterStackCap = Math.max(0, Math.floor(area.bottom - gutterTop));
+
+    let nextStackCap: number | null = null;
+    let nextClearance: number;
+    if (naturalStackClearance > gutterStackCap) {
+      nextStackCap = gutterStackCap;
+      nextClearance = Math.min(gutterBudget, Math.ceil(Math.max(0, view.innerHeight - (area.bottom - gutterStackCap))));
+    } else {
+      nextClearance = Math.min(gutterBudget, naturalStackClearance);
+    }
+
+    ownsClearance = true;
+    if (nextStackCap !== stackCap) {
+      stackCap = nextStackCap;
+      if (stackCap === null) stack.style.removeProperty("--voice-stack-max");
+      else stack.style.setProperty("--voice-stack-max", stackCap + "px");
+    }
+    if (backdrop && nextTopInset !== dialogTopInset) {
+      dialogTopInset = nextTopInset;
+      backdrop.style.setProperty("--vt-inbox-top-inset", dialogTopInset + "px");
+    }
+    if (backdrop && nextClearance !== dialogClearance) {
+      dialogClearance = nextClearance;
+      backdrop.style.setProperty("--vt-inbox-clearance", dialogClearance + "px");
+    }
+  };
+
+  const runScheduled = () => {
+    scheduled = 0;
+    if (disposed) return;
+    place();
+  };
+
+  const schedule = () => {
+    if (disposed || scheduled) return;
+    scheduled = view.requestAnimationFrame(runScheduled);
+  };
+
+  const observer = new ResizeObserverCtor(place);
+  observer.observe(stack);
+  // React immediately when `.voice-transcript` mounts/unmounts inside `transcriptHost` so there
+  // is no frame where pending confirmation cards overlap dialog controls after speech ends.
+  const hostMutations = new MutationObserverCtor(place);
+  hostMutations.observe(transcriptHost, { childList: true });
+  const stackMutations = new MutationObserverCtor(schedule);
+  stackMutations.observe(stack, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  view.addEventListener("resize", place);
+  place();
+
+  return () => {
+    disposed = true;
+    cancelScheduled();
+    hostMutations.disconnect();
+    stackMutations.disconnect();
+    observer.disconnect();
+    view.removeEventListener("resize", place);
+    clearOwned();
   };
 }

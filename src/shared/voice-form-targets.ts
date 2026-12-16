@@ -76,7 +76,7 @@ export const inboxForm = {
   acceptsAction: (action: VoiceFormAction) => !action.operation &&
     (action.label === "Send answer" || /^Submit(?: & chat \(\d+\))?$/.test(action.label)),
   acceptsFields: fields => fields.every(f => f.type === "text"
-    ? f.id === "answer" || f.id.startsWith("other.") : f.id.startsWith("choice.")),
+    ? f.id === "answer" || /^(other|note)\./.test(f.id) : f.id.startsWith("choice.")),
   fieldsReady: inboxFieldsReady,
   acceptsClaimBinding: binding => InboxClaim.safeParse(binding).success,
 } as const satisfies Target;

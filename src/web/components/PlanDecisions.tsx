@@ -46,8 +46,9 @@ export function decisionChoiceKey(decisionId: string, optionId: string): string 
 export function toDecisionAnswers(
   decisions: PlanDecision[],
   answers: Answers,
-  options: { preferNoteWithChoice?: boolean } = {},
+  options: { preferNoteWithChoice?: boolean; unifiedFreeform?: boolean } = {},
 ): PlanDecisionAnswer[] {
+  const unified = options.unifiedFreeform ?? options.preferNoteWithChoice ?? false;
   return decisions.map((d) => {
     const a = answers[d.id];
     const rawOther = a?.other?.trim() ?? "";
@@ -75,7 +76,7 @@ export function toDecisionAnswers(
         note: rawOther,
       };
     }
-    if (selected.length === 0 && d.allowOther) {
+    if (selected.length === 0 && d.allowOther && unified) {
       const direct = mergeDecisionText({ other: rawOther, note: rawNote });
       return {
         decisionId: d.id,
@@ -179,11 +180,21 @@ export function DecisionForm({
    */
   namePrefix = "d",
   /**
-   * When true (`plan-decisions`), text typed alongside a selected option or "Chat about it"
-   * is emitted in `note` (keeping `approvesFinalBundle` valid when approving with a note),
-   * while text typed alone with no choice selected is emitted in `other` as a direct answer.
+   * When true (`plan-decisions` with the Direct decision answers preview on), text typed alongside
+   * a selected option or "Chat about it" is emitted in `note` (keeping `approvesFinalBundle` valid
+   * when approving with a note), while text typed alone with no choice selected is emitted in
+   * `other` as a direct answer.
    */
   preferNoteWithChoice = false,
+  /**
+   * Render the legacy separate optional note textarea beneath each decision when the Direct
+   * decision answers preview is off.
+   */
+  allowNote = false,
+  /**
+   * Render the unified multiline direct answer / context textarea (preview `inbox-direct-answers`).
+   */
+  unifiedFreeform = false,
   /**
    * Offer "Chat about it" on every question, plus "Chat about all" when there are several.
    *
@@ -211,6 +222,8 @@ export function DecisionForm({
   hideQuestions?: boolean;
   namePrefix?: string;
   preferNoteWithChoice?: boolean;
+  allowNote?: boolean;
+  unifiedFreeform?: boolean;
   allowChat?: boolean;
   /**
    * Exact decision-option keys Foreman's prose names.
@@ -305,9 +318,15 @@ export function DecisionForm({
     editDecision(id, true, cur => ({ ...cur, other: text, note: "" }));
   }
 
+  function setLegacyText(id: string, field: "other" | "note", text: string): void {
+    if (onEdit) onEdit(decisionField(decisions.find(d => d.id === id)!, field));
+    editDecision(id, field === "other", cur => ({ ...cur, [field]: text }));
+  }
+
+  const answerOptions = { preferNoteWithChoice, unifiedFreeform };
   // Built once per render and used for both the completeness test and the submit, so the
   // button's enabled state is decided over exactly the payload it would send.
-  const payload = toDecisionAnswers(decisions, answers, { preferNoteWithChoice });
+  const payload = toDecisionAnswers(decisions, answers, answerOptions);
   const complete = decisions.length > 0 && decisions.every((d, i) => isAnswered(d, payload[i]));
   const formRef = useRef<HTMLDivElement>(null);
   const textareaRefs = useRef(new Map<string, HTMLTextAreaElement>());
@@ -325,7 +344,7 @@ export function DecisionForm({
       if (!request && card.hasAttribute("data-voice-form")) return;
       if (busy) return;
       // A fill event can update the parked draft just before this event, between renders.
-      const current = toDecisionAnswers(decisions, readReviewDraft(reviewId).decisions, { preferNoteWithChoice });
+      const current = toDecisionAnswers(decisions, readReviewDraft(reviewId).decisions, answerOptions);
       const firstMissing = decisions.findIndex((d, i) => !isAnswered(d, current[i]));
       if (firstMissing < 0 && decisions.length) {
         const work = onSubmit(formatResponse(decisions, current, lead), current, id, request?.claim);
@@ -346,7 +365,7 @@ export function DecisionForm({
     const all = toDecisionAnswers(
       decisions,
       Object.fromEntries(decisions.map((d) => [d.id, { ...get(d.id), chat: true }])),
-      { preferNoteWithChoice },
+      answerOptions,
     );
     onSubmit(formatResponse(decisions, all, lead), all);
   }
@@ -363,7 +382,9 @@ export function DecisionForm({
     : completionWays.length === 2
       ? `${completionWays[0]} or ${completionWays[1]}`
       : `${completionWays.slice(0, -1).join(", ")}, or ${completionWays[completionWays.length - 1]}`;
-  const incompleteSubmitTip = `Answer every decision above (${completionWaysText}) first`;
+  const incompleteSubmitTip = unifiedFreeform
+    ? `Answer every decision above (${completionWaysText}) first`
+    : `Answer every decision above${allowChat ? ", or move it to chat," : ""} first`;
 
   return (
     <div className="decisions" ref={formRef}>
@@ -372,7 +393,7 @@ export function DecisionForm({
           key={d.id}
           className={planAddress && marked && position === missing ? "decision pd-missing" : "decision"}
           aria-label={hideQuestions ? d.question : undefined}
-          data-voice-unsure={unsure?.some(id => id === decisionField(d) || id === decisionField(d, "other")) || undefined}
+          data-voice-unsure={unsure?.some(id => id === decisionField(d) || id === decisionField(d, "other") || (!unifiedFreeform && id === decisionField(d, "note"))) || undefined}
         >
           {!hideQuestions && (
             <legend className="decision-q">
@@ -444,57 +465,83 @@ export function DecisionForm({
             belongs with the others, and the unified multiline textarea below answers directly
             on its own when nothing is picked or qualifies whichever choice is picked.
           */}
-          {d.allowOther && (() => {
-            const cur = get(d.id);
-            const text = decisionText(cur);
-            const hasText = Boolean(text.trim());
-            const pickedCount = cur.selected.length;
-            const role: FreeformRole = cur.chat === true ? "chat" : pickedCount > 0 ? "context" : "direct";
-            const hasChoice = role !== "direct";
-            const answeringDirectly = role === "direct" && hasText;
-            const boxId = `${namePrefix}-${position}-answer`;
-            const hintId = `${namePrefix}-${position}-hint`;
-            const presentation = freeformPresentation(role, pickedCount, hasText);
-            return (
-              <div className="decision-freeform">
-                <div className="decision-freeform-head">
-                  <label className="decision-freeform-label" htmlFor={boxId}>
-                    <span>{presentation.label}</span>
-                    <span className={`decision-freeform-role${presentation.roleClass}`}>{presentation.badge}</span>
-                  </label>
-                  {hasChoice && (
-                    <Tooltip label="Clear your selection while keeping any text you typed">
-                      <button
-                        type="button"
-                        className="decision-freeform-clear"
-                        aria-label={`${pickedCount > 1 ? "Clear choices" : "Clear choice"} for ${d.question}`}
-                        disabled={busy}
-                        onClick={() => clearChoice(d.id)}
-                      >
-                        {pickedCount > 1 ? "Clear choices" : "Clear choice"}
-                      </button>
-                    </Tooltip>
-                  )}
+          {unifiedFreeform ? (
+            d.allowOther && (() => {
+              const cur = get(d.id);
+              const text = decisionText(cur);
+              const hasText = Boolean(text.trim());
+              const pickedCount = cur.selected.length;
+              const role: FreeformRole = cur.chat === true ? "chat" : pickedCount > 0 ? "context" : "direct";
+              const hasChoice = role !== "direct";
+              const answeringDirectly = role === "direct" && hasText;
+              const boxId = `${namePrefix}-${position}-answer`;
+              const hintId = `${namePrefix}-${position}-hint`;
+              const presentation = freeformPresentation(role, pickedCount, hasText);
+              return (
+                <div className="decision-freeform">
+                  <div className="decision-freeform-head">
+                    <label className="decision-freeform-label" htmlFor={boxId}>
+                      <span>{presentation.label}</span>
+                      <span className={`decision-freeform-role${presentation.roleClass}`}>{presentation.badge}</span>
+                    </label>
+                    {hasChoice && (
+                      <Tooltip label="Clear your selection while keeping any text you typed">
+                        <button
+                          type="button"
+                          className="decision-freeform-clear"
+                          aria-label={`${pickedCount > 1 ? "Clear choices" : "Clear choice"} for ${d.question}`}
+                          disabled={busy}
+                          onClick={() => clearChoice(d.id)}
+                        >
+                          {pickedCount > 1 ? "Clear choices" : "Clear choice"}
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
+                  <textarea
+                    ref={(el) => {
+                      if (el) textareaRefs.current.set(d.id, el);
+                      else textareaRefs.current.delete(d.id);
+                    }}
+                    id={boxId}
+                    className={`decision-other${answeringDirectly ? " is-answering" : ""}${voicePending ? (text ? " av-picked" : " av-dim") : ""}`}
+                    aria-label={`${presentation.label}: ${d.question}`}
+                    aria-describedby={hintId}
+                    placeholder={presentation.placeholder}
+                    rows={3}
+                    value={text}
+                    onChange={(e) => setText(d.id, e.target.value)}
+                    disabled={busy}
+                  />
+                  <p className="decision-freeform-hint" id={hintId}>{presentation.hint}</p>
                 </div>
-                <textarea
-                  ref={(el) => {
-                    if (el) textareaRefs.current.set(d.id, el);
-                    else textareaRefs.current.delete(d.id);
-                  }}
-                  id={boxId}
-                  className={`decision-other${answeringDirectly ? " is-answering" : ""}${voicePending ? (text ? " av-picked" : " av-dim") : ""}`}
-                  aria-label={`${presentation.label}: ${d.question}`}
-                  aria-describedby={hintId}
-                  placeholder={presentation.placeholder}
-                  rows={3}
-                  value={text}
-                  onChange={(e) => setText(d.id, e.target.value)}
+              );
+            })()
+          ) : (
+            <>
+              {d.allowOther && (
+                <input
+                  className={voicePending ? (get(d.id).other ? "decision-other av-picked" : "decision-other av-dim") : "decision-other"}
+                  aria-label={`Other answer or context: ${d.question}`}
+                  placeholder="Other answer, or add context…"
+                  value={get(d.id).other}
+                  onChange={(e) => setLegacyText(d.id, "other", e.target.value)}
                   disabled={busy}
                 />
-                <p className="decision-freeform-hint" id={hintId}>{presentation.hint}</p>
-              </div>
-            );
-          })()}
+              )}
+              {allowNote && (
+                <textarea
+                  className="decision-note"
+                  aria-label={`Note to the agent: ${d.question}`}
+                  placeholder="Optional note to the agent…"
+                  rows={3}
+                  value={get(d.id).note}
+                  onChange={(e) => setLegacyText(d.id, "note", e.target.value)}
+                  disabled={busy}
+                />
+              )}
+            </>
+          )}
           {planAddress && marked && position === missing && <p className="pd-miss" role="alert"><VoiceIcon name="warn" />Not sent. The {spokenOrdinal(position + 1)} one has no answer yet.</p>}
         </fieldset>
       ))}

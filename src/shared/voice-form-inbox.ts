@@ -32,7 +32,7 @@ export function inboxDigest(response: string | null, selections: PlanDecisionAns
 
 // Decision IDs are arbitrary strings. Keep simple IDs readable and encode the rest
 // deterministically in the provider's restricted field namespace.
-export function decisionField(d: PlanDecision, part: "choice" | "other" = "choice") {
+export function decisionField(d: PlanDecision, part: "choice" | "other" | "note" = "choice") {
   return part + "." + (/^[a-z0-9_-]{1,54}$/.test(d.id) ? d.id : "id." + sha256Hex(d.id).slice(0, 48));
 }
 
@@ -41,23 +41,33 @@ const label = (text: string) => text.trim().slice(0, 200).trimEnd();
 
 export function inboxFields(review: ReviewItem, answer: string, answers: Record<string, {
   selected: string[]; other: string; note: string; chat?: boolean;
-}>): Projection[] {
-  const decisions = restoreRequestInputText(review.kind, review.decisions ?? null);
+}>, directAnswers = false): Projection[] {
+  const decisions = restoreRequestInputText(review.kind, review.decisions ?? null, directAnswers);
   if (!decisions?.length) return [{ id: "answer", type: "text", label: label(review.body || review.title), required: true, value: answer }];
   const fields: Projection[] = [];
   for (const d of decisions) {
     const current = answers[d.id];
     if (current?.chat) continue;
     const allowsText = Boolean(d.allowOther);
-    const text = mergeDecisionText(current);
     const options = d.options.map(o => ({ id: o.id, label: label(o.label) }));
     const common = { id: decisionField(d), label: label(d.question), options, required: !allowsText };
     fields.push(d.multiSelect
       ? { ...common, type: "multi", maxSelected: options.length, value: current?.selected ?? [] }
       : { ...common, type: "enum", value: current?.selected[0] ?? null });
+    if (directAnswers) {
+      if (allowsText) {
+        fields.push({ id: decisionField(d, "other"), type: "text", required: false,
+          label: label("Answer or context for " + d.question), value: mergeDecisionText(current) });
+      }
+      continue;
+    }
     if (allowsText) {
       fields.push({ id: decisionField(d, "other"), type: "text", required: false,
-        label: label("Answer or context for " + d.question), value: text });
+        label: label("Other for " + d.question), value: current?.other ?? "" });
+    }
+    if (review.kind === "plan-decisions") {
+      fields.push({ id: decisionField(d, "note"), type: "text", required: false,
+        label: label("Note for " + d.question), value: current?.note ?? "" });
     }
   }
   return fields;

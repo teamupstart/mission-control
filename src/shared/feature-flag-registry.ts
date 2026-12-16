@@ -108,6 +108,11 @@ export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
  */
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
+/**
+ * Preview flag for direct multiline free-form answers on every request_input and plan decision,
+ * plus the stacked free-text-only request_input composer.
+ */
+export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
@@ -201,6 +206,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: INBOX_DIRECT_ANSWERS_FLAG_ID,
+    label: "Direct decision answers",
+    description: "Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "decisions", "plan", "request input", "free-form", "other", "textarea"],
   },
   {
     id: ENSEMBLE_LIVE_REVIEW_FLAG_ID,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   bindTranscriptLayout,
+  bindVoiceStackDialogLayout,
   TOAST_STACK_MIN_VISIBLE,
   type TranscriptLayoutView,
 } from "../src/web/lib/voice-transcript-layout.ts";
@@ -370,4 +371,120 @@ test("bindTranscriptLayout uses rendered placement, reserves stack clearance for
   assert.equal(elementStyle.getPropertyValue("--vt-inbox-max-height"), "");
   assert.equal(attrs.get("data-vt-beside-stack"), undefined);
   assert.equal(stackAttrs.get("data-compact"), undefined);
+});
+
+test("bindVoiceStackDialogLayout reserves dialog clearance without a transcript, yields while a transcript is active, and takes over when speech ends", () => {
+  let innerHeight = 460;
+  let scrollHeight = 320;
+  let hasTranscript = true;
+  let visibleCardCount = 3;
+  let resizeListeners: Array<() => void> = [];
+  const hostMutationCallbacks: Array<() => void> = [];
+  const stackMutationCallbacks: Array<() => void> = [];
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 1;
+
+  const backdropStyle = new FakeStyle();
+  const stackStyle = new FakeStyle();
+  const host = {
+    parentElement: { style: backdropStyle },
+    querySelector: (selector: string) => (selector === ".voice-transcript" && hasTranscript ? {} : null),
+  } as unknown as HTMLElement;
+
+  const stack = {
+    ownerDocument: {},
+    style: stackStyle,
+    get scrollHeight() { return scrollHeight; },
+    getBoundingClientRect: () => ({
+      left: 588,
+      right: 888,
+      top: innerHeight - Math.min(scrollHeight, 260),
+      bottom: innerHeight,
+      width: 300,
+      height: Math.min(scrollHeight, 260),
+    }),
+    querySelectorAll: () => Array.from({ length: visibleCardCount }, () => ({
+      getBoundingClientRect: () => ({ left: 600, right: 876, top: innerHeight - 100, bottom: innerHeight - 12, width: 276, height: 88 }),
+    })),
+  } as unknown as HTMLElement;
+
+  const view: TranscriptLayoutView = {
+    innerWidth: 900,
+    get innerHeight() { return innerHeight; },
+    getComputedStyle: (target) => ({
+      paddingTop: "12px",
+      paddingBottom: "12px",
+      getPropertyValue: (prop: string) => (target === host && prop === "--vt-dialog-min-height" ? "160px" : ""),
+    }) as unknown as CSSStyleDeclaration,
+    requestAnimationFrame: (cb) => {
+      const id = nextFrame++;
+      frames.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => { frames.delete(id); },
+    addEventListener: (_type, listener) => { resizeListeners.push(listener); },
+    removeEventListener: (_type, listener) => { resizeListeners = resizeListeners.filter((l) => l !== listener); },
+  };
+
+  class FakeResizeObserver {
+    observe(): void {}
+    disconnect(): void {}
+  }
+  class FakeMutationObserver {
+    private readonly cb: () => void;
+    constructor(cb: () => void) { this.cb = cb; }
+    observe(target: unknown): void {
+      if (target === host) hostMutationCallbacks.push(this.cb);
+      else stackMutationCallbacks.push(this.cb);
+    }
+    disconnect(): void {}
+  }
+
+  // While live transcription is active inside the dialog, stack layout yields to transcript layout.
+  backdropStyle.setProperty("--vt-inbox-clearance", "180px");
+  const cleanup = bindVoiceStackDialogLayout({
+    stack,
+    transcriptHost: host,
+    view,
+    ResizeObserverCtor: FakeResizeObserver as unknown as typeof ResizeObserver,
+    MutationObserverCtor: FakeMutationObserver as unknown as typeof MutationObserver,
+  });
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-clearance"), "180px");
+  assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "");
+
+  // When transcription ends while 3 confirmations remain pending, bindVoiceStackDialogLayout
+  // immediately takes over, capping the stack to the 460px gutter budget (202px) and reserving clearance.
+  hasTranscript = false;
+  backdropStyle.removeProperty("--vt-inbox-clearance");
+  for (const cb of hostMutationCallbacks) cb();
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-top-inset"), "48px");
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-clearance"), "202px");
+  assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "202px");
+
+  // At 240px viewport height with no transcript, it shrinks top inset to 8px and caps the stack
+  // to the 94px gutter budget so neither Inbox controls nor Cancel/Send now are obscured.
+  innerHeight = 240;
+  for (const listener of resizeListeners) listener();
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-top-inset"), "8px");
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-clearance"), "94px");
+  assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "94px");
+
+  // A single short confirmation at 460px reserves only its natural height without capping the stack.
+  innerHeight = 460;
+  scrollHeight = 120;
+  visibleCardCount = 1;
+  for (const listener of resizeListeners) listener();
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-top-inset"), "48px");
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-clearance"), "120px");
+  assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "");
+
+  // When the last confirmation closes, backdrop clearance and stack overrides are cleared cleanly.
+  visibleCardCount = 0;
+  for (const cb of stackMutationCallbacks) cb();
+  for (const cb of frames.values()) cb(0);
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-top-inset"), "");
+  assert.equal(backdropStyle.getPropertyValue("--vt-inbox-clearance"), "");
+  assert.equal(stackStyle.getPropertyValue("--voice-stack-max"), "");
+
+  cleanup();
 });

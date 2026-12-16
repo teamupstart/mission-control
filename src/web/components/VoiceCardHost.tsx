@@ -3,6 +3,7 @@ import { spokenNameLabel } from "@shared/voice-names.ts";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { voiceCardDeadline, voiceCardRetryDelay, type DashboardVoiceCard } from "../lib/voice-card-clock.ts";
 import { useVoiceTranscriptHost } from "../lib/voice-transcript-host.ts";
+import { bindVoiceStackDialogLayout } from "../lib/voice-transcript-layout.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { CountdownAnnouncement, VoiceCardView, type VoiceCardActions } from "./VoiceCardView.tsx";
 import { api, type ActionResult } from "../lib/api.ts";
@@ -174,11 +175,20 @@ export function VoiceCardHost({ cards, fadingCards, actions, surface, sound, not
   // Acting on a pill makes it the selection a placement change carries to the popover.
   const select = (id: string, fromStack = false) => setSelection({ id, openWindows: new Map(pending.map(card => [card.id, card.deadline])), fromStack });
   const transcriptHost = useVoiceTranscriptHost();
-  const stack = <div className={surface ? "voice-card-surface" : "voice-card-stack"}>
+  const stackRef = useRef<HTMLDivElement>(null);
+  const allCards = shown.concat(others);
+  const hasVisibleCards = allCards.some(visible);
+  const useStackLayoutEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
+  useStackLayoutEffect(() => {
+    const stackEl = stackRef.current;
+    if (surface || !transcriptHost || !hasVisibleCards || !stackEl) return;
+    return bindVoiceStackDialogLayout({ stack: stackEl, transcriptHost });
+  }, [surface, transcriptHost, hasVisibleCards]);
+  const stack = <div ref={stackRef} className={surface ? "voice-card-surface" : "voice-card-stack"}>
     <div className="sr-only" role="region" aria-live="polite" aria-relevant="additions" aria-label="Voice countdown">
       {shown.filter(visible).map(card => <CountdownAnnouncement key={JSON.stringify([card.id, card.deadline])} card={card} deadline={voiceCardDeadline(card)!} />)}
     </div>
-    {shown.concat(others).map(card => <Card surface={surface} key={JSON.stringify([card.id, card.deadline])} card={card} actions={actions} hidden={!visible(card)}
+    {allCards.map(card => <Card surface={surface} key={JSON.stringify([card.id, card.deadline])} card={card} actions={actions} hidden={!visible(card)}
       fading={fadingCards.has(card.id)} notify={!surface} sound={sound} notifications={notifications}
       onActivate={stacked ? () => { if (selection?.id !== card.id || !selection.fromStack) select(card.id, true); } : undefined} />)}
     {!stacked && choices.length > 1 && selected && <label className="vc-switch">Voice message

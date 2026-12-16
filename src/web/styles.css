@@ -8562,40 +8562,41 @@ a.btn {
   width: min(1080px, 100%);
   height: calc(100dvh - 96px);
 }
-/* Reserve bottom clearance while live voice transcription is hosted inside a participating
-   dialog (`Overlay` with `showVoiceTranscript`), so the centered capsule or corner card sits
-   in the bottom gutter below the dialog and never covers Submit, Send answer, Dismiss, or Up next. */
-.modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript) {
+/* Reserve bottom clearance while live voice transcription or visible voice confirmation cards
+   are hosted inside a participating dialog (`Overlay` with `showVoiceTranscript`), so the
+   centered capsule, corner card, and confirmation stack sit in the bottom gutter below the dialog
+   and never cover Submit, Send answer, Dismiss, or Up next. */
+.modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript, > [data-voice-transcript-host="true"] > .voice-card-stack .voice-card:not([hidden])) {
   --vt-inbox-top: var(--vt-inbox-top-inset, 48px);
   --vt-inbox-bottom: max(48px, var(--vt-inbox-clearance, 96px));
   padding-top: var(--vt-inbox-top);
   padding-bottom: var(--vt-inbox-bottom);
 }
-[data-voice-transcript-host="true"]:has(> .voice-transcript) {
+[data-voice-transcript-host="true"]:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) {
   max-height: calc(100dvh - var(--vt-inbox-top, 48px) - var(--vt-inbox-bottom, 48px));
 }
-[data-voice-transcript-host="true"].is-split:has(> .voice-transcript) {
+[data-voice-transcript-host="true"].is-split:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) {
   height: calc(100dvh - var(--vt-inbox-top, 48px) - var(--vt-inbox-bottom, 48px));
 }
 @media (max-height: 300px) {
-  .attention-inbox:has(> .voice-transcript) .modal-head {
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .modal-head {
     padding-block: 6px;
   }
-  .attention-inbox:has(> .voice-transcript) .inbox-split-tabs {
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .inbox-split-tabs {
     padding-top: 2px;
     overflow-x: auto;
     scrollbar-width: none;
   }
-  .attention-inbox:has(> .voice-transcript) .inbox-split-tab {
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .inbox-split-tab {
     flex: none;
     padding: 4px 8px;
   }
 }
 @media (max-width: 480px) and (max-height: 300px) {
-  .modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript) {
+  .modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript, > [data-voice-transcript-host="true"] > .voice-card-stack .voice-card:not([hidden])) {
     padding-inline: 8px;
   }
-  .attention-inbox:has(> .voice-transcript) .modal-head .dim {
+  .attention-inbox:has(> .voice-transcript, > .voice-card-stack .voice-card:not([hidden])) .modal-head .dim {
     display: none;
   }
 }

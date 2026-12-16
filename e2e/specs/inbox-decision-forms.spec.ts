@@ -35,6 +35,15 @@ function token(daemon: DaemonHandle): string {
   return readFileSync(join(daemon.home, "token"), "utf8").trim();
 }
 
+async function setDirectAnswersFlag(daemon: DaemonHandle, enabled: boolean): Promise<void> {
+  const res = await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "inbox-direct-answers", enabled }),
+  });
+  expect(res.ok, await res.text()).toBe(true);
+}
+
 async function dispatch(page: Page, daemon: DaemonHandle): Promise<void> {
   await page.getByRole("button", { name: "Dispatch" }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
@@ -91,10 +100,89 @@ async function openInbox(page: Page): Promise<Locator> {
   return inbox;
 }
 
+test("Direct decision answers preview stays off until enabled and toggles live across windows while preserving typed drafts", async ({
+  dashboard,
+  daemon,
+  context,
+}) => {
+  await dispatch(dashboard, daemon);
+  await ask(daemon, {
+    kind: "plan-decisions",
+    title: "Flagged rollout plan",
+    body: "## Plan\n\nCheck preview flag gating.",
+    decisions: [
+      {
+        id: "flag",
+        question: "Ship behind a preview feature flag?",
+        allowOther: false,
+        options: [
+          { id: "yes", label: "Yes, preview first" },
+          { id: "no", label: "No, ship directly" },
+        ],
+      },
+    ],
+  });
+  await ask(daemon, {
+    kind: "input",
+    title: "Release note summary?",
+    body: "Release note summary?",
+  });
+
+  // Preview OFF (default): plan decision with allowOther: false renders only the legacy Note box,
+  // typing into Note does not enable Submit, and free-text request_input stays inline (rows=2).
+  const inbox = await openInbox(dashboard);
+  const list = inbox.getByRole("listbox", { name: "Inbox items" });
+  const pane = inbox.getByRole("region", { name: "Selected item" });
+
+  await list.getByRole("option", { name: /Flagged rollout plan/ }).click();
+  await expect(pane.locator(".decision-freeform")).toHaveCount(0);
+  await expect(pane.locator("textarea.decision-other")).toHaveCount(0);
+  const legacyNote = pane.getByRole("textbox", {
+    name: "Note to the agent: Ship behind a preview feature flag?",
+  });
+  await legacyNote.fill("Enable for internal workspaces first.");
+  await expect(pane.getByRole("button", { name: "Submit" })).toBeDisabled();
+
+  // Open a second window on Settings > Feature flags and toggle Direct decision answers ON.
+  const settingsPage = await context.newPage();
+  await settingsPage.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await settingsPage.getByRole("textbox", { name: "Filter feature flags" }).fill("Direct decision answers");
+  const flagOff = settingsPage.getByRole("button", { name: "Direct decision answers: off" });
+  const flagOn = settingsPage.getByRole("button", { name: "Direct decision answers: on" });
+  await expect(flagOff).toHaveAttribute("aria-pressed", "false");
+  await flagOff.click();
+  await expect(flagOn).toHaveAttribute("aria-pressed", "true");
+
+  // Without reloading the first window, the open Inbox upgrades live to Option A, adopts the typed
+  // note text into the unified multiline textarea, and enables Submit directly.
+  const directBox = pane.getByRole("textbox", {
+    name: "Your answer: Ship behind a preview feature flag?",
+  });
+  await expect(directBox).toBeVisible();
+  await expect(directBox).toHaveValue("Enable for internal workspaces first.");
+  await expect(pane.getByRole("button", { name: "Submit" })).toBeEnabled();
+
+  // Free-text request_input switches to the stacked 4-row composer while the preview is ON.
+  await list.getByRole("option", { name: /Release note summary\?/ }).click();
+  await expect(pane.locator(".review-input-composer textarea.answer-box")).toHaveAttribute("rows", "4");
+
+  // Toggle the preview OFF again in the second window: the open Inbox reverts live without reload.
+  await flagOn.click();
+  await expect(flagOff).toHaveAttribute("aria-pressed", "false");
+  await expect(pane.locator(".review-input-composer")).toHaveCount(0);
+  await expect(pane.locator(".review-actions textarea.answer-box")).toHaveAttribute("rows", "2");
+
+  await list.getByRole("option", { name: /Flagged rollout plan/ }).click();
+  await expect(pane.locator(".decision-freeform")).toHaveCount(0);
+  await expect(pane.getByRole("button", { name: "Submit" })).toBeDisabled();
+  await settingsPage.close();
+});
+
 test("every individual plan decision allows direct multiline free-form answers, Clear choice, and preserved text", async ({
   dashboard,
   daemon,
 }) => {
+  await setDirectAnswersFlag(daemon, true);
   await dispatch(dashboard, daemon);
   const id = await ask(daemon, {
     kind: "plan-decisions",
@@ -259,6 +347,7 @@ test("free-text-only request_input gives the textarea room and puts action butto
   dashboard,
   daemon,
 }) => {
+  await setDirectAnswersFlag(daemon, true);
   await dispatch(dashboard, daemon);
   const question = "What headline should lead the changelog?";
   const id = await ask(daemon, {
@@ -307,6 +396,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
   dashboard,
   daemon,
 }) => {
+  await setDirectAnswersFlag(daemon, true);
   await dashboard.setViewportSize({ width: 1280, height: 800 });
   await setupCards(dashboard, daemon, 30);
   const cfg = await dashboard.request.put(`${daemon.baseURL}/api/voice/config`, {
@@ -915,9 +1005,80 @@ test("live voice transcription remains visible above the Inbox in center capsule
     await expect(transcript).not.toHaveAttribute("data-vt-beside-stack", "true");
     await expect(dashboard.locator(".voice-card-stack")).not.toHaveAttribute("data-compact", "true");
 
-    // End transcription and confirm the Inbox recovers the reserved bottom clearance.
+    // End transcription while the 3 voice confirmations are STILL pending: the transcript leaves,
+    // yet the Inbox keeps reserving bottom clearance for the confirmation stack so Submit, Dismiss,
+    // Cancel, and Send now remain completely unobstructed at both 900x460 and 900x240.
     expect(await transcriptSample(daemon, { phase: "ready" })).toBe(true);
     await expect(transcript).toHaveCount(0);
+    for (const height of [460, 240]) {
+      await dashboard.setViewportSize({ width: 900, height });
+      await expect
+        .poll(() =>
+          dashboard.evaluate(() => {
+            const modal = document.querySelector<HTMLElement>(".attention-inbox")!;
+            const backdrop = modal.parentElement as HTMLElement;
+            const stack = document.querySelector<HTMLElement>(".voice-card-stack")!;
+            const mRect = modal.getBoundingClientRect();
+            const sRect = stack.getBoundingClientRect();
+            return {
+              clearanceSet: Boolean(backdrop.style.getPropertyValue("--vt-inbox-clearance")),
+              stackHeightUsable: sRect.height >= 80,
+              stackClearsModal: sRect.top >= mRect.bottom - 1,
+            };
+          }),
+        )
+        .toEqual({
+          clearanceSet: true,
+          stackHeightUsable: true,
+          stackClearsModal: true,
+        });
+      await submitButton.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await expect(submitButton).toBeInViewport({ ratio: 1 });
+      await expect(dismissButton).toBeInViewport({ ratio: 1 });
+      const noTranscriptHits = await dashboard.evaluate(() => {
+        const modal = document.querySelector<HTMLElement>(".attention-inbox")!;
+        const submit = modal.querySelector<HTMLButtonElement>("button.btn-approve")!;
+        const dismiss = modal.querySelector<HTMLButtonElement>(".decisions-actions button.btn-ghost")!;
+        const hitAt = (r: DOMRect) => document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return {
+          submitHit: submit.contains(hitAt(submit.getBoundingClientRect())),
+          dismissHit: dismiss.contains(hitAt(dismiss.getBoundingClientRect())),
+        };
+      });
+      expect(noTranscriptHits.submitHit, `Submit stays clickable with confirmations and no transcript at 900x${height}`).toBe(true);
+      expect(noTranscriptHits.dismissHit, `Dismiss stays clickable with confirmations and no transcript at 900x${height}`).toBe(true);
+      await expectConfirmationControlsClickable(`900x${height} confirmations without transcript`);
+      if (height === 460) {
+        await submitButton.scrollIntoViewIfNeeded();
+        await dashboard
+          .locator(".voice-card-stack .voice-card")
+          .first()
+          .locator(".vc-row")
+          .last()
+          .evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await dashboard.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await dashboard.mouse.move(1, 1);
+        await capture(dashboard, "live-voice-confirmations-without-transcript");
+      }
+    }
+
+    // Now clear every voice card (cancel the 3 pending confirmations and dismiss their notices):
+    // once no transcript and no visible voice cards remain, the Inbox recovers its full height.
+    await dashboard.setViewportSize({ width: 900, height: 460 });
+    const visibleCards = dashboard.locator(".voice-card-stack .voice-card:not([hidden])");
+    const visibleCancel = visibleCards.getByRole("button", { name: "Cancel", exact: true }).first();
+    const visibleDismiss = visibleCards.locator(".vc-dismiss").first();
+    for (let attempt = 0; attempt < 20 && (await visibleCards.count()) > 0; attempt++) {
+      if (await visibleCancel.count()) {
+        await visibleCancel.click({ timeout: 2000 }).catch(() => {});
+      } else if (await visibleDismiss.count()) {
+        await visibleDismiss.click({ force: true, timeout: 2000 }).catch(() => {});
+      } else {
+        await visibleCards.first().click({ timeout: 2000 }).catch(() => {});
+      }
+      await dashboard.waitForTimeout(100);
+    }
+    await expect(visibleCards).toHaveCount(0);
     await expect
       .poll(async () =>
         dashboard.evaluate(() => {
@@ -942,7 +1103,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
       const mRect = document.querySelector<HTMLElement>(".attention-inbox")!.getBoundingClientRect();
       return { modalBottom: mRect.bottom, modalHeight: mRect.height };
     });
-    expect(recoveredLayout.modalHeight, "Inbox recovers vertical height after transcription ends").toBeGreaterThan(
+    expect(recoveredLayout.modalHeight, "Inbox recovers vertical height after transcription and confirmations end").toBeGreaterThan(
       shortViewportLayout.modalHeight + 20,
     );
     expect(recoveredLayout.modalBottom, "Inbox expands into the recovered bottom space").toBeGreaterThan(
@@ -984,7 +1145,9 @@ test("live voice transcription remains visible above the Inbox in center capsule
       .toEqual({ clearance: "", rootClearance: "", maxHeight: "" });
 
     // Standalone Review modal: verify transcript clearance, unobstructed Submit control, and
-    // keyboard Tab wrap between the Review modal and the scrollable live transcript.
+    // keyboard Tab wrap between the Review modal, pending confirmations, and the scrollable live transcript.
+    await sayAccepted(daemon, "Steve, check the build, bagel, Carol, inspect the release notes", { id: "review-pair" });
+    await sayAccepted(daemon, "Will, verify the staging rollout checklist", { id: "review-third" });
     await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
     await dashboard.locator(".console-detail").getByRole("button", { name: /to review/ }).click();
     const reviewModal = dashboard.getByRole("dialog", { name: "Review request" });
@@ -1094,6 +1257,7 @@ test("final-bundle approval with typed context records approval while text alone
   dashboard,
   daemon,
 }) => {
+  await setDirectAnswersFlag(daemon, true);
   const { post, save, ask: askBundle } = await finalBundle(daemon);
 
   // Revision 1: submit direct free-form text alone (no Approve final bundle radio selected).
@@ -1177,6 +1341,7 @@ test("product-issue confirmation stays selection-only while legacy request_input
   dashboard,
   daemon,
 }) => {
+  await setDirectAnswersFlag(daemon, true);
   await dispatch(dashboard, daemon);
 
   // Selection-only product-issue confirmation (owns `product-issue-publication`).

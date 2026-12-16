@@ -811,7 +811,10 @@ export const CreateReviewSchema = z
   .superRefine((r, ctx) => {
     if (r.kind !== "input") return;
     const decision = r.decisions?.[0];
-    const problem = inputQuestionProblem(decision ? decision.question : r.body.trim() || r.title, decision?.options);
+    const problem = inputQuestionProblem(
+      decision ? decision.question : (r.question ?? (r.body.trim() || r.title)),
+      decision?.options,
+    );
     if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `This question cannot be answered on its card: ${problem}`, path: ["decisions"] });
   })
   .refine((r) => r.kind === "plan-decisions" || r.kind === "input" || !r.decisions?.length, {

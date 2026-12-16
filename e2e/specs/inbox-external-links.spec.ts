@@ -283,13 +283,24 @@ test("questions, plan decisions, reports, replies and session-control requests r
   // --- Check 1: Question (`request_input`) ---
   await questionRow.click();
   const pane = inbox.getByRole("region", { name: "Selected item" });
-  const prLink = pane.getByRole("link", { name: "PR #42" }).first();
+  const questionParagraph = pane.locator(".review-content p", {
+    hasText: "Should we merge PR #42 before cutting the release?",
+  });
+  await expect(questionParagraph).toBeVisible();
+  const prLink = questionParagraph.getByRole("link", { name: "PR #42" });
   await expect(prLink).toHaveAttribute("href", "https://github.com/example/repo/pull/42");
   await expect(prLink).toHaveAttribute("target", "_blank");
   await expect(prLink).toHaveAttribute("rel", /noopener/);
   await expect(prLink).toHaveAttribute("rel", /noreferrer/);
 
-  const checklistLink = pane.getByRole("link", { name: "Release checklist" });
+  const contextParagraph = pane.locator(".review-content p", {
+    hasText: "Checks passed on PR #42.",
+  });
+  await expect(contextParagraph.getByRole("link", { name: "PR #42" })).toHaveAttribute(
+    "href",
+    "https://github.com/example/repo/pull/42",
+  );
+  const checklistLink = contextParagraph.getByRole("link", { name: "Release checklist" });
   await expect(checklistLink).toHaveAttribute("href", "https://docs.example.com/release");
 
   // Live question card's `QuestionStatus` renders a clickable link inside its `Meanwhile` line.

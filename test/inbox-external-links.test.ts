@@ -15,6 +15,7 @@ import {
 } from "../src/shared/inbox-links.ts";
 import { CreateReviewSchema } from "../src/shared/protocol.ts";
 import { inputReviewDisplayBody, requestInputReview } from "../src/shared/request-input.ts";
+import { workflowReviewDecision } from "../src/server/workflows/context.ts";
 import { titleLine } from "../src/shared/title.ts";
 import { inputReviewBodyText } from "../src/shared/decision-asks.ts";
 import { replyTitle, type VoiceReplyItem } from "../src/shared/voice-replies.ts";
@@ -599,6 +600,33 @@ test("requestInputReview keeps linked questions clickable in the body and readab
     }).success,
     false,
   );
+
+  // Explicit `question` satisfies the input answerability check even when legacy `body`/`title` are blank.
+  assert.equal(
+    CreateReviewSchema.safeParse({
+      kind: "input",
+      title: " ",
+      question: "Which release should ship?",
+      body: "",
+    }).success,
+    true,
+  );
+  // Workflow decisions preserve the full structured Markdown question (including its URL) alongside context.
+  const workflowDecision = workflowReviewDecision({
+    id: "rev-workflow-structured",
+    sessionId: "sdk:1",
+    kind: "input",
+    title: structured.title,
+    body: structured.body,
+    bodyIsContext: true,
+    decisions: structured.decisions,
+    status: "answered",
+    response: "Merge",
+    createdAt: 1,
+    resolvedAt: 2,
+  });
+  assert.ok(workflowDecision.decision.includes(question));
+  assert.ok(workflowDecision.decision.includes("Checks passed on [CI #9](https://ci.example.com/9)."));
 
   const plain = "Merge PR #42 now?";
   const plainReview = requestInputReview({ question: plain });

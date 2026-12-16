@@ -3445,7 +3445,12 @@ export interface ReviewItem {
   sessionId: string;
   kind: ReviewKind;
   title: string;
-  /** Markdown for `plan`/`plan-decisions`, a unified diff for `diff`, a question for `input`. */
+  /**
+   * Markdown for `plan`/`plan-decisions`, a unified diff for `diff`, or the question/context prose
+   * for `input`. When `bodyIsContext` is `true` on a structured `request_input` review, `body`
+   * holds only submitted `context` and `decisions[0].question` holds the authoritative question;
+   * legacy structured rows without `bodyIsContext` may store combined `question` + `context` here.
+   */
   body: string;
   status: ReviewStatus;
   /**

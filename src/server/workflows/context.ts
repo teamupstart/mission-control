@@ -10,6 +10,7 @@ import { realpathSync, statSync } from "node:fs";
 import { z } from "zod";
 import type { PullRequestDraftContestation } from "@shared/pull-request-writing.ts";
 import type { ReviewItem, Session, SessionGoal, TranscriptMessage } from "@shared/types.ts";
+import { inputReviewFullBody } from "@shared/request-input.ts";
 import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import type {
   PersonaFeedbackSummary,
@@ -615,7 +616,7 @@ export function workflowReviewDecision(review: ReviewItem): WorkflowHumanDecisio
   const decision = [
     `${answered ? "Answer" : "Decision"}: ${answered ? response ?? review.status : review.status}`,
     review.title,
-    review.body,
+    inputReviewFullBody(review),
   ].filter(Boolean).join("\n");
   return {
     decision: clip(decision, MAX_DECISION_TEXT),

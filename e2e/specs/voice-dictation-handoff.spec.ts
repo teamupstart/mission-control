@@ -172,7 +172,8 @@ test("a push-to-talk message the daemon declines keeps its words on the notice a
     const response = await postAsListener(daemon, "/voice/utterances?revision=" + crypto.randomUUID(),
       { id: crypto.randomUUID(), text: "Steve, check the build", backend: "fluidaudio", capturedAt: Date.now() });
     expect(await response.json()).toEqual({ accepted: false });
-    const notice = page.getByRole("status").filter({ hasText: "Not sent: voice capture changed before this message could be delivered." });
+    // Its words are kept, so the notice points to the resend command rather than asking to say them again.
+    const notice = page.getByRole("status").filter({ hasText: VOICE_HOLD_KEPT_TEXT.released });
     await expect(notice).toContainText("Steve, check the build");
     await captureCard(notice, "dictation-declined");
     expect(daemon.readLog()).toMatch(/\[voice\] declined a push-to-talk utterance stage=classify local=false/u);

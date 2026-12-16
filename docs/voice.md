@@ -4804,7 +4804,9 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   treated as heard while speaking, even when clock skew dates its first frame a moment before the end.
 - **What cannot be sent says why.** A hold the listener discards, or a push-to-talk message the
   daemon declines (including one heard while a reply played), shows a **Not sent** notice and a Recently heard row with the rule `not-sent`
-  (“not sent”) and the reason. A declined message keeps its words. A released hold keeps decoding
+  (“not sent”) and the reason. A declined message keeps its words, so a refusal the daemon decides
+  ends “Say “send that to” and a name to resend it.” (`refusedHoldDetail` in
+  `src/server/voice/routes.ts`); a hold that kept nothing ends “Say it again.” A released hold keeps decoding
   and posting through a grant change or a reply, because its audio is already captured. A hold
   past the hold limit gets the capture-limit notice, as Always-on speech past the capture limit
   does.

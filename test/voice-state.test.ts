@@ -28,6 +28,7 @@ import {
   voiceMode,
   voiceStateOff,
   voiceUnavailableReasons,
+  VOICE_HOLD_KEPT_TEXT,
   type TranscriptSample,
   type VoiceConfig,
   type VoiceListenerHello,
@@ -37,6 +38,16 @@ import {
 } from "../src/shared/voice.ts";
 import { VoiceStateStore, type VoiceStateDeps } from "../src/server/voice/state.ts";
 import { refusedHoldDetail } from "../src/server/voice/routes.ts";
+
+// Every refused push-to-talk message keeps its words in Recently heard, so every refusal points to the
+// resend command; "Say it again." is left to notices that kept nothing.
+test("every refused push-to-talk message says why and how to resend its kept words", () => {
+  assert.equal(refusedHoldDetail(undefined), VOICE_HOLD_KEPT_TEXT.released, "no recorded cause");
+  assert.equal(refusedHoldDetail({ changed: "roster-rebound", whileHeld: false }), VOICE_HOLD_KEPT_TEXT.released, "after key-up");
+  assert.equal(refusedHoldDetail({ changed: "input", whileHeld: true }), VOICE_HOLD_KEPT_TEXT.grant, "while held");
+  assert.equal(refusedHoldDetail({ changed: "input,speaker", whileHeld: true }), VOICE_HOLD_KEPT_TEXT.speaker, "a reply took the speaker");
+  for (const text of Object.values(VOICE_HOLD_KEPT_TEXT)) assert.doesNotMatch(text, /Say it again/u);
+});
 import { VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import { VOICE_SPEECH_NEURAL_VOICES, voiceMicrophoneSetupStatus } from "../src/shared/voice-models.ts";

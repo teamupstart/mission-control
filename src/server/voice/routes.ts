@@ -700,7 +700,8 @@ const ListenerDropSchema = z.object({
 type ListenerDropReason = z.infer<typeof ListenerDropSchema>["reason"];
 
 const NOT_SENT_WHILE_SPEAKING = "Not sent: this was heard while a spoken reply played. Say it again.";
-const NOT_SENT_DECLINED = `${VOICE_HOLD_NOT_SENT_STEM.released} ${VOICE_SAY_IT_AGAIN}`;
+// A declined push-to-talk message always keeps its words in Recently heard, so it points to resend.
+const NOT_SENT_DECLINED: string = VOICE_HOLD_KEPT_TEXT.released;
 const NOT_SENT_FOCUS_UNCONFIRMED = "Not sent: Mission Control could not confirm which field to type this into. Say it again.";
 
 /** The Recently heard sentence for a hold the listener discarded. */
@@ -728,12 +729,12 @@ export function notSentDetail(reason: ListenerDropReason, captureSeconds?: numbe
 /**
  * The Recently heard sentence for a push-to-talk message the daemon refuses, given what withdrew its
  * hold's grant or revision (`withdrawnHoldCause`), if anything did. A hold withdrawn while the key was
- * down says what changed, a spoken reply or voice capture; one withdrawn after its release says capture
- * changed before delivery. Either way its words are kept, so it points to the resend command.
+ * down says what changed, a spoken reply or voice capture; one withdrawn after its release, or refused
+ * with no recorded cause, says capture changed before delivery. Every one keeps its words, so it points
+ * to the resend command.
  */
 export function refusedHoldDetail(cause: { changed: string; whileHeld: boolean } | undefined): string {
-  if (!cause) return NOT_SENT_DECLINED;
-  if (!cause.whileHeld) return VOICE_HOLD_KEPT_TEXT.released;
+  if (!cause?.whileHeld) return NOT_SENT_DECLINED;
   return cause.changed.split(",").includes("speaker") ? VOICE_HOLD_KEPT_TEXT.speaker : VOICE_HOLD_KEPT_TEXT.grant;
 }
 

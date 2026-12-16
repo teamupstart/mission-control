@@ -60,14 +60,16 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
     return null;
   }
   const matched = dispatchIntentFor(prompt.text);
-  // A reply to Claude's question about a backlog request stays a backlog request, whatever run-words it holds:
-  // only a prompt of its own, typed with no question pending, can turn it into a task that starts now.
-  // An explicit change to when it runs ("actually, start it now") is honored.
-  const found = clarifying && intent === "backlog" && matched !== null && !STARTS_NOW.test(prompt.text) ? "backlog" : matched;
+  // A reply to Claude's question about a backlog request stays a backlog request, whatever run-words it holds,
+  // unless it says outright that the task should start now: that needs no mention of Mission Control and
+  // no new run, because it changes when the same request runs.
+  const backlogReply = clarifying && intent === "backlog";
+  const startsNow = backlogReply && STARTS_NOW.test(prompt.text);
+  const found = startsNow ? "now" : backlogReply && matched !== null ? "backlog" : matched;
   // A new request carries a new task's worth of authority; the reply to a question keeps the request's own.
   if (found !== null) {
     intent = found;
-    spent = false;
+    if (!startsNow) spent = false;
   }
   open = found !== null || clarifying;
   clarifying = false;

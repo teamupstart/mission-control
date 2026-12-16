@@ -360,3 +360,14 @@ test("a start-now reply is honored wherever the word now sits in the sentence", 
   expect(answered(await call($, RUN))).toContain(RAN);
   expect(seen.commands).toEqual([RUN]);
 });
+
+test("a start-now reply that does not name Mission Control still changes the request, and grants no second run", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("add this to the mission control backlog: fix the flaky retry test"));
+  await turnEnds($, clock, "Which repository should it go in?");
+  await $.prompt.submit(typed("Backend. Start it now."));
+  expect(answered(await call($, RUN))).toContain(RAN);
+  expect(answered(await call($, RUN))).toContain("already started");
+  expect(seen.commands).toEqual([RUN]);
+});

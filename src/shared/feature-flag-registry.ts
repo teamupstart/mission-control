@@ -166,6 +166,13 @@ export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limit
  */
 export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
 
+/**
+ * The one owner of the Display settings hub preview's id. While on, Settings > Display opens
+ * on the six-card overview hub and drills into focused sub-panels with a sibling tablist. Off,
+ * Display keeps the stacked single-page layout with all saved preferences unchanged.
+ */
+export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
@@ -622,6 +629,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can enable closing external source items when deleting backlog tasks.",
     keywords: ["backlog", "delete", "task source", "github", "jira", "close", "resolve", "writeback"],
+  },
+  {
+    id: DISPLAY_SETTINGS_HUB_FLAG_ID,
+    label: "Display settings hub",
+    description: "Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["display", "settings", "hub", "overview", "sub-panels", "tabs", "layout", "cards"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

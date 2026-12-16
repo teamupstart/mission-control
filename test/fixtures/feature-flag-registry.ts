@@ -35,6 +35,7 @@ export const COPILOT_FLAG_ID = "copilot" as const;
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
+export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

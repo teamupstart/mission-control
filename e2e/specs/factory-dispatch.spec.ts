@@ -154,6 +154,7 @@ test.describe("offline verified release boundary", () => {
     expect(existsSync(launch.home!)).toBe(true);
     await daemon.restart();
     await expect.poll(async () => (await sessionForTask())?.agentSessionId).toBe(session.agentSessionId);
+    await expect.poll(async () => (await sessionForTask())?.state).toBe("idle");
     expect(records(daemon.home).filter((entry) => entry.method === "droid.add_user_message")).toHaveLength(2);
     const resumed = records(daemon.home).find((entry) => entry.method === "droid.load_session")!;
     expect(resumed.params?.sessionId).toBe(session.agentSessionId);

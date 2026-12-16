@@ -520,9 +520,15 @@ test("the stream applies kind to its snapshot and to later changes", async (t) =
     // The copilot leaves the registry: a removal reaches the stream, again with no task event.
     fixture.sessions.splice(fixture.sessions.findIndex((row) => row.id === "k-late-copilot"), 1);
     nudge("sdk:nudge-kind-2");
+    const between: string[] = [];
     let gone = await next();
-    while (!(gone.type === "remove" || gone.type === "leave")) gone = await next();
+    while (!(gone.type === "remove" || gone.type === "leave")) {
+      if (gone.type === "upsert") between.push(gone.session.sessionId);
+      gone = await next();
+    }
     assert.ok(gone.type === "remove" && gone.sessionId === "k-late-copilot");
+    assert.equal(between.includes("k-late-task"), false, "the unselected task session never reached the stream");
+    assert.deepEqual(between.filter((id) => id !== "k-late-copilot"), [], "nothing but the selected kind arrives");
   } finally {
     await reader.cancel();
   }

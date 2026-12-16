@@ -7,6 +7,7 @@ import { MAX_CAPTURE_OBJECT_BYTES, oid, unavailable } from "./format.ts";
 import { checkedObjectSize, looseMatches, openObjectRoot, pinPacks, readLoose } from "./object-source.ts";
 import { expansionExceeded } from "./path-budget.ts";
 import { snapshotWrite } from "./storage.ts";
+import { applyBackgroundQos } from "../../platform/background-qos.ts";
 
 const env = {
   // Both cat-file and checkout metadata queries can inflate packed objects. Git
@@ -61,9 +62,10 @@ export async function checkoutGit(
   directories?: CheckoutDirectories,
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    const launch = applyBackgroundQos(executable, [...flags, ...args]);
     execFile(
-      executable,
-      [...flags, ...args],
+      launch.command,
+      launch.args,
       { cwd, env: checkoutEnvironment(args[0] === "config", directories), signal, timeout: 30_000, maxBuffer: 128 << 20, encoding: "buffer" },
       (error, stdout) => {
         if (missing && Number(error?.code) === 1) resolve(Buffer.alloc(0));
@@ -85,7 +87,8 @@ function gitExit(child: ChildProcess) {
 export async function checkoutRecords(executable: string, directories: CheckoutDirectories, args: string[], signal: AbortSignal,
   maxRecordBytes: number, accept: (record: Buffer) => void,
   options?: { input?: Iterable<Buffer>; tail?: (record: Buffer) => void }) {
-  const child = spawn(executable, [...flags, ...args], {
+  const launch = applyBackgroundQos(executable, [...flags, ...args]);
+  const child = spawn(launch.command, launch.args, {
     cwd: directories.root, signal, env: checkoutEnvironment(false, directories), timeout: 30_000, stdio: ["pipe", "pipe", "ignore"],
   });
   const finished = gitExit(child);
@@ -168,9 +171,12 @@ export async function openObjectReader(
   const root = openObjectRoot(commonDirectory);
   const start = async () => {
     const packs = await pinPacks(root, wrapper, signal);
-    const git = (args: string[]) => spawn(executable, [...flags, "--git-dir", wrapper, ...args], {
-      cwd: wrapper, env, signal, stdio: ["pipe", "pipe", "ignore", ...packs],
-    });
+    const git = (args: string[]) => {
+      const launch = applyBackgroundQos(executable, [...flags, "--git-dir", wrapper, ...args]);
+      return spawn(launch.command, launch.args, {
+        cwd: wrapper, env, signal, stdio: ["pipe", "pipe", "ignore", ...packs],
+      });
+    };
     try {
       const width = sha256 ? 64 : 40;
       if (base && base.length < width) {

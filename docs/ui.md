@@ -925,9 +925,10 @@ tab cannot suppress a repair-regression sequence that another tab already observ
 
 With the **Display settings hub** (`display-settings-hub`) preview flag enabled in **Settings → Feature flags**, **Settings → Display** opens on a six-card overview hub summarizing your saved choices across **Theme & layout**, **Placement**, **Board cards**, **Conversation**, **Pause controls**, and **Top bar & Line** (with the flag off, Display keeps the stacked single-page layout and preserves all saved settings). Opening any card shows that surface's controls, with an **All Display** back button and a sibling switcher tablist across the top; <kbd>⌘K</kbd> search and anchor deep links jump straight into the owning sub-panel. Sub-panels with live previews redraw them as you change controls (Board cards, Conversation header, Working indicator, Top bar, and The Line), with preview placement varying by control: for example, Top bar and The Line sit above their controls, while Conversation header sits beside its checklist on wide panes and stacks under its heading at narrow widths. In **Pause controls**, toggling a checkbox changes the option's selected state and updates the controls shown on real cards and in the console, while each option's running and paused examples stay visible so you can still see how that control looks.
 
-The same fleet has two supported shapes. **Settings → Display → Theme & layout** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>)
-lets you switch live between them, and the choice persists per machine. A fresh install opens
-on **Board**; an install that already stored a layout keeps it:
+The same fleet has two supported shapes. **Settings → Display** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>)
+under **Layout** - or **Settings → Display → Theme & layout** when the **Display settings hub**
+preview flag is enabled - lets you switch live between them, and the choice persists per machine.
+A fresh install opens on **Board**; an install that already stored a layout keeps it:
 
 | Layout | Shape | Good for |
 |--------|-------|----------|

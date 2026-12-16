@@ -35,14 +35,17 @@ test("Display keeps the stacked view by default and switches live when Display s
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(`${daemon.baseURL}/#/settings/display`);
 
-  // Default (preview flag off): legacy stacked Display page with all sections mounted together.
+  // Default (preview flag off): legacy stacked Display page with all sections mounted together,
+  // including Layout directly on the page (no Theme & layout sub-panel).
   await expect(page.getByRole("region", { name: "Display sections" })).toHaveCount(0);
   await expect(page.locator('[data-anchor="display/layout"]')).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Layout", exact: true })).toBeVisible();
   await expect(page.locator('[data-anchor="display/board-card"]')).toBeVisible();
   await expect(page.locator('[data-anchor="display/pause-controls"]')).toBeVisible();
   await expect(page.locator('[data-anchor="display/topbar"]')).toBeVisible();
 
-  // Save a Display preference while on the stacked view.
+  // Save Display preferences (Layout + Skin) while on the stacked view.
+  await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Console/ }).check();
   await page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true }).check();
   await expect(page.locator("html")).toHaveAttribute("data-skin", "daylight");
 
@@ -59,7 +62,12 @@ test("Display keeps the stacked view by default and switches live when Display s
   await page.getByRole("tab", { name: "Display" }).click();
   const hub = page.getByRole("region", { name: "Display sections" });
   await expect(hub).toBeVisible();
-  await expect(hub.getByRole("button", { name: "Theme & layout", exact: true })).toContainText("Daylight");
+  const themeLayoutCard = hub.getByRole("button", { name: "Theme & layout", exact: true });
+  await expect(themeLayoutCard).toContainText("Daylight");
+  await expect(themeLayoutCard).toContainText("Console");
+  await themeLayoutCard.click();
+  await expect(page.getByRole("heading", { name: "Layout", exact: true })).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Console/ })).toBeChecked();
 
   // Switching the preview flag back off restores the stacked view live and keeps saved settings.
   await page.getByRole("tab", { name: "Feature flags" }).click();
@@ -72,6 +80,7 @@ test("Display keeps the stacked view by default and switches live when Display s
   await page.getByRole("tab", { name: "Display" }).click();
   await expect(hub).toHaveCount(0);
   await expect(page.locator('[data-anchor="display/layout"]')).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Console/ })).toBeChecked();
   await expect(page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true })).toBeChecked();
 });
 

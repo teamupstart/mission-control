@@ -3053,8 +3053,13 @@ export const api = {
       body,
     ),
   /** Dismiss an incomplete delete-close recovery state and keep the task in the backlog. */
-  dismissTaskSourceClose: (id: string) =>
-    del(`/api/tasks/${encodeURIComponent(id)}/source-close`),
+  dismissTaskSourceClose: (id: string, recoveryRevision?: string) => {
+    const qs = recoveryRevision ? `?recoveryRevision=${encodeURIComponent(recoveryRevision)}` : "";
+    return request<ActionResult & { dismissed?: boolean; recovery?: TaskSourceCloseRecovery | null }>(
+      "DELETE",
+      `/api/tasks/${encodeURIComponent(id)}/source-close${qs}`,
+    );
+  },
   /**
    * The board's bulk edit: one change to several backlog tasks, written to all of them or
    * to none. A refusal names the task that stopped it.

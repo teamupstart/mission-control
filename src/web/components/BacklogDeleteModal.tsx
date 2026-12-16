@@ -5,6 +5,7 @@ import type {
   TaskSourceCloseInspection,
   TaskSourceCloseRecovery,
   TaskSourceCloseStepState,
+  TaskSourceCloseTransition,
 } from "@shared/task-source.ts";
 import type { Task } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
@@ -16,6 +17,21 @@ function freshOperationKey(): string {
     return crypto.randomUUID();
   }
   return `op-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** Return the saved Jira transition ID only when the live list still maps it to the same target status. */
+export function matchingRecoveryJiraTransitionId(
+  transitions: readonly TaskSourceCloseTransition[],
+  recovery: Pick<TaskSourceCloseRecovery, "jiraTransitionId" | "closeTarget">,
+): string {
+  if (!recovery.jiraTransitionId) return "";
+  const savedTarget = recovery.closeTarget?.trim().toLowerCase() ?? "";
+  const matched = transitions.find(
+    (t) =>
+      t.id === recovery.jiraTransitionId &&
+      (!savedTarget || (t.to || t.name).trim().toLowerCase() === savedTarget),
+  );
+  return matched ? matched.id : "";
 }
 
 function stepStateLabel(state: TaskSourceCloseStepState, kind: "close" | "comment"): string {
@@ -141,12 +157,22 @@ export function BacklogDeleteModalView({
   const recoveryCloseAlreadyDone =
     recovery?.closeState === "done" || recovery?.closeState === "already-closed";
   const recoveryCommentAlreadyDone = recovery?.commentState === "done";
+  // When upstream closure and comment are already settled (only local task removal remains),
+  // expired CLI auth must not disable retrying local deletion. Jira `already-closed` still
+  // re-verifies upstream status on retry, so only Jira `done` bypasses the auth gate.
+  const recoveryLocalDeleteOnly =
+    inRecovery &&
+    recovery.status === "failed" &&
+    recoveryCloseAlreadyDone &&
+    (recoveryCommentAlreadyDone || recovery.commentState === "skipped") &&
+    (!isJira || recovery.closeState === "done");
   const canConfirmClose =
     !busy &&
     !loadingInspection &&
-    !githubDeferred &&
-    Boolean(inspection?.supported) &&
-    (!isJira || recoveryCloseAlreadyDone || jiraTargetReady);
+    (recoveryLocalDeleteOnly ||
+      (!githubDeferred &&
+        Boolean(inspection?.supported) &&
+        (!isJira || recoveryCloseAlreadyDone || jiraTargetReady)));
   const canConfirmSkipClose =
     !busy &&
     !loadingInspection &&
@@ -183,6 +209,7 @@ export function BacklogDeleteModalView({
     if (busy === "close") return "Retrying…";
     if (!recovery) return "Retry";
     if (recovery.status === "unknown") return "Retry after checking";
+    if (recoveryLocalDeleteOnly) return "Retry local delete";
     if (recoveryCloseAlreadyDone && recovery.commentState === "failed") {
       return "Retry comment & delete task";
     }
@@ -878,11 +905,7 @@ export function BacklogDeleteModal({
               setJiraTransitionId("");
               setJiraTargetStatus("");
             } else if (info.jira.transitions !== null) {
-              const stillAvailable = Boolean(
-                info.recovery.jiraTransitionId &&
-                  info.jira.transitions.some((t) => t.id === info.recovery!.jiraTransitionId),
-              );
-              setJiraTransitionId(stillAvailable ? (info.recovery.jiraTransitionId ?? "") : "");
+              setJiraTransitionId(matchingRecoveryJiraTransitionId(info.jira.transitions, info.recovery));
               setJiraTargetStatus("");
             } else {
               setJiraTransitionId("");
@@ -969,7 +992,8 @@ export function BacklogDeleteModal({
     const jira = inspection?.jira;
     const selectedTransition = jira?.transitions?.find((t) => t.id === jiraTransitionId) ?? null;
     const currentRecovery = recoveryRef.current ?? recovery;
-    const commentAlreadyDone = currentRecovery?.commentState === "done";
+    const commentSettled =
+      currentRecovery?.commentState === "done" || currentRecovery?.commentState === "skipped";
     // When retrying an unknown comment, submit the exact saved reason the operator verified
     // upstream (even if this dialog opened with a blank draft before adopting another window's
     // unknown checkpoint). For definite refusals, keep using the editable draft.
@@ -989,7 +1013,7 @@ export function BacklogDeleteModal({
       operationKey: operationKeyRef.current,
       // Always send the trimmed reason when editable (including "") so clearing the field
       // during recovery explicitly cancels the stored reason instead of re-posting it.
-      ...(commentAlreadyDone ? {} : { reason: submittedReason }),
+      ...(commentSettled ? {} : { reason: submittedReason }),
       ...(inspection?.github ? { githubCloseReason: submittedGithubCloseReason } : {}),
       ...(jira
         ? jira.alreadyClosed
@@ -1017,21 +1041,25 @@ export function BacklogDeleteModal({
     }
     setActionError(r.error ?? "Could not close the upstream item.");
     if (r.recovery) {
-      const prevRev = recoveryRef.current?.checkpointRevision ?? null;
-      const revChanged = prevRev !== null && prevRev !== r.recovery.checkpointRevision;
-      recoveryRef.current = r.recovery;
-      setRecovery(r.recovery);
-      operationKeyRef.current = r.recovery.operationKey;
-      if (revChanged || r.recovery.commentState === "unknown") {
-        reasonDirtyRef.current = false;
-        setReason(r.recovery.reasonText ?? "");
-      }
-      if (
-        r.recovery.providerKind === "github-issues" &&
-        (revChanged || r.recovery.closeState === "unknown")
-      ) {
-        setGithubCloseReason(r.recovery.closeTarget === "completed" ? "completed" : "not-planned");
-      }
+      adoptRecovery(r.recovery);
+    }
+  }
+
+  function adoptRecovery(next: TaskSourceCloseRecovery): void {
+    const prevRev = recoveryRef.current?.checkpointRevision ?? null;
+    const revChanged = prevRev !== null && prevRev !== next.checkpointRevision;
+    recoveryRef.current = next;
+    setRecovery(next);
+    operationKeyRef.current = next.operationKey;
+    if (revChanged || next.commentState === "unknown") {
+      reasonDirtyRef.current = false;
+      setReason(next.reasonText ?? "");
+    }
+    if (
+      next.providerKind === "github-issues" &&
+      (revChanged || next.closeState === "unknown")
+    ) {
+      setGithubCloseReason(next.closeTarget === "completed" ? "completed" : "not-planned");
     }
   }
 
@@ -1039,11 +1067,13 @@ export function BacklogDeleteModal({
     if (busy) return;
     setBusy("dismiss");
     setActionError(null);
-    const r = await api.dismissTaskSourceClose(task.id);
+    const rev = recoveryRef.current?.checkpointRevision ?? recovery?.checkpointRevision;
+    const r = await api.dismissTaskSourceClose(task.id, rev);
     if (!mountedRef.current) return;
     setBusy(null);
     if (!r.ok) {
       setActionError(r.error ?? "Could not clear recovery status.");
+      if (r.recovery) adoptRecovery(r.recovery);
       return;
     }
     onClose();

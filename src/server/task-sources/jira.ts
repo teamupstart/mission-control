@@ -2508,6 +2508,14 @@ async function inspectDeleteClose(
     };
   }
   const currentStatus = currentStatusFrom(body);
+  if (!currentStatus) {
+    return {
+      supported: false,
+      reasonCode: "upstream_error",
+      unsupportedReason: `Jira did not report a current status for ${target.key}, so its transitions could not be read`,
+      destinationLabel,
+    };
+  }
   const statusCategory = statusCategoryKeyFrom(body);
   const transitions = deleteCloseTransitionsFrom(body);
   const configuredTargetStatus = cfg.resolveTransition.trim() || null;
@@ -2609,7 +2617,7 @@ async function preflightDeleteClose(
       resolvedTransitionId: null,
     };
   }
-  if (wantedStatus && status.toLowerCase() === wantedStatus.toLowerCase()) {
+  if (wantedStatus && !input.jiraTransitionId?.trim() && status.toLowerCase() === wantedStatus.toLowerCase()) {
     return {
       ok: true,
       alreadyClosed: true,

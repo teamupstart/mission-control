@@ -257,13 +257,30 @@ export async function inspectTaskSourceClose(
 export function dismissTaskSourceCloseRecovery(
   taskId: string,
   registry: Registry,
-): { ok: true; dismissed: boolean } | { ok: false; conflict: true; error: string } {
+  expectedRecoveryRevision?: string,
+):
+  | { ok: true; dismissed: boolean }
+  | { ok: false; conflict: true; error: string; recovery?: TaskSourceCloseRecovery | null } {
   if (inFlight.has(taskId)) {
     return {
       ok: false,
       conflict: true,
       error: "a source close for this task is currently in progress - wait for it to finish",
+      recovery: null,
     };
+  }
+  const existing = getTaskSourceDeleteClose(taskId);
+  if (existing && existing.status !== "completed") {
+    const currentRevision = checkpointRevisionOf(existing);
+    if (!expectedRecoveryRevision || expectedRecoveryRevision !== currentRevision) {
+      return {
+        ok: false,
+        conflict: true,
+        error:
+          "This task's source-close recovery state changed - review the latest status before keeping the task",
+        recovery: recoveryOf(existing),
+      };
+    }
   }
   const dismissed = deleteTaskSourceDeleteClose(taskId);
   syncTaskRecovery(registry, taskId, null);

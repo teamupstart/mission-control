@@ -7036,6 +7036,11 @@ export class TaskManager {
     }
     const t = this.registry.getTask(id);
     if (!t) return;
+    if (t.sourceClose) {
+      throw new TaskStatusConflictError(
+        "task has an unfinished upstream source close - finish or dismiss recovery before completing",
+      );
+    }
     if (t.kind === "pipeline" && t.pipelineCommissionId) {
       const commission = this.registry.pipelineCommission(t.pipelineCommissionId);
       const linkedKey = t.pipelineRun ? pipelineRunKeyOf(t.pipelineRun) : null;

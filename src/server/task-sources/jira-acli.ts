@@ -498,7 +498,7 @@ export async function acliPreflightDeleteClose(
       resolvedTransitionId: null,
     };
   }
-  if (wantedStatus && read.status.toLowerCase() === wantedStatus.toLowerCase()) {
+  if (wantedStatus && !input.jiraTransitionId?.trim() && read.status.toLowerCase() === wantedStatus.toLowerCase()) {
     return {
       ok: true,
       alreadyClosed: true,
@@ -611,7 +611,7 @@ export async function acliCloseDeleteItem(
   if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
     return { error: null, outcomeUnknown: false, detail: `already "${read.status}"`, alreadyClosed: true };
   }
-  if (wantedStatus && read.status.toLowerCase() === wantedStatus.toLowerCase()) {
+  if (wantedStatus && !input.jiraTransitionId?.trim() && read.status.toLowerCase() === wantedStatus.toLowerCase()) {
     return { error: null, outcomeUnknown: false, detail: `already "${read.status}"`, alreadyClosed: true };
   }
   if (alreadyAtClosedStatus) {

@@ -64,7 +64,10 @@ const {
   deleteTaskWithSourceClose,
   dismissTaskSourceCloseRecovery,
 } = await import("../src/server/task-sources/delete-close.ts");
-const { BacklogDeleteModalView } = await import("../src/web/components/BacklogDeleteModal.tsx");
+const {
+  BacklogDeleteModalView,
+  matchingRecoveryJiraTransitionId,
+} = await import("../src/web/components/BacklogDeleteModal.tsx");
 
 const fakeGhPath = join(binDir, "fake-gh");
 const fakeAcliPath = join(binDir, "fake-acli");
@@ -553,8 +556,10 @@ test("GitHub 403 permission failure stops before commenting, preserves local tas
   // Autopilot must not launch a task awaiting delete-close recovery.
   assert.deepEqual(readyBacklog([kept], null), []);
 
-  // Dismissing recovery restores the task to normal backlog eligibility.
-  const dismissed = dismissTaskSourceCloseRecovery(task.id, registry);
+  // Dismissing recovery requires the reviewed checkpoint revision, then restores normal backlog eligibility.
+  const staleDismiss = dismissTaskSourceCloseRecovery(task.id, registry, "stale-rev");
+  assert.equal(staleDismiss.ok, false);
+  const dismissed = dismissTaskSourceCloseRecovery(task.id, registry, r.recovery!.checkpointRevision);
   assert.equal(dismissed.ok, true);
   assert.equal(dismissed.dismissed, true);
   const restored = getTask(task.id)!;
@@ -3130,6 +3135,11 @@ test("GitHub 504/stderr titles, Jira strict 201/204 + same-origin GET redirects 
   assert.equal(sameOriginGet.result.supported, true);
   assert.equal(sameOriginGet.result.jira?.currentStatus, "In Review");
   assert.equal(sameOriginGet.sent.length, 2);
+  assert.equal(sameOriginGet.sent[1]!.method, "GET");
+  assert.equal(
+    sameOriginGet.sent[1]!.url,
+    "https://acme.atlassian.net/rest/api/3/issue/MC-910?fields=status&expand=transitions&canonical=1",
+  );
   assert.ok(sameOriginGet.sent.every((s) => s.redirect === "manual"));
 
   const crossOriginGet = await withScriptedJiraRest(
@@ -3281,5 +3291,312 @@ test("GitHub 504/stderr titles, Jira strict 201/204 + same-origin GET redirects 
     isAlreadyAtConfiguredJiraTarget("Review", "Review", null),
     false,
     "unlisted transitions must not guess that configured resolveTransition is a status",
+  );
+});
+
+test("review hardening: revision-checked dismiss, completion hold, Jira missing-status inspect, explicit transition guard, skip-comment transition retry, and modal recovery helpers", async () => {
+  const { registry, tasks, app } = makeApp();
+  configureSources([
+    { id: "src-gh", kind: "github-issues", label: "Acme Issues", repoRoot: repoDir, config: {} },
+    {
+      id: "src-jira",
+      kind: "jira",
+      label: "Acme Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "local", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+    {
+      id: "src-acli",
+      kind: "jira",
+      label: "Acme ACLI Jira",
+      repoRoot: repoDir,
+      config: { queryVia: "acli", site: "acme.atlassian.net", jql: "project = MC" },
+    },
+  ]);
+  process.env.JIRA_EMAIL = "ops@acme.invalid";
+  process.env.JIRA_API_TOKEN = "jira-secret-token";
+  const loopback = { host: "127.0.0.1:7317" };
+  const loopbackJson = { ...loopback, "content-type": "application/json" };
+
+  // 1. Dismissing recovery over HTTP requires the reviewed checkpointRevision and rejects stale
+  //    windows with 409 + the latest recovery snapshot; completing a source-close-held task is 409.
+  const tHeld = seedTask(registry, {
+    id: "task-dismiss-rev-and-complete",
+    source: { sourceId: "src-gh", externalId: "acme/demo#920", url: "https://github.com/acme/demo/issues/920" },
+  });
+  setGhScript({ close: "fail", error: "temporary failure" });
+  const firstFail = await deleteTaskWithSourceClose(
+    tHeld.id,
+    { operationKey: "op-rev-check", reason: "Closing" },
+    tasks,
+    registry,
+  );
+  assert.equal(firstFail.ok, false);
+  const firstRev = firstFail.recovery!.checkpointRevision;
+
+  // Completing a backlog task held by sourceClose (with requireStopped=false) must be refused (409).
+  const completeHeld = await app.request(`/api/tasks/${tHeld.id}/complete`, {
+    method: "POST",
+    headers: loopbackJson,
+    body: JSON.stringify({ outcome: "force done", requireStopped: false }),
+  });
+  assert.equal(completeHeld.status, 409);
+  assert.equal(getTask(tHeld.id)?.status, "backlog");
+
+  // A second retry advances the checkpointRevision to a newer unknown outcome.
+  setGhScript({ close: "fail", error: "HTTP 504: Gateway Timeout" });
+  const secondFail = await deleteTaskWithSourceClose(
+    tHeld.id,
+    { operationKey: "op-rev-check", reason: "Closing" },
+    tasks,
+    registry,
+  );
+  assert.equal(secondFail.ok, false);
+  const newerRev = secondFail.recovery!.checkpointRevision;
+  assert.notEqual(newerRev, firstRev);
+
+  const dismissMissingRev = await app.request(`/api/tasks/${tHeld.id}/source-close`, {
+    method: "DELETE",
+    headers: loopback,
+  });
+  assert.equal(dismissMissingRev.status, 409);
+  const dismissStaleRev = await app.request(
+    `/api/tasks/${tHeld.id}/source-close?recoveryRevision=${encodeURIComponent(firstRev)}`,
+    { method: "DELETE", headers: loopback },
+  );
+  assert.equal(dismissStaleRev.status, 409);
+  const staleBody = (await dismissStaleRev.json()) as { recovery?: TaskSourceCloseRecovery };
+  assert.equal(staleBody.recovery?.checkpointRevision, newerRev);
+  assert.ok(getTaskSourceDeleteClose(tHeld.id), "stale dismissal must keep newer checkpoint");
+
+  const dismissCurrentRev = await app.request(
+    `/api/tasks/${tHeld.id}/source-close?recoveryRevision=${encodeURIComponent(newerRev)}`,
+    { method: "DELETE", headers: loopback },
+  );
+  assert.equal(dismissCurrentRev.status, 200);
+  assert.equal(getTaskSourceDeleteClose(tHeld.id), null);
+  setGhScript({});
+
+  // 2. Jira REST inspection rejects HTTP 200 `{}` (missing status) as upstream_error while
+  //    keeping a valid status with empty transitions supported.
+  const tInspectStatus = seedTask(registry, {
+    id: "task-jira-inspect-missing-status",
+    source: { sourceId: "src-jira", externalId: "MC-921", url: "https://acme.atlassian.net/browse/MC-921" },
+  });
+  const missingStatusInspect = await withScriptedJiraRest([{ status: 200, body: {} }], () =>
+    inspectTaskSourceClose(tInspectStatus),
+  );
+  assert.equal(missingStatusInspect.result.supported, false);
+  assert.equal(missingStatusInspect.result.reasonCode, "upstream_error");
+
+  const validEmptyTransitions = await withScriptedJiraRest(
+    [
+      {
+        status: 200,
+        body: { fields: { status: { name: "In Review", statusCategory: { key: "indeterminate" } } }, transitions: [] },
+      },
+    ],
+    () => inspectTaskSourceClose(tInspectStatus),
+  );
+  assert.equal(validEmptyTransitions.result.supported, true);
+  assert.equal(validEmptyTransitions.result.jira?.currentStatus, "In Review");
+  assert.deepEqual(validEmptyTransitions.result.jira?.transitions, []);
+
+  // 3. Explicit jiraTransitionId paired with jiraTargetStatus equal to live status must NOT
+  //    shortcut to alreadyClosed on either Jira REST or Jira acli.
+  const tMismatchRest = seedTask(registry, {
+    id: "task-jira-mismatch-rest",
+    source: { sourceId: "src-jira", externalId: "MC-922", url: "https://acme.atlassian.net/browse/MC-922" },
+  });
+  const mismatchRest = await withScriptedJiraRest(
+    [
+      {
+        status: 200,
+        body: {
+          fields: { status: { name: "In Review", statusCategory: { key: "indeterminate" } } },
+          transitions: [{ id: "41", name: "Close", to: { name: "Done", statusCategory: { key: "done" } } }],
+        },
+      },
+    ],
+    () =>
+      deleteTaskWithSourceClose(
+        tMismatchRest.id,
+        { operationKey: "op-mismatch-rest", jiraTransitionId: "41", jiraTargetStatus: "In Review" },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(mismatchRest.result.ok, false);
+  assert.equal(mismatchRest.sent.filter((s) => s.method === "POST").length, 0);
+  assert.ok(getTask(tMismatchRest.id));
+
+  const tMismatchAcli = seedTask(registry, {
+    id: "task-jira-mismatch-acli",
+    source: { sourceId: "src-acli", externalId: "MC-923", url: "https://acme.atlassian.net/browse/MC-923" },
+  });
+  setAcliState({
+    site: "acme.atlassian.net",
+    status: "In Review",
+    statusCategory: "indeterminate",
+    transitions: [{ id: "41", name: "Close", to: { name: "Done", statusCategory: { key: "done" } } }],
+  });
+  const mismatchAcli = await deleteTaskWithSourceClose(
+    tMismatchAcli.id,
+    { operationKey: "op-mismatch-acli", jiraTransitionId: "41", jiraTargetStatus: "In Review" },
+    tasks,
+    registry,
+  );
+  assert.equal(mismatchAcli.ok, false);
+  assert.ok(getTask(tMismatchAcli.id));
+
+  // 4. Jira `skip-comment` followed by a failing transition retains `commentState === "done"` so
+  //    the next retry runs ONLY the transition and never re-posts the comment.
+  const tSkipCommentFail = seedTask(registry, {
+    id: "task-jira-skip-comment-then-fail",
+    source: { sourceId: "src-jira", externalId: "MC-924", url: "https://acme.atlassian.net/browse/MC-924" },
+  });
+  const openIssue924: ScriptedReply = {
+    status: 200,
+    body: {
+      fields: { status: { name: "In Review", statusCategory: { key: "indeterminate" } } },
+      transitions: [{ id: "41", name: "Close", to: { name: "Done", statusCategory: { key: "done" } } }],
+    },
+  };
+  const commentUnknown = await withScriptedJiraRest([openIssue924, { status: 504, body: "gateway timeout" }], () =>
+    deleteTaskWithSourceClose(
+      tSkipCommentFail.id,
+      { operationKey: "op-skip-fail", jiraTransitionId: "41", jiraTargetStatus: "Done", reason: "Verified note" },
+      tasks,
+      registry,
+    ),
+  );
+  assert.equal(commentUnknown.result.ok, false);
+  assert.equal(commentUnknown.result.recovery?.commentState, "unknown");
+
+  const skipThenFailClose = await withScriptedJiraRest(
+    [openIssue924, openIssue924, { status: 400, body: { errorMessages: ["Transition blocked"] } }],
+    () =>
+      deleteTaskWithSourceClose(
+        tSkipCommentFail.id,
+        {
+          operationKey: "op-skip-fail",
+          jiraTransitionId: "41",
+          jiraTargetStatus: "Done",
+          recoveryAction: "skip-comment",
+          recoveryRevision: commentUnknown.result.recovery!.checkpointRevision,
+        },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(skipThenFailClose.result.ok, false);
+  assert.equal(skipThenFailClose.result.recovery?.commentState, "done");
+  assert.equal(skipThenFailClose.result.recovery?.closeState, "failed");
+  assert.equal(
+    skipThenFailClose.sent.filter((s) => s.method === "POST" && s.url.includes("/comment")).length,
+    0,
+  );
+
+  const retryAfterSkipFail = await withScriptedJiraRest(
+    [openIssue924, openIssue924, { status: 204 }],
+    () =>
+      deleteTaskWithSourceClose(
+        tSkipCommentFail.id,
+        { operationKey: "op-skip-fail", jiraTransitionId: "41", jiraTargetStatus: "Done" },
+        tasks,
+        registry,
+      ),
+  );
+  assert.equal(retryAfterSkipFail.result.ok, true);
+  assert.equal(retryAfterSkipFail.result.commentPosted, true);
+  assert.equal(
+    retryAfterSkipFail.sent.filter((s) => s.method === "POST" && s.url.includes("/comment")).length,
+    0,
+    "retry after skip-comment + failed transition must never post a duplicate comment",
+  );
+  assert.equal(
+    retryAfterSkipFail.sent.filter((s) => s.method === "POST" && s.url.includes("/transitions")).length,
+    1,
+  );
+  assert.equal(getTask(tSkipCommentFail.id), undefined);
+
+  // 5. Modal recovery helpers: GitHub local-delete-only recovery stays enabled when gh auth expired,
+  //    and saved Jira transition ID is restored only when its live destination still matches.
+  const noop = () => {};
+  const localDeleteRecovery: TaskSourceCloseRecovery = {
+    operationKey: "op-local-del-only",
+    status: "failed",
+    destinationLabel: "GitHub issue acme/demo#925",
+    externalId: "acme/demo#925",
+    externalUrl: "https://github.com/acme/demo/issues/925",
+    providerKind: "github-issues",
+    closeTarget: "not-planned",
+    jiraTransitionId: null,
+    reasonText: null,
+    commentState: "skipped",
+    closeState: "done",
+    lastError: "Closed acme/demo#925 upstream, but deleting the local task failed: locked",
+    lastDetail: "closed as not planned",
+    attempts: 1,
+    updatedAt: Date.now(),
+    checkpointRevision: "op-local-del-only:1:100:done:skipped",
+  };
+  const localDeleteHtml = renderModal({
+    task: tHeld,
+    inspection: {
+      taskId: tHeld.id,
+      taskTitle: tHeld.title,
+      sourceId: "src-gh",
+      externalId: "acme/demo#925",
+      externalUrl: "https://github.com/acme/demo/issues/925",
+      sourceLabel: "Acme Issues",
+      providerKind: "github-issues",
+      providerLabel: "GitHub Issues",
+      destinationLabel: "GitHub issue acme/demo#925",
+      autoWritebackResolveEnabled: false,
+      supported: false,
+      reasonCode: "credentials_unavailable",
+      unsupportedReason: "GitHub CLI is not authenticated for github.com",
+      recovery: localDeleteRecovery,
+    },
+    loadingInspection: false,
+    inspectionError: null,
+    recovery: localDeleteRecovery,
+    closeUpstream: true,
+    githubCloseReason: "not-planned",
+    jiraTransitionId: "",
+    jiraTargetStatus: "",
+    reason: "",
+    busy: null,
+    actionError: null,
+    onCloseUpstreamChange: noop,
+    onGithubCloseReasonChange: noop,
+    onJiraTransitionIdChange: noop,
+    onJiraTargetStatusChange: noop,
+    onReasonChange: noop,
+    onRecheck: noop,
+    onDeleteLocalOnly: noop,
+    onSubmitClose: noop,
+    onDismissRecovery: noop,
+    onClose: noop,
+  });
+  assert.match(localDeleteHtml, /<button[^>]*>Retry local delete<\/button>/);
+  assert.doesNotMatch(localDeleteHtml, /disabled=""[^>]*>Retry local delete<\/button>/);
+
+  assert.equal(
+    matchingRecoveryJiraTransitionId(
+      [{ id: "41", name: "Close", to: "In Progress", doneCategory: false }],
+      { jiraTransitionId: "41", closeTarget: "Done" },
+    ),
+    "",
+    "transition ID whose live destination drifted must not be auto-restored",
+  );
+  assert.equal(
+    matchingRecoveryJiraTransitionId(
+      [{ id: "41", name: "Close", to: "Done", doneCategory: true }],
+      { jiraTransitionId: "41", closeTarget: "Done" },
+    ),
+    "41",
+    "transition ID whose live destination still matches saved target restores cleanly",
   );
 });

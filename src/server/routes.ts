@@ -12487,8 +12487,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return c.json({ error: "Only the operator can dismiss source-close recovery." }, 403);
       }
       if (!tasks.get(id)) return c.json({ error: "no such task" }, 404);
-      const r = dismissTaskSourceCloseRecovery(id, registry);
-      if (!r.ok) return c.json({ ok: false, error: r.error }, 409);
+      const recoveryRevision = c.req.query("recoveryRevision")?.trim() || undefined;
+      const r = dismissTaskSourceCloseRecovery(id, registry, recoveryRevision);
+      if (!r.ok) return c.json({ ok: false, error: r.error, recovery: r.recovery ?? null }, 409);
       return c.json(r);
     },
   );

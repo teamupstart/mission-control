@@ -47,7 +47,7 @@ import type {
 import type { ForemanInstructionsSource, HtmlBlockPathStep } from "./protocol.ts";
 import type { SkillEnforcement } from "./skills.ts";
 import type { GrillFirstTaskKind } from "./task.ts";
-import type { TaskSourceRef } from "./task-source.ts";
+import type { TaskSourceCloseSummary, TaskSourceRef } from "./task-source.ts";
 import type { TelemetrySettingsSummary } from "./telemetry.ts";
 import type { TerminalBackendId, TerminalHandle } from "./terminal.ts";
 import type {
@@ -2839,6 +2839,11 @@ export interface Task {
    * create a dependency edge.
    */
   sourceParent: TaskSourceRef | null;
+  /**
+   * Active recoverable failure/unknown status from a delete-with-source-close attempt on this
+   * backlog task. Absent when no recovery is pending; never carries free-text reason content.
+   */
+  sourceClose?: TaskSourceCloseSummary | null;
   /**
    * The provider run this pipeline dispatch owns.
    *

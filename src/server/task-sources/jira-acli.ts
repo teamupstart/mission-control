@@ -1,13 +1,25 @@
-import type { JiraConfig, SweepContext, WritebackNotice, WritebackResult } from "@shared/task-source.ts";
+import type {
+  DeleteCloseActionInput,
+  DeleteCloseActionResult,
+  DeleteCloseCommentInput,
+  DeleteClosePreflightResult,
+  JiraConfig,
+  ProviderDeleteCloseInspection,
+  SweepContext,
+  TaskSourceRef,
+  WritebackNotice,
+  WritebackResult,
+} from "@shared/task-source.ts";
 import { PR_URL_RE } from "@shared/pr-command.mjs";
 import { acliBin } from "../config.ts";
 import { run, type RunResult } from "../util/exec.ts";
-import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { sanitizeProviderDiagnostic } from "./diagnostic.ts";
 import { repoRootGone } from "./repo-root.ts";
 import {
-  commentBodyAdf, currentStatusFrom, issuesFrom, MAX_SWEEP_ISSUES, NO_TARGET_STATUS,
-  siteHost, tooBroad, transitionFor, transitionsFrom, UNKNOWN_OUTCOME,
-  writebackDone, writebackRefusal, writeTarget, type JiraWalk,
+  commentBodyAdf, currentStatusFrom, deleteCloseCommentAdf, deleteCloseTransitionsFrom,
+  isAlreadyAtConfiguredJiraTarget, issuesFrom, matchDeleteCloseTransition, MAX_SWEEP_ISSUES,
+  NO_TARGET_STATUS, siteHost, statusCategoryKeyFrom, tooBroad, transitionFor, transitionsFrom,
+  UNKNOWN_OUTCOME, writebackDone, writebackRefusal, writeTarget, type JiraWalk,
 } from "./jira.ts";
 
 /** Status, search and status again fit inside the sweeper's 60-second deadline. */
@@ -20,12 +32,7 @@ const defaultDeps: JiraAcliDeps = { run };
 
 /** Preserve useful workflow reasons without retaining credential or common PII shapes. */
 export function writeDiagnostic(text: string): string {
-  return scrubSecrets(text)
-    .replace(/(\bauthorization\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n]+)/gi, "$1[redacted]")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, "Bearer [redacted]")
-    .replace(/(\b(?:password|passwd|secret|token|access_token|refresh_token|id_token|api[_-]?key|client[_-]?secret)\b["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi, "$1[redacted]")
-    .replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, "[redacted]")
-    .replace(/\b\d{3}-\d{2}-\d{4}\b/g, "[redacted]");
+  return sanitizeProviderDiagnostic(text);
 }
 
 /** Scrub before the inherited read-only classifier truncates stderr. */
@@ -386,4 +393,312 @@ async function resolveAcli(
     return refused(confirmed.status, writeDiagnostic(reason).slice(0, 500));
   }
   return writebackDone(`moved to "${confirmed.status}"`);
+}
+
+// ---- interactive close-on-delete through acli ----
+
+function ambiguousAcliDestinationProblem(
+  transitions: readonly { id: string; name: string; to: string }[],
+  destination: string,
+  key: string,
+): string | null {
+  const lower = destination.trim().toLowerCase();
+  if (!lower) return null;
+  const matching = transitions.filter((t) => (t.to || t.name).trim().toLowerCase() === lower);
+  if (matching.length <= 1) return null;
+  const names = matching.map((t) => `${t.name} (id ${t.id})`).join(", ");
+  return (
+    `${key} has multiple transitions to "${destination}" (${names}), and acli transitions only by ` +
+    "status name rather than transition id. Switch this Jira source to Local REST API credentials " +
+    "to pick an exact transition, or choose a transition with a unique target status"
+  );
+}
+
+export async function acliInspectDeleteClose(
+  cfg: JiraConfig,
+  ref: TaskSourceRef,
+  ctx: SweepContext,
+  deps: JiraAcliDeps = defaultDeps,
+): Promise<ProviderDeleteCloseInspection> {
+  const host = siteHost(cfg.site);
+  const key = ref.externalId.trim();
+  const destinationLabel = `Jira issue ${key} (${host})`;
+  const read = await readStatus(cfg, key, ctx, writeDeps(deps));
+  if ("problem" in read) {
+    const isAuth = /not signed in|cannot find acli|logged in to|cannot confirm which Jira site/i.test(read.problem);
+    return {
+      supported: false,
+      reasonCode: isAuth ? "credentials_unavailable" : "upstream_error",
+      unsupportedReason: writeDiagnostic(read.problem),
+      destinationLabel,
+    };
+  }
+  const hasTransitions = Array.isArray(record(read.body)?.transitions);
+  const transitions = hasTransitions ? deleteCloseTransitionsFrom(read.body) : null;
+  const configuredTargetStatus = cfg.resolveTransition.trim() || null;
+  const rawMatchedConfigured =
+    transitions && configuredTargetStatus
+      ? transitions.find((t) => t.name.toLowerCase() === configuredTargetStatus.toLowerCase()) ??
+        transitions.find((t) => t.to.toLowerCase() === configuredTargetStatus.toLowerCase()) ??
+        null
+      : null;
+  const matchedConfigured =
+    rawMatchedConfigured &&
+    transitions &&
+    !ambiguousAcliDestinationProblem(transitions, rawMatchedConfigured.to || rawMatchedConfigured.name, key)
+      ? rawMatchedConfigured
+      : null;
+  const statusCategory = statusCategoryKeyFrom(read.body);
+  const alreadyClosed =
+    statusCategory === "done" ||
+    isAlreadyAtConfiguredJiraTarget(read.status, configuredTargetStatus, transitions);
+  return {
+    supported: true,
+    reasonCode: "ok",
+    unsupportedReason: null,
+    destinationLabel,
+    jira: {
+      site: host,
+      issueKey: key,
+      queryVia: "acli",
+      currentStatus: read.status,
+      alreadyClosed,
+      transitions,
+      configuredTargetStatus,
+      defaultTransitionId: alreadyClosed ? null : (matchedConfigured?.id ?? null),
+    },
+  };
+}
+
+export async function acliPreflightDeleteClose(
+  cfg: JiraConfig,
+  input: DeleteCloseActionInput,
+  ctx: SweepContext,
+  deps: JiraAcliDeps = defaultDeps,
+): Promise<DeleteClosePreflightResult> {
+  const key = input.ref.externalId.trim();
+  const read = await readStatus(cfg, key, ctx, writeDeps(deps));
+  if ("problem" in read) {
+    return { ok: false, error: writeDiagnostic(`${read.problem}, so nothing was written`), readFailed: true };
+  }
+  const statusCategory = statusCategoryKeyFrom(read.body);
+  const transitions = Array.isArray(record(read.body)?.transitions)
+    ? deleteCloseTransitionsFrom(read.body)
+    : null;
+  const configuredTarget = cfg.resolveTransition.trim();
+  const alreadyAtConfiguredTarget = isAlreadyAtConfiguredJiraTarget(read.status, configuredTarget, transitions);
+  const alreadyAtClosedStatus = statusCategory === "done" || alreadyAtConfiguredTarget;
+  const wantedStatus = input.jiraTargetStatus?.trim() || "";
+  if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
+    return {
+      ok: true,
+      alreadyClosed: true,
+      detail: `already "${read.status}"`,
+      resolvedTargetName: read.status,
+      resolvedTransitionId: null,
+    };
+  }
+  if (wantedStatus && !input.jiraTransitionId?.trim() && read.status.toLowerCase() === wantedStatus.toLowerCase()) {
+    return {
+      ok: true,
+      alreadyClosed: true,
+      detail: `already "${read.status}"`,
+      resolvedTargetName: read.status,
+      resolvedTransitionId: null,
+    };
+  }
+  if (alreadyAtClosedStatus) {
+    return {
+      ok: false,
+      error: writeDiagnostic(
+        `${key} is already in "${read.status}" upstream - re-check the issue to confirm keeping its current status without changing it`,
+      ),
+    };
+  }
+  if (transitions !== null) {
+    const matched = matchDeleteCloseTransition(transitions, input.jiraTransitionId, wantedStatus, {
+      key,
+      status: read.status,
+    });
+    if ("problem" in matched) return { ok: false, error: writeDiagnostic(matched.problem) };
+    const dest = matched.transition.to || matched.transition.name;
+    const ambiguous = ambiguousAcliDestinationProblem(transitions, dest, key);
+    if (ambiguous) return { ok: false, error: writeDiagnostic(ambiguous) };
+    if (read.status.toLowerCase() === dest.toLowerCase()) {
+      return {
+        ok: true,
+        alreadyClosed: true,
+        detail: `already "${read.status}"`,
+        resolvedTargetName: read.status,
+        resolvedTransitionId: matched.transition.id,
+      };
+    }
+    return {
+      ok: true,
+      alreadyClosed: false,
+      resolvedTargetName: dest,
+      resolvedTransitionId: matched.transition.id,
+    };
+  }
+  if (input.jiraTransitionId?.trim()) {
+    return {
+      ok: false,
+      error: `acli does not list transitions for ${key}, so explicit transition id ${input.jiraTransitionId.trim()} cannot be verified. Re-enter a target Jira status name and try again`,
+    };
+  }
+  if (!wantedStatus) {
+    return {
+      ok: false,
+      error: `Enter a target Jira status for ${key} before closing it - Jira workflows vary by project and acli does not list transitions for this issue`,
+    };
+  }
+  return {
+    ok: true,
+    alreadyClosed: false,
+    resolvedTargetName: wantedStatus,
+    resolvedTransitionId: null,
+  };
+}
+
+export async function acliCommentDeleteClose(
+  cfg: JiraConfig,
+  input: DeleteCloseCommentInput,
+  ctx: SweepContext,
+  deps: JiraAcliDeps = defaultDeps,
+): Promise<WritebackResult> {
+  const safeDeps = writeDeps(deps);
+  const key = input.ref.externalId.trim();
+  const gate = await acliSiteGate(cfg, ctx, safeDeps);
+  if (gate) return writeResult(writebackRefusal(`${gate}, so nothing was written`));
+  const body = deleteCloseCommentAdf(input.reason, Boolean(input.beforeClose));
+  const res = await safeDeps.run(
+    acliBin(),
+    ["jira", "workitem", "comment", "create", "--key", key, "--body", JSON.stringify(body)],
+    { cwd: ctx.repoRoot, timeoutMs: ACLI_TIMEOUT_MS, input: "" },
+  );
+  const uncertain = await afterWrite(cfg, key, res, ctx, safeDeps);
+  if (uncertain) return writeResult(uncertain);
+  if (res.code !== 0) {
+    return writeResult(writebackRefusal(`the comment could not be posted - acli said: ${writeReason(res)}`));
+  }
+  const failure = writeResponseFailure(jsonBody(res.stdout));
+  if (failure) {
+    return writeResult(writebackRefusal(`the comment could not be posted - acli said: ${failure}`));
+  }
+  return writebackDone("commented");
+}
+
+export async function acliCloseDeleteItem(
+  cfg: JiraConfig,
+  input: DeleteCloseActionInput,
+  ctx: SweepContext,
+  deps: JiraAcliDeps = defaultDeps,
+): Promise<DeleteCloseActionResult> {
+  const safeDeps = writeDeps(deps);
+  const key = input.ref.externalId.trim();
+  const read = await readStatus(cfg, key, ctx, safeDeps);
+  if ("problem" in read) {
+    return { ...writeResult(writebackRefusal(`${read.problem}, so nothing was written`)), alreadyClosed: false };
+  }
+  const statusCategory = statusCategoryKeyFrom(read.body);
+  const transitions = Array.isArray(record(read.body)?.transitions)
+    ? deleteCloseTransitionsFrom(read.body)
+    : null;
+  const configuredTarget = cfg.resolveTransition.trim();
+  const alreadyAtConfiguredTarget = isAlreadyAtConfiguredJiraTarget(read.status, configuredTarget, transitions);
+  const alreadyAtClosedStatus = statusCategory === "done" || alreadyAtConfiguredTarget;
+  const wantedStatus = input.jiraTargetStatus?.trim() || "";
+  if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
+    return { error: null, outcomeUnknown: false, detail: `already "${read.status}"`, alreadyClosed: true };
+  }
+  if (wantedStatus && !input.jiraTransitionId?.trim() && read.status.toLowerCase() === wantedStatus.toLowerCase()) {
+    return { error: null, outcomeUnknown: false, detail: `already "${read.status}"`, alreadyClosed: true };
+  }
+  if (alreadyAtClosedStatus) {
+    return {
+      ...writeResult(
+        writebackRefusal(
+          `${key} is already in "${read.status}" upstream - re-check the issue to confirm keeping its current status without changing it`,
+        ),
+      ),
+      alreadyClosed: false,
+    };
+  }
+  let destination = wantedStatus;
+  if (transitions !== null) {
+    const matched = matchDeleteCloseTransition(transitions, input.jiraTransitionId, wantedStatus, {
+      key,
+      status: read.status,
+    });
+    if ("problem" in matched) {
+      return { ...writeResult(writebackRefusal(matched.problem)), alreadyClosed: false };
+    }
+    destination = matched.transition.to || matched.transition.name;
+    const ambiguous = ambiguousAcliDestinationProblem(transitions, destination, key);
+    if (ambiguous) {
+      return { ...writeResult(writebackRefusal(ambiguous)), alreadyClosed: false };
+    }
+    if (read.status.toLowerCase() === destination.toLowerCase()) {
+      return { error: null, outcomeUnknown: false, detail: `already "${read.status}"`, alreadyClosed: true };
+    }
+  } else if (input.jiraTransitionId?.trim()) {
+    return {
+      ...writeResult(
+        writebackRefusal(
+          `acli does not list transitions for ${key}, so explicit transition id ${input.jiraTransitionId.trim()} cannot be verified. Re-enter a target Jira status name and try again`,
+        ),
+      ),
+      alreadyClosed: false,
+    };
+  }
+  if (!destination) {
+    return {
+      error: `Enter a target Jira status for ${key} before closing it - Jira workflows vary by project and acli does not list transitions for this issue`,
+      outcomeUnknown: false,
+      detail: null,
+      alreadyClosed: false,
+    };
+  }
+  const res = await safeDeps.run(
+    acliBin(),
+    ["jira", "workitem", "transition", "--key", key, "--status", destination, "--yes", "--json"],
+    { cwd: ctx.repoRoot, timeoutMs: ACLI_TIMEOUT_MS, input: "" },
+  );
+  const uncertain = await afterWrite(cfg, key, res, ctx, safeDeps);
+  if (uncertain) return { ...writeResult(uncertain), alreadyClosed: false };
+  const refused = (status: string, reason: string): DeleteCloseActionResult => ({
+    ...writeResult(
+      writebackRefusal(
+        `${key} cannot move to "${destination}" from "${status}" - acli said: ${reason}. Choose a reachable status for this Jira project`,
+      ),
+    ),
+    alreadyClosed: false,
+  });
+  if (res.code !== 0) return refused(read.status, writeReason(res));
+  const response = jsonBody(res.stdout);
+  const failure = writeResponseFailure(response);
+  if (failure) return refused(read.status, failure);
+  const confirmed = await readStatus(cfg, key, ctx, safeDeps);
+  if ("problem" in confirmed) {
+    return {
+      ...writeResult(unknownWrite(key, cfg, `the move could not be confirmed - ${confirmed.problem}`)),
+      alreadyClosed: false,
+    };
+  }
+  if (confirmed.status.toLowerCase() !== destination.toLowerCase()) {
+    const message = record(response)?.message;
+    const reason =
+      res.stderr.trim() ||
+      (typeof message === "string"
+        ? message
+        : `the confirming read showed "${confirmed.status}" instead of "${destination}"`);
+    // The transition command exited 0 with no write error; a disagreeing read may reflect
+    // eventual consistency or someone reopening the issue, so classify as unknown rather than
+    // inviting an automatic retry that could undo a human change.
+    return {
+      ...writeResult(unknownWrite(key, cfg, `the move could not be confirmed - ${writeDiagnostic(reason).slice(0, 500)}`)),
+      alreadyClosed: false,
+    };
+  }
+  return { error: null, outcomeUnknown: false, detail: `moved to "${confirmed.status}"`, alreadyClosed: false };
 }

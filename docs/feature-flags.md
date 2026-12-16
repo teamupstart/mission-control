@@ -10,6 +10,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`),
+[Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
 [Background service](background-service.md#the-preview-flag) (`background-service`) and
 **Direct decision answers** (`inbox-direct-answers`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),

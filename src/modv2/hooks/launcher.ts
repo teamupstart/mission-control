@@ -9,64 +9,30 @@ import { launcherKindLabel } from "@shared/launcher-menu.ts";
 import { NO_REPOS_LINE, MAY_HAVE_LANDED, failedNotice, liveFailedLine, runningNotice, savedLine, savingLine, startedLine, startingLine, stillStartingNotice, trustedLine } from "@shared/launcher-wording.ts";
 import { drawNotice, drawSteps } from "./launcher-steps-draw.ts";
 import { afterWorkNeedsLive, concernedStep, needsLiveAsk, repoChosen, runRequest, type StepFlow, type StepId } from "./launcher-steps.ts";
-import { readLaunchContextNow, recordWorkerSession } from "./launch-band.ts";
-import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
+import type { FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
-import { CHIP_BUSY, CHIP_TAKEN, drawChip, drawMenu, type LauncherElements } from "./launcher-draw.ts";
-import { HIDDEN, TOOL_BUSY, chipOwnsKeys, decideKey, hasImageChip, initialState, isSlashCommand, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
-import { EMPTY_CARD_STATE, cardModel, cardStateOf, drawCard, withCall, withProposal, withToggled, type CallRecord, type CardElements, type ProposalRecord } from "./launcher-card.ts";
-import { claimConfirmTarget, registerConfirmTarget } from "./confirm-target.ts";
-import { NEEDS_REPO_TOOL_LINE, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, type Filed, type RefusalAudience } from "./launcher-routes.ts";
-import {
-  LAUNCHER_TOOL,
-  LAUNCHER_TOOL_DESCRIPTION,
-  LAUNCHER_TOOL_SCHEMA,
-  NEEDS_BRIEF,
-  confirmCodeFrom,
-  confirmRefusal,
-  confirmationText,
-  isPersonReply,
-  proposalAfterWork,
-  proposalFrom,
-  proposalRepo,
-  resolveAfterWork,
-  resolveLaunchPick,
-  type PendingProposal,
-  type SubmittedPrompt,
-} from "./launcher-tool.ts";
+import { CHIP_BUSY, CHIP_TAKEN, drawMenu, type LauncherElements } from "./launcher-draw.ts";
+import { HIDDEN, chipOwnsKeys, decideKey, hasImageChip, initialState, isSlashCommand, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey } from "./launcher-model.ts";
 
 /**
  * The launcher's wiring: the state machine in `launcher-model.ts` driven by engine events, its
  * effects carried out against the daemon and the engine, and its trees from `launcher-draw.ts`
- * placed in the band and the picker pane. `register.ts` calls these from its hooks.
+ * placed in the band. `register.ts` calls these from its hooks.
  *
  * Every function handed `$` is declared at the top of the module, as the engine requires.
  */
 
-/** Bumped on every change, so the band and the picker redraw. */
+/** Bumped on every change, so the band redraws. */
 const launcherAtom = atom({ plugin: "mission-controller", key: "launcher" } as const, 0, { shape: "launcher-1" });
 
-/** What the `start_dispatch` rows know: proposals by code, calls by id, and which briefs are open. */
-const cardAtom = atom({ plugin: "mission-controller", key: "dispatch-card" } as const, EMPTY_CARD_STATE, { shape: "dispatch-card-1" });
-
-/** Said when a chip's description holds an attached image, which Mission Control cannot take. */
+/** Said when a task's description holds an attached image, which Mission Control cannot take. */
 export const PASTE_BACKLOG = "The pasted text is saved to the backlog when you press Enter.";
 export const IMAGE_REFUSED = "A task description is text only. Remove the attached image, then press Enter.";
 /** How long a fresh start waits for the daemon before the menu gives its moment up. */
 export const MENU_WAIT_MS = 1500;
-export const LAUNCHER_TOOL_ID = `mcp__mission-controller__${LAUNCHER_TOOL}`;
-/** The chip's line when the daemon could not say whether the preview is still on, so nothing was filed. */
+/** The line when the daemon could not say whether the preview is still on, so nothing was filed. */
 const PREVIEW_UNCONFIRMED = "Mission Control could not confirm the launcher is still on, so nothing was filed. Press Enter to try again.";
-/** Said to Claude in the same case: the proposal stays, so the call can be repeated. */
-const PREVIEW_UNCONFIRMED_TOOL = "Mission Control could not confirm the launcher preview is still on, so nothing was created. Make the confirm call again, or tell the person to check Mission Control.";
-/** Said to Claude when the proposal went away while the flag was being checked. */
-const CONFIRM_UNKNOWN_AFTER_CHECK = "That proposal is no longer pending. Make the first call again and ask the person to confirm it. Nothing was created.";
-/** Said to Claude when the preview is turned off after the tool was registered. */
-export const TOOL_OFF = "The Mission Control launcher preview is turned off, so nothing was created. Tell the person it can be turned on in Mission Control under Settings > Feature flags.";
-export const TOOL_UNAVAILABLE = "Mission Control is not connected in this session, so nothing was created.";
-/** Said to Claude when the session ended or swapped while its confirmed task was being filed. */
-export const TOOL_ENDED = "The session changed before Mission Control answered, so whether the task was created is unknown. Tell the person to check Mission Control.";
 
 export interface LauncherWiring {
   fetcher: DaemonFetcher;
@@ -77,28 +43,16 @@ export interface LauncherWiring {
 
 let wiring: LauncherWiring | null = null;
 let state: LauncherState = HIDDEN;
-/** The repository the daemon resolved for this session, by its folder name. */
-let repoName: string | null = null;
-/** The daemon answered that the session is outside any repository, so a tool filing needs a repo named. */
-let outsideRepo = false;
 /** The menu's rows: fixed for the life of the mod, since they are the offered kinds and Just chat. */
 const rows = launcherMenuRows();
-let toolRegistered = false;
-/** The daemon's latest answer: the flag is on. The tool stays registered for the session, but only works while this holds. */
-let toolEnabled = false;
-/** The daemon's latest answer: the tool-call card preview is on. Off, every row draws as Claude Code does. */
-let cardEnabled = false;
+/** The daemon's latest answer: Headless mode is on. */
+let headlessOn = false;
+/** The daemon has answered for the session wired now: until then the launcher is not live and names no session. */
+let registered = false;
 /** The text the launcher put in the box itself (`/mission-dispatch {kind} {words}`, a restored refusal): Enter files it even when it reads as a slash command. */
 let prefilled: string | null = null;
 /** ctrl+q was pressed over a collapsed paste: the submission that expands it files to the backlog. */
 let backlogIntent = false;
-/** Claude's latest `start_dispatch` proposal, until it is confirmed or replaced. */
-let pending: PendingProposal | null = null;
-let proposals = 0;
-// A proposal made by another tool takes the confirmation target: the person's next yes is for that one only.
-registerConfirmTarget("task", () => {
-  pending = null;
-});
 let waitTimer: { cancel: () => void } | null = null;
 /** The status notices in the band: a session is running, or a launch failed. Each has its own timer; a click or Dismiss takes one off. */
 interface Notice { id: number; text: string; timer: { cancel: () => void } }
@@ -127,7 +81,7 @@ let generation = 0;
 let stepsLoading: string | null = null;
 /** Said on the first step when the daemon could not list a kind's choices or the nearby repositories. */
 export const STEPS_UNAVAILABLE = "Mission Control could not list the choices for this task. Press Esc, then pick it again in a moment.";
-/** Said when a chord that cycled the chip's slots is pressed over the step launcher, which has arrow keys on those steps. */
+/** Said when a chord that cycled the old slots is pressed over the step launcher, which has arrow keys on those steps. */
 export const CHORD_IN_STEPS = "Model and After work are steps of the launcher now: use the arrow keys on them.";
 
 function redraw($: EngineInterface): Promise<unknown> {
@@ -158,47 +112,39 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   waitTimer = null;
   wiring = null;
   state = HIDDEN;
-  repoName = null;
-  outsideRepo = false;
   stepsLoading = null;
-  pending = null;
+  registered = false;
+  headlessOn = false;
   prefilled = null;
   backlogIntent = false;
 }
 
 /** Every registration answer passes here; only the first one a waiting launcher sees decides the menu. */
 export async function launcherRegistered($: EngineInterface, answer: HomeSessionRegistrationAnswer): Promise<void> {
-  if (!wiring) return;
-  repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
-  outsideRepo = !answer.repoRoot;
-  const wasEnabled = toolEnabled;
-  toolEnabled = answer.launcherMenu === true;
+  if (!wiring || answer.sessionId !== wiring.session.sessionId) return;
+  registered = true;
+  const wasEnabled = headlessOn;
+  headlessOn = answer.launcherMenu === true;
   // A row already on screen redraws, so a band read earlier goes away when Headless mode is turned off.
-  if (wasEnabled !== toolEnabled) $.ui.invalidate("ui.render");
-  cardEnabled = answer.dispatchCard === true;
-  // The preview was turned off under an open menu or chip: they close, so Enter cannot file a task. The
-  // description stays in the box (a chip's draft is dropped, the words are the person's to keep); a
+  if (wasEnabled !== headlessOn) $.ui.invalidate("ui.render");
+  // The preview was turned off under an open menu or steps: they close, so Enter cannot file a task. The
+  // description stays in the box (the words are the person's to keep); a
   // filing already under way finishes.
   // What `/mission-control-dispatch` opened bypasses the flag (it is behind Headless mode alone), so it stays open:
   // the steps, and the menu (Task type) it opens. Filing still checks the flag itself.
   const bypassed = (state.phase === "steps" && state.flow.skipsLauncherFlag === true) || (state.phase === "menu" && state.skipsLauncherFlag === true);
-  if (!toolEnabled && !bypassed && (state.phase === "menu" || state.phase === "steps")) await launcherEvent($, { type: "ended" });
-  // The preview was turned off: a proposal Claude made while it was on can no longer be confirmed.
-  if (!toolEnabled) pending = null;
-  if (answer.launcherMenu === true && !toolRegistered) {
-    toolRegistered = true;
-    await $.tool.register({ name: LAUNCHER_TOOL, description: LAUNCHER_TOOL_DESCRIPTION, inputSchema: LAUNCHER_TOOL_SCHEMA })
-      .catch((error: unknown) => {
-        toolRegistered = false;
-        $.ui.log(`mission-controller: could not register ${LAUNCHER_TOOL}: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
-      });
-  }
+  if (!headlessOn && !bypassed && (state.phase === "menu" || state.phase === "steps")) await launcherEvent($, { type: "ended" });
   await launcherEvent($, { type: "registered", offered: answer.offerLauncher && answer.launcherMenu === true });
 }
 
-/** Whether Claude has `start_dispatch` in this session: the flag was on when the daemon answered. */
-export function launcherToolReady(): boolean {
-  return toolRegistered && toolEnabled && wiring !== null;
+/** Whether Headless mode was on when the daemon last answered for this session, with a session wired. */
+export function launcherLive(): boolean {
+  return headlessOn && registered && wiring !== null;
+}
+
+/** The home session this launcher is wired to: the id a Claude `mctl run` names, or `null` before registration. */
+export function launcherSessionId(): string | null {
+  return registered ? (wiring?.session.sessionId ?? null) : null;
 }
 
 /** Runs one event through the state machine and carries out what it asks. */
@@ -210,12 +156,9 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
       case "run":
         void runInBackground($, effect.flow, effect.words, effect.when, effect.resume);
         break;
-      case "dropDraft":
-        if (wiring) void confirmDraft(wiring.fetcher, wiring.session, effect.draftId, "cancel").catch(() => undefined);
-        break;
       case "fillPrompt":
         prefilled = effect.text.trim();
-        // Awaited: a refusal about the repository opens Task details at once, which lifts the box's text out.
+        // Awaited, so the words are back in the box before the next key is read.
         await restorePrompt($, effect.text);
         break;
       case "clearPrompt":
@@ -290,7 +233,7 @@ const RUNNING_POLL_LIMIT_MS = 120_000;
 
 /**
  * Creates the task from the choices on screen through the route `mctl run` uses, attributed to this
- * session, and reports how it went. The preview flag is asked for first, as the chip's filing did,
+ * session, and reports how it went. The preview flag is asked for first,
  * because flags apply live. Before anything is created the chosen repository is checked: an untrusted
  * one is trusted for that repository only, and a guarded folder returns to Repo with the guard's reason.
  * When After work needs Live delivery and it is off, the person is asked once; Live delivery is turned
@@ -393,29 +336,6 @@ async function announceRunning($: EngineInterface, receipt: RunReceipt, title: s
 }
 
 /**
- * Files the task through `fetcher` and tells the state machine how it went: the one path the menu chip
- * and Claude's confirm share. Returns the line, or `null` when the session changed before the daemon answered.
- */
-async function fileAndReport($: EngineInterface, fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined, audience: RefusalAudience, settled?: (ok: boolean, started: boolean, workerSessionId?: string) => void): Promise<string | null> {
-  const mine = generation;
-  const progressed = (line: string): void => {
-    if (mine === generation) void launcherEvent($, { type: "progress", line });
-  };
-  // The daemon calls stop at the session's end: a draft created while the conversation changed is never confirmed.
-  const live = { ...session, live: () => mine === generation };
-  const filed: Filed = await fileTask(fetcher, live, task, words, draftId, progressed, audience).catch((error: unknown) => ({
-    ok: false as const,
-    line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
-  }));
-  if (mine !== generation) return null;
-  settled?.(filed.ok, filed.ok && filed.started, filed.ok ? filed.workerSessionId : undefined);
-  await launcherEvent($, filed.ok
-    ? { type: "filed", line: filed.line }
-    : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }), ...(filed.repo ? { repo: true as const } : {}) });
-  return filed.line;
-}
-
-/**
  * Asks the daemon whether the preview is on right now, before a task is filed: the flag can be turned
  * off in Settings at any moment, and the cached answer is only as old as the last registration. The
  * registration this makes passes through `launcherRegistered`, so the cache is refreshed too.
@@ -468,8 +388,6 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
   } else if (state.phase === "menu") {
     const highlight = Math.min(state.highlight, rows.length - 1);
     launcher = drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
-  } else if (state.phase === "filing") {
-    launcher = drawChip(ui, state, repoName) as RenderElement;
   }
   if (notices.length === 0) return launcher;
   // Notices stay visible beside a launcher opened while a task was starting, so their 30 s are all seen.
@@ -486,7 +404,7 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
   if (!decision) return false;
   if (decision.whenPromptEmpty) {
     const typed = (await $.prompt.read()).text;
-    // Back from a chip leaves its description in the box: the menu's keys still work over exactly that.
+    // Back from the steps leaves its description in the box: the menu's keys still work over exactly that.
     const kept = state.phase === "menu" ? state.draft : undefined;
     if (typed !== "" && typed !== kept) return false;
   }
@@ -520,19 +438,19 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
 }
 
 /**
- * The `ctrl+x a`, `ctrl+x m` and `ctrl+x w` chords cycled the old chip's slots. The step launcher has no
+ * The `ctrl+x a`, `ctrl+x m` and `ctrl+x w` chords cycled the old slots. The step launcher has no
  * slot row: Model (with its Effort) and After work are steps, changed with the arrow keys, so a chord
  * only says where those keys are. The chords themselves go with the shortcut table's own cleanup.
  */
 export async function cycleChipSlot(_$: EngineInterface, _slot: ChipSlot): Promise<string | null> {
   if (state.phase === "steps") return CHORD_IN_STEPS;
-  return state.phase === "filing" || state.phase === "running" ? LAUNCHER_BUSY : "Open a task first: ctrl+x d, then pick a kind.";
+  return state.phase === "running" ? LAUNCHER_BUSY : "Open a task first: ctrl+x d, then pick a kind.";
 }
 
 /**
- * A prompt submitted while the launcher is up. A menu chip's Enter is taken at the key, before any
+ * A prompt submitted while the launcher is up. The menu's Enter is taken at the key, before any
  * submission, so this is the rest: a collapsed paste, which only the submission expands, or a submit
- * that did not come from Enter. The chip takes it as the task's description and the prompt does not
+ * that did not come from Enter. The launcher takes it as the task's description and the prompt does not
  * enter; the engine shows the answer's line after `Prompt dropped by a hook:`, so it says what
  * happened rather than reading as a failure. Otherwise it is the person chatting.
  */
@@ -546,7 +464,7 @@ export async function launcherSubmit($: EngineInterface, text: string): Promise<
     const after: LauncherState = state;
     return { drop: after.phase === "steps" && after.flow.error ? after.flow.error : CHIP_TAKEN };
   }
-  if (state.phase === "filing" || state.phase === "running") return { drop: CHIP_BUSY };
+  if (state.phase === "running") return { drop: CHIP_BUSY };
   if (state.phase === "menu" || state.phase === "waiting") await launcherEvent($, { type: "typed" });
   return null;
 }
@@ -565,7 +483,7 @@ export async function headlessRefusal(): Promise<string | null> {
 }
 
 /**
- * `/mission-dispatch` opening the menu, or a kind's chip, at any point in the session. The flag is
+ * `/mission-dispatch` opening the menu, or a kind's steps, at any point in the session. The flag is
  * read fresh from a registration first, because flags apply live: with Headless mode off the
  * person is told so and nothing is drawn. Returns the line to show, or `null` once the launcher is up.
  */
@@ -582,7 +500,7 @@ export async function summonLauncher(
   if (mine !== generation) return LAUNCHER_UNAVAILABLE;
   if (answer.kind !== "ok") return registrationFailedLine(answer);
   if (options.requireLauncherFlag !== false && answer.value.launcherMenu !== true) return LAUNCHER_FLAG_OFF;
-  // The registration took a moment: Claude may have opened a chip meanwhile.
+  // The registration took a moment: the person may have opened the steps meanwhile.
   if (chipOwnsKeys(state)) return LAUNCHER_BUSY;
   await launcherEvent($, { type: "summon", kind: request.kind, words: request.words, skipsLauncherFlag: options.requireLauncherFlag === false });
   return null;
@@ -590,7 +508,7 @@ export async function summonLauncher(
 
 /**
  * The `ctrl+x d` shortcut: the menu while it is not up, and closed again while it is up untouched,
- * as typing closes it for Just chat. A chip already holds the person's choices, so it is left for
+ * as typing closes it for Just chat. The steps already hold the person's choices, so it is left for
  * Esc, and `summonLauncher` says the launcher is busy.
  */
 export async function toggleLauncher($: EngineInterface): Promise<string | null> {
@@ -599,65 +517,6 @@ export async function toggleLauncher($: EngineInterface): Promise<string | null>
     return null;
   }
   return summonLauncher($, {});
-}
-
-/**
- * A prompt the person submitted. Their own message after a proposal is their reply to it, which a
- * confirm needs; whether they approved or asked for a change is Claude's to read.
- */
-export function launcherPromptSubmitted(prompt: SubmittedPrompt): void {
-  if (pending && isPersonReply(prompt)) pending.replied = true;
-}
-
-/**
- * Claude's `start_dispatch` call. A first call proposes and answers at once with the summary Claude
- * tells the person; a confirm files the proposal the person replied to, inside the call, and answers
- * with the receipt. Neither waits on the person: the engine ends a `tool.run` hook that holds a call
- * past its budget. The daemon is reached through this hook's own `$`, so its requests are this call's
- * waits, which the engine does not count against the budget.
- */
-export async function launcherTool($: EngineInterface, input: Record<string, unknown>): Promise<string> {
-  if (!wiring) return TOOL_UNAVAILABLE;
-  if (!toolEnabled) return TOOL_OFF;
-  const code = confirmCodeFrom(input);
-  const run = code === undefined ? await proposeTask($, wiring, input) : await confirmTask($, wiring, code);
-  await recordCall($, input, run.call, run.proposal);
-  // A started task is recorded even when the daemon named no session, so it is still the newest one.
-  if (run.call.type === "confirmed" && run.call.ok && run.call.started) {
-    await recordWorker($, input, run.workerSessionId ?? "");
-    // Read what was added while the call is still running, so the row's first completed draw has its band.
-    if (run.workerSessionId) await readLaunchContextNow($, run.workerSessionId, (id) => workerLaunchSections($, id));
-  }
-  return run.text;
-}
-
-/** What one call answered, and what the transcript row needs to know about it. */
-interface ToolRun {
-  text: string;
-  call: CallRecord;
-  proposal?: { code: string; record: ProposalRecord };
-  /** The started task's worker session, as the daemon named it in the confirm result. */
-  workerSessionId?: string;
-}
-
-const refusedRun = (text: string): ToolRun => ({ text, call: { type: "refused", line: text } });
-
-/**
- * Notes the call for its transcript row: display only, so a failure here never reaches the call. Kept
- * only while the card preview is on, so with it off nothing is recorded and no row changes.
- */
-async function recordCall($: EngineInterface, input: Record<string, unknown>, call: CallRecord, proposal: ToolRun["proposal"]): Promise<void> {
-  const id = typeof input.tool_use_id === "string" ? input.tool_use_id : "";
-  if (!cardEnabled || id === "") return;
-  await update($, cardAtom, (stored) => {
-    const card = cardStateOf(stored);
-    return withCall(proposal ? withProposal(card, proposal.code, proposal.record) : card, id, call);
-  }).catch(() => undefined);
-}
-
-/** Notes which worker session a started task got, for the "Added by Mission Control" band under its row. Display only. */
-async function recordWorker($: EngineInterface, input: Record<string, unknown>, workerSessionId: string): Promise<void> {
-  await recordWorkerSession($, typeof input.tool_use_id === "string" ? input.tool_use_id : "", workerSessionId);
 }
 
 /**
@@ -670,77 +529,4 @@ export async function workerLaunchSections($: EngineInterface, workerSessionId: 
   const fetcher = await createDaemonFetcher($);
   const reply = await fetchWorkerLaunchContext(fetcher, { workerSessionId, sessionId: wiring.session.sessionId });
   return reply.kind === "ok" ? reply.value.sections : null;
-}
-
-async function proposeTask($: EngineInterface, current: LauncherWiring, input: Record<string, unknown>): Promise<ToolRun> {
-  const proposal = proposalFrom(input);
-  if (!proposal) return refusedRun(NEEDS_BRIEF);
-  const fetcher = await createDaemonFetcher($);
-  const offered = await fetchChipFacts(fetcher, current.session, proposal.kind).catch(() => null);
-  if (offered === null) return refusedRun(OPTIONS_UNAVAILABLE);
-  const resolved = resolveAfterWork(input.afterWork, proposal.kind, offered);
-  if ("refusal" in resolved) return refusedRun(resolved.refusal);
-  // Agent and model are checked here, in the first call, against what the chip offers.
-  const pick = resolveLaunchPick(input.agent, input.model, offered);
-  if ("refusal" in pick) return refusedRun(pick.refusal);
-  const task: TaskProposal = { ...proposal, afterWork: resolved.afterWork, ...(pick.agent ? { agent: pick.agent } : {}), ...(pick.model ? { model: pick.model } : {}) };
-  proposals += 1;
-  // A new proposal replaces the last: only the latest code files, and only after a reply to it.
-  pending = { code: `mc-${proposals}`, task, replied: false };
-  claimConfirmTarget("task");
-  const text = confirmationText(task, offered, repoName, pending.code);
-  const record: ProposalRecord = { kind: task.kind, title: task.title ?? null, intent: task.when, repo: proposalRepo(task, offered, repoName), afterWork: proposalAfterWork(task, offered) };
-  return { text, call: { type: "proposed", code: pending.code }, proposal: { code: pending.code, record } };
-}
-
-async function confirmTask($: EngineInterface, current: LauncherWiring, code: string): Promise<ToolRun> {
-  const refused = confirmRefusal(pending, code);
-  if (refused !== null) return refusedRun(refused);
-  if (chipOwnsKeys(state)) return refusedRun(TOOL_BUSY);
-  const task = pending!.task;
-  if (task.repo === null && outsideRepo) return refusedRun(NEEDS_REPO_TOOL_LINE);
-  // The proposal was made while the preview was on; whether it still is is the daemon's to say now.
-  const live = await previewState(current);
-  if (live === "off") return refusedRun(TOOL_OFF);
-  if (live === "unknown") return refusedRun(PREVIEW_UNCONFIRMED_TOOL);
-  if (pending === null || pending.code !== code) return refusedRun(CONFIRM_UNKNOWN_AFTER_CHECK);
-  pending = null;
-  const mine = generation;
-  await launcherEvent($, { type: "toolFiling", task });
-  const fetcher = await createDaemonFetcher($);
-  // The session may have ended while the fetcher was made: nothing is filed for a session that is gone.
-  if (mine !== generation) return refusedRun(TOOL_ENDED);
-  let ok = false;
-  let started = false;
-  let workerSessionId: string | undefined;
-  const line = await fileAndReport($, fetcher, current.session, task, task.words ?? "", undefined, "tool", (filed, wasStarted, worker) => {
-    ok = filed;
-    started = wasStarted;
-    workerSessionId = worker;
-  });
-  return line === null ? refusedRun(TOOL_ENDED) : { text: line, call: { type: "confirmed", code, ok, started, line }, ...(workerSessionId ? { workerSessionId } : {}) };
-}
-
-/** The preview is on: `start_dispatch` rows draw as a card. */
-export function launcherCardOn(): boolean {
-  return cardEnabled;
-}
-
-/**
- * A `start_dispatch` row as a card, or `null` to draw it as Claude Code does: the preview is off, the
- * row is drawn in full (ctrl+o, `--verbose`), or what it holds is not what the card reads.
- */
-export async function renderToolCard($: EngineInterface, ui: CardElements, row: ToolCardRow): Promise<RenderElement | null> {
-  if (!cardEnabled) return null;
-  const card = cardStateOf(await read($, cardAtom));
-  const model = cardModel(row, card);
-  if (model === null) return null;
-  return drawCard(ui, model, card.open.includes(row.toolUseId), () => void toggleCard($, row.toolUseId)) as RenderElement;
-}
-
-/** The row parts the card reads, as `ToolUse` gives them. */
-export type ToolCardRow = Parameters<typeof cardModel>[0];
-
-async function toggleCard($: EngineInterface, toolUseId: string): Promise<void> {
-  await update($, cardAtom, (stored) => withToggled(cardStateOf(stored), toolUseId));
 }

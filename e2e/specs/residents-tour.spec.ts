@@ -476,11 +476,20 @@ test("a refused announcement write leaves the tour owed, so the next window feat
   daemon,
 }) => {
   // The same pre-upgrade, opted-out record as above: owed the residents announcement.
+  // Keep the daemon's seeded whatsNewSeen so the What's New modal does not cover the topbar
+  // after the tour picker closes.
   withDaemonDb(daemon, (db) => {
+    const existing = db.prepare("SELECT value FROM app_config WHERE key = 'ui'").get() as { value?: string } | undefined;
+    const whatsNewSeen = existing?.value ? JSON.parse(existing.value).whatsNewSeen : undefined;
     db.prepare(
       `INSERT INTO app_config (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
-    ).run("ui", JSON.stringify({ showToursOnStartup: false, namePromptSeen: true, residentPlacement: "drawer" }));
+    ).run("ui", JSON.stringify({
+      showToursOnStartup: false,
+      namePromptSeen: true,
+      residentPlacement: "drawer",
+      ...(whatsNewSeen !== undefined ? { whatsNewSeen } : {}),
+    }));
   });
   const writes = await rejectAnnouncementWrites(page);
   const picker = page.getByRole("dialog", { name: PICKER });

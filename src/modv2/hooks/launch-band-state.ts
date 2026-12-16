@@ -1,6 +1,5 @@
 import type { PluginState, ShapedValue } from "claude-code";
 import type { HomeDispatchLaunchContextSection } from "@shared/home-dispatch.ts";
-import { KEEP } from "./launcher-card.ts";
 
 /**
  * The band's plugin state as pure functions (no engine import), so the retention rules are tested under
@@ -9,6 +8,9 @@ import { KEEP } from "./launcher-card.ts";
  * worker still recorded never loses its read (a failed one included, which would otherwise be retried
  * on every redraw), and a late read for a worker that has been dropped is ignored.
  */
+
+/** How many started tasks the band keeps. */
+export const KEEP = 40;
 
 type Stored = ShapedValue<PluginState["mission-controller"]["launch-band"]>;
 

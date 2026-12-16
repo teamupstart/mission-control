@@ -231,7 +231,10 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
       : ["no entry for the mod"];
     return fail("the install finished but `claude plugin list` shows " + problems.join(", "));
   }
-  if (deps.runCache) deps.runCache.installed = after;
+  if (deps.runCache) {
+    deps.runCache.installed = after;
+    deps.runCache.modChanged = true;
+  }
   const action = installed?.scope === "user" ? "replaced " + installed.version + " with" : "installed";
   const swapped = removedOther ? "; uninstalled " + otherId : "";
   return { id, status: "ok", message: action + " the mod " + pluginId + " " + staged + " at user scope (claude " + claude.version + ")" + swapped };

@@ -1,5 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+import { WHATS_NEW_CARDS } from "../../src/server/whats-new-registry.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { bundleWhatsNewReleaseDaemon } from "../fixtures/feature-flags-build.ts";
@@ -11,9 +12,11 @@ test.afterAll(() => rmSync(bundle, { force: true }));
 test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle } });
 
 test("the setup skill card appears after upgrade, opens Skills settings and stays retired", async ({ daemon, dashboard }) => {
+  const otherCards = WHATS_NEW_CARDS.filter(c => c.id !== "setup-skill-every-package").map(c => c.id);
   await daemon.shutdown();
-  withDaemonDb(daemon, db => db.exec(`UPDATE app_config
-    SET value = json_remove(value, '$.whatsNewSeen') WHERE key = 'ui'`));
+  withDaemonDb(daemon, db => db.prepare(
+    `UPDATE app_config SET value = json_set(value, '$.whatsNewSeen', json(?)) WHERE key = 'ui'`,
+  ).run(JSON.stringify(otherCards)));
   await daemon.restart();
   await dashboard.goto(daemon.baseURL + "/#/fleet");
   await expect(dashboard.getByText("No agent sessions detected")).toBeVisible();

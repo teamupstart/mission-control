@@ -103,7 +103,7 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
   minModApi: Count,
   dashboardUrl: z.string(),
   /**
-   * Whether the Headless mode flag is on: the modv2 plugin registers `start_dispatch` only then.
+   * Whether the Headless mode flag is on: the modv2 plugin starts its launcher only then.
    * Optional so an older daemon's answer still parses; absent means off.
    */
   launcherMenu: z.boolean().optional(),
@@ -112,12 +112,6 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
    */
   keyboardShortcuts: z.boolean().optional(),
-  /**
-   * Whether the dispatch tool-call card preview is on (and Headless mode, which it needs): the modv2
-   * plugin draws a `start_dispatch` row as a sentence only then. Optional so an older daemon's answer
-   * still parses; absent means off.
-   */
-  dispatchCard: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
@@ -138,6 +132,10 @@ export type DispatchIntent = "now" | "backlog";
 const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/gi;
 const SCHEDULE_WORD = /\b(?:schedule|backlog|later|queue|park)\b/gi;
 const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate)\b/gi;
+/** `ship` and `scout` also ask for a task, but only said as an order: "Ship this in Mission Control", never a question about shipping. */
+const ORDER_VERB = /\b(?:ship|scout)\b/gi;
+/** A sentence that asks or wonders rather than orders: a question mark, an opening question word or auxiliary, or a "when I ship". */
+const ASKS = /\?\s*$|^\W*(?:what|when|where|why|how|which|who|does|do|did|is|are|was|were|can|could|will|would|should|if|whether|explain|tell me|describe)\b|\b(?:when|if|whether|what happens)\b/i;
 const WORD = /[\p{L}\p{N}_'-]+/gu;
 
 /** The most words that may sit between the Mission Control name and its trigger word. */
@@ -213,6 +211,9 @@ export function dispatchIntentFor(prompt: string): DispatchIntent | null {
   const sentences = withoutQuotedText(prompt).split(/[.!?]+(?=\s|$)|\n+/);
   if (sentences.some((sentence) => nearby(sentence, SCHEDULE_WORD))) return "backlog";
   if (sentences.some((sentence) => nearby(sentence, RUN_VERB))) return "now";
+  // Kept with their terminators, so a question mark still marks the sentence a question.
+  const ordered = (withoutQuotedText(prompt).match(/[^.!?\n]+[.!?]*/g) ?? []).filter((sentence) => !ASKS.test(sentence));
+  if (ordered.some((sentence) => nearby(sentence, ORDER_VERB))) return "now";
   return null;
 }
 

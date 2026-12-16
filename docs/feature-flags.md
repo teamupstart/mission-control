@@ -7,12 +7,12 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
-[Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
-[Background service](background-service.md#the-preview-flag) (`background-service`) and
-**Direct decision answers** (`inbox-direct-answers`) as previews.
+[Background service](background-service.md#the-preview-flag) (`background-service`),
+**Direct decision answers** (`inbox-direct-answers`) and
+[Display settings hub](ui.md#layout-console-or-board-in-settings) (`display-settings-hub`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
 [Achievements](achievements.md) (`achievements`), [Copilot](copilot.md) (`copilot`),
@@ -221,12 +221,11 @@ problems. `mctl setup --off` disables the flag without uninstalling the mod. Wit
 has an expandable `mctl setup` sub-menu that checks and fixes the install; see
 [Set up from Settings](headless-mode.md#set-up-from-settings).
 
-`headless-mode` is the only flag for everything headless: the launcher menu and its `start_dispatch`
-tool, the `ctrl+x` keyboard shortcuts, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
+`headless-mode` is the only flag for everything headless: the launcher menu and Claude's own `mctl run`, the `ctrl+x` keyboard shortcuts, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
 in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
 transcript, transcript stream and send routes answer, and `home-dispatch-pane-extras-v1` is listed in
-`GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras`, `modv2-launcher` and `modv2-keys` previews are
-retired: its id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ignored and dropped on the
+`GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras`, `modv2-launcher`, `modv2-keys` and `task-proposal-card` previews are
+retired: each id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ignored and dropped on the
 next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
 dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
 live toggle.
@@ -652,6 +651,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `voice-answer-length` | default-on | The Brief, Detailed and Extended answer lengths, "in detail" for one message, and sentence-by-sentence playback that the talk key stops. Needs `voice` and `voice-spoken-replies` | [Spoken answer length](voice.md#spoken-answer-length-preview) |
 | `editable-intent` | default-on | Session Intent tab, proposals and their completion holds, Foreman mismatch cards and change list, workflow adoption and task carry-over. An explicit off disables these features while keeping history and prior adoptions. | [Upgrade behavior](#editable-intent-on-upgrade), [The Intent tab](sessions.md#the-intent-tab) |
 | `gemini-integration` | preview | Exposes Gemini on Google's Antigravity CLI across Setup (`agy-cli` and `agy-auth` for the Antigravity CLI's install, version and sign-in, plus `agy-mcp-trust` under Agent extensions to allow `mcp(mission-control/*)` in `~/.gemini/antigravity-cli/settings.json`), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new Gemini sessions on `agy acp --disable-telemetry`, its only runtime. On, it also offers Gemini as an Ensemble candidate and as a Resident harness (with agy's `mcp_config.json` servers in the Resident catalog), and delivers enabled skills to sessions, with optional global links in `~/.gemini/skills`. Nothing is registered machine-wide: each session receives Mission Control's MCP server at launch. Off, Gemini is hidden from new-selection controls, `agy-mcp-trust` is hidden and refused with 404, Gemini is refused at dispatch and refused when a Resident profile is saved or launched while stored choices remain retained and readable, and Mission Control's skill links are taken back out of `~/.gemini/skills` | [Configuration](configuration.md) |
+| `display-settings-hub` | preview | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
 
 `test/feature-flags.test.ts` checks every shipped definition against the id rules.
 `e2e/specs/feature-flags.spec.ts` covers the shipped rows, and

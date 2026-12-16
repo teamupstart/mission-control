@@ -154,6 +154,7 @@ import {
   type GuidedOption,
 } from "./GuidedDispatch.tsx";
 import { useGuidedDispatch } from "../lib/guided-dispatch.ts";
+import { DISPATCH_DRAFT_GAP_REASON, dispatchDraftGap, dispatchRepoNote } from "../lib/dispatch-repo-notes.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import {
   GUIDED_HARNESS_KEYS,
@@ -713,6 +714,7 @@ function DispatchDraftOwner({
   onOpenSchedule,
   onOpenLaunchFix,
   onOpenEnvironmentFix,
+  onOpenRepositorySetup,
   onEnsembleLaunched,
   residentProfiles = [],
   onEditResidentProfile,
@@ -777,6 +779,11 @@ function DispatchDraftOwner({
    * first, for `onOpenLaunchFix`'s reason.
    */
   onOpenEnvironmentFix?: (check: EnvironmentCheckId) => void;
+  /**
+   * Open Setup at the Repositories family's add-directory control, from the Repo field's notes
+   * on an install with nothing indexed. Closes the form first, for `onOpenLaunchFix`'s reason.
+   */
+  onOpenRepositorySetup?: () => void;
   /** Navigate to a freshly launched Ensemble run's detail. */
   onEnsembleLaunched?: (runId: string) => void;
   /** Live resident profiles, for the Resident mode's profile cards. */
@@ -1241,6 +1248,7 @@ function DispatchDraftOwner({
         onSubmitted={onEditSubmitted}
         onOpenLaunchFix={onOpenLaunchFix}
         onOpenEnvironmentFix={onOpenEnvironmentFix}
+        onOpenRepositorySetup={onOpenRepositorySetup}
         workflowSummaries={workflowSummaries}
         foremanEnabled={foremanEnabled}
         backlogTrust={backlogTrust}
@@ -1276,6 +1284,7 @@ function DispatchDraftOwner({
         onSubmitted={onTourSubmitted}
         onOpenLaunchFix={onOpenLaunchFix}
         onOpenEnvironmentFix={onOpenEnvironmentFix}
+        onOpenRepositorySetup={onOpenRepositorySetup}
         workflowSummaries={workflowSummaries}
         foremanEnabled={foremanEnabled}
         backlogTrust={backlogTrust}
@@ -1303,6 +1312,7 @@ function DispatchDraftOwner({
       onSubmitted={onSubmitted}
       onOpenLaunchFix={onOpenLaunchFix}
       onOpenEnvironmentFix={onOpenEnvironmentFix}
+      onOpenRepositorySetup={onOpenRepositorySetup}
       workflowSummaries={workflowSummaries}
       foremanEnabled={foremanEnabled}
       backlogTrust={backlogTrust}
@@ -1355,6 +1365,7 @@ function DispatchModal({
   onSubmitted,
   onOpenLaunchFix,
   onOpenEnvironmentFix,
+  onOpenRepositorySetup,
   workflowSummaries = [],
   foremanEnabled = false,
   backlogTrust = null,
@@ -1391,6 +1402,8 @@ function DispatchModal({
   onOpenLaunchFix?: (fix: WorkflowLaunchFix) => void;
   /** Open the Setup row that repairs what an environment warning reports. */
   onOpenEnvironmentFix?: (check: EnvironmentCheckId) => void;
+  /** Open Setup's repository directories, from the Repo field's notes. */
+  onOpenRepositorySetup?: () => void;
   workflowSummaries?: WorkflowSummary[];
   foremanEnabled?: boolean;
   /** Foreman's loaded posture, for the Dispatch trust card's autopilot hold. */
@@ -2970,6 +2983,10 @@ function DispatchModal({
     };
   }
 
+  // What the draft still lacks before any button may send it. Read by `canSubmit` and by the
+  // buttons' tooltips, so a disabled button names the same gap that disabled it.
+  const draftGap = dispatchDraftGap(draft);
+
   function canSubmit(operation: DispatchOperation, projectVoiceActions = false): boolean {
     // Ensemble has no route through here. Its primary action and Cmd/Ctrl+Enter follow
     // Review-then-Launch through `useEnsembleLaunch`; its shelve button is not rendered.
@@ -2989,8 +3006,7 @@ function DispatchModal({
       mode.kind === "ensemble" ||
       (!voiceWritePending && (draft.voiceWrite !== undefined || busy)) ||
       pinPreviewPending ||
-      !draft.repoRoot.trim() ||
-      !draft.intent.trim() ||
+      draftGap !== null ||
       pinPreviewRequired ||
       drop.uploading ||
       repoSetBlocked ||
@@ -3324,6 +3340,12 @@ function DispatchModal({
   }
 
   const uncertain = (id: string) => voiceFill?.unsure.includes(id) || undefined;
+  const repoNote = dispatchRepoNote({
+    value: draft.repoRoot,
+    repos,
+    loading: reposLoading,
+    unavailable: reposUnavailable,
+  });
   // The brief - repo, title, task - is shared by both modes but arranged differently:
   // Single leads repo-then-task with the title folded into Backlog details, Ensemble puts
   // repo and title side by side above the shared composer. One JSX definition each, so the
@@ -3348,7 +3370,9 @@ function DispatchModal({
               ? "indexing workspace…"
               : reposUnavailable
                 ? "workspace index unavailable - type a path"
-                : `${repos.length} repo${repos.length === 1 ? "" : "s"} found - type to filter`}
+                : repos.length === 0
+                  ? "0 repos found"
+                  : `${repos.length} repo${repos.length === 1 ? "" : "s"} found - type to filter`}
           </span>
         )}
       </span>
@@ -3365,6 +3389,37 @@ function DispatchModal({
         // And dismissing the list ENDS the pass, on the press the dialog never sees.
         onEscape={() => guidedRepoEscaped()}
       />
+      {/* The door closes the form first, as "Fix in Setup" does. The daemon's refusal of a
+          non-checkout stays the backstop for anything this note does not catch. */}
+      {repoNote && (
+        <span className="dispatch-wait-note dispatch-repo-note">
+          <span aria-hidden>⚠</span>
+          <span>
+            {repoNote === "github"
+              ? "That is a GitHub repository. Mission Control dispatches into a checkout on this machine."
+              : "No repositories on this machine yet."}
+            {onOpenRepositorySetup && (
+              <>
+                {" "}
+                <Tooltip label="Open Settings, Setup, at the indexed repository directories">
+                  <button
+                    type="button"
+                    className="settings-link"
+                    disabled={busy || ensembleLaunch.launching}
+                    onClick={() => {
+                      if (busy || ensembleLaunch.launching) return;
+                      onClose();
+                      onOpenRepositorySetup();
+                    }}
+                  >
+                    Set up repositories
+                  </button>
+                </Tooltip>
+              </>
+            )}
+          </span>
+        </span>
+      )}
       {/* Attached secondary repos. The primary above stays exactly what it was - its own
           combobox, its own value - rather than becoming the first of a list of chips: it
           is the session's working directory and the task's repo everywhere else in the
@@ -4495,7 +4550,13 @@ function DispatchModal({
         {/* Ensemble launches immediately and owns its own member backlog wave, so "Add to
             backlog" makes no sense there; its Review/Launch control owns the primary slot. */}
         {!tourDemo && !ensembleMode && backlogCompatible && (
-          <Tooltip label={pinPreviewRequired ? pinPreviewHint : editing ? "Keep it in the backlog" : "Shelve it without launching an agent"}>
+          <Tooltip
+            label={
+              draftGap ? DISPATCH_DRAFT_GAP_REASON[draftGap]
+                : pinPreviewRequired ? pinPreviewHint
+                : editing ? "Keep it in the backlog" : "Shelve it without launching an agent"
+            }
+          >
             <button
               ref={shelveButtonRef}
               className="btn btn-ghost"
@@ -4537,7 +4598,8 @@ function DispatchModal({
         ) : (
           <Tooltip
             label={
-              pinPreviewRequired ? pinPreviewHint : selectedDependenciesUnmet
+              draftGap ? DISPATCH_DRAFT_GAP_REASON[draftGap]
+                : pinPreviewRequired ? pinPreviewHint : selectedDependenciesUnmet
                 ? "Dependencies must complete first; schedule this in the backlog"
                 : selectedWorkflowBlocked
                   ? "Resolve the after-work Workflow requirement before dispatching"

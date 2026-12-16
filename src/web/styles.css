@@ -4095,57 +4095,6 @@ body {
 .card-art .card-art-accent { fill: var(--card-art-tone); }
 .card-art .card-art-panel { stroke: color-mix(in oklab, var(--muted) 32%, var(--border)); }
 
-/* ---- What's new ---- */
-.whats-new {
-  flex: none;
-  max-height: 46dvh;
-  overflow: auto;
-  padding: 16px 22px 18px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-2);
-}
-.whats-new-stack {
-  display: grid;
-  gap: 12px;
-  max-width: 1024px;
-  margin-inline: auto;
-}
-.whats-new h2 { margin: 0; font-size: 14px; font-weight: 640; }
-.whats-new-card {
-  display: grid;
-  grid-template-columns: clamp(210px, 26%, 292px) minmax(0, 1fr);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.whats-new-card .card-art {
-  border-bottom: 0;
-  border-right: 1px solid var(--border);
-  padding: 14px;
-}
-.whats-new-copy { display: flex; flex-direction: column; padding: 16px 16px 14px 20px; }
-.whats-new-copy h3 { margin: 0 0 5px; font-size: 16px; font-weight: 620; }
-.whats-new-copy p { margin: 0 4px 12px 0; font-size: 13px; line-height: 1.5; }
-.whats-new-copy p:not(.settings-error) { color: var(--muted); }
-.whats-new-card footer, .whats-new-actions, .whats-new-actions .btn {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.whats-new-card footer { justify-content: space-between; margin-top: auto; }
-.whats-new-card small { font: 11px var(--mono); color: var(--muted); }
-.whats-new-actions .btn-ghost { padding-inline: 7px; }
-.whats-new-actions .btn span { font-size: 10px; }
-@media (max-width: 620px) {
-  .whats-new { padding: 14px; max-height: 62dvh; }
-  .whats-new-card { grid-template-columns: minmax(0, 1fr); }
-  .whats-new-card .card-art { border-right: 0; border-bottom: 1px solid var(--border); padding: 8px; }
-  .whats-new-card .card-art .card-art-svg { max-width: 210px; }
-}
-
 /* ---- top bar ---- */
 .topbar {
   position: sticky;
@@ -10029,6 +9978,17 @@ kbd {
   margin: 0 1px;
   vertical-align: 2px;
 }
+.empty-first-run {
+  margin-top: 18px;
+  color: var(--fg);
+}
+.empty-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
 .empty code {
   font-family: var(--mono);
   background: var(--panel);
@@ -14091,6 +14051,13 @@ button.dispatch-guided-rung .dispatch-guided-num {
   margin-top: 6px;
   font-weight: 600;
 }
+/* Unlike `.dispatch-env-fix`, the door wraps with its sentence rather than taking a line. */
+.dispatch-repo-note {
+  line-height: 1.45;
+}
+.dispatch-repo-note .settings-link {
+  font-weight: 600;
+}
 /* The doubled class outranks .btn-primary's hover !important by specificity, whatever
    the source order. */
 .btn-primary.btn-wait {
@@ -14540,6 +14507,190 @@ select:not([multiple]) option:focus-visible {
   .tour-picker-recommended { display: inline-block; margin-top: 5px; }
   .tour-picker-new { margin: 5px 6px 0 0; }
   .tour-picker-preview { padding: 18px; }
+}
+
+/* ---- What's new (centered Tactile Deck modal) ---- */
+.modal-backdrop:has(> .whats-new-dialog) {
+  isolation: isolate;
+  padding: 40px 20px 56px;
+}
+.modal.whats-new-dialog {
+  --modal-inset: 20px;
+  position: relative;
+  width: min(560px, 100%);
+  margin-block: auto;
+  border-color: color-mix(in srgb, var(--select) 24%, var(--border));
+  overflow: visible;
+}
+.whats-new-deck-layer {
+  position: absolute;
+  bottom: 0;
+  height: 84px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+}
+.whats-new-deck-layer.depth-1 {
+  inset-inline: 11px;
+  transform: translateY(10px);
+  background: color-mix(in srgb, var(--panel) 84%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  box-shadow: 0 18px 44px color-mix(in srgb, var(--shadow-ink) 56%, transparent);
+}
+.whats-new-deck-layer.depth-2 {
+  inset-inline: 22px;
+  transform: translateY(20px);
+  background: color-mix(in srgb, var(--panel) 62%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  box-shadow: 0 18px 40px color-mix(in srgb, var(--shadow-ink) 50%, transparent);
+}
+.whats-new-card {
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.whats-new-head {
+  gap: 16px;
+  border-radius: 13px 13px 0 0;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--select) 7%, transparent), transparent 48%),
+    var(--panel-2);
+}
+.whats-new-head-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.whats-new-head h2.whats-new-kicker {
+  margin: 0;
+  font: 700 10.5px/1 var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--select);
+}
+.whats-new-version {
+  font: 500 10.5px/1 var(--mono);
+  color: var(--muted);
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+}
+.whats-new-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+.whats-new-counter {
+  font: 500 10.5px/1 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.whats-new-progress-rail {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.whats-new-progress-rail span {
+  width: 12px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: width 0.16s ease, background-color 0.16s ease;
+}
+.whats-new-progress-rail span.is-current {
+  width: 20px;
+  background: var(--select);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--select) 42%, transparent);
+}
+.whats-new-progress-rail span.is-past {
+  background: color-mix(in srgb, var(--select) 40%, var(--border));
+}
+.whats-new-art .card-art {
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.whats-new-art .card-art .card-art-svg {
+  max-width: 310px;
+  max-height: 118px;
+}
+.whats-new-copy {
+  padding-block: 20px 22px;
+}
+.whats-new-copy h3 {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+.whats-new-copy p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.58;
+}
+.whats-new-copy p:not(.settings-error) {
+  color: var(--muted);
+}
+.whats-new-copy .settings-error {
+  margin-top: 12px;
+}
+.whats-new-foot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  border-radius: 0 0 13px 13px;
+}
+.whats-new-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+.whats-new-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.whats-new-actions .btn span {
+  font-size: 10px;
+}
+.whats-new-dismiss-all {
+  padding-inline: 8px;
+}
+@media (max-width: 620px) {
+  .modal-backdrop:has(> .whats-new-dialog) {
+    padding: 20px 14px 40px;
+  }
+  .modal.whats-new-dialog {
+    --modal-inset: 16px;
+  }
+  .whats-new-art .card-art {
+    padding: 14px 16px;
+  }
+  .whats-new-art .card-art .card-art-svg {
+    max-width: 240px;
+    max-height: 98px;
+  }
+  .whats-new-copy h3 {
+    font-size: 17px;
+  }
+  .whats-new-progress-rail span {
+    width: 8px;
+  }
+  .whats-new-progress-rail span.is-current {
+    width: 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .whats-new-progress-rail span {
+    transition: none;
+  }
 }
 
 /* ---- auto-update dialog ---- */
@@ -23996,8 +24147,12 @@ button.wf-carried.is-link:focus-visible {
 }
 /* Display stacks two panels in one category, and a category may grow a second any time.
    Sections are peers, so they get the same air between them as a group label gets. */
+.display-subpanel[hidden] {
+  display: none;
+}
 .settings-pane > .settings-section + .settings-section,
-#setup-view-checks > .settings-section + .settings-section {
+#setup-view-checks > .settings-section + .settings-section,
+.display-subpanel > .settings-section + .settings-section {
   margin-top: 26px;
 }
 /* A measure, not the whole page. These panels are label-left/control-right rows, and the
@@ -24005,8 +24160,192 @@ button.wf-carried.is-link:focus-visible {
    sentence it answers. Task sources opts out - it is master-detail, and the room IS the
    reason it moved off the modal. */
 .settings-pane > .settings-section,
-#setup-view-checks > .settings-section {
+#setup-view-checks > .settings-section,
+.settings-pane > .display-hub,
+.settings-pane > .display-drill {
   max-width: 900px;
+}
+.display-hub-intro {
+  margin: 0 0 14px;
+}
+.display-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.display-hub-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  font: inherit;
+  text-align: left;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease,
+    transform 0.14s ease;
+}
+.display-hub-card:hover {
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: var(--panel-2);
+  transform: translateY(-1px);
+}
+.display-hub-card:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 2px;
+}
+.display-hub-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.display-hub-card-copy {
+  min-width: 0;
+}
+.display-hub-card-copy h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--fg);
+}
+.display-hub-card-copy p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.display-hub-card-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--working);
+  font-size: 14px;
+}
+.display-hub-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+.display-hub-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.display-hub-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--fg);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.display-hub-swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.display-hub-open {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--working);
+  white-space: nowrap;
+}
+.display-drill-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.display-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.display-back-btn:hover {
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: var(--panel-2);
+}
+.display-back-btn:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 2px;
+}
+.display-sibling-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-left: auto;
+}
+.display-sibling-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--muted);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.display-sibling-tab:hover {
+  color: var(--fg);
+}
+.display-sibling-tab.is-active {
+  color: var(--fg);
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: color-mix(in oklab, var(--working) 16%, var(--panel-2));
+  font-weight: 600;
+}
+.display-sibling-tab:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 2px;
+}
+@media (max-width: 720px) {
+  .display-hub-grid {
+    grid-template-columns: 1fr;
+  }
+  .display-sibling-nav {
+    margin-left: 0;
+  }
 }
 .settings-pane > .ts-panel {
   max-width: none;
@@ -24673,6 +25012,10 @@ button.wf-carried.is-link:focus-visible {
 }
 .ri-add-hint {
   margin-top: 7px;
+}
+/* Where the add form sits for a saved index, at the form's own offset. */
+.ri-add-env {
+  margin-top: 12px;
 }
 .ri-actions {
   display: flex;

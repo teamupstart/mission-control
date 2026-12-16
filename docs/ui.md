@@ -19,16 +19,22 @@ the rule for which buttons the shortcut can press, shared by the overlay and the
 
 # What's new cards
 
-After an upgrade, **What's new** stacks illustrated cards above the fleet. Each
-card shows the release version. On narrow screens the artwork moves above the text.
-A released card appears automatically. If a feature has a
-flag, its card waits until you enable it. Turning the flag off hides the card without
-dismissing it.
+After an upgrade, **What's new** presents eligible feature announcements as a centered
+layered card deck over the fleet, in the same space and modal style as the tour dialogs.
+When the tour picker or a guided tour is active (or another modal dialog owns the screen),
+the What's new deck stays parked behind it and surfaces automatically once that layer closes.
+Each card shows its release version, artwork, and position in the stack when multiple cards
+are unread. A released card appears automatically. If a feature has a flag, its card waits
+until you enable it. Turning the flag off hides the card without dismissing it.
 
-Choose **Dismiss** or use the card's shortcut to Settings to retire that card in every
-window. While Fleet reconnects, shortcuts are disabled until a fresh snapshot arrives.
-You can still choose **Dismiss**. Closing the app leaves unread cards for next time. A new installation skips all
-cards already released, even for features you enable later.
+Choose **Dismiss** (or press **Escape** or **Cmd+Enter** / **Ctrl+Enter**) to retire the top
+card in every window and reveal the next card in the deck, keeping keyboard focus on the
+newly revealed card. When more than one card remains, **Dismiss all** retires all currently
+eligible cards in the stack at once without touching hidden flagged cards. Using a card's
+shortcut to Settings dismisses that card and navigates there; while Fleet reconnects,
+shortcuts are disabled until a fresh snapshot arrives, while **Dismiss** and **Dismiss all**
+remain available. Closing the app leaves unread cards for next time. A new installation skips
+all cards already released, even for features you enable later.
 
 The [registry](../src/server/whats-new-registry.ts) sets display order. Use the release
 version for `introducedIn` and the feature's registered id for `featureFlag`.
@@ -59,7 +65,8 @@ two is handed straight to the conversation pane below - about 11% more of the wi
 and each stage's sentence stays in its tooltip and in its accessible name.
 
 Fold it with the **caret at the right of the strip**, with <kbd>Shift+L</kbd> from the fleet,
-or from **Settings → Display → Top bar → The Line**. All three write one per-machine preference
+or from **Settings → Display → Top bar → The Line** (or **Settings → Display → Top bar & Line → The Line**
+when the **Display settings hub** preview flag is enabled). All three write one per-machine preference
 (`app_config.ui.lineDensity`), so it survives a reload and cannot disagree with itself.
 The settings section draws a live preview of the strip at the selected density above the
 choices, so you can see what each one changes before leaving the page.
@@ -923,9 +930,12 @@ again for newly broken required rows. It links here, can be dismissed durably, a
 second probe or polling loop. The daemon binds dismissal to the displayed checks snapshot, so a
 tab cannot suppress a repair-regression sequence that another tab already observed.
 
-The same fleet has two supported shapes. **Settings → Display → Layout** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>)
-lets you switch live between them, and the choice persists per machine. A fresh install opens
-on **Board**; an install that already stored a layout keeps it:
+With the **Display settings hub** (`display-settings-hub`) preview flag enabled in **Settings → Feature flags**, **Settings → Display** opens on a six-card overview hub summarizing your saved choices across **Theme & layout**, **Placement**, **Board cards**, **Conversation**, **Pause controls**, and **Top bar & Line** (with the flag off, Display keeps the stacked single-page layout and preserves all saved settings). Opening any card shows that surface's controls, with an **All Display** back button and a sibling switcher tablist across the top; <kbd>⌘K</kbd> search and anchor deep links jump straight into the owning sub-panel. Sub-panels with live previews redraw them as you change controls (Board cards, Conversation header, Working indicator, Top bar, and The Line), with preview placement varying by control: for example, Top bar and The Line sit above their controls, while Conversation header sits beside its checklist on wide panes and stacks under its heading at narrow widths. In **Pause controls**, toggling a checkbox changes the option's selected state and updates the controls shown on real cards and in the console, while each option's running and paused examples stay visible so you can still see how that control looks.
+
+The same fleet has two supported shapes. **Settings → Display** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>)
+under **Layout** - or **Settings → Display → Theme & layout** when the **Display settings hub**
+preview flag is enabled - lets you switch live between them, and the choice persists per machine.
+A fresh install opens on **Board**; an install that already stored a layout keeps it:
 
 | Layout | Shape | Good for |
 |--------|-------|----------|

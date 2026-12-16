@@ -632,12 +632,12 @@ export class VoiceStateStore {
     }
   }
 
-  private logCallCleared(now: number, reason: "shell-report-lapsed" | "shell-reported"): void {
+  private logCallCleared(now: number, reason: "shell-report-lapsed" | "shell-reported", arrivingUs?: number): void {
     if (!this.callLogged) return;
     const { since } = this.callLogged;
     this.callLogged = null;
     console.warn(`[voice] call cleared durationMs=${Math.round(now - since)} unread=${this.callHolds.summary().unread} ` +
-      `reason=${reason} apps=${this.appsLast()}`);
+      `reason=${reason} apps=${this.appsLast(arrivingUs)}`);
   }
 
   /**
@@ -678,8 +678,11 @@ export class VoiceStateStore {
     const ageMs = (this.hostNowUs() - update.reportedAtHostUs) / 1000;
     if (ageMs < 0 || ageMs >= VOICE_SHELL_REPORT_LAPSE_MS) return;
     if (this.callFloorUs !== undefined && update.reportedAtHostUs < this.callFloorUs) return;
-    if (this.holderUpdate && update.reportedAtHostUs <= this.holderUpdate.sampledUs) return;
-    this.holderUpdate = { apps: update.callApps, sampledUs: update.reportedAtHostUs };
+    // The live pointer is the newest sample. An older one is not discarded: it can be the holder an earlier call
+    // had when it ended, so it still goes to the history below, which keeps samples in the order they were taken.
+    if (!this.holderUpdate || update.reportedAtHostUs > this.holderUpdate.sampledUs) {
+      this.holderUpdate = { apps: update.callApps, sampledUs: update.reportedAtHostUs };
+    }
     // With no call on (none yet, or its report has lapsed) it only waits: it is the next call's if the shell
     // sampled it after that call began, and it must not rewrite the history of a call that has ended.
     if (this.callActive()) this.noteHolders(update.callApps, update.reportedAtHostUs);
@@ -727,9 +730,9 @@ export class VoiceStateStore {
    * at or before the end report's own sample time, so a holder the next call sent early, which reached the daemon
    * first, never names the call that ended before it. A lapse has no end report, so it reads them all.
    */
-  private appsLast(): string {
+  private appsLast(arrivingUs?: number): string {
     const ended = this.report?.report;
-    const boundary = ended && !ended.callActive && ended.reportedAtHostUs !== undefined ? ended.reportedAtHostUs : Infinity;
+    const boundary = arrivingUs ?? (ended && !ended.callActive && ended.reportedAtHostUs !== undefined ? ended.reportedAtHostUs : Infinity);
     for (let at = this.holderHistory.length - 1; at >= 0; at--) {
       const entry = this.holderHistory[at]!;
       if (entry.sampledUs === undefined || entry.sampledUs <= boundary) return entry.names;
@@ -1873,7 +1876,9 @@ export class VoiceStateStore {
     // new report can replace the holder or restore the call: its end lines must not name the next one.
     // Only the call line moves: a hold line is written when the held list itself starts or ends, which a
     // late report that keeps the call going does not do.
-    if (expired && this.report?.report.callActive) this.logCallCleared(this.deps.now(), "shell-report-lapsed");
+    // The report that ends it names the end: holders sampled after it belong to a later call, and the lapse
+    // line must not name them even though it is logged before the arriving report is applied.
+    if (expired && this.report?.report.callActive) this.logCallCleared(this.deps.now(), "shell-report-lapsed", report.reportedAtHostUs);
     // Remember the latest holder as each report arrives, so the lines that end a call name who held
     // the microphone last, not who held it when the previous line happened to be written. A new call
     // that names nobody forgets the last one's names: the last holder is never carried across calls.

@@ -4,7 +4,7 @@ import { readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import test, { before } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
-import { VOICE_SPEECH_DEFAULT_NEURAL, VOICE_SPEECH_PREPARE_LIMIT_MS } from "../src/shared/voice-speech.ts";
+import { VOICE_SPEECH_DEFAULT_NEURAL, VOICE_SPEECH_PREPARE_LIMIT_MS, VOICE_SPEECH_START_LIMIT_MS } from "../src/shared/voice-speech.ts";
 import { SPEAKER_VOICE_IDS } from "../src/shared/voice-announcements.ts";
 import { SPEECH_STOP_CAUSES, VoiceSpeechManager, type AnnouncementJob } from "../src/server/voice/speech.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -14,7 +14,7 @@ before(() => ensureNativeStateLockAddon());
 
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
-function harness(t: test.TestContext, options: { conversation?: () => string | undefined; failFirst?: number; hold?: () => boolean; runTimers?: boolean; callSign?: (speaker: string) => string | null;
+function harness(t: test.TestContext, options: { now?: () => number; conversation?: () => string | undefined; failFirst?: number; hold?: () => boolean; runTimers?: boolean; callSign?: (speaker: string) => string | null;
   dictation?: () => { open: boolean; openCount: number; draining: number } } = {}) {
   const home = tempDir("speech-announcements-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -29,7 +29,7 @@ function harness(t: test.TestContext, options: { conversation?: () => string | u
     handOff(key: string) { if (this.refuseHandoff.has(key) || this.handed.includes(key)) return false; this.handed.push(key); return true; },
     handedOff(key: string) { return this.handed.includes(key); } };
   const manager = new VoiceSpeechManager({
-    directory: join(home, "voice"), now: Date.now, changed() {},
+    directory: join(home, "voice"), now: options.now ?? Date.now, changed() {},
     ...(!options.runTimers && { setTimer: () => 0, clearTimer() {} }), claims, holdAnnouncements: options.hold, callSign: options.callSign,
     dictation: options.dictation, conversation: options.conversation,
     target: (purpose, voice) => purpose === "announcement" || purpose === "reply"
@@ -835,5 +835,67 @@ test("a recovered start that does not precede the end receipt reports the elapse
   Object.assign(console, { warn: original });
   const playback = lines.find(line => line.startsWith("[voice] speech playback "))!;
   assert.match(playback, /heard=yes sinceStartMs=- /u, playback);
+});
+
+/** The playback line for one job, with the log captured around `run`. */
+async function playbackLine(t: test.TestContext, run: () => Promise<string> | string): Promise<string> {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  try { await run(); } finally { console.warn = original; }
+  const playback = lines.filter(line => line.startsWith("[voice] speech playback "));
+  assert.equal(playback.length, 1, lines.join("\n"));
+  void t;
+  return playback[0]!;
+}
+
+test("the playback line tells a synthesis failure, a listener failure, a start that timed out and a line dropped before handoff apart", async t => {
+  const voice = SPEAKER_VOICE_IDS[0]!;
+
+  // Synthesis fails on every attempt: the line was never handed over, never started.
+  const synthesis = await playbackLine(t, async () => {
+    const { manager } = harness(t, { failFirst: 5 });
+    manager.open("announcement", "", null, job("question:synthesis-fails", voice));
+    await flush();
+    return "";
+  });
+  assert.match(synthesis, /outcome=failed cause=- handedOff=no heard=no sinceStartMs=0 /u, synthesis);
+
+  // The listener starts the line and then reports it failed: handed over and heard.
+  const listener = await playbackLine(t, async () => {
+    const { manager, instance, finishSynthesis } = harness(t);
+    const opened = manager.open("announcement", "", null, job("question:listener-fails", voice))!;
+    await finishSynthesis();
+    assert.ok(manager.audio(opened.id, instance));
+    manager.event(opened.id, instance, "started");
+    manager.event(opened.id, instance, "ended", "failed");
+    return "";
+  });
+  assert.match(listener, /outcome=failed cause=- handedOff=yes heard=yes /u, listener);
+
+  // Handed over, but the listener never reports a start within its limit: timed out, handed and not heard.
+  const timedOut = await playbackLine(t, async () => {
+    let clock = 1_000;
+    const { manager, instance, finishSynthesis } = harness(t, { now: () => clock });
+    const opened = manager.open("announcement", "", null, job("question:start-times-out", voice))!;
+    await finishSynthesis();
+    clock += VOICE_SPEECH_START_LIMIT_MS + 1;
+    manager.audio(opened.id, instance);
+    manager.event(opened.id, instance, "ended", "stopped");
+    return "";
+  });
+  assert.match(timedOut, /outcome=timed-out cause=- handedOff=yes heard=no sinceStartMs=0 /u, timedOut);
+
+  // Invalid before it was handed over: dropped, with the reason, never handed and never heard.
+  const dropped = await playbackLine(t, async () => {
+    const { manager, finishSynthesis } = harness(t);
+    let valid = true;
+    manager.open("announcement", "", null, job("question:dropped", voice, { valid: () => valid }));
+    valid = false;
+    manager.revalidate();
+    await finishSynthesis();
+    return "";
+  });
+  assert.match(dropped, /outcome=dropped cause=no-longer-valid handedOff=no heard=no /u, dropped);
 });
 

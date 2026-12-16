@@ -1206,3 +1206,62 @@ test("a later call's holder that reaches the daemon before an earlier call's del
   assert.ok(bEnds.every(line => line.endsWith(" apps=com.example.dictation")), "call B's end lines name call B's holder:\n" + bEnds.join("\n"));
 });
 
+test("an older sample from the earlier call still names it when the later call's holder reached the daemon first", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs }));
+  const holder = (callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps, reportedAtHostUs }));
+
+  // Call A starts with Zoom and then switches to a notes app at base+8000, but that sample and A's end report
+  // (base+10000) are delayed, and call B's holder (base+30000) reaches the daemon first.
+  report(true, ["us.zoom.xos"], base);
+  holder(["com.example.dictation"], base + 30_000);
+  holder(["com.example.notes"], base + 8_000);
+  report(false, [], base + 10_000);
+  await flush();
+  const aEnds = lines.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended"));
+  assert.equal(aEnds.length, 2, lines.join("\n"));
+  assert.ok(aEnds.every(line => line.endsWith(" apps=com.example.notes")),
+    "A's end lines name the holder A had when it ended, not Zoom and not B's app:\n" + aEnds.join("\n"));
+
+  report(true, [], base + 20_000);
+  await flush();
+  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=com.example.dictation"),
+    "B still takes the message it sent early");
+});
+
+test("a call whose end report arrives after the previous report lapsed is cleared with its own holder, not a later call's", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  let clock = 1_000;
+  const { voice } = rig(t, memoryCallHoldStore(), undefined, () => clock);
+  const lifecycle: string[] = [];
+  const queue = voice.callHolds;
+  const started = queue.callStarted.bind(queue);
+  const ended = queue.callEnded.bind(queue);
+  queue.callStarted = () => { lifecycle.push("started"); started(); };
+  queue.callEnded = () => { lifecycle.push("ended"); ended(); };
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs }));
+
+  report(true, ["us.zoom.xos"], base);
+  // Call B's holder reaches the daemon while A's last report is still fresh, so it enters A's history.
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.dictation"], reportedAtHostUs: base + 30_000 }));
+  // A's report then lapses with no timer run, and A's delayed end report (sampled before B began) arrives.
+  clock += VOICE_SHELL_REPORT_LAPSE_MS + 1;
+  report(false, [], base + 10_000);
+  await flush();
+  const ends = lines.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended"));
+  assert.equal(ends.length, 2, lines.join("\n"));
+  assert.match(ends[0]!, /reason=shell-report-lapsed apps=us\.zoom\.xos$/u, "the lapse line is bounded by the report that ends the call");
+  assert.ok(ends.every(line => line.endsWith(" apps=us.zoom.xos")), ends.join("\n"));
+  assert.deepEqual(lifecycle, ["started", "ended"], "the hold lifecycle is unchanged");
+});
+

@@ -349,9 +349,15 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
       if (text === null) replacement(entry, data);
       else await replay(source, entry, data, text);
     }
-    // Small, bounded hints for the later consumer search. Never treat a failed
-    // lexical match (including unsupported languages) as evidence of absence.
+    const changedBytes = { old: 0, new: 0 };
     for (const r of entry.ranges) {
+      if (serial) {
+        // Count unchanged bytes before the block on each verified side. Both
+        // sides of a replacement share this ID, even after packing splits them.
+        r.edit = r.start - changedBytes[r.side];
+        changedBytes[r.side] += r.end - r.start;
+      }
+      // Lexical hints for consumer searches cannot prove absence.
       if (!serial && (r.side !== "old" || entry.removedDeclarations.length >= 32)) continue;
       const seeds = r.side === "old" ? entry.removedDeclarations : entry.addedDeclarations ??= [];
       const changed = data[r.side].toString("latin1", r.start, r.end);

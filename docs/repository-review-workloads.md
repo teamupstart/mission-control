@@ -813,8 +813,8 @@ deadline, one execution reservation and at most one copied-login reread.
   including unchanged consumers. When assignments share a search term, each must
   report all handles from a complete matching search. They can use separate searches.
   Every hit from every successful search still needs a disposition. One audited
-  hit can support several source assignments. Each source and handle pair can
-  appear only once.
+  hit can support several edits in one or more assignments. Report each
+  combination of assignment, edit and handle once.
   A failed search, including one initiated by the reviewer,
   requires a later complete search with the same inputs in the same call. A queued
   search keeps its normalized input hash even if cancelled before repository access.
@@ -837,9 +837,9 @@ deadline, one execution reservation and at most one copied-login reread.
   assessments by ID with their original anchors, range digests, modes, checks and
   searches. Group assessments retain their nested sources. The parent receives
   inherited interactions, findings and verified resolutions alongside the source tree.
-  Each interaction names its originating assignment ID so integration can distinguish
-  edits to the same source path across multiple calls. New links discovered during
-  synthesis cite the specific nested content assignment responsible for the change.
+  Each interaction names its originating assignment and one verified edit ID
+  from its ranges. An assignment without ranges uses edit ID zero. New links
+  discovered during synthesis cite the responsible nested assignment and edit.
   Parent receipt IDs only identify the assessments and confirmations due in that call.
   Group and integration calls can reopen an old range from a nested content assignment
   using repository read with layer `base` and unit `byte`. The reader restricts the

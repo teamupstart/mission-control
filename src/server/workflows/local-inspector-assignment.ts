@@ -30,6 +30,7 @@ export interface Anchor {
 export interface Source {
   id: string;
   anchor: Anchor;
+  ranges?: readonly (readonly [side: Core["side"], start: number, end: number, digest: string, edit: number])[];
   sources?: readonly Source[];
 }
 
@@ -46,7 +47,10 @@ export function contentItem(unit: ContentUnit, entry: Entry) {
   return {
     id: digest([unit.root, unit.n, entry.id, ranges]), anchor, searches: requiredSearches(entry.path, entry, ranges),
     group: entry.group, checks: entry.checks, modes: [entry.oldMode, entry.newMode],
-    ranges: ranges.map(r => [r.side, r.start, r.end, r.digest] as const),
+    ranges: ranges.map(r => {
+      if (r.edit === undefined) throw new ReviewGap("assignment", entry.id);
+      return [r.side, r.start, r.end, r.digest, r.edit] as const;
+    }),
   };
 }
 

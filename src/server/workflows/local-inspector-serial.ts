@@ -148,7 +148,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
     });
     if (inventory.kind === "refused") throw new ReviewGap(inventory.reason, inventory.entryId);
     plan = inventory;
-    const identity = digest({ version: 1, prompt: 9, repoRoot, runId, nodeId, attemptId, submissionId, round, segment,
+    const identity = digest({ version: 1, prompt: 10, repoRoot, runId, nodeId, attemptId, submissionId, round, segment,
       snapshot, comparison, publicationTree, inventory: plan.root, policy: lease.descriptor.policyVersion,
       goal: digest(goal), prior: digest(open), execution, threshold, timeoutMs, context });
     ledger = openInspectorLedger(store, {
@@ -206,7 +206,6 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
   const { store, runId, submissionId, attemptId, round } = runtime;
   const { goal, previous: open } = input;
   const credentials = new ReviewCredentialMemory();
-  const edits = new Map<string, Set<number>>();
   const dispositions = new Map<string, Edge[]>();
   let findingCount = 0, findingBytes = 0;
 
@@ -222,16 +221,12 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
       const audits = store.inspectorAudits(call);
       const { reply, edges, resolutions } = verifyInspectorUnit({ unit, call, attempt: attemptId, snapshot, raw, items, audits, changed, prior: open });
       for (const edge of edges) {
-        const blocks = edits.get(edge.assignmentId);
-        if (!blocks) throw new ReviewGap("assignment", unit);
-        for (const block of blocks) {
-          const key = digest([edge.source, block, edge.path]);
-          const prior = dispositions.get(key) ?? [];
-          if (prior.some(other => other.disposition !== edge.disposition && overlaps(other.range, edge.range)))
-            throw new ReviewGap("conflict", unit);
-          prior.push(edge);
-          dispositions.set(key, prior);
-        }
+        const key = digest([edge.source, edge.edit, edge.path]);
+        const prior = dispositions.get(key) ?? [];
+        if (prior.some(other => other.disposition !== edge.disposition && overlaps(other.range, edge.range)))
+          throw new ReviewGap("conflict", unit);
+        prior.push(edge);
+        dispositions.set(key, prior);
       }
       for (const finding of reply.findings) {
         findingBytes += Buffer.byteLength(JSON.stringify(finding));
@@ -301,26 +296,11 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     function* entries() { for (const page of plan.pages()) yield* page; }
     const rows = entries();
     let current: Entry | undefined;
-    let changedBytes = { old: 0, new: 0 };
     for await (const unit of plan.units()) {
       const items = unit.ids.map(id => {
-        if (current?.id !== id) {
-          current = rows.next().value ?? undefined;
-          changedBytes = { old: 0, new: 0 };
-        }
+        if (current?.id !== id) current = rows.next().value ?? undefined;
         if (current?.id !== id) throw new ReviewGap("manifest", id);
-        const item = contentItem(unit, current);
-        // Verified ranges partition each side in order. Subtract earlier edits
-        // to count only unchanged bytes before this block. Both replacement
-        // sides and every split piece share that offset. Context advances it.
-        const blocks = new Set<number>();
-        for (const [side, start, end] of item.ranges) {
-          blocks.add(start - changedBytes[side]);
-          changedBytes[side] += end - start;
-        }
-        if (!blocks.size) blocks.add(0); // Mode-only or empty file.
-        edits.set(item.id, blocks);
-        return item;
+        return contentItem(unit, current);
       });
       yield await perform(plan.unitCount === 1 ? "single" : "content", unit.prompt, items);
     }

@@ -103,12 +103,16 @@ test("the covers request line is written and read back only as a candidate varia
     assert.equal(parseRequestLine(withRequestLine("Did CI pass?", "req-1", { explicit }))?.requestId, "req-1");
   }
   // Every shape requestLine can write is read back, from the one generated candidate list.
-  // None, and both explicit values across covers (two values) and the answer level (three, `voice-answer-length`).
-  assert.equal(REQUEST_CANDIDATES.length, 13);
+  // None, and both explicit values across covers (three values: absent, legacy, strict) and the answer level (three, `voice-answer-length`).
+  assert.equal(REQUEST_CANDIDATES.length, 19);
   assert.equal(new Set(REQUEST_CANDIDATES.map(candidate => requestLine("req-1", candidate))).size, REQUEST_CANDIDATES.length);
   for (const candidate of REQUEST_CANDIDATES) {
     assert.equal(parseRequestLine(withRequestLine("Did CI pass?", "req-1", candidate))?.requestId, "req-1", JSON.stringify(candidate));
   }
+  const strictLine = requestLine("req-1", { explicit: true, covers: "strict" });
+  assert.match(strictLine, /carries every result, exception, remaining action and verification detail/u);
+  assert.deepEqual(parseRequestLine(withRequestLine("Did CI pass?", "req-1", { explicit: true, covers: "strict" })),
+    { requestId: "req-1", words: "Did CI pass?", suffix: strictLine });
   assert.equal(SpokenReplyInputSchema.parse({ requestId: "req-1", kind: "information", covers: true }).covers, true);
   assert.equal(SpokenReplyInputSchema.safeParse({ requestId: "req-1", kind: "information", covers: "yes" }).success, false);
 });

@@ -1,5 +1,7 @@
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure } from "@shared/voice-replies.ts";
+import { dismissPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
 import { PreviewLinksContext } from "./Markdown.tsx";
 import { InboxFilePreview, type InboxFile } from "./InboxFilePreview.tsx";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -175,6 +177,9 @@ export function AttentionInbox({
   onShowLaunchFailure,
   reports,
   replies,
+  replyDeliveryFailures = [],
+  onDismissReplyDeliveryFailure,
+  liveSessionIds,
   held = false,
   onOpenRun = (runId) => {
     window.location.hash = `#/runs/${encodeURIComponent(runId)}`;
@@ -232,6 +237,12 @@ export function AttentionInbox({
    * the fold holds no Replies either.
    */
   replies?: InboxReplyControls;
+  /** Content-free Reply storage failures surfaced under Focused Inbox (never holds reply text). */
+  replyDeliveryFailures?: readonly VoiceReplyDeliveryFailure[];
+  /** Dismiss one content-free Reply storage failure notice. */
+  onDismissReplyDeliveryFailure?: (id: string) => Promise<string | null>;
+  /** Currently live session IDs, used to gate Open conversation on preserved drafts and failures. */
+  liveSessionIds?: ReadonlySet<string>;
   /**
    * The operator's dismissals are not known yet (still loading, or unreadable), so every row
    * that can be dismissed is held back. Reports and control requests remain available. The heading then says the
@@ -450,7 +461,9 @@ export function AttentionInbox({
     />
   );
   const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  const preservedDrafts = usePreservedReplyDrafts();
   const [writtenDetail] = useInboxWrittenDetail();
+  const [dismissFailureError, setDismissFailureError] = useState<string | null>(null);
   const captureViewRef = useRef<(() => InboxViewBookmark) | null>(null);
   const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0);
   const didNotStart = fold.items.filter((item) => item.kind === "launch_failure").length;
@@ -493,6 +506,13 @@ export function AttentionInbox({
               : " · answers, decisions, halts, stuck sessions, turns that did not fit, stuck finalizations and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
+          {focusedInbox && replyDeliveryFailures.length > 0 && (
+            <span className="dim">
+              {" · "}
+              {replyDeliveryFailures.length}{" "}
+              {replyDeliveryFailures.length === 1 ? "reply failed" : "replies failed"}
+            </span>
+          )}
           {didNotStart > 0 && <span className="dim"> · {didNotStart} did not start</span>}
           {snoozedCount > 0 && <span className="dim"> · {snoozedCount} snoozed</span>}
         </div>
@@ -527,6 +547,99 @@ export function AttentionInbox({
           <p className={`inbox-line${pinned.status === "failed" ? " inbox-error" : " dim"}`} role={pinned.status === "failed" ? "alert" : undefined}>
             {pinned.status === "failed" ? "This report could not be loaded." : "Loading the report..."}
           </p>
+        </section>
+      )}
+      {focusedInbox && replyDeliveryFailures.length > 0 && (
+        <section className="modal-bleed inbox-delivery-failures" aria-label="Reply delivery failures">
+          {replyDeliveryFailures.map((failure) => {
+            const canOpen = Boolean(failure.sessionId) && (!liveSessionIds || liveSessionIds.has(failure.sessionId));
+            return (
+              <div key={failure.id} className="inbox-delivery-failure-row">
+                <p className="inbox-line" role="status">
+                  Could not save a reply from <strong>{failure.authorName}</strong> to the inbox.
+                  {canOpen ? " Open the conversation to read it." : " That conversation is no longer open."}
+                </p>
+                <div className="inbox-delivery-failure-actions">
+                  {canOpen && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => {
+                        onClose();
+                        onOpenSession(failure.sessionId);
+                      }}
+                    >
+                      Open conversation
+                    </button>
+                  )}
+                  {onDismissReplyDeliveryFailure && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={async () => {
+                        setDismissFailureError(null);
+                        const err = await onDismissReplyDeliveryFailure(failure.id);
+                        if (err) setDismissFailureError(err);
+                      }}
+                    >
+                      Dismiss
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {dismissFailureError && (
+            <p className="inbox-line inbox-error" role="alert">
+              {dismissFailureError}
+            </p>
+          )}
+        </section>
+      )}
+      {focusedInbox && preservedDrafts.length > 0 && (
+        <section className="modal-bleed inbox-preserved-drafts" aria-label="Saved reply drafts">
+          {preservedDrafts.map((draft) => {
+            const canOpen = Boolean(draft.sessionId) && (!liveSessionIds || liveSessionIds.has(draft.sessionId));
+            const reasonText = draft.reason ? REPLY_REMOVAL_REASON_LABELS[draft.reason] : "Removed from the inbox.";
+            return (
+              <div key={draft.replyId} className="inbox-preserved-draft-row">
+                <p className="inbox-line" role="status">
+                  <strong>Saved draft for {draft.authorName}</strong>
+                  {" · "}
+                  {reasonText}
+                  {" Nothing was sent to another reply."}
+                </p>
+                <textarea
+                  className="agent-report-reply inbox-preserved-draft-text"
+                  aria-label={`Saved draft for ${draft.authorName}`}
+                  value={draft.text}
+                  readOnly
+                  rows={2}
+                />
+                <div className="inbox-preserved-draft-actions">
+                  {canOpen && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => {
+                        onClose();
+                        onOpenSession(draft.sessionId);
+                      }}
+                    >
+                      Open conversation
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => dismissPreservedReplyDraft(draft.replyId)}
+                  >
+                    Dismiss draft
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </section>
       )}
       <InboxSplitView

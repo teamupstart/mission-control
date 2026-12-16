@@ -439,6 +439,7 @@ export function App(): React.JSX.Element {
     reportMutes,
     voiceReplies,
     replyMutes,
+    voiceReplyDeliveryFailures,
     tasks: streamTasks,
     personas,
     sessionActions,
@@ -3969,8 +3970,9 @@ export function App(): React.JSX.Element {
   // focused column is drawn as the rail in full whatever the overview had folded, so its rows
   // have to stay walkable there.
   const { collapsedBoardColumns: collapsedColumns, boardSidebarAllSessions } = useUiConfig();
+  const replyDeliveryFailureCount = focusedInbox && repliesOn ? voiceReplyDeliveryFailures.length : 0;
   const hasAnswers = attention.total > 0;
-  const hasOtherInboxItems = attention.toRead > 0 || snoozedFigure > 0;
+  const hasOtherInboxItems = attention.toRead > 0 || snoozedFigure > 0 || replyDeliveryFailureCount > 0;
   // A filter can hide the selected detail without clearing the saved drill-in intent.
   // Navigation follows the overview that BoardView renders until a detail is visible again.
   const boardDetailOpen = layout === "board" && boardOpen && selected !== null;
@@ -5823,12 +5825,13 @@ export function App(): React.JSX.Element {
                 // dismissals, or unknown snoozes under the preview. The Inbox it opens and the
                 // `need you` tooltip read the same predicate, so none of them claims an all-clear
                 // while the others say the inbox is held.
-                inboxMark: { figures: titleBarFigures, held: attentionHeld },
+                inboxMark: { figures: titleBarFigures, held: attentionHeld, replyFailures: replyDeliveryFailureCount },
               }
             : {})}
           inbox={attention.total}
           snoozed={snoozedFigure}
           toRead={attention.toRead}
+          replyFailures={replyDeliveryFailureCount}
           inboxUnavailable={attentionDismissals.dismissed === null && attentionDismissals.unreadable}
           onOpenInbox={() => setInbox({ focusSessionId: null })}
           didNotStart={launchFailureGroups.length}
@@ -6568,6 +6571,16 @@ export function App(): React.JSX.Element {
                   onReplyBox={noteInboxReplyBox}
                   reports={reportControls}
                   replies={repliesOn ? replyControls : undefined}
+                  replyDeliveryFailures={repliesOn ? voiceReplyDeliveryFailures : []}
+                  onDismissReplyDeliveryFailure={
+                    repliesOn
+                      ? async (id) => {
+                          const outcome = await api.dismissVoiceReplyFailure(id);
+                          return outcome.ok ? null : outcome.error ?? "Could not dismiss that notice";
+                        }
+                      : undefined
+                  }
+                  liveSessionIds={new Set(streamSessions.map((session) => session.id))}
                   held={attentionHeld}
                   pinned={pinnedBand}
                   files={files}

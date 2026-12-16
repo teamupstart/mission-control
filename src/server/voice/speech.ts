@@ -13,6 +13,7 @@ import type { AnnouncementClaims } from "./announcement-claims.ts";
 import { boundedSpokenAnswer, boundedSpokenLine, spokenSentenceList, withCallSign } from "@shared/voice-announcements.ts";
 import type { LongAnswerLevel } from "@shared/voice-direct-answers.ts";
 import type { HeldLineKind } from "@shared/voice-call-holds.ts";
+import type { HeldLineProof } from "./call-holds.ts";
 
 export interface VoiceSynthesizer {
   synthesize(text: string, voice: VoiceSpeechVoice, options?: { signal?: AbortSignal; speed?: number }):
@@ -129,6 +130,10 @@ export interface AnnouncementJob {
   checkHandoff?(): boolean | "pending";
   /** Told once the handoff is recorded, so the producer can freeze what was said. */
   handedOff?(): void;
+  /** Optional server-only proof attached when a call diverts or holds this rendered line. */
+  heldProof?(rendered: { text: string; level: LongAnswerLevel | null }): HeldLineProof | null;
+  /** Called immediately after the call-hold queue takes this line, with its held id and whether proof persisted. */
+  onHeld?(heldLineId: string, hasProof: boolean): void;
   /**
    * Told exactly once per admitted announcement how it ended, when the manager lets go of it:
    * - `finished`: the listener reported the line ended and no stop was requested. Nothing else

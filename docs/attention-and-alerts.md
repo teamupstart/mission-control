@@ -676,6 +676,18 @@ length independent.
   future Reports while preserving your custom posting instructions; see
   [Agent reports](sessions.md#agent-reports) for the precedence, budget, and startup timing
   contract.
+- **Verified speech, delivery reasons, and held replay.** While `focused-inbox` is on, filed
+  Replies carry an opaque conversation continuity key (never exposing raw process IDs or working
+  directories) and display a safe filing reason (such as held during a call, interrupted playback,
+  or written details not spoken) when one was recorded; Replies filed before this metadata existed
+  receive no retroactive backfill and show no reason label. Eligible Replies remain visible
+  alongside bound Reports. For held spoken answers and how later playback interacts with written
+  Replies, see [Replies in the inbox](voice.md#replies-in-the-inbox-preview) (under **Held playback
+  and duplicate clearing**). If a Reply leaves the inbox while you are typing a response, your draft
+  is kept in a **Saved reply drafts** band without silently retargeting another item. Content-free
+  **Reply delivery failures** notices surface storage save failures in the inbox; see
+  [Replies in the inbox](voice.md#replies-in-the-inbox-preview) for retry, restart, and
+  conversation-link behavior.
 - **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
   `ui.inbox.writtenDetail` session read and operator-only write rules, and
   [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.

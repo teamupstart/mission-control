@@ -2725,6 +2725,7 @@ export const api = {
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
   /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
   markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  dismissVoiceReplyFailure: (id: string) => del(`/api/voice/replies/failures/${encodeURIComponent(id)}`),
   /** Send reply: the operator's words to a Reply's agent, through its outbox. Takes the Reply out of the inbox. */
   replyToVoiceReply: (id: string, text: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/reply`, { text }),
   /**

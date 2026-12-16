@@ -48750,6 +48750,34 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   font-size: 12px;
 }
 
+.inbox-delivery-failures,
+.inbox-preserved-drafts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px var(--modal-inset);
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.inbox-delivery-failure-row,
+.inbox-preserved-draft-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inbox-delivery-failure-actions,
+.inbox-preserved-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inbox-preserved-draft-text {
+  min-height: 52px;
+}
+
 .inbox-settings-return {
   margin-bottom: 12px;
 }

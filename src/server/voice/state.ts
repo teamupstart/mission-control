@@ -682,7 +682,9 @@ export class VoiceStateStore {
     if (this.callFloorUs !== undefined && update.reportedAtHostUs < this.callFloorUs) return;
     if (this.holderUpdate && update.reportedAtHostUs <= this.holderUpdate.sampledUs) return;
     this.holderUpdate = { apps: update.callApps, sampledUs: update.reportedAtHostUs };
-    this.noteHolders(update.callApps, update.reportedAtHostUs);
+    // With no call on (none yet, or its report has lapsed) it only waits: it is the next call's if the shell
+    // sampled it after that call began, and it must not rewrite the history of a call that has ended.
+    if (this.callActive()) this.noteHolders(update.callApps, update.reportedAtHostUs);
   }
 
   /**
@@ -1860,18 +1862,19 @@ export class VoiceStateStore {
     // the microphone last, not who held it when the previous line happened to be written. A new call
     // that names nobody forgets the last one's names: the last holder is never carried across calls.
     if (report.callActive) {
-      // A call that starts with no sample time cannot be ordered against a stored holders message, so it
-      // forgets it rather than inherit an earlier call's holder.
-      if (!this.callActive()) {
+      const starting = !this.callActive();
+      if (starting) {
+        // A new call forgets the last call's holder and begins at this report. One that starts with no
+        // sample time cannot be ordered against a stored holders message, so it forgets that too.
         this.callFloorUs = report.reportedAtHostUs ?? this.hostNowUs();
         if (report.reportedAtHostUs === undefined) this.holderUpdate = null;
-      }
-      if (report.callApps?.length) this.noteHolders(report.callApps, report.reportedAtHostUs);
-      else if (!this.callActive()) {
-        // A new call that names nobody forgets the last call's holder. A holders message the shell sampled
-        // after this report, and that arrived before it, still names who holds the microphone now.
         this.lastCallApps = "";
         this.lastAppsUs = undefined;
+      }
+      if (report.callApps?.length) this.noteHolders(report.callApps, report.reportedAtHostUs);
+      if (starting) {
+        // A holders message that reached the daemon first, sampled after this report, names who holds the
+        // microphone now. Held until here, it could not touch the history of a call whose report had lapsed.
         const early = this.holderUpdate;
         if (early && early.sampledUs > (report.reportedAtHostUs ?? -1)) this.noteHolders(early.apps, early.sampledUs);
       }

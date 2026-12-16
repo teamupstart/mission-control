@@ -1128,3 +1128,26 @@ test("a holders message from the previous call that arrives after a new unnamed 
   assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=com.example.later"));
 });
 
+test("a holders message that arrives after a call's report lapsed cannot rewrite who held the microphone when it ended", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  let clock = 1_000;
+  const { voice } = rig(t, memoryCallHoldStore(), undefined, () => clock);
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs }));
+  report(true, ["us.zoom.xos"], base);
+  // The report lapses with no timer run, and a message sampled just after it arrives before the next report.
+  clock += VOICE_SHELL_REPORT_LAPSE_MS + 1;
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.late"], reportedAtHostUs: base + 5_000 }));
+  report(true, [], base + 9_000);
+  await flush();
+  const cleared = lines.filter(line => line.startsWith("[voice] call cleared"));
+  assert.equal(cleared.length, 1, lines.join("\n"));
+  assert.match(cleared[0]!, /reason=shell-report-lapsed apps=us\.zoom\.xos$/u, "the expired call ends with the holder its own report named");
+  assert.ok(!lines.some(line => line.includes("com.example.late")), "the late message names nobody: it was sampled after the report lapsed");
+  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=unknown"),
+    "and it was sampled before the next call began, so that call does not take it either");
+});
+

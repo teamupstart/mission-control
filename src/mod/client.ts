@@ -24,6 +24,7 @@ import {
   type HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
 import type { RunRequest } from "@shared/home-dispatch-run.ts";
+import { readRunStatus, type RunStatusReading } from "@shared/run-status-reading.ts";
 import type { TaskKind } from "@shared/types.ts";
 import type { CoreHost, ModFetchInit } from "./host.ts";
 
@@ -254,6 +255,9 @@ export function fetchLauncherChoices(host: Fetcher, body: { sessionId: string; k
 export interface RunReceipt {
   title: string;
   shelved: boolean;
+  /** The task's id, kept to read its status. Never shown: a person is told the call sign or the title. */
+  taskId: string;
+  callSign?: string;
 }
 
 /**
@@ -264,7 +268,35 @@ export function postRun(host: Fetcher, body: RunRequest, guard?: () => boolean):
   // `guard` is the host's last look before the request leaves: a session that ended while it read its token files nothing.
   return call(host, "/dispatch/run", { method: "POST", body, ...(guard ? { guard } : {}) }, (v) => {
     if (v === null || typeof v !== "object") return null;
-    const answer = v as { task?: { title?: unknown }; shelved?: unknown };
-    return { title: typeof answer.task?.title === "string" ? answer.task.title : "", shelved: answer.shelved === true };
+    const answer = v as { task?: { id?: unknown; title?: unknown; callSign?: unknown }; shelved?: unknown };
+    return {
+      title: typeof answer.task?.title === "string" ? answer.task.title : "",
+      shelved: answer.shelved === true,
+      taskId: typeof answer.task?.id === "string" ? answer.task.id : "",
+      ...(typeof answer.task?.callSign === "string" && answer.task.callSign !== "" ? { callSign: answer.task.callSign } : {}),
+    };
   });
+}
+
+/**
+ * `POST /dispatch/launcher/trust`: one trust change. `grant-repo` trusts that repository only and never
+ * turns Live delivery on; `enable-live` turns Live delivery on and trusts nothing. A guarded folder is
+ * refused with the guard's sentence (`error` result, `message`).
+ */
+export function postLauncherTrust(
+  host: Fetcher,
+  body: { sessionId: string; op: "grant-repo"; repo: string } | { sessionId: string; op: "enable-live" },
+  guard?: () => boolean,
+): Promise<DaemonResult<{ liveEnabled: boolean }>> {
+  // Read by hand, as the run receipt is: the full schema would add zod's weight to a size-capped bundle.
+  return call(host, "/dispatch/launcher/trust", { method: "POST", body, ...(guard ? { guard } : {}) }, (v) => {
+    if (v === null || typeof v !== "object") return null;
+    const answer = v as { liveEnabled?: unknown };
+    return typeof answer.liveEnabled === "boolean" ? { liveEnabled: answer.liveEnabled } : null;
+  });
+}
+
+/** `GET /dispatch/runs/{taskId}`: where the launch stands, read with the shared bundle-safe decoder. */
+export function fetchRunProgress(host: Fetcher, taskId: string): Promise<DaemonResult<RunStatusReading>> {
+  return call(host, "/dispatch/runs/" + encodeURIComponent(taskId), { method: "GET" }, readRunStatus);
 }

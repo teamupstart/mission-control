@@ -17,7 +17,7 @@
 //   types/index.d.ts            the `$.state` contract
 //
 // `claude-code` stays external: the engine provides it at run time.
-import { build, context, type BuildOptions, type Metafile } from "esbuild";
+import { build, context, type BuildOptions, type Metafile, type Plugin } from "esbuild";
 import ts from "typescript";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile, cp } from "node:fs/promises";
@@ -117,6 +117,19 @@ async function publishBundle(buildDir: string, pluginDir: string): Promise<void>
   await cp(join(buildDir, "hooks"), join(pluginDir, "hooks"), { recursive: true });
 }
 
+/**
+ * Zod re-exports every locale (`export * as locales`), and a bundle that keeps the `z` namespace keeps
+ * all of them: about 290 KB for translations of messages the mod never prints. English is wired in by
+ * `locales/en.js` directly, so the namespace is the only thing this empties.
+ */
+const dropZodLocales: Plugin = {
+  name: "drop-zod-locales",
+  setup(b) {
+    b.onResolve({ filter: /locales\/index\.js$/ }, (args) => (args.importer.includes(`${sep}node_modules${sep}zod${sep}`) ? { path: "zod-locales", namespace: "drop-zod-locales" } : null));
+    b.onLoad({ filter: /.*/, namespace: "drop-zod-locales" }, () => ({ contents: "export {};", loader: "js" }));
+  },
+};
+
 /** Builds the v2 plugin into `pluginDir`, replacing it; with `watch`, keeps rebuilding and re-verifying it on every save. */
 export async function buildModV2(pluginDir: string, { watch = false }: { watch?: boolean } = {}): Promise<void> {
   const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string };
@@ -148,12 +161,13 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
     minifyWhitespace: true,
     minifySyntax: true,
     logLevel: "info",
+    plugins: [dropZodLocales],
   };
 
   if (watch) {
     // Every rebuild is judged as the standalone build is. A refusal is reported and the plugin keeps the
     // last bundle that passed, with the verdict that matches it.
-    options.plugins = [{
+    options.plugins = [dropZodLocales, {
       name: "verify-modv2",
       setup(b) {
         b.onEnd(async (result) => {

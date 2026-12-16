@@ -58,7 +58,9 @@ const CHOICES = {
 const REPO = { name: "mission-control", path: "/work/mission-control", trusted: true, refusal: null };
 const REPOS = { current: REPO, nearby: [{ ...REPO, name: "api", path: "/work/api" }], truncated: false };
 const RUN_OK = { preview: false, plan: {}, task: { id: "t1", title: "Fix flaky retry test" } };
-const answers = { choices: CHOICES as unknown, repos: REPOS as unknown, run: { status: 200, body: RUN_OK as unknown } };
+const TRUST_OK = { liveEnabled: true, repoTrusted: true, repoChanged: true, liveChanged: false };
+const RUNNING = { outcome: "running", taskStatus: "running", task: { id: "t1", title: "Fix flaky retry test", callSign: "Nova" } };
+const answers = { choices: CHOICES as unknown, repos: REPOS as unknown, run: { status: 200, body: RUN_OK as unknown }, trust: { status: 200, body: TRUST_OK as unknown }, status: { status: 200, body: RUNNING as unknown } };
 const solo = () => {
   answers.choices = { ...CHOICES, afterWork: [CHOICES.afterWork[0]], agents: [{ ...CHOICES.agents[0], models: [{ ...MODEL, efforts: ["high"] }] }] };
   answers.repos = { ...REPOS, nearby: [] };
@@ -89,7 +91,7 @@ const KEYBINDINGS = JSON.stringify({ bindings: [{ context: "Chat", bindings: { "
  * every transcript line. `holds` keeps the daemon's answer to a path until the test releases it.
  */
 function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns = 0, holds: Record<string, Gate> = {}, confirm: unknown = { choice: "start", taskId: "t1", started: true }) {
-  Object.assign(answers, { choices: CHOICES, repos: REPOS, run: { status: 200, body: RUN_OK } });
+  Object.assign(answers, { choices: CHOICES, repos: REPOS, run: { status: 200, body: RUN_OK }, trust: { status: 200, body: TRUST_OK }, status: { status: 200, body: RUNNING } });
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -134,6 +136,8 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
     if (path === "/dispatch/launcher/choices" || path === "/dispatch/launcher/repos") {
       return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(path.endsWith("choices") ? answers.choices : answers.repos) } };
     }
+    if (path === "/dispatch/launcher/trust") return { value: { status: answers.trust.status, ok: answers.trust.status === 200, headers: {}, text: JSON.stringify(answers.trust.body) } };
+    if (path.startsWith("/dispatch/runs/")) return { value: { status: answers.status.status, ok: answers.status.status === 200, headers: {}, text: JSON.stringify(answers.status.body) } };
     if (path === "/dispatch/run") return { value: { status: answers.run.status, ok: answers.run.status === 200, headers: {}, text: JSON.stringify(answers.run.body) } };
     const refused = confirm === "refused" && path === "/dispatch/drafts/d1/confirm";
     if (refused) return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: "unknown repository nope" }) } };
@@ -333,8 +337,8 @@ test("a refusal shows the daemon's sentence on the launcher and puts the prompt 
   await clock.settle();
   expect(await ui.find({ type: "Text", text: new RegExp(sentence.replace(/[.]/g, "\\.")) })).toBeDefined();
   expect(await ui.find({ key: "chip:progress" })).toBeUndefined();
-  // The launcher is back (on the Prompt: the Repo step has one choice here), and the words are in the box.
-  expect(await ui.find({ type: "Text", text: /Describe the bug below/ })).toBeDefined();
+  // The launcher is back on Repo, the step the refusal concerns, and the words are in the box.
+  expect(await ui.find({ type: "Text", text: /^  Repo$/ })).toBeDefined();
   expect(prompt.text).toBe("the retry test flakes on CI");
   expect(seen.opened).toEqual([]);
   expect(receipts(seen.logs)).toEqual([]);
@@ -1209,5 +1213,371 @@ test("a task that started without a named worker is still the newest, and the ba
   expect(JSON.stringify(await $.command.run({ command: "mission-control-added", args: "" }))).toMatch(/could not be read/);
   const ui = await $.ui.mount(row("toolu_2", { confirm: "mc-1" }, { output: first.confirmed }));
   expect(await ui.find({ type: "Text", text: "Always run the tests." })).toBeUndefined();
+  await ui.unmount();
+});
+
+// ---------------------------------------------------------------- trust, Live delivery and the notices
+
+const trustPosts = (seen) => seen.posts.filter((post) => post.path === "/dispatch/launcher/trust");
+const runPosts = (seen) => seen.posts.filter((post) => post.path === "/dispatch/run");
+const untrusted = () => { answers.repos = { ...answers.repos, current: { ...REPO, trusted: false } }; };
+/** A Live After work that is the kind's only choice, so the launcher opens on the Prompt, with Live delivery off. */
+const liveOnly = () => {
+  answers.choices = { ...answers.choices, liveEnabled: false, afterWork: [{ value: "wf-live", label: "Live Review", default: true, needsLive: true }] };
+};
+
+test("a trusted repository is filed with no trust line and no trust call, then the running notice follows", async ($, on) => {
+  const holds = { "/dispatch/run": gate() };
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds);
+  solo();
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await holds["/dispatch/run"].reached;
+  expect(await ui.find({ type: "Text", text: /Starting Fix a bug in mission-control…/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Trusted .* for workflows/ })).toBeUndefined();
+  holds["/dispatch/run"].release();
+  await clock.settle();
+  expect(trustPosts(seen)).toEqual([]);
+  expect(seen.toasts).toContain("Started: Fix flaky retry test");
+  expect(await ui.find({ type: "Text", text: /Nova is running · Fix a bug · mission-control/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /\bt1\b/ })).toBeUndefined();
+  // One Dismiss button holds the line: a click on it and Enter under the focus are the same press.
+  await ui.press({ key: "launcher:notice:dismiss" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Nova is running/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("an untrusted repository is trusted for that repository only, the progress line says so, and Live delivery is left alone", async ($, on) => {
+  const holds = { "/dispatch/launcher/trust": gate(), "/dispatch/run": gate() };
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds);
+  solo();
+  untrusted();
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await holds["/dispatch/launcher/trust"].reached;
+  expect(await ui.find({ type: "Text", text: /Checking trust…/ })).toBeDefined();
+  holds["/dispatch/launcher/trust"].release();
+  await clock.advance(10);
+  expect(await ui.find({ type: "Text", text: /Trusted mission-control for workflows/ })).toBeDefined();
+  await clock.advance(1_000);
+  await holds["/dispatch/run"].reached;
+  expect(await ui.find({ type: "Text", text: /Starting Fix a bug in mission-control…/ })).toBeDefined();
+  holds["/dispatch/run"].release();
+  await clock.settle();
+  expect(trustPosts(seen)).toEqual([{ path: "/dispatch/launcher/trust", body: { sessionId: "s1", op: "grant-repo", repo: "/work/mission-control" } }]);
+  expect(runPosts(seen)).toHaveLength(1);
+  expect(seen.toasts).toContain("Started: Fix flaky retry test");
+  await ui.unmount();
+});
+
+test("a guarded folder shows the guard's reason, files nothing and puts the words back", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  untrusted();
+  const reason = "/work/mission-control is too broad to trust. Pick a repository inside it.";
+  answers.trust = { status: 409, body: { error: reason, code: "guarded" } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.advance(1_000);
+  expect(await ui.find({ type: "Text", text: new RegExp(reason.replace(/[.]/g, "\\.")) })).toBeDefined();
+  // Back on Repo, not on the Prompt: the reason is about the repository.
+  expect(await ui.find({ type: "Text", text: /^  Repo$/ })).toBeDefined();
+  expect(runPosts(seen)).toEqual([]);
+  expect(prompt.text).toBe("the retry test flakes on CI");
+  expect(receipts(seen.toasts)).toEqual([]);
+  await ui.unmount();
+});
+
+test("Live off with a Live After work asks once, and a yes turns it on through the separate route, then files", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  liveOnly();
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  // The one question, with two answers; nothing is turned on and nothing is filed while it waits.
+  expect(await ui.find({ type: "Text", text: /needs Live delivery, and it is off/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: "Turn on Live delivery and continue" })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: "Go back to After work" })).toBeDefined();
+  expect(trustPosts(seen)).toEqual([]);
+  expect(runPosts(seen)).toEqual([]);
+  await ui.press({ key: "step:live:0" });
+  await clock.settle();
+  expect(trustPosts(seen)).toEqual([{ path: "/dispatch/launcher/trust", body: { sessionId: "s1", op: "enable-live" } }]);
+  expect(runPosts(seen)).toHaveLength(1);
+  expect(seen.toasts).toContain("Started: Fix flaky retry test");
+  await ui.unmount();
+});
+
+test("going back from the Live delivery question never turns it on, and the words come back", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  liveOnly();
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  await ui.press({ key: "step:live:1" });
+  await clock.settle();
+  expect(trustPosts(seen)).toEqual([]);
+  expect(runPosts(seen)).toEqual([]);
+  expect(await ui.find({ type: "Text", text: /needs Live delivery/ })).toBeUndefined();
+  // After work, though it has one choice, is where "Go back to After work" goes.
+  expect(await ui.find({ type: "Text", text: /^  After work$/ })).toBeDefined();
+  expect(prompt.text).toBe("the retry test flakes on CI");
+  expect(receipts(seen.toasts)).toEqual([]);
+  await ui.unmount();
+});
+
+test("Live already on, or an After work that does not need it, asks nothing", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  answers.choices = { ...answers.choices, liveEnabled: true, afterWork: [{ value: "wf-live", label: "Live Review", default: true, needsLive: true }] };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /needs Live delivery/ })).toBeUndefined();
+  expect(trustPosts(seen)).toEqual([]);
+  expect(runPosts(seen)).toHaveLength(1);
+  await ui.unmount();
+});
+
+test("the backlog says it is saving, and a saved task gets no running notice", async ($, on) => {
+  const holds = { "/dispatch/run": gate() };
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds);
+  solo();
+  answers.run = { status: 200, body: { ...RUN_OK, shelved: true } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "later");
+  await holds["/dispatch/run"].reached;
+  holds["/dispatch/run"].release();
+  await clock.settle();
+  expect(seen.toasts).toContain("Saved to the backlog: Fix flaky retry test");
+  expect(await ui.find({ type: "Text", text: / is running · / })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a launch that fails after the task was created gets a notice with the daemon's reason", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  answers.status = { status: 200, body: { outcome: "refused", taskStatus: "failed", reason: "the worktree could not be created", task: { id: "t1", title: "Fix flaky retry test", callSign: "Nova" } } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(seen.toasts).toContain("Started: Fix flaky retry test");
+  expect(await ui.find({ type: "Text", text: /Nova did not start: the worktree could not be created/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: / is running · / })).toBeUndefined();
+  await ui.press({ key: "launcher:notice:dismiss" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /did not start/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a launch still starting is read again until the session is confirmed running", async ($, on) => {
+  const { clock, prompt } = world(on);
+  solo();
+  answers.status = { status: 200, body: { outcome: "starting", taskStatus: "dispatching", step: "launch", task: { id: "t1", title: "Fix flaky retry test" } } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: / is running · / })).toBeUndefined();
+  answers.status = { status: 200, body: { ...RUNNING, task: { id: "t1", title: "Fix flaky retry test" } } };
+  await clock.advance(2_000);
+  await clock.settle();
+  // No call sign yet: the title names it.
+  expect(await ui.find({ type: "Text", text: /Fix flaky retry test is running · Fix a bug · mission-control/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("a refusal returns to the step it concerns with every choice and the prompt text kept", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  answers.run = { status: 400, body: { error: "\"opus-9\" is not a Claude Code model", code: "invalid" } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /"opus-9" is not a Claude Code model/ })).toBeDefined();
+  // The Model step has one row and one effort here, so it is skipped: the Prompt shows the sentence, choices kept.
+  expect(await ui.find({ type: "Text", text: /Fix a bug · Bug Fix Review · Opus 5\.5 \(high\) · mission-control/ })).toBeDefined();
+  expect(prompt.text).toBe("the retry test flakes on CI");
+  expect(receipts(seen.toasts)).toEqual([]);
+  await ui.unmount();
+});
+
+test("a Live delivery that could not be turned on shows the daemon's reason, files nothing and keeps the words", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  liveOnly();
+  answers.trust = { status: 409, body: { error: "Live delivery is managed by your administrator.", code: "refused" } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  await ui.press({ key: "step:live:0" });
+  await clock.settle();
+  expect(trustPosts(seen)).toEqual([{ path: "/dispatch/launcher/trust", body: { sessionId: "s1", op: "enable-live" } }]);
+  expect(await ui.find({ type: "Text", text: /Live delivery was not turned on\. Live delivery is managed by your administrator\./ })).toBeDefined();
+  expect(runPosts(seen)).toEqual([]);
+  expect(prompt.text).toBe("the retry test flakes on CI");
+  expect(receipts(seen.toasts)).toEqual([]);
+  await ui.unmount();
+});
+
+test("Live delivery is read as it is now: turned off since the steps opened, Enter still asks", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  // The steps open with Live on and a Live After work; by Enter the operator has turned it off.
+  answers.choices = { ...answers.choices, liveEnabled: true, afterWork: [{ value: "wf-live", label: "Live Review", default: true, needsLive: true }] };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  answers.choices = { ...answers.choices, liveEnabled: false };
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /needs Live delivery, and it is off/ })).toBeDefined();
+  expect(runPosts(seen)).toEqual([]);
+  await ui.unmount();
+});
+
+test("a yes continues only when the daemon confirms Live delivery is on", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  liveOnly();
+  answers.trust = { status: 200, body: { ...TRUST_OK, liveEnabled: false } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  await ui.press({ key: "step:live:0" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Live delivery was not turned on\. The daemon reports that Live delivery is still off\./ })).toBeDefined();
+  expect(runPosts(seen)).toEqual([]);
+  expect(prompt.text).toBe("the retry test flakes on CI");
+  await ui.unmount();
+});
+
+test("a launch status that cannot be read once is read again, and the notice still comes", async ($, on) => {
+  const { clock, seen, prompt } = world(on);
+  solo();
+  answers.status = { status: 503, body: { error: "busy" } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: / is running · / })).toBeUndefined();
+  answers.status = { status: 200, body: RUNNING };
+  await clock.advance(2_000);
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Nova is running · Fix a bug · mission-control/ })).toBeDefined();
+  expect(seen.toasts).toContain("Started: Fix flaky retry test");
+  await ui.unmount();
+});
+
+test("a notice stays visible beside a launcher opened while the task was starting", async ($, on) => {
+  const { clock, prompt } = world(on);
+  solo();
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "x");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Nova is running/ })).toBeDefined();
+  // A second dispatch opens: the first task's result is still on screen.
+  await $.command.run(DISPATCH("bugfix another thing"));
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Describe the bug below/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Nova is running/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("saving to the backlog: the line says saving, the request shelves, and the receipt says saved", async ($, on) => {
+  const holds = { "/dispatch/run": gate() };
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds);
+  solo();
+  answers.run = { status: 200, body: { ...RUN_OK, shelved: true } };
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  prompt.text = "later";
+  // The kit cannot raise the prompt's ctrl+q (`decideKey` covers it); the row beside the hint does the same save.
+  await ui.press({ key: "step:backlog" });
+  await holds["/dispatch/run"].reached;
+  expect(await ui.find({ type: "Text", text: /Saving Fix a bug in mission-control to the backlog…/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Starting Fix a bug/ })).toBeUndefined();
+  expect(runPosts(seen)[0]?.body).toMatchObject({ prompt: "later", shelve: true });
+  holds["/dispatch/run"].release();
+  await clock.settle();
+  expect(seen.toasts).toContain("Saved to the backlog: Fix flaky retry test");
+  expect(await ui.find({ type: "Text", text: / is running · / })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a later registration saying the launcher is off does not close the Task type menu /mission-control-dispatch opened", async ($, on) => {
+  const { clock } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ ...DISPATCH(""), command: "mission-control-dispatch" });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
+  // Another registration answers launcherMenu: false again (as the poller's and /mission-dispatch's do).
+  await $.command.run(DISPATCH(""));
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
   await ui.unmount();
 });

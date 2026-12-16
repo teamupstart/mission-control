@@ -43,6 +43,8 @@ export interface RepoEntry {
   current: boolean;
   /** Why the trusted-folders guard would never trust it, else null. */
   refusal: string | null;
+  /** Whether the allowlist already covers it, as the daemon read it when the step opened. */
+  trusted: boolean;
 }
 
 export interface StepFlow {
@@ -111,7 +113,7 @@ export function repoEntries(facts: StepFacts | null, filter = ""): RepoEntry[] {
   const all: RepoEntry[] = [
     ...(facts.repos.current ? [{ ...facts.repos.current, current: true }] : []),
     ...facts.repos.nearby.map((repo) => ({ ...repo, current: false })),
-  ].map((repo) => ({ path: repo.path, name: repo.name, current: repo.current, refusal: repo.refusal }));
+  ].map((repo) => ({ path: repo.path, name: repo.name, current: repo.current, refusal: repo.refusal, trusted: repo.trusted }));
   const wanted = filter.trim().toLowerCase();
   // By name: the folders share a parent, so matching the path would match every one of them.
   return wanted === "" ? all : all.filter((repo) => repo.name.toLowerCase().includes(wanted));
@@ -160,6 +162,16 @@ function repoProblem(flow: StepFlow): string | null {
   return chosen.refusal;
 }
 
+/** Whether the chosen After work delivers Live: the only case in which Live delivery's state matters to Enter. */
+export function afterWorkNeedsLive(flow: StepFlow): boolean {
+  return afterWorkSelected(flow)?.needsLive === true;
+}
+
+/** Whether Enter must ask, given Live delivery's state as the daemon holds it now (not as the step opened). */
+export function needsLiveAsk(flow: StepFlow, liveEnabled: boolean): boolean {
+  return afterWorkNeedsLive(flow) && !liveEnabled;
+}
+
 /* ------------------------------------------------------------------ the steps shown */
 
 /** The steps this kind shows, in order. A step with one choice (or none) is skipped; the Prompt always shows. */
@@ -191,9 +203,22 @@ export function openFlow(kind: TaskKind, options: { from?: number; skipsLauncher
   return { ...flow, at: flow.facts ? (visibleSteps(flow)[0] ?? "prompt") : "loading" };
 }
 
-/** The step to show for a refusal that concerns `step`: that step if it is shown, else the Prompt. */
+const ORDER: readonly StepId[] = ["afterWork", "model", "repo", "prompt"];
+
+/**
+ * The step to show for a refusal that concerns `step`: that step if it is shown, else the Prompt. A
+ * refusal about the repository always lands on Repo, even when it is the only one and the step is
+ * skipped, because the daemon's reason (a guarded folder, a grant that failed) is about that choice.
+ */
 export function landingStep(flow: StepFlow, step: StepId): StepId {
-  return visibleSteps(flow).includes(step) ? step : "prompt";
+  return step === "repo" || visibleSteps(flow).includes(step) ? step : "prompt";
+}
+
+/** The shown step after `at`, or before it: by the steps' own order, so a Repo step that is not in the run still has neighbours. */
+function neighbour(flow: StepFlow, at: StepId, direction: 1 | -1): StepId | undefined {
+  const here = ORDER.indexOf(at);
+  const shown = visibleSteps(flow).filter((id) => (direction === 1 ? ORDER.indexOf(id) > here : ORDER.indexOf(id) < here));
+  return direction === 1 ? shown[0] : shown[shown.length - 1];
 }
 
 /* ------------------------------------------------------------------ events */
@@ -261,8 +286,7 @@ export function advance(flow: StepFlow, event: StepEvent): Advance {
       return { flow: leave(flow, true) };
     case "back": {
       if (flow.at === "loading") return { flow, exit: "menu" };
-      const shown = visibleSteps(flow);
-      const before = shown[shown.indexOf(flow.at) - 1];
+      const before = neighbour(flow, flow.at, -1);
       const { error: _error, ...rest } = flow;
       return before === undefined ? { flow: { ...rest, filter: "" }, exit: "menu" } : { flow: { ...rest, filter: "", at: before } };
     }
@@ -309,7 +333,6 @@ function moveRow(flow: StepFlow, event: { type: "move"; delta: 1 | -1 } | { type
 /** Enter or Tab: the step is accepted and the next is shown; Tab goes on to the Prompt. */
 function leave(flow: StepFlow, toPrompt: boolean): StepFlow {
   if (flow.at === "loading" || flow.at === "prompt") return flow;
-  const shown = visibleSteps(flow);
   const here = flow.at;
   if (flow.at === "repo") {
     // The highlighted repository is the choice; one that cannot be used stays on the step with the reason.
@@ -319,7 +342,7 @@ function leave(flow: StepFlow, toPrompt: boolean): StepFlow {
     flow = withChoice(flow, { repo: picked.path });
   }
   const accepted: StepFlow = { ...withChoice(flow, {}), filter: "" };
-  if (!toPrompt) return { ...accepted, at: shown[shown.indexOf(here) + 1] ?? "prompt" };
+  if (!toPrompt) return { ...accepted, at: neighbour(accepted, here, 1) ?? "prompt" };
   // Tab leaves the steps after this one on what they hold; a repository that cannot be used still stops it.
   const problem = repoProblem(accepted);
   return problem === null ? { ...accepted, at: "prompt" } : { ...accepted, at: "repo", error: problem };

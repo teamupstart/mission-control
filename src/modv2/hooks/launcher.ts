@@ -4,11 +4,11 @@ import type { HomeDispatchLaunchContextSection, HomeSessionRegistrationAnswer } 
 import type { ChipSlot } from "@shared/headless-shortcuts.ts";
 import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
-import { fetchLauncherChoices, fetchLauncherRepos, fetchWorkerLaunchContext, postRun, type DaemonResult } from "../../mod/client.ts";
+import { fetchLauncherChoices, fetchLauncherRepos, fetchRunProgress, fetchWorkerLaunchContext, postLauncherTrust, postRun, type DaemonResult, type RunReceipt } from "../../mod/client.ts";
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
-import { NO_REPOS_LINE, savedLine, startedLine } from "@shared/launcher-wording.ts";
-import { drawSteps } from "./launcher-steps-draw.ts";
-import { concernedStep, repoChosen, runRequest, type StepFlow } from "./launcher-steps.ts";
+import { NO_REPOS_LINE, failedNotice, liveFailedLine, runningNotice, savedLine, savingLine, startedLine, startingLine, trustedLine } from "@shared/launcher-wording.ts";
+import { drawNotice, drawSteps } from "./launcher-steps-draw.ts";
+import { afterWorkNeedsLive, concernedStep, needsLiveAsk, repoChosen, runRequest, type StepFlow, type StepId } from "./launcher-steps.ts";
 import { readLaunchContextNow, recordWorkerSession } from "./launch-band.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
@@ -100,6 +100,27 @@ registerConfirmTarget("task", () => {
   pending = null;
 });
 let waitTimer: { cancel: () => void } | null = null;
+/** The status notice in the band: the session is running, or its launch failed. A click or Dismiss takes it off. */
+let notice: string | null = null;
+let noticeTimer: { cancel: () => void } | null = null;
+/** How long an unattended notice stays before it leaves by itself. */
+const NOTICE_MS = 30_000;
+
+function showNotice($: EngineInterface, text: string): void {
+  noticeTimer?.cancel();
+  notice = text;
+  const mine = generation;
+  noticeTimer = $.clock.after(NOTICE_MS, () => { if (mine === generation) void dismissNotice($); });
+  void redraw($);
+}
+
+async function dismissNotice($: EngineInterface): Promise<void> {
+  noticeTimer?.cancel();
+  noticeTimer = null;
+  notice = null;
+  await redraw($);
+}
+
 /** Each start or stop makes the work of the one before it stale. */
 let generation = 0;
 /** The kind whose step choices are on their way from the daemon, so one request is made per open flow. */
@@ -131,6 +152,9 @@ export async function startLauncher($: EngineInterface, next: LauncherWiring, fr
 export async function stopLauncher($: EngineInterface): Promise<void> {
   if (wiring) await launcherEvent($, { type: "ended" });
   generation += 1;
+  noticeTimer?.cancel();
+  noticeTimer = null;
+  notice = null;
   waitTimer?.cancel();
   waitTimer = null;
   wiring = null;
@@ -156,8 +180,9 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   // The preview was turned off under an open menu or chip: they close, so Enter cannot file a task. The
   // description stays in the box (a chip's draft is dropped, the words are the person's to keep); a
   // filing already under way finishes.
-  // Steps opened by `/mission-control-dispatch` bypass the flag (it is behind Headless mode alone), so they stay open.
-  const bypassed = state.phase === "steps" && state.flow.skipsLauncherFlag === true;
+  // What `/mission-control-dispatch` opened bypasses the flag (it is behind Headless mode alone), so it stays open:
+  // the steps, and the menu (Task type) it opens. Filing still checks the flag itself.
+  const bypassed = (state.phase === "steps" && state.flow.skipsLauncherFlag === true) || (state.phase === "menu" && state.skipsLauncherFlag === true);
   if (!toolEnabled && !bypassed && (state.phase === "menu" || state.phase === "steps")) await launcherEvent($, { type: "ended" });
   // The preview was turned off: a proposal Claude made while it was on can no longer be confirmed.
   if (!toolEnabled) pending = null;
@@ -184,7 +209,7 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
   for (const effect of result.effects) {
     switch (effect.type) {
       case "run":
-        void runInBackground($, effect.flow, effect.words, effect.when);
+        void runInBackground($, effect.flow, effect.words, effect.when, effect.resume);
         break;
       case "dropDraft":
         if (wiring) void confirmDraft(wiring.fetcher, wiring.session, effect.draftId, "cancel").catch(() => undefined);
@@ -245,12 +270,35 @@ function ensureStepFacts($: EngineInterface): void {
   });
 }
 
+type TrustBody = Parameters<typeof postLauncherTrust>[1];
+/** A daemon call that threw: the same answer as one that did not reach it. */
+const down = (): DaemonResult<never> => ({ kind: "down" });
+/** The daemon's own sentence for a refusal, else the plain line for a call that failed. */
+const reasonOf = (answer: Exclude<DaemonResult<unknown>, { kind: "ok" }>): string => (answer.kind === "error" && answer.message ? answer.message : registrationFailedLine(answer));
+
+/** Waits `ms` on the engine's clock, so a test with a fake clock settles it. */
+function pause($: EngineInterface, ms: number): Promise<void> {
+  return new Promise((resolve) => void $.clock.after(ms, () => resolve()));
+}
+
+/** How long the "Trusted <repo> for workflows" line stays, so it can be read before the next one replaces it. */
+const TRUST_LINE_MS = 700;
+/** Said on After work when the daemon answered the Live delivery request without turning it on. */
+const LIVE_STILL_OFF = "The daemon reports that Live delivery is still off.";
+/** How often, and for how long, the launch is read after the task exists, to tell the person it is running. */
+const RUNNING_POLL_MS = 1500;
+const RUNNING_POLL_LIMIT_MS = 120_000;
+
 /**
  * Creates the task from the choices on screen through the route `mctl run` uses, attributed to this
  * session, and reports how it went. The preview flag is asked for first, as the chip's filing did,
- * because flags apply live. The daemon's refusal reaches the person as it wrote it, on the step it concerns.
+ * because flags apply live. Before anything is created the chosen repository is checked: an untrusted
+ * one is trusted for that repository only, and a guarded folder returns to Repo with the guard's reason.
+ * When After work needs Live delivery and it is off, the person is asked once; Live delivery is turned
+ * on only after a yes (`resume: "live"`). The daemon's refusal reaches the person as it wrote it, on the
+ * step it concerns.
  */
-async function runInBackground($: EngineInterface, flow: StepFlow, words: string, when: "now" | "backlog"): Promise<void> {
+async function runInBackground($: EngineInterface, flow: StepFlow, words: string, when: "now" | "backlog", resume?: "live"): Promise<void> {
   if (!wiring) return;
   const mine = generation;
   const live = await previewState(wiring);
@@ -259,20 +307,84 @@ async function runInBackground($: EngineInterface, flow: StepFlow, words: string
     await launcherEvent($, { type: "refused", line: live === "off" ? LAUNCHER_FLAG_OFF : PREVIEW_UNCONFIRMED });
     return;
   }
+  const repo = repoChosen(flow);
   const request = runRequest(flow, words, when, wiring.session.sessionId);
-  if (request === null) {
+  if (repo === null || request === null) {
     await launcherEvent($, { type: "refused", line: NO_REPOS_LINE, step: "repo" });
     return;
   }
-  const answer = await postRun(wiring.fetcher, request, () => mine === generation).catch((): DaemonResult<never> => ({ kind: "down" }));
+  const { fetcher, session } = wiring;
+  const refuse = (line: string, step: StepId): Promise<void> => launcherEvent($, { type: "refused", line, step });
+  const trust = (body: TrustBody): Promise<DaemonResult<{ liveEnabled: boolean }>> => postLauncherTrust(fetcher, body, () => mine === generation).catch(down);
+
+  if (resume === "live") {
+    // The person said yes: Live delivery is turned on here and nowhere else, and nothing else changes with it.
+    const enabled = await trust({ sessionId: session.sessionId, op: "enable-live" });
+    if (mine !== generation) return;
+    if (enabled.kind !== "ok" || !enabled.value.liveEnabled) {
+      // Continue only when the daemon confirms Live delivery is on.
+      await refuse(liveFailedLine(enabled.kind === "ok" ? LIVE_STILL_OFF : reasonOf(enabled)), "afterWork");
+      return;
+    }
+  } else {
+    // A folder the guard lists as refused never gets here: Repo cannot be left on it. The daemon's grant
+    // refuses one the listing missed (409), and that reason lands on Repo below.
+    if (!repo.trusted) {
+      const granted = await trust({ sessionId: session.sessionId, op: "grant-repo", repo: repo.path });
+      if (mine !== generation) return;
+      if (granted.kind !== "ok") {
+        await refuse(reasonOf(granted), "repo");
+        return;
+      }
+      await launcherEvent($, { type: "progress", line: trustedLine(repo.name) });
+      await pause($, TRUST_LINE_MS);
+      if (mine !== generation) return;
+    }
+    if (afterWorkNeedsLive(flow)) {
+      // Live delivery's state now, not as the steps opened: it may have been changed since. A read that fails asks.
+      const fresh = await fetchLauncherChoices(fetcher, { sessionId: session.sessionId, kind: flow.kind }).catch(down);
+      if (mine !== generation) return;
+      if (needsLiveAsk(flow, fresh.kind === "ok" && fresh.value.liveEnabled)) {
+        await launcherEvent($, { type: "askLive" });
+        return;
+      }
+    }
+    await launcherEvent($, { type: "progress", line: when === "now" ? startingLine(flow.kind, repo.name) : savingLine(flow.kind, repo.name) });
+  }
+  const answer = await postRun(fetcher, request, () => mine === generation).catch(down);
   if (mine !== generation) return;
   if (answer.kind === "ok") {
-    const title = answer.value.title.trim() || `${launcherKindLabel(flow.kind)} in ${repoChosen(flow)?.name ?? "the repo"}`;
+    const title = answer.value.title.trim() || `${launcherKindLabel(flow.kind)} in ${repo.name}`;
     await launcherEvent($, { type: "filed", line: answer.value.shelved ? savedLine(title) : startedLine(title) });
+    // The prompt is back; the final notice follows once the session is confirmed running (a saved task never starts here).
+    if (!answer.value.shelved && answer.value.taskId !== "") void announceRunning($, answer.value, title, flow.kind, repo.name, mine);
     return;
   }
-  const line = answer.kind === "error" && answer.message ? answer.message : registrationFailedLine(answer);
+  const line = reasonOf(answer);
   await launcherEvent($, { type: "refused", line, step: answer.kind === "error" ? concernedStep({ message: line, ...(answer.fix === undefined ? {} : { fix: answer.fix }) }) : "prompt" });
+}
+
+/**
+ * Reads the launch until it settles, then says so in one notice: "<call sign or title> is running · <kind> · <repo>",
+ * or the daemon's reason when it failed after the task was created. A launch that is still starting when
+ * the wait ends, or that cannot be read, is left to the banner, which reports it by itself.
+ */
+async function announceRunning($: EngineInterface, receipt: RunReceipt, title: string, kind: StepFlow["kind"], repo: string, mine: number): Promise<void> {
+  for (let waited = 0; waited <= RUNNING_POLL_LIMIT_MS; waited += RUNNING_POLL_MS) {
+    if (mine !== generation || !wiring) return;
+    const read = await fetchRunProgress(wiring.fetcher, receipt.taskId).catch(down);
+    if (mine !== generation) return;
+    // A timeout or a daemon error is transient: read again within the budget. Anything else will not change.
+    if (read.kind !== "ok" && read.kind !== "down" && !(read.kind === "error" && read.status >= 500)) return;
+    if (read.kind === "ok") {
+      const { outcome, reason, callSign } = read.value;
+      const name = callSign || receipt.callSign || title;
+      if (outcome === "running") return showNotice($, runningNotice(name, kind, repo));
+      if (outcome === "refused") return showNotice($, failedNotice(name, reason ?? "the dispatch was refused"));
+      if (outcome === "finished") return;
+    }
+    await pause($, RUNNING_POLL_MS);
+  }
 }
 
 /**
@@ -325,18 +437,33 @@ async function clearPromptIf($: EngineInterface, text: string): Promise<void> {
   if (box && box.text.trim() === text.trim()) await $.prompt.fill({ text: "", mode: "replace" }).catch(() => undefined);
 }
 
+/** The Prompt step's Save to backlog control: what the backlog key does, from a press. */
+async function saveToBacklog($: EngineInterface): Promise<void> {
+  if (state.phase !== "steps" || state.flow.at !== "prompt") return;
+  const box = await $.prompt.read().catch(() => null);
+  const words = box?.text ?? "";
+  if (hasImageChip(words)) return;
+  await launcherEvent($, { type: "submitSteps", when: "backlog", words, composer: words });
+}
+
 /** The band's launcher tree under the banner, or `null` when nothing is drawn. */
 export async function renderLauncherBand($: EngineInterface, ui: LauncherElements, columns = 100): Promise<RenderElement | null> {
   await read($, launcherAtom);
+  let launcher: RenderElement | null = null;
   if (state.phase === "steps" || state.phase === "running") {
-    return drawSteps(ui, state, columns, { onPick: (index) => void launcherEvent($, { type: "flow", event: { type: "pickAt", index } }) }) as RenderElement;
-  }
-  if (state.phase === "menu") {
+    // A row pressed on the Live delivery question answers it (row 0 is the yes); on a step it picks the row.
+    const asking = state.phase === "running" && state.liveAsk !== undefined;
+    launcher = drawSteps(ui, state, columns, { onBacklog: () => void saveToBacklog($), onPick: (index) => void launcherEvent($, asking ? { type: "liveAnswer", yes: index === 0 } : { type: "flow", event: { type: "pickAt", index } }) }) as RenderElement;
+  } else if (state.phase === "menu") {
     const highlight = Math.min(state.highlight, rows.length - 1);
-    return drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
+    launcher = drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
+  } else if (state.phase === "filing") {
+    launcher = drawChip(ui, state, repoName) as RenderElement;
   }
-  if (state.phase === "filing") return drawChip(ui, state, repoName) as RenderElement;
-  return null;
+  if (notice === null) return launcher;
+  // The notice stays visible beside a launcher opened while the task was starting, so its 30 s are all seen.
+  const shown = drawNotice(ui, notice, () => void dismissNotice($)) as RenderElement;
+  return launcher === null ? shown : ui.Box({ key: "launcher:with-notice", flexDirection: "column", children: [shown, launcher] }) as RenderElement;
 }
 
 /** Whether the launcher takes a key pressed at the prompt. Answers within the engine's 50 ms. */

@@ -56,3 +56,35 @@ export const startingLine = (kind: TaskKind, repo: string): string => `Starting 
 export const savingLine = (kind: TaskKind, repo: string): string => `Saving ${launcherKindLabel(kind)} in ${repo} to the backlog…`;
 export const startedLine = (title: string): string => `Started: ${title}`;
 export const savedLine = (title: string): string => `Saved to the backlog: ${title}`;
+
+/* ------------------------------------------------------------------ trust, Live delivery and the notices */
+
+/** The first progress line after Enter: the chosen repository is checked before anything is created. */
+export const CHECKING_TRUST_LINE = "Checking trust…";
+/** The progress line once an untrusted repository was trusted, for that repository only. */
+export const trustedLine = (repo: string): string => `Trusted ${repo} for workflows`;
+
+/** The one question asked when After work needs Live delivery and it is off for the machine. */
+export const LIVE_ASK = {
+  question: "This After work needs Live delivery, and it is off on this machine.",
+  yes: "Turn on Live delivery and continue",
+  back: "Go back to After work",
+  keys: "↑↓ choose · ⏎ answer · esc back to After work",
+} as const;
+/** The line shown on After work when Live delivery could not be turned on. */
+export const liveFailedLine = (reason: string): string => `Live delivery was not turned on. ${reason}`;
+
+/** The final notice once the session is confirmed running. A call sign names it, else its title. */
+export const runningNotice = (name: string, kind: TaskKind, repo: string): string => `${name} is running · ${launcherKindLabel(kind)} · ${repo}`;
+/** The notice for a launch that failed after the task was created, with the daemon's reason as it gave it. */
+export const failedNotice = (name: string, reason: string): string => `${name} did not start: ${reason}`;
+
+/* ------------------------------------------------------------------ `mctl run`'s receipts, in the same voice */
+
+const calledAs = (callSign: string | undefined): string => (callSign ? ` as ${callSign}` : "");
+export const previewHeading = (verb: string, title: string): string => `Preview: would ${verb} "${title}". Nothing was created.`;
+export const savedHeading = (title: string, callSign?: string): string => `Saved "${title}" to the backlog${calledAs(callSign)}. Nothing was started`;
+export const waitingHeading = (title: string, waitingOn: string, callSign?: string): string => `Created "${title}"${calledAs(callSign)}, waiting on ${waitingOn}. It starts when they finish`;
+export const startedHeading = (title: string, callSign?: string): string => `Started "${title}"${calledAs(callSign)}`;
+/** What `mctl run` says when the launch was refused after the task existed. */
+export const nothingRunningLine = (name: string | null | undefined, state: string): string => `${name ?? "The task"} is ${state}. Nothing is running for it`;

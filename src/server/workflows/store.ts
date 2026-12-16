@@ -12696,6 +12696,14 @@ export class WorkflowStore {
       .get(operationId) as { n: number }).n;
   }
 
+  /** A provider refusal can freeze prompt inputs even when it did not spend a correction. */
+  personaOperationHasExecution(operationId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM workflow_llm_calls c
+      JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
+      WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
+        AND c.error_code IS NOT 'live_run_draining' LIMIT 1`).get(operationId) !== undefined;
+  }
+
   /**
    * Provider refusals have their own elapsed retry window, not a correction execution, and a
    * call the host slept through or refused at live drain does not spend an execution.

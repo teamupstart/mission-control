@@ -37,7 +37,7 @@ const { MAX_RESUME_DEFERRALS, RESTART_CONTINUATION_PROMPT, SdkSupervisor } = awa
 const { CAPACITY_CONTINUATION_PROMPT, CAPACITY_RETRY_MAX_ATTEMPTS, capacityRetryPlan } = await import(
   "../src/server/sdk/capacity-retry.ts"
 );
-const { getSdkSession, listSdkSessions, upsertSdkSession, getSdkSessionProcess, recordSdkSessionContextFixed } = await import(
+const { getSdkSession, listSdkSessions, upsertSdkSession, getSdkSessionProcess, recordSdkSessionContextFixed, setSdkSessionTurnInProgress } = await import(
   "../src/server/sdk/store.ts"
 );
 const { HARNESSES } = await import("../src/server/harness/index.ts");
@@ -5127,6 +5127,68 @@ test("a refused human send preserves an existing capacity recovery marker", asyn
     return "started";
   };
   await assert.rejects(supervisor.send(session.id, { text: "Try a smaller task" }), LiveRunDraining);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
+for (const path of ["send", "sendWhenIdle"] as const) {
+  test(`${path}: a capacity completion before the new turn acknowledgement keeps its retry`, async t => {
+    const { handle, supervisor, session, continuations } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    const send = async () => {
+      handle.push({ kind: "state", state: "working", activity: null });
+      handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+      await drain();
+      return "started" as const;
+    };
+    const original = handle.sendIfIdle;
+    handle.send = send;
+    handle.sendIfIdle = send;
+    assert.equal(await supervisor[path](session.id, { text: "Start a fast turn" }), "started");
+    assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+    handle.sendIfIdle = original;
+    t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+    await drain();
+    assert.equal(continuations(), 1);
+  });
+
+  test(`${path}: a refused send restores the older turn's deferred idle`, async t => {
+    const { handle, registry, supervisor, session } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    const refuse = async () => {
+      handle.push({ kind: "turn_done", usage: null });
+      await drain();
+      assert.equal(registry.getSession(session.id)?.state, "working");
+      throw new Error("driver refused");
+    };
+    handle.send = refuse;
+    handle.sendIfIdle = refuse;
+    await assert.rejects(supervisor[path](session.id, { text: "Not accepted" }), /driver refused/);
+    assert.equal(registry.getSession(session.id)?.state, "idle");
+    assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  });
+}
+
+test("recovery owed by a resumed SDK session survives errors and idle-only refusal", async t => {
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start({ ...START, prompt: "" });
+  t.after(() => supervisor.stopAll());
+  setSdkSessionTurnInProgress(session.id, true);
+  assert.equal(supervisor.hasInFlightWork(), false);
+  const refuse = async () => { throw new Error("driver refused"); };
+  handle.send = refuse;
+  handle.sendIfIdle = refuse;
+  for (const path of ["send", "sendWhenIdle"] as const) {
+    await assert.rejects(supervisor[path](session.id, { text: "Continue" }), /driver refused/);
+    assert.equal(getSdkSession(session.id)?.turnInProgress, true, path);
+  }
+  handle.sendIfIdle = async () => null;
+  assert.equal(await supervisor.sendWhenIdle(session.id, { text: "Continue" }), null);
   assert.equal(getSdkSession(session.id)?.turnInProgress, true);
   assert.equal(supervisor.hasInFlightWork(), false);
 });

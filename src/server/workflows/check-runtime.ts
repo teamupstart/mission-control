@@ -468,14 +468,17 @@ export class CheckRuntime {
     refusal: LiveRunDraining,
     capture?: ReturnType<WorkflowCommandArtifactService["beginCapture"]>,
   ): Promise<CheckExecutionResult> {
-    let cleanup: CheckCleanup;
+    let discardFailure: string | undefined;
     try {
       capture?.discardUnstarted();
-    } finally {
-      cleanup = await this.settle(attemptId, "empty");
+    } catch (error) {
+      discardFailure = `the unstarted capture could not be discarded: ${message(error)}`;
     }
-    if (cleanup.ok && this.leases.forgetReturnedUnstartedAttempt(attemptId)) throw refusal;
-    const reason = cleanup.ok ? "the returned lease could not be cleared for retry" : cleanup.reason;
+    const cleanup = await this.settle(attemptId, "empty");
+    const leaseFailure = !cleanup.ok ? cleanup.reason
+      : this.leases.forgetReturnedUnstartedAttempt(attemptId) ? undefined : "the returned lease could not be cleared for retry";
+    if (!discardFailure && !leaseFailure) throw refusal;
+    const reason = [discardFailure, leaseFailure].filter(Boolean).join("; ");
     return { kind: "infrastructure", started: false, ranNothing: true, cleanupFailed: true,
       reason: `the check was deferred at the live duration deadline, but ${reason}` };
   }

@@ -6898,6 +6898,39 @@ test("a deferred Persona correction preserves the absence of a directive across 
   assert.equal(store.getAttempt(attempt.id)?.operatorDirective, null);
 });
 
+test("a deferred Persona retry preserves a directive's absence after an uncounted provider refusal", async t => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "duration-provider-retry-no-directive";
+  const runId = `run-${id}`, submissionId = `submission-${id}`;
+  const store = seedSubmission(id, providerRetryGraph);
+  let clock = Date.now(), calls = 0;
+  const runner = providerRetryRunner(async () => {
+    if (++calls === 1) throw new ProviderFailure("provider unavailable", "api_error");
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  const engine = providerRetryEngine(store, runner, () => clock);
+  t.after(() => engine.stop());
+  t.after(() => { store.cancelRun(runId, "test_cleanup"); });
+  engine.start();
+  engine.activateSubmission(submissionId);
+  await waitFor(() => store.latestAttemptForNode(submissionId, "p")?.state === "retry_wait");
+  const retry = store.latestAttemptForNode(submissionId, "p")!;
+  clock = retry.retryAt!;
+  assert.equal(store.personaOperationCorrectionCalls(retry.reviewInput!.operationId), 0);
+  engine.wake();
+  await waitFor(() => !admitting && !engine.hasInFlightWork());
+  assert.equal(calls, 2);
+  assert.equal(store.getAttempt(retry.id)?.state, "retry_wait");
+  assert.ok(store.setRunPersonaDirective(runId, "p", "Not part of this operation",
+    { kind: "persona_directive_set", payload: { nodeId: "p" } }, clock));
+  const reclaimed = store.claimAttempt(retry.id, "claude", "fake-model", clock);
+  assert.ok(reclaimed);
+  assert.equal(reclaimed.operatorDirective, null);
+});
+
 test("a Persona refused after its call record was created is interrupted, not a failed execution", async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   let admitting = true;

@@ -14,6 +14,7 @@ import type { Assignment, ReviewCapacity } from "../src/server/workflows/local-i
 import type { FollowUp } from "../src/server/workflows/local-inspector-recovery.ts";
 import type { ProviderLaunch } from "./helpers/local-inspector-accounting-fixture.ts";
 import { ProviderFailure } from "../src/server/llm/provider-failure.ts";
+import { LiveRunDraining } from "../src/server/live-run.ts";
 import { WorkflowCheckOutcomeSchema } from "../src/shared/protocol.ts";
 import { DEFAULT_WORKFLOW_POLICY, emptyWorkflowCommandView, sessionActionSnapshotOf, workflowRunIsOpen } from "../src/shared/workflow.ts";
 import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
@@ -2000,6 +2001,7 @@ async function directReview(id: string, source: ReturnType<typeof repository>, p
     commandArtifacts: artifacts, resolve: () => liveInspectorExecution(), schedule: fn => fn(), signal, authorized: () => true,
     review: new RepositoryReview(store, localExecutor(store, launch => {
       requests.push(launch.request);
+      if (id.startsWith("live-deferred-unit-") && requests.length === 1) throw new LiveRunDraining();
       if (id === "auto-restart" && requests.length === 6) throw new ProviderFailure("retry-after: 1s");
       if (id === "shutdown-retryable" && requests.length === 1) throw new ProviderFailure("retry-after: 1s");
       if (id === "shutdown-quota") throw new ProviderFailure("insufficient_quota");
@@ -2010,6 +2012,23 @@ async function directReview(id: string, source: ReturnType<typeof repository>, p
     timeoutMs: 60000,
   });
   return { runId, attemptId, store, artifacts, requests, replay };
+}
+
+for (const automatic of [false, true]) {
+  test(`a serial Inspector unit refused at live expiry remains retryable (${automatic ? "automatic" : "legacy"})`, async () => {
+    const { attemptId, replay, requests } = await directReview(`live-deferred-unit-${automatic}`, repository(), [], "compact");
+    const operation = () => openDb().prepare(`SELECT state, active_call, calls, retries FROM workflow_inspector_operations
+      WHERE attempt_id=?`).get(attemptId);
+    await assert.rejects(replay(automatic), LiveRunDraining);
+    assert.deepEqual({ ...operation() }, { state: "running", active_call: null, calls: 0, retries: 0 });
+    assert.equal(openDb().prepare("SELECT state FROM workflow_llm_calls WHERE id=?").get(requests[0]!.workloadId)?.state, "interrupted");
+
+    const resumed = await replay(automatic);
+    assert.equal(resumed.kind, "accepted");
+    assert.deepEqual(requests.map(request => request.accounting.attempt), [1, 1]);
+    assert.equal(requests[0]!.inspectorUnit?.unitId, requests[1]!.inspectorUnit?.unitId);
+    assert.deepEqual({ ...operation() }, { state: "accepted", active_call: null, calls: 1, retries: 0 });
+  });
 }
 
 test("ledger guards reject stale dispatch before insertion and expired aggregate publication", async t => {

@@ -559,6 +559,42 @@ test("drain preserves an operator turn accepted while terminal dispatch waits fo
   assert.equal(registry.getTask(task.id)?.status, "backlog");
 });
 
+test("a timed dispatch reports an Enter refusal without waiting indefinitely for pickup", { timeout: 20_000 }, async t => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
+  const registry = new Registry();
+  const repo = seedRepo("drain-enter-refused");
+  const task = mkTask({ id: "drain-enter-refused", status: "dispatching", repoRoot: repo, agent: "claude" });
+  registry.upsertTask(task);
+  const waitForPickup = registry.waitForPromptAcceptedAtCwd.bind(registry);
+  t.mock.method(registry, "waitForPromptAcceptedAtCwd", (...args: Parameters<typeof waitForPickup>) =>
+    args[1] === null ? waitForPickup(...args) : Promise.resolve(false));
+  let deliveries = 0;
+  t.mock.method(registry, "waitForReadySessionAtCwd", async (_cwd: string, id: string) => registry.getSession(id)!);
+  const dispatcher = new Dispatcher(registry, async () => {}, {
+    resolveRuntime: () => "terminal",
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+    worktrees: reusedSlotPool(repo, join(home, "refused-enter-slot")),
+    spawn: async (_label, _short, cwd) => {
+      const worker = discovered(cwd, "$42@refused");
+      registry.applyDiscovery([worker]);
+      return { homeName: "refused-enter", homeBackend: "tmux", terminalResourceId: "multiplexer:tmux:$42@refused" };
+    },
+    inject: async () => {
+      deliveries++;
+      return { ok: false, pasted: true, submitVerified: false, error: "Enter refused" };
+    },
+  });
+  await dispatcher.dispatch(task.id);
+  assert.equal(deliveries, 1, "no duplicate paste");
+  assert.equal(registry.getTask(task.id)?.status, "failed");
+  assert.match(registry.getTask(task.id)?.error ?? "", /Enter refused/);
+  assert.equal(liveRun.inFlight, 0);
+});
+
 test("drain keeps an unmatched Herdr workspace on the queued task when its close fails", async () => {
   const { TerminalLaunchDrainCleanupError } = await import("../src/server/terminal/launch-error.ts");
   const registry = new Registry();

@@ -12,6 +12,9 @@ test.use({
   daemonEnv: {
     MC_E2E_PI_TRUST: "1",
     MISSION_PI_EXTENSION: resolve("dist/pi-integration/extension.js"),
+    // The PR assertion exercises Pi's tool stream, not GitHub reconciliation. The fake gh
+    // has no scripted branch result here, so a poll could clear the driver-observed PR.
+    MISSION_PR_POLL_MS: "600000",
   },
   viewport: { width: 1280, height: 900 },
 });

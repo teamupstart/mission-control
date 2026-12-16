@@ -2770,7 +2770,7 @@ export class Dispatcher {
       : null;
     let submitted = false;
     try {
-      await this.retryIntentDelivery(sessionId, intent, cwd, instrumented, task, () => { submitted = true; });
+      await this.retryIntentDelivery(sessionId, intent, cwd, instrumented, task, (sent) => { submitted = sent; });
     } catch (error) {
       if (!submitted || !submission) throw error;
       if (await submission) return;
@@ -2783,7 +2783,7 @@ export class Dispatcher {
 
   private async retryIntentDelivery(
     sessionId: string, intent: string, cwd: string, instrumented: boolean, task: Task,
-    didSubmit: () => void,
+    recordSubmission: (sent: boolean) => void,
   ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       liveRun.assertCanStart();
@@ -2815,9 +2815,11 @@ export class Dispatcher {
         acceptanceAbort?.abort();
         throw err;
       }
-      // A write with an unknown outcome still owns acknowledgement tracking in a timed run.
-      if (sent.ok || sent.pasted) didSubmit();
+      recordSubmission(sent.ok);
       if (!sent.ok) {
+        // Pasted text is not proof of Enter. Give an ambiguous write the existing bounded
+        // pickup window, then report the refusal through dispatch's retained-terminal path.
+        if (sent.pasted && liveRun.deadline !== null && await accepted) return;
         acceptanceAbort?.abort();
         throw new Error(`could not send the initial prompt: ${sent.error ?? "unknown"}`);
       }

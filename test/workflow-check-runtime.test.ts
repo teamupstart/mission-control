@@ -2132,11 +2132,23 @@ test("a check that crosses the live deadline during lease preparation releases i
   assert.deepEqual(f.pool.trees.filter(tree => tree.state === "leased"), []);
 });
 
-test("expiry while opening the supervisor gate returns the lease and leaves the same check retryable", { skip: !SUPPORTED }, async (t) => {
+for (const discardFails of [false, true]) test(`expiry at the supervisor gate returns the lease (${discardFails ? "capture discard fails" : "retryable"})`, { skip: !SUPPORTED }, async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   const f = fixture();
   const outputRoot = join(home, `deferred-command-output-${seq++}`);
   const artifacts = new WorkflowCommandArtifactService(db, outputRoot);
+  if (discardFails) {
+    const begin = artifacts.beginCapture.bind(artifacts);
+    t.mock.method(artifacts, "beginCapture", (...args: Parameters<typeof begin>) => {
+      const capture = begin(...args);
+      const discard = capture.discardUnstarted.bind(capture);
+      t.mock.method(capture, "discardUnstarted", () => {
+        discard();
+        throw new Error("capture discard failed");
+      });
+      return capture;
+    });
+  }
   const runtime = new CheckRuntime(f.leases, { artifacts, leaseStore: leaseRows, teardown: TEARDOWN, timeoutMs: 30_000 });
   const marker = join(f.repoRoot, "command-ran");
   let admitting = true;
@@ -2152,7 +2164,15 @@ test("expiry while opening the supervisor gate returns the lease and leaves the 
   });
   const ref = { ...attemptRef(), runId: `run-deferred-command-${seq++}` };
   const request = { command: [process.execPath, "-e", "require('node:fs').writeFileSync(process.argv[1], 'ran')", marker], ref };
-  await assert.rejects(run({ ...f, runtime }, request).result, LiveRunDraining);
+  const result = run({ ...f, runtime }, request).result;
+  if (discardFails) {
+    const outcome = await result;
+    assert.equal(outcome.kind, "infrastructure");
+    assert.equal(outcome.cleanupFailed, true);
+    assert.equal(outcome.ranNothing, true);
+    assert.equal(outcome.started, false);
+    assert.match(outcome.reason, /capture discard failed/);
+  } else await assert.rejects(result, LiveRunDraining);
   assert.ok(deferredPid, "the supervisor reached the gate");
   assert.equal(processStartIdentity(deferredPid), null, "the unreleased supervisor has stopped");
   assert.equal(existsSync(marker), false, "the gate did not release the command");

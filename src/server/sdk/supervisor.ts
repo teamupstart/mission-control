@@ -293,6 +293,7 @@ const SESSION_HELD = "this session is paused - its automated turns wait until it
 
 interface TurnAcceptance {
   observedWorking?: boolean;
+  deferredIdle?: boolean;
   capacityFailure?: { reason: string; continuing: boolean; retryScheduled: boolean };
 }
 
@@ -1078,6 +1079,7 @@ export class SdkSupervisor {
       const acceptance: TurnAcceptance = {};
       this.acceptingTurns.set(id, acceptance);
       let humanEcho: HumanEchoTicket | null = null;
+      const retry = this.capacityRetries.get(id);
       try {
         // A human follow-up has a second door: the agent's prompt hook reports the same text
         // back, possibly before `handle.send` resolves. Registered here, inside the serialized
@@ -1093,14 +1095,7 @@ export class SdkSupervisor {
           });
         }
         const disposition = await handle.send(turn, () => liveRun.assertCanStart());
-        // A delivered turn resumes the work, so a retry waiting on the same session would
-        // only repeat it. Cancelled only once the driver took the turn: a refused send must
-        // leave the retry in place, or nothing would ever finish the failed turn.
-        // A steer acknowledged after a capacity result needs its retry unless another turn
-        // has since started.
-        if (disposition !== "steered" || !acceptance.capacityFailure || acceptance.capacityFailure.continuing) {
-          this.cancelCapacityRetry(id);
-        }
+        this.retireSupersededRetry(id, retry, acceptance, disposition);
         if (acceptedGoal) this.captureAcknowledgedGoal(id, acceptedGoal, humanEcho, disposition);
         if (disposition === "steered") {
           const outstanding = this.unfinishedTurns.get(id) ?? 0;
@@ -1124,7 +1119,7 @@ export class SdkSupervisor {
         if (humanEcho) releaseHumanEcho(humanEcho);
         // The driver rejected the turn, so it will not produce a completion for the slot we
         // reserved. Retire exactly that slot; any older accepted turn remains recoverable.
-        const keepRecovery = err instanceof LiveRunDraining && (deferredRecovery || acceptance.capacityFailure !== undefined);
+        const keepRecovery = deferredRecovery || err instanceof LiveRunDraining && acceptance.capacityFailure !== undefined;
         this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
@@ -1159,13 +1154,14 @@ export class SdkSupervisor {
       this.unfinishedTurns.set(id, unfinished + 1);
       const acceptance: TurnAcceptance = {};
       this.acceptingTurns.set(id, acceptance);
+      const retry = this.capacityRetries.get(id);
       try {
         const disposition = await handle.sendIfIdle(turn, () => liveRun.assertCanStart());
-        if (disposition === "started") this.cancelCapacityRetry(id);
-        if (disposition === null) this.rollbackTurnReservation(id, handle, acceptance);
+        if (disposition === "started") this.retireSupersededRetry(id, retry, acceptance, disposition);
+        if (disposition === null) this.rollbackTurnReservation(id, handle, acceptance, deferredRecovery);
         return disposition;
       } catch (err) {
-        const keepRecovery = err instanceof LiveRunDraining && (deferredRecovery || acceptance.capacityFailure !== undefined);
+        const keepRecovery = deferredRecovery || err instanceof LiveRunDraining && acceptance.capacityFailure !== undefined;
         this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
@@ -2524,7 +2520,10 @@ export class SdkSupervisor {
           }
         }
         if (evt.kind === "state" && evt.state === "working") {
-          if (acceptance) acceptance.observedWorking = true;
+          if (acceptance) {
+            acceptance.observedWorking = true;
+            acceptance.deferredIdle = false;
+          }
           if (acceptance?.capacityFailure) acceptance.capacityFailure.continuing = true;
           if ((this.unfinishedTurns.get(id) ?? 0) === 0 && (!acceptance || acceptance.capacityFailure)) {
             this.unfinishedTurns.set(id, 1);
@@ -2551,6 +2550,7 @@ export class SdkSupervisor {
           }
           if (acceptance) {
             acceptance.observedWorking = false;
+            acceptance.deferredIdle = remaining > 0;
             acceptance.capacityFailure = evt.failure?.kind === "capacity" && remaining <= 1 && (holdWorkCycle || retryPending !== null)
               ? { reason: evt.failure.message, continuing: false, retryScheduled: retryPending !== null } : undefined;
           }
@@ -2697,7 +2697,19 @@ export class SdkSupervisor {
     const unfinished = remaining > 0 || preserveDeferredRecovery || this.capacityRetries.has(id);
     if (unfinished || !this.restoreCapacityRetry(id, handle, acceptance)) {
       this.recordTurnInProgress(id, unfinished);
+      if (remaining === 0 && !this.capacityRetries.has(id) && acceptance.deferredIdle &&
+          !this.shuttingDown && this.handles.get(id) === handle && this.registry.getSession(id)?.state !== "exited") {
+        this.registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
+      }
     }
+  }
+
+  /** A late acknowledgement can retire the retry it replaced, not a newer failure. */
+  private retireSupersededRetry(
+    id: string, prior: CapacityRetry | undefined, acceptance: TurnAcceptance, disposition: SdkSendDisposition,
+  ): void {
+    if (acceptance.capacityFailure?.continuing) this.cancelCapacityRetry(id);
+    else if (prior && (disposition !== "steered" || !acceptance.capacityFailure)) this.cancelCapacityRetry(id, prior);
   }
 
   /** A provisional send can defer a capacity retry before its disposition is known. */

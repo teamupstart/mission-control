@@ -4435,19 +4435,26 @@ body {
 .pulse-working .pulse-dot {
   background: var(--working);
 }
-/* Only the reviews segment is clickable, so only it takes a hover affordance. Rounded on
-   the trailing edge alone: it is always last, and a fully-rounded hover inside a pill
-   reads as a second pill. */
+/* Clickable pulse segments take hover and focus affordances. Only the trailing segment
+   rounds its right edge: a rounded corner in the middle of the pill reads as a second pill. */
 .pulse-btn {
   cursor: pointer;
-  border-radius: 0 999px 999px 0;
+  border-radius: 0;
   transition: background 0.14s ease;
+}
+.pulse > .pulse-btn:last-child,
+.pulse > .lost-wrap:last-child .pulse-btn {
+  border-radius: 0 999px 999px 0;
 }
 .pulse-btn:hover {
   background: var(--panel-2);
 }
 .pulse-btn:hover .pulse-n {
   color: var(--attention);
+}
+.pulse-btn:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: -2px;
 }
 
 /* The connection state LEADS the readout instead of trailing the action cluster, because
@@ -5090,6 +5097,12 @@ body {
 .topbar[data-rung~="3"]:has(.filter-box:focus-within) .pulse:not(:has(.pulse-btn)) .pulse-link,
 .topbar[data-rung~="3"]:has(.filter-input:not(:placeholder-shown)) .pulse:not(:has(.pulse-btn)) .pulse-link {
   border-radius: 999px;
+}
+/* When filter compaction hides trailing non-button readouts (such as `working`), the last
+   surviving button becomes the pill's trailing edge and takes its right-edge rounding. */
+.topbar[data-rung~="3"]:has(.filter-box:focus-within) .pulse > .pulse-btn:not(:has(~ .pulse-btn)):not(:has(~ .lost-wrap)),
+.topbar[data-rung~="3"]:has(.filter-input:not(:placeholder-shown)) .pulse > .pulse-btn:not(:has(~ .pulse-btn)):not(:has(~ .lost-wrap)) {
+  border-radius: 0 999px 999px 0;
 }
 
 /* Rung 4: Foreman and the page segment drop to their glyphs. Split from rung 5 deliberately -

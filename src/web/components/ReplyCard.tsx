@@ -130,7 +130,7 @@ export function ReplyCard({ reply, controls }: { reply: VoiceReplyItem; controls
       {/* The list row shows the first line as the title; the pane renders under its session's name. */}
       <InboxHead subject={subject} lead={<span className="inbox-glyph" aria-hidden>↩</span>} facts={[relativeTime(reply.filedAt), "Reply"]} />
       <div className="agent-report-body">
-        <InboxWrittenPreview id={`reply-${reply.id}`} markdown={reply.text} author={author} reason={deliveryReason} />
+        <InboxWrittenPreview key={reply.id} id={`reply-${reply.id}`} markdown={reply.text} author={author} reason={deliveryReason} />
         {reply.truncated && <p className="inbox-line dim">This reply is longer than the inbox keeps. The rest is in the conversation.</p>}
         <InboxAnswer
           noun="reply"

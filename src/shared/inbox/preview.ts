@@ -43,23 +43,74 @@ const MAX_EXCEPTIONS = 4;
 const MAX_URL_REFS = 4;
 const MAX_PATH_REFS = 4;
 
-/** Concrete failures, blockers, or hard constraints that take priority when shortening caveats. */
+/** Tier 1: concrete failures, blockers, or hard constraints that take top priority in caveats and list rows. */
 const HARD_FAILURE_SOURCE =
-  "\\b(?:error|errors|fail|failed|failing|failure|failures|blocked|blocker|blockers|broken|did not|didn't|could not|couldn't|cannot|can't|unable|must stay|must not|timeout|timed out|regression|conflict|conflicts|mismatch|flaky|unresolved|rollback)\\b";
+  "\\b(?:error|errors|fail|failed|failing|failure|failures|blocked|blocker|blockers|broken|crash|crashed|crashes|crashing|aborted|cancell?ed|did not|didn't|could not|couldn't|cannot|can't|unable|must stay|must not|timeout|timed out|regression|regressions|conflict|conflicts|mismatch|flaky|unresolved|rollback|rolled back|reverted|rejected|refused|denied|declined|corrupt|corrupted|unauthorized|forbidden)\\b";
 
-/** Secondary caveat actions/states that still qualify as caveats when no hard failure is present. */
-const SOFT_ACTION_SOURCE =
-  "\\b(?:skipped|skip|todo|fixme|remaining|still running|not run|not tested|manual|action required|needs review|needs approval|retry|retries|unverified|incomplete)\\b";
+/**
+ * Tier 2: negations, reversals, dry-run/read-only/non-production modes, and unapplied/unchanged states
+ * that can invert or qualify a positive lead (for example, "No production changes were applied.").
+ */
+const NEGATION_REVERSAL_SOURCE =
+  "\\bno\\b(?!\\.\\s*\\d)|\\b(?:none|nothing|never|neither|nor|without|zero|not|dry[\\s-]run|no[\\s-]?op|noop|non[\\s-]prod(?:uction)?|read[\\s-]only|simulat(?:ed|ion|ing)|mocked|stubbed|sandbox(?:ed)?|unapplied|unchanged|untouched|unmerged|unpublished|uncommitted|unpushed|undeployed|unreleased|unsaved|preview[\\s-]only|check[\\s-]only|plan[\\s-]only|test[\\s-]only|staging[\\s-]only|local[\\s-]only|dev[\\s-]only|canary[\\s-]only)\\b|\\b[a-z]+n['’]t\\b";
+
+/**
+ * Tier 3: scope restrictions, deferred/pending/gated states, state-retention phrases, and secondary
+ * caveat actions that still matter to the operator when omitted from the lead.
+ */
+const SOFT_QUALIFICATION_SOURCE =
+  "\\b(?:skipped|skip|todo|fixme|remaining|still running|not run|not tested|manual|manually|action required|needs? (?:review|approval|confirmation|follow[\\s-]up|attention|restart)|requires? (?:review|approval|confirmation|sign[\\s-]off|restart|migration)|retry|retries|unverified|untested|unfinished|incomplete|inactive|disabled|only|partial|partially|limited to|scoped to|restricted to|deferred|postponed|delayed|paused|pending|awaiting|awaits|waiting (?:for|on)|held|gated|behind a (?:feature )?flag|queued|omitted|excluded|ignored|bypassed|degraded|stale|deprecated)\\b|\\b(?:stays?|remains?|kept|keeps?|left|still)\\s+(?:on|off|disabled|paused|unchanged|untouched|unapplied|unmerged|inactive|pending|open|active|using|serving|pointing|at|awaiting|needs?|requires?)\\b|\\b(?:previous|prior|old(?:er)?)\\s+(?:build|release|version|cluster|revision|image|binary|schema|state|behavior|config|configuration|deployment)\\b";
+
+/** Contrastive or qualifying discourse markers (for example "However,", "But", "Note:"). */
+const DISCOURSE_CAVEAT_SOURCE =
+  "\\b(?:warn|warning|warnings|caveat|caveats|exception|exceptions|however|caution|but|yet|although|though|except|unless|instead|nevertheless|nonetheless|limitation|limitations|restriction|restrictions|note that|important:)\\b|(?:^|\\s)note:";
+
+/** Lead makes a positive completion or success claim that an omitted operational-target sentence could qualify. */
+const POSITIVE_OUTCOME_LEAD_RE =
+  /\b(?:succeeded|succeeds|passed|pass|passes|deployed|completed|finished|merged|published|shipped|promoted|migrated|applied|updated|ready|green|cleanly)\b/i;
+
+/** Operational blast-radius or rollout targets that are preserved when omitted after a positive outcome lead. */
+const OPERATIONAL_TARGET_SOURCE =
+  "\\b(?:production|prod|live traffic|live users|customers|rollout|feature flag|canary|cutover)\\b";
 
 const HARD_FAILURE_RE = new RegExp(HARD_FAILURE_SOURCE, "gi");
 const HARD_FAILURE_TEST_RE = new RegExp(HARD_FAILURE_SOURCE, "i");
-const SOFT_ACTION_RE = new RegExp(SOFT_ACTION_SOURCE, "gi");
+/** Negated failure mentions (such as "No errors were found") must not earn hard-failure priority. */
+const NEGATED_FAILURE_RE =
+  /\b(?:no|none|zero|without|0)\s+(?:new\s+|known\s+|remaining\s+)?(?:errors?|failures?|blockers?|crashes?|timeouts?|regressions?|conflicts?|mismatches?)\b/gi;
+const NEGATION_REVERSAL_TEST_RE = new RegExp(NEGATION_REVERSAL_SOURCE, "i");
+const QUALIFICATION_RE = new RegExp(`${NEGATION_REVERSAL_SOURCE}|${SOFT_QUALIFICATION_SOURCE}`, "gi");
+const OPERATIONAL_TARGET_RE = new RegExp(OPERATIONAL_TARGET_SOURCE, "gi");
+const OPERATIONAL_TARGET_TEST_RE = new RegExp(OPERATIONAL_TARGET_SOURCE, "i");
 
-/** Signals that a sentence carries a caveat, warning, failure, blocker, constraint, or remaining action. */
+/** Signals that a sentence carries a caveat, negation, qualification, warning, failure, or remaining action. */
 const MATERIAL_EXCEPTION_RE = new RegExp(
-  `${HARD_FAILURE_SOURCE}|${SOFT_ACTION_SOURCE}|\\b(?:warn|warning|warnings|caveat|caveats|exception|exceptions|however|caution)\\b`,
+  `${HARD_FAILURE_SOURCE}|${NEGATION_REVERSAL_SOURCE}|${SOFT_QUALIFICATION_SOURCE}|${DISCOURSE_CAVEAT_SOURCE}`,
   "i",
 );
+
+function matchAffirmativeHardFailures(text: string): RegExpExecArray[] {
+  const negatedSpans: Array<[number, number]> = [];
+  for (const match of text.matchAll(NEGATED_FAILURE_RE)) {
+    if (match.index !== undefined) negatedSpans.push([match.index, match.index + match[0].length]);
+  }
+  const matches = Array.from(text.matchAll(HARD_FAILURE_RE));
+  if (negatedSpans.length === 0) return matches;
+  return matches.filter((match) => {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    return !negatedSpans.some(([negStart, negEnd]) => start >= negStart && end <= negEnd);
+  });
+}
+
+function hasAffirmativeHardFailure(text: string): boolean {
+  const withoutNegated = text.replace(NEGATED_FAILURE_RE, " ");
+  return HARD_FAILURE_TEST_RE.test(withoutNegated);
+}
+
+function isMaterialQualification(sentence: string, positiveLead: boolean): boolean {
+  return MATERIAL_EXCEPTION_RE.test(sentence) || (positiveLead && OPERATIONAL_TARGET_TEST_RE.test(sentence));
+}
 
 /** Common slash pairs that are English prose, never file paths. */
 const NON_PATH_SLASH_WORDS = new Set([
@@ -132,7 +183,7 @@ function containsImage(node: MdastNode): boolean {
 
 function collectProseText(node: MdastNode): string {
   if (node.type === "text" || node.type === "inlineCode") return node.value ?? "";
-  if (node.type === "image" || node.type === "imageReference" || node.type === "html") return "";
+  if (node.type === "image" || node.type === "imageReference" || node.type === "html" || node.type === "delete") return "";
   if (node.type === "break") return " ";
   if (!node.children) return "";
   return node.children.map(collectProseText).join("");
@@ -281,7 +332,7 @@ function extractBlocks(markdown: string): ExtractedBlocks {
   };
 
   const scanInline = (node: MdastNode) => {
-    if (node.type === "image" || node.type === "imageReference") {
+    if (node.type === "image" || node.type === "imageReference" || node.type === "delete") {
       hasStructuredContent = true;
       return;
     }
@@ -442,12 +493,26 @@ function excerptException(sentence: string, maxChars: number): string {
   if (sentence.length <= maxChars) return sentence;
   const hadLeadingEllipsis = sentence.startsWith("…");
   const cleanSentence = sentence.replace(/^…+/, "").trim();
-  const hardMatches = Array.from(cleanSentence.matchAll(HARD_FAILURE_RE));
-  const candidates = hardMatches.length > 0 ? hardMatches : Array.from(cleanSentence.matchAll(SOFT_ACTION_RE));
-  // If only an opening marker (e.g. "Warning:") matched with no concrete failure or action keyword
-  // in the candidate text, keep the trailing consequence clause.
+  const hardMatches = matchAffirmativeHardFailures(cleanSentence);
+  const qualMatches = hardMatches.length > 0 ? [] : Array.from(cleanSentence.matchAll(QUALIFICATION_RE));
+  const opMatches = hardMatches.length > 0 || qualMatches.length > 0 ? [] : Array.from(cleanSentence.matchAll(OPERATIONAL_TARGET_RE));
+  const openingWarning = /^(?:warn|warning|caution|caveat|note|important)\s*:/i.test(cleanSentence);
+  const candidates =
+    hardMatches.length > 0
+      ? hardMatches
+      : qualMatches.length > 0
+        ? qualMatches
+        : openingWarning
+          ? []
+          : opMatches;
+  // If only an opening discourse marker (e.g. "Warning: Hold off on ...") matched with no concrete
+  // failure or qualification keyword, keep both the opening instruction and the trailing context
+  // (or an interior operational-target clause).
   if (candidates.length === 0) {
-    return `…${takeTail(cleanSentence, maxChars - 1)}`;
+    const prefix = hadLeadingEllipsis ? "…" : "";
+    const budget = maxChars - prefix.length;
+    const interior = opMatches[0]?.index;
+    return `${prefix}${clampHeadAndTail(cleanSentence, budget, Math.floor((budget - 3) * 0.5), interior)}`;
   }
   const first = candidates[0]!;
   const last = candidates[candidates.length - 1]!;
@@ -497,11 +562,17 @@ function selectLeadAndOmittedCaveats(
       const clamped = clampText(unit, charLimit);
       chosen.push(clamped);
       clippedLead = true;
-      if (MATERIAL_EXCEPTION_RE.test(unit)) {
-        const shownPrefix = clamped.slice(0, -1);
-        const clauseStart = anchorClauseStart(unit, shownPrefix.length);
-        const tail = unit.slice(clauseStart).replace(/^[.,;:\s]+/, "").trim();
-        if (tail) clippedCaveatTail = clauseStart > 0 ? `…${tail}` : tail;
+      const shownPrefix = clamped.slice(0, -1);
+      const clauseStart = anchorClauseStart(unit, shownPrefix.length);
+      const tail = unit.slice(clauseStart).replace(/^[.,;:\s]+/, "").trim();
+      if (
+        tail
+        && (
+          MATERIAL_EXCEPTION_RE.test(unit)
+          || (POSITIVE_OUTCOME_LEAD_RE.test(shownPrefix) && OPERATIONAL_TARGET_TEST_RE.test(tail))
+        )
+      ) {
+        clippedCaveatTail = clauseStart > 0 ? `…${tail}` : tail;
       }
       break;
     }
@@ -509,10 +580,11 @@ function selectLeadAndOmittedCaveats(
     charTotal = nextLength;
   }
 
+  const positiveLead = POSITIVE_OUTCOME_LEAD_RE.test(chosen.join(" "));
   const omittedCaveats: string[] = [];
   if (clippedCaveatTail) omittedCaveats.push(clippedCaveatTail);
   for (const sentence of proseUnits.slice(chosen.length)) {
-    if (MATERIAL_EXCEPTION_RE.test(sentence)) omittedCaveats.push(sentence);
+    if (isMaterialQualification(sentence, positiveLead)) omittedCaveats.push(sentence);
   }
   return { chosen, clippedLead, omittedCaveats };
 }
@@ -607,14 +679,26 @@ export function inboxListPreview(markdown: string, detail: InboxWrittenDetail, t
   if (omittedCaveats.length > 0) {
     // Switching to the two-part `head · caveat` layout shrinks the visible lead to 38% of the row
     // budget. Re-run the shared caveat selector against that final lead so any failure dropped by
-    // the shorter lead (whether clipped out of sentence 1 or omitted in sentence 2) stays eligible
-    // and takes priority over a later non-failure warning.
+    // the shorter lead (whether clipped out of sentence 1 or omitted in sentence 2) stays eligible,
+    // while retaining caveats already flagged against the full provisional lead (for example an
+    // operational-target sentence whose positive lead word fell past the 38% cutoff).
     const headBudget = Math.floor(maxLen * 0.38);
     const finalSelection = selectLeadAndOmittedCaveats(proseUnits, 1, headBudget);
     const head = finalSelection.chosen[0]!;
+    const mergedCaveats = [...finalSelection.omittedCaveats];
+    const seen = new Set(mergedCaveats.map((item) => item.toLowerCase()));
+    for (const item of omittedCaveats) {
+      const key = item.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        mergedCaveats.push(item);
+      }
+    }
     const chosenCaveat =
-      finalSelection.omittedCaveats.find((item) => HARD_FAILURE_TEST_RE.test(item))
-      ?? finalSelection.omittedCaveats[0]!;
+      mergedCaveats.find((item) => hasAffirmativeHardFailure(item))
+      ?? mergedCaveats.find((item) => NEGATION_REVERSAL_TEST_RE.test(item))
+      ?? mergedCaveats[0];
+    if (!chosenCaveat) return candidate;
     const caveatBudget = maxLen - head.length - 3;
     const caveat = excerptException(chosenCaveat, caveatBudget);
     return `${head} · ${caveat}`;

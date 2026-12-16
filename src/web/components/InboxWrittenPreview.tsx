@@ -59,10 +59,9 @@ export function InboxWrittenPreview({
     <div
       className={`inbox-written-preview${expanded ? " is-expanded" : ""}`}
       data-detail={detail}
-      id={expanded ? fullId : undefined}
     >
       {reason && <p className="inbox-written-preview-reason dim">{reason}</p>}
-      <div className="inbox-written-preview-content">
+      <div id={fullId} className="inbox-written-preview-content">
         {expanded ? (
           <PlanView markdown={markdown} />
         ) : (

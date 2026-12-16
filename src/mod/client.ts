@@ -23,6 +23,7 @@ import {
   type HomeSessionRegistration,
   type HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
+import { HomeDispatchRetroResultSchema, type HomeDispatchRetroResult } from "@shared/home-dispatch-retro.ts";
 import type { RunRequest } from "@shared/home-dispatch-run.ts";
 import { readRunStatus, type RunStatusReading } from "@shared/run-status-reading.ts";
 import type { TaskKind } from "@shared/types.ts";
@@ -46,7 +47,7 @@ export const INBOX_PATH = "/dispatch/inbox";
 export const ANSWERS_PATH = "/dispatch/answers";
 export const RESIDENTS_PATH = "/dispatch/residents";
 export const WORKFLOW_FIXES_PATH = "/dispatch/workflow-fixes";
-export const taskPath = (taskId: string, tail: "transcript" | "send" | "launch-context"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
+export const taskPath = (taskId: string, tail: "transcript" | "send" | "launch-context" | "retro"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
 
 export type DaemonResult<T> =
   | { kind: "ok"; value: T }
@@ -185,6 +186,32 @@ export function fetchResidents(host: Fetcher, query: { repoRoot: string | null; 
 /** `POST /dispatch/residents/{runId}/{run-now|pause|resume}`. */
 export function postResidentAction(host: Fetcher, runId: string, action: string, caller: { sessionId: string; cwd: string }): Promise<DaemonResult<unknown>> {
   return call(host, `${RESIDENTS_PATH}/${encodeURIComponent(runId)}/${encodeURIComponent(action)}`, { method: "POST", body: caller }, (v) => v);
+}
+
+/**
+ * `POST /dispatch/tasks/{taskId}/retro`: starts the task's retro. A refusal (404, 409, 500, 503) carries
+ * the same body shape as an answer, with `ok: false` and a `message` to show, so both come back as a
+ * value for the caller to word. A 404 that is not the flag-off answer, and any body this build cannot
+ * read, is an `error`: the daemon is older than this mod and has no such route.
+ */
+export async function postRetro(host: Fetcher, taskId: string): Promise<DaemonResult<HomeDispatchRetroResult>> {
+  let reply;
+  try {
+    reply = await host.fetch(taskPath(taskId, "retro"), { method: "POST", body: {} });
+  } catch {
+    return { kind: "down" };
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(reply.text);
+  } catch {
+    body = undefined;
+  }
+  if (isFlagOffAnswer(reply.status, body)) return { kind: "off" };
+  if (reply.status === 401) return { kind: "unauthorized" };
+  const parsed = HomeDispatchRetroResultSchema.safeParse(body);
+  if (parsed.success) return { kind: "ok", value: parsed.data };
+  return { kind: "error", status: reply.status, ...messageOf(reply.text) };
 }
 
 /** `POST /dispatch/workflow-fixes`: runs one fix a blocked run's inbox item offered. The daemon decides everything; a refusal carries its `code`. */

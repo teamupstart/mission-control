@@ -5,7 +5,7 @@ import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.t
 import { INBOX_WRITTEN_DETAIL_LABELS, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReportMute } from "@shared/reports.ts";
 import { INBOX_CATEGORY_COPY, inboxCategoryAvailable } from "@shared/settings-controls.ts";
-import { VOICE_CONFIG_DEFAULTS, VOICE_FLAG } from "@shared/voice.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG, type ReplyMute } from "@shared/voice-replies.ts";
 import { useAlertSettings } from "../lib/alertSettings.ts";
@@ -153,7 +153,7 @@ export function InboxSettingsPanel({
   if (!spokenRepliesOn) missingReplyPrereqs.push("Spoken inbox announcements");
   if (!inboxRepliesOn) missingReplyPrereqs.push("Voice replies in the inbox");
 
-  const storedReplies = voiceConfig?.config?.spokenReplies ?? VOICE_CONFIG_DEFAULTS.spokenReplies;
+  const storedReplies = voiceConfig?.config?.spokenReplies ?? null;
   const reportsVisible = titleBar ? categories.reports : alerts.reportsInInbox;
   const repliesVisible = titleBar ? categories.replies : true;
   const leadingCategories = visibleCategories.filter((c) => VOLUME_CATEGORIES.includes(c));
@@ -195,7 +195,9 @@ export function InboxSettingsPanel({
           <li>
             <strong>Replies:</strong>{" "}
             {repliesReady
-              ? `${REPLY_FILING_LABELS[storedReplies.replyFiling]} · ${REPLY_SCOPE_LABELS[storedReplies.replyScope]} · kept ${storedReplies.replyRetentionDays} ${storedReplies.replyRetentionDays === 1 ? "day" : "days"}${!repliesVisible ? " (hidden in Inbox while filing continues)" : ""}.`
+              ? storedReplies
+                ? `${REPLY_FILING_LABELS[storedReplies.replyFiling]} · ${REPLY_SCOPE_LABELS[storedReplies.replyScope]} · kept ${storedReplies.replyRetentionDays} ${storedReplies.replyRetentionDays === 1 ? "day" : "days"}${!repliesVisible ? " (hidden in Inbox while filing continues)" : ""}.`
+                : "Loading Reply filing preferences…"
               : `Filing is paused because ${missingReplyPrereqs.join(", ")} ${missingReplyPrereqs.length === 1 ? "is" : "are"} off.`}
           </li>
           <li>

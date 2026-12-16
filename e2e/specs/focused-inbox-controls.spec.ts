@@ -351,6 +351,7 @@ test("Focused Inbox Phase 1: live controls across two windows, safe previews, re
 
     await peer.getByRole("radio", { name: "Detailed" }).click();
     await expect(reportArticle).toContainText("Detailed preview");
+    await expect(reportArticle).toContainText("Formatting rules now preserve comments across rounds.");
     await expect.poll(async () => (await mcpGuidance(daemon)).style ?? "").toContain("five sentences");
     expect(await readAnswerLength()).toBe("extended");
 
@@ -526,10 +527,12 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   const waitPut = new Promise<void>((resolve) => { putReceived = resolve; });
   let releaseReject!: () => void;
   const holdReject = new Promise<void>((resolve) => { releaseReject = resolve; });
+  let releaseCatSuccess!: () => void;
+  const holdCatSuccess = new Promise<void>((resolve) => { releaseCatSuccess = resolve; });
 
   await page.route("**/api/ui/config", async (route) => {
     if (route.request().method() === "PUT") {
-      const body = route.request().postDataJSON() as { inbox?: { writtenDetail?: string } } | null;
+      const body = route.request().postDataJSON() as { inbox?: { writtenDetail?: string; categories?: { stuck?: boolean } } } | null;
       if (body?.inbox?.writtenDetail !== undefined) {
         putReceived();
         await holdReject;
@@ -538,6 +541,11 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
           contentType: "application/json",
           body: JSON.stringify({ error: "Only the operator can change Inbox written detail" }),
         });
+        return;
+      }
+      if (body?.inbox?.categories?.stuck !== undefined) {
+        await holdCatSuccess;
+        await route.continue();
         return;
       }
     }
@@ -559,6 +567,7 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   await expect(page.getByRole("radio", { name: "Detailed" })).not.toBeChecked();
   await expect(summary).toContainText("Concise previews in Inbox now");
   await expect(stuckToggle).not.toBeChecked();
+  releaseCatSuccess();
   await expect.poll(async () => {
     const { config } = await api<{ config: { inbox: { writtenDetail: string; categories: { stuck: boolean } } } }>(
       daemon,
@@ -575,10 +584,12 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   const waitCatPut = new Promise<void>((resolve) => { catPutReceived = resolve; });
   let releaseCatReject!: () => void;
   const holdCatReject = new Promise<void>((resolve) => { releaseCatReject = resolve; });
+  let releaseDetailSuccess!: () => void;
+  const holdDetailSuccess = new Promise<void>((resolve) => { releaseDetailSuccess = resolve; });
 
   await page.route("**/api/ui/config", async (route) => {
     if (route.request().method() === "PUT") {
-      const body = route.request().postDataJSON() as { inbox?: { categories?: { stuck?: boolean } } } | null;
+      const body = route.request().postDataJSON() as { inbox?: { writtenDetail?: string; categories?: { stuck?: boolean } } } | null;
       if (body?.inbox?.categories?.stuck !== undefined) {
         catPutReceived();
         await holdCatReject;
@@ -587,6 +598,11 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
           contentType: "application/json",
           body: JSON.stringify({ error: "Simulated category save failure" }),
         });
+        return;
+      }
+      if (body?.inbox?.writtenDetail !== undefined) {
+        await holdDetailSuccess;
+        await route.continue();
         return;
       }
     }
@@ -605,6 +621,7 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   await expect(page.getByRole("alert")).toContainText("Could not save Stuck sessions visibility. Reverted to the active value.");
   await expect(page.getByRole("radio", { name: "Detailed" })).toBeChecked();
   await expect(summary).toContainText("Detailed previews in Inbox now");
+  releaseDetailSuccess();
   await expect.poll(async () => {
     const { config } = await api<{ config: { inbox: { writtenDetail: string; categories: { stuck: boolean } } } }>(
       daemon,
@@ -614,12 +631,18 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   }).toEqual({ writtenDetail: "detailed", stuck: false });
   await page.unroute("**/api/ui/config");
 
-  // Successful retry clears the category save error beside Stuck sessions.
+  // Successful retry clears the category save error beside Stuck sessions and persists in daemon.
   await stuckToggle.check();
   await expect(stuckToggle).toBeChecked();
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect.poll(async () =>
+    (await api<{ config: { inbox: { categories: { stuck: boolean } } } }>(daemon, "/api/ui/config")).config.inbox.categories.stuck,
+  ).toBe(true);
   await stuckToggle.uncheck();
   await expect(stuckToggle).not.toBeChecked();
+  await expect.poll(async () =>
+    (await api<{ config: { inbox: { categories: { stuck: boolean } } } }>(daemon, "/api/ui/config")).config.inbox.categories.stuck,
+  ).toBe(false);
 
   // Rejected Reports visibility save shows an alert beside Reports, reverts to checked, and clears on retry.
   const reportsToggle = page.getByRole("checkbox", { name: "Reports" });
@@ -645,8 +668,14 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   await reportsToggle.uncheck();
   await expect(reportsToggle).not.toBeChecked();
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect.poll(async () =>
+    (await api<{ config: { inbox: { categories: { reports: boolean } } } }>(daemon, "/api/ui/config")).config.inbox.categories.reports,
+  ).toBe(false);
   await reportsToggle.check();
   await expect(reportsToggle).toBeChecked();
+  await expect.poll(async () =>
+    (await api<{ config: { inbox: { categories: { reports: boolean } } } }>(daemon, "/api/ui/config")).config.inbox.categories.reports,
+  ).toBe(true);
 
   // 1c. Stale same-field rejection: start on Concise, hold the first Detailed PUT (gen 1),
   //     switch to Concise (gen 2) and back to Detailed (gen 3), then reject the held gen-1 Detailed
@@ -920,6 +949,35 @@ test("Focused Inbox Phase 1: failed Written detail save reverts cleanly, and rea
   expect(previewFitsRow.scrollHeight).toBeLessThanOrEqual(previewFitsRow.clientHeight + 2);
   await failureRow.click();
   await capture(formattedInbox, "inbox-row-failure-readable", page);
+
+  // 5. Positive-lead deployment qualification fixture: Concise mode keeps the omitted negation
+  //    ("No production changes were applied.") visibly readable in both the Inbox row and the
+  //    collapsed Caveats section before the operator expands the Report.
+  await postReport(
+    daemon,
+    indentedSession.cwd,
+    "Deployment dry run",
+    "The deployment succeeded. The checks passed. No production changes were applied.",
+  );
+  const qualificationRow = formattedInbox.getByRole("option", { name: /Deployment dry run/ });
+  await expect(qualificationRow).toBeVisible();
+  await expect(qualificationRow).toContainText("No production changes were applied.");
+  const qualRowFit = await qualificationRow.locator(".inbox-split-row-preview").evaluate((el) => ({
+    text: el.textContent ?? "",
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+  }));
+  expect(qualRowFit.text).toContain("No production changes were applied.");
+  expect(qualRowFit.scrollHeight).toBeLessThanOrEqual(qualRowFit.clientHeight + 2);
+  await qualificationRow.click();
+  const qualificationArticle = formattedInbox.getByRole("article", { name: /Report: Deployment dry run/ });
+  await expect(qualificationArticle).toContainText("The deployment succeeded. The checks passed.");
+  await expect(qualificationArticle.getByRole("region", { name: "Exceptions and caveats" })).toContainText(
+    "No production changes were applied.",
+  );
+  await expect(qualificationArticle).toContainText("Concise preview · 2 of 3 sentences");
+  await expect(qualificationArticle.getByRole("button", { name: "Show full text" })).toBeVisible();
+  await capture(formattedInbox, "inbox-deployment-qualification-preview", page);
 });
 
 voiceRepliesTest("Focused Inbox Phase 1: Replies visibility toggle and filing/scope selectors from Settings > Inbox control unread Replies and sync with Voice settings", async ({ dashboard: page, daemon }) => {
@@ -983,8 +1041,14 @@ voiceRepliesTest("Focused Inbox Phase 1: Replies visibility toggle and filing/sc
     await page.unroute("**/api/voice/config");
     await page.getByLabel("When to file").selectOption("unspoken");
     await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect.poll(async () =>
+      (await api<{ config: { spokenReplies: { replyFiling: string } } }>(daemon, "/api/voice/config")).config.spokenReplies.replyFiling,
+    ).toBe("unspoken");
     await page.getByLabel("When to file").selectOption("always");
     await expect(page.getByLabel("When to file")).toHaveValue("always");
+    await expect.poll(async () =>
+      (await api<{ config: { spokenReplies: { replyFiling: string } } }>(daemon, "/api/voice/config")).config.spokenReplies.replyFiling,
+    ).toBe("always");
 
     // Ordinary conversation independence: switch Written detail between Concise and Detailed while
     // sending the exact same direct-answer request to the real Claude adapter. Report guidance

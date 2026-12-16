@@ -5234,9 +5234,6 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_runs", "ended_reason", "TEXT");
   addColumn(d, "workflow_delivery_turns", "discarded_at", "INTEGER");
   d.exec("CREATE INDEX IF NOT EXISTS idx_workflow_discarded_turns ON workflow_delivery_turns(discarded_at) WHERE discarded_at IS NOT NULL");
-  // Both retention and the receipt triggers need the next live turn even
-  // when thousands of earlier turns for this delivery were discarded.
-  d.exec("CREATE INDEX IF NOT EXISTS idx_workflow_pending_turns ON workflow_delivery_turns(delivery_id) WHERE discarded_at IS NULL");
   addColumn(d, "workflow_deliveries", "payload_pruned_at", "INTEGER");
   addColumn(d, "workflow_deliveries", "has_transcript_receipt", "INTEGER NOT NULL DEFAULT 0");
   if (databaseSchemaVersion(d) < 58) {
@@ -5244,8 +5241,6 @@ function migrate(d: DatabaseSync): void {
       WHERE id IN (SELECT delivery_id FROM workflow_delivery_turns WHERE discarded_at IS NULL)`);
   }
   d.exec(`
-    CREATE INDEX IF NOT EXISTS idx_workflow_pruned_receipts
-      ON workflow_deliveries(run_id, id) WHERE has_transcript_receipt = 1 AND payload_pruned_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_workflow_receipt_window
       ON workflow_deliveries(note_key, session_id, delivered_at DESC, id DESC)
       WHERE has_transcript_receipt = 1 AND payload_pruned_at IS NULL;
@@ -5440,21 +5435,6 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, table, "origin_round", "INTEGER");
     addColumn(d, table, "origin_repository_fingerprint", "TEXT");
   }
-  d.exec(`CREATE INDEX IF NOT EXISTS idx_workflow_images_path
-    ON workflow_submission_images(storage_relative_path, availability, submission_id);
-    CREATE INDEX IF NOT EXISTS idx_workflow_retained_command_key
-    ON workflow_command_artifacts(storage_key) WHERE availability = 'retained';
-    CREATE INDEX IF NOT EXISTS idx_workflow_events_run_ts
-    ON workflow_events(run_id, ts);
-    CREATE INDEX IF NOT EXISTS idx_workflow_retention_newest
-    ON workflow_runs(completed_at DESC, id DESC)
-    WHERE status IN ('completed', 'cancelled') AND completed_at IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_workflow_retention_delivery
-    ON workflow_deliveries(run_id, state, payload_pruned_at);
-    CREATE INDEX IF NOT EXISTS idx_workflow_retention_attempt
-    ON workflow_node_attempts(submission_id, state, node_id);
-    CREATE INDEX IF NOT EXISTS idx_workflow_retention_workload
-    ON workflow_repository_workloads(attempt_id)`);
   migrateTextArtifactCitations(d);
   // Coverage carries the same provenance for a different reason. A carried claim is retained
   // in full, and this column is what lets readiness tell a claim the author declared HERE from
@@ -5550,17 +5530,48 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "local_inspector_comparison_json", "TEXT");
   addColumn(d, "workflow_submissions", "coderabbit_json", "TEXT");
   addColumn(d, "workflow_node_attempts", "review_rejections_json", "TEXT");
-  // Historical payloads can be malformed. Never evaluate json_extract on
-  // those rows while building an index or updating an unrelated attempt.
-  d.exec(`CREATE INDEX IF NOT EXISTS idx_workflow_rejected_operation
-    ON workflow_node_attempts(${rejectedOperation}, attempt DESC, created_at DESC, id DESC)
-    WHERE ${hasRejection};
-    CREATE INDEX IF NOT EXISTS idx_workflow_action_pr
-    ON workflow_node_attempts(${actionPullRequestKey}, submission_id);
-    CREATE INDEX IF NOT EXISTS idx_workflow_active_binding_page
-    ON workflow_bindings(state) WHERE state = 'active';
-    CREATE INDEX IF NOT EXISTS idx_workflow_open_binding
-    ON workflow_runs(binding_id, started_at DESC) WHERE status NOT IN ('completed', 'cancelled', 'failed');`);
+  // Schema 158. All indexed columns now exist, including those just added to
+  // older databases. Build the indexes together so we only sync the WAL once.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE INDEX IF NOT EXISTS idx_workflow_pending_turns
+        ON workflow_delivery_turns(delivery_id) WHERE discarded_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_pruned_receipts
+        ON workflow_deliveries(run_id, id) WHERE has_transcript_receipt = 1 AND payload_pruned_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_images_path
+        ON workflow_submission_images(storage_relative_path, availability, submission_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retained_command_key
+        ON workflow_command_artifacts(storage_key) WHERE availability = 'retained';
+      CREATE INDEX IF NOT EXISTS idx_workflow_events_run_ts
+        ON workflow_events(run_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_newest
+        ON workflow_runs(completed_at DESC, id DESC)
+        WHERE status IN ('completed', 'cancelled') AND completed_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_delivery
+        ON workflow_deliveries(run_id, state, payload_pruned_at);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_attempt
+        ON workflow_node_attempts(submission_id, state, node_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_workload
+        ON workflow_repository_workloads(attempt_id);
+      -- The JSON expressions guard malformed historical payloads.
+      CREATE INDEX IF NOT EXISTS idx_workflow_rejected_operation
+        ON workflow_node_attempts(${rejectedOperation}, attempt DESC, created_at DESC, id DESC)
+        WHERE ${hasRejection};
+      CREATE INDEX IF NOT EXISTS idx_workflow_action_pr
+        ON workflow_node_attempts(${actionPullRequestKey}, submission_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_active_binding_page
+        ON workflow_bindings(state) WHERE state = 'active';
+      CREATE INDEX IF NOT EXISTS idx_workflow_open_binding
+        ON workflow_runs(binding_id, started_at DESC) WHERE status NOT IN ('completed', 'cancelled', 'failed');
+    `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
 
   // Where an imported Persona was read from, so an upstream edit can be SEEN rather than
   // silently adopted. Nullable with no default because a Persona authored in the editor

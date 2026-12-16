@@ -682,7 +682,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
     await tabInsideDialogUntil(".attention-inbox", submitButton, "Shift+Tab");
     await expect(submitButton).toBeFocused();
 
-    await submitButton.scrollIntoViewIfNeeded();
+    await submitButton.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await expect(submitButton).toBeInViewport({ ratio: 1 });
     await expect(dismissButton).toBeInViewport({ ratio: 1 });
     const shortViewportLayout = await dashboard.evaluate(() => {
@@ -737,7 +737,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
         modalClearsTranscript: true,
         completeLineReadable: true,
       });
-    await submitButton.scrollIntoViewIfNeeded();
+    await submitButton.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await expect(submitButton).toBeInViewport({ ratio: 1 });
     await expect(dismissButton).toBeInViewport({ ratio: 1 });
     const constrainedViewportLayout = await dashboard.evaluate(() => {
@@ -912,7 +912,7 @@ test("live voice transcription remains visible above the Inbox in center capsule
           stackClearsModal: true,
           transcriptClearsStack: true,
         });
-      await submitButton.scrollIntoViewIfNeeded();
+      await submitButton.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await expect(submitButton).toBeInViewport({ ratio: 1 });
       await expect(dismissButton).toBeInViewport({ ratio: 1 });
       const narrowShortHits = await dashboard.evaluate(() => {

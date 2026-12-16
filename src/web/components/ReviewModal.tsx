@@ -4,7 +4,7 @@ import { applyReviewFields } from "../lib/voice-review-draft.ts";
 import { inboxDigest, inboxFields, inboxPin, standingControl, STANDING_LABEL } from "@shared/voice-form-inbox.ts";
 import { VoiceFormSubmission } from "./VoiceFormSubmission.tsx";
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
-import { useCallback, useContext, useEffect, useId, useRef, useState, type Ref } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
 import {
   dropsOperatorHandoffHold,
   INTENT_MISMATCH_KEEP_LABEL,
@@ -66,6 +66,8 @@ import { AgentName } from "./AgentName.tsx";
  * menu on a terminal nobody is watching, the agent calls `request_input` with its choices
  * and blocks here.
  */
+const useInitialFocusEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
+
 export function ReviewModal({
   session,
   reviews, focusQuestion, onQuestionFocused,
@@ -111,6 +113,20 @@ export function ReviewModal({
       }
     : undefined;
   const tourTargetRef = useTourTaskTargetRef<HTMLElement>("see-work:review-modal", session.task?.id);
+  const firstTitleRef = useRef<HTMLHeadingElement>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const attachSurfaceRef = useCallback((element: HTMLElement | null) => {
+    panelRef.current = element;
+    tourTargetRef(element);
+  }, [tourTargetRef]);
+  const initialVoiceFocus = useRef(Boolean(focusQuestion && selectedIsDrawn));
+  useInitialFocusEffect(() => {
+    // Land initial focus on the first review heading (same as AttentionInbox) or the dialog
+    // panel so Overlay's ariaModal focus guard does not fall back to Close (esc) and pop up
+    // its tooltip immediately on open.
+    if (initialVoiceFocus.current) return;
+    (firstTitleRef.current ?? panelRef.current)?.focus({ preventScroll: true });
+  }, []);
   const pending = reviews.length + (dialog ? 1 : 0);
   const name = useAgentName(session);
   // Close automatically once the session has nothing left pending: no review and no menu.
@@ -127,7 +143,7 @@ export function ReviewModal({
       ariaLabel="Review request"
       ariaModal
       showVoiceTranscript
-      surfaceRef={tourTargetRef}
+      surfaceRef={attachSurfaceRef}
     >
       <header className="modal-head">
         <div>
@@ -143,10 +159,11 @@ export function ReviewModal({
       </header>
       <div className="modal-body">
         {dialog && <PaneDialogPrompt sessionId={session.id} dialog={dialog} note={session.note} />}
-        {reviews.map((r) => (
+        {reviews.map((r, index) => (
           <ReviewCard
             key={r.id}
             review={r}
+            titleRef={index === 0 ? firstTitleRef : undefined}
             session={session}
             note={session.note}
             onMovedToChat={onMovedToChat}
@@ -642,13 +659,13 @@ export function ReviewCard({
           {footer ?? (
             <div className="decisions-actions review-input-actions">
               {dismissButton}
-              {laterButton}
               <Tooltip label="Skip answering for now: the agent explains this question in the conversation and waits for you">
                 <button className="btn btn-chat" disabled={busy} onClick={chatAboutQuestion}>
                   <ChatGlyph />
                   {CHAT_ABOUT_IT}
                 </button>
               </Tooltip>
+              {laterButton}
               <Tooltip
                 label={answer.trim() ? "Send this answer back to the agent" : "Write an answer first"}
               >

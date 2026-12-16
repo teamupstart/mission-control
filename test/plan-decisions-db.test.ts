@@ -64,7 +64,11 @@ test("a plan-decisions review round-trips its decisions through the db", () => {
   const loaded = loadPendingReviews().find((x) => x.id === r.id);
   assert.ok(loaded, "the review reloads as pending");
   assert.equal(loaded.kind, "plan-decisions");
-  assert.deepEqual(loaded.decisions, decisions, "decisions survive insert -> reload intact");
+  assert.deepEqual(
+    loaded.decisions,
+    decisions.map((decision) => ({ ...decision, allowOther: true })),
+    "decisions survive insert -> reload intact with direct free-form answers enabled",
+  );
 });
 
 test("a review with no decisions reloads with decisions null, not a crash", () => {

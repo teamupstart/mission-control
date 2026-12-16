@@ -8094,7 +8094,7 @@ a.btn {
   flex-wrap: wrap;
 }
 /* Free-text-only request_input: give the answer textarea full width and vertical room,
-   with Dismiss, Remind me later, Chat about it, and Send answer cleanly below it. */
+   with Dismiss, Chat about it, Remind me later, and Send answer cleanly below it. */
 .review-input-composer {
   display: flex;
   flex-direction: column;
@@ -8577,24 +8577,26 @@ a.btn {
 [data-voice-transcript-host="true"].is-split:has(> .voice-transcript) {
   height: calc(100dvh - var(--vt-inbox-top, 48px) - var(--vt-inbox-bottom, 48px));
 }
-@media (max-width: 480px) and (max-height: 300px) {
-  .modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript) {
-    padding-inline: 8px;
-  }
-  .attention-inbox .modal-head {
+@media (max-height: 300px) {
+  .attention-inbox:has(> .voice-transcript) .modal-head {
     padding-block: 6px;
   }
-  .attention-inbox .modal-head .dim {
-    display: none;
-  }
-  .inbox-split-tabs {
+  .attention-inbox:has(> .voice-transcript) .inbox-split-tabs {
     padding-top: 2px;
     overflow-x: auto;
     scrollbar-width: none;
   }
-  .inbox-split-tab {
+  .attention-inbox:has(> .voice-transcript) .inbox-split-tab {
     flex: none;
     padding: 4px 8px;
+  }
+}
+@media (max-width: 480px) and (max-height: 300px) {
+  .modal-backdrop:has(> [data-voice-transcript-host="true"] > .voice-transcript) {
+    padding-inline: 8px;
+  }
+  .attention-inbox:has(> .voice-transcript) .modal-head .dim {
+    display: none;
   }
 }
 .inbox-split-notice {

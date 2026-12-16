@@ -31,8 +31,15 @@ const FIRST_OFF = new RegExp(String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:c
 const BARE_NO = /^\W*(no|nope|nah|stop|cancel|no thanks)\W*$/i;
 const withdraws = (text: string): boolean => CALLS_OFF.test(text) || BARE_NO.test(text);
 
-/** A reply that says outright when the task should run: "start it now", "right now", "not the backlog". */
-const STARTS_NOW = /\b(?:(?:start|run|launch|file|dispatch)\b[^.!?]*\bnow|right now|immediately|straight away|instead of (?:the )?backlog|not (?:in )?the backlog|(?:don'?t|do not) (?:queue|save|shelve))\b/i;
+/** Words that say the task should run now: "start it now", "right now", "immediately". */
+const NOW_WORDS = /\b(?:(?:start|run|launch|file|dispatch)\b[^.!?]*\bnow|right now|immediately|straight away)\b/i;
+/** A sentence that turns those words down: "no need to start it now", "don't start it yet", "not now". */
+const NOT_NOW = /\b(?:no need|need not|don'?t|do not|doesn'?t|not|never|without|no|later|wait|hold|yet|queued|queue)\b/i;
+/** A reply that asks outright to leave the backlog: "not the backlog", "instead of the backlog". */
+const LEAVES_BACKLOG = /\b(?:instead of (?:the )?backlog|not (?:in )?the backlog|(?:don'?t|do not) (?:queue|save|shelve))\b/i;
+/** Whether a reply to a backlog question affirmatively asks to start now: a sentence with the words and no refusal in it. */
+const startsNowIn = (text: string): boolean =>
+  LEAVES_BACKLOG.test(text) || text.split(/[.!?]+(?=\s|$)|\n+/).some((sentence) => NOW_WORDS.test(sentence) && !NOT_NOW.test(sentence));
 
 /** Forgets everything: a new conversation starts closed. */
 export function resetRunGate(): void {
@@ -64,7 +71,7 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   // unless it says outright that the task should start now: that needs no mention of Mission Control and
   // no new run, because it changes when the same request runs.
   const backlogReply = clarifying && intent === "backlog";
-  const startsNow = backlogReply && STARTS_NOW.test(prompt.text);
+  const startsNow = backlogReply && startsNowIn(prompt.text);
   const found = startsNow ? "now" : backlogReply && matched !== null ? "backlog" : matched;
   // A new request carries a new task's worth of authority; the reply to a question keeps the request's own.
   if (found !== null) {

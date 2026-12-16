@@ -371,3 +371,14 @@ test("a start-now reply that does not name Mission Control still changes the req
   expect(answered(await call($, RUN))).toContain("already started");
   expect(seen.commands).toEqual([RUN]);
 });
+
+test("a reply that turns down starting now keeps the backlog request", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("add this to the mission control backlog: fix the flaky retry test"));
+  await turnEnds($, clock, "Which repository should it go in?");
+  await $.prompt.submit(typed("Use backend and keep it queued. No need to start it now."));
+  expect(answered(await call($, RUN))).toContain("--shelve");
+  expect(answered(await call($, `${RUN} --shelve`))).toContain(RAN);
+  expect(seen.commands).toEqual([`${RUN} --shelve`]);
+});

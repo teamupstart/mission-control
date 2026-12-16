@@ -893,6 +893,7 @@ export class VoiceSpeechManager {
     }
     item.handoff = this.handoffClock(false);
     job.state = "ready";
+    this.logSpeech("handed", item);
     this.armPlayback(item, VOICE_SPEECH_START_LIMIT_MS);
     // The next part synthesizes while this one is fetched and played.
     this.synthesizeNext(item);
@@ -1091,7 +1092,7 @@ export class VoiceSpeechManager {
   private markStarted(item: Playback) {
     if (item.startedAt !== undefined) return;
     item.startedAt = this.deps.now();
-    this.logStarted(item);
+    this.logSpeech("started", item);
   }
 
   private recordStart(item: Playback, startedUs?: number) {
@@ -1173,11 +1174,13 @@ export class VoiceSpeechManager {
   }
 
   /**
-   * One line when the listener first reports a line started, so a daemon that exits before the line
-   * ends still leaves that evidence. It shares `job` with the open and outcome lines. It records the
-   * listener's report that playback began, never which words were audible. Counts and identifiers only.
+   * One line when a line is handed to the listener (`handed`) and one when the listener first reports it
+   * started (`started`), each written at that moment, so a daemon that exits in between, or before the line
+   * ends, still leaves the evidence of how far it got. Both share `job` with the open and outcome lines. They
+   * record what the daemon did and what the listener reported, never which words were audible. Counts and
+   * identifiers only.
    */
-  private logStarted(item: Playback) {
+  private logSpeech(event: "handed" | "started", item: Playback) {
     const { job, announcement } = item;
     const fields = [
       `purpose=${job.purpose}`, `part=${item.part ?? 1}/${item.parts?.length ?? 1}`, `voice=${job.voice?.id ?? "-"}`,
@@ -1186,7 +1189,7 @@ export class VoiceSpeechManager {
       ...(announcement ? [`kind=${announcement.kind ?? "-"}`, `speaker=${announcement.speaker}`] : []),
       `call=${this.deps.callDetected?.() ? "yes" : "no"}`, `job=${job.id}`,
     ];
-    console.warn(`[voice] speech started ${fields.join(" ")}`);
+    console.warn(`[voice] speech ${event} ${fields.join(" ")}`);
   }
 
   /**

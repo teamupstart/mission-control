@@ -21,7 +21,7 @@ const test = base.extend<{ models: ModelServer }>({
   },
 });
 
-test("a Settings sample leaves an open, a start and an outcome line sharing one job id, and none of its words", async ({ dashboard: page, daemon }) => {
+test("a Settings sample leaves an open, a handoff, a start and an outcome line sharing one job id, and none of its words", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
   const speaker = await beSpeaker(daemon, { holdPlayback: true });
   try {
@@ -42,15 +42,16 @@ test("a Settings sample leaves an open, a start and an outcome line sharing one 
     await expect.poll(() => speaker.playing).toBe(true);
 
     const lines = () => daemon.readLog().split("\n").filter(line => line.includes("[voice] speech ") && line.includes("job=" + id));
-    // The open and the listener's start are already in the log while the sample is still playing.
-    await expect.poll(() => lines().length).toBe(2);
+    // The open, the handoff and the listener's start are already in the log while the sample is still playing.
+    await expect.poll(() => lines().length).toBe(3);
     expect(lines()[0]).toMatch(/\[voice\] speech opened purpose=audition textChars=\d+ call=no job=[0-9a-f-]{36}$/u);
-    expect(lines()[1]).toMatch(/\[voice\] speech started purpose=audition part=1\/1 voice=\S+ durationMs=\d+ textChars=\d+ nameChars=0 call=no job=[0-9a-f-]{36}$/u);
+    expect(lines()[1]).toMatch(/\[voice\] speech handed purpose=audition part=1\/1 voice=\S+ durationMs=\d+ textChars=\d+ nameChars=0 call=no job=[0-9a-f-]{36}$/u);
+    expect(lines()[2]).toMatch(/\[voice\] speech started purpose=audition part=1\/1 voice=\S+ durationMs=\d+ textChars=\d+ nameChars=0 call=no job=[0-9a-f-]{36}$/u);
     expect(daemon.readLog()).not.toMatch(/\[voice\] speech playback .*job=/u);
 
     await speaker.end();
-    await expect.poll(() => lines().length).toBe(3);
-    expect(lines()[2]).toMatch(/\[voice\] speech playback purpose=audition outcome=finished cause=- handedOff=yes heard=yes sinceStartMs=\d+ durationMs=\d+ textChars=\d+ nameChars=0 part=1\/1 voice=\S+ call=no job=[0-9a-f-]{36}$/u);
+    await expect.poll(() => lines().length).toBe(4);
+    expect(lines()[3]).toMatch(/\[voice\] speech playback purpose=audition outcome=finished cause=- handedOff=yes heard=yes sinceStartMs=\d+ durationMs=\d+ textChars=\d+ nameChars=0 part=1\/1 voice=\S+ call=no job=[0-9a-f-]{36}$/u);
 
     // Counts and identifiers only: the sample's words appear in no speech line.
     const speech = daemon.readLog().split("\n").filter(line => line.includes("[voice] speech "));

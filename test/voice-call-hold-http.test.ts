@@ -544,6 +544,10 @@ test("a call that cuts a line after its name is logged as heard, with the cause 
   assert.match(synthesized.at(-1)!.text, /^Sidekick: /u, "the name is spoken first");
   assert.equal((await player.event(playing.speak.id, "started")).status, 200);
   // The listener's start is already in the log, before any stop or end: a daemon that exits now still leaves it.
+  const handed = lines.filter(line => line.startsWith("[voice] speech handed "));
+  assert.equal(handed.length, 1, lines.join("\n"));
+  assert.match(handed[0]!, /^\[voice\] speech handed purpose=announcement part=1\/1 voice=\S+ durationMs=\d+ textChars=\d+ nameChars=8 kind=\w+ speaker=session:sdk:Steve call=no job=[0-9a-f-]{36}$/u);
+  assert.ok(lines.indexOf(handed[0]!) < lines.findIndex(line => line.startsWith("[voice] speech started ")), "the handoff is logged ahead of the start");
   const started = lines.filter(line => line.startsWith("[voice] speech started "));
   assert.equal(started.length, 1, lines.join("\n"));
   assert.match(started[0]!, /^\[voice\] speech started purpose=announcement part=1\/1 voice=\S+ durationMs=\d+ textChars=\d+ nameChars=8 kind=\w+ speaker=session:sdk:Steve call=no job=[0-9a-f-]{36}$/u);
@@ -617,6 +621,8 @@ test("a routing question or sample that opens is logged by purpose and length, n
   await flush();
   assert.ok(lines.some(line => /^\[voice\] speech opened purpose=ask textChars=21 call=no job=[0-9a-f-]{36}$/u.test(line)), lines.join("\n"));
   assert.ok(lines.some(line => /^\[voice\] speech opened purpose=audition textChars=17 call=no job=[0-9a-f-]{36}$/u.test(line)), lines.join("\n"));
+  // The sample reaches the listener, and its handoff is logged when it happens, not only in its outcome.
+  assert.ok(lines.some(line => /^\[voice\] speech handed purpose=audition part=1\/1 voice=\S+ durationMs=\d+ textChars=17 nameChars=0 call=no job=[0-9a-f-]{36}$/u.test(line)), lines.join("\n"));
   assert.doesNotMatch(lines.join("\n"), /Shepherd|Sidekick|Stephen/u);
 });
 
@@ -818,6 +824,8 @@ for (const [cause, arrange] of [
     await flush();
     const playing = await player.poll();
     assert.equal(playing.speak.kind, "audio", "the question reached the listener");
+    assert.ok(lines.some(line => new RegExp(`^\\[voice\\] speech handed purpose=ask part=1/1 voice=\\S+ durationMs=\\d+ textChars=21 nameChars=0 call=\\w+ job=${job!.id}$`, "u").test(line)),
+      "the question's handoff is logged when it happens:\n" + lines.join("\n"));
     assert.equal((await player.event(playing.speak.id, "started")).status, 200);
     arrange();
     if (cause === "call-auto-mute") call(true, ["us.zoom.xos"]); else voice.publish();

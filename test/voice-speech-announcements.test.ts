@@ -582,8 +582,10 @@ test("no spoken line is handed over while dictation is open, and the wait is log
   await finishSynthesis();
   assert.equal(announcement?.state, "ready");
   assert.deepEqual(claims.handed, ["report:dictating"]);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0]!, /^\[voice\] speech handoff waited for dictation purpose=announcement waitedMs=\d+ dictationOpen=0 draining=1$/u);
+  const waits = warnings.filter(line => line.startsWith("[voice] speech handoff waited"));
+  assert.equal(waits.length, 1);
+  assert.match(waits[0]!, /^\[voice\] speech handoff waited for dictation purpose=announcement waitedMs=\d+ dictationOpen=0 draining=1$/u);
+  assert.equal(warnings.filter(line => line.startsWith("[voice] speech handed ")).length, 1, "and the handoff that followed is its own line");
 });
 
 test("an audition also waits for open dictation", async t => {
@@ -636,7 +638,8 @@ test("a line handed over once the dictation wait expired says so in its log line
   manager.open("announcement", "", null, job("report:expired", "supertonic-3/F2"));
   await finishSynthesis();
   assert.deepEqual(claims.handed, ["report:expired"]);
-  assert.deepEqual(warnings, ["[voice] speech handoff waited for dictation purpose=announcement waitedMs=0 dictationOpen=1 draining=2 waitExpired=true"]);
+  assert.deepEqual(warnings.filter(line => line.startsWith("[voice] speech handoff waited")),
+    ["[voice] speech handoff waited for dictation purpose=announcement waitedMs=0 dictationOpen=1 draining=2 waitExpired=true"]);
 });
 
 test("a line waiting out a push-to-talk message's countdown says so in its log line", async t => {
@@ -651,7 +654,8 @@ test("a line waiting out a push-to-talk message's countdown says so in its log l
   manager.resume();
   await finishSynthesis();
   assert.deepEqual(claims.handed, ["report:countdown"]);
-  assert.match(warnings.at(-1) ?? "", /^\[voice\] speech handoff waited for dictation purpose=announcement waitedMs=\d+ dictationOpen=0 draining=1$/u);
+  assert.match(warnings.filter(line => line.startsWith("[voice] speech handoff waited")).at(-1) ?? "",
+    /^\[voice\] speech handoff waited for dictation purpose=announcement waitedMs=\d+ dictationOpen=0 draining=1$/u);
 });
 
 test("every admitted announcement settles exactly once with how it ended", async t => {
@@ -784,10 +788,11 @@ test("a start the listener reported only in its end receipt is logged as heard, 
   Object.assign(console, { warn: original });
   assert.deepEqual(recovered, [4], "the producer still receives the recovered start");
   const speech = lines.filter(entry => entry.startsWith("[voice] speech "));
-  assert.deepEqual(speech.map(entry => entry.split(" ")[2]), ["started", "playback"], speech.join("\n"));
+  assert.deepEqual(speech.map(entry => entry.split(" ")[2]), ["handed", "started", "playback"], speech.join("\n"));
   const job_ = (entry: string) => entry.match(/ job=([0-9a-f-]{36})$/u)![1];
   assert.equal(job_(speech[0]!), job_(speech[1]!));
-  assert.match(speech[1]!, /outcome=finished cause=- handedOff=yes heard=yes sinceStartMs=\d+ /u);
+  assert.equal(job_(speech[1]!), job_(speech[2]!));
+  assert.match(speech[2]!, /outcome=finished cause=- handedOff=yes heard=yes sinceStartMs=\d+ /u);
 });
 
 test("the stop causes the log can carry are exactly the ones the voice guide lists", () => {
@@ -796,5 +801,23 @@ test("the stop causes the log can carry are exactly the ones the voice guide lis
   assert.ok(sentence, "the guide lists the causes after 'cause says why the daemon ended it'");
   const listed = [...sentence[1]!.matchAll(/`([a-z-]+)`/gu)].map(match => match[1]!).sort();
   assert.deepEqual(listed, [...SPEECH_STOP_CAUSES].sort());
+});
+
+test("a line handed to the listener is logged at the handoff, before any start or outcome", async t => {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  t.after(() => { console.warn = original; });
+  const { manager, finishSynthesis } = harness(t);
+  const announcement = manager.open("announcement", "", null, job("question:handoff-log", SPEAKER_VOICE_IDS[0]!))!;
+  await finishSynthesis();
+  Object.assign(console, { warn: original });
+  assert.equal(announcement.state, "ready", "the line is handed to the listener");
+
+  // Nothing has been fetched, started or ended: the handoff is already in the log.
+  const speech = lines.filter(line => line.startsWith("[voice] speech "));
+  assert.equal(speech.length, 1, speech.join("\n"));
+  assert.match(speech[0]!, /^\[voice\] speech handed purpose=announcement part=1\/1 voice=\S+ durationMs=\d+ textChars=\d+ nameChars=0 kind=\w+ speaker=session:s-1 call=no job=[0-9a-f-]{36}$/u);
+  assert.ok(speech[0]!.endsWith(" job=" + announcement.id));
 });
 

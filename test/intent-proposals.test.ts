@@ -34,6 +34,7 @@ const { ReviewManager } = await import("../src/server/reviews.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const proposals = await import("../src/server/intent/proposals.ts");
 const { parseIntentSummaryReply, startIntentSummaries, summarizeIntentChange } = await import("../src/server/intent/summary.ts");
+const { FOREIGN_BLOCKLIST, PLAIN_LEXICON_WORDS } = await import("../src/server/intent/english-lexicon.ts");
 const { allLlmRunners } = await import("../src/server/llm/index.ts");
 const { editIntent } = await import("../src/server/intent/edit.ts");
 const { readSessionIntent } = await import("../src/server/intent/read.ts");
@@ -168,23 +169,418 @@ test("intent comparison uses the Goal job's default Haiku model, sends both text
   assert.equal(calls[0]?.model, "claude-haiku-4-5");
   assert.ok(calls[0]?.prompt.includes(JSON.stringify(current)));
   assert.ok(calls[0]?.prompt.includes(JSON.stringify(proposed)));
+  assert.match(calls[0]?.prompt ?? "", /\bin plain English\b/);
+  assert.doesNotMatch(calls[0]?.prompt ?? "", /\buser's language\b/i);
   assert.equal(await summarizeIntentChange(current + "!", proposed, signal), null);
   assert.equal(await summarizeIntentChange(current, proposed + "!", signal), null);
   assert.equal(calls.length, 1);
 });
 
-test("intent summary parser accepts explicit abstention and rejects missing or invalid summaries", () => {
+test("intent summary parser applies English heuristic checks and literal exemptions across sampled replies", () => {
   assert.deepEqual(parseIntentSummaryReply('{"summary":null}'), { summary: null });
   assert.equal(parseIntentSummaryReply("{}"), null);
-  for (const summary of [false, "  ", "first\nsecond", "x".repeat(281)]) {
-    assert.equal(parseIntentSummaryReply(JSON.stringify({ summary })), null);
+  for (const invalid of [false, "  ", "first\nsecond", "x".repeat(281)]) {
+    assert.equal(parseIntentSummaryReply(JSON.stringify({ summary: invalid })), null);
+  }
+  const cases: Array<{ label: string; summary: string; accept: boolean }> = [
+    // Non-letter replies pass; any unquoted non-Latin letter in prose is rejected even alongside mostly English text.
+    { label: "nonblank reply with no letters", summary: "123 -> 456", accept: true },
+    { label: "English sentence with trailing CJK prose", summary: "Keep daily alerts enabled. 停止通知。", accept: false },
+    { label: "English sentence with trailing CJK punctuation", summary: "Keep daily alerts enabled。", accept: false },
+    { label: "unquoted Cyrillic term in English sentence", summary: "Filter out **Привет** fixtures in backlog search.", accept: false },
+    { label: "Russian prose", summary: "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи**.", accept: false },
+    { label: "Russian prose with English filename", summary: "Обновить ReviewModal.tsx: поиск в бэклоге должен учитывать спящие задачи.", accept: false },
+    { label: "CJK prose", summary: "将搜索范围扩展到**休眠任务**。", accept: false },
+    // Valid technical and everyday English summaries pass directly.
+    { label: "valid technical English summary Rotate encryption keys", summary: "Rotate encryption keys.", accept: true },
+    { label: "valid English summary with verb Support and compound object client certificates", summary: "Support client certificates.", accept: true },
+    { label: "valid software performance English summary Reduce UI jank", summary: "Reduce UI jank.", accept: true },
+    { label: "valid English summary with capitalized software tool name Jest", summary: "Run Jest before publishing.", accept: true },
+    { label: "valid English summary with possessive software tool name Jest's", summary: "Use Jest's watch mode locally.", accept: true },
+    { label: "valid English summary with ARIA and TODO", summary: "Preserve ARIA roles and resolve TODO comments.", accept: true },
+    { label: "lowercase Polish jest stays rejected in prose", summary: "Daily alerts jest active.", accept: false },
+    { label: "French cognate phrase Service client rejected", summary: "Service client.", accept: false },
+    { label: "French shared-vocabulary 3-word phrase Import direct possible rejected without source", summary: "Import direct possible.", accept: false },
+    { label: "French shared-vocabulary 3-word phrase Action collective possible rejected without source", summary: "Action collective possible.", accept: false },
+    { label: "French second clause with shared pronoun on isolated after valid English lead-in", summary: "Keep daily alerts active: on vote.", accept: false },
+    { label: "French comma-separated clause after English lead-in rejected", summary: "Keep daily alerts active, action collective possible.", accept: false },
+    { label: "French no-space comma-separated clause after English lead-in rejected", summary: "Keep daily alerts active,action collective possible.", accept: false },
+    { label: "French parenthesized clause after English lead-in rejected", summary: "Keep daily alerts active (action collective possible).", accept: false },
+    { label: "French bracketed clause after English lead-in rejected", summary: "Keep daily alerts active [action collective possible].", accept: false },
+    { label: "French slash-separated clause after English lead-in rejected", summary: "Keep daily alerts active / action collective possible.", accept: false },
+    { label: "French conjunction-joined clause after English lead-in rejected", summary: "Keep daily alerts active and action collective possible.", accept: false },
+    { label: "French bold conjunction-joined clause after English lead-in rejected", summary: "Keep daily alerts active and **action collective possible**.", accept: false },
+    { label: "French comma-and conjunction-joined clause rejected", summary: "Keep daily alerts active, and action collective possible.", accept: false },
+    { label: "French two-word phrase service client after conjunction rejected", summary: "Keep daily alerts active and service client.", accept: false },
+    { label: "French two-word clause on vote after conjunction rejected", summary: "Keep daily alerts active and on vote.", accept: false },
+    { label: "French two-word phrase service client after determiner rejected", summary: "Keep the daily alerts and service client.", accept: false },
+    { label: "French two-word phrase formation continue after determiner rejected", summary: "Keep the daily alerts and formation continue.", accept: false },
+    { label: "French two-word clause on vote after determiner rejected", summary: "Keep the daily alerts and on vote.", accept: false },
+    { label: "French two-word clause on ignore after conjunction rejected", summary: "Keep daily alerts active and on ignore.", accept: false },
+    { label: "French two-word clause on ignore after colon rejected", summary: "Keep daily alerts active: on ignore.", accept: false },
+    { label: "ordinary English use of ignore accepted", summary: "Keep daily alerts active and ignore weekends.", accept: true },
+    { label: "English conjunction-joined summary with permit verb accepted", summary: "Keep daily alerts active and **permit collective action**.", accept: true },
+    { label: "French cognate second clause Message important rejected", summary: "Keep daily alerts active. Message important.", accept: false },
+    { label: "HTML attribute carrying French exception rejected", summary: 'Keep daily alerts active <span title="sauf dimanche">.', accept: false },
+    { label: "unverified dotted French phrase inside quotes rejected", summary: 'Keep daily alerts active, "sauf.dimanche".', accept: false },
+    { label: "valid English words inside quotes accepted", summary: 'Keep "read only" mode enabled.', accept: true },
+    { label: "valid short English summary Send daily alerts", summary: "Send daily alerts.", accept: true },
+    { label: "valid short English summary Block guest access", summary: "Block guest access.", accept: true },
+    { label: "valid short English summary Send invoices quarterly", summary: "Send invoices quarterly.", accept: true },
+    { label: "valid English summary with per and met and over", summary: "Enforce one pull request per repository over retries until checks are met.", accept: true },
+    { label: "valid short imperative English summary Skip empty lines", summary: "Skip empty lines.", accept: true },
+    { label: "valid technical English with identifiers and acronyms", summary: "Throttle webhook retries, enforce mTLS certificates, and validate HMAC-SHA256 signatures.", accept: true },
+    { label: "valid English with hyphenated compound and contraction", summary: "Don't allow read-only sessions to skip two-factor authentication.", accept: true },
+    { label: "valid English with modern software terms", summary: "Preserve backwards compatibility for legacy plugins and pin lockfiles during offline builds.", accept: true },
+    { label: "valid English with calendar terms", summary: "Pause scheduled reminders on weekends and holidays.", accept: true },
+    // Sampled foreign and mixed-language Latin-script replies (Danish, French, German, Spanish, Romanian) are rejected.
+    { label: "English sentence with trailing Danish clause", summary: "Keep the door closed and lås den.", accept: false },
+    { label: "English sentence with trailing French constraint", summary: "Keep daily alerts active, sauf dimanche.", accept: false },
+    { label: "English sentence with unverified single backticked French word", summary: "Keep daily alerts active, `dimanche`.", accept: false },
+    { label: "all-caps English sentence with French constraint", summary: "KEEP DAILY ALERTS ACTIVE, SAUF DIMANCHE.", accept: false },
+    { label: "English sentence with Spanish conjunction y", summary: "Send daily alerts y weekly alerts.", accept: false },
+    { label: "missing space before capitalized foreign word", summary: "Keep daily alerts enabled.Dimanche.", accept: false },
+    { label: "Danish mixed sentence Daily alerts virker stadig", summary: "Daily alerts virker stadig.", accept: false },
+    { label: "Spanish mixed sentence Daily alerts quedan habilitadas", summary: "Daily alerts quedan habilitadas.", accept: false },
+    { label: "French sentence with English Daily alerts", summary: "Daily alerts restent actifs.", accept: false },
+    { label: "German sentence with English Daily alerts", summary: "Daily alerts bleiben unverändert.", accept: false },
+    { label: "French sentence with English read only", summary: "Le read only restera obligatoire.", accept: false },
+    { label: "Romanian sentence with shared word Include", summary: "Include doar sarcinile inactive.", accept: false },
+    { label: "Danish reply with shared imperative Send", summary: "Send beskeden straks.", accept: false },
+    { label: "Danish reply with non-ASCII word", summary: "Hold døren lukket.", accept: false },
+    { label: "German reply with English loanword Updates", summary: "Neue Updates erscheinen sofort.", accept: false },
+    { label: "French reply with English cognate document", summary: "Importer un document.", accept: false },
+    { label: "French reply with one accent", summary: "Notifications désormais actives.", accept: false },
+    { label: "French unaccented reply Notifications actives", summary: "Notifications actives.", accept: false },
+    { label: "short unaccented French reply", summary: "Activer les notifications.", accept: false },
+    { label: "unaccented non-English reply", summary: "Notificaciones activas.", accept: false },
+    { label: "single foreign word in English sentence", summary: "Enable the les.", accept: false },
+    { label: "French elision rejected", summary: "Enable l’objectif.", accept: false },
+    { label: "unquoted accented word in English prose", summary: "Enable the new activé.", accept: false },
+    { label: "French guillemets outside code", summary: "Enable the « read only » option.", accept: false },
+    { label: "French prose quoting English feature name", summary: "Le mode « read only » est activé.", accept: false },
+    { label: "French prose with unquoted English hits", summary: "Le mode read only est activé.", accept: false },
+    { label: "fully curly-quoted French sentence with no outside prose", summary: "“La recherche doit inclure les tâches en veille.”", accept: false },
+    { label: "fully double-quoted French sentence with no outside prose", summary: '"La recherche doit inclure les tâches en veille."', accept: false },
+    // Explicit non-prose exceptions, each isolated so removing its rule flips the verdict.
+    { label: "backticked code identifier exclusion", summary: "Keep `la_recherche_taches` literal.", accept: true },
+    { label: "backticked CLI flag exclusion", summary: "Pass `--no-verify` during local checks.", accept: true },
+    { label: "unverified backticked Cyrillic term rejected without source literal", summary: "Filter out `Привет` fixtures in backlog search.", accept: false },
+    { label: "ASCII root-path Markdown link and bare HTML tag exclusion", summary: "Add **diagrams** to [the guide](/guide) with ![overview](/overview.png) and <em>captions</em>.", accept: true },
+    { label: "non-URL French Markdown link destination rejected", summary: "Keep the [guide](la-recherche-dans-les-tâches) literal.", accept: false },
+    { label: "HTML tag with French attribute rejected", summary: "Keep <input placeholder=la-recherche-dans-les-tâches> literal.", accept: false },
+    { label: "ASCII multi-segment slash-path exclusion", summary: "Keep la/recherche/dans/les literal.", accept: true },
+    { label: "standalone URL exclusion", summary: "Keep https://la-recherche/dans-les literal.", accept: true },
+    { label: "unrecognized dotted non-extension phrase rejected", summary: "Keep la.recherche.dans.les literal.", accept: false },
+    { label: "dotted filename exclusion", summary: "Update ReviewModal.tsx to include hibernated tasks.", accept: true },
+    { label: "unverified double-quoted foreign phrase rejected without source literal", summary: 'Keep "la recherche dans les tâches" literal.', accept: false },
+    { label: "unverified curly-quoted foreign phrase rejected without source literal", summary: "Keep “la recherche dans les tâches” literal.", accept: false },
+    // Full multi-word Latin-script non-English sentences.
+    { label: "French sentence", summary: "La recherche doit inclure les tâches en veille.", accept: false },
+    { label: "Spanish sentence", summary: "La búsqueda en el backlog debe incluir las tareas hibernadas.", accept: false },
+    { label: "German sentence", summary: "Die Suche im Backlog muss pausierte Aufgaben einschließen.", accept: false },
+  ];
+  for (const { label, summary, accept } of cases) {
+    assert.deepEqual(
+      parseIntentSummaryReply(JSON.stringify({ summary })),
+      accept ? { summary } : null,
+      label,
+    );
+  }
+  // Delimited single-token source literals (quotes or backticks) are accepted ONLY when verified in sourceTexts;
+  // multi-word constraints (even when quoted in sourceTexts) are ALWAYS validated as prose.
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Filter out `Привет` fixtures in backlog search." }),
+      ["Filter out `Привет` fixtures in backlog search"],
+    ),
+    { summary: "Filter out `Привет` fixtures in backlog search." },
+  );
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: 'Keep "Привет" out of fixtures.' }),
+      ['Keep "Привет" out of fixtures.'],
+    ),
+    { summary: 'Keep "Привет" out of fixtures.' },
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Keep daily alerts active, “sauf dimanche.”" }),
+      ["Keep daily alerts active, “sauf dimanche”."],
+    ),
+    null,
+    "multi-word quoted constraint in source intent is never exempted",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: 'Keep daily alerts active, "sauf dimanche".' }),
+      ['Activer les alertes, "sauf dimanche".'],
+    ),
+    null,
+    "multi-word straight-quoted French constraint in source intent is never exempted",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Keep daily alerts active, `sauf dimanche`." }),
+      ["Keep daily alerts active, `sauf dimanche`."],
+    ),
+    null,
+    "multi-word backticked constraint is never exempted",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: '"Привет"' }),
+      ['Use "Привет" in fixtures'],
+    ),
+    null,
+    "verified single-token literal with no outside English prose is rejected",
+  );
+  // Cue-bearing fixtures isolating source-language detection and non-English source subsequence rejection:
+  // "Include active mode." passes standalone (has strict cue "include"), is rejected ONLY when echoed
+  // from a French source (isolating isTokenSubsequence), and is accepted when echoed from an English
+  // source containing an unlisted project name "Quxly" (isolating hasNonEnglishSourceText independence).
+  assert.deepEqual(
+    parseIntentSummaryReply(JSON.stringify({ summary: "Include active mode." })),
+    { summary: "Include active mode." },
+    "cue-bearing English phrase passes standalone",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Include active mode." }),
+      ["Configurer le Quxly: include active mode."],
+    ),
+    null,
+    "cue-bearing phrase echoed from a French source is rejected by isTokenSubsequence",
+  );
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Include active mode." }),
+      ["Configure Quxly: include active mode."],
+    ),
+    { summary: "Include active mode." },
+    "unlisted project name Quxly in English source never misclassifies source as non-English",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Option active." }),
+    ),
+    null,
+    "bare shared-vocabulary fragment Option active fails the English cue check",
+  );
+  // Determiner-scoped two-word coordinated noun phrases pass when grounded in an English source,
+  // while ungrounded or French-sourced pairs (such as "formation continue") are rejected.
+  assert.deepEqual(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Backlog search must **include hibernated tasks** in the board column and rail panel." }),
+      ["Searching in backlog does not filter hibernated tasks", "Searching in backlog must include hibernated tasks in the board column and rail panel."],
+    ),
+    { summary: "Backlog search must **include hibernated tasks** in the board column and rail panel." },
+    "English-source-grounded 2-word coordinated noun phrase and rail panel is accepted",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Keep the daily alerts and formation continue." }),
+      ["Keep the daily alerts active.", "Keep the daily alerts and add ongoing training."],
+    ),
+    null,
+    "ungrounded French pair formation continue after determiner is rejected on English sources",
+  );
+  assert.equal(
+    parseIntentSummaryReply(
+      JSON.stringify({ summary: "Keep the daily alerts and formation continue." }),
+      ["Garder les alertes et la formation continue."],
+    ),
+    null,
+    "French-sourced pair formation continue is never grounded as an English coordinated noun phrase",
+  );
+  // Plain lexicon invariants checked on raw entries before Set deduplication: strictly sorted,
+  // unique, lowercase ASCII alphabetic, and disjoint from FOREIGN_BLOCKLIST.
+  for (let i = 0; i < PLAIN_LEXICON_WORDS.length; i++) {
+    const word = PLAIN_LEXICON_WORDS[i]!;
+    assert.match(word, /^[a-z]+$/);
+    assert.equal(FOREIGN_BLOCKLIST.has(word), false, `${word} must not overlap FOREIGN_BLOCKLIST`);
+    if (i > 0) assert.ok(PLAIN_LEXICON_WORDS[i - 1]! < word, `lexicon must be strictly sorted and unique at ${word}`);
+  }
+});
+
+test("summarizeIntentChange retries once for English, uses neutral English fallback, and respects cancellation", async (t) => {
+  const NEUTRAL = "Update the session intent with the **proposed wording**.";
+  // Verify the fixed fallback constant remains valid under the summary schema and English gate.
+  assert.deepEqual(parseIntentSummaryReply(JSON.stringify({ summary: NEUTRAL })), { summary: NEUTRAL });
+  // Focused end-to-end orchestration cases (language variants live in the parser test above).
+  const cases = [
+    {
+      label: "rejected initial reply recovers via English retry",
+      current: "Filter backlog",
+      proposed: "Filter backlog including hibernated tasks",
+      first: "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи**.",
+      second: "Backlog search must **include hibernated tasks**.",
+      expected: "Backlog search must **include hibernated tasks**.",
+    },
+    {
+      label: "conjunction-joined French clause first reply and slash-separated second reply fall back to neutral English",
+      current: "Keep daily alerts active for individual actions.",
+      proposed: "Keep daily alerts active and enable collective action.",
+      first: "Keep daily alerts active and **action collective possible**.",
+      second: "Keep daily alerts active / action collective possible.",
+      expected: NEUTRAL,
+    },
+    {
+      label: "explicit null abstention on retry without cancellation falls back to neutral English",
+      current: "Filter backlog",
+      proposed: "Filter backlog including hibernated tasks",
+      first: "Notifications désormais actives.",
+      second: null,
+      expected: NEUTRAL,
+    },
+    {
+      label: "neutral fallback stays neutral on a permission reversal and never leaks non-English source text",
+      current: "Operators may approve changes.",
+      proposed: "Operators may not approve changes. Aktifkan notifikasi.",
+      first: "Activer les notifications.",
+      second: "Activer les notifications.",
+      expected: NEUTRAL,
+    },
+  ];
+  for (const { label, current, proposed, first, second, expected } of cases) {
+    const prompts: string[] = [];
+    const mocks = allLlmRunners().map((runner) =>
+      t.mock.method(runner, "run", async (prompt: string) => {
+        prompts.push(prompt);
+        return JSON.stringify({ summary: prompts.length === 1 ? first : second });
+      }));
+    try {
+      const actual = await summarizeIntentChange(current, proposed, new AbortController().signal);
+      assert.equal(actual, expected, label);
+      assert.equal(prompts.length, 2, `${label} should make one English retry`);
+      assert.match(prompts[1] ?? "", /not in English/i);
+    } finally {
+      for (const m of mocks) m.mock.restore();
+    }
+  }
+
+  // Direct attempt-1 success: one ordinary English reply and one source-verified literal reply
+  // (confirming summarizeIntentChange passes [current, proposed] to the classifier).
+  for (const [current, proposed, reply] of [
+    ["Keep existing encryption keys.", "Rotate encryption keys monthly.", "Rotate encryption keys."],
+    ['Keep "Привет" out of fixtures.', 'Keep "Привет" in test fixtures.', 'Keep "Привет" in test fixtures.'],
+  ] as const) {
+    const directPrompts: string[] = [];
+    const directMocks = allLlmRunners().map((runner) =>
+      t.mock.method(runner, "run", async (prompt: string) => {
+        directPrompts.push(prompt);
+        return JSON.stringify({ summary: reply });
+      }));
+    try {
+      const actual = await summarizeIntentChange(current, proposed, new AbortController().signal);
+      assert.equal(actual, reply);
+      assert.equal(directPrompts.length, 1);
+    } finally {
+      for (const m of directMocks) m.mock.restore();
+    }
+  }
+
+  // Initial provider error or malformed non-JSON falls back to neutral English summary while active,
+  // and returns null when aborted.
+  for (const mode of ["throw", "malformed"] as const) {
+    const firstFailPrompts: string[] = [];
+    const firstFailMocks = allLlmRunners().map((runner) =>
+      t.mock.method(runner, "run", async (prompt: string) => {
+        firstFailPrompts.push(prompt);
+        if (mode === "throw") throw new Error("provider unavailable");
+        return "not json at all";
+      }));
+    try {
+      const actual = await summarizeIntentChange(
+        "Filter backlog",
+        "Filter backlog including hibernated tasks",
+        new AbortController().signal,
+      );
+      assert.equal(actual, NEUTRAL, mode);
+      assert.equal(firstFailPrompts.length, 1);
+    } finally {
+      for (const m of firstFailMocks) m.mock.restore();
+    }
+  }
+
+  const abortOnFirstFail = new AbortController();
+  const abortFailMocks = allLlmRunners().map((runner) =>
+    t.mock.method(runner, "run", async () => {
+      abortOnFirstFail.abort();
+      throw new Error("aborted");
+    }));
+  try {
+    const actual = await summarizeIntentChange(
+      "Filter backlog",
+      "Filter backlog including hibernated tasks",
+      abortOnFirstFail.signal,
+    );
+    assert.equal(actual, null);
+  } finally {
+    for (const m of abortFailMocks) m.mock.restore();
+  }
+
+  // Provider error thrown during the rewrite call with signal active falls back to the neutral English summary.
+  const errorPrompts: string[] = [];
+  const errorMocks = allLlmRunners().map((runner) =>
+    t.mock.method(runner, "run", async (prompt: string) => {
+      errorPrompts.push(prompt);
+      if (errorPrompts.length === 1) return JSON.stringify({ summary: "Neue Updates erscheinen sofort." });
+      throw new Error("provider unavailable");
+    }));
+  try {
+    const actual = await summarizeIntentChange(
+      "Filter backlog",
+      "Filter backlog including hibernated tasks",
+      new AbortController().signal,
+    );
+    assert.equal(actual, NEUTRAL);
+    assert.equal(errorPrompts.length, 2);
+  } finally {
+    for (const m of errorMocks) m.mock.restore();
+  }
+
+  // Cancellation after the initial non-English reply skips the rewrite and resolves to null.
+  const cancelBeforeRetry = new AbortController();
+  const beforeRetryPrompts: string[] = [];
+  const beforeRetryMocks = allLlmRunners().map((runner) =>
+    t.mock.method(runner, "run", async (prompt: string) => {
+      beforeRetryPrompts.push(prompt);
+      cancelBeforeRetry.abort();
+      return JSON.stringify({ summary: "Activer les notifications." });
+    }));
+  try {
+    const actual = await summarizeIntentChange("Keep notifications off", "Enable notifications", cancelBeforeRetry.signal);
+    assert.equal(actual, null);
+    assert.equal(beforeRetryPrompts.length, 1);
+  } finally {
+    for (const m of beforeRetryMocks) m.mock.restore();
+  }
+
+  // Cancellation during the English rewrite resolves to null after two calls instead of falling back.
+  const cancelDuringRetry = new AbortController();
+  const duringRetryPrompts: string[] = [];
+  const duringRetryMocks = allLlmRunners().map((runner) =>
+    t.mock.method(runner, "run", async (prompt: string) => {
+      duringRetryPrompts.push(prompt);
+      if (duringRetryPrompts.length === 1) return JSON.stringify({ summary: "Notifications désormais actives." });
+      cancelDuringRetry.abort();
+      return JSON.stringify({ summary: null });
+    }));
+  try {
+    const actual = await summarizeIntentChange("Keep notifications off", "Enable notifications", cancelDuringRetry.signal);
+    assert.equal(actual, null);
+    assert.equal(duringRetryPrompts.length, 2);
+  } finally {
+    for (const m of duringRetryMocks) m.mock.restore();
   }
 });
 
 test("intent summary publishes 280 characters and marks 281, internal newlines, blanks and null unavailable", async (t) => {
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
-  const limit = "Write ".padEnd(279, "a") + ".";
+  const limit = "Keep " + "clear ".repeat(45) + "docs.";
+  assert.equal(limit.length, 280);
   const replies = [limit, limit + "!", "First\nsecond", "First\rsecond", "  \t ", null];
   let calls = 0;
   for (const runner of allLlmRunners()) {

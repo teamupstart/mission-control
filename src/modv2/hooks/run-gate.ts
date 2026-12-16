@@ -31,12 +31,12 @@ const FIRST_OFF = new RegExp(String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:c
 const BARE_NO = /^\W*(no|nope|nah|stop|cancel|no thanks)\W*$/i;
 const withdraws = (text: string): boolean => CALLS_OFF.test(text) || BARE_NO.test(text);
 
-/** Words that say the task should run now: "start it now", "right now", "immediately". */
-const NOW_WORDS = /\b(?:(?:start|run|launch|file|dispatch)\b[^.!?]*\bnow|right now|immediately|straight away)\b/i;
+/** A start verb with a timing word after it: "start it now", "run it immediately". Timing words alone ("save it right now") do not count. */
+const NOW_WORDS = /\b(?:start|run|launch|file|dispatch)\b[^.!?]*\b(?:now|immediately|straight away|right away)\b/i;
 /** Words ahead of the timing words in their clause that turn them down: "no need to start it now", "don't start it now". */
 const REFUSES_BEFORE = /\b(?:no need|need not|don'?t|do not|doesn'?t|not|never|no|wait|hold|later)\b/i;
-/** Words in the timing clause that put it off: "start it later", "not yet". */
-const PUTS_OFF = /\b(?:later|yet)\b/i;
+/** Words in the timing clause that put it off: "start it later", "not yet", or a save to the backlog. */
+const PUTS_OFF = /\b(?:later|yet|backlog|queue|queued|shelve|save)\b/i;
 /** A reply that asks outright to leave the backlog: "not the backlog", "instead of the backlog". */
 const LEAVES_BACKLOG = /\b(?:instead of (?:the )?backlog|not (?:in )?the backlog|(?:don'?t|do not) (?:queue|save|shelve))\b/i;
 /**

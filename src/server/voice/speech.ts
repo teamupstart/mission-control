@@ -24,6 +24,18 @@ const unavailable: VoiceSynthesizer = {
   async synthesize() { throw new Error("No speech model is ready."); }, warm() {}, stop() {},
 };
 
+/**
+ * Why the manager ended a line, for the `cause=` field of the playback log. A closed set so a typo or a
+ * new cause cannot reach the log unlisted: `docs/voice.md` names each of them, and a test keeps the two equal.
+ */
+export const SPEECH_STOP_CAUSES = [
+  "call", "call-auto-mute", "call-hold", "card-closed", "claim-refused", "conversation-ended", "handoff-not-ready",
+  "invalid-before-handoff", "invalid-before-start", "listener-changed", "muted", "next-part-failed", "no-longer-valid",
+  "no-target", "over-budget", "playback-off", "push-to-talk", "talk-key", "text-changed", "voice-off", "withdrawn",
+  "yielded-to-next-line",
+] as const;
+export type SpeechStopCause = (typeof SPEECH_STOP_CAUSES)[number];
+
 interface SpeechDeps {
   conversation?(): string | undefined;
   directory: string;
@@ -227,7 +239,7 @@ interface Playback {
   /** A call already offered this announcement to the held list (`holdAnnouncementsForCall`). */
   callHeld?: boolean;
   /** Why the manager ended it, for the playback log line. The first cause wins. */
-  cause?: string;
+  cause?: SpeechStopCause;
   /** Monotonic time the listener first reported the line started, for the playback log line. */
   startedAt?: number;
   /** The listener plays parts: a line under a longer budget is split into them. */
@@ -396,7 +408,7 @@ export class VoiceSpeechManager {
   }
 
   get directiveKey() { return this.items().filter(i => i.hold).map(i => i.job.id + i.job.state + (i.part ?? "")).join(","); }
-  stopAll(purpose?: VoiceSpeechJob["purpose"], cause?: string) {
+  stopAll(purpose?: VoiceSpeechJob["purpose"], cause?: SpeechStopCause) {
     for (const { job } of this.items().reverse()) if (!purpose || job.purpose === purpose) this.stop(job.id, "stopped", cause);
   }
   get held() { return this.items().some(i => i.hold); }
@@ -1002,7 +1014,7 @@ export class VoiceSpeechManager {
     delete item.speakingSince;
   }
 
-  stop(id = this.live?.id, outcome: "stopped" | "timed-out" = "stopped", cause?: string) {
+  stop(id = this.live?.id, outcome: "stopped" | "timed-out" = "stopped", cause?: SpeechStopCause) {
     const item = id && this.jobs.get(id);
     if (!item || item.job.state === "stopping") return;
     if (cause) item.cause ??= cause;
@@ -1043,7 +1055,11 @@ export class VoiceSpeechManager {
         (!!end && item.job.state === "ready" && !capturePausePending && !!item.announcement?.valid());
       const released = this.finish(item, terminal, () => {
         const receipt = end?.(pending);
-        if (receipt?.recoveredStartUs !== undefined) item.announcement?.playbackStarted?.(id, receipt.recoveredStartUs);
+        if (receipt?.recoveredStartUs !== undefined) {
+          // The listener did start the line; its start never reached the daemon, only this receipt did.
+          this.markStarted(item);
+          item.announcement?.playbackStarted?.(id, receipt.recoveredStartUs);
+        }
         return receipt?.endedUs;
       });
       if (!released && end) item.retryEnd = { pendingStart: pending };
@@ -1071,12 +1087,16 @@ export class VoiceSpeechManager {
     return "accepted";
   }
 
+  /** The listener's first start for this line, whether it arrived as a start or in the end receipt that recovered it. */
+  private markStarted(item: Playback) {
+    if (item.startedAt !== undefined) return;
+    item.startedAt = this.deps.now();
+    this.logStarted(item);
+  }
+
   private recordStart(item: Playback, startedUs?: number) {
     item.job.state = "speaking";
-    if (item.startedAt === undefined) {
-      item.startedAt = this.deps.now();
-      this.logStarted(item);
-    }
+    this.markStarted(item);
     if (item.announcement) {
       this.playbackRevision++;
       this.clearAlignment();
@@ -1125,7 +1145,6 @@ export class VoiceSpeechManager {
       this.deps.changed();
       return false;
     }
-    this.logPlayback(item, state);
     this.clear(item);
     if (item.synthesis) {
       item.synthesis.abort();
@@ -1143,7 +1162,10 @@ export class VoiceSpeechManager {
       if (!this.held) this.unknown = false;
     }
     if (item.job.purpose === "audition") this.lastAudition = { id: item.job.id, state };
-    this.settle(item, item.dropped ? "dropped" : state, terminalTime?.());
+    const terminalAt = terminalTime?.();
+    // After the terminal receipt, which can carry a start the daemon was never told of, so `heard` is right.
+    this.logPlayback(item, state);
+    this.settle(item, item.dropped ? "dropped" : state, terminalAt);
     this.deps.changed();
     const next = this.jobs.values().next().value;
     if (wasFirst && this.enabled && !this.held && next?.job.state === "preparing" && !next.started) void this.prepare(next);

@@ -147,6 +147,10 @@ function listenerVocabulary(hello: VoiceListenerHello | undefined, words: VoiceC
   if (!enabled || !hello?.boostsVocabulary || words.length === 0) return undefined;
   return words.map(({ word, heardAs, boost }) => ({ word, heardAs: [...heardAs], boost }));
 }
+/** What decides whether a call holds spoken lines. */
+interface HoldInputs { call: boolean; voice: boolean; preview: boolean; setting: boolean }
+const holdRuleMet = (inputs: HoldInputs) => inputs.voice && inputs.preview && inputs.setting && inputs.call;
+
 export class VoiceStateStore {
   private recorder?: string;
   private hotkeyTrial?: { id: string; chord: string; previous: string | null; requestedAtUs: number; expiresAt: number };
@@ -255,7 +259,7 @@ export class VoiceStateStore {
   /** The latest holders-only message and when the shell sampled it. Never read for the call, the key or the permission. */
   private holderUpdate: { apps: string[]; sampledUs: number } | null = null;
   /** What decided the hold at the last publication, so the next change can say which condition moved. */
-  private holdConditions: { call: boolean; voice: boolean; preview: boolean; setting: boolean } | null = null;
+  private holdConditions: HoldInputs | null = null;
   private held?: CallHoldQueue;
   /** The speech job playing a held line, so Stop can end it. */
   private heldJob?: string;
@@ -419,8 +423,13 @@ export class VoiceStateStore {
    * every line a session or resident would speak goes to the held list instead.
    */
   holdingForCall(): boolean {
-    return this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) &&
-      this.deps.config().spokenReplies.holdDuringCalls && this.callActive();
+    return holdRuleMet(this.holdInputs());
+  }
+
+  /** The rule's inputs, read once, so the decision and the log's reason for a change can never read different ones. */
+  private holdInputs(): HoldInputs {
+    return { voice: this.deps.enabled(VOICE_FLAG), preview: this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG),
+      setting: this.deps.config().spokenReplies.holdDuringCalls, call: this.callActive() };
   }
 
   /** The lines held during calls: the one queue, read on first use. */
@@ -535,14 +544,15 @@ export class VoiceStateStore {
    * `setting-off`, `preview-off`, `voice-off` and their opposites), `startup` when none did.
    * `unread` is what the list holds at that moment. Never a word of any line.
    */
-  private logHold(holding: boolean, now: { call: boolean; voice: boolean; preview: boolean; setting: boolean }): void {
+  private logHold(holding: boolean, now: HoldInputs): void {
     const at = this.deps.now();
     const before = this.holdConditions;
     const labels = { call: ["call-started", "call-ended"], voice: ["voice-on", "voice-off"],
       preview: ["preview-on", "preview-off"], setting: ["setting-on", "setting-off"] } as const;
     const changed = before ? (Object.keys(labels) as (keyof typeof labels)[])
       .filter(key => before[key] !== now[key]).map(key => labels[key][now[key] ? 0 : 1]) : [];
-    const reason = changed.join("+") || "startup";
+    // `startup` is the first publication; `other` is a hold that changed while none of the rule's inputs did.
+    const reason = before ? changed.join("+") || "other" : "startup";
     if (holding) {
       this.holdSince = at;
       console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} apps=${this.appsNow()}`);
@@ -1628,6 +1638,9 @@ export class VoiceStateStore {
     // the microphone last, not who held it when the previous line happened to be written. A new call
     // that names nobody forgets the last one's names: the last holder is never carried across calls.
     if (report.callActive) {
+      // A call that starts with no sample time cannot be ordered against a stored holders message, so it
+      // forgets it rather than inherit an earlier call's holder.
+      if (!this.callActive() && report.reportedAtHostUs === undefined) this.holderUpdate = null;
       if (report.callApps?.length) this.noteHolders(report.callApps, report.reportedAtHostUs);
       else if (!this.callActive()) {
         // A new call that names nobody forgets the last call's holder. A holders message the shell sampled
@@ -1734,9 +1747,8 @@ export class VoiceStateStore {
     // A call that holds lines (Hold spoken replies during calls) starts and ends once each. Its
     // start retires every line waiting or playing, keeping each announcement in the held list, and
     // stops Mission Control's own lines too. Its end plays nothing: the list waits for the operator.
-    const holding = enabled && this.holdingForCall();
-    const conditions = { call: this.callActive(), voice: enabled, preview: this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG),
-      setting: this.deps.config().spokenReplies.holdDuringCalls };
+    const conditions = this.holdInputs();
+    const holding = holdRuleMet(conditions);
     // The call itself is logged whether or not Voice is on: only whether lines are held depends on the flags.
     this.logCall(conditions.call, holding);
     if (holding !== this.holdingCall) {

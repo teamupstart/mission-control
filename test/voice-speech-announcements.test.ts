@@ -6,7 +6,7 @@ import test, { before } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { VOICE_SPEECH_DEFAULT_NEURAL, VOICE_SPEECH_PREPARE_LIMIT_MS } from "../src/shared/voice-speech.ts";
 import { SPEAKER_VOICE_IDS } from "../src/shared/voice-announcements.ts";
-import { VoiceSpeechManager, type AnnouncementJob } from "../src/server/voice/speech.ts";
+import { SPEECH_STOP_CAUSES, VoiceSpeechManager, type AnnouncementJob } from "../src/server/voice/speech.ts";
 import { tempDir } from "./temp-root.mjs";
 
 Object.assign(process.env, fixtureSupervisorEnv);
@@ -766,3 +766,35 @@ test("Play's reply purpose speaks in the Reply's own voice, takes no announcemen
   assert.equal(claims.admitted.size, 0, "no claim admitted");
   assert.deepEqual(claims.handed, [], "no handoff recorded in the claims ledger");
 });
+
+test("a start the listener reported only in its end receipt is logged as heard, once, ahead of the outcome", async t => {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  t.after(() => { console.warn = original; });
+  const { manager, instance, finishSynthesis } = harness(t);
+  const recovered: Array<number | undefined> = [];
+  const line = job("question:recovered-start", SPEAKER_VOICE_IDS[0]!, { playbackStarted: (_id, startedUs) => recovered.push(startedUs) });
+  const opened = manager.open("announcement", "", null, line)!;
+  await finishSynthesis();
+  assert.ok(manager.audio(opened.id, instance), "the listener fetched the audio");
+  // The start event never reached the daemon; the end receipt carries the start the listener recorded.
+  assert.equal(manager.event(opened.id, instance, "ended", "finished", false, undefined,
+    { finished: () => ({ endedUs: 9, recoveredStartUs: 4 }) }), "accepted");
+  Object.assign(console, { warn: original });
+  assert.deepEqual(recovered, [4], "the producer still receives the recovered start");
+  const speech = lines.filter(entry => entry.startsWith("[voice] speech "));
+  assert.deepEqual(speech.map(entry => entry.split(" ")[2]), ["started", "playback"], speech.join("\n"));
+  const job_ = (entry: string) => entry.match(/ job=([0-9a-f-]{36})$/u)![1];
+  assert.equal(job_(speech[0]!), job_(speech[1]!));
+  assert.match(speech[1]!, /outcome=finished cause=- handedOff=yes heard=yes sinceStartMs=\d+ /u);
+});
+
+test("the stop causes the log can carry are exactly the ones the voice guide lists", () => {
+  const guide = readFileSync(join(import.meta.dirname, "..", "docs", "voice.md"), "utf8");
+  const sentence = guide.match(/`cause` says why the daemon ended it \(([^)]*)\)/u);
+  assert.ok(sentence, "the guide lists the causes after 'cause says why the daemon ended it'");
+  const listed = [...sentence[1]!.matchAll(/`([a-z-]+)`/gu)].map(match => match[1]!).sort();
+  assert.deepEqual(listed, [...SPEECH_STOP_CAUSES].sort());
+});
+

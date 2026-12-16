@@ -117,8 +117,10 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
   async function sendHolders(callApps: string[], reportedAtHostUs: number) {
     const current = connection;
     if (!current || disabled()) return;
-    await current.postStatus("/voice/shell-holders", { callApps, reportedAtHostUs },
-      AbortSignal.any([lifetime.signal, AbortSignal.timeout(3000)]));
+    try {
+      await current.postStatus("/voice/shell-holders", { callApps, reportedAtHostUs },
+        AbortSignal.any([lifetime.signal, AbortSignal.timeout(3000)]));
+    } catch { /* Diagnostics only: the next report carries the names. */ }
   }
 
   async function sendReports() {

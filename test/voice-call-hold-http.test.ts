@@ -1077,3 +1077,24 @@ test("an early holders message names the holder of a call that begins with a rep
   assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=unknown"), lines.join("\n"));
 });
 
+test("a call whose report has no sample time forgets a stored holders message instead of naming an earlier holder", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice, call } = rig(t);
+  voice.publish();
+  // A stamped holders message from the shell is stored, but no stamped report ever follows it.
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.earlier"], reportedAtHostUs: voice.hostNowUs() }));
+  const detected = () => lines.filter(line => line.startsWith("[voice] call detected"));
+
+  call(true, []);
+  await flush();
+  assert.ok(detected().at(-1)!.endsWith(" apps=unknown"), "an unnamed call is not given the earlier holder: " + detected().join("\n"));
+  call(false);
+  await flush();
+  assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=unknown"));
+
+  call(true, ["us.zoom.xos"]);
+  await flush();
+  assert.ok(detected().at(-1)!.endsWith(" apps=us.zoom.xos"), "a named call names its own holder: " + detected().join("\n"));
+});
+

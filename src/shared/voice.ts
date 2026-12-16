@@ -983,10 +983,6 @@ const VoiceCapabilityReportSchema = z.object({
   reason: z.string().max(VOICE_LIMITS.reasonChars).nullable().default(null),
 });
 
-/**
- * `POST /voice/shell-report`. Capability ids this build does not know are dropped rather than
- * refused, so a newer shell's report still lands on an older daemon.
- */
 /** The most apps a call line names, and the longest name kept. */
 export const VOICE_CALL_APPS_MAX = 8;
 export const VOICE_CALL_APP_CHARS = 100;
@@ -1015,6 +1011,10 @@ export const VoiceShellHoldersSchema = z.object({
 }).strict();
 export type VoiceShellHolders = z.infer<typeof VoiceShellHoldersSchema>;
 
+/**
+ * `POST /voice/shell-report`. Capability ids this build does not know are dropped rather than
+ * refused, so a newer shell's report still lands on an older daemon.
+ */
 export const VoiceShellReportSchema = z.object({
   pushToTalkSession: z.uuid().optional(),
   capabilities: boundedRecord(z.string().min(1).max(64), VoiceCapabilityReportSchema, 32).default({}),

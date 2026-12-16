@@ -119,7 +119,7 @@ function latestEffort(lines: string[]): { level: ThinkingLevel | null; revision:
 /** The `usage` + `model` off the newest main-chain assistant record, or null. */
 function latestAssistantUsage(
   lines: string[],
-): { modelId: string | null; tokens: number | null } | null {
+): { modelId: string | null; tokens: number | null; output: number | null } | null {
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!.trim();
     if (!line || line.indexOf('"assistant"') < 0) continue;
@@ -135,7 +135,8 @@ function latestAssistantUsage(
     const modelId = typeof m.model === "string" ? m.model : null;
     const usage = m.usage as Record<string, unknown> | undefined;
     const tokens = usage ? contextTokensFromUsage(usage) : null;
-    if (modelId || tokens !== null) return { modelId, tokens };
+    const output = usage && typeof usage.output_tokens === "number" && usage.output_tokens > 0 ? usage.output_tokens : null;
+    if (modelId || tokens !== null) return { modelId, tokens, output };
   }
   return null;
 }
@@ -203,6 +204,7 @@ export function computeRuntimeMeta(lines: string[]): RuntimeMetaRead | null {
   return {
     modelId,
     contextTokens,
+    ...(usage?.output ? { responseTokens: usage.output } : {}),
     contextWindow: contextTokens !== null ? size : null,
     contextPct,
     longContext: isLongContext(size),

@@ -34,6 +34,7 @@ import type { Stall } from "@shared/stall.ts";
 import { openQuestionsLabel } from "../../lib/async-questions.ts";
 import { openQuestionCount } from "@shared/async-input.ts";
 import { BLOCKER_KIND_LABELS, blockerAge, blockerFlagTitle, blockerHref } from "../../lib/blocker.ts";
+import { CONTEXT_NOTICE_LABELS } from "@shared/context-fit.ts";
 import { isDragSelection } from "../../lib/pointer.ts";
 import {
   AgentDot,
@@ -578,6 +579,18 @@ export function SessionTile({
           )}
         </span>
       )}
+
+      {/* Why the session started without its connectors, and why its last turn was refused as
+          too long for the model, in plain words. Each is drawn while it stands: until someone
+          changes what the session sends, every turn it takes is refused the same way. */}
+      {[session.connectorsNotice, session.contextNotice].map((notice) => notice && (
+        <Tooltip key={notice.kind} label={notice.message}>
+          <span className="tile-context" role="status">
+            <span className="tile-context-kind">{CONTEXT_NOTICE_LABELS[notice.kind]}</span>
+            <span className="tile-context-message">{notice.message}</span>
+          </span>
+        </Tooltip>
+      ))}
 
       {/* A wait the session declared on its own background process: what, when it is due,
           and how far through the window it is. Always drawn while it stands, like the blocker

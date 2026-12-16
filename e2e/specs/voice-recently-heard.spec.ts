@@ -5,7 +5,7 @@ import { test, expect } from "../fixtures/test.ts";
 import { enableVoice, say, sayAccepted } from "../fixtures/voice.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import { heardCellName, openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openNamesAndRoutingSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 test("Recently heard explains routed, unaddressed and cancelled speech and clears the history", async ({ dashboard: page, daemon }) => {
   let capture: string | undefined;
@@ -21,7 +21,7 @@ test("Recently heard explains routed, unaddressed and cancelled speech and clear
   const held = await page.request.post(daemon.baseURL + "/api/sessions/" + encodeURIComponent(will.id) + "/send",
     { data: { text: "E2E_HOLD_TURN_UNTIL_RELEASED", submit: true, origin: "human" } });
   expect(held.ok(), await held.text()).toBe(true);
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   await expect(page.getByRole("table", { name: "Agents that answer to a spoken name" }).getByRole("row").filter({ hasText: "Will" })).toContainText("Running");
   await openVoiceTab(page, "Recently heard");
   const table = page.getByRole("region", { name: "Recently heard" });
@@ -80,7 +80,7 @@ test("a spoken split selection shows each recipient without highlighting the ope
     } });
     expect(task.ok(), await task.text()).toBe(true);
   }
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   for (const callSign of ["Steve", "Will"]) await expect(roster.getByRole("row").filter({ hasText: callSign })).toContainText("Running");
   await openVoiceTab(page, "Recently heard");

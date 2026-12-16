@@ -3472,6 +3472,7 @@ test("review hardening: revision-checked dismiss, completion hold, Jira missing-
   );
   assert.equal(commentUnknown.result.ok, false);
   assert.equal(commentUnknown.result.recovery?.commentState, "unknown");
+  const commentUnknownRev = commentUnknown.result.recovery!.checkpointRevision;
 
   const skipThenFailClose = await withScriptedJiraRest(
     [openIssue924, openIssue924, { status: 400, body: { errorMessages: ["Transition blocked"] } }],
@@ -3483,7 +3484,7 @@ test("review hardening: revision-checked dismiss, completion hold, Jira missing-
           jiraTransitionId: "41",
           jiraTargetStatus: "Done",
           recoveryAction: "skip-comment",
-          recoveryRevision: commentUnknown.result.recovery!.checkpointRevision,
+          recoveryRevision: commentUnknownRev,
         },
         tasks,
         registry,

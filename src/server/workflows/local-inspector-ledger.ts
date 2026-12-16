@@ -1,3 +1,5 @@
+import { INSPECTOR_REPLACEMENT_LIMIT, readStep, transportWake, type FollowUp } from "./local-inspector-recovery.ts";
+import type { ProviderFailure } from "../llm/provider-failure.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { PersonaWorkloadRequest } from "@shared/repository-access.ts";
@@ -19,10 +21,12 @@ interface Ownership {
   snapshot: string;
   deadline: number;
   workLimit: number;
+  recovery?: { total: number; bytes: number; tokenBound: number };
   authorize(): boolean;
 }
 
 const checkpointBytes = 32 << 20;
+type Recovery = FollowUp | { kind: "login" } | { kind: "transport"; error: ProviderFailure };
 
 interface Operation {
   version: number;
@@ -60,7 +64,9 @@ export function assertInspectorDispatch(db: DatabaseSync, request: PersonaWorklo
   const unit = request.inspectorUnit;
   if (!unit) return;
   const row = readOperation(db, request.attemptId);
-  if (!owns(row, unit.generation, unit.operation, request.artifact.digest, request.deadline) ||
+  const step = db.prepare("SELECT step_deadline FROM workflow_inspector_recovery WHERE attempt_id=?").get(request.attemptId);
+  if (!row || !owns(row, unit.generation, unit.operation, request.artifact.digest, row.deadline) ||
+      request.deadline !== (step?.step_deadline ?? row.deadline) || request.deadline > row.deadline || request.deadline <= Date.now() ||
       row.state !== "running" || row.active_unit !== unit.unitId || row.active_call !== request.workloadId)
     throw new Error("Stale Inspector unit");
 }
@@ -84,14 +90,60 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
     if (!row) throw new ReviewGap("ownership");
     return row;
   }
+  function retry(db: DatabaseSync, row: Operation, code: string, request: Recovery | { kind: "interrupted" }) {
+    const { active_call: call, active_unit: unit } = row;
+    if (!call || !unit) throw new ReviewGap("ownership");
+    const { kind } = request;
+    let wake: number | undefined;
+    if (kind === "transport" || kind === "interrupted") {
+      // Both paths spend the same persisted allowance. Refuse before
+      // settling the call, releasing ownership or recording a wake.
+      const prior = Number(db.prepare(`SELECT count(*) AS n FROM workflow_inspector_retries
+        WHERE attempt_id=? AND unit_id=? AND kind IN ('transport','interrupted')`).get(attempt, unit)?.n);
+      if (prior >= INSPECTOR_REPLACEMENT_LIMIT) return false;
+      if (kind === "transport") {
+        wake = transportWake(request.error, prior, Date.now(), row.deadline);
+        if (wake === undefined) return false;
+      }
+    }
+    store.finishLlmCall(call, "failed", 0, code);
+    const step = "gaps" in request ? request : undefined;
+    const body = step ? JSON.stringify(step) : null;
+    const bytes = Buffer.byteLength(body ?? "") + 256;
+    if (bytes > 65536 || !db.prepare(`UPDATE workflow_inspector_operations SET active_call=NULL,active_unit=NULL,
+        retries=retries+1,stored_bytes=stored_bytes+? WHERE attempt_id=? AND active_call=? AND stored_bytes+?<=?`)
+      .run(bytes, attempt, call, bytes, checkpointBytes).changes) throw new ReviewGap("quota", unit);
+    db.prepare(`INSERT INTO workflow_inspector_retries(attempt_id,unit_id,call_id,kind,instruction_json,digest)
+      VALUES(?,?,?,?,?,?)`).run(attempt, unit, call, kind, body, sha256(body ?? ""));
+    db.prepare(`UPDATE workflow_inspector_recovery SET wake=?,login_retry=max(login_retry,?),
+      pending=max(pending,?) WHERE attempt_id=?`).run(wake ?? null, Number(kind === "login"),
+      step ? Math.max(1, step.gaps.length) : 0, attempt);
+    return true;
+  }
   const initial = store.transact(db => {
     if (!owner.authorize()) throw new ReviewGap("authorization");
     db.prepare(`INSERT OR IGNORE INTO workflow_inspector_operations
       (attempt_id,version,identity,manifest_root,snapshot_digest,generation,deadline,work_limit,state)
       VALUES(?,1,?,?,?,0,?,?,'running')`).run(attempt, identity, root, snapshot, owner.deadline, workLimit);
+    if (owner.recovery) {
+      const { total, bytes, tokenBound } = owner.recovery;
+      db.prepare(`INSERT OR IGNORE INTO workflow_inspector_recovery(attempt_id,started_at,total,bytes,token_bound)
+        VALUES(?,?,?,?,?)`).run(attempt, Date.now(), total, bytes, tokenBound);
+    }
     const row = operation();
     if (row.version !== 1 || row.identity !== identity || row.snapshot_digest !== snapshot || row.manifest_root !== root || row.work_limit !== workLimit ||
-        row.active_call || row.state === "incomplete") throw new ReviewGap("unreconciled", row.active_unit ?? undefined);
+        row.state === "incomplete") throw new ReviewGap("unreconciled", row.active_unit ?? undefined);
+    if (Date.now() >= row.deadline) throw new ReviewGap("deadline");
+    if (row.active_call) {
+      // Called only after the supervisor has confirmed all pending cancellations.
+      // A return without a sealed receipt is paid but cannot be reused.
+      const call = row.active_call;
+      const workload = db.prepare("SELECT state,error_code FROM workflow_repository_workloads WHERE id=?").get(call);
+      if (!owner.recovery || !row.active_unit || (workload && (workload.state !== "failed" ||
+          workload.error_code !== "workload_interrupted"))) throw new ReviewGap("unreconciled", row.active_unit ?? undefined);
+      if (!retry(db, row, "workload_interrupted", { kind: "interrupted" })) throw new ReviewGap("interrupted", row.active_unit);
+    }
+    db.prepare("UPDATE workflow_inspector_recovery SET wake=NULL WHERE attempt_id=?").run(attempt);
     db.prepare("UPDATE workflow_inspector_operations SET generation=generation+1 WHERE attempt_id=?").run(attempt);
     return operation();
   });
@@ -156,15 +208,54 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
   }
   return {
     generation, deadline, current, lookup, save,
-    claim(unit: string, insert: (id: string, number: number) => void) {
+    step: (unit: string) => store.transact(db => readStep(db, attempt, unit)),
+    progress(reviewed: number, synthesis: number, pending: number) {
+      store.transact(db => {
+        current();
+        db.prepare(`UPDATE workflow_inspector_recovery SET reviewed=max(reviewed,?),synthesis=max(synthesis,?),pending=?
+          WHERE attempt_id=?`).run(reviewed, synthesis, pending, attempt);
+      });
+    },
+    claim(unit: string, insert: (id: string, number: number) => void, stepDeadline = deadline) {
       return store.transact(db => {
         const row = current();
         if (row.active_call || row.calls >= workLimit || row.state !== "running") throw new ReviewGap("work_limit", unit);
         const id = randomUUID();
         db.prepare("UPDATE workflow_inspector_operations SET active_call=?,active_unit=?,calls=calls+1 WHERE attempt_id=?")
           .run(id, unit, attempt);
+        db.prepare("UPDATE workflow_inspector_recovery SET step_deadline=? WHERE attempt_id=?").run(stepDeadline, attempt);
         insert(id, row.calls + 1);
         return { id, number: row.calls + 1 };
+      });
+    },
+    recover(call: string, gap: ReviewGap, request: Recovery) {
+      return store.transact(db => {
+        const row = current();
+        if (row.active_call !== call || !row.active_unit || row.state !== "running") throw new ReviewGap("ownership");
+        const workload = db.prepare("SELECT state FROM workflow_repository_workloads WHERE id=?").get(call);
+        if (workload && workload.state !== "failed") throw new ReviewGap("unreconciled", row.active_unit);
+        if (request.kind === "login" && (db.prepare("SELECT login_retry FROM workflow_inspector_recovery WHERE attempt_id=?").get(attempt)?.login_retry ||
+            db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call))) return false;
+        return retry(db, row, gap.code, request);
+      });
+    },
+    interrupt(call: string, gap: ReviewGap, errorCode: string, transport?: ProviderFailure) {
+      // Losing the grant forbids dispatch and publication. The owner must still
+      // settle a recorded refusal in the supervisor's failure transaction.
+      return store.transact(db => {
+        const row = operation();
+        if (row.generation !== generation || row.active_call !== call || row.state !== "running")
+          throw new ReviewGap("ownership");
+        const workload = db.prepare("SELECT state,error_code FROM workflow_repository_workloads WHERE id=? AND attempt_id=?")
+          .get(call, attempt);
+        if (workload?.state !== "failed" || workload.error_code === "workload_interrupted") {
+          store.finishLlmCall(call, "interrupted", 0, "inspector_authorization_lost");
+          return "interrupted";
+        }
+        if (transport && retry(db, row, gap.code, { kind: "transport", error: transport })) return "waiting";
+        store.finishLlmCall(call, "failed", 0, errorCode);
+        recordGap(db, gap, call);
+        return "stopped";
       });
     },
     failed(call: string, gap: ReviewGap, errorCode: string, retry: boolean) {

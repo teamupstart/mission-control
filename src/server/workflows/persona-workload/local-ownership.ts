@@ -134,7 +134,7 @@ export class LocalRepositoryWorkloadOwnership {
       return { verdict: result.result.kind === expected ? result.result.verdict : null, ...accounting };
     }
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };
-    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure);
+    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure, result.resetAt);
     if (result.capabilityReason) throw new RepositoryCapabilityError(result.capabilityReason);
     throw new Error(result.diagnostic ?? result.code);
   }

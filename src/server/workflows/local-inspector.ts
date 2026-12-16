@@ -1,4 +1,6 @@
 import { InspectorVerdictSchema, DEFAULT_LOCAL_INSPECTOR_SEVERITY, type LocalInspectorFinding } from "@shared/inspector-review.ts";
+import { INSPECTOR_RECOVERY_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { checkBlockedReason, effectiveWorkflowCommandTimeoutMs, emptyWorkflowCommandView, type WorkflowCheckOutcome } from "@shared/workflow.ts";
 import { resolveMaxDiffBytes } from "../inspector/review-core.ts";
@@ -11,12 +13,29 @@ import { FULL_SHA, resolveCapturedCommit } from "./commit-id.ts";
 import { reviewChangedPaths, type ReviewComparison } from "./review-comparison.ts";
 import type { CheckResult, RunCheckInput } from "./checks.ts";
 
-export interface LocalInspectorInput {
-  serial?: (input: import("./local-inspector-serial.ts").SerialReviewInput) =>
-    ReturnType<typeof import("./local-inspector-serial.ts").runSerialInspector>;
+interface InspectorGrants {
   preview: boolean;
   enabled: boolean;
   localReview: boolean;
+}
+
+export function liveInspectorGrants(automatic: boolean, { enabled, localReview }: Pick<InspectorGrants, "enabled" | "localReview">): InspectorGrants {
+  const preview = featureEnabled(LOCAL_INSPECTOR_FLAG_ID) && (!automatic || featureEnabled(INSPECTOR_RECOVERY_FLAG_ID));
+  return { preview, enabled, localReview };
+}
+
+// Shared by Command admission, serial dispatch and publication, and manual
+// recovery. Captured consent and the execution allowance are separate checks.
+export function localInspectorDenial(grants: InspectorGrants, policy: RunCheckInput["policy"], cwd: string | null, repoRoot: string | null) {
+  if (!grants.preview || !grants.enabled || !grants.localReview)
+    return "Local Inspector permission lost. Restore both previews and Local review, then retry. Merge remains on hold.";
+  return checkBlockedReason(policy, cwd, repoRoot);
+}
+
+export interface LocalInspectorInput extends InspectorGrants {
+  serial?: (input: import("./local-inspector-serial.ts").SerialReviewInput) =>
+    ReturnType<typeof import("./local-inspector-serial.ts").runSerialInspector>;
+  automatic?: boolean;
   captured: boolean | undefined;
   hasArtifact: () => boolean;
   compare: () => Promise<ReviewComparison>;
@@ -114,20 +133,25 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
       output: "", truncatedBytes: 0, artifacts: [], timeoutMs: null, note,
       localInspector: { ...provenance, status: "skipped", findingCount: 0 } },
   });
-  const block = (reason: string, findingCount = 0): CheckResult => ({
-    kind: "action_required", reason,
+  const block = (reason: string, findingCount = 0, condition: "permission" | "allowance" | "snapshot" = "snapshot"): CheckResult => ({
+    kind: "action_required", reason, ...(local?.automatic && { inspectorCondition: condition }),
     localInspector: { ...provenance, status: "blocked", findingCount },
   });
 
   if (!local) return block("Local Inspector repository review runtime is unavailable.");
-  if (!local.preview) return skip("Local Inspector skipped because its preview is off.");
-  if (!local.enabled) return skip("Local Inspector skipped because Inspector is off.");
-  if (!(local.captured ?? local.localReview)) return skip("Local Inspector skipped because local review was off for this submission.");
-  const denied = checkBlockedReason(input.policy, input.cwd, input.repoRoot);
-  if (denied) return block(`Local Inspector requires permission to read the submitted worktree. ${denied}`);
+  if (local.automatic) {
+    if (!local.captured) return block("Local Inspector consent is missing from this submission. Merge remains on hold.", 0, "permission");
+  } else {
+    if (!local.preview) return skip("Local Inspector skipped because its preview is off.");
+    if (!local.enabled) return skip("Local Inspector skipped because Inspector is off.");
+    if (!(local.captured ?? local.localReview)) return skip("Local Inspector skipped because local review was off for this submission.");
+  }
+  const denied = local.automatic ? localInspectorDenial(local, input.policy, input.cwd, input.repoRoot)
+    : checkBlockedReason(input.policy, input.cwd, input.repoRoot);
+  if (denied) return block(`Local Inspector requires permission to read the submitted worktree. ${denied}`, 0, "permission");
 
   const reservation = input.reserveRun?.();
-  let reviewReturned = false;
+  let keepReservation = false;
   try {
     const { findings: previous, incomplete } = local.previous();
     if (reservation && !reservation.granted) {
@@ -136,7 +160,7 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
       if (!local.serial && command.onBudgetExhausted === "skip" && !knownBlockers && !incomplete) return skip(`${note} Review skipped.`, "budget_spent");
       const blockers = knownBlockers ? " Earlier blocking findings remain unresolved." : "";
       const unfinished = incomplete ? " An earlier review could not be completed." : "";
-      return block(`${note}${blockers}${unfinished} Raise the allowance in Library > Commands and retry.`, previous.length);
+      return block(`${note}${blockers}${unfinished} Raise the allowance in Library > Commands and retry.`, previous.length, "allowance");
     }
     if (!input.repoRoot) return block("Local Inspector could not locate the submitted repository.");
     const comparison = await local.compare();
@@ -155,10 +179,30 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
     if (local.serial) {
       const result = await local.serial({ goal: local.goal, previous, comparison, publicationTree: provenance.publicationTree,
         threshold, timeoutMs });
+      if (result.kind === "inspector_wait_persisted") {
+        keepReservation = true;
+        return result;
+      }
+      if (result.kind === "incomplete" && local.automatic) {
+        const repair = result.reason === "authorization" ? "Restore both previews, Inspector, Local review and Commands permission, then retry."
+          : result.reason === "token_exhausted" ? "Check provider quota and submit again."
+          : result.reason === "authentication" ? "Refresh the configured provider login and submit again."
+          : "Check the missing evidence and submit a fresh snapshot.";
+        const reason = result.reason === "evidence_exhausted" ? "Two follow-up checks could not verify the disputed evidence"
+          : result.reason === "unclarified" ? "Local Inspector could not identify a verifiable check for the missing evidence"
+          : result.reason === "search_exhausted" ? "Two follow-up checks could not verify the requested symbol search"
+          : result.reason === "consumer_exhausted" ? "Two follow-up checks could not verify the affected callers"
+          : result.reason === "unsplittable" ? "The smallest review input still exceeds the provider limit"
+          : result.reason === "unreconciled" ? "The previous call or its evidence could not be reconciled"
+          : result.reason === "deadline" ? "The review deadline elapsed"
+          : "Local Inspector could not verify the review (" + result.reason.replaceAll("_", " ") + ")";
+        return block(`${reason}. Merge remains on hold. ${repair} Gap ${result.gapIds[0]?.slice(0, 12)}.`,
+          0, result.reason === "authorization" ? "permission" : "snapshot");
+      }
       if (result.kind === "incomplete")
         return block(`Local Inspector review incomplete (${result.reason}). Gap ${result.gapIds.join(", ")}.` +
           (result.repair ? " " + result.repair : ""));
-      reviewReturned = true;
+      keepReservation = true;
       review = result;
     } else {
       const diff = await submittedDiff(input.repoRoot, comparison.mergeBase, comparison.head, await local.resolveModel?.());
@@ -169,7 +213,7 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
       const offDiffFindings = new Map(previous.filter(finding => prompted.has(finding.fingerprint) && !changedPaths.has(finding.path))
         .map(finding => [finding.fingerprint, finding.path]));
       const raw = await local.review(prompt, timeoutMs, offDiffFindings);
-      reviewReturned = true;
+      keepReservation = true;
       const verdict = InspectorVerdictSchema.parse(JSON.parse(raw));
       const plan = planLocalReview({
         verdict, changedPaths, previous, prompted,
@@ -194,11 +238,12 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
         : "Local Inspector found no unresolved issues.",
     } };
   } catch (error) {
+    if (local.automatic) return block("Local Inspector could not verify this snapshot. Check repository access and provider setup, then submit fresh evidence. Merge remains on hold.");
     return block(`Local Inspector could not complete repository review. ${scrubSecrets(error instanceof Error ? error.message : "Retry after checking repository access and provider setup.").slice(0, 1000)}`);
   } finally {
     // A review that threw may still have returned from its provider: a repository adapter
     // rejection (malformed verdict, no verified query, audit failure) arrives here as a throw.
     // The store keeps that claim, because the workload recorded the return durably.
-    if (!reviewReturned && reservation?.granted) reservation.release?.();
+    if (!keepReservation && reservation?.granted) reservation.release?.();
   }
 }

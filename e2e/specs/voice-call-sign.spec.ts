@@ -8,7 +8,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openNamesAndRoutingSection } from "../fixtures/voice-settings.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 import { AUTO_CALL_SIGN_DICTIONARY } from "../../src/shared/voice-call-signs.ts";
@@ -154,7 +154,7 @@ test("a call sign is chosen with a heard-as preview that warns without blocking,
   }, { timeout: 60_000 }).toBe("idle");
   expect(session.task?.callSign).toBe("Alice");
 
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   const row = roster.getByRole("row").filter({ has: page.getByRole("cell", { name: "Alice", exact: true }) });
   await expect(row).toHaveCount(1);
@@ -217,7 +217,7 @@ test("a warned call sign is dispatched as typed: the task keeps it and the roste
   }, { timeout: 60_000 }).toBe("idle");
   expect(session.task?.callSign).toBe("Will");
 
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   const row = roster.getByRole("row").filter({ has: page.getByRole("cell", { name: "Will", exact: true }) });
   await expect(row).toHaveCount(1);
@@ -284,7 +284,7 @@ test("a task saved with Echo before the reservation keeps it through a restart, 
   expect((await api<Task[]>(daemon, "/api/tasks")).find((t) => t.id === task.id)?.callSign).toBe("Echo");
 
   // Settings > Voice says what happened and offers the choice; the roster does not list it as Echo.
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   await expect(roster.getByRole("cell", { name: "Agent Shepherd", exact: true }).first()).toBeVisible();
   await expect(roster.getByRole("cell", { name: "Echo", exact: true })).toHaveCount(0);
@@ -326,7 +326,7 @@ test("a New call sign whose answer is lost follows the live task, and the button
   });
   await daemon.restart();
   await page.reload();
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const notice = page.getByRole("region", { name: "Agents holding a practice name" });
   await expect(notice).toContainText("“Lost answer” was named Echo");
   await expect(notice).toContainText("“No answer” was named Nova");
@@ -381,7 +381,7 @@ test("a shelved task's call sign survives a restart, reads back in the editor, a
   await expect(page.locator("main.board")).toBeVisible();
 
   // The built-in resident's row shows the roster has loaded, so the absence is not just early.
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   await expect(roster.getByRole("cell", { name: "Agent Shepherd", exact: true }).first()).toBeVisible();
   await expect(roster.getByRole("cell", { name: "Marlowe", exact: true })).toHaveCount(0);

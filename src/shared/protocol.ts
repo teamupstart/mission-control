@@ -7949,6 +7949,7 @@ const WorkflowContextSnapshotFields = z.object({
   evidence: z.object({
     coderabbit: CodeRabbitConfigSnapshotSchema.optional(),
     localInspectorEnabled: z.boolean().optional(),
+    localInspectorPolicy: z.literal("automatic-v1").optional(),
     headSha: z.string().max(100).nullable(),
     headOid: CommitOidSchema.nullable().optional(),
     contentTreeOid: CommitOidSchema.nullable().optional().default(null),

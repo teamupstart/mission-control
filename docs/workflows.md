@@ -3947,7 +3947,7 @@ prompt directs the Inspector to read the repository brief and applicable standar
 checkout, skip optional guidance confirmed absent, and review the changes against the workflow
 goal. Before accepting a verdict, the stage requires a successful repository query that returns
 at least one item.
-If the patch exceeds the model's byte limit, Local Inspector requests the same comparison
+By default, if the patch exceeds the model's byte limit, Local Inspector requests the same comparison
 once more with zero unchanged context lines. It checks every allowed path and the aggregate
 byte limit again, retaining additions, deletions and hunk positions. A patch that still exceeds
 the limit blocks before provider review. The repository query and verdict gates still apply.
@@ -3969,12 +3969,33 @@ still running. A restart after the provider returned still spends the execution.
 allowance runs out with blocking findings still open or a review result that could not be
 processed, the stage pauses for operator action even when its exhaustion policy is **Skip**.
 
-Submission capture records whether local review is enabled. When the preview, Inspector or
+Submission capture records whether local review is enabled. Under the original policy, when the preview, Inspector or
 local review is off, the stage skips with a note. An enabled stage blocks for operator action
 if the repository lacks Commands permission, the submitted worktree is unavailable, the
 provider fails, the diff is oversized, or findings cannot be retained. When the provider refuses
 the login the review copied, the stage reads the login again and retries the review once before
 it asks you to sign in; see [provider sign-in](repository-review-workloads.md#provider-sign-in).
+
+### Automatic Local Inspector recovery
+
+Turn on **Automatic Local Inspector recovery** under **Settings > Feature flags** in
+addition to the permissions above. New submissions pin the `automatic-v1` policy.
+Earlier submissions keep their policy across restart. If the change fits in one
+request, the review can finish in one call when the first response provides enough
+verified evidence. Gaps can require follow-up calls even for small changes.
+Larger changes use serial calls and a final cross-file review. The Command timeout
+applies to each workload. The first response spends one execution for the
+entire operation. Extra calls can increase elapsed time and provider cost.
+
+**Runs** shows reviewed units, synthesis steps, open gaps, retries, the next
+attempt, elapsed time, input estimates and known spend. A wait releases both
+scheduler slots. The daemon rechecks the frozen evidence and continues on the
+same attempt after interruption. Ordinary gaps need no operator decision.
+Only verified blocking findings request a repair. Incomplete coverage blocks
+even with **Skip** selected. Turning off either preview, Inspector or Local review,
+or withdrawing Commands permission, keeps the merge on hold. Restore access
+before retrying. If no repository snapshot was captured or the automatic
+allowance expired, submit fresh evidence. See [recovery limits](repository-review-workloads.md#automatic-recovery-limits).
 
 ### Local review replaces the GitHub round
 

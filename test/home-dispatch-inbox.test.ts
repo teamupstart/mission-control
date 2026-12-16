@@ -168,33 +168,6 @@ test("needsYouOrder sorts waiting then blocked, each oldest first, by age and ne
   assert.deepEqual(shared.needsYouOrder([item("b", "waiting", 5), item("a", "waiting", 5)]), ["a", "b"], "a tie is stable");
 });
 
-test("workflowStages draws the strip from the state and the run", () => {
-  const run = (status: "running" | "blocked" | "completed") => ({ status, blockedReason: status === "blocked" ? "round_limit" : null });
-  assert.deepEqual(shared.workflowStages({ state: "queued" }), { start: "pending", work: "pending", review: "pending", pr: "pending", merge: "pending" });
-  assert.deepEqual(shared.workflowStages({ state: "running" }), { start: "done", work: "running", review: "pending", pr: "pending", merge: "pending" });
-  assert.equal(shared.workflowStages({ state: "waiting" }).work, "blocked");
-  assert.deepEqual(shared.workflowStages({ state: "running", run: run("running") }), { start: "done", work: "done", review: "running", pr: "pending", merge: "pending" });
-  assert.equal(shared.workflowStages({ state: "blocked", run: run("blocked") }).review, "blocked");
-  // A wait that clears by itself carries no blocked reason, so the strip shows the review still going.
-  const selfClearing = { status: "waiting_for_action" as const, blockedReason: null };
-  assert.equal(shared.workflowStages({ state: "running", run: selfClearing }).review, "running");
-  assert.equal(shared.workflowStages({ state: "blocked", run: { ...selfClearing, blockedReason: "needs_operator" } }).review, "blocked");
-  const ready = shared.workflowStages({ state: "ready", run: run("completed"), pr: { number: 3, url: "u", checks: "passing" } });
-  assert.deepEqual(ready, { start: "done", work: "done", review: "done", pr: "done", merge: "pending" });
-  assert.equal(shared.workflowStages({ state: "failed" }).work, "blocked");
-  // A task that failed after its review passed and its pull request opened still shows how far it got.
-  assert.deepEqual(
-    shared.workflowStages({ state: "failed", run: { status: "completed" }, pr: { number: 7, url: "u", checks: null } }),
-    { start: "done", work: "blocked", review: "done", pr: "done", merge: "pending" },
-  );
-  // A finished task whose after-work run ended badly does not show its review as still running.
-  const ended = (status: "failed" | "cancelled" | "completed") => shared.workflowStages({ state: "ready", run: { status } }).review;
-  assert.equal(ended("failed"), "blocked");
-  assert.equal(ended("cancelled"), "pending");
-  assert.equal(ended("completed"), "done");
-  assert.equal(shared.workflowStages({ state: "running", run: { status: "running" } }).review, "running", "an active run is still running");
-});
-
 test("residentLoopLabel builds the 7.24 lines and sortResidents puts needs-you first", () => {
   const now = 1_000_000;
   const base = { name: "Janitor", builtIn: true, repos: 2, needsYou: false, iteration: 3, nextWakeAt: null, pauseReason: null, contextPercent: 41.6, costUsd: 0.4 };
@@ -560,6 +533,7 @@ test("an open run carries its stages and the one it is on; a finished run carrie
   const run = () => inboxFor(h).then((inbox) => inbox.items.find((i) => i.taskId === "t-stages")!.run!);
   const open = await run();
   assert.deepEqual(open.stages?.map((stage) => stage.tone), ["passed", "passed", "failed"]);
+  assert.ok(open.stages?.every((stage) => (stage.members?.length ?? 0) > 0), "each stage forwards its members");
   assert.equal(open.stageIndex, 2, "the stage that asked for changes");
   fakeRuns = [summary("completed")];
   const done = await run();

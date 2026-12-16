@@ -33,8 +33,8 @@ function checkboxExample(decision: PlanDecision) {
   };
 }
 
-export function QuestionVoiceHint({ name, decision, mode }: {
-  name?: HintName; decision?: PlanDecision; mode: "named" | "unnamed" | "practice";
+export function QuestionVoiceHint({ name, decision, mode, directAnswers = false }: {
+  name?: HintName; decision?: PlanDecision; mode: "named" | "unnamed" | "practice"; directAnswers?: boolean;
 }) {
   const unnamed = mode !== "named";
   const address = name ?? "reply";
@@ -47,7 +47,9 @@ export function QuestionVoiceHint({ name, decision, mode }: {
   }
   if (!decision.options.length) return null;
   // Dictating into the focused field bypasses option matching.
-  const other = decision.allowOther && " Focus the Other field to dictate your answer.";
+  const other = decision.allowOther && (directAnswers
+    ? " Focus the answer field to dictate your answer."
+    : " Focus the Other field to dictate your answer.");
   if (mode === "practice" && decision.options.length > 1) return <CardVoiceFoot>Say {say("option B")}.{other}</CardVoiceFoot>;
   const multi = supportsMultiple(decision) && checkboxExample(decision);
   // A named list needs the explicit answer opener to reach the question instead of the agent.

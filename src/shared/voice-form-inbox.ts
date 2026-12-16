@@ -3,6 +3,7 @@ import type { PlanDecision, PlanDecisionAnswer, ReviewItem } from "./types.ts";
 import { sha256Hex } from "./file-comment-anchor.ts";
 import { canonicalJson } from "./shaping.ts";
 import { PLAN_APPROVAL_DECISION } from "./managed-plans.ts";
+import { mergeDecisionText, restoreRequestInputText } from "./request-input.ts";
 import type { VoiceFormField } from "./voice-form-fill.ts";
 
 export const STANDING_LABEL = "Approve all future bundles for this task";
@@ -40,21 +41,52 @@ const label = (text: string) => text.trim().slice(0, 200).trimEnd();
 
 export function inboxFields(review: ReviewItem, answer: string, answers: Record<string, {
   selected: string[]; other: string; note: string; chat?: boolean;
-}>): Projection[] {
-  if (!review.decisions?.length) return [{ id: "answer", type: "text", label: label(review.body || review.title), required: true, value: answer }];
+}>, directAnswers = false): Projection[] {
+  const decisions = restoreRequestInputText(review.kind, review.decisions ?? null, directAnswers);
+  if (!decisions?.length) return [{ id: "answer", type: "text", label: label(review.body || review.title), required: true, value: answer }];
   const fields: Projection[] = [];
-  for (const d of review.decisions) {
+  for (const d of decisions) {
     const current = answers[d.id];
     if (current?.chat) continue;
+    const allowsText = Boolean(d.allowOther);
     const options = d.options.map(o => ({ id: o.id, label: label(o.label) }));
-    const common = { id: decisionField(d), label: label(d.question), options, required: !d.allowOther };
+    const common = { id: decisionField(d), label: label(d.question), options, required: !allowsText };
     fields.push(d.multiSelect
       ? { ...common, type: "multi", maxSelected: options.length, value: current?.selected ?? [] }
       : { ...common, type: "enum", value: current?.selected[0] ?? null });
-    if (d.allowOther) fields.push({ id: decisionField(d, "other"), type: "text", required: false,
-      label: label("Other or context for " + d.question), value: current?.other ?? "" });
-    if (review.kind === "plan-decisions") fields.push({ id: decisionField(d, "note"), type: "text", required: false,
-      label: label("Note for " + d.question), value: current?.note ?? "" });
+    if (directAnswers) {
+      if (allowsText) {
+        fields.push({ id: decisionField(d, "other"), type: "text", required: false,
+          label: label("Answer or context for " + d.question), value: mergeDecisionText(current) });
+      }
+      continue;
+    }
+    if (allowsText) {
+      fields.push({ id: decisionField(d, "other"), type: "text", required: false,
+        label: label("Other for " + d.question), value: current?.other ?? "" });
+    }
+    if (review.kind === "plan-decisions") {
+      fields.push({ id: decisionField(d, "note"), type: "text", required: false,
+        label: label("Note for " + d.question), value: current?.note ?? "" });
+    }
   }
   return fields;
+}
+
+/**
+ * Inbox form readiness: every required field must be filled, and every non-required `choice.<id>`
+ * (which pairs with an `other.<id>` text answer) must have either a choice or nonblank text.
+ */
+export function inboxFieldsReady(fields: readonly VoiceFormField[]): boolean {
+  const byId = new Map(fields.map(field => [field.id, field]));
+  return fields.every(field => {
+    const filled = typeof field.value === "string" ? !!field.value.trim() : !!field.value?.length;
+    if (filled) return true;
+    if (field.required) return false;
+    if (field.id.startsWith("choice.")) {
+      const other = byId.get("other." + field.id.slice("choice.".length));
+      return typeof other?.value === "string" && !!other.value.trim();
+    }
+    return true;
+  });
 }

@@ -361,12 +361,14 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   }).toPass({ timeout: 10_000 });
   await expect(pane.getByRole("button", { name: "t Tasks" })).toBeVisible();
 
-  // Tasks: sections with counts, the slot meter, and the stage rail, coloured by state.
+  // Tasks: sections with counts, the slot meter, and one workflow line per task, coloured by state.
   await pane.getByRole("button", { name: "t Tasks" }).click();
   await expect(pane.getByText("Tasks", { exact: true })).toBeVisible();
   await expect(pane.getByText(/\d\/\d slots/)).toBeVisible();
   await expect(pane.getByText("RUNNING", { exact: false }).first()).toBeVisible();
-  await expect(pane.getByText(/start ✓ > work/)).toBeVisible();
+  // A task with no run says its state in words, and the fixed start > work > review strip is gone.
+  await expect(pane.getByText(/^running$|waiting to start/).first()).toBeVisible();
+  await expect(pane.getByText(/start .* > work/)).toHaveCount(0);
   await expect(pane.locator('[data-theme="running"], [data-theme="claude"]').first()).toBeVisible();
   await shot(page, "tasks");
 

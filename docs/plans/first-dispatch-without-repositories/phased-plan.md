@@ -127,7 +127,8 @@ Merge order: 1; 2; then 3, 4 and 5 in that order; 6 any time after 2; then 7.
 ## Cross-phase contracts
 
 - **Reference parser** (phase 1): `parseGitHubRepositoryReference(text)` in
-  `src/shared/github-repository.mjs`, returning `{ owner, name }` or `null`, browser-safe. Every
+  `src/shared/github-repository.mjs`, returning `{ owner, repo }` (the module's `GitHubRepositoryIdentity`, the shape
+  `parseGitHubRemoteUrl` returns) or `null`, browser-safe. Every
   later surface parses through it; none parses URLs itself.
 - **Flag** (phase 2): `REPOSITORY_CLONE_FLAG_ID = "repository-clone"`, label "Clone repositories
   from GitHub", stage `preview`, moved to `default-on` in phase 7, retired in phase 8. Every route

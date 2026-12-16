@@ -84,8 +84,8 @@ seeded default included. **Restore defaults** adds back only seeded directories 
 and leaves your own rows alone. Each row reports a missing, non-directory, unreadable, or unsafe
 path instead of silently omitting it. **Rescan now** waits for a fresh scan so a newly cloned
 repository appears immediately; Dispatch keeps offering the previous list until that scan lands. Every accepted change re-reads the machine, so the row follows the edit
-without a separate **Re-check**. While `MISSION_WORKSPACE_DIRS` is set, the editor names the
-override and keeps the saved list read-only. Indexing offers a checkout to pickers; it grants
+without a separate **Re-check**. While `MISSION_WORKSPACE_DIRS` is set, the editor names the override and says to add a directory to it,
+and keeps the saved list read-only. Indexing offers a checkout to pickers; it grants
 nothing, and Trust stays separate.
 
 An install that existed before [Trusted folders](configuration.md#trusted-folders) became the

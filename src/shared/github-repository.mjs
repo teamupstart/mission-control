@@ -52,15 +52,17 @@ const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9_])?$/;
 const NAME = /^[A-Za-z0-9._-]{1,100}$/;
 const GITHUB_HOSTS = new Set(["github.com", "www.github.com"]);
 
-/** `{ owner, name }` when both parts follow GitHub's rules, else null. */
-function repositoryReference(owner, rawName) {
-  const name = rawName.replace(/\.git$/i, "");
-  if (!OWNER.test(owner) || !NAME.test(name) || name === "." || name === "..") return null;
-  return { owner, name };
+/** `{ owner, repo }` when both parts follow GitHub's rules, else null. */
+function repositoryReference(owner, rawRepo) {
+  const repo = rawRepo.replace(/\.git$/i, "");
+  if (!OWNER.test(owner) || !NAME.test(repo) || repo === "." || repo === "..") return null;
+  return { owner, repo };
 }
 
 /**
- * The GitHub repository a person typed or pasted, as `{ owner, name }`, or null.
+ * The GitHub repository a person typed or pasted, as `{ owner, repo }`, or null: the same
+ * `GitHubRepositoryIdentity` `parseGitHubRemoteUrl` returns, so a typed reference and a
+ * configured remote compare without mapping one key onto another.
  *
  * The one parser every surface that takes a repository by name goes through: the Dispatch Repo
  * field's note now, and the clone service, the first-run card, the GitHub picker and

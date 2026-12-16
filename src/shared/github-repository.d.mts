@@ -24,14 +24,11 @@ export const REMOTE_CONFIG_ARGS: readonly string[];
 
 export function parseGitHubRemoteUrl(url: string): GitHubRepositoryIdentity | null;
 
-/** A GitHub repository named by a person: `owner/name`, a GitHub URL or a clone address. */
-export interface GitHubRepositoryReference {
-  owner: string;
-  name: string;
-}
-
-/** The GitHub repository `text` names, or null for anything else. See the module for the forms. */
-export function parseGitHubRepositoryReference(text: string): GitHubRepositoryReference | null;
+/**
+ * The GitHub repository `text` names (`owner/name`, a GitHub URL or a clone address), or null
+ * for anything else. See the module for the forms. The same shape `parseGitHubRemoteUrl` returns.
+ */
+export function parseGitHubRepositoryReference(text: string): GitHubRepositoryIdentity | null;
 
 export function parseRemoteConfig(stdout: string): CheckoutRemote[];
 

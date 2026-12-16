@@ -45,7 +45,7 @@ button, and any change to what Dispatch lists.
    URL keep only the first two path segments, so a copied `/tree/main/...` URL works; drop a
    trailing `.git` or `/`; refuse other hosts, any URL carrying credentials, a local path (leading
    `/`, `~` or `.`), and names outside GitHub's owner and repository character rules. Returns
-   `{ owner, name }` or `null`.
+   `{ owner, repo }` (`GitHubRepositoryIdentity`, as `parseGitHubRemoteUrl` returns) or `null`.
 2. **Repo empty note.** In `DispatchModal.tsx`, when the index answered with zero repositories (not
    loading, not unavailable), render one `dispatch-wait-note`-style line under the Repo field in
    both Guided and plain modes: "No repositories on this machine yet." with a link **Set up

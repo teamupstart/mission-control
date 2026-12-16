@@ -225,6 +225,41 @@ test.describe("on an install with no repositories", () => {
   });
 });
 
+/** An empty folder named by `MISSION_WORKSPACE_DIRS`, so the index is the environment's, not editable. */
+const ENV_EMPTY_CODE = join(realpathSync(tempDir("mc-e2e-first-run-env-")), "code");
+mkdirSync(ENV_EMPTY_CODE, { recursive: true });
+
+test.describe("on an install whose empty index is set by MISSION_WORKSPACE_DIRS", () => {
+  test.use({ daemonEnv: { MISSION_WORKSPACE_DIRS: ENV_EMPTY_CODE } });
+
+  test("both doors land on how to add a directory to the environment, not on a missing control", async ({
+    dashboard,
+  }) => {
+    const notice = dashboard.locator('[data-anchor="setup/repositories-add"]');
+    const expectEnvironmentNotice = async (): Promise<void> => {
+      await expect(dashboard).toHaveURL(/#\/settings\/setup$/);
+      const rail = dashboard.getByRole("navigation", { name: "Setup families" });
+      await expect(rail.getByRole("button", { name: /^Repositories(:|$)/ })).toHaveAttribute("aria-current", "true");
+      // The add control is not drawn for an environment-owned index.
+      await expect(dashboard.getByLabel("Directory to index")).toHaveCount(0);
+      await expect(notice).toContainText("Set by the environment.");
+      await expect(notice).toContainText("To index another directory, add it to MISSION_WORKSPACE_DIRS");
+      await expect(notice).toHaveClass(/settings-flash/);
+    };
+
+    const dialog = await openDispatch(dashboard);
+    await expect(dialog.getByText(EMPTY_NOTE)).toBeVisible();
+    await dialog.getByRole("button", { name: "Set up repositories" }).click();
+    await expect(dialog).toBeHidden();
+    await expectEnvironmentNotice();
+    await shoot(dashboard, "09-environment-index");
+
+    await dashboard.goto(`${new URL(dashboard.url()).origin}/#/fleet`);
+    await dashboard.getByRole("button", { name: "Set up repositories" }).click();
+    await expectEnvironmentNotice();
+  });
+});
+
 test.describe("the setup banner on an install with no repositories", () => {
   test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" }, setupReminder: true });
 

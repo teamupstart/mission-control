@@ -117,12 +117,15 @@ export function RepositoriesPanel({
         this list. Indexing offers a checkout; it grants nothing. Trust stays separate.
       </p>
 
+      {/* Carries the add control's anchor while the environment owns the index, because that
+          control is not drawn then: a door that asks to add a directory lands on how to. */}
       {environment && (
-        <div className="settings-warn">
+        <div className="settings-warn" data-anchor={SETUP_REPOSITORY_ANCHORS.add}>
           <strong>Set by the environment.</strong>{" "}
           This daemon was launched with <code>{view.environmentVariable}={view.environmentValue}</code>,
-          which takes precedence over anything saved here. Unset it and restart the daemon to
-          edit the saved list from this page.
+          which takes precedence over anything saved here. To index another directory, add it to{" "}
+          <code>{view.environmentVariable}</code> and restart the daemon, or unset it and restart
+          the daemon to edit the saved list from this page.
         </div>
       )}
 
@@ -185,7 +188,9 @@ export function RepositoriesPanel({
             value={path}
             placeholder="~/another-directory"
             aria-label="Directory to index"
-            data-anchor={SETUP_REPOSITORY_ANCHORS.add}
+            // Only once the index is known to be editable. Drawn while it loads too, and a jump
+            // landing then would flash a control the environment notice is about to replace.
+            data-anchor={editable ? SETUP_REPOSITORY_ANCHORS.add : undefined}
             disabled={!editable || writing}
             onChange={(event) => setPath(event.target.value)}
           />

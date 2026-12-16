@@ -176,7 +176,7 @@ test("configuredGitHubRepositories lists every GitHub remote once", async (t) =>
 
 test("parseGitHubRepositoryReference reads every form a person types or pastes", () => {
   const parse = shared.parseGitHubRepositoryReference;
-  const widgets = { owner: "acme", name: "widgets" };
+  const widgets = { owner: "acme", repo: "widgets" };
   for (const text of [
     "acme/widgets",
     "  acme/widgets  ",
@@ -205,13 +205,13 @@ test("parseGitHubRepositoryReference reads every form a person types or pastes",
     assert.deepEqual(parse(text), widgets, text);
   }
   // GitHub's own character rules, at their edges.
-  assert.deepEqual(parse("my-org/my.repo_name-2"), { owner: "my-org", name: "my.repo_name-2" });
-  assert.deepEqual(parse("acme/.github"), { owner: "acme", name: ".github" });
-  assert.deepEqual(parse("dbrown_acme/notes"), { owner: "dbrown_acme", name: "notes" });
-  assert.deepEqual(parse("a".repeat(39) + "/x"), { owner: "a".repeat(39), name: "x" });
-  assert.deepEqual(parse("a/" + "x".repeat(100)), { owner: "a", name: "x".repeat(100) });
+  assert.deepEqual(parse("my-org/my.repo_name-2"), { owner: "my-org", repo: "my.repo_name-2" });
+  assert.deepEqual(parse("acme/.github"), { owner: "acme", repo: ".github" });
+  assert.deepEqual(parse("dbrown_acme/notes"), { owner: "dbrown_acme", repo: "notes" });
+  assert.deepEqual(parse("a".repeat(39) + "/x"), { owner: "a".repeat(39), repo: "x" });
+  assert.deepEqual(parse("a/" + "x".repeat(100)), { owner: "a", repo: "x".repeat(100) });
   // As typed: GitHub resolves names without regard to case, so nothing is lowered here.
-  assert.deepEqual(parse("Acme/Widgets"), { owner: "Acme", name: "Widgets" });
+  assert.deepEqual(parse("Acme/Widgets"), { owner: "Acme", repo: "Widgets" });
 });
 
 test("parseGitHubRepositoryReference refuses everything that is not a GitHub repository", () => {

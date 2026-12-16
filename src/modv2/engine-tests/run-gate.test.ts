@@ -382,3 +382,13 @@ test("a reply that turns down starting now keeps the backlog request", async ($,
   expect(answered(await call($, `${RUN} --shelve`))).toContain(RAN);
   expect(seen.commands).toEqual([`${RUN} --shelve`]);
 });
+
+test("declining a review in a start-now reply does not turn the start request down", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("add this to the mission control backlog: fix the flaky retry test"));
+  await turnEnds($, clock, "Which repository, and should it get a review?");
+  await $.prompt.submit(typed("Backend. Start it now without a review."));
+  expect(answered(await call($, RUN))).toContain(RAN);
+  expect(seen.commands).toEqual([RUN]);
+});

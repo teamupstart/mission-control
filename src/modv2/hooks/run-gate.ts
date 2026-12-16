@@ -33,13 +33,23 @@ const withdraws = (text: string): boolean => CALLS_OFF.test(text) || BARE_NO.tes
 
 /** Words that say the task should run now: "start it now", "right now", "immediately". */
 const NOW_WORDS = /\b(?:(?:start|run|launch|file|dispatch)\b[^.!?]*\bnow|right now|immediately|straight away)\b/i;
-/** A sentence that turns those words down: "no need to start it now", "don't start it yet", "not now". */
-const NOT_NOW = /\b(?:no need|need not|don'?t|do not|doesn'?t|not|never|without|no|later|wait|hold|yet|queued|queue)\b/i;
+/** Words ahead of the timing words in their clause that turn them down: "no need to start it now", "don't start it now". */
+const REFUSES_BEFORE = /\b(?:no need|need not|don'?t|do not|doesn'?t|not|never|no|wait|hold|later)\b/i;
+/** Words in the timing clause that put it off: "start it later", "not yet". */
+const PUTS_OFF = /\b(?:later|yet)\b/i;
 /** A reply that asks outright to leave the backlog: "not the backlog", "instead of the backlog". */
 const LEAVES_BACKLOG = /\b(?:instead of (?:the )?backlog|not (?:in )?the backlog|(?:don'?t|do not) (?:queue|save|shelve))\b/i;
-/** Whether a reply to a backlog question affirmatively asks to start now: a sentence with the words and no refusal in it. */
+/**
+ * Whether a reply to a backlog question affirmatively asks to start now. Each clause is read alone and a
+ * refusal counts only when it comes before the timing words, so "start it now without a review" asks and
+ * "no need to start it now" does not.
+ */
 const startsNowIn = (text: string): boolean =>
-  LEAVES_BACKLOG.test(text) || text.split(/[.!?]+(?=\s|$)|\n+/).some((sentence) => NOW_WORDS.test(sentence) && !NOT_NOW.test(sentence));
+  LEAVES_BACKLOG.test(text) ||
+  text.split(/[.!?;:,]+(?=\s|$)|\n+|\s+(?:and|but)\s+/).some((clause) => {
+    const found = NOW_WORDS.exec(clause);
+    return found !== null && !REFUSES_BEFORE.test(clause.slice(0, found.index)) && !PUTS_OFF.test(clause);
+  });
 
 /** Forgets everything: a new conversation starts closed. */
 export function resetRunGate(): void {

@@ -4721,7 +4721,9 @@ Every hold that ends without a message now says so in Recently heard, with the r
   dictation wait), even when its return under a new owner is the first change the daemon sees. A name
   that comes back under its own owner ends that absence, so a later absence is timed afresh. A new
   name that sounds like a bound one (Steven beside Steve) is a rebound too: the router prefers an exact
-  name, so it could take an address that reached the bound agent by sound. Before
+  name, so it could take an address that reached the bound agent by sound. None of this applies in a
+  connected Push-to-talk conversation: its holds go to the conversation, which binds a spoken switch to
+  the roster at onset and says “I couldn’t switch.” when the call sign moved. Before
   this, any roster change withdrew a hold's grant, and the listener discarded the words already
   said: 14 of 16 such losses on one Mac between December 11 and 16, 2026 fell within 2.5 seconds of
   a session starting, a task completing or a workflow ending.

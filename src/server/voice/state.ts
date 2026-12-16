@@ -873,8 +873,11 @@ export class VoiceStateStore {
     // Against the anchor, a name may only reach agents it reached before; against the step just before,
     // likewise: a shared name narrowing to A and then switching to B reaches someone it did not a moment
     // ago, though both were in the anchor.
+    // A connected Push-to-talk conversation is not routed by name: its hold goes to the conversation,
+    // which binds a spoken switch command at onset and says aloud when it cannot switch.
+    const conversing = target?.mode === "push-to-talk";
     const previousBinding = this.previousBinding ?? last?.binding;
-    const rebound = anchor !== undefined && ((anchor !== binding && rosterRebound(anchor, binding)) ||
+    const rebound = !conversing && anchor !== undefined && ((anchor !== binding && rosterRebound(anchor, binding)) ||
       (previousBinding !== undefined && previousBinding !== binding && rosterRebound(previousBinding, binding)));
     this.previousBinding = binding;
     if (outstanding) this.holdRoster = rebound || anchor === undefined ? binding : rosterWithNewNames(anchor, binding);

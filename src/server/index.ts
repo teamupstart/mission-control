@@ -817,6 +817,7 @@ const copilot = new CopilotSupervisor({
   residents,
   loop: residentLoop,
   hasOutstandingTurn: id => sdkSessions.hasOutstandingTurn(id),
+  requestStop: id => !sdkSessions.reopening(id) && sdkSessions.requestStop(id),
   runtimeStopped: async sessionId => {
     const owned = () => sdkSessions.handleFor(sessionId) || sdkSessions.reopening(sessionId);
     return !owned() && await runtimeDeparted({ sessionId, source: { runtime: "sdk" } }) && !owned();

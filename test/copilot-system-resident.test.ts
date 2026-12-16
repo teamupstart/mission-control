@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import type { CopilotSupervisorDeps } from "../src/server/copilot/supervisor.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
+import { deferred } from "./helpers/deferred.ts";
+import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 
 // Copilot as a system resident (Phase 2): the single-live-run guard, overrides on its shipped
 // defaults, and the supervisor that keeps it running. `ResidentManager.launch` runs against a real
@@ -101,7 +103,7 @@ function harness(mode: { current: DispatchMode } = { current: "start" }, availab
   return { registry, tasks, residents, mode };
 }
 
-type SupervisionOverrides = Partial<Pick<CopilotSupervisorDeps, "digestHash" | "stopSession" | "unavailable" | "runtimeStopped">>;
+type SupervisionOverrides = Partial<Pick<CopilotSupervisorDeps, "digestHash" | "stopSession" | "unavailable" | "runtimeStopped" | "requestStop">>;
 
 /** A supervisor on the test's clock, with timers the test fires by hand. */
 function supervise(h: ReturnType<typeof harness>, over: SupervisionOverrides = {}) {
@@ -118,6 +120,7 @@ function supervise(h: ReturnType<typeof harness>, over: SupervisionOverrides = {
     loop,
     hasOutstandingTurn: id => reserved.has(id),
     runtimeStopped: over.runtimeStopped ?? (async id => !stopping.has(id)),
+    requestStop: over.requestStop ?? (() => false),
     completeTask: async (taskId, outcome, closure) => {
       const task = closure
         ? await h.tasks.completeReplacedResident(taskId, outcome, closure.sessionId, closure, closure.onClosureCommitted)
@@ -1268,7 +1271,6 @@ for (const [managed, scenario] of [
   [false, "unchanged"], [true, "unchanged"],
   [false, "rebound"], [true, "rebound"],
   [false, "rebound before upgrade"], [true, "rebound before upgrade"],
-  [false, "rebound and swept"],
 ] as const) {
   test(`a fresh supervisor waits for committed ${managed ? "managed" : "legacy"} Copilot shutdown without repeating closure (task ${scenario})`, async t => {
     const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
@@ -1276,7 +1278,7 @@ for (const [managed, scenario] of [
     const { h, s, run, task, session } = await restoredTurn("upgraded");
     const rebind = scenario === "unchanged" ? null : rebindOnRemoval(h.registry, run.id, task);
     // Interrupt the daemon after the transaction and slot release, before the sweep settles.
-    const sweep = t.mock.method(h.tasks, "sweepMissionSessionClosures", async () => {});
+    t.mock.method(h.tasks, "sweepMissionSessionClosures", async () => {});
     s.stopping.add(session.id);
     h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
     await settle();
@@ -1290,13 +1292,6 @@ for (const [managed, scenario] of [
       assert.deepEqual(rebind.recorded, [session.id]);
       assert.equal(getDurableTask(task.id)?.sessionId, "sdk:late-rebind");
       assert.equal(getDurableTask(task.id)?.status, "running");
-    }
-    if (scenario === "rebound and swept") {
-      // The legacy sweep drops a closure it no longer owns without stopping the new owner.
-      h.registry.applyDiscovery([]);
-      sweep.mock.restore();
-      await h.tasks.sweepMissionSessionClosures();
-      assert.equal(getTaskSessionClosure(task.id), null);
     }
     await s.supervisor.stop();
     await h.residents.stop();
@@ -1335,13 +1330,112 @@ for (const [managed, scenario] of [
     // A later boot must not search past a newer run to an old, unswept record.
     await next.supervisor.stop();
     fresh.residents.endRun(liveRuns()[0]!.id);
-    assert.equal(recordedClosure(task.id), scenario === "rebound and swept" ? undefined : session.id);
+    assert.equal(recordedClosure(task.id), session.id);
     const probe = t.mock.fn(async () => false);
     const later = supervise(fresh, { runtimeStopped: probe });
     later.supervisor.start();
     await settle();
     assert.equal(probe.mock.callCount(), 0);
     assert.equal(liveRuns().length, 1);
+  });
+}
+
+async function sweptCopilotRebind(t: import("node:test").TestContext) {
+  const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+  const { sdkRuntimeClosed } = await import("../src/server/sdk/store.ts");
+  overrideFeatureFlag(t, "managed-session-completion", false);
+  const { h, s, run, task, session } = await restoredTurn("upgraded");
+  const rebind = rebindOnRemoval(h.registry, run.id, task);
+  s.stopping.add(session.id);
+  h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+  clock = Date.now();
+  await settle();
+  rebind.unsubscribe();
+  assert.deepEqual(rebind.recorded, [session.id]);
+  assert.deepEqual(s.closures, [session.id]);
+  h.registry.applyDiscovery([]);
+  await h.tasks.sweepMissionSessionClosures();
+  assert.equal(getTaskSessionClosure(task.id), null);
+  assert.deepEqual(liveRuns(), []);
+  await s.supervisor.stop();
+  await h.residents.stop();
+
+  const fresh = harness();
+  const sdk = new SdkSupervisor(fresh.registry, MISSION_TEST_MCP_DEPS);
+  const stops: string[] = [];
+  const rebound = getDurableTask(task.id)!;
+  assert.equal(rebound.sessionId, "sdk:late-rebind");
+  fresh.registry.upsertTask(rebound);
+  for (const id of [session.id, rebound.sessionId]) {
+    const closed = deferred();
+    sdk.adopt({
+      registration: { id, name: task.title, agent: task.agent, cwd: "/copilot", initialState: "idle" },
+      durable: { taskId: task.id, agentSessionId: id === session.id ? session.agentSessionId : "late-rebind",
+        model: task.model, effort: task.effort, turnInProgress: false },
+      handle: {
+        events: (async function* () {
+          await closed.promise;
+          yield { kind: "exited" as const, reason: "stopped", resumable: true };
+        })(),
+        runtimeClosed: closed.promise,
+        stop: async () => { stops.push(id); closed.resolve(); },
+        send: async () => "started", sendIfIdle: async () => "started", interrupt: async () => {}, answer: async () => {},
+        setPermissionMode: null, setEffort: null, setModel: null, clearContext: null,
+      },
+    });
+    t.after(() => closed.resolve());
+  }
+  const next = supervise(fresh, {
+    requestStop: id => sdk.requestStop(id),
+    runtimeStopped: async id => !sdk.handleFor(id) && sdkRuntimeClosed(id),
+  });
+  return { next, fresh, session, sdk, stops, rebound, task, sdkRuntimeClosed };
+}
+
+test("after the real legacy sweep drops a rebound closure, Copilot stops only the original SDK runtime", async t => {
+  const { next, fresh, session, sdk, stops, rebound, task, sdkRuntimeClosed } = await sweptCopilotRebind(t);
+  next.reserved.add(session.id);
+  next.supervisor.start();
+  await settle();
+  assert.deepEqual(stops, [], "an outstanding turn protects the original driver");
+  assert.deepEqual(liveRuns(), []);
+  next.reserved.clear();
+  await next.fire();
+  assert.deepEqual(stops, [session.id]);
+  assert.equal(sdk.handleFor(session.id), null);
+  assert.equal(sdkRuntimeClosed(session.id), true);
+  assert.deepEqual(liveRuns(), [], "the request still needs positive departure confirmation");
+  await next.fire();
+  assert.deepEqual(stops, [session.id]);
+  assert.equal(liveRuns().length, 1);
+  assert.equal(runs().length, 2);
+  assert.deepEqual(next.closures, []);
+  assert.equal(next.pending().length, 0);
+  assert.ok(sdk.handleFor(rebound.sessionId!));
+  assert.equal(fresh.registry.getSession(rebound.sessionId!)?.state, "idle");
+  assert.equal(getDurableTask(task.id)?.sessionId, rebound.sessionId);
+  assert.equal(getDurableTask(task.id)?.status, "running");
+});
+
+for (const protection of ["a new task owner", "later completed work"] as const) {
+  test(`after the real legacy sweep, ${protection} protects the previous SDK runtime`, async t => {
+    const { next, fresh, session, sdk, stops } = await sweptCopilotRebind(t);
+    if (protection === "a new task owner") {
+      const { mkTask } = await import("./helpers/session-fixture.ts");
+      fresh.registry.upsertTask(mkTask({ id: "new-owner", status: "running", sessionId: session.id }));
+    } else {
+      const { markWorkCycleActive, completeWorkCycle } = await import("../src/server/db.ts");
+      markWorkCycleActive(session.agentSessionId!, clock + 1);
+      completeWorkCycle(session.agentSessionId!, clock + 2, clock + 2);
+    }
+    next.supervisor.start();
+    await settle();
+    await next.fire();
+    assert.deepEqual(stops, []);
+    assert.ok(sdk.handleFor(session.id));
+    assert.deepEqual(next.closures, []);
+    assert.deepEqual(liveRuns(), []);
   });
 }
 
@@ -1973,6 +2067,27 @@ test("a later native completion cannot settle an active SDK generation after lau
 
   // Only generation zero can be the initial marker settled by native completion.
   db.prepare("UPDATE session_work_cycles SET generation = 0 WHERE logical_key = ?").run(sessionId);
+  assert.equal(repair(), 1);
+  assert.equal(episode().state, "ending");
+  assert.equal(repair(), 0);
+});
+
+test("a spoken hold on the native conversation alone protects a delivered Copilot episode", async () => {
+  const { db, taskId, sessionId, repair, episode, sdk } = await deliveredCopilot("native-spoken-hold");
+  const { markWorkCycleActive, completeWorkCycle, hasDeliveredSpokenHold } = await import("../src/server/db.ts");
+  const nativeId = "old-conversation";
+  markWorkCycleActive(nativeId, 3);
+  completeWorkCycle(nativeId, 5, 5);
+  const hold = db.prepare("UPDATE session_work_cycles SET spoken_hold = ? WHERE logical_key = ?");
+  hold.run(1, nativeId);
+  assert.equal(hasDeliveredSpokenHold(sessionId), false);
+  assert.equal(hasDeliveredSpokenHold(nativeId), true);
+  const before = { episode: episode(), sdk: sdk() };
+  assert.equal(repair(), 0);
+  assert.deepEqual(episode(), before.episode);
+  assert.deepEqual(sdk(), before.sdk);
+  assert.equal(getTaskSessionClosure(taskId), null);
+  hold.run(0, nativeId);
   assert.equal(repair(), 1);
   assert.equal(episode().state, "ending");
   assert.equal(repair(), 0);

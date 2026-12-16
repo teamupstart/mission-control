@@ -7,7 +7,14 @@ import {
 } from "@shared/residents.ts";
 import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import type { CopilotStatus } from "@shared/copilot.ts";
-import { getTask as getDurableTask } from "../db.ts";
+import {
+  getTask as getDurableTask, sessionWorkEpisodeFor, taskIdForSession,
+  taskSessionClosureForSession, workCyclesSettledBy,
+} from "../db.ts";
+import { activeWorkflowOwnsSession } from "../foreman/review-followup.ts";
+import { managedRestoreState } from "../managed-episodes.ts";
+import { getSdkSession } from "../sdk/store.ts";
+import { transferForSource, transferRetiredSource } from "../session-transfers/store.ts";
 import type { Registry } from "../registry.ts";
 import type { ResidentLoop } from "../residents/loop.ts";
 import type { ResidentManager } from "../residents/manager.ts";
@@ -18,6 +25,7 @@ import {
   liveSystemResidentRunId,
   residentMoveAttempt,
   residentProfileTasks,
+  residentRunForTask,
   residentRunIdentityByRequest,
   residentRunUsesProfileSettings,
 } from "../residents/store.ts";
@@ -62,7 +70,7 @@ type IdleAction =
   | { kind: "restart"; target: Predecessor; stale: boolean };
 
 export interface CopilotSupervisorDeps {
-  registry: Pick<Registry, "subscribe" | "getTask" | "getSession">;
+  registry: Pick<Registry, "subscribe" | "getTask" | "getSession" | "workflowRunSummaries">;
   residents: Pick<ResidentManager, "launch" | "resetState" | "endRun">;
   loop: Pick<ResidentLoop, "pause">;
   /** A replacement owes durable closure of its exact idle session alongside completion. */
@@ -71,6 +79,7 @@ export interface CopilotSupervisorDeps {
     closure?: { sessionId: string; persist(): void; publish(): void; onClosureCommitted(id: string): void },
   ): Promise<Task | null>;
   hasOutstandingTurn(sessionId: string): boolean;
+  requestStop(sessionId: string): boolean;
   runtimeStopped(sessionId: string): Promise<boolean>;
   /** Whether the `copilot` flag is on right now. */
   enabled(): boolean;
@@ -583,12 +592,38 @@ export class CopilotSupervisor {
     return last || "the state could not be reset";
   }
 
-  /** Task completion requests shutdown. The closure sweep owns the stop and all its retries. */
+  /**
+   * The legacy sweep drops a stop when its task moves. Only retry that stop for the
+   * original, now unassigned SDK runtime. Its launch task alone cannot prove ownership.
+   */
+  private retryDetachedStop(id: string): void {
+    const session = this.deps.registry.getSession(id);
+    if (session?.runtime !== "sdk" || !sessionIdle(session) || this.deps.hasOutstandingTurn(id)) return;
+    if (taskSessionClosureForSession(id) || managedRestoreState(id) || taskIdForSession(id)) return;
+    if (transferForSource(id) || transferRetiredSource(id)
+      || activeWorkflowOwnsSession(this.deps.registry.workflowRunSummaries().filter(run => run.sessionId === id))) return;
+    const sdk = getSdkSession(id);
+    if (!sdk?.taskId || sdk.turnInProgress || sdk.agentSessionId !== session.agentSessionId) return;
+    if (session.task && session.task.id !== sdk.taskId) return;
+    const task = getDurableTask(sdk.taskId);
+    if (task?.kind !== "resident" || !task.sessionId || task.sessionId === id) return;
+    const run = residentRunForTask(task.id)?.run;
+    if (!run || run.profileId !== this.profileId || run.endedAt === null
+      || readSystemResidentSupervision(this.profileId)?.closingSessionId !== id) return;
+    const episode = sessionWorkEpisodeFor(id);
+    if (episode && (episode.awaitingAgentRebind || episode.agentSessionId !== sdk.agentSessionId || episode.startedAt > run.endedAt
+      || (episode.promptedAt ?? 0) > run.endedAt)) return;
+    if (!workCyclesSettledBy(id, sdk.agentSessionId ?? id, run.endedAt)) return;
+    this.deps.requestStop(id);
+  }
+
+  /** A stop request is never proof of departure. Keep the launch gated until the runtime is gone. */
   private async awaitShutdown(sessionId: string): Promise<boolean> {
     const { attempts, intervalMs } = this.deps.shutdownWait ?? { attempts: 20, intervalMs: 500 };
     for (let attempt = 0; attempt < attempts; attempt++) {
       if (this.stopped || !this.deps.enabled()) return false;
       try {
+        this.retryDetachedStop(sessionId);
         if (await this.deps.runtimeStopped(sessionId)) return true;
       } catch (error) {
         console.warn("[copilot] could not verify SDK runtime departure:", error);

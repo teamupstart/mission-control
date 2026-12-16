@@ -132,6 +132,7 @@ test("agy-mcp-trust is refused with 404 while gemini-integration is off and runs
     "herdr-server": unused,
     "cmux-app": unused,
     "cmux-socket-control": unused,
+    "herdr-app-layout": unused,
   };
   const off = await startSetupService("agy-mcp-trust", fixtureStarters, () => false);
   assert.equal(off.status, 404);

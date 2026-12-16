@@ -171,7 +171,8 @@ test("a run that is not blocked lists no fixes, and its detail is never read", a
   const running = stoppedRun("quiet", h.repo, { block: false });
   const item = await itemOf(h, running.taskId);
   assert.equal(item.run?.fixes, undefined);
-  assert.equal(item.run?.runId, undefined);
+  // The id is always there so a client can open the run's board; only the fixes wait for a block.
+  assert.equal(item.run?.runId, running.runId);
 
   const cancelled = stoppedRun("quiet-cancelled", h.repo);
   assert.equal(workflows.cancel(cancelled.runId, "c-1").ok, true);

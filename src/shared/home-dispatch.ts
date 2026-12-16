@@ -498,10 +498,9 @@ export const HomeDispatchInboxItemSchema = z.object({
     }).optional(),
     reviewers: z.array(HomeDispatchReviewerSchema),
     /**
-     * The run's id and the fixes it offers, present only while headless mode is on and the run is
-     * blocked on the operator with something to run or to read. Optional and additive.
+     * The fixes the run offers, present only while headless mode is on and the run is blocked on
+     * the operator with something to run or to read. Optional and additive.
      */
-    runId: Text.optional(),
     fixes: z.array(HomeDispatchFixSchema).optional(),
   }).optional(),
   /**

@@ -2324,6 +2324,59 @@ The way back is deliberate: **Forget seen items** on that source clears its ledg
 next sweep files everything again. Removing a source clears it too, so re-adding one
 doesn't leave it permanently silent.
 
+### Close a source item when deleting a backlog task
+
+Turn on the **Close source item when deleting backlog tasks** preview flag (`backlog-delete-close-source`)
+in **Settings > Feature flags** to offer an optional upstream close/resolve step whenever you
+delete a single source-linked backlog task from the Backlog editor or Sitrep.
+
+- **Local-only by default.** The confirmation dialog identifies the local task, its configured
+  task source, the upstream destination, and the consequence. The option to close the upstream
+  item always starts unchecked, even if source-wide automatic completion write-back is enabled.
+  Deleting without checking that option deletes only the local backlog task and never contacts
+  the upstream tracker. Bulk delete in the Backlog column also stays local-only and leaves
+  linked source items open.
+- **Explicit one-time authorization.** Checking the option authorizes one close/resolve action
+  for that task only. The upstream item is closed or resolved, never deleted. Source-wide
+  automatic write-back settings neither silently opt a task in nor block an explicitly chosen
+  one-time close when the provider and credentials support it.
+- **Optional free-text reason.** Entering a reason posts it as a comment on the upstream item
+  without leaking internal Mission Control task IDs or local paths. Leaving the reason blank
+  closes or resolves the item without posting any comment. Completed operation records scrub
+  the free-text reason after deletion.
+- **Provider-native transitions and read-only sources.**
+  - **GitHub Issues** closes the issue first (as *Not planned* by default, or *Completed*), then
+    posts the optional comment. Already-closed issues preserve their existing upstream closure,
+    still post an operator-supplied reason once (with recoverable status if posting fails or its
+    outcome is unknown), and post no comment when the reason is left blank.
+  - **Jira** inspects the live issue status and available workflow transitions instead of
+    assuming every project has a universal `Done` transition. Already-closed issues keep their
+    current Jira status while still recording an operator-supplied reason comment when one is
+    entered. For Atlassian CLI (`acli`) sources
+    whose version does not enumerate transitions, Mission Control asks for the exact target
+    status rather than guessing. Read-only UpstartClaw Jira sources, removed sources, and
+    unsupported providers explain why upstream closure is unavailable while still allowing local
+    backlog deletion.
+- **Failure, unknown outcome, and retry safety.** If closing or commenting fails with a known
+  provider refusal, Mission Control keeps the local task in the backlog with a recoverable
+  status notice and holds it out of backlog autopilot. Reopening recovery lets you retry only
+  the failed step without duplicating an already-posted comment or repeating an
+  already-completed close, choose **Delete local task only**, or choose **Keep task** to
+  dismiss the recovery notice.
+  - **When the outcome is unknown** (the provider timed out or terminated without answering,
+    returning HTTP 504), Mission Control cannot confirm whether the upstream write landed.
+    Check the upstream item in GitHub or Jira first before retrying:
+    - If the write is already visible upstream, use the recovery action that skips repeating
+      it: **Delete local task only** when no remaining upstream step is needed, **Post reason &
+      delete** when the issue is already closed and only the comment remains, or **Close
+      without re-commenting** when the comment already landed and only the close or transition
+      remains.
+    - If the write did not happen upstream, click **Retry after checking** to run the pending
+      step, or **Keep task** to leave the task in your backlog.
+  Deduplication (`task_source_seen`) is recorded before deleting the local task so subsequent
+  sweeps do not re-import the deleted item, and repeat HTTP requests with the same
+  `operationKey` replay idempotently without contacting the provider again.
+
 ### Keeping imported backlog tasks updated
 
 Turn **Keep imported backlog tasks updated** on for a source to refresh the tasks it already

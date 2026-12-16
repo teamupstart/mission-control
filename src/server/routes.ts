@@ -26,7 +26,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -345,6 +345,7 @@ import {
   PromptedWrapupSchema,
   WrapupAskedSchema,
   PushTaskSchema,
+  DeleteTaskWithSourceCloseSchema,
   ProductIssueDashboardSubmitRequestSchema,
   ProductIssueConfirmRequestSchema,
   ProductIssuePreviewRequestSchema,
@@ -623,6 +624,13 @@ import { ensureGhDefaultRepository } from "./github/repository.ts";
 import { getTaskSourcesConfig, setTaskSourcesConfig, taskSourceById } from "./task-sources/config.ts";
 import { sourceRepositories, taskSourceKinds } from "./task-sources/index.ts";
 import { pushTask } from "./task-sources/push.ts";
+import {
+  deleteTaskWithSourceClose,
+  dismissTaskSourceCloseRecovery,
+  hasAnyTaskSourceCloseRecord,
+  hasPendingTaskSourceCloseRecovery,
+  inspectTaskSourceClose,
+} from "./task-sources/delete-close.ts";
 import { noteTaskSourceConfigChange, preflightOnce, sweepOnce, taskSourceStatuses } from "./task-sources/sweeper.ts";
 import type { TaskSourcesView } from "@shared/task-source.ts";
 import { getPipelinesConfig, setPipelinesConfig } from "./pipelines/config.ts";
@@ -1034,6 +1042,9 @@ const REVISION_ONLY_BODY_MAX_BYTES = 1024;
  * bounded reason. The multiplier admits JSON's six-byte unicode escape spelling and the
  * fixed allowance covers property names, punctuation, booleans, and whitespace.
  */
+const TASK_SOURCE_DELETE_CLOSE_BODY_MAX_BYTES =
+  (128 + 2000 + 120 + 120 + 256) * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
+
 const WORKFLOW_READINESS_RETRY_BODY_MAX_BYTES = 200 * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
 const WORKFLOW_READINESS_OVERRIDE_BODY_MAX_BYTES =
   (200 + WORKFLOW_LIMITS.readinessOverrideReason) * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024;
@@ -12388,6 +12399,106 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const r = await tasks.remove(c.req.param("id"));
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   });
+
+  /**
+   * Inspect provider-native close options and prior recoverable state before deleting a
+   * source-linked backlog task. Read-only, operator-only, behind the preview flag (while
+   * keeping existing pending recovery rows accessible even if the preview is later disabled).
+   */
+  const isOperatorSourceCloseCaller = (c: Context): boolean =>
+    sessionControlCallerRefusal(c) === null &&
+    (c.req.header("x-mission-operation-actor") ?? "").trim().toLowerCase() !== "foreman";
+
+  app.get("/api/tasks/:id/source-close", async (c) => {
+    const id = c.req.param("id");
+    if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
+      return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+    }
+    if (!isOperatorSourceCloseCaller(c)) {
+      return c.json({ error: "Only the operator can inspect external task-source closure." }, 403);
+    }
+    const task = tasks.get(id);
+    if (!task) return c.json({ error: "no such task" }, 404);
+    if (task.status !== "backlog") {
+      return c.json({ error: `task is ${task.status}, not in the backlog` }, 409);
+    }
+    if (!task.source) {
+      return c.json({ error: "this task is not linked to a task source" }, 409);
+    }
+    const localOnly = c.req.query("localOnly") === "1";
+    return c.json(await inspectTaskSourceClose(task, undefined, { localOnly }));
+  });
+
+  /**
+   * Operator-authorized one-time close/resolve of a linked task-source item followed by local
+   * backlog task deletion. Never deletes the upstream item; keeps the local task on failure
+   * or unknown network outcome with durable recovery status.
+   *
+   *   403 non-operator caller
+   *   404 preview flag off (without pending recovery), or no such task
+   *   409 task not in backlog, unlinked, unsupported/missing source, or close already running
+   *   502 upstream refused (retry-safe; local task preserved with recovery state)
+   *   504 upstream outcome unknown (local task preserved; check upstream before retrying)
+   */
+  app.post(
+    "/api/tasks/:id/delete-with-source-close",
+    async (c, next) => {
+      const id = c.req.param("id");
+      const flagOn = featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
+      if (!flagOn && !hasAnyTaskSourceCloseRecord(id)) {
+        return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+      }
+      if (!isOperatorSourceCloseCaller(c)) {
+        return c.json({ error: "Only the operator can close external task-source items." }, 403);
+      }
+      return next();
+    },
+    bodyLimit({
+      maxSize: TASK_SOURCE_DELETE_CLOSE_BODY_MAX_BYTES,
+      onError: (c) => c.json({ ok: false, error: "Source-close request is too large" }, 413),
+    }),
+    async (c) => {
+      const id = c.req.param("id");
+      const parsed = await parseBody(c, DeleteTaskWithSourceCloseSchema);
+      if (!parsed.ok) return parsed.res;
+      const r = await deleteTaskWithSourceClose(id, parsed.data, tasks, registry, undefined, {
+        requireExistingRecovery: !featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID),
+      });
+      if (r.ok) return c.json(r);
+      switch (r.kind) {
+        case "disabled":
+          return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+        case "not_found":
+          return c.json({ ok: false, error: r.error, recovery: r.recovery }, 404);
+        case "conflict":
+        case "unsupported":
+          return c.json({ ok: false, error: r.error, recovery: r.recovery }, 409);
+        case "upstream":
+          return c.json({ ok: false, error: r.error, recovery: r.recovery }, 502);
+        case "unknown-outcome":
+          return c.json({ ok: false, error: r.error, outcomeUnknown: true, recovery: r.recovery }, 504);
+      }
+    },
+  );
+
+  /** Clear an incomplete delete-close recovery status and keep the backlog task intact. */
+  app.delete(
+    "/api/tasks/:id/source-close",
+    async (c) => {
+      const id = c.req.param("id");
+      if (!featureEnabled(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID) && !hasPendingTaskSourceCloseRecovery(id)) {
+        return disabledFeatureResponse(c, BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID)!;
+      }
+      if (!isOperatorSourceCloseCaller(c)) {
+        return c.json({ error: "Only the operator can dismiss source-close recovery." }, 403);
+      }
+      if (!tasks.get(id)) return c.json({ error: "no such task" }, 404);
+      const recoveryRevision = c.req.query("recoveryRevision")?.trim() || undefined;
+      const r = dismissTaskSourceCloseRecovery(id, registry, recoveryRevision);
+      if (!r.ok) return c.json({ ok: false, error: r.error, recovery: r.recovery ?? null }, 409);
+      return c.json(r);
+    },
+  );
 
   // --- Recurring Missions: schedule catalog, preview, and paginated history ---
   //

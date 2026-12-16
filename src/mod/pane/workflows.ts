@@ -3,7 +3,7 @@ import { viewBuilder } from "./builder.ts";
 import { addChrome, rowBudget } from "./chrome.ts";
 import { capped, drawRepoGroups, moreLine, partitionByRepo, repoTag, thisRepoName } from "./groups.ts";
 import { nameSpans } from "./names.ts";
-import { stageRail } from "./rail.ts";
+import { stageLines } from "./stages.ts";
 import { span, type PaneRole, type PaneSpan } from "./roles.ts";
 import { clip, formatAge, plain, wrap } from "./text.ts";
 import type { TabRenderer } from "./types.ts";
@@ -55,7 +55,7 @@ export const renderWorkflowsTab: TabRenderer = (_host, props) => {
       const blocked = run.blockedReason !== null || item.state === "blocked";
       const status: PaneSpan = span((other ? repoTag(item) + " · " : "") + plain(run.status), blocked ? "blocked" : "meta");
       b.row([span(plain(run.slug) + " v" + run.version, "workflow"), span("  "), ...nameSpans(item, cols - 30)], [status]);
-      b.text([span("  "), ...stageRail(item)]);
+      for (const line of stageLines(item, cols)) b.text(line);
       if (run.checks.length > 0) {
         const parts: PaneSpan[] = [span("  ")];
         run.checks.forEach((check, i) => {

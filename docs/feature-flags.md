@@ -18,7 +18,6 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`),
 [Managed session completion](#managed-session-completion) (`managed-session-completion`),
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) (`leftover-checkouts`),
-[Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state) (`lease-owned-slot-state`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
 [Resident model fallback](residents.md#model-fallback) (`resident-model-fallback`) and
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
@@ -43,8 +42,10 @@ The workflow flags [Live review for ensemble winners](ensembles.md#the-workflow-
 [Inspector review recovery](inspector-and-shipping.md#recover-an-exhausted-review-allowance) (`inspector-review-recovery`)
 are on by default. See [Inbox and workflow flags on by default](#inbox-and-workflow-flags-on-by-default).
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
-Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
-are always on.
+Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`.
+`lease-owned-slot-state` and `pooled-ignored-sweep` are retired. Saved choices for them are
+ignored and dropped on the next flag write. Native pools always use
+[lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state).
 
 **Local Inspector** (`local-inspector-opt-in`) exposes the pre-PR workflow stage, its Command
 tuning and the Local review setting in GitHub Inspector. It uses the repository workload
@@ -73,7 +74,13 @@ flag stops active filling in every window and leaves the draft available for man
 
 ## Push-to-talk conversations
 
-The `voice-conversation` preview starts off. It needs Voice addressing, Spoken inbox
+The `voice-conversation` preview starts off. Turn it on in **Settings > Feature flags**
+with **Push-to-talk conversations** or **Enable all feature flags**. Turning on **Alpha
+updates** also switches on **Enable all**. An individual Off choice takes precedence.
+Both “talk to Sidekick” and “Sidekick, let’s talk” use this preview. The 2.6.0 What's new
+card is eligible only while the preview is on. Dismissing it keeps it hidden.
+
+The preview needs Voice addressing, Spoken inbox
 announcements, playback, an available speaker and a connected Push-to-talk listener.
 While connected, holds bypass dictation and the send countdown. Turning off the preview
 or either prerequisite ends the call in every window. It leaves accepted work, drafts,
@@ -346,11 +353,16 @@ See [workflow retention safeguards](workflows.md#retention-history-exports-and-w
 
 ### Five previews on by default
 
-In December 2026 the operator moved five previews to `default-on`. Each keeps its flag and its
-switch under **Settings > Feature flags > Advanced**. An installation with no stored choice gets the
-feature on upgrade, with no restart; one that stored an off, including by turning a flag on and
-then off again, keeps it off until it is switched on there or Enable all's **Turn them on too**
-clears it. What an installation that never chose sees on upgrade:
+In December 2026 the operator moved five previews to `default-on`. The four flags below still
+have switches under **Settings > Feature flags > Advanced**. An installation with no stored
+choice gets those features on upgrade. A saved Off choice stays off until you switch it on or
+choose **Turn them on too** under Enable all.
+
+The other preview, [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state), is
+now always on for native slots. On a slot with no prepared-layer record, the next lease clears
+ignored output outside saved **Preserved dependency paths**, then runs setup and the dependency
+claim to record a fresh layer. [Recorded env copies](worktrees-and-checks.md#env-files) leave
+with the lease even when a saved path matches them.
 
 - **Managed session completion** (`managed-session-completion`) was opt-in, so Enable all and
   Alpha updates never turned it on. Running sessions enroll as the daemon next observes them, and
@@ -359,22 +371,6 @@ clears it. What an installation that never chose sees on upgrade:
   empty slot folders in Settings > Worktrees. Manual removal requires Preview and Execute. The
   list excludes folders in use by a process. [Automatic worktree cleanup](#automatic-worktree-cleanup)
   is a separate preview.
-- **Lease-owned slot state** (`lease-owned-slot-state`) replaces the sweep on native slots. An
-  installation that already ran it, through Enable all or Alpha updates, sees no change. On one that
-  did not, maintenance checks quarantined slots every `MISSION_WORKTREE_SWEEP_MS` (five minutes
-  by default). The first eligible pass rebuilds a slot with no active lease or domain owner,
-  discarding its dirty and unmerged files. For an observation quarantine, maintenance allows
-  30 minutes for recovery from the recorded start time. Older records without a timestamp skip
-  that delay. A manual lease, a volume mounted at or below the slot, or an unreadable mount
-  table blocks a rebuild. An occupied slot waits until the process leaves.
-  A task's slot waits for its completion archive unless the task was deleted. If the pool
-  cannot verify ownership of env copies, the slot waits for an operator. An idle slot with no
-  prepared-layer record yet, which is every existing slot on such an installation, deletes each
-  ignored entry outside its saved **Preserved dependency paths** at its next lease, including an
-  earlier dependency install, so setup and the dependency claim run again from nothing; turn the
-  flag off under Advanced before that lease to keep them. Saved Preserved dependency paths
-  survive an upgrade and a return, even when the path first appears during the lease. [Recorded env copies](worktrees-and-checks.md#env-files) leave with the
-  lease even when a saved rule matches them. See [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state).
 - **Resident names on cards** (`resident-card-names`) shows the two Display checkboxes. Both start
   unchecked; a style saved earlier shows again.
 - **Resident model fallback** (`resident-model-fallback`) applies every saved fallback, including
@@ -477,8 +473,12 @@ This exception does not change the rule for any other flag.
 ### Voice practice ships behind the voice flag alone
 
 The operator chose to ship [voice practice](voice.md#voice-practice) gated only by `voice`, with no
-preview flag of its own. It is a tour of voice and has nothing to show without it: it is listed,
-routable and startable exactly while `voice` is on, and its practice agents can always be stopped.
+preview flag of its own. Only an enabled `voice` lists the tour or allows practice agents to
+start. With Voice off, the practice card links each saved preference to its read-only control
+in **Settings > Voice**. This practice-only view offers explicit activation before editing.
+**Open Voice setup** in practice leads directly to **Settings > Setup >
+Voice**. The pane offers **Turn on Voice addressing** using the same flag as **Advanced**.
+Its model and microphone checks appear only after activation. Practice agents can always be stopped.
 This exception does not change the rule for any other feature.
 
 ### Voice is on by default
@@ -603,8 +603,6 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `inbox-file-previews` | default-on | Opens checkout links in questions and plans over the inbox. Off, links open the session’s Files tab. | [Attention inbox](attention-and-alerts.md) |
 | `inbox-launch-failures` | default-on | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start](attention-and-alerts.md#did-not-start) |
 | `session-scoped-skills` | default-on | The private per-session skill folder for Claude, Codex, Pi and Gemini sessions Mission Control launches or resumes: Claude's `--add-dir` on terminal launch and resume and `additionalDirectories` on SDK launch, relaunch and restore, with the one-time Claude folder-trust record for the folder root; Codex's `skills/extraRoots/set` call on SDK launch and restore, and its private `CODEX_HOME` on terminal launch and resume; Pi's `--skill` on terminal launch and resume and `additionalSkillPaths` on SDK launch; Antigravity's private `--gemini-dir` with a real `skills` folder; the required-skill gate's per-session answer; the removal of Mission Control's links from the global skills folders of every harness with per-session delivery, with the one-time attention-inbox notice; and the Settings > Skills switch that writes them back. Off, no folder is made, the global links are written as before, and launches and gates are unchanged; a running session keeps the folder it started with. Not gated: updating and sweeping folders that already exist | [Session-scoped skills](skills-and-settings.md#session-scoped-skills) |
-| `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
-| `lease-owned-slot-state` | default-on | Native pool slots keep only their prepared layer between leases: every other top-level ignored entry is deleted at return and before a reused slot's next lease, the prepared-layer record and its self-healing, the skipped legacy Go scan for checks, eligible Git-ignored `.env` files copied from the main checkout as lease output (see [Env files](worktrees-and-checks.md#env-files) for when a preserved slot file takes precedence), and **Rebuild layer** with each slot's layer in Settings > Worktrees; automatic rebuild and replacement of lease-free quarantined slots, quarantined slots left out of pool capacity, the archive hold for task slots and the pool rebuild notice; and proved check runs reporting their own result when hand-back fails. While on, it takes precedence over `pooled-ignored-sweep` for native slots. An opt-out restores the [legacy cleanup rules](worktrees-and-checks.md#ignored-file-sweep) and preserves saved layer records and rebuild history | [Lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state) |
 | `leftover-checkouts` | default-on | The Leftover checkouts group in Settings > Worktrees, `leftovers` in `GET /api/worktrees` and `GET /api/worktrees/leftovers`, the `removeLeftovers`, `pruneRegistrations` and `removeEmptyOrdinals` previews and their execution, a pool's **Remove N empty folders**, and Storage's link to the group. Listing reads only. Manual removal requires Preview and then Execute, which rechecks owners, occupancy and Git state. Off, the group, the pool control and the link are hidden, the route answers 404, and the server refuses manual previews and executions. The separate automatic cleanup preview is unchanged | [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) |
 | `managed-session-completion` | default-on | Enrolling new and observed sessions in managed work episodes, the Board's Session history with Resume and Complete, Complete in place of Kill for an enrolled session, recovery diffs and guarded checkout return for ended episodes. Off, no new episode is enrolled and Kill is offered as before; enrolled episodes and their return obligations are kept and still processed | [Managed session completion](#managed-session-completion) |
 | `automatic-worktree-cleanup` | preview | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the settings keys `worktrees.automaticCleanup.mode`, `.holdDays` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) |
@@ -620,7 +618,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `resident-card-names` | default-on | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |
 | `workflow-persona-model-fallback` | default-on | Continue a workflow Persona review on Codex after Claude account usage exhaustion, including eligible blocked submissions | [Workflows](workflows.md) |
 | `resident-model-fallback` | default-on | The fallback harness, model and effort in the resident profile editor, the launch-time move to the fallback when the primary harness is missing or signed out, and the mid-run move when the primary reports usage exhaustion. Off, a stored fallback is kept but ignored at launch and turn end; a run already on its fallback keeps its chip and still returns to its primary | [Residents](residents.md#model-fallback) |
-| `voice` | default-on | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, the Setup panel's Voice family, and [voice practice](voice.md#voice-practice) (`#/voice/practice`, its tour rows and its start route; its stop route stays open). A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
+| `voice` | default-on | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, the Setup panel's Voice checks, and [voice practice](voice.md#voice-practice) (the speaking steps, tour rows and start route, with setup guidance and the stop route always available). A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
 | `voice-local-holds` | default-on | The macOS desktop sends dedicated Push-to-talk edges to its native listener over stdin. The daemon checks the completed hold against its current capture grant. | [Voice addressing](voice.md#direct-push-to-talk) |
 | `voice-first-preview-hold` | default-on | The `firstPreviewVoicedMs` field of the Always-on listener directive, which makes the macOS listener hold a phrase's first live words, in the transcript overlay and a focused editor's dictation preview, until it holds 300 ms of voiced audio. Final decoding, routing, delivery, Push-to-talk and the overlay's expiry are unchanged. Turning it off or on is a live directive edit that keeps the open microphone | [Voice addressing](voice.md#first-preview-hold-preview) |
 | `voice-prefix-recovery` | default-on | Looking for a call sign in the first five words of a capture, the **Who is this for?** question for a near miss, and the recipient picker for a Push-to-talk hold with no name. Off, only the opening word can name the recipient | [Prefix recovery](voice.md#prefix-recovery-preview) |

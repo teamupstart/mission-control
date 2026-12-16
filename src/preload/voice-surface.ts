@@ -21,8 +21,10 @@ ipcRenderer.on("voice:focus-control", () => {
 
 window.addEventListener("DOMContentLoaded", () => {
   const root = document.getElementById("root")!;
+  // Both panels in the tray history take clicks. Only the transparent gaps pass them through.
+  const historyPanels = ".rh-pop,.held-pop";
   const layout = () => ipcRenderer.send("voice:layout", root.querySelector(".voice-standalone") ? root.getBoundingClientRect().height : 0,
-    !!root.querySelector(".rh-pop"));
+    !!root.querySelector(historyPanels));
   new ResizeObserver(layout).observe(root);
   new MutationObserver(layout).observe(root, { childList: true });
   let inside = false;
@@ -31,7 +33,7 @@ window.addEventListener("DOMContentLoaded", () => {
     inside = next;
     ipcRenderer.send("voice:pointer", inside);
   };
-  const hitTest = (x: number, y: number) => pointer(!!document.elementFromPoint(x, y)?.closest(".voice-card,.vc-switch,.rh-pop"));
+  const hitTest = (x: number, y: number) => pointer(!!document.elementFromPoint(x, y)?.closest(`.voice-card,.vc-switch,${historyPanels}`));
   ipcRenderer.on("voice:hit-test", (_event, x: number, y: number) => hitTest(x, y));
   document.addEventListener("mousemove", e => hitTest(e.clientX, e.clientY));
   document.addEventListener("mouseleave", () => pointer(false));

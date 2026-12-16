@@ -10,12 +10,13 @@ import {
   type ResidentProfileRevision,
   type ResidentRunSummary,
 } from "@shared/residents.ts";
-import type { Session } from "@shared/types.ts";
+import type { Session, SessionContextNotice } from "@shared/types.ts";
 import type { PersonaView } from "@shared/workflow.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { LibraryRailGroup, LibraryRailRow } from "../library/LibraryRail.tsx";
 import { ResidentProfileEditor } from "./ResidentProfileEditor.tsx";
 import { SystemResidentEditor } from "./SystemResidentEditor.tsx";
+import { ResidentContextNotice, sessionContextNotices } from "./ResidentContextNotice.tsx";
 import { residentMode } from "./ResidentModeChip.tsx";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 
@@ -248,6 +249,9 @@ export function ResidentsPage({
               <ResidentLoopStatusLine loop={run} session={sessions.find(session => session.task?.id === run.taskId)} />
               {/* Copilot's run is Mission Control's to restart: its loop controls would offer a Restart that is not the operator's. */}
               {!isSystemResident(selected) && <ResidentLoopControls mark={residentSessionMark(run, selected)} />}
+              {/* Why its last turn did not fit, and what to change, beside the status that says it is
+                  paused for it. Copilot's section draws its own, under its supervision line. */}
+              {!isSystemResident(selected) && <ResidentContextNotice notices={sessionContextNotices(sessions.find(session => session.task?.id === run.taskId))} />}
             </section>
           )}
           {skillSources ? <ResidentSkillSourcesPanel /> : mcpServers ? <ResidentMcpServersPanel /> : creating ? (
@@ -272,6 +276,7 @@ export function ResidentsPage({
               profile={shown}
               personas={personas}
               runs={runs.filter((run) => run.profileId === shown.id)}
+              contextNotices={liveSystemResidentNotices(shown.id, runs, sessions)}
               onDirtyChange={setDirty}
             />
           ) : shown ? (
@@ -308,4 +313,14 @@ export function ResidentsPage({
       </section>
     </main>
   );
+}
+
+/** The context notices on a system resident's live run's session, for its section's status. */
+function liveSystemResidentNotices(
+  profileId: string,
+  runs: readonly ResidentRunSummary[],
+  sessions: readonly Session[],
+): SessionContextNotice[] {
+  const live = runs.find((run) => run.profileId === profileId);
+  return live ? sessionContextNotices(sessions.find((session) => session.task?.id === live.taskId)) : [];
 }

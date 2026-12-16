@@ -1,8 +1,8 @@
 import { dirname, join } from "node:path";
 import { stateDir } from "../../shared/harness-runtime.mjs";
 import { askAloudPossible, focusLinePossible, resolveSpeechVoice, type VoiceSpeechCatalog } from "@shared/voice-speech.ts";
-import { boundedSpokenLine, speakerCallSign, SPEAKER_OVERLAY_FLAGS, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
-import { VoiceSpeechManager, type AnnouncementJob, type VoiceSynthesizer } from "./speech.ts";
+import { speakerCallSign, SPEAKER_OVERLAY_FLAGS, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { renderAnnouncement, VoiceSpeechManager, type AnnouncementJob, type VoiceSynthesizer } from "./speech.ts";
 import { CallHoldQueue, databaseCallHoldStore, memoryCallHoldStore, type CallHoldStore, type HeldLinePlayer } from "./call-holds.ts";
 import { VoiceConversationCoordinator, type ConversationPorts } from "./conversation.ts";
 import { listenerBlock } from "./conversation-listener.ts";
@@ -425,11 +425,11 @@ export class VoiceStateStore {
     if (!this.deps.config().speech.playback) return false;
     announcement.refreshPolicy?.();
     if (!announcement.valid(alreadyDelivered)) return false;
-    const text = boundedSpokenLine(announcement.render());
-    if (text === null) return false;
+    const line = renderAnnouncement(announcement, this.speechParts());
+    if (!line) return false;
     const name = this.speakerName(announcement);
     this.callHolds.hold({ speaker: announcement.speaker, name, voiceId: announcement.voice.id,
-      kind: announcement.kind, text });
+      kind: announcement.kind, text: line.text, ...(line.level && { level: line.level }) });
     return true;
   }
 
@@ -443,6 +443,9 @@ export class VoiceStateStore {
       if (this.deps.speakerMuted?.(line.speaker)) return `${line.name} is muted. Unmute it to play its replies.`;
       const reason = this.speakerUnavailable(line.voiceId);
       if (reason) return reason;
+      // A held line has only the version the operator saw, never a separate brief fallback.
+      const canPlayParts = () => this.deps.enabled(VOICE_ANSWER_LENGTH_FLAG) && this.speechParts();
+      if (line.level && !canPlayParts()) return "This reply needs Spoken answer length and a listener that plays long answers.";
       let ended = false;
       const job = this.speech.open("announcement", "", null, {
         eventKey: "held:" + line.id + ":" + randomUUID(), priority: "interactive", heldLineId: line.id,
@@ -450,8 +453,9 @@ export class VoiceStateStore {
         // Rechecked at every publication: a call, a source mute or the preview turning off stops it.
         valid: () => this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) &&
           this.deps.config().speech.playback && !this.callActive() && !this.deps.speakerMuted?.(line.speaker) &&
-          this.callHolds.has(line.id),
+          (!line.level || canPlayParts()) && this.callHolds.has(line.id),
         render: () => line.text,
+        budget: () => line.level ?? null,
         settled: outcome => {
           ended = true;
           done(outcome === "finished" ? "finished" : outcome === "failed" || outcome === "timed-out" ? "failed" : "stopped");
@@ -1091,6 +1095,9 @@ export class VoiceStateStore {
       shellMicrophone: registration?.microphone ?? null,
     });
     const capabilities: VoiceCapabilities = report ? knownVoiceCapabilities(report.capabilities) : {};
+    // A shell can report the permission without repeating it in the optional capability map.
+    // Keep the source of a blocking denial visible even when the listener has a grant.
+    if (registration?.microphone === "denied") capabilities.microphone = { available: false, reason: "denied" };
     // `listener` is the daemon's own reading and nobody else's: a shell's claim about it is
     // dropped, or a report could say a listener runs while `reasons` says none has said hello.
     // It is present for a live hello, or for a hello the daemon refused, which is how the state
@@ -1176,6 +1183,7 @@ export class VoiceStateStore {
         lastAudition: manager.lastAudition, catalog, model },
       modeVersion: { source: this.source, revision: this.modeRevision },
       reasons,
+      ...(captureHello && { listenerMicrophone: captureHello.microphone }),
       capabilities,
       configuredHotkey: config.hotkey,
       ...(trial && (now < trial.expiresAt

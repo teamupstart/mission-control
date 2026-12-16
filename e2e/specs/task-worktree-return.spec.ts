@@ -66,7 +66,7 @@ test("Complete closes the session and retains both owned worktrees and their loc
   for (const path of paths) writeFileSync(join(path, "remaining-local-work.md"), "Keep this work through completion.\n");
   await dashboard.locator(".console-detail").getByRole("button", { name: /^complete$/i }).click();
   const complete = dashboard.getByRole("dialog", { name: "Complete task and close session" });
-  await expect(complete).toContainText("eligible quarantined pool slots");
+  await expect(complete).toContainText("clean quarantined pool slots");
   await expect(complete).toContainText("Other task-owned worktrees follow retention.");
   await expect(complete).toContainText("The retention window starts when the last tracked session using the worktrees leaves.");
   await expect(complete).toContainText("Automatic cleanup requires clean worktrees with commits published to origin.");
@@ -124,7 +124,7 @@ test("Kill retains ignored local work and leaves manual cleanup available", asyn
   await dashboard.locator(".console-detail").getByRole("button", { name: /^kill$/i }).click();
   const kill = dashboard.getByRole("dialog", { name: "Kill session" });
   await expectContentClearsBorder(kill);
-  await expect(kill).toContainText("eligible quarantined pool slots");
+  await expect(kill).toContainText("clean quarantined pool slots");
   await capture(dashboard, "kill-retained-checkout");
   await kill.getByRole("button", { name: "Kill", exact: true }).click();
   await expect(kill).toBeHidden();
@@ -186,7 +186,7 @@ test("Shipping search opens Auto-complete tasks above YOLO, with CodeRabbit foll
 });
 
 for (const action of ["Complete", "Kill"] as const) {
-  test(`${action} removes an eligible quarantined task checkout after departure`, async ({ dashboard, daemon }) => {
+  test(`${action} hands back an eligible clean quarantined task checkout after departure`, async ({ dashboard, daemon }) => {
     test.setTimeout(180_000);
     const task = await dispatch(dashboard, daemon, `Quarantine a native slot before ${action}`);
     const path = task.worktreePath!;
@@ -196,20 +196,25 @@ for (const action of ["Complete", "Kill"] as const) {
         WHERE path = ? AND state = 'leased' AND active_lease_id = ?`)
         .run(Date.now(), path, task.worktreeLeaseId).changes).toBe(1);
     });
-    writeFileSync(join(path, "local-work.txt"), "local work in quarantine");
     await dashboard.locator(".console-detail").getByRole("button", { name: action.toLowerCase(), exact: true }).click();
     const dialog = dashboard.getByRole("dialog", { name: action === "Complete" ? "Complete task and close session" : "Kill session" });
     await expectContentClearsBorder(dialog);
-    await expect(dialog).toContainText("eligible quarantined pool slots and their local work are removed");
+    await expect(dialog).toContainText("can be removed or returned to the pool");
+    await expect(dialog).toContainText("Slots with local work stay in place.");
     await capture(dashboard, `quarantine-${action.toLowerCase()}`);
     await dialog.getByRole("button", { name: action === "Complete" ? "Complete & close" : "Kill", exact: true }).click();
     await expect(dialog).toBeHidden();
-    await expect.poll(() => slotState(daemon, path), { timeout: 90_000 }).toBeUndefined();
-    expect(existsSync(path)).toBe(false);
+    await expect.poll(() => taskFor(daemon, task.intent), { timeout: 90_000 }).toMatchObject({
+      status: action === "Complete" ? "done" : "failed", worktreePath: null, worktreeLeaseId: null,
+    });
+    await expect.poll(() => {
+      const state = slotState(daemon, path);
+      return state === "available" ? existsSync(path) : state === undefined && !existsSync(path);
+    }).toBe(true);
   });
 }
 
-test("Complete warns before removing a quarantined checkout identified only by release history", async ({ dashboard, daemon }) => {
+test("Complete retains a dirty quarantined checkout identified only by release history", async ({ dashboard, daemon }) => {
   test.setTimeout(180_000);
   const task = await dispatch(dashboard, daemon, "Complete a task whose quarantined checkout was released");
   const path = task.worktreePath!;
@@ -240,13 +245,14 @@ test("Complete warns before removing a quarantined checkout identified only by r
   await dashboard.locator(".console-detail").getByRole("button", { name: /^complete$/i }).click({ timeout: 20_000 });
   const dialog = dashboard.getByRole("dialog", { name: "Complete task and close session" });
   await expectContentClearsBorder(dialog);
-  await expect(dialog).toContainText("eligible quarantined pool slots and their local work are removed");
+  await expect(dialog).toContainText("Slots with local work stay in place.");
   await expect(dialog).not.toContainText("Other task-owned worktrees follow retention");
   expect(readFileSync(join(path, "local-work.txt"), "utf8")).toBe("local work after release");
-  await capture(dashboard, "complete-after-released-reference");
+  await capture(dashboard, "retained-dirty-released-checkout");
   await dialog.getByRole("button", { name: "Complete & close" }).click();
   await expect(dialog).toBeHidden();
   await expect.poll(() => taskFor(daemon, task.intent)).toMatchObject({ status: "done" });
-  await expect.poll(() => slotState(daemon, path), { timeout: 90_000 }).toBeUndefined();
-  expect(existsSync(path)).toBe(false);
+  await expect(row).toHaveCount(0);
+  expect(slotState(daemon, path)).toBe("quarantined");
+  expect(readFileSync(join(path, "local-work.txt"), "utf8")).toBe("local work after release");
 });

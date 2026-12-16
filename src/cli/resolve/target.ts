@@ -35,12 +35,15 @@ export interface TargetRule {
    * sessions of one task as one target. For a command that acts on a task, not a session.
    */
   tasks?: boolean;
+  /** Handle a missed explicit target, or return undefined to show the usual suggestion. */
+  onMiss?: (input: string) => Promise<TargetFailureCode | undefined>;
 }
 
 /** Exit codes the shared contract gives a target: refusal 1, usage 2, cancelled 130. */
+type TargetFailureCode = 1 | 2 | 130;
 export type Targeted =
   | { ok: true; row: SessionRow }
-  | { ok: false; code: 1 | 2 | 130 };
+  | { ok: false; code: TargetFailureCode };
 
 const lower = (value: string): string => value.trim().toLowerCase();
 
@@ -98,7 +101,7 @@ function onePerTask(rows: SessionRow[]): SessionRow[] {
 }
 
 /** Reads the sessions the daemon holds, ended ones included so a full id of one still resolves. */
-async function readRows(io: CliIo, tasks: boolean): Promise<{ ok: true; rows: SessionRow[] } | { ok: false; problem: string }> {
+export async function readTargetRows(io: CliIo, tasks: boolean): Promise<{ ok: true; rows: SessionRow[] } | { ok: false; problem: string }> {
   const reading = await readDaemon(io, tasks ? "/dispatch/sessions?all=1&tasks=1" : "/dispatch/sessions?all=1", TARGET_TIMEOUT_MS);
   if (!reading.ok) return { ok: false, problem: reading.problem };
   const list = SessionListSchema.safeParse(reading.body);
@@ -117,7 +120,7 @@ export async function resolveTarget(io: CliIo, rule: TargetRule, input: string |
     io.stderr(`mctl ${rule.command}: missing ${rule.argument}. Name a ${rule.noun ?? "session"} by call sign, name or id\nusage: ${rule.usage}\n`);
     return { ok: false, code: 2 };
   }
-  const read = await readRows(io, rule.tasks === true);
+  const read = await readTargetRows(io, rule.tasks === true);
   if (!read.ok) {
     io.stderr(`mctl ${rule.command}: ${read.problem}\n`);
     return { ok: false, code: 1 };
@@ -154,6 +157,10 @@ export async function resolveTarget(io: CliIo, rule: TargetRule, input: string |
   const named = collapse(rowsNamed(read.rows, input, rule.tasks === true));
   if (named.length === 1) return acceptOrRefuse(io, rule, named[0]!);
   if (named.length > 1) return ambiguous(io, rule, input, named, now);
+
+  const missCode = await rule.onMiss?.(input);
+  if (missCode !== undefined) return { ok: false, code: missCode };
+
   const close = nearest(input, eligible, (row) => [row.name, row.callSign ?? "", row.sessionName ?? "", rule.tasks === true ? (row.task ?? "") : ""].filter((n) => n !== ""));
   io.stderr(
     `mctl ${rule.command}: no ${rule.noun ?? "session"} is named ${input}.${close ? ` Did you mean ${close.name}?` : ""} Run \`mctl ls\` to see the sessions there are\nusage: ${rule.usage}\n`,

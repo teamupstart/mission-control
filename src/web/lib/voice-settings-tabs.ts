@@ -1,6 +1,52 @@
 import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { VOICE_CUSTOM_WORDS_FLAG } from "@shared/voice-custom-words.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
+
+/**
+ * The Names & routing tab shows one section at a time, chosen from its own row of section pills.
+ * Each section owns one distinct job, and every anchor drawn inside the tab lives in exactly one
+ * section so a deep link opens the section that holds its control in the same render.
+ *
+ * `flags` are the previews a section needs: a section whose previews are off is not offered.
+ */
+export const NAMES_AND_ROUTING_SECTIONS = [
+  {
+    id: "routing",
+    label: "Routing",
+    description: "How voice handles ambiguous sentences and spoken focus commands.",
+    anchors: ["voice/when-unsure", "voice/focus-bring-forward"],
+    flags: [],
+  },
+  {
+    id: "roster",
+    label: "Addressable names",
+    description: "Every resident and running session you can address by spoken name, and any sound-alike checks.",
+    anchors: ["voice/roster"],
+    flags: [],
+  },
+  {
+    id: "custom-words",
+    label: "Custom words",
+    description: "Words voice mishears and what it writes instead, applied to dictation, routed messages and the live preview.",
+    anchors: ["voice/custom-words"],
+    flags: [VOICE_CUSTOM_WORDS_FLAG],
+  },
+  {
+    id: "decision-model",
+    label: "Decision model",
+    description: "Optional fast model routing that settles unclear sentences before Mission Control asks or shows a chooser. Audio stays local.",
+    anchors: ["voice/faster-routing", "voice/decision-provider", "voice/key-openai", "voice/key-jev"],
+    flags: [],
+  },
+] as const satisfies readonly { id: string; label: string; description: string; anchors: readonly string[]; flags: readonly FeatureFlagId[] }[];
+
+export type NamesAndRoutingSectionId = (typeof NAMES_AND_ROUTING_SECTIONS)[number]["id"];
+
+/** The Names & routing section a deep link must show, or null when no section holds the anchor. */
+export function namesAndRoutingSectionForAnchor(anchor: string): NamesAndRoutingSectionId | null {
+  return NAMES_AND_ROUTING_SECTIONS.find((section) => (section.anchors as readonly string[]).includes(anchor))?.id ?? null;
+}
 
 /**
  * The Spoken replies tab shows one section at a time, chosen from its own row of section tabs.
@@ -16,7 +62,7 @@ export const SPOKEN_REPLIES_SECTIONS = [
     id: "playback",
     label: "Playback",
     description: "Whether replies are spoken, in which voice and how fast.",
-    anchors: ["voice/speech-speed", "voice/hold-during-calls"],
+    anchors: ["voice/speech-playback", "voice/speech-speed", "voice/hold-during-calls"],
     flags: [],
   },
   {
@@ -80,17 +126,8 @@ export const VOICE_SETTINGS_TABS = [
   {
     id: "routing",
     label: "Names & routing",
-    hint: "What happens when a sentence is unclear, and who can be addressed by name",
-    anchors: [
-      "voice/when-unsure",
-      "voice/focus-bring-forward",
-      "voice/faster-routing",
-      "voice/decision-provider",
-      "voice/key-openai",
-      "voice/key-jev",
-      "voice/roster",
-      "voice/custom-words",
-    ],
+    hint: "Unclear sentences, focus commands, who can be addressed by name, custom words, and the decision model",
+    anchors: NAMES_AND_ROUTING_SECTIONS.flatMap(section => [...section.anchors]),
   },
   {
     id: "replies",
@@ -107,7 +144,7 @@ export const VOICE_SETTINGS_TABS = [
   {
     id: "heard",
     label: "Recently heard",
-    hint: "What voice heard recently, who it matched, and what happened",
+    hint: "Held replies, what voice heard recently, who it matched, and what happened",
     anchors: ["voice/heard-log", "voice/heard"],
   },
 ] as const;

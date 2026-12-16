@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, test, type TestContext } from "node:test";
-import { LEASE_OWNED_SLOT_STATE_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { afterEach, test } from "node:test";
 import { openDb } from "../src/server/db.ts";
 import { run as runCommand, stubRun } from "../src/server/util/exec.ts";
 import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
@@ -17,7 +16,6 @@ import {
 import { poolRebuildNotice } from "../src/server/worktrees/operations.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { REBUILD_HISTORY_MS, neverProvisioned, rebuildOutlook, type WorktreeSlotRow } from "../src/server/worktrees/store.ts";
-import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 
 // Lease-owned slot state, phase 2: a lease-free slot whose state cannot be proved is removed and
@@ -28,10 +26,6 @@ const db = openDb();
 afterEach(() => {
   db.exec("DELETE FROM worktree_slots; DELETE FROM worktree_pools; DELETE FROM app_config WHERE key = 'worktrees';");
 });
-
-function on(t: TestContext, enabled = true): void {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, enabled);
-}
 
 function repository(prefix: string) {
   const { origin, clone } = mkOriginAndClone(prefix);
@@ -109,13 +103,37 @@ test("the card's outlook names what ends each quarantine: a rebuild, its task, o
   assert.equal(rebuildOutlook(slotRow({ lastReleasedOwnerKind: "task" }), true), "rebuild");
   assert.equal(rebuildOutlook(slotRow({ activeLeaseId: "x", activeOwnerKind: "manual", activeOwnerKey: "m" })), "operator");
   assert.equal(rebuildOutlook(slotRow({ activeLeaseId: "x", activeOwnerKind: "check", activeOwnerKey: "c" })), "rebuild");
+  assert.equal(rebuildOutlook(slotRow({}), false, true), "operator", "dirty work in a returned slot is held");
   assert.equal(neverProvisioned(slotRow({ lastReleasedLeaseId: null })), true);
   assert.equal(neverProvisioned(slotRow({})), false);
   assert.equal(neverProvisioned(slotRow({ lastReleasedLeaseId: null, activeLeaseId: "x", activeOwnerKind: "check" })), false);
 });
 
-test("a replacement whose setup fails stays one request owed: its slot is removed each pass, never rebuilt again", async (t) => {
-  on(t);
+test("maintenance holds dirty work written into a returned idle slot after acquisition quarantines it", async () => {
+  const repo = repository("self-heal-dirty-idle-");
+  const { manager } = harness(1);
+  const input = { repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "manual" as const, key: "operator" } };
+  const old = acquired(await manager.acquire(input));
+  assert.deepEqual(await manager.release(old), { outcome: "released" });
+  const unfinished = join(old.path, "unfinished.txt");
+  writeFileSync(unfinished, "keep this work\n");
+
+  const fresh = acquired(await manager.acquire(input));
+  assert.notEqual(fresh.slotId, old.slotId);
+  assert.deepEqual(await manager.release(fresh), { outcome: "released" });
+  assert.equal(manager.store.slot(old.slotId)?.quarantineReason, "available slot has dirty or untracked work");
+  await manager.reconcile();
+  await manager.rebuildQuarantined();
+  await manager.settleReplacements();
+
+  assert.equal(manager.store.slot(old.slotId)?.state, "quarantined");
+  assert.equal(manager.store.slot(fresh.slotId)?.state, "available");
+  assert.equal(readFileSync(unfinished, "utf8"), "keep this work\n");
+  assert.ok(gitIn(repo.clone, "worktree", "list", "--porcelain").includes(`worktree ${old.path}\n`));
+  assert.equal(manager.store.pool(old.poolId)?.replacementsOwed, 0);
+});
+
+test("a replacement whose setup fails stays one request owed: its slot is removed each pass, never rebuilt again", async () => {
   const repo = repository("self-heal-setup-fails-");
   const failSetup = { value: false };
   const setupRuns = { count: 0 };
@@ -162,8 +180,7 @@ test("a replacement whose setup fails stays one request owed: its slot is remove
   assert.equal(manager.store.pool(slot.poolId)?.replacementsOwed, 0);
 });
 
-test("a slot with another volume mounted in it is never rebuilt, nor any slot while the mount table is unreadable", async (t) => {
-  on(t);
+test("a slot with another volume mounted in it is never rebuilt, nor any slot while the mount table is unreadable", async () => {
   const repo = repository("self-heal-mounted-");
   const mounts = { value: [] as string[], unreadable: false };
   const { manager, clock } = harness(1, { mountPoints: async () => {
@@ -199,8 +216,7 @@ test("a slot with another volume mounted in it is never rebuilt, nor any slot wh
   await manager.settleReplacements();
 });
 
-test("a mount made while a rebuild waits for its slot lock still refuses the removal", async (t) => {
-  on(t);
+test("a mount made while a rebuild waits for its slot lock still refuses the removal", async () => {
   const repo = repository("self-heal-mounted-late-");
   const mounts = { value: ["/"], appearAt: null as string | null };
   // The mount appears during the removal's Git preflight, after the rebuild was chosen.
@@ -219,12 +235,10 @@ test("a mount made while a rebuild waits for its slot lock still refuses the rem
 });
 
 for (const category of ["state", "transition", null] as const) {
-  test(`a ${category ?? "legacy uncategorized"} quarantine is rebuilt with the flag on and replaced at the next ordinal`, async (t) => {
-    on(t);
+  test(`a clean ${category ?? "legacy uncategorized"} quarantine is rebuilt and replaced at the next ordinal`, async () => {
     const repo = repository(`self-heal-${category}-`);
     const { manager, clock } = harness(1);
     const slot = await quarantinedSlot(manager, repo, category, clock.now);
-    writeFileSync(join(slot.path, "README.md"), "dirty tracked work the rebuild discards\n");
 
     await manager.rebuildQuarantined();
 
@@ -246,8 +260,7 @@ for (const category of ["state", "transition", null] as const) {
   });
 }
 
-test("several rebuilds in one pool each get a replacement, even while one is being provisioned", async (t) => {
-  on(t);
+test("several rebuilds in one pool each get a replacement, even while one is being provisioned", async () => {
   const repo = repository("self-heal-several-");
   const { manager, clock } = harness(4);
   const first = await quarantinedSlot(manager, repo, "state", clock.now);
@@ -275,8 +288,7 @@ test("several rebuilds in one pool each get a replacement, even while one is bei
   assert.equal(manager.store.pool(first.poolId)?.replacementsOwed, 0);
 });
 
-test("a replacement that fails stays owed and is made on the next try", async (t) => {
-  on(t);
+test("a replacement that fails stays owed and is made on the next try", async () => {
   const repo = repository("self-heal-retry-");
   // A transient failure creating the replacement's worktree, such as a full disk.
   const failAdd = { value: false };
@@ -317,7 +329,6 @@ test("a replacement that fails stays owed and is made on the next try", async (t
 });
 
 test("a replacement whose repository cannot be identified stays owed", async (t) => {
-  on(t);
   const repo = repository("self-heal-identity-");
   const { manager, clock } = harness(2);
   const slot = await quarantinedSlot(manager, repo, "state", clock.now);
@@ -345,8 +356,7 @@ test("a replacement whose repository cannot be identified stays owed", async (t)
   assert.equal(manager.store.slots(slot.poolId)[0]?.state, "available");
 });
 
-test("a rebuild owes its replacement before it removes the slot, and a refusal pays it back", async (t) => {
-  on(t);
+test("a rebuild owes its replacement before it removes the slot, and a refusal pays it back", async () => {
   const repo = repository("self-heal-owe-first-");
   // Occupancy is read during the removal, after the debt and before the record: the point a
   // crash would interrupt. Whatever is owed then is what a restarted daemon would find.
@@ -380,8 +390,7 @@ test("a rebuild owes its replacement before it removes the slot, and a refusal p
   assert.equal(manager.store.slots(slot.poolId).filter((row) => row.state === "available").length, 1);
 });
 
-test("a replacement run that finds nothing owed ends, and a later debt is still paid", async (t) => {
-  on(t);
+test("a replacement run that finds nothing owed ends, and a later debt is still paid", async () => {
   const repo = repository("self-heal-nothing-owed-");
   const { manager, clock } = harness(2);
   const slot = await quarantinedSlot(manager, repo, "state", clock.now);
@@ -401,21 +410,7 @@ test("a replacement run that finds nothing owed ends, and a later debt is still 
   assert.equal(manager.store.slots(slot.poolId).filter((row) => row.state === "available").length, 1);
 });
 
-test("with the flag off, maintenance leaves every quarantine alone", async (t) => {
-  on(t, false);
-  const repo = repository("self-heal-off-");
-  const { manager, clock } = harness(1);
-  const slot = await quarantinedSlot(manager, repo, "state", clock.now);
-  await manager.rebuildQuarantined();
-  await manager.reconcile();
-  assert.equal(manager.store.slot(slot.id)?.state, "quarantined");
-  assert.ok(existsSync(slot.path));
-  assert.deepEqual(manager.store.pool(slot.poolId)?.recentRebuilds, []);
-  assert.match(manager.store.pool(slot.poolId)?.reconciliationError ?? "", /needs operator action/);
-});
-
-test("reconcile no longer asks a person about a quarantine the rebuild owns", async (t) => {
-  on(t);
+test("reconcile no longer asks a person about a quarantine the rebuild owns", async () => {
   const repo = repository("self-heal-reconcile-");
   const { manager, clock } = harness(1);
   const slot = await quarantinedSlot(manager, repo, "state", clock.now);
@@ -423,8 +418,7 @@ test("reconcile no longer asks a person about a quarantine the rebuild owns", as
   assert.equal(manager.store.pool(slot.poolId)?.reconciliationError, null);
 });
 
-test("an occupied slot waits for its process to leave, then is rebuilt", async (t) => {
-  on(t);
+test("an occupied slot waits for its process to leave, then is rebuilt", async () => {
   const repo = repository("self-heal-occupied-");
   const { manager, clock, occupied } = harness(1);
   const slot = await quarantinedSlot(manager, repo, "state", clock.now);
@@ -440,8 +434,7 @@ test("an occupied slot waits for its process to leave, then is rebuilt", async (
   await manager.settleReplacements();
 });
 
-test("an observation quarantine recovers on its own first, and is rebuilt only after 30 minutes", async (t) => {
-  on(t);
+test("an observation quarantine recovers on its own first, and is rebuilt only after 30 minutes", async () => {
   const repo = repository("self-heal-observation-");
   const { manager, clock } = harness(2);
 
@@ -451,14 +444,14 @@ test("an observation quarantine recovers on its own first, and is rebuilt only a
   await manager.rebuildQuarantined();
   assert.equal(manager.store.slot(transient.id)?.state, "available");
 
-  // Not recoverable: a dirty tracked file fails the recovery proof on every pass.
+  // Not recoverable: an attached but clean checkout fails the recovery proof on every pass.
   const lease = acquired(await manager.acquire({ repositoryPath: repo.clone, baseSha: repo.sha,
-    owner: { kind: "check", key: "dirty" } }));
-  writeFileSync(join(lease.path, "README.md"), "dirty\n");
+    owner: { kind: "check", key: "attached" } }));
+  gitIn(lease.path, "checkout", "-qb", "attached-idle-slot");
   const leased = manager.store.slot(lease.slotId)!;
   assert.ok(manager.store.quarantine(leased.id, "observation", "slot Git state is unknown", null, clock.now, leased.version));
   db.prepare(`UPDATE worktree_slots SET active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
-    last_released_lease_id = ?, last_released_owner_kind = 'check', last_released_owner_key = 'dirty' WHERE id = ?`)
+    last_released_lease_id = ?, last_released_owner_kind = 'check', last_released_owner_key = 'attached' WHERE id = ?`)
     .run(lease.leaseId, leased.id);
   clock.now += OBSERVATION_REBUILD_AFTER_MS - 1;
   await manager.reconcile();
@@ -472,26 +465,18 @@ test("an observation quarantine recovers on its own first, and is rebuilt only a
   await manager.settleReplacements();
 });
 
-test("capacity excludes quarantined slots with the flag on, and counts them with it off", async (t) => {
-  const setFlag = overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
+test("capacity and right-sizing exclude quarantined slots", async () => {
   const repo = repository("self-heal-capacity-");
   const { manager, clock } = harness(1);
   const slot = await quarantinedSlot(manager, repo, "state", clock.now);
   const request = { repositoryPath: repo.clone, baseSha: repo.sha };
 
-  assert.deepEqual(await manager.acquire({ ...request, owner: { kind: "manual", key: "off" } }),
-    { outcome: "notAcquired", reason: "native pool capacity 1 is exhausted" });
-  const status = await manager.status();
-  assert.equal(maintenanceCandidates(status, false).some((candidate) => candidate.rightSize), false);
-
-  setFlag(true);
-  const lease = acquired(await manager.acquire({ ...request, owner: { kind: "manual", key: "on" } }));
+  const lease = acquired(await manager.acquire({ ...request, owner: { kind: "manual", key: "next" } }));
   assert.notEqual(lease.slotId, slot.id);
   assert.equal(manager.store.slot(slot.id)?.state, "quarantined");
   // One counted slot in a pool of one: nothing is over capacity.
   const counted = await manager.status();
-  assert.equal(maintenanceCandidates(counted, true).some((candidate) => candidate.rightSize), false);
-  assert.equal(maintenanceCandidates(counted, false).some((candidate) => candidate.rightSize), true);
+  assert.equal(maintenanceCandidates(counted).some((candidate) => candidate.rightSize), false);
 });
 
 test("by default a new lease proceeds beside a quarantine and uses the replacement's capacity", async () => {
@@ -506,8 +491,7 @@ test("by default a new lease proceeds beside a quarantine and uses the replaceme
   assert.deepEqual(manager.store.slots(slot.poolId).map(({ id }) => id), [kept.slotId]);
 });
 
-test("a stale check lease on a quarantined slot is cleared by the rebuild; a referenced one is not", async (t) => {
-  on(t);
+test("a stale check lease on a quarantined slot is cleared by the rebuild; a referenced one is not", async () => {
   const repo = repository("self-heal-stale-");
   const referenced = new Set<string>();
   const { manager } = harness(1, { ownerReferenced: async (reference) => referenced.has(reference.leaseId) });
@@ -525,8 +509,7 @@ test("a stale check lease on a quarantined slot is cleared by the rebuild; a ref
   await manager.settleReplacements();
 });
 
-test("three rebuilds in a day raise the pool notice; older ones age out", async (t) => {
-  on(t);
+test("three rebuilds in a day raise the pool notice; older ones age out", async () => {
   const repo = repository("self-heal-notice-");
   const { manager, clock } = harness(1);
   const start = clock.now;

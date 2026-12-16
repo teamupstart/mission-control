@@ -2,6 +2,7 @@ import type { Locator, Page } from "@playwright/test";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 import type { OpenCardsReport } from "../../src/shared/voice-answers.ts";
+import { COPILOT_PROFILE_ID, startCopilot, waitForCopilotIdle } from "../fixtures/copilot.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect } from "../fixtures/test.ts";
@@ -25,8 +26,8 @@ const replyColumns = (daemon: DaemonHandle, requestId: string) => withDaemonDb(d
 });
 
 /** The operator turns the session received, as its conversation shows them. */
-async function delivered(daemon: DaemonHandle, session: Session): Promise<string[]> {
-  const transcript = await api<{ messages?: { role: string; text: string }[] }>(daemon, "/api/sessions/" + encodeURIComponent(session.id) + "/transcript");
+async function delivered(daemon: DaemonHandle, sessionId: string): Promise<string[]> {
+  const transcript = await api<{ messages?: { role: string; text: string }[] }>(daemon, "/api/sessions/" + encodeURIComponent(sessionId) + "/transcript");
   return (transcript.messages ?? []).filter(message => message.role === "user").map(message => message.text);
 }
 
@@ -74,7 +75,7 @@ test("Send reply reaches Finch's outbox naming the Reply and removes the row at 
     expect(followOn).toBeTruthy();
 
     // Finch receives the operator's message naming and restating the Reply, then the words.
-    await expect.poll(async () => (await delivered(daemon, session)).find(text => text.includes("Reply to your answer, filed")) ?? null,
+    await expect.poll(async () => (await delivered(daemon, session.id)).find(text => text.includes("Reply to your answer, filed")) ?? null,
       { timeout: 30_000 }).toMatch(/Reply to your answer, filed just now\.\n\nYour answer:\nThe probe passed\.\n\nYour operator's reply:\nRerun the spoken adapter probe on the release branch\./u);
 
     // Its answer is a fresh row, in scope as the Reply it answers was. "reply, ..." with that Reply
@@ -98,8 +99,36 @@ test("Send reply reaches Finch's outbox naming the Reply and removes the row at 
     expect((await spoken).ok()).toBe(true);
     await expect(fresh).toHaveCount(0);
     expect(replyColumns(daemon, followOn)).toMatchObject({ state: "handled", handled_by: "reply" });
-    await expect.poll(async () => (await delivered(daemon, session)).some(text => text.includes("ship the spoken adapter probe fix")), { timeout: 30_000 }).toBe(true);
+    await expect.poll(async () => (await delivered(daemon, session.id)).some(text => text.includes("ship the spoken adapter probe fix")), { timeout: 30_000 }).toBe(true);
   } finally { await speaker.exit(); }
+});
+
+test("a voice Reply from running Copilot can be answered from the Inbox", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120_000);
+  await enable(daemon);
+  const live = await startCopilot(daemon);
+  await waitForCopilotIdle(daemon, live.sessionId);
+
+  // Start with a filed voice Reply, as when the operator opens the Inbox after speaking to Copilot.
+  await setFlag(daemon, "voice-inbox-replies", false);
+  const requestId = "copilot-reply";
+  const now = Date.now();
+  withDaemonDb(daemon, db => db.prepare(`INSERT INTO voice_replies (request_id, session_id, task_id, speaker_key,
+      voice_id, author_name, author_resident_profile_id, channel, written_text, takeaway, state, staged_at, confirmed_at, filed_at)
+    VALUES (?, ?, ?, ?, 'supertonic-3/F1', 'Copilot', ?, 'voice', 'The probe passed.', 'The probe passed.', 'filed', ?, ?, ?)`)
+    .run(requestId, live.sessionId, live.taskId, `resident:${COPILOT_PROFILE_ID}`, COPILOT_PROFILE_ID, now, now, now));
+  await setFlag(daemon, "voice-inbox-replies", true);
+
+  const card = await openReply(page, requestId);
+  const box = card.getByRole("textbox", { name: /^Reply to "?Copilot"?$/ });
+  await expect(box).toBeVisible();
+  await box.fill("Please summarize the remaining checks.");
+  await capture(card, "copilot-reply-box");
+  await card.getByRole("button", { name: "Send reply" }).click();
+  await expect(card).toHaveCount(0);
+  await expect.poll(() => replyColumns(daemon, requestId)).toMatchObject({ state: "handled", handled_by: "reply" });
+  await expect.poll(async () => (await delivered(daemon, live.sessionId)).some(text => text.includes("Please summarize the remaining checks.")),
+    { timeout: 30_000 }).toBe(true);
 });
 
 test("once Finch's session has ended its Reply offers Start a follow-up task, which follows its task; a cancel brings the Reply back", async ({ dashboard: page, daemon }) => {

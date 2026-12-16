@@ -47,23 +47,20 @@ test("Needs you and Tasks render from a seeded inbox, docked at 160 columns", as
   assert.doesNotMatch(t, /logging cleanup|retry budget|migration run/);
   assert.match(t, /● flaky test +\$0\.42 · 4m/);
   assert.match(t, /✓ docs sweep +2h/);
-  assert.match(t, /start ✓ > work ● > review ◌ > pr ◌ > merge ◌/);
-  assert.match(t, /start ✓ > work ✓ > review ✓ > pr ✓ > merge ◌/);
+  // A task with no run draws one word for its state, never an invented stage strip.
+  assert.doesNotMatch(t, /start|merge ◌/);
   assert.match(t, /PR #412 https:\/\/github\.com\/acme\/repo\/pull\/412 · checks passing/);
   assert.match(t, /Finished with no pull request\./);
   assert.ok(tasks.buttons.every((b) => b.group === "tab"));
   assert.doesNotMatch(t, /mc-r|mc-y|mc-n|mc-u/);
 });
 
-test("the Tasks stage rail is coloured by stage state and carries a glyph for each", async () => {
+test("a Tasks item with no run draws one dim line of words for its state", async () => {
   const r = await rig([RUNNING, READY]);
   r.ctl.selectTab("tasks");
-  const view = r.draw();
-  const rails = view.nodes!.flatMap((n) => (n.kind === "text" && n.line.spans.some((s) => s.text === " > ") ? [n.line.spans] : []));
-  assert.equal(rails.length, 2);
-  const running = rails[0]!;
-  assert.deepEqual(running.filter((s) => /^ [✓●◌✗]$/.test(s.text)).map((s) => [s.text.trim(), s.role]), [["✓", "ready"], ["●", "running"], ["◌", "meta"], ["◌", "meta"], ["◌", "meta"]]);
-  assert.deepEqual(running.filter((s) => /^(start|work|review|pr|merge)$/.test(s.text)).map((s) => s.text), ["start", "work", "review", "pr", "merge"]);
+  const lines = r.draw().nodes!.flatMap((n) => (n.kind === "text" ? [n.line.spans.map((s) => [s.text, s.role] as const)] : []));
+  assert.ok(lines.some((l) => l.length === 2 && l[1]![0] === "running" && l[1]![1] === "meta"));
+  assert.ok(lines.some((l) => l.length === 2 && l[1]![0] === "ready" && l[1]![1] === "meta"));
 });
 
 test("inline at 100 columns: the same content, wrapped and budgeted to the body", async () => {

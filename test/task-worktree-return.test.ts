@@ -1,7 +1,9 @@
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, type PathLike } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { gitIn, mkLinkedWorktree, mkOriginAndClone } from "./helpers/git-fixture.ts";
@@ -9,18 +11,18 @@ import type { Task } from "../src/shared/types.ts";
 import type { TaskManagerStartupDeps } from "../src/server/tasks.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { tempDir } from "./temp-root.mjs";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-task-return-");
 process.env.MISSION_HOME = home;
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { buildApp } = await import("../src/server/routes.ts");
-const { preserveDisposableIgnored } = await import("../src/server/worktrees/ignored-sweep.ts");
+const { preserveDisposableIgnored } = await import("../src/server/worktrees/disposable-ignored.ts");
 const { disposableWorktreeCensus } = await import("../src/server/worktrees/disposable-census.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath, teardownWorktree } = await import("../src/server/dispatcher.ts");
 const { run } = await import("../src/server/util/exec.ts");
-const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { worktreeReturnBlocker } = await import("../src/server/git/worktree-return-safety.ts");
 const { reserveWorktreeUse } = await import("../src/server/worktrees/use-reservation.ts");
 const { reserveSessionTransfer, updateSessionTransfer } = await import("../src/server/session-transfers/store.ts");
@@ -411,8 +413,7 @@ for (const flag of ["assume-unchanged", "skip-worktree"] as const) {
   });
 }
 
-test("due disposable retention preserves ignored files before removing the published checkout", async (t) => {
-  const log = t.mock.method(console, "info", () => {});
+function publishedCheckoutWithIgnoredFiles(t: TestContext) {
   const w = world(t, { deps: { teardown: teardownWorktree } });
   writeFileSync(join(w.path, ".gitignore"), "node_modules/\nprivate-notes/\n");
   gitIn(w.path, "add", ".gitignore");
@@ -421,6 +422,12 @@ test("due disposable retention preserves ignored files before removing the publi
   for (const dir of ["node_modules", "private-notes"]) mkdirSync(join(w.path, dir));
   writeFileSync(join(w.path, "node_modules", "local-patch"), "locally patched dependency");
   writeFileSync(join(w.path, "private-notes", "draft"), "private local work");
+  return w;
+}
+
+test("due disposable retention preserves ignored files before removing the published checkout", async (t) => {
+  const log = t.mock.method(console, "info", () => {});
+  const w = publishedCheckoutWithIgnoredFiles(t);
   await w.observer.runPass();
   assert.ok(existsSync(w.path), "the checkout gets its full retention window");
   w.state.now += WEEK;
@@ -437,9 +444,67 @@ test("due disposable retention preserves ignored files before removing the publi
   assert.equal(readFileSync(join(evidence, batch, "private-notes", "draft"), "utf8"), "private local work");
 });
 
-for (const blocker of ["flag off", "unpublished", "occupied"] as const) {
+test("due disposable retention in report-only mode keeps the registered checkout and its ignored files", async (t) => {
+  setCleanupPreviewEnv(t, "report-only");
+  const w = publishedCheckoutWithIgnoredFiles(t);
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.equal(w.row()?.cleanupDueAt, w.state.now);
+
+  // The observer reaches guarded cleanup, even though this installation is in report-only mode.
+  assert.deepEqual((await w.observer.runPass()).cleanups, { "validation-unknown": 1 });
+  const registrations = gitIn(w.primary.repoRoot, "worktree", "list", "--porcelain", "-z").split("\0");
+  assert.ok(registrations.includes(`worktree ${w.path}`));
+  assert.equal(readFileSync(join(w.path, "private-notes", "draft"), "utf8"), "private local work");
+  assert.equal(readFileSync(join(w.path, "node_modules", "local-patch"), "utf8"), "locally patched dependency");
+  assert.equal(existsSync(join(home, "worktree-ignored-evidence", w.task.id)), false);
+});
+
+test("due disposable retention keeps moved evidence and the registered checkout after a partial move fails with EXDEV", async (t) => {
+  setCleanupPreviewEnv(t, "enforce");
+  const w = publishedCheckoutWithIgnoredFiles(t);
+  await w.observer.runPass();
+  w.state.now += WEEK;
+  assert.equal(w.row()?.cleanupDueAt, w.state.now);
+
+  const entries = [
+    { directory: "node_modules", file: "local-patch", contents: "locally patched dependency" },
+    { directory: "private-notes", file: "draft", contents: "private local work" },
+  ];
+  let moved: (typeof entries)[number] | undefined;
+  const rename = fsPromises.rename;
+  const failIgnoredRename = t.mock.method(fsPromises, "rename", async (source: PathLike, destination: PathLike) => {
+    const entry = entries.find(({ directory }) => source === join(w.path, directory));
+    if (entry && moved) throw Object.assign(new Error("Cross-device rename"), { code: "EXDEV" });
+    await rename(source, destination);
+    if (entry) moved = entry;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual((await w.observer.runPass()).cleanups, { failed: 1 });
+  } finally {
+    failIgnoredRename.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  const registrations = gitIn(w.primary.repoRoot, "worktree", "list", "--porcelain", "-z").split("\0");
+  assert.ok(registrations.includes(`worktree ${w.path}`));
+  assert.equal(w.registry.getTask(w.task.id)?.worktreePath, w.path);
+
+  assert.ok(moved, "the first ignored entry was renamed before the failure");
+  const unmoved = entries.find((entry) => entry !== moved);
+  assert.ok(unmoved);
+  const evidence = join(home, "worktree-ignored-evidence", w.task.id);
+  const [batch] = readdirSync(evidence);
+  assert.ok(batch);
+  assert.equal(existsSync(join(w.path, moved.directory)), false);
+  assert.equal(readFileSync(join(evidence, batch, moved.directory, moved.file), "utf8"), moved.contents);
+  assert.equal(readFileSync(join(w.path, unmoved.directory, unmoved.file), "utf8"), unmoved.contents);
+  assert.equal(w.row()?.lastError, "ignored checkout files could not be preserved (EXDEV)");
+});
+
+for (const blocker of ["unpublished", "occupied"] as const) {
   test(`due disposable retention leaves ignored files in place when ${blocker}`, async (t) => {
-    if (blocker === "flag off") overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
     const log = t.mock.method(console, "info", () => {});
     const w = world(t, { deps: { teardown: teardownWorktree } });
     writeFileSync(join(w.path, ".gitignore"), "private-notes\n");

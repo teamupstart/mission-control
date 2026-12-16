@@ -2,7 +2,7 @@ import { VoiceTranscriptText } from "./VoiceTranscriptText.tsx";
 import { spokenNameLabel } from "@shared/voice-names.ts";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  voiceCaptures, voiceCapable, VOICE_HOLD_BLOCK_TEXT, VOICE_INDICATOR_IDS, type VoiceHoldBlock, type VoiceIndicatorId,
+  listenerMicrophoneBlocked, voiceCaptures, voiceCapable, VOICE_HOLD_BLOCK_TEXT, VOICE_INDICATOR_IDS, type VoiceHoldBlock, type VoiceIndicatorId,
   type ConversationMutation, type VoiceMode, type VoiceState,
 } from "@shared/voice.ts";
 import { api } from "../lib/api.ts";
@@ -215,12 +215,20 @@ export function VoiceIndicatorButton({ id, mode, chord, onClick, pending, showHo
   return id === "edge" ? <div className={`vi-edge-line vi-${mode}${holdBlocked ? " vi-hold-blocked" : ""}`}>{button}</div> : button;
 }
 
+// The daemon can stay in listening mode across a microphone permission change.
+// Keep a blocked hold's more specific explanation and preserve mute controls.
+export function voiceIndicatorMode(state: VoiceState): VoiceMode {
+  if (listenerMicrophoneBlocked(state) && !state.pushToTalkBlocked &&
+      (voiceCaptures(state.mode) || state.mode === "waiting-for-key")) return "unavailable";
+  return state.mode;
+}
+
 export function useVoiceComposerHint(sessionId: string): string | null {
   const voice = useContext(VoiceWindow);
   const ui = useUiConfig();
   if (!voice || !ui.voice.indicators.includes("composer")) return null;
   const { state } = voice;
-  switch (state.mode) {
+  switch (voiceIndicatorMode(state)) {
     case "listening": {
       const entry = state.roster.find(entry => entry.sessionId === sessionId);
       if (entry?.isReferenceName) return `Message to send… or say ${spokenNameLabel(entry)}, …`;
@@ -268,11 +276,13 @@ function EndConversation({ name, sessionId, generation }: { name: string; sessio
 export function VoiceIndicator({ id }: { id: VoiceIndicatorId }): React.JSX.Element | null {
   const voice = useContext(VoiceWindow);
   const ui = useUiConfig();
-  if (!voice || voice.state.mode === "off") return null;
+  if (!voice) return null;
+  const mode = voiceIndicatorMode(voice.state);
+  if (mode === "off") return null;
   const call = voice.state.conversation;
   if (id === "status-line" && call?.target) {
     const { sessionId, name } = call.target;
-    const status = voice.state.pushToTalkBlocked ? "Not listening" : voice.state.mode === "push-to-talk" ? "Listening"
+    const status = mode === "unavailable" || voice.state.pushToTalkBlocked ? "Not listening" : mode === "push-to-talk" ? "Listening"
       : voice.state.speech.job?.state === "speaking" ? "Speaking" : "Hold to talk";
     return <div className="vi-status-line vi-conversation">
       <span role="status">Conversation with <strong>{name}</strong> · {status}</span>
@@ -281,15 +291,16 @@ export function VoiceIndicator({ id }: { id: VoiceIndicatorId }): React.JSX.Elem
   }
   if (!ui.voice.indicators.includes(id)) return null;
   const { state, openSetup, setMuted } = voice;
-  const chord = ui.keybindingHints && state.mode !== "unavailable" ? confirmedVoiceHotkey(state) : null;
+  const chord = ui.keybindingHints && mode !== "unavailable" ? confirmedVoiceHotkey(state) : null;
+  const hold = !!state.pushToTalkSession && mode !== "unavailable";
   const activate = () => {
-    if (state.mode === "unavailable") openSetup();
-    else void setMuted(state.mode !== "muted");
+    if (mode === "unavailable") openSetup();
+    else void setMuted(mode !== "muted");
   };
-  return <VoiceIndicatorButton id={id} mode={voice.state.mode} chord={chord ?? undefined}
-    showHoldHint={!!state.pushToTalkSession && state.mode !== "unavailable"} blocked={state.pushToTalkBlocked}
-    onClick={state.pushToTalkSession && state.mode !== "unavailable" ? undefined : activate}
-    pending={voice.mutePending && state.mode !== "unavailable"} />;
+  return <VoiceIndicatorButton id={id} mode={mode} chord={chord ?? undefined}
+    showHoldHint={hold} blocked={state.pushToTalkBlocked}
+    onClick={hold ? undefined : activate}
+    pending={voice.mutePending && mode !== "unavailable"} />;
 }
 
 const previewModes = ["listening", "muted", "auto-muted", "push-to-talk"] as const;

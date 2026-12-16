@@ -212,7 +212,7 @@ function missed(step: VoicePracticeStepId, entry: HeardEntry, agentKey: string, 
  *
  * `heard` and `settings` never pass here: the operator passes them with I found it and Finish.
  */
-export function checkPracticeStep(step: VoicePracticeStepId, observation: PracticeObservation): PracticeCheck {
+export function checkPracticeStep(step: VoicePracticeStepId, observation: PracticeObservation, input: "speech" | "typing" = "speech"): PracticeCheck {
   const agentKey = taskSpokenNameKey(observation.agentTaskId);
   const absentKey = taskSpokenNameKey(observation.absentTaskId);
   const entries = since(observation);
@@ -230,13 +230,14 @@ export function checkPracticeStep(step: VoicePracticeStepId, observation: Practi
       const cancelled = entries.find(entry => toAgent(entry) && entry.outcome === "cancelled");
       const spoken = entries.some(entry => entry.rule === "cancel" && entry.outcome === "control");
       if (cancelled && spoken) return { passed: true };
-      if (entries.some(delivered)) return short("That one was sent before the cancel. Try again, and say cancel while the card counts down.");
-      return short(entries.some(entry => toAgent(entry) && entry.outcome === "pending") ? "Now say cancel." : null);
+      const verb = input === "typing" ? "type" : "say";
+      if (entries.some(delivered)) return short(`That one was sent before the cancel. Try again, and ${verb} cancel while the card counts down.`);
+      return short(entries.some(entry => toAgent(entry) && entry.outcome === "pending") ? `Now ${verb} cancel.` : null);
     }
     case "focus": {
       const focused = observation.focusedAt !== null && observation.focusedAt >= observation.since;
       if (focused && observation.draftSentAt !== null && observation.draftSentAt >= observation.focusedAt!) return { passed: true };
-      return short(focused ? "The box has the caret. Speak a short draft, then press Enter or choose Send." : null);
+      return short(focused ? `The box has the caret. ${input === "typing" ? "Type" : "Speak"} a short draft, then press Enter or choose Send.` : null);
     }
     case "reply": {
       const asked = entries.find(delivered);

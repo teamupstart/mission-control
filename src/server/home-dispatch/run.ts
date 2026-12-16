@@ -18,7 +18,6 @@ import { HOME_DISPATCH_KINDS, UNAVAILABLE_WORKFLOW_LABEL } from "@shared/dispatc
 import { dispatchPhase } from "@shared/session.ts";
 import { normalizeSpokenName, soundsLikeReason } from "@shared/voice-names.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
-import { modelLabel } from "@shared/model.ts";
 import { DispatchSchema, type Dispatch } from "@shared/protocol.ts";
 import {
   PRIORITY_LABELS,
@@ -35,7 +34,8 @@ import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { parseBody } from "../http-body.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
 import { stampTaskOrigin } from "./drafts.ts";
-import { liveModelChoices, type ModelChoice } from "./catalog.ts";
+import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
+import { catalogModelLabel, liveModelChoices, type ModelChoice } from "./catalog.ts";
 import { repoNameOf } from "./inbox.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
@@ -61,6 +61,8 @@ export interface RunFacts {
   defaultEffort: (agent: AgentType, kind: TaskKind, model: string | null) => string | null;
   /** Why an agent cannot be used on this machine, or null. */
   agentUnavailable: (agent: AgentType) => string | null;
+  /** Whether this workflow's current version delivers Live, so a run of it needs Live delivery and a trusted repository. */
+  workflowNeedsLive: (id: string) => boolean;
   /** The live Library Persona with this id, by name, or null. */
   persona: (id: string) => { name: string } | null;
   /** The name a person knows a task by (call sign, else title), or null when there is no such task. */
@@ -76,6 +78,18 @@ export interface PlannedRun {
 }
 
 const invalid = (error: string): { ok: false; refusal: RunRefusal } => ({ ok: false, refusal: { error, code: "invalid" } });
+
+/**
+ * Why a task of this kind cannot be started from here, or null. The one check `planRun` and the
+ * step launcher's choices share, so a kind is refused with one sentence on both routes and neither
+ * depends on the other's request validation.
+ */
+export function kindRefusal(kind: TaskKind, conductorEnabled: boolean): string | null {
+  if (kind === "resident") return RESIDENT_TASK_REFUSAL;
+  if (HOME_DISPATCH_KINDS.some((offered) => offered === kind)) return null;
+  // Pipeline is the one kind that is both known and not started from here: say why, as the dashboard does.
+  return !conductorEnabled ? CONDUCTOR_UNAVAILABLE_DETAIL : `${TASK_KIND_INFO[kind].label} tasks are started from Dispatch in Mission Control`;
+}
 
 /** The settings a request names beyond the form's core ones, or the refusal the dashboard would give for them. */
 function planExtras(request: RunRequest, facts: RunFacts): { ok: true; plan: Partial<RunPlan> } | { ok: false; refusal: RunRefusal } {
@@ -121,11 +135,8 @@ function planExtras(request: RunRequest, facts: RunFacts): { ok: true; plan: Par
  */
 export function planRun(request: RunRequest, facts: RunFacts): ({ ok: true } & PlannedRun) | { ok: false; refusal: RunRefusal } {
   const kind: TaskKind = request.kind ?? DEFAULT_TASK_KIND;
-  if (kind === "resident") return invalid(RESIDENT_TASK_REFUSAL);
-  if (!HOME_DISPATCH_KINDS.some((offered) => offered === kind)) {
-    // Pipeline is the one kind that is both known and not started from here: say why, as the dashboard does.
-    return invalid(!facts.conductorEnabled ? CONDUCTOR_UNAVAILABLE_DETAIL : `${TASK_KIND_INFO[kind].label} tasks are started from Dispatch in Mission Control`);
-  }
+  const ineligible = kindRefusal(kind, facts.conductorEnabled);
+  if (ineligible) return invalid(ineligible);
 
   const agent = request.agent ?? facts.defaultAgent(kind);
   const agentLabel = AGENT_IDENTITY[agent].label;
@@ -180,7 +191,7 @@ export function planRun(request: RunRequest, facts: RunFacts): ({ ok: true } & P
     repo: { path: request.repo, name: repoNameOf(request.repo) ?? request.repo },
     afterWork,
     provider: { value: agent, label: agentLabel, default: request.agent === undefined },
-    model: { value: model, label: modelLabel(model) ?? "harness default", default: request.model === undefined },
+    model: { value: model, label: catalogModelLabel(model, models) ?? "harness default", default: request.model === undefined },
     effort: { value: effort, label: effort ?? "harness default", default: request.effort === undefined },
   };
   return { ok: true, plan, kind, agent };
@@ -199,6 +210,7 @@ export async function liveRunFacts(deps: HomeDispatchDeps): Promise<RunFacts> {
     defaultModel: (agent, kind) => resolveDispatchModel(agent, null, null, kind),
     defaultEffort: (agent, kind, model) => resolveDispatchEffort(agent, null, kind, model),
     agentUnavailable: (agent) => harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID)),
+    workflowNeedsLive: (id) => deps.workflows?.requiresLiveDelivery(id) ?? false,
     persona: (id) => deps.personas?.list().find((persona) => persona.id === id) ?? null,
     taskName: (id) => {
       const task = deps.registry.getTask(id);
@@ -237,10 +249,37 @@ function refusalOf(refused: Refused): RunRefusal {
   return fix ? { error, code: "refused", fix } : { error, code: refused.status === 409 || refused.status === 503 ? "refused" : "invalid" };
 }
 
+/** The one sentence for a session that cannot be the origin of a run. The CLI adds "Nothing was created". */
+export const UNKNOWN_CALLING_SESSION = "the calling session is not a live Mission Control home session";
+
+/**
+ * How long a registered home session may stay unknown to the registry before it counts as ended.
+ * Registration comes from the session's start hook and can precede terminal discovery, so a fresh
+ * registration is accepted; one the registry never found, or has since evicted, is not live.
+ */
+export const HOME_DISCOVERY_GRACE_MS = 2 * 60_000;
+
+/** The registered home session when it is live, else null: exited, evicted, or never discovered past the grace. */
+function callingSession(deps: HomeDispatchDeps, sessionId: string, now: number = Date.now()): HomeSessionRow | null {
+  const home = requireHomeSession(deps, sessionId);
+  if (!home.ok) return null;
+  const known =
+    deps.registry.getSession(sessionId) ?? deps.registry.sessionList().find((s) => s.agentSessionId === sessionId);
+  if (known) return known.state === "exited" ? null : home.session;
+  return now - home.session.startedAt < HOME_DISCOVERY_GRACE_MS ? home.session : null;
+}
+
 export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => async (c) => {
   const parsed = await parseBody(c, RunRequestSchema);
   if (!parsed.ok) return parsed.res;
   const request = parsed.data;
+
+  // Before anything is resolved or created: a run that names a session must name a live home session.
+  let caller: HomeSessionRow | null = null;
+  if (request.sessionId !== undefined) {
+    caller = callingSession(deps, request.sessionId);
+    if (!caller) return c.json({ error: UNKNOWN_CALLING_SESSION, code: "invalid" } satisfies RunRefusal, 400);
+  }
 
   const planned = planRun(request, await liveRunFacts(deps));
   if (!planned.ok) return c.json(planned.refusal, 400);
@@ -282,7 +321,8 @@ export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => 
     const refusal = refusalOf(created);
     return c.json(refusal, refusal.code === "invalid" ? 400 : 409);
   }
-  stampTaskOrigin(created.task.id, "mctl", null, null);
+  if (caller) stampTaskOrigin(created.task.id, "home-session", caller.repoRoot, caller.sessionId);
+  else stampTaskOrigin(created.task.id, "mctl", null, null);
   // What the new task still waits on, as the daemon holds it: an unmet dependency made it a waiting backlog task.
   const live = deps.registry.getTask(created.task.id) ?? created.task;
   const waitingOn = live.dependencies

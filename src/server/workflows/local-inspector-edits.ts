@@ -1,0 +1,379 @@
+import { isUtf8 } from "node:buffer";
+import { setImmediate } from "node:timers/promises";
+import { INSPECTOR_UNIT_SATURATION } from "@shared/inspector-review.ts";
+import { holdsSecretShape } from "@shared/secret-shapes.ts";
+import { REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
+import { sha256 } from "./repository-artifact/format.ts";
+import { RepositoryGitOutputLimit } from "./persona-workload/git.ts";
+import { InventoryGap, type Inventory, type Pair, type Core, type Entry, type enumerate } from "./local-inspector-inventory.ts";
+
+type Bodies = Record<Core["side"], Buffer>;
+type Source = Awaited<ReturnType<typeof enumerate>>;
+
+export async function bodies(store: Inventory, pair: Pair, signal: AbortSignal) {
+  const read = async (mode: string, id: string) => {
+    if (mode === "000000" || mode === "160000") return Buffer.alloc(0);
+    try { return await store.read("blob", id, signal); }
+    catch { throw new InventoryGap("object", pair.id); }
+  };
+  return { old: await read(pair.oldMode, pair.oldId), new: await read(pair.newMode, pair.newId) };
+}
+
+function classify(data: Buffer) {
+  if (data.includes(0) || !isUtf8(data)) return "binary";
+  const text = data.toString();
+  if (/^version https?:\/\/(git-lfs\.github\.com|hawser\.github\.com)\/spec\//m.test(text)) return "lfs";
+  // Check the complete source before any edit, line or byte boundary can divide a secret.
+  if (holdsSecretShape(text) || scrubSecrets(text) !== text) return "redaction";
+  return null;
+}
+
+export function core(entryId: string, side: Core["side"], data: Buffer, start: number, end: number, line: number): Core {
+  const bytes = data.subarray(start, end);
+  let lines = 0;
+  for (let pos = bytes.indexOf(10); pos >= 0; pos = bytes.indexOf(10, pos + 1)) lines++;
+  // A split line counts exactly once, in the piece which ends it.
+  if (end === data.length && bytes.length && bytes.at(-1) !== 10) lines++;
+  return { entryId, side, start, end, line, lines, digest: sha256(bytes) };
+}
+
+function replacement(entry: Entry, data: Bodies) {
+  entry.ranges = [];
+  entry.replacement = entry.status === "M";
+  for (const side of ["old", "new"] as const) {
+    if (data[side].length) entry.ranges.push(core(entry.id, side, data[side], 0, data[side].length, 1));
+  }
+}
+
+// Include terminators in the keys so a final-newline change remains a real edit.
+// Latin-1 gives a one-to-one mapping of the sealed bytes to string keys.
+function* lineKeys(bytes: Buffer) {
+  for (let start = 0; start < bytes.length;) {
+    const lf = bytes.indexOf(10, start);
+    const end = lf < 0 ? bytes.length : lf + 1;
+    yield bytes.toString("latin1", start, end);
+    start = end;
+  }
+}
+
+function sharesLine(old: Buffer, next: Buffer) {
+  if (!old.length || !next.length) return false;
+  // Index only the smaller side of this block, bounded by the paired source cap.
+  const indexOld = old.length <= next.length;
+  const lines = new Set(lineKeys(indexOld ? old : next));
+  for (const key of lineKeys(indexOld ? next : old)) if (lines.has(key)) return true;
+  return false;
+}
+
+// Keep the renderer and the independent count check on the same alignment policy.
+function editDiff(source: Source) {
+  return ["diff", "--minimal", "--text", ...source.diffFlags];
+}
+
+// Duplicate lines can shift a matching context row and hide a redundant removal
+// and addition across blocks. Verify the edit distance independently of the patch.
+// The NUL-delimited blob comparison names both full IDs, with no checkout paths.
+async function verifyAlignment(source: Source, entry: Entry, removed: number, added: number) {
+  const { oldId, newId } = entry;
+  const expected = Buffer.from(added + "\t" + removed + "\t\0" + oldId + "\0" + newId + "\0");
+  const parts: Buffer[] = [];
+  await source.run([...editDiff(source), "--numstat", "-z",
+    oldId, newId, "--"], 256, chunk => parts.push(chunk));
+  if (!Buffer.concat(parts).equals(expected)) throw new InventoryGap("patch", entry.id);
+}
+
+// Compare both streams, including every unchanged span between hunks. Headers in the
+// body carry a prefix and can never reset coordinates. Never use a patch as blob storage.
+async function replay(source: Source, entry: Entry, data: Bodies, patch: string) {
+  const fail = (): never => { throw new InventoryGap("patch", entry.id); };
+  const cursor = { old: 0, new: 0 }, line = { old: 1, new: 1 };
+  const left = { old: 0, new: 0 };
+  let hunk: typeof cursor | undefined;
+  let marker = false;
+  function next(side: Core["side"]) {
+    const start = cursor[side];
+    if (start >= data[side].length) return fail();
+    const end = data[side].indexOf(10, start);
+    cursor[side] = end < 0 ? data[side].length : end + 1;
+    line[side]++;
+    return data[side].subarray(start, cursor[side]);
+  }
+  // Stage at most 4096 ranges until the complete alignment has been verified.
+  // Keep counting and checking edits even when full replacement is required.
+  let blocks = 0, removed = 0, added = 0;
+  let pending: Core[] | null = [];
+  let block: { start: typeof cursor; first: typeof line } | undefined;
+  const finishBlock = () => {
+    if (!block) return;
+    const { start, first } = block;
+    block = undefined;
+    // A shared line can be aligned as context. Reject both wholly redundant blocks
+    // and padded replacements before counting either side toward the range limit.
+    if (sharesLine(data.old.subarray(start.old, cursor.old), data.new.subarray(start.new, cursor.new))) fail();
+    blocks++;
+    removed += line.old - first.old;
+    added += line.new - first.new;
+    if (!pending) return;
+    for (const side of ["old", "new"] as const) {
+      if (start[side] === cursor[side]) continue;
+      if (pending.length >= 4096) {
+        pending = null;
+        return;
+      }
+      pending.push(core(entry.id, side, data[side], start[side], cursor[side], first[side]));
+    }
+  };
+  const finishHunk = (nextOldLine?: number) => {
+    if (!hunk) return;
+    if (left.old || left.new || marker) fail();
+    if (data.old.subarray(hunk.old, cursor.old).equals(data.new.subarray(hunk.new, cursor.new))) fail();
+    // A header alone cannot separate edits. Carry the block across a zero-line
+    // gap until an explicit context row, a verified skipped span, or patch EOF.
+    if (nextOldLine !== line.old) finishBlock();
+  };
+  for (let i = 0; i < patch.length;) {
+    const end = patch.indexOf("\n", i);
+    if (end < 0) return fail();
+    const row = patch.slice(i, end);
+    i = end + 1;
+    if (marker) {
+      if (row !== "\\ No newline at end of file") fail();
+      marker = false;
+      continue;
+    }
+    if (row.startsWith("@@")) {
+      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@$/.exec(row) ?? fail();
+      const oldCount = Number(m[2] ?? 1), newCount = Number(m[4] ?? 1);
+      const a = Number(m[1]) + Number(!oldCount), b = Number(m[3]) + Number(!newCount);
+      if (a < line.old || a - line.old !== b - line.new || !(oldCount || newCount)) fail();
+      finishHunk(a);
+      left.old = oldCount;
+      left.new = newCount;
+      while (line.old < a) if (!next("old").equals(next("new"))) fail();
+      hunk = { ...cursor };
+      continue;
+    }
+    if (!hunk) {
+      if (!/^(diff --git |index |old mode |new mode |new file mode |deleted file mode |--- |\+\+\+ )/.test(row)) fail();
+      continue;
+    }
+    const side = row[0] === "-" ? "old" : row[0] === "+" ? "new" : null;
+    if (!side && row[0] !== " ") fail();
+    if (!side) finishBlock();
+    else {
+      block ??= { start: { ...cursor }, first: { ...line } };
+      // Git emits all removals before additions in a single edit block.
+      if (side === "old" && cursor.new !== block.start.new) fail();
+    }
+    const consume = (s: Core["side"]) => {
+      if (left[s]-- <= 0) fail();
+      return next(s);
+    };
+    const value = consume(side ?? "old");
+    if (!side && !value.equals(consume("new"))) fail();
+    marker = value.at(-1) !== 10;
+    if (value.toString("utf8", 0, value.length - Number(!marker)) !== row.slice(1)) fail();
+  }
+  finishHunk();
+  if (!data.old.subarray(cursor.old).equals(data.new.subarray(cursor.new))) fail();
+  if (blocks > 1 && removed && added) await verifyAlignment(source, entry, removed, added);
+  if (pending) entry.ranges = pending;
+  else replacement(entry, data);
+}
+
+const diffLimit = 4 << 20;
+async function patchText(source: Source, ids: string[], context: 0 | 3) {
+  const parts: Buffer[] = [];
+  try {
+    await source.run([...editDiff(source), "--patch", "--unified=" + context,
+      "--inter-hunk-context=0", ...ids, "--"], 12 << 20, chunk => parts.push(chunk));
+  } catch (error) {
+    if (error instanceof RepositoryGitOutputLimit) return null;
+    throw error;
+  }
+  const patch = Buffer.concat(parts);
+  if (!isUtf8(patch)) throw new InventoryGap("patch");
+  // Only coordinates are verified. Drop Git's optional function labels before
+  // replay and prompt sizing. Body rows always have a prefix after the LF.
+  return patch.toString().replace(/(\n@@ [^@\n]+ @@)[^\n]+/g, "$1");
+}
+
+// Match the entire preamble in Git order. Only the index abbreviations may vary in
+// length. Mode-only changes and empty additions/deletions have no hunk to replay.
+function verifiedHunks(entry: Entry, section: string, header: string) {
+  const fail = (): never => { throw new InventoryGap("patch", entry.id); };
+  let offset = header.length + 1;
+  const expect = (line: string) => {
+    if (!section.startsWith(line + "\n", offset)) fail();
+    offset += line.length + 1;
+  };
+  const { oldMode, newMode, oldId, newId, status } = entry;
+  if (status === "A") expect("new file mode " + newMode);
+  else if (status === "D") expect("deleted file mode " + oldMode);
+  else if (oldMode !== newMode) {
+    expect("old mode " + oldMode);
+    expect("new mode " + newMode);
+  }
+  if (oldId !== newId) {
+    const index = /^index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})(?: ([0-7]{6}))?\n/.exec(section.slice(offset)) ?? fail();
+    if (!oldId.startsWith(index[1]!) || !newId.startsWith(index[2]!) ||
+        index[3] !== (oldMode === newMode ? oldMode : undefined)) fail();
+    offset += index[0].length;
+    if (entry.oldBytes || entry.newBytes) {
+      // Git terminates an unquoted pathname containing spaces with a tab.
+      const path = entry.path! + (entry.path!.includes(" ") ? "\t" : "");
+      expect("--- " + (status === "A" ? "/dev/null" : "a/" + path));
+      expect("+++ " + (status === "D" ? "/dev/null" : "b/" + path));
+      if (!section.startsWith("@@ ", offset)) fail();
+      return section.slice(offset);
+    }
+  }
+  if (section.length !== offset) fail();
+  return "";
+}
+
+// The legacy renderer uses a checkout, buffered names and a scrubbed string. Use the
+// same Git format on sealed trees only when every section can be mapped losslessly.
+async function singlePatch(source: Source, context: 0 | 3, entries: Iterable<Entry>) {
+  const expected = new Map<string, Entry>();
+  for (const entry of entries) expected.set("diff --git a/" + entry.path + " b/" + entry.path, entry);
+  const text = await patchText(source, [source.oldTree, source.tree], context);
+  if (text === null) return null;
+  const sections = new Map<string, string>();
+  for (const section of text.split(/(?<=\n)(?=diff --git )/)) {
+    const key = section.slice(0, section.indexOf("\n"));
+    const entry = expected.get(key);
+    if (!entry) throw new InventoryGap("patch");
+    expected.delete(key);
+    sections.set(entry.id, verifiedHunks(entry, section, key));
+  }
+  if (expected.size) throw new InventoryGap("patch");
+  return { text, sections };
+}
+
+export function requiredSearches(path: string, entry: Entry, ranges: Core[]) {
+  const file = path.split("/").at(-1)!;
+  const searches = new Set([file.replace(/\.[^.]+$/, "") || file]);
+  for (const side of ["old", "new"] as const) {
+    const seeds = side === "old" ? entry.removedDeclarations : entry.addedDeclarations ?? [];
+    for (const { name, offset } of seeds)
+      if (ranges.some(r => r.side === side && r.start <= offset && r.end > offset)) searches.add(name);
+  }
+  return [...searches];
+}
+
+// The reader returns one hit per matching line per case-sensitive search.
+function matchingLines(data: Buffer, query: string) {
+  let hits = 0;
+  for (let pos = 0; pos < data.length && hits < INSPECTOR_UNIT_SATURATION;) {
+    const match = data.indexOf(query, pos);
+    if (match < 0) break;
+    hits++;
+    const lf = data.indexOf(10, match);
+    if (lf < 0) break;
+    pos = lf + 1;
+  }
+  return hits;
+}
+
+// A declaration may be seeded after its callers in path order. Collect all terms
+// first, then count against each verified new regular file, one blob at a time.
+async function indexSearchHits(store: Inventory, signal: AbortSignal) {
+  for (const entry of store.entries()) {
+    signal.throwIfAborted();
+    if (!entry.path) throw new InventoryGap("policy", entry.id);
+    for (const query of requiredSearches(entry.path, entry, entry.ranges)) store.seedSearch(query);
+  }
+  let scanned = 0;
+  for (const entry of store.entries()) {
+    signal.throwIfAborted();
+    if (!entry.newMode.startsWith("100") || !entry.newBytes) continue;
+    const data = await store.read("blob", entry.newId, signal);
+    for (const { query, hits } of store.searches()) {
+      // A single required search cannot be divided across assignments.
+      const count = matchingLines(data, query);
+      if (hits + count >= INSPECTOR_UNIT_SATURATION) throw new InventoryGap("unsplittable", entry.id);
+      if (count) store.addSearchHits(query, count);
+      // Let the deadline interrupt a large file with many distinct terms.
+      scanned += data.length;
+      if (scanned >= 64 * 1024 * 1024) {
+        await setImmediate(undefined, { signal });
+        scanned = 0;
+      }
+    }
+  }
+}
+
+export async function indexEdits(source: Source, store: Inventory, context: 0 | 3, signal: AbortSignal, serial = false) {
+  let expanded = 0, gaps = 0, single = source.count > 0 && source.count <= REVIEW_PROMPT_CAPS.changedPathRows;
+  for (const pair of source.pairs()) {
+    signal.throwIfAborted();
+    const { path, oldMode, newMode } = pair;
+    const data = path ? await bodies(store, pair, signal) : null;
+    const gitlink = oldMode === "160000" || newMode === "160000";
+    const gap = !data ? "policy" : gitlink ? "gitlink" : classify(data.old) ?? classify(data.new);
+    if (gap) gaps++;
+    expanded += (data?.old.length ?? 0) + (data?.new.length ?? 0);
+    if (expanded > 1024 ** 3) throw new InventoryGap("quota", pair.id);
+    single &&= !gap && expanded <= diffLimit && pair.status !== "T" && /^[\w./ -]+$/.test(path!);
+    const checks = ["group", "consumers", "registrations", "schema-readers-writers", "tests"];
+    if (oldMode !== newMode) checks.push("metadata");
+    if (oldMode === "120000" || newMode === "120000") checks.push("literal-link");
+    if (gap) checks.push(gap);
+    if (pair.status !== "A" && pair.oldId !== pair.newId) checks.push("removed-symbols", "surviving-callers");
+    if (pair.status === "D") checks.push("absence");
+    const entry: Entry = {
+      ...pair, oldBytes: data && oldMode !== "160000" ? data.old.length : null,
+      newBytes: data && newMode !== "160000" ? data.new.length : null,
+      oldDigest: data && oldMode !== "160000" && oldMode !== "000000" ? sha256(data.old) : null,
+      newDigest: data && newMode !== "160000" && newMode !== "000000" ? sha256(data.new) : null,
+      gap, group: sha256(path?.split("/").slice(0, -1).join("/") ?? pair.id), checks, removedDeclarations: [], ranges: [], replacement: false,
+    };
+    if (data && gap === "redaction") replacement(entry, data);
+    store.insert(entry);
+  }
+  const patch = single ? await singlePatch(source, context, store.entries()) : null;
+  let ranges = 0, replaced = false;
+  for (const { entry, save } of store.rows()) {
+    signal.throwIfAborted();
+    if (entry.gap || (entry.oldId === entry.newId && entry.status !== "T")) continue;
+    const data = await bodies(store, entry, signal);
+    if (patch) await replay(source, entry, data, patch.sections.get(entry.id)!);
+    else {
+      // If the aggregate overflowed, keep precise edits for other files. Do not
+      // regenerate an over-limit patch when this was its only file.
+      const perFile = entry.status === "M" && data.old.length + data.new.length <= diffLimit &&
+        !(single && source.count === 1);
+      const text = perFile ? await patchText(source, [entry.oldId, entry.newId], context) : null;
+      if (text === null) replacement(entry, data);
+      else await replay(source, entry, data, text);
+    }
+    const changedBytes = { old: 0, new: 0 };
+    for (const r of entry.ranges) {
+      if (serial) {
+        // Count unchanged bytes before the block on each verified side. Both
+        // sides of a replacement share this ID, even after packing splits them.
+        r.edit = r.start - changedBytes[r.side];
+        changedBytes[r.side] += r.end - r.start;
+      }
+      // Lexical hints for consumer searches cannot prove absence.
+      if (!serial && (r.side !== "old" || entry.removedDeclarations.length >= 32)) continue;
+      const seeds = r.side === "old" ? entry.removedDeclarations : entry.addedDeclarations ??= [];
+      const changed = data[r.side].toString("latin1", r.start, r.end);
+      const declaration = /\b(?:class|function|const|let|def|interface|type|enum)\s+([a-zA-Z_$][\w$]{0,127})\b/g;
+      for (const match of changed.matchAll(declaration)) {
+        const name = match[1]!;
+        if (serial && seeds.some(seed => seed.name === name)) continue;
+        if (seeds.length >= 32) throw new InventoryGap("quota", entry.id);
+        seeds.push({ name, offset: r.start + match.index });
+        if (!serial && seeds.length === 32) break;
+      }
+    }
+    replaced ||= entry.replacement;
+    ranges += entry.ranges.length;
+    save();
+  }
+  if (serial && !gaps) await indexSearchHits(store, signal);
+  return { gaps, patch: !replaced && ranges <= 8192 ? patch?.text : undefined };
+}

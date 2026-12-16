@@ -434,7 +434,7 @@ test("Fleet action waits remain visible across multiple repositories and disappe
     actionWait: "needs_operator" as const };
   const html = renderToStaticMarkup(createElement(WorkflowActionWait, { runs: [waiting, operator] }));
   assert.match(html, /Plan validation/);
-  assert.match(html, /Next: the session must open or identify the pull request/);
+  assert.match(html, /Next: Mission Control verifies the pull request/);
   assert.match(html, /Other repository/);
   assert.match(html, /Next: you must answer/);
   for (const status of ["completed", "cancelled", "failed"] as const) {
